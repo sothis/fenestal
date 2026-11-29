@@ -153,11 +153,16 @@ static FnlResult image_cmds_make(App *a)
 		.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
 		.commandBufferCount = VK(a)->image_count,
 	};
-	/* Null first: a failed allocate leaves the array undefined, and the
-	 * teardown frees the handles that are not null. */
+	/* Nulled before and after a failure: Vulkan leaves the array undefined
+	 * when the allocate fails, and the teardown frees the handles that are
+	 * not null. */
 	memset(VK(a)->img_cmd, 0, sizeof VK(a)->img_cmd);
-	VK_TRY(vkAllocateCommandBuffers(VK(a)->device, &cai, VK(a)->img_cmd));
-	return FNL_OK;
+	const FnlResult r = fnl_vk_result(
+		"vkAllocateCommandBuffers", __FILE__, __LINE__,
+		vkAllocateCommandBuffers(VK(a)->device, &cai, VK(a)->img_cmd));
+	if (r < 0)
+		memset(VK(a)->img_cmd, 0, sizeof VK(a)->img_cmd);
+	return r;
 }
 
 /* What exists once per image of VK(a)->swapchain. Every array is null on entry

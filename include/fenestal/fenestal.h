@@ -884,12 +884,14 @@ typedef struct {
 	/* An auto-repeat rather than a fresh press. Always false unless text
 	 * entry is on. Under fnl_set_text_input() a held key comes round again
 	 * as a press with this set and no release between, at the system's own
-	 * repeat rate -- where the window server says which
-	 * press is a repeat, which XKB's detectable autorepeat lets it; a
-	 * server that cannot sends the release it synthesises, and the pair
-	 * then reads as a press and a release like any other. The library's
-	 * own bindings never act on one; a caller that toggles on a press
-	 * should test this whenever it also takes text. */
+	 * repeat rate, where the window server says which press is a repeat --
+	 * XKB's detectable autorepeat lets X11 say so. Where it cannot, the
+	 * server sends a release and a press with the same timestamp: the
+	 * release reaches the caller as a release, the press is read as the
+	 * repeat it is, and the pair costs one spurious release a repeat
+	 * interval, on which no binding acts. The library's own bindings never
+	 * act on a repeat; a caller that toggles on a press should test this
+	 * whenever it also takes text. */
 	bool repeat;
 } FnlKeyEvent;
 
@@ -1497,7 +1499,8 @@ FNL_API void fnl_text_elide(char *dst, size_t cap, const char *src, int max_w,
  * a buffer drawn whole sets U+FFFD between the lines. A break falls at a
  * space where it can and inside a word where the word is longer than the
  * line; the spaces a break swallows are dropped, and a '\n' or '\r' in the
- * source starts a line of its own. Text that does not fit in `dst` stops
+ * source ends a line where it stands -- a run of them is still one break and
+ * no empty line. Text that does not fit in `dst` stops
  * there, so a buffer too small is a shorter panel rather than a wrap that
  * never ends.
  *
@@ -1857,11 +1860,13 @@ FNL_API bool fnl_titlebar_claim(FnlApp *app, int x, int y, int w,
 FNL_API bool fnl_claim(FnlApp *app, int x, int y, int w, int h); /* [overlay] */
 
 /* Claim a rectangle that also asks for the keyboard, on fnl_claim()'s terms
- * and with one addition: the library moves the focus to it on Tab or
- * Shift+Tab from inside a claim that already has it, and FNL_EVENT_CLAIM_FOCUS
- * says where the focus landed -- the caller draws the ring, the same as every
- * other rectangle. The claim is an ordinary one for the pointer too
- * (fnl_claim_at() answers for it), so this once is all a caller needs. */
+ * and with one addition: Tab or Shift+Tab moves the focus among the claims
+ * that asked for it -- the first, or the last from Shift+Tab, where none has
+ * it yet -- the key is delivered as any other is, and FNL_EVENT_CLAIM_FOCUS
+ * says where the focus landed; the caller draws the ring, the same as every
+ * other rectangle. A claim that did not ask is never the focus. The claim is
+ * an ordinary one for the pointer too (fnl_claim_at() answers for it), so
+ * this once is all a caller needs. */
 FNL_API bool fnl_claim_focus(FnlApp *app, int x, int y, int w,
 							 int h); /* [overlay] */
 
@@ -1870,9 +1875,13 @@ FNL_API bool fnl_claim_focus(FnlApp *app, int x, int y, int w,
  * none -- and -1 before the first frame, when there are none.
  *
  * A caller that claims each control as it draws it can key its own hit test
- * on this, the same list the press routing reads, rather than keeping a
- * second copy of every rectangle; the index names the control drawn in that
- * order, and claims are rebuilt every frame, so it moves with them.
+ * on this, the list the press routing reads, rather than keeping a second
+ * copy of every rectangle; the index names the control drawn in that order,
+ * and claims are rebuilt every frame, so it moves with them. It answers for
+ * the rectangles alone: a point the library keeps for itself -- its own
+ * titlebar, a resize edge, or anything under a captured pointer -- is no
+ * claim's however far a rectangle reaches, and a caller whose claims span
+ * those filters with fnl_content_rect_pt() and fnl_is_pointer_captured().
  *
  * Window points, as the claims are. [any] thread, and the answer is the last
  * frame's. */

@@ -962,11 +962,12 @@ static int gpus_get(Port *p, Gpu *out, int max)
 		 * from the text that starts at it. */
 		out[n].current =
 			json_bool_at(at, "current", false);
-		out[n].software =
-			strstr(at, "\"kind\":\"software\"") != NULL &&
-			(strstr(at, "\"kind\":\"software\"") <
-			 strstr(at, "\"current\"") + 1 ||
-			 !strstr(at, "\"current\""));
+		/* The kind before this object's current: the kind of a later
+		 * object is not this one's, and a missing current is no pointer
+		 * to compare. */
+		const char *kind = strstr(at, "\"kind\":\"software\"");
+		const char *cur  = strstr(at, "\"current\"");
+		out[n].software  = kind != NULL && (cur == NULL || kind < cur);
 		n++;
 	}
 	return n;
@@ -1034,6 +1035,12 @@ static void section_gpus(Port *p, const char *variant)
 		else if (other < 0 &&
 				 !(g[i].software && !strcmp(variant, "tsan")))
 			other = i;
+	}
+	if (home < 0) {
+		/* No row says it is in use -- a device or renderer swap in
+		 * between. Nothing here can name the way back. */
+		check("a GPU is in use", false, "none of the list is current");
+		return;
 	}
 	if (other < 0) {
 		check("another GPU to move to", true, "one listed");

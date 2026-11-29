@@ -163,11 +163,10 @@ def main():
         names = sorted(f for f in files if f.endswith(('.c', '.h', '.m')))
         if not names:
             continue
-        owner = None
-        for d in ALLOWED:
-            if (rel == d or rel.startswith(d + '/')) and (
-                    owner is None or len(d) > len(owner)):
-                owner = d
+        # The exact directory, never a parent that happens to be named: a new
+        # subdirectory under src/backend/ or src/core/ is a layer nobody has
+        # argued for, and a prefix match would absorb it silently.
+        owner = rel if rel in ALLOWED else None
         if owner is None:
             unmapped.append(rel)
             continue

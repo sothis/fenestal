@@ -32,11 +32,6 @@ typedef int Sock;
 typedef pid_t ProcId;
 #endif
 
-/* POSIX-only, so printf is the host C library's: the format checks are
- * glibc's, the BSD libc's or Darwin's. The Windows round is the Python
- * one, and never compiles this. */
-#define MCP_PRINTF(f, a) __attribute__((format(printf, f, a)))
-
 /* The environment a program is handed: glibc's, declared here because
  * _POSIX_C_SOURCE does not name it; Windows' own is in the CRT's header. */
 #if !defined(_WIN32)

@@ -60,6 +60,15 @@ Each is written with its reproduction and wants the account that files it.
   out (`landed_whole()` in tools/drive/round.c, kept as the client's guard).
   The cross-move path is not covered: there the list stands as it was until
   the window is on the GPU moved, by design.
+- **An open titlebar drop-down rebuilds its rows on every pointer motion.**
+  `ctl_popup_hit()` (controls.c) calls `ctl_list()`, which copies the GPU and
+  output lists and formats every row, to learn a rectangle the hit test
+  needs; the input thread pays two or three `App::lock` acquisitions and a
+  few kilobytes of copies and `snprintf` per motion while a list is open,
+  and the next frame rebuilds the same list to draw it. A geometry-only hit
+  test, or the drawn list's rectangle published as the claims are, would
+  remove it; it wants a round on the input latency with a menu open, which
+  `pace.py` (a menu shut) does not measure.
 - **HDR's encode pass samples the whole window's image into the window's
   rectangle** when the swapchain image is larger than the window (a resize
   drag on Wayland's viewport or X11's scaling): the encode framebuffer and
@@ -80,6 +89,13 @@ Each is written with its reproduction and wants the account that files it.
 
 ## Checks that can be run here and have not been
 
+- **A native Windows `abidump` for the Direct3D 12 baselines.** The sweep's
+  Windows trees are cross builds, which skip the layout dump, so
+  `tools/abi/fenestal-1-d3d12*.abi` is checked only by a native build's
+  `abidump`; CI's macOS job is native and checks the Metal sets, but no job
+  on a Windows host does. The laptop can, through its agent
+  (`round --stage` carries the tree). The same run reads the baseline's
+  first diff once, which `docs/api-1.0-plan.md` §7 asks for.
 - **Wayland's wheel rule** (`ptr_axis_discrete()`: a notch's count less the
   smooth parts already delivered, so a smooth-only wheel scrolls and a hi-res
   one is not counted twice): the testbed's `EV scroll` echo against a hi-res

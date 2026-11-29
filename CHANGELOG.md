@@ -262,9 +262,10 @@ experimental in the header: no panel has shown it yet.
   light by `FnlFrame::color.sdr_scale`, so they are no longer too dark on
   an scRGB output.
 
-- **Windows builds without LTO.** The static archive is made of the objects
-  themselves, and MSVC's `/GL` objects link only with the same `cl`; the DLL
-  is slower for it.
+- **The MSVC tree builds without LTO**, as the clang-mingw one does. The
+  static archive is made of the objects themselves: MSVC's `/GL` objects link
+  only with the same `cl`, and lld's MinGW driver, whose partial link is
+  binutils' ld, cannot run LLVM's LTO. The DLL is slower for it.
 
 - **The ABI check covers the Metal and Direct3D 12 interop structs.**
   `tools/abidump` now dumps `FnlMetalGpu`, `FnlMetalSceneLayout`,
@@ -606,8 +607,6 @@ experimental in the header: no panel has shown it yet.
   every backend this library drives is the system's own. The function stays
   for the 1.x ABI and returns "".
 
-## 0.9.0
-
 - `FnlWindowDesc` and `fnl_window_create()`: the door to a second window on the
   same host. `fnl_init()` is unchanged and still gives a program the host and
   its first window together; the descriptor is the per-window half of
@@ -632,11 +631,12 @@ experimental in the header: no panel has shown it yet.
   any the run created, and `fnl_stop()` joins them all. A window closed during a
   run is torn down but not freed -- it is the caller's to give back with
   `fnl_shutdown()`, which is also where the host goes with its last.
-  `FnlWindowDesc::x_pt`/`y_pt` place the window on X11 and Win32. A second
-  window opens on X11 and Win32; Wayland, KMS and Cocoa refuse one -- the
-  seat's input between two, a second output on the one card, and a second
-  macOS window, none of them built or proven here. The ABI
-  baseline gains the struct and the function; nothing existing moves.
+  `FnlWindowDesc::x_pt`/`y_pt` place the window on X11, Win32 and Cocoa. A
+  second window opens on all five backends: KMS's on a free output with the
+  pointer routed between windows, Wayland's on the one display with the
+  seat's input routed by enter and leave, Cocoa's on the one NSApplication
+  (DESIGN *A second window*). The ABI baseline gains the struct and the
+  function; nothing existing moves.
   **`fnl_request_gpu()` is refused while a second window is open**, with one
   line in the log: a move rebuilds the device, and on Vulkan the device is
   every window's now -- one `VkInstance` and one `VkDevice` for the host, a
@@ -666,7 +666,8 @@ experimental in the header: no panel has shown it yet.
   `fnl_set_antialias()`, like the other modes; every renderer draws
   it (`FnlRendererVtbl::temporal_upscale`), and where one has not got it the
   call leaves the window at `FNL_AA_NONE` with an `FNL_EVENT_ANTIALIAS`, as a device that cannot
-  draw FSAA already does. `--antialias=taau` is the testbed's way in.
+  draw FSAA already does. The titlebar's antialiasing box is the testbed's
+  way in.
 
 - `fnl_overlay_rect_blend()`, `fnl_overlay_rect_round()`, `fnl_overlay_circle()`
   and `fnl_overlay_gradient()`: the shapes a UI is made of beyond the
@@ -723,8 +724,8 @@ experimental in the header: no panel has shown it yet.
   (`on_overlay`, `on_gpu_created`, or a `fnl_post()`). One format, RGBA8 and
   not premultiplied, drawn scaled into the rectangle it is given. A renderer
   with no image path refuses the create rather than drawing nothing, and
-  `fnl_image_supported()` answers first; all four -- Vulkan, OpenGL,
-  Direct3D 12 and Metal -- have one. `examples/image.c` is the worked case.
+  `fnl_image_supported()` answers first; all three -- Vulkan, Direct3D 12
+  and Metal -- have one. `examples/image.c` is the worked case.
 - `fnl_start()`, `fnl_pump()` and `fnl_stop()`: `fnl_run()` in three, for a
   caller that has an event loop of its own -- a toolkit's, an engine's, a
   program that already pumps something. `fnl_pump()` is one turn and its block
@@ -810,6 +811,33 @@ experimental in the header: no panel has shown it yet.
   not CMake's: `PKG_CONFIG_PATH=<build dir> pkg-config --cflags --libs
   fenestal`. Nothing is installed.
 - The ABI baseline follows the descriptor's two new fields.
+- **`fnl_fps()` moves every 333 ms, over the last second.** A window of
+  0.2 s held a dozen frames at 60 Hz, so the figure stepped by five; read
+  over the last three windows of 333 ms it moves three times a second and
+  steps by one. The cost figures are published with it, so the three move
+  in one re-record, and `fnl_set_cost_sampling()` and a window at rest are
+  unchanged: the count still stops, and the span starts again where a rest,
+  a resume or a move does.
+- **The metrics panel's Max row is the rate the render thread allows**, from
+  what a frame's whole turn costs the thread rather than from the fragment
+  of it the CPU row spans: flat out it reads what is drawn (1.02 to 1.07
+  times it, measured on this desktop's X11 with the RX 590) where it read
+  1.4 times that, and under vsync it reads the thread's rate above the
+  display's. The panel's frame rate is the header's, a second's worth, and
+  its two columns say under them that they are shares of one core and of
+  one thread: several busy threads take the process's CPU past 100 %.
+- **The metrics panel's CPU row on Windows is measured over a second**, not
+  the half-second sample: `GetProcessTimes()` counts in 15.6 ms ticks, so
+  the share stepped by some 3 % and now steps by 1.6.
+- **`fnl_init()`'s refusals reach the caller's log sink.** The sink is
+  installed before the header's version is judged, so a refused descriptor is
+  reported through `FnlInitDesc::log` and not only on stderr.
+- **A titlebar double-click is counted as the library counts clicks**: the
+  two presses within its double-click time and its drag slop, so two clicks
+  at opposite ends of the bar no longer maximize the window.
+
+## 0.9.0
+
 - Cocoa: a window closed and another opened in the same process no longer
   crashes on the exit event AppKit still owed the old window's tracking
   area; the area is removed before the window goes, and the view's
@@ -997,24 +1025,6 @@ experimental in the header: no panel has shown it yet.
   than the frame's GPU time by the frame rate, so a still window no
   longer reads as busy, and a CPU reading the system refuses no longer
   makes the next one read 99999.9 %.
-- **`fnl_fps()` moves every 333 ms, over the last second.** A window of
-  0.2 s held a dozen frames at 60 Hz, so the figure stepped by five; read
-  over the last three windows of 333 ms it moves three times a second and
-  steps by one. The cost figures are published with it, so the three move
-  in one re-record, and `fnl_set_cost_sampling()` and a window at rest are
-  unchanged: the count still stops, and the span starts again where a rest,
-  a resume or a move does.
-- **The metrics panel's Max row is the rate the render thread allows**, from
-  what a frame's whole turn costs the thread rather than from the fragment
-  of it the CPU row spans: flat out it reads what is drawn (1.02 to 1.07
-  times it, measured on this desktop's X11 with the RX 590) where it read
-  1.4 times that, and under vsync it reads the thread's rate above the
-  display's. The panel's frame rate is the header's, a second's worth, and
-  its two columns say under them that they are shares of one core and of
-  one thread: several busy threads take the process's CPU past 100 %.
-- **The metrics panel's CPU row on Windows is measured over a second**, not
-  the half-second sample: `GetProcessTimes()` counts in 15.6 ms ticks, so
-  the share stepped by some 3 % and now steps by 1.6.
 - OpenGL on X11 keeps up with a drag of the border under a window
   manager: the frame at a new size is shown before the manager is told
   it is there, where it was told as the frame was handed over, and the

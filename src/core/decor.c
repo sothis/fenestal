@@ -314,7 +314,13 @@ void deco_press(App *a, double px, double py, uint32_t time_ms)
 		return;
 
 	Edge edge;
-	switch (deco_hit(a, px, py, &edge)) {
+	const Zone z = deco_hit(a, px, py, &edge);
+	/* A press anywhere but the bar ends a double click's run: two presses
+	 * with another between them are not a pair, and a button or the content
+	 * is no half of one. */
+	if (z != ZONE_TITLEBAR)
+		a->last_titlebar_click_ms = 0;
+	switch (z) {
 	case ZONE_BUTTON_CLOSE:
 		app_close_requested(a);
 		break;
@@ -338,8 +344,12 @@ void deco_press(App *a, double px, double py, uint32_t time_ms)
 		 * of what reserving or claiming a rectangle buys. */
 		break;
 	case ZONE_TITLEBAR:
+		/* A double click, as FnlButtonEvent::clicks counts one: within the
+		 * interval and within DECO_DRAG_SLOP of the press before it. */
 		if (a->last_titlebar_click_ms &&
-			time_ms - a->last_titlebar_click_ms <= DECO_DBLCLICK_MS) {
+			time_ms - a->last_titlebar_click_ms <= DECO_DBLCLICK_MS &&
+			fabs(px - a->titlebar_press_x) <= DECO_DRAG_SLOP &&
+			fabs(py - a->titlebar_press_y) <= DECO_DRAG_SLOP) {
 			a->last_titlebar_click_ms = 0;
 			a->titlebar_armed = false;
 			BACKEND(a)->set_maximized(a, !a->is_maximized);

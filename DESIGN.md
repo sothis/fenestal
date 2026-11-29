@@ -883,8 +883,9 @@ diagnostics print and the diagnostic variables.
 What 1.0 freezes, and the decisions behind it:
 
 - **Growth.** A struct a caller fills grows by appending behind `size`
-  (`FnlInitDesc`, `FnlWindowDesc`, `FnlCallbacks`, `FnlVulkanSetup`) or
-  `stride`. A field *in the tail padding* is not an append: an older caller
+  (`FnlInitDesc`, `FnlWindowDesc`, `FnlCallbacks`, `FnlVulkanSetup`,
+  `FnlFrameStats`) or `stride` (`FnlFrameSample`, `FnlFrameShown`). A field
+  *in the tail padding* is not an append: an older caller
   leaves that byte indeterminate and the library copies `size` bytes, so the
   new field would read garbage. `tools/abi/check.cmake` refuses it. `FnlEvent`
   is caller storage and never grows; a new payload fits the union or is
@@ -2492,8 +2493,9 @@ nothing else has to agree with looks like a safe exception and is not:
 
 ### The size field, and what it has to check
 
-`FnlInitDesc` and `FnlCallbacks` each begin with their own `sizeof`, which is
-the whole ABI story for the shared build: an older caller passes a smaller
+`FnlInitDesc`, `FnlWindowDesc`, `FnlCallbacks`, `FnlVulkanSetup` and
+`FnlFrameStats` each begin with their own `sizeof`, which is the whole ABI
+story for the shared build: an older caller passes a smaller
 struct, the library reads only the fields that existed then and defaults the
 rest, and a size it does not recognise is refused rather than read off the end
 of the caller's object.
@@ -3996,9 +3998,9 @@ handed the app it runs for, and the 16 that take none are the ones with no
 window in them at all (the version, the result and error strings, the log
 level, the font notice and licence, the key names, the font and text metrics,
 `fnl_image_destroy()`). What was missing is not a handle. It is the
-*other* half of the object: `FnlApp` is today the window and the process at
+*other* half of the object: `FnlApp` was then the window and the process at
 once — one window-server connection, one pump, one set of signal handlers, one
-device, one GPU ranking — so a second window is a second `fnl_init()` and a
+device, one GPU ranking — so a second window was a second `fnl_init()` and a
 second connection with the process's unchanged rights.
 
 **The split is host and window.** Both halves already exist, mixed together in
@@ -4010,7 +4012,7 @@ not to invent them.
   message queue, `NSApplication` and its run loop), the registry of windows,
   the signal handlers, the log level, and the entries that are about the program
   rather than a window — `fnl_run()`, `fnl_pump()`, `fnl_stop()`.
-- **`FnlApp`** — one window: everything it has today that is about *this*
+- **`FnlApp`** — one window: everything it had then that is about *this*
   window, which is nearly everything the frame touches (below).
 
 `fnl_init()` keeps its meaning as **host and first window**, so no caller, no
@@ -4722,8 +4724,9 @@ a queued event (`app_event()`), `fnl_invalidate()`, the output, the hovered
 button and the reticle now do too. The period (`pace_period()`, or 1/60 s
 where none is known) is the fallback for a change that signals nothing, or
 one signalled between the decision and the wait: either waits as long as it
-did for the next present. A loop at rest is one lock and a compare a period,
-and no frame drawn or presented.
+did for the next present. A loop at rest waits on one lock and a compare a
+period; the turn it wakes runs the published state and the rest check, and
+draws and presents nothing.
 
 **The frame that answers is drawn at once.** No spacing and no late-latch
 hold: the swapchain's queue is empty, so it is shown at the next refresh

@@ -364,7 +364,7 @@ void fnl_image_destroy(FnlImage *img)
 			*pp = img->next;
 			break;
 		}
-	if (img->gpu && RENDERER(a)->image_free)
+	if (img->gpu && a->renderer && RENDERER(a)->image_free)
 		RENDERER(a)->image_free(a, img);
 	free(img->pixels);
 	free(img);

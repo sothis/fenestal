@@ -97,8 +97,9 @@ refused() {
 
 # Whether Ubuntu's aarch64 cross gcc is here, for the ARM Linux tree: g++
 # as well, for the public headers' C++ check. The sweep builds that tree
-# where it is and says it skipped it where it is not -- the one tree whose
-# compiler a machine that builds the rest may lack.
+# where it is and says it skipped it where it is not -- a compiler a machine
+# that builds the rest may lack, as the linux tree's clang variant may lack
+# its own.
 have_arm64() {
     command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 &&
         command -v aarch64-linux-gnu-g++ >/dev/null 2>&1
@@ -601,6 +602,13 @@ if [ $# -eq 0 ]; then
                ucrt_is_clang; then
                 printf '\n==> win64 analyzer skipped: the UCRT compiler'
                 printf ' is clang\n'
+                continue
+            fi
+            # The clang tree is the release one compiled by clang: a host
+            # without one skips it rather than failing the sweep.
+            if [ "$variant" = clang ] && ! find_clang >/dev/null 2>&1; then
+                printf '\n==> %s clang skipped: no clang' "$target"
+                printf ' (clang-21 or FNL_CLANG)\n'
                 continue
             fi
             printf '\n==> %s %s\n' "$target" "$variant"

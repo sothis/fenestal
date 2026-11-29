@@ -37,8 +37,14 @@
 #define FUNC(name, ret, params)                                                \
 	_Static_assert(_Generic(&name, ret(*) params : 1, default : 0),            \
 				   #name " changed its prototype")
+/* A typedef itself, for one a public field is declared with: FIELD sees the
+ * typedef's name and would not notice what it expands to. */
+#define TYPEDEF(name, ty)                                                      \
+	_Static_assert(_Generic((name)0, ty : 1, default : 0),                     \
+				   #name " changed type")
 
 /* fenestal.h */
+TYPEDEF(FnlLogFn, void (*)(void *, FnlLogLevel, const char *));
 FIELD(FnlOutputColor, space, FnlColorSpace);
 FIELD(FnlOutputColor, sdr_scale, float);
 FIELD(FnlOutputColor, peak, float);

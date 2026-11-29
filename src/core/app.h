@@ -1482,7 +1482,10 @@ struct FnlApp {
 	 * mutexes and the condition variable have been made, so that teardown --
 	 * which is also fnl_init()'s failure path -- knows whether there is
 	 * anything to join or destroy. */
-	bool render_thread_started;
+	/* Atomic: the interop getters that ask app_renderer_state_ours() may be
+	 * called from any thread, while the main thread sets this around
+	 * fnl_start() and fnl_stop(). */
+	FnlAtomicBool render_thread_started;
 	bool sync_ready;
 	FnlThread render_thread;
 

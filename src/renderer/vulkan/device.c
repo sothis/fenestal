@@ -373,10 +373,20 @@ static FnlResult make_instance_locked(App *a, struct VkHost *g)
 	 * again: joined first, so the two never load it at once. A move across
 	 * drivers asks the drivers directly and has no use for it. */
 	InstanceExts warmed = prewarm_take(!a->gpu_cross);
-	FNL_TRY(vk_load_global());
+	/* Every return between here and the extensions' use frees what the
+	 * prewarm took: the slot it came from is cleared, so nothing else will. */
+	const FnlResult load_rc = vk_load_global();
+	if (load_rc < 0) {
+		free(warmed.props);
+		return load_rc;
+	}
 
 	FnlVulkanSetup setup;
-	FNL_TRY(setup_read(a, &setup));
+	const FnlResult setup_rc = setup_read(a, &setup);
+	if (setup_rc < 0) {
+		free(warmed.props);
+		return setup_rc;
+	}
 	/* The highest version the loader has, up to 1.4, unless the scene named
 	 * one: a loader with no vkEnumerateInstanceVersion is a 1.0 one, and
 	 * the entry is fetched by name since it is optional. A named version the
@@ -398,7 +408,8 @@ static FnlResult make_instance_locked(App *a, struct VkHost *g)
 	if (!api_version)
 		api_version = loader_version < latest_version ? loader_version
 													  : latest_version;
-	else if (api_version > loader_version)
+	else if (api_version > loader_version) {
+		free(warmed.props);
 		return fnl_fail(FNL_ERR_UNSUPPORTED,
 						"the scene's Vulkan setup asks for version %u.%u, "
 						"the loader has %u.%u",
@@ -406,6 +417,7 @@ static FnlResult make_instance_locked(App *a, struct VkHost *g)
 						VK_API_VERSION_MINOR(api_version),
 						VK_API_VERSION_MAJOR(loader_version),
 						VK_API_VERSION_MINOR(loader_version));
+	}
 	g->api_version = api_version;
 	/* The program's name (FnlInitDesc::app_name) and the library as the
 	 * engine: a driver matches its application profiles against these

@@ -228,5 +228,12 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("%d record(s)\n", wrote);
+	/* A record and then a failed exit -- a sanitizer report at the end, a
+	 * rejected shutdown -- is no successful run, however complete the
+	 * record reads. */
+	if (pr.rc != 0) {
+		fprintf(stderr, "bench: the program exited %d\n", pr.rc);
+		return 1;
+	}
 	return 0;
 }

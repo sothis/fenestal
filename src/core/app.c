@@ -198,8 +198,9 @@ void app_render_window_set(App *a)
 	render_window = a;
 }
 
-/* render_thread_started is the main thread's own, written there alone, so
- * reading it is no race on the one thread that asks. */
+/* render_thread_started is read atomically: the getters that ask this may be
+ * called from any thread, and the main thread sets the flag around
+ * fnl_start() and fnl_stop(). */
 bool app_renderer_state_ours(const App *a)
 {
 	if (this_thread == APP_THREAD_RENDER)
@@ -209,7 +210,8 @@ bool app_renderer_state_ours(const App *a)
 	 * window and after fnl_stop() has joined it: no render thread draws it, so
 	 * its state is this thread's. A window the main thread does not own has a
 	 * render thread running it, which is not this one. */
-	return this_thread == APP_THREAD_MAIN && !a->render_thread_started;
+	return this_thread == APP_THREAD_MAIN &&
+		   !fnl_atomic_load_bool(&a->render_thread_started);
 }
 
 /* ---- teardown ------------------------------------------------------------ */
@@ -217,14 +219,14 @@ bool app_renderer_state_ours(const App *a)
 /* Ask the render thread to finish and wait for it. */
 static void render_thread_stop(App *a)
 {
-	if (!a->render_thread_started)
+	if (!fnl_atomic_load_bool(&a->render_thread_started))
 		return;
 	fnl_mutex_lock(&a->lock);
 	a->quit = true;
 	fnl_cond_signal(&a->cond);
 	fnl_mutex_unlock(&a->lock);
 	fnl_thread_join(a->render_thread);
-	a->render_thread_started = false;
+	fnl_atomic_store_bool(&a->render_thread_started, false);
 	/* A move under way is waited for to its end: stopped halfway it would
 	 * leave the GPU with no driver. */
 	app_gpu_driver_join(a);
@@ -715,10 +717,15 @@ void app_publish_output(App *a, const char *name, int w_pt, int h_pt)
 	a->out_w_pt = w_pt;
 	a->out_h_pt = h_pt;
 
-	if (a->want_out_w_pt == w_pt && a->want_out_h_pt == h_pt &&
-		(!name || !strcmp(a->want_output, name)))
-		return;
+	/* The compare under the lock the fields are written under: an [any]
+	 * getter reads them there, and the fast path is not this thread's
+	 * alone to take. */
 	fnl_mutex_lock(&a->lock);
+	if (a->want_out_w_pt == w_pt && a->want_out_h_pt == h_pt &&
+		(!name || !strcmp(a->want_output, name))) {
+		fnl_mutex_unlock(&a->lock);
+		return;
+	}
 	a->want_out_w_pt = w_pt;
 	a->want_out_h_pt = h_pt;
 	if (name)
@@ -1351,6 +1358,14 @@ bool app_name_has(const char *name, const char *part)
 	return has_part(bare, part);
 }
 
+/* No entry returns FNL_ERR_DEVICE_LOST (fenestal.h): a device lost while a
+ * renderer was being built is no device this build, and fnl_last_error()
+ * still carries the renderer's own account of what happened. */
+static FnlResult built_result(FnlResult rc)
+{
+	return rc == FNL_ERR_DEVICE_LOST ? FNL_ERR_NO_DEVICE : rc;
+}
+
 /* One renderer, built whole on the open window or not at all: a failure
  * tears down what it built, as app_teardown() would, and leaves App with no
  * renderer, so the next one starts from where this one did. */
@@ -1367,7 +1382,7 @@ static FnlResult renderer_build(App *a, const FnlRendererVtbl *g,
 	a->build_ms[0] = (now_seconds() - t) * 1e3;
 	if (rc < 0) {
 		a->renderer = NULL;
-		return rc;
+		return built_result(rc);
 	}
 	a->renderer_ready = true;
 	t                 = now_seconds();
@@ -1386,7 +1401,7 @@ static FnlResult renderer_build(App *a, const FnlRendererVtbl *g,
 		a->renderer_ready = false;
 		a->renderer       = NULL;
 	}
-	return rc;
+	return built_result(rc);
 }
 
 /* The renderer drawing, torn down as app_teardown() does. */
@@ -3937,7 +3952,7 @@ static FnlResult window_start(App *a)
 		a->in_run = false;
 		return fnl_fail(FNL_ERR_SYSTEM, "could not start the render thread");
 	}
-	a->render_thread_started = true;
+	fnl_atomic_store_bool(&a->render_thread_started, true);
 	return FNL_OK;
 }
 
