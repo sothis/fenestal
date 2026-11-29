@@ -5159,6 +5159,23 @@ server. On is
 vsynced unless `--no-vsync`. Off asks for the fastest mode the surface
 offers — `MAILBOX`, which does not tear, or `IMMEDIATE` — and keeps it.
 
+**On is FIFO, except where the window server invites frames.** There
+(Wayland) every vsynced frame already waits for `wl_surface.frame` (*Frame
+pacing and the off-screen skip*), so the invitation is the throttle, and on
+is `MAILBOX` where the surface offers it: it does not tear, and the frame
+the compositor takes is the newest. FIFO there is a second throttle, the
+compositor's `wp_fifo_v1` barrier, and the loop can only be as fast as the
+slower of the two. Measured 2026-11-29 on KWin 6.8.3, Mesa 26.3.1 RADV, three
+outputs (99.98, 74.78 and 59.95 Hz): on the 74.78 Hz one the barrier was
+released every 51 ms, and with it the invitations, so `fenestal-dev pace
+--draw` drew 17 to 19 fps (`pace` 55 ms) and vkcube's FIFO 19 to 20, while
+the same window under `MESA_VK_WSI_PRESENT_MODE=mailbox` drew 75.0 (`pace`
+13.0 ms, `miss 0/38`); every `wp_presentation_feedback` there came back
+`discarded`, on the other two outputs `presented`, and FIFO drew their full
+rate. A compositor that never invites still waits `FRAME_WAIT_S` a frame,
+so `MAILBOX` there is no flat-out loop. Every other backend keeps FIFO: its
+present is the throttle.
+
 **The cap.** Without vsync nothing paces the loop, and a window that draws a
 frame in a tenth of a millisecond would present ten thousand a second and
 keep a core and a GPU busy for nothing a display can show. So a frame drawn
