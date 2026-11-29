@@ -4376,9 +4376,9 @@ times a second.
 
 On Wayland the render thread paces on `wl_surface.frame` instead, which belongs
 to the surface and survives a rebuild. Every vsynced frame waits for the
-invitation, not just the rebuilt ones — pacing only rebuilds leaves the frames
-between them blocking in the FIFO acquire, which costs a resize step two
-refreshes instead of one. In a tearing mode only the rebuild is paced.
+invitation, not just the rebuilt ones — there the invitation is the throttle,
+and a frame that skipped it would present as fast as it was drawn, the
+compositor taking the newest. In a tearing mode only the rebuild is paced.
 
 An invitation that never arrives is waited out for `FRAME_WAIT_S` and then the
 frame is **skipped** rather than drawn anyway: a compositor stops inviting
@@ -4908,7 +4908,8 @@ answering the compositor and goes out at once.
 
 **The quantising is the compositor's, though, and not every one keeps it.**
 weston holding a late commit for a FIFO barrier or a commit time -- as it
-does for NVIDIA's WSI, which uses both -- answers it a little late instead:
+does for NVIDIA's WSI, which uses both, and as a Wayland surface without
+`MAILBOX` to take still does -- answers it a little late instead:
 on schenker's GTX 1050 Ti (580.178.04, 2026-10-19), with `WAYLAND_DEBUG`
 beside `wp_presentation`'s own times, the screen's gaps stayed 16.7 and
 33.3 ms while the invitations' slid, 17.3, 18, 20, and 24 to 27 for a
@@ -5111,7 +5112,7 @@ and NVIDIA's Vulkan at 16.6 ms with holds of 6 to 12 --
 Intel's Vulkan on its own panel had learnt no period at all before, hold
 0; GNOME's X11 Vulkan at 16.6; aspire's Windows, D3D12 and Vulkan on both
 GPUs, the same as before the change; lavapipe on thinkpad's Xorg still
-held to 60. The console's own dip every 21 s (below the library, TODO)
+held to 60. The console's own dip every 21 s (below the library)
 now costs frames of 17.8 to 18.5 ms rather than 21 to 25: the controller
 backs off from a period it knows.
 
@@ -5708,7 +5709,7 @@ panel, and is clean where it does; the subsurface misses none and costs 4 to
 11 ms on every frame. Presenting into a subsurface from the start would pay
 that on every frame of every window to save a rare miss that only a GPU
 across PRIME shows, and the library does not yet know which GPU drives the
-panel. GNOME is the one compositor of the two not measured so (TODO.md).
+panel. GNOME is the one compositor of the two not measured so.
 
 **The list is the pick's, and the index is its order.** Each renderer's
 pick already walks every device it could draw on and logs a line per device
@@ -6415,11 +6416,12 @@ The figure is the frame's cost, 1000 / the larger of the GPU's
 milliseconds (the renderers' timestamps) and the CPU's (the render
 thread's CPU time, *What a frame costs, compared*), which the library
 keeps at every frame for `fnl_frame_gpu_ms()` anyway.
-Counting presents was the alternative: it needs vsync off, which tears for
-the length of the calibration, and on KMS's copy path it counts the copy
-as much as the GPU. The cost needs neither and is the program's own scene
-at the window's size; it reads a GPU kept at low clocks by a light scene
-as slower than it could be, which for that scene it is.
+Counting presents was the alternative: it needs vsync off, which tears on
+a surface that offers no `MAILBOX` for the length of the calibration, and
+on KMS's copy path it counts the copy as much as the GPU. The cost needs
+neither and is the program's own scene at the window's size; it reads a
+GPU kept at low clocks by a light scene as slower than it could be, which
+for that scene it is.
 
 The figures are kept per program and backend, in the user's cache
 (`$XDG_CACHE_HOME/fenestal/gpu-rank-<program>-<backend>.txt`, under
@@ -8219,7 +8221,7 @@ reaches, and when the four do not add up to the table or nothing was compared
 at all: a check that compared nothing has not passed. On the six-rung bake —
 the one before 175% joined the ladder — it reads `29178 cells: 21666
 compared, 96 blank, 7416 absent by design, 0 failed`, and the seventh rung is
-owed a re-read (`TODO.md`). A check of its own walks the code point index —
+owed a re-read. A check of its own walks the code point index —
 which another check
 holds to the face — and fails if a code point face 0 maps has neither a cell
 of its own nor one its size borrows, the substitution these sets exist to
@@ -8397,7 +8399,7 @@ from `TEXT_BODY`.
   rest of what Ubuntu Sans Mono holds, Latin Ext-B, polytonic Greek and the
   box-drawing and braille blocks included. Its 1,621 code points at every rung
   of the ladder are most of the raw atlas (19.18 MB with the six rungs this
-  was measured at; the seventh is owed a re-measure, `TODO.md`).
+  was measured at; the seventh is owed a re-measure).
 * `TEXT_UI` is baked for U+0000–017F, U+2000–218F and U+FFFD only — Latin,
   punctuation and the replacement character — and **borrows the rest**. Beside
   the calibration panel's own English, the one string the library sets in it
@@ -8577,7 +8579,7 @@ the machine does, so the minute itself is not in any window -- and 60 fps
 on either side, with no rebuild, nothing logged, and weston's picture
 after it the window whole. weston restores its outputs and goes on
 sending frame callbacks; the library is told nothing and needs nothing.
-A device that can be lost is still owed (`TODO.md`).
+A device that can be lost is still owed.
 
 **On schenker weston scans the window out, and a client drawing flat out
 waits for it.** `fenestal-pace --draw --no-vsync`, release, 1280x720 on
@@ -8920,7 +8922,7 @@ alone first (`tools/probe/wsidrag.c`, `WSIDRAG_RATE=60`), sizes that
 reached the screen with a frame of their own, a second, on aspire's and
 schenker's NVIDIA GPUs: 24 and 35 rebuilding at each configure, as the
 library did; 44 and 56 rebuilding only when an acquire or a present says
-out of date, at `currentExtent`, the alternative `TODO.md` named; 56 and
+out of date, at `currentExtent`, the alternative then named; 56 and
 53 holding each size until a frame at the last had been presented, and
 Intel's GPU 59 and 57 so, against 59. Held, then: `size_give()` keeps
 the latest geometry asked for until the frame last presented is at the
@@ -10080,7 +10082,7 @@ the sweep through the help panel's heading. Rows the GPU wrote and the
 display has not seen are what a scanout image rendered through the
 last-level cache, which the display engine does not snoop, would give;
 that is the driver's to choose, not the library's, and it is owed to
-Mesa (`TODO.md`). None of this is NVK's, whose frames under Xorg read
+Mesa. None of this is NVK's, whose frames under Xorg read
 clean off the scanout in twelve grabs.
 
 **The stray rows were the grab's.** `kms_grab.py` decoded the
@@ -10439,7 +10441,7 @@ present 3 and 10 of them: the window has a newer size by the time the
 frame built for the last one reaches the present. That reading is the
 frame lines' — the turns are there and the presents are not — and has not
 been confirmed at the call; the Intel devices, which present what they
-have, are at 24 and 28. `TODO.md` has it. The round on that build, with
+have, are at 24 and 28. The round on that build, with
 captures: Wayland 56, X11 74, the two guests 69 each and the two laptops 66
 each, none failed;
 AddressSanitizer and ThreadSanitizer on the two native targets, 53 and 74
@@ -10600,7 +10602,7 @@ draws 490 a second under IMMEDIATE and 900 under Direct3D 12. The surface
 offers FIFO, FIFO_RELAXED, MAILBOX, IMMEDIATE and FIFO_LATEST_READY, and
 vsync off takes MAILBOX where it is offered, because it does not tear
 (`choose_present_modes()`). aspire's GTX 960M on the same driver drew 683
-under MAILBOX, so the cap is not the driver's everywhere (`TODO.md`).
+under MAILBOX, so the cap is not the driver's everywhere.
 
 Not NVIDIA's present-method setting either (2026-11-01, both laptops,
 driver 582.78, branch r582_73, read through NVAPI's driver settings).
@@ -11352,7 +11354,7 @@ the next round met three. Those three have no entry: each innermost frame is
 inlined, and GCC's symbolizer (libbacktrace) names no inlined frame in those
 libraries with the debug info installed, where binutils' `addr2line` names them
 all from the same files -- so a key on the function would match nothing, and one
-on the library would hide our own (TODO.md). The layer's info is large (708 MB
+on the library would hide our own. The layer's info is large (708 MB
 on Arch, libgallium's 366 MB), and a stick's persistent space, 3.5 GB free,
 holds it.
 

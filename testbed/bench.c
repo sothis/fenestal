@@ -1147,13 +1147,17 @@ static bool run_once(const FnlInitDesc *base, const FnlCallbacks *scene,
 	{
 		const bool vsync = bench_opt_bool(c, OPT_VSYNC);
 		const char *pm = r->present_mode;
-		const bool says_off = strstr(pm, "IMMEDIATE") ||
-							  strstr(pm, "MAILBOX") || strstr(pm, "off") ||
-							  strstr(pm, "interval 0");
-		if (!vsync && !says_off)
+		const bool tears = strstr(pm, "IMMEDIATE") ||
+						   strstr(pm, "interval 0") || strstr(pm, "sync off");
+		/* MAILBOX answers both questions: vsync off where the surface
+		 * offers it, and vsync on where the window server invites frames
+		 * (DESIGN *Vsync and present modes*). As a mode it waits for the
+		 * display neither way, so neither run is noted for it. */
+		const bool mailbox = strstr(pm, "MAILBOX") != NULL;
+		if (!vsync && !mailbox && !tears)
 			note("vsync was asked off and the present mode is still "
 				 "synchronised");
-		else if (vsync && says_off)
+		else if (vsync && tears)
 			note("vsync was asked on and the present mode is not "
 				 "synchronised");
 	}

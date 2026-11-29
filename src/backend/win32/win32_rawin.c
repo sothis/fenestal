@@ -196,9 +196,14 @@ static void rawin_take(struct RawIn *r, HRAWINPUT h)
 	}
 	fnl_mutex_unlock(&r->lock);
 	/* No window is capturing: nothing to hand the report to, and the record
-	 * ring keeps it for the timing alone. */
-	if (post && to)
-		PostMessageW(to, FNL_WM_RAW, 0, 0);
+	 * ring keeps it for the timing alone. A post the queue refused leaves
+	 * the flag unset, or no later report would announce the ring and a
+	 * captured pointer would stop where the refusal came. */
+	if (post && to && !PostMessageW(to, FNL_WM_RAW, 0, 0)) {
+		fnl_mutex_lock(&r->lock);
+		r->posted = false;
+		fnl_mutex_unlock(&r->lock);
+	}
 }
 
 static LRESULT CALLBACK rawin_proc(HWND hwnd, UINT msg, WPARAM wp,

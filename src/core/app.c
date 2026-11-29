@@ -714,9 +714,6 @@ void app_post_focus(App *a, bool focused)
  * points. A NULL name leaves the one last published standing. */
 void app_publish_output(App *a, const char *name, int w_pt, int h_pt)
 {
-	a->out_w_pt = w_pt;
-	a->out_h_pt = h_pt;
-
 	/* The compare under the lock the fields are written under: an [any]
 	 * getter reads them there, and the fast path is not this thread's
 	 * alone to take. */

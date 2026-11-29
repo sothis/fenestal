@@ -2,7 +2,7 @@
 
 What each release changed for a program that uses Fenestal. `DESIGN.md` is
 why; `fenestal.h` is the API, and its *stability* block says what is
-promised: before 1.0, nothing between minor releases.
+promised: from 1.0, only additions within a major release.
 
 ## 1.0.0
 
@@ -276,9 +276,8 @@ experimental in the header: no panel has shown it yet.
 
 - **Win32: the process's raw mouse registration is the host's.** With
   several windows, a second window's open no longer points the one
-  registration away from the first window's capture, the wheel's raw echo
-  under wine follows the window in front as the focus moves, and the
-  program's own registration is put back when no window wants it.
+  registration away from the first window's capture, and the program's own
+  registration is put back when no window wants it.
 
 - **Cocoa: every request-drain entry holds an autorelease pool**, and so
   does `wake_cb()`'s drain loop for each window it serves. The drain runs
@@ -741,7 +740,8 @@ experimental in the header: no panel has shown it yet.
   and the overlay draws the count.
 - `FnlInitDesc::no_titlebar_controls`: which of the library's own titlebar
   controls to leave out, as `FNL_TITLEBAR_*` bits (antialiasing, the render
-  scale, the output box, the GPU box, the size or mode drop-down). A program
+  scale, the output box, the GPU box, the size or mode drop-down, the vsync
+  box). A program
   with settings of its own was replacing the whole bar -- and losing the
   buttons with it -- to be rid of an FSAA checkbox. The buttons, the drag
   strip and the resize edges stay whatever it says, and the floor follows what
@@ -1841,7 +1841,7 @@ one.
 - `libfenestal.a` exports the API and nothing else. It is one partially
   linked object, LTO-optimised with gcc, so a program can define its own
   `app_event` or `create_swapchain` without colliding with ours.
-- The shared object's symbols are versioned `FENESTAL_1.0`; its file is
+- The shared object's symbols are versioned `FENESTAL_1_0`; its file is
   `libfenestal.so.1.0.0`, its soname still `libfenestal.so.1`.
 - `fnl_run()` called off the thread that called `fnl_init()` returns
   `FNL_ERR_INVALID_ARGUMENT`; `fnl_shutdown()` called from a callback logs a

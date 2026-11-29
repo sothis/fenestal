@@ -7,7 +7,7 @@
 /* A frame presented through Mesa's Vulkan WSI on weston, timed against
  * the GPU's runtime PM, with nothing of fenestal in it: whose the frames
  * are that a weston round on NVK leaves unpresented until the GPU resumes
- * (DESIGN *The startup inventory*, TODO). One window, FIFO, each frame a
+ * (DESIGN *The startup inventory*). One window, FIFO, each frame a
  * vkCmdClearColorImage; a round idles `idle` seconds, presents one frame
  * and watches it for `watch` seconds, logging on one clock (ms since the
  * round began, its idle included)

@@ -6,7 +6,8 @@
 
 /* What the KMS copy path would cost with the frame drawn on another GPU
  * than the one driving the display, with nothing of fenestal in it: the
- * question of FNL_GPU=nvidia on the KMS backend (TODO), where the display
+ * question of FNL_GPU=nvidia on the KMS backend (DESIGN *KMS: no window
+ * server*), where the display
  * belongs to the Intel GPU and the frames would be read back from the
  * NVIDIA one and written into the Intel side's dumb buffer, as
  * kms_present_pixels() writes lavapipe's. For each host-visible memory

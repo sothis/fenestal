@@ -620,7 +620,7 @@ const char *app_gpu_driver_of(const char *name); /* drivers.c */
  * whether a device path is of the GPU a move to another kernel driver
  * takes away and brings back, whose card comes and goes with each move,
  * which is no hotplug: the move lists again itself. Untested: no GPU
- * here can be plugged (TODO). */
+ * here can be plugged (DESIGN *Ranked by measured frame rate*). */
 void app_gpu_hotplug(App *a);                                /* drivers.c */
 void app_gpu_hotplug_poll(App *a);                           /* drivers.c */
 bool app_gpu_driver_owns(const App *a, const char *devpath); /* drivers.c */

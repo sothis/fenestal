@@ -12,8 +12,9 @@ sections they name were folded into `DESIGN.md` when `TODO.md` was narrowed to
 what can be done here (2026-11-27), so a `TODO *...*` reference below is what
 was owed then, not a heading that exists now.
 
-The verdict all three reached is the same: **the declared API is close to
-complete, but the ABI baseline cannot yet back a 1.0 promise.** There are
+The verdict all three reached at that commit is the same: **the declared API
+is close to complete, but the ABI baseline could not then back a 1.0
+promise.** There were
 four blockers -- a stale `abidump`, versioning rules that are prose rather
 than mechanism, a Vulkan seam that cannot request anything, and `UNSTABLE`
 struct fields that 1.0 would freeze -- and a tail-padding trap that makes a
@@ -629,45 +630,45 @@ configurations. The tree directory is fixed, so each is a build, copy and
 rebuild:
 
 ```sh
-# Linux (Vulkan only): layout fenestal-0.abi, exports fenestal-0.syms
+# Linux (Vulkan only): layout fenestal-1.abi, exports fenestal-1.syms
 ./build.sh linux release
-cp build/linux/release/generated/fenestal.abi tools/abi/fenestal-0.abi
-cp build/linux/release/generated/fenestal.syms tools/abi/fenestal-0.syms
+cp build/linux/release/generated/fenestal.abi tools/abi/fenestal-1.abi
+cp build/linux/release/generated/fenestal.syms tools/abi/fenestal-1.syms
 
 # Windows (mingw), Direct3D 12 and Vulkan: exports
-# fenestal-0-d3d12-vulkan.syms; the layout is dumped by a mingw abidump
+# fenestal-1-d3d12-vulkan.syms; the layout is dumped by a mingw abidump
 # run on Windows itself
 ./build.sh win64 release
 cp build/win64/release/generated/fenestal.syms \
-    tools/abi/fenestal-0-d3d12-vulkan.syms
+    tools/abi/fenestal-1-d3d12-vulkan.syms
 x86_64-w64-mingw32-gcc -std=c11 -I include -I <vulkan headers> \
     -DFNL_ABI_D3D12 -DFNL_ABI_VULKAN tools/abidump.c -o /tmp/abidump.exe
 # then, on Windows, with abidump.exe copied over:
 #   abidump.exe fenestal-d3d12-vulkan.abi
 cp /path/to/fenestal-d3d12-vulkan.abi \
-    tools/abi/fenestal-0-d3d12-vulkan.abi
+    tools/abi/fenestal-1-d3d12-vulkan.abi
 
-# Windows, Direct3D 12 only: exports fenestal-0-d3d12.syms, layout
-# fenestal-0-d3d12.abi
+# Windows, Direct3D 12 only: exports fenestal-1-d3d12.syms, layout
+# fenestal-1-d3d12.abi
 ./build.sh win64 release -DFNL_RENDERER=d3d12
-cp build/win64/release/generated/fenestal.syms tools/abi/fenestal-0-d3d12.syms
+cp build/win64/release/generated/fenestal.syms tools/abi/fenestal-1-d3d12.syms
 x86_64-w64-mingw32-gcc -std=c11 -I include -DFNL_ABI_D3D12 \
     tools/abidump.c -o /tmp/abidump.exe
 # then, on Windows, with abidump.exe copied over:
 #   abidump.exe fenestal-d3d12.abi
-cp /path/to/fenestal-d3d12.abi tools/abi/fenestal-0-d3d12.abi
+cp /path/to/fenestal-d3d12.abi tools/abi/fenestal-1-d3d12.abi
 
 # macOS (cross): the exports are written at configure
 ./build.sh macos release
 cp build/macos/release/generated/fenestal.syms \
-    tools/abi/fenestal-0-metal-vulkan.syms
+    tools/abi/fenestal-1-metal-vulkan.syms
 ./build.sh macos release -DFNL_RENDERER=metal
-cp build/macos/release/generated/fenestal.syms tools/abi/fenestal-0-metal.syms
+cp build/macos/release/generated/fenestal.syms tools/abi/fenestal-1-metal.syms
 ```
 
 The Metal structs are in every `.abi`; the macOS layout is checked natively
-by the new CI `abidump` step against `fenestal-0.abi`. At 1.0 every
-`fenestal-0` above becomes `fenestal-1`.
+by the new CI `abidump` step against `fenestal-1.abi`. The baseline names
+carry the major release; from 1.0 they are the `fenestal-1*` set.
 
 ---
 

@@ -4229,7 +4229,11 @@ static void outputs_rescan(App *a)
 		if (live)
 			output_pick(tw, owed);
 	}
-	hs->away_owed_app = NULL;
+	/* While the ask is still owed its window stays with it (a window that
+	 * closes drops both, kms_window_close()), or a rescan reached for
+	 * another output would leave the move no one to give it to. */
+	if (hs->away_owed < 0)
+		hs->away_owed_app = NULL;
 
 	/* Every window whose output went moves to one still on -- the first no
 	 * other window holds -- and one whose output came back sets its mode

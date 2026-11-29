@@ -301,9 +301,9 @@ bool fnl_post(FnlApp *app, void (*fn)(void *ud), void *ud)
 	return app_post((App *)app, fn, ud);
 }
 
-/* The swapchain the frame builds next is the other kind, and the pacing
- * changes with it; nothing else is needed, since the turn compares the mode
- * it was built for with the one asked for (swapchain_stale()). */
+/* The pacing changes with the ask, and the swapchain where the mode differs:
+ * nothing else is needed, since the turn compares the mode it was built for
+ * with the one asked for (swapchain_stale()). */
 void fnl_set_vsync(FnlApp *app, bool on)
 {
 	App *a = (App *)app;

@@ -193,8 +193,9 @@ static int via_socket(const char *driver, const char *pci, char *why,
 		return NO_SOCKET;
 	}
 	/* A driver's name and an address, each bounded by its type -- the
-	 * name checked against DRIVERS by gpu_driver_bind(). */
-	char req[GPU_DRIVER_NAME_MAX + GPU_PCI_MAX + 1];
+	 * name checked against DRIVERS by gpu_driver_bind() -- with the space,
+	 * the newline and the NUL beside them. */
+	char req[GPU_DRIVER_NAME_MAX + GPU_PCI_MAX + 3];
 	const int len = snprintf(req, sizeof req, "%s %s\n", driver, pci);
 	for (int sent = 0; sent < len;) {
 		const ssize_t k =

@@ -14,7 +14,7 @@
 # seconds, its options, then heldpresent's own. Not a target of the build:
 # it links the Vulkan loader and libwayland-client, which nothing the
 # build makes may (README), and it is run by hand, the moment a weston
-# round on NVK loses its window (TODO).
+# round on NVK loses its window (DESIGN *Wayland*).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 P=/usr/share/wayland-protocols

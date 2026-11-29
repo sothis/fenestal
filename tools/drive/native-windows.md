@@ -250,7 +250,7 @@ a way a frame rate can be wrong for a reason that is not the library's. The
 two GPUs, the scales the panels offer (100 to 175%; neither has 200%), the
 external monitor at another rate and scale, and the desktop's size are
 measured; the hybrid copy to an external output, the battery, a panel above
-60 Hz and sleep are `TODO.md`'s.
+60 Hz and sleep are recorded as untested in DESIGN *Compatibility*.
 
 - integrated against discrete GPU, and the hybrid copy between them;
 - on battery and in battery saver, where Windows may coarsen timers for a

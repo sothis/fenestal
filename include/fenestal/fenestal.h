@@ -2335,6 +2335,9 @@ FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
  * call *on that thread*; FNL_EVENT_OUTPUT says when it would answer
  * differently. fnl_present_mode() is the renderer's own name for what it
  * resolved to ("FIFO", "sync interval 1 (vsync)"), not a normalised enum.
+ * A name does not say whether presents are in step with the display: on
+ * Wayland vsync on and off both present `MAILBOX` where the surface offers
+ * it, so read fnl_vsync() for that.
  *
  * A window presents without vsync until asked otherwise: FNL_VSYNC=1 in the
  * environment starts it vsynced, a diagnostic as FNL_ECHO_EVENTS is, read at
@@ -2353,8 +2356,10 @@ FNL_API const char *fnl_present_mode(const FnlApp *app); /* [any] */
  * frames: there the invitation is the throttle and the present is MAILBOX,
  * which does not tear, so a compositor's FIFO barrier is not a second
  * throttle (DESIGN *Vsync and present modes*). A change lands at the next
- * frame, which builds the swapchain again: a tearing mode's is not the
- * vsynced one's. fnl_present_mode() says what the renderer resolved to, and
+ * frame, which builds the swapchain again where the mode differs -- a
+ * tearing mode's is not the vsynced one's -- though where Wayland offers
+ * `MAILBOX`, on and off are both `MAILBOX` and nothing is rebuilt.
+ * fnl_present_mode() says what the renderer resolved to, and
  * fnl_frame_samples() what the pacing then cost. */
 FNL_API void fnl_set_vsync(FnlApp *app, bool on); /* [any] */
 FNL_API bool fnl_vsync(const FnlApp *app);        /* [any] */

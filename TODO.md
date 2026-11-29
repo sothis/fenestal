@@ -134,6 +134,11 @@ Each is written with its reproduction and wants the account that files it.
   up to 1 kHz. Coalescing the copy path's to one commit a read batch, and
   keeping the display path's fallback on the mover thread, want a round on
   schenker's KMS with `--hands`, on each kernel driver.
+- **A KMS move asked of an output that is away survives another output's
+  change.** `outputs_rescan()` now keeps `away_owed_app` while the ask is
+  still owed; the round is two outputs, one forced off, the window asked for
+  it, the other changed before it returns, then the first forced on -- the
+  window must land there, and the log name the move.
 
 ## The MCP port, and when the Python drivers can go
 

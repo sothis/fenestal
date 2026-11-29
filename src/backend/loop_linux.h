@@ -173,7 +173,8 @@ static inline void loop_wake_destroy(LoopWake *w)
  * SUBSYSTEM=drm, ACTION=add/remove and a DEVNAME=dri/cardN. A move to
  * another kernel driver is not a hotplug: the card goes and comes with it,
  * and app_gpu_driver_owns() says which paths are the moved GPU's. Untested:
- * no GPU of this machine's can be plugged (TODO). */
+ * no GPU of this machine's can be plugged (DESIGN *Ranked by measured frame
+ * rate*). */
 static inline bool loop_uevent_is_gpu(const App *a, const char *buf, size_t n)
 {
 	bool drm = false, card = false, change = false, moved = false;
