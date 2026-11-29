@@ -454,10 +454,10 @@ typedef struct {
 	 * the floor the library asks for, too. */
 	uint32_t no_titlebar_controls;
 
-	/* Read no GPU ranking and measure none, wherever FNL_GPU_RANK is unset:
-	 * the window then opens at once on the automatic pick instead of
-	 * measuring every entry on this display first (see gpu_name above), with
-	 * the window saying so and taking no input meanwhile.
+	/* Read no GPU ranking, wherever FNL_GPU_RANK is unset: the list is not
+	 * ordered by figures kept for the display and the window opens on the
+	 * automatic pick (see gpu_name above). Nothing is measured either way
+	 * unless the caller asks.
 	 *
 	 * For a program a person starts to use rather than to watch: the
 	 * calibration is the testbed's and the harness's. FNL_GPU_RANK in the
@@ -2117,11 +2117,11 @@ typedef struct {
 /* The frames drawn since the last call, while fnl_set_frame_stats() is on:
  * up to `max` of them into `out`, oldest first, each `stride` bytes after
  * the one before -- sizeof(FnlFrameSample), which lets a caller built
- * against a shorter struct read its prefix. Returns how many. A frame the
- * GPU timed waits for its time, eight frames or a quarter of a second at
- * most, and holds back the ones after it, so the order stays the order
- * drawn; once the window's loop has ended every frame is handed over. The
- * library keeps the last 1024; a caller that drains less often loses the
+ * against a shorter struct read its prefix. Returns how many. A presented
+ * frame the GPU timed waits for its time, eight frames or a quarter of a
+ * second at most, and holds back the ones after it, so the order stays the
+ * order drawn; once the window's loop has ended every frame is handed over.
+ * The library keeps the last 1024; a caller that drains less often loses the
  * oldest, and `lost`, where not NULL, says how many since the last call.
  * Since 0.9. */
 FNL_API int fnl_frame_samples(FnlApp *app, FnlFrameSample *out, int max,
@@ -2281,9 +2281,10 @@ FNL_API void fnl_set_cursor(FnlApp *app, FnlCursor shape); /* [any] */
  *
  * NULL puts the shape back, and returns true. The image is state as the
  * shape is, and stays until the next call; the same image again is
- * compared against the last and sets nothing new, so a caller may set it
- * every frame. A call with a size, a hotspot or a scale out of range (above
- * 16 times) is ignored and returns false.
+ * compared against the last -- a pass over its pixels -- and sets nothing
+ * new, so a caller may set it every frame it changes and skip the call on
+ * one it does not. A call with a size, a hotspot or a scale out of range
+ * (above 16 times) is ignored and returns false.
  *
  * True when the image was taken and the backend shows images: Wayland with
  * wp_cursor_shape_v1 (which is what brings the shape back over the library's

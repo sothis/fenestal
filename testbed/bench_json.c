@@ -305,6 +305,8 @@ static bool skip_value(Cursor *c)
 /* A scalar's text: a string's unescaped, anything else as written. */
 static bool read_scalar(Cursor *c, char *out, size_t n)
 {
+	if (n == 0)
+		return false;
 	skip_ws(c);
 	if (c->p < c->end && *c->p == '"')
 		return read_string(c, out, n);

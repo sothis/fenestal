@@ -55,7 +55,7 @@ NEEDED = (
     "LICENSE",  # the terms everything else here is under
     "CMakeLists.txt",  # the build
     "build.sh",  # the documented entry point to it
-    "run_all.sh",  # the release testbed four times at once
+    "run_all.sh",  # the release testbed twice at once
     "cmake/",  # the cross toolchain files
     "fenestal.map",  # --version-script, named by CMakeLists
     "tsan.supp",  # build.sh's tsan trees are unreadable without it

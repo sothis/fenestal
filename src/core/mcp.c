@@ -284,6 +284,9 @@ struct Mcp {
 	App *app;
 	FnlThread thread;
 	FnlAtomicBool stop;
+	/* A client is attached: the echo's gate, read from the window's threads
+	 * and written by the port's (mcp_attached()). */
+	FnlAtomicBool attached;
 	Sock listen_fd;
 	bool sock_up;
 	struct sockaddr_un addr;
@@ -327,6 +330,12 @@ struct Mcp {
 typedef struct Mcp Mcp;
 
 /* ---- what the window's threads call -------------------------------------- */
+
+bool mcp_attached(const App *a)
+{
+	const Mcp *m = a->mcp;
+	return m && fnl_atomic_load_bool(&m->attached);
+}
 
 void mcp_event_line(const App *a, const char *line, size_t n)
 {
@@ -1825,9 +1834,14 @@ static bool tool_capture(Mcp *m, const char *args, Sb *c)
 static bool tool_process(Mcp *m, const char *args, Sb *c)
 {
 	(void)args;
-	const App *a = m->app;
+	App *a = (App *)m->app;
 	uint32_t cpu = METRICS_UNKNOWN, ram = METRICS_UNKNOWN;
-	app_process_sample((App *)a, now_seconds(), &cpu, &ram);
+	app_process_sample(a, now_seconds(), &cpu, &ram);
+	/* The published copy, under the lock it is written under: App::presents
+	 * is the render thread's alone (see App::pub_presents). */
+	fnl_mutex_lock(&a->lock);
+	const uint64_t frames = a->pub_presents;
+	fnl_mutex_unlock(&a->lock);
 	Sb s = { 0 };
 	sb_s(&s, "{");
 	sb_key(&s, "cpu_pm");
@@ -1835,7 +1849,7 @@ static bool tool_process(Mcp *m, const char *args, Sb *c)
 	sb_key(&s, "ram_mib");
 	sb_f(&s, "%d", ram == METRICS_UNKNOWN ? -1 : (int)ram);
 	sb_key(&s, "frames");
-	sb_f(&s, "%llu", (unsigned long long)a->presents);
+	sb_f(&s, "%llu", (unsigned long long)frames);
 	sb_s(&s, "}");
 	const bool bad = s.bad;
 	if (!bad)
@@ -2611,7 +2625,9 @@ static void *serve(void *arg)
 		m->ev_lost = 0;
 		fnl_mutex_unlock(&m->lock);
 		fnl_log(FNL_LOG_INFO, "mcp: client connected");
+		fnl_atomic_store_bool(&m->attached, true);
 		session(m, fd, line);
+		fnl_atomic_store_bool(&m->attached, false);
 		sock_close(fd);
 	}
 	free(line);

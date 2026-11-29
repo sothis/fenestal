@@ -23,7 +23,7 @@ client titlebar are composited over whatever was recorded.
 ```
   backend    window, input, outputs, scale, timing, wake-up   5 backends
   renderer   device, swapchain, targets, loss recovery        3 renderers
-  frame      pacing, late latch, render scale, FSAA, MLAA     1 policy
+  frame      pacing, late latch, render scale, FSAA/MLAA/TAAU 1 policy
 > your scene a command buffer, inside a pass, viewport set    per graphics API
   overlay    text, rectangles, strokes, client decorations    platform-agnostic
 ```
@@ -912,7 +912,8 @@ What 1.0 freezes, and the decisions behind it:
   position, and X11 marks it `USPosition`. `FnlBackend` and `fnl_backend()`
   are the value `fnl_backend_name()` was told not to be branched on, and
   `FNL_EVENT_OUTPUT_LIST` is the output list's `FNL_EVENT_GPU`.
-- **HDR is experimental** until a panel has shown it (TODO *HDR*).
+- **HDR is experimental** until a panel has shown it (see *Never run on the
+  hardware*).
 
 Checks run in every build rather than in review (the ABI's in every native
 one: a cross build cannot run the dump):
@@ -994,7 +995,12 @@ to `/WX`: its warning set has not been gone over, and the branches in
 | `F4` / `F6` | copy a fixed string / ask for the clipboard |
 | `F5` | the library's metrics panel, shown from the start here: FPS, frame cost, input latency, this process's CPU, RAM, VRAM and GPU use |
 | `F7` | ask for the output after the window's own (`fnl_request_output()`): how a fullscreen window is moved, the bar not being shown there |
+| `F8` | step the scene-motion vector TAAU reprojects by (`fnl_set_scene_motion_px()`), `Shift` stepping it back |
 | `F9` | release the pointer |
+| `I` | the picture on and off (`fnl_image_*`): the destroy and make paths mid-run |
+| `O` | the shapes panel: the wash, rounded rectangle, disc and gradient |
+| `F10` | the second window shown and hidden (`--second-window`) |
+| `F12` | what the second window draws: its own scene, a joined canvas, a mirror of this one |
 | `F11` | toggle fullscreen |
 | `Esc` | quit |
 
@@ -1352,12 +1358,13 @@ though every renderer reads its timestamps frames after it drew them:
 each names the frame it timed as it writes the pair (`app_gpu_timed()`,
 the frame's index) and hands that back with the time once read, and the
 render thread folds the times read in a turn into the rows still in the
-ring at that turn's publish. A row the GPU timed waits for its time and
-holds back the rows after it, so a caller still reads them in the order
-drawn -- for `GPU_HOLD_FRAMES` frames drawn after it or `GPU_HOLD_S`
-since its latch, the poll having read one two or three frames later --
-and the loop's end lets every row go. So the bench no longer keeps a row
-by when it drained it: it counts the rows handed over, the lost
+ring at that turn's publish. A row the GPU timed waits for its time once
+it has been presented -- a frame drawn and not presented has no index of
+its own -- and holds back the rows after it, so a caller still reads them
+in the order drawn -- for `GPU_HOLD_FRAMES` frames drawn after it or
+`GPU_HOLD_S` since its latch, the poll having read one two or three frames
+later -- and the loop's end lets every row go. So the bench no longer keeps
+a row by when it drained it: it counts the rows handed over, the lost
 included, and keeps those whose place falls between the measure's two
 readings of the totals (`FnlFrameStats::frames`), draining on through the
 cool-down and once more after the loop, which keeps the rows' means the
@@ -1899,11 +1906,13 @@ tools/drive/x11_driver.py      what an X server can be asked about a window;
 tools/drive/options_wayland.sh  the Wayland build under the checkers, across
                                 the command-line options
 tools/drive/dev.c     fenestal-dev, built into every tree: one program
-                      with a mode each, from the two files below
+                      with a mode each, from the three files below
 tools/drive/pace.c    its pace mode, the one that drives the *library*
                       instead: a caller asking for its own sizes
 tools/drive/lifecycle.c  its lifecycle mode: the API called wrongly, then
                       many lifetimes in one process, what each holds
+tools/drive/open.c    its open mode: windows opened and closed in one run,
+                      what each lifetime leaves behind, and in what time
 tools/probe/          what a machine was asked, kept as sources and built
                       by hand, each one file; a Windows one by
                       `x86_64-w64-mingw32-gcc -O2 f.c -lgdi32 -luser32`
@@ -1923,9 +1932,6 @@ tools/probe/keymapdump.c  the keymap for a layout, from the files or from a
                           layout through both and prints what differs
 tools/probe/native_nap.py  runs it on the laptop's desktop and watches the
                            machine go and come back
-tools/probe/guest_run.py  runs one of them, or anything, in the guest
-tools/probe/guest_pace.py  pace.py's sweep put to the guest, which pace.py
-                           leaves out; frames only, and no word on pacing
 tools/drive/pace.py   runs it in every environment and tabulates the three
 tools/mkdist.py       the source distribution: the build, docs/ and tools/
                       whole and the top-level .md, comments stripped, and
@@ -6073,7 +6079,10 @@ parts, and the inventory lines number the GPU as the box does
 (`gpu_number()`, app.c). Both laptops' renderers list the NVIDIA GPU first
 on either driver; one that listed it elsewhere on the other would move its
 row there with it. Eight entries hold both laptops' lists, three GPUs and
-the two moves (`GPU_LIST_MAX`). The window is drawn across the move on Vulkan
+the two moves (`GPU_LIST_MAX`). A pick past the last entry a list holds is
+carried in that last slot, so `fnl_gpu_current()` names the device drawing
+where there are more than eight; the device it displaces is unlisted, which
+is all a fixed list can say. The window is drawn across the move on Vulkan
 (*Drawn across the move*). A landing that finds no GPU of the name withdraws
 that driver's entry (`app_gpu_driver_unseen()`). A driver's name in
 FNL_GPU_DRIVER binds it before the first frame; anything else (`switch`)
@@ -7707,8 +7716,8 @@ no memory -- so it is made resident **only where the mode is in force**: a size
 change builds the target resident when the render thread's last draw says the
 mode is on, so a TAAU resize costs one build and one drain; the first frame that
 wants the mode on a target built without it rebuilds once, the one place this
-needs a queue drain; and a window that never asks for the mode pays nothing
-(TODO *Temporal upscaling, measured*). The single-sampled offscreen pass exists
+needs a queue drain; and a window that never asks for the mode pays nothing.
+The single-sampled offscreen pass exists
 twice for the same reason, differing only in whether the depth is stored -- see
 *A pipeline per target*.
 
@@ -7717,9 +7726,11 @@ handed back by the caller, through an interop entry per renderer -- is the
 feature; the first two are here, and the third is what is still missing. The
 library draws the first two itself (this section's TAAU); drawing a *vendor*
 upscaler in its place is a caller's, through the per-renderer scene seam
-(`fnl_vulkan_scene_cmd()` and its twins), except MetalFX, which fits the
-library and is scoped in TODO *Vendor temporal upscaling* along with FSR 2 and
-why DLSS and XeSS cannot be built in at all.
+(`fnl_vulkan_scene_cmd()` and its twins). MetalFX fits the Metal renderer but
+wants a Mac this lab does not have (see *Never run on the hardware*), and FSR 2
+is the multi-session work TODO *After 1.0* scopes, behind the per-pixel motion
+input both want and the compute shaders the tree has none of. DLSS's and
+XeSS's upscalers are opaque vendor binaries, which the link invariant refuses.
 
 Three of its consequences are frame-policy decisions and not details. The
 jitter is in `FnlDrawState`, so a moving frame is *never* a cached recording
@@ -7777,8 +7788,7 @@ On lavapipe the same method says what a software rasteriser pays for a
 full-screen pass with sixteen taps: at 2560x1440 native the resolve is +203.5
 ms (15.29 direct against 218.79 with TAAU), and pinned at half +19.5 ms
 (130.79 against 150.32) -- the same shape, a hundredfold larger, and a figure
-about software Vulkan rather than any GPU (TODO *Temporal upscaling,
-measured*).
+about software Vulkan rather than any GPU.
 
 **The fill apart from the resolve** (2026-11-22): a second identical
 `vkCmdCopyImage` added to `record_taau_copy`, both images already in TRANSFER
@@ -7800,7 +7810,7 @@ values the shader fetches anyway, and it does not register. The depth *fetch*
 and the alpha *write* are another matter and are always paid under the mode --
 they are inside the resolve's +0.095 ms at that pin above, not this figure.
 Lavapipe, where the arithmetic is a hundredfold dearer, shows the same nothing
-under a spread wider than any signal (TODO *Temporal upscaling, measured*).
+under a spread wider than any signal.
 
 **Whether the depth rejection earns its keep** (2026-11-28). `demos/motion`
 rebuilt with every figure a function of the frame count -- the cube turning
@@ -7844,8 +7854,20 @@ for, and the demo applies `FnlFrame::jitter_x` to its projection, without
 which the resolve would sample a jitter it does not need to undo and gather
 nothing. The testbed's three scene files apply it too now (the same subpixel
 shift in their vertex stages' shared `ScenePush`), so the star there draws a
-real TAAU picture -- the comparison of the star against MSAA and MLAA is what
-remains owed, in TODO *Temporal upscaling, measured*.
+real TAAU picture.
+
+**The star against MSAA and MLAA** (2026-11-22): the testbed's star with
+`--freeze` -- the scene at a held pose while the library clock runs, so TAAU
+gathers its jitter -- each mode set and its picture read back through the
+portal, so all three frame the identical scene. FSAA and TAAU differ by a mean
+1.9/255, FSAA and MLAA by 1.2/255, the difference at the edges alone. Over the
+star disc TAAU has the fewest hard edge steps (3699 against FSAA's 5972 and
+MLAA's 6266) and the most blended ones (6.0% against 4.5 and 4.6) -- the
+smoothest edges, its thin rotating wedges cleaner than MLAA's, which show
+stair-stepping at the tips. At a held 30 fps, where the star advances twice as
+far per frame, TAAU stays clean as at 60 -- 2769 hard steps against 2411 and
+6.3% blended against 5.9%, the small rise the bigger step predicts, with no
+smearing or ghosting. One pose at native size on the RX 590.
 
 What has been measured since is what it draws: the `win10` guest, on WARP,
 wrote a `complete` record of 307 frames in 20 s (2026-11-22).
@@ -10930,7 +10952,8 @@ what the design assumed of AppKit: `miniaturize:` and `zoom:` on a borderless
 window, its fullscreen on one, the resize loop and the drag, and the layer's
 top-left gravity, the frame filling the window after eight resizes back to back
 with none of it black. What follows is the design and the
-reasons for it; what it still assumes and has not seen is TODO.md *macOS*'s.
+reasons for it; what it still assumes and has not seen is in *Never run on the
+hardware*.
 What the first runs showed, started over ssh with nothing else on the desktop: a
 program started from an ssh session reaches the window server as the logged-in
 user and opens its window; both trees found the HD 630 and presented, the
@@ -11569,7 +11592,6 @@ has the `.mcp.json` line. A request before
 
 | tool | what it is |
 |---|---|
-| `state` | … `validation`, whether the Vulkan instance carries Khronos' layer (FNL_VK_VALIDATION=1), which a round on another machine cannot ask of the process's mappings |
 | `process` | the process's own figures: the CPU share of one core since the last call (tenths of a percent, -1 on the first and where the system will not say), its resident memory, and the frames it presented. A round that measures rather than watches reads these instead of a second program's `/proc` |
 | `state` | the public getters, as one JSON object: backend, renderer, GPU, the window, the content's rectangle and the titlebar in points, the content and the scene in pixels, scale, output, the flags, the keys held, where the port last put the pointer, the title, the clipboard and the composition, the GPUs, outputs and modes the drop-downs list, frame rate and costs (`live` keeps them measured) |
 | `events` | the event echo's lines (`src/core/echo.c`) for what the program polled since the last call: the newest 256, the older counted, none from before the client connected; `wait_ms` waits for the first line and then for its frame's batch, `until` for the first line that holds a text |

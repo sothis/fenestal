@@ -167,13 +167,15 @@ library opens when it draws with Vulkan and hands to a program's Vulkan
 scene. The two slices are built into `build/macos-x86_64` and
 `build/macos-arm64` and joined into `build/macos/<variant>`
 (`tools/macos_universal.py`). The harness drives `build/macos` on the
-Mac with each renderer; `TODO.md` *macOS* has what is owed.
+Mac with each renderer; `DESIGN.md` *Compatibility*, *Never run on the
+hardware*, records what has not been.
 
 `freebsd` is native, with the base system's clang, Wayland, X11 and KMS
 drawn with Vulkan. FreeBSD's evdev is the input, libdrm the
 DRM headers, and the event loop is `poll()` rather than epoll. It has no
 kernel uevent socket or inotify, so monitors and input devices are found
-by rescanning on a deadline. `TODO.md` *FreeBSD* has what is owed.
+by rescanning on a deadline. `DESIGN.md` *Compatibility*, *Never run on the
+hardware*, records what has not been.
 
 Optimised builds are hardened (`-DFNL_HARDEN=OFF` to leave that out), and
 on x86-64 target `x86-64-v2` (`-DFNL_NATIVE_ARCH=ON` for the build
@@ -281,6 +283,7 @@ options that name one set it.
 | `FNL_BACKEND` | Linux: `wayland`, `x11` or `kms` opens that backend or fails |
 | `FNL_RENDERER` | `vulkan`, `d3d12` or `metal` draws with that renderer or fails |
 | `FNL_GPU` | the device, by its number in the startup log or by part of its name |
+| `FNL_COLOR` | `srgb`, `linear` or `pq`: the colour to present in, where the output offers it, or the window fails (also `--colour`) |
 | `FNL_SCALE120` | a test fixture: run at this surface scale in 120ths (120 is 100%) instead of the desktop's, for every window of the program |
 | `FNL_LATE_LATCH_MS` | a tuning fixture: hold the late-latch delay at this many milliseconds instead of tuning it |
 | `FNL_VSYNC=1` | present with vsync; it is off by default, and `fnl_set_vsync()` turns it on at run time |
@@ -392,7 +395,7 @@ within reach: the titlebar's controls, the options and keys below, a
 custom-titlebar mode, the benchmark mode, and the logs the harness in
 `tools/drive/` reads when it drives the program on each platform. Its scene
 is a test pattern. `fenestal-dev`, beside it in every tree, is the
-harness's own instrument (its `pace` and `lifecycle` modes).
+harness's own instrument (its `pace`, `lifecycle` and `open` modes).
 
 The titlebar is the library's, as in every program: window buttons, a
 size drop-down, the `VSync` and `Fs Upsample` checkboxes, an antialiasing
@@ -407,9 +410,16 @@ double-click to maximize.
 
 | Input | Whose | Action |
 |---|---|---|
+| `W`/`A`/`S`/`D`, arrows, `Shift` | testbed | the movement keys: the keybindings panel lights their rows (nothing moves yet) |
 | `F1` | testbed | keybindings and status lines |
 | `F3` | testbed | text entry on and off |
 | `F4` / `F6` | testbed | copy a fixed string / paste |
+| `F7` | testbed | move the window to the next output |
+| `F8` | testbed | step the scene-motion vector TAAU reprojects by (`Shift` steps back) |
+| `F10` | testbed | the second window shown and hidden (`--second-window`) |
+| `F12` | testbed | what the second window draws: its own scene, a joined canvas, a mirror |
+| `I` | testbed | the picture on and off |
+| `O` | testbed | the shapes panel on and off |
 | `F2` | library | the scene's clock, which sets the test pattern moving |
 | `F5` | library | the metrics panel (`fnl_set_metrics_panel()`), shown from the start here: FPS counter, frame cost, input latency, and this process's CPU (share of one core), RAM, VRAM on the GPU drawing (named) and GPU use (its frames' share of the GPU's time) |
 | Left click in the scene | library | captures the pointer; `F9` releases it |
@@ -428,7 +438,18 @@ Its options, beside the environment variables above:
 | `--gpu-rank=<r>` | the GPU box ranked by each entry's measured frame rate, kept in the user's cache, best first, every start opened on the first; measured for each entry and display not measured before, the window showing the time left and taking no input meanwhile. `calibrate`: measure every entry on this display again; `keep`: use it, never measure; `order`: order the box by it and start as without; `off`: use none (also `FNL_GPU_RANK`) |
 | `--no-late-latch`, `--late-latch=<ms>` | sample state at the top of the frame, or at a fixed delay |
 | `--custom-titlebar` | the testbed draws the titlebar instead of the library |
+| `--bare-titlebar` | the library's bar with none of its own controls in it (`no_titlebar_controls`) |
+| `--app-id=<id>`, `--app-name=<name>` | the program's identity to the desktop, and the name to show |
+| `--second-window` | open a second window on the same host; `F10` shows and hides it, `F12` cycles what it draws |
 | `--frame-times` | where each frame's time went, a line each half second on stderr (`FNL_COST_PARTS=1` adds what the two cost figures are made of) |
+| `--frame-cpu-log` | `fnl_frame_cpu_ms()` on stderr twice a second |
+| `--frame-stats-log` | the frame loop's totals and the rows they are made of, twice a second on stderr |
+| `--reserve-log` | `fnl_titlebar_reserve()`'s answer twice a second, for a caller's titlebar |
+| `--shapes` | the shapes panel from the first frame (`O` toggles it): the wash, rounded rectangle, disc and gradient |
+| `--freeze` | the scene at a held pose while the library's clock runs, so TAAU still gathers its samples (`F2` starts the clock) |
+| `--fps=<n>` | hold the window to `n` presents a second: a moving scene advances further between frames |
+| `--width=<pt>` | open the window at this presentable width in points, for capturing the titlebar where a control gives way |
+| `--cursor-image` | the pointer over the scene as a picture of the program's, with whether the backend shows it on stderr |
 | `--vsync` | present with vsync (`FNL_VSYNC=1` for any program); it is off by default, capped at 240 fps |
 | `--no-vsync` | draw flat out, for measuring: no vsync and no cap (`FNL_VSYNC=0 FNL_MAX_FPS=0` for any program) |
 | `--transition=<ms>` | how long the first frames after a move to another GPU, renderer or kernel driver dissolve from the last frame before it; the library's own is 250, and 0 is a cut |

@@ -1086,6 +1086,11 @@ static FnlResult backend_open_one(const FnlBackendVtbl *p, App *a)
 	if (rc < 0) {
 		p->window_close(a);
 		p->host_close(a);
+		/* Both are closed, so the backend is cleared: app_teardown() and
+		 * fnl_init()'s failure path close what is still open, and the
+		 * seam promises a close safe on a partly-opened window, not one
+		 * safe to call twice. */
+		a->host->backend = NULL;
 		return rc;
 	}
 	return FNL_OK;
@@ -2198,9 +2203,10 @@ void app_pointer_button(App *a, FnlButton b, bool pressed, double x_pt,
 		 * deco_hit() routes every press to the controls while one is open
 		 * (ctl_modal()), and deco_press() is the left button's alone -- a
 		 * right or middle press would otherwise land under a list the
-		 * library still treats as modal. */
-		if (pressed && ctl_modal(a))
-			ctl_press(a, a->cur_w, (int)floor(x_pt), (int)floor(y_pt), -1);
+		 * library still treats as modal. It dismisses and does nothing
+		 * else, where a left press on another box opens that one. */
+		if (pressed)
+			ctl_dismiss(a);
 		return;
 	}
 	if (pressed)
@@ -2817,8 +2823,17 @@ void app_gpu_time(App *a, double seconds, uint64_t index)
 			a->st.gpu_samples++;
 		}
 	} else {
-		fnl_atomic_store_u32(&a->gpu_sample_us, us);
-		(void)fnl_atomic_add_u32(&a->gpu_sample_seq, 1);
+		/* Folded here and not in a slot the next sample would overwrite: a
+		 * poll can hand over several finished frames at once -- after a
+		 * park, a stall or a rest -- and a single slot dropped all but the
+		 * last from the mean and from FnlFrameStats. */
+		if (a->counting) {
+			a->st.gpu_us += us;
+			a->st.gpu_samples++;
+		}
+		const double s = us * 1e-6;
+		a->gpu_cost = a->gpu_cost > 0.0 ? a->gpu_cost * 0.9 + s * 0.1 : s;
+		a->gpu_sample_n++;
 	}
 	/* For the ring's row, once the turn publishes. A turn reads at most a
 	 * swapchain's images, under GPU_LATE_MAX; one past it is dropped and
@@ -2830,20 +2845,14 @@ void app_gpu_time(App *a, double seconds, uint64_t index)
 	}
 }
 
-/* The newest GPU sample into the mean; true where there was one. */
+/* Whether a counted frame's sample has arrived since the last fold. Each is
+ * folded where it is produced (app_gpu_time()), so this only says a publish
+ * is owed. */
 static bool cost_fold(App *a)
 {
-	const uint32_t seq = fnl_atomic_load_u32(&a->gpu_sample_seq);
-	if (seq == a->gpu_cost_seq)
+	if (a->gpu_sample_n == a->gpu_sample_seen)
 		return false;
-	a->gpu_cost_seq   = seq;
-	const uint32_t us = fnl_atomic_load_u32(&a->gpu_sample_us);
-	const double s    = us * 1e-6;
-	if (a->counting) {
-		a->st.gpu_us += us;
-		a->st.gpu_samples++;
-	}
-	a->gpu_cost = a->gpu_cost > 0.0 ? a->gpu_cost * 0.9 + s * 0.1 : s;
+	a->gpu_sample_seen = a->gpu_sample_n;
 	return true;
 }
 
@@ -2900,8 +2909,10 @@ void app_cost_publish(App *a, double now, bool window)
  * and carries over a rebuild; wall_cost, the figure's, does not. */
 void app_frame_cost_reset(App *a)
 {
-	a->gpu_cost     = 0.0;
-	a->gpu_cost_seq = fnl_atomic_load_u32(&a->gpu_sample_seq);
+	a->gpu_cost = 0.0;
+	/* Whatever was already folded went with the mean: nothing the old
+	 * device produced is owed a publish as the new one's. */
+	a->gpu_sample_seen = a->gpu_sample_n;
 	fnl_atomic_store_u32(&a->cost_gpu_us, COST_UNKNOWN);
 	a->met_gpu_at = 0.0; /* the panel's share, from this device's */
 	a->cpu_cost   = 0.0;
@@ -3245,22 +3256,20 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 						"FnlInitDesc::size is %zu, which is not a size this "
 						"struct has ever had; pass sizeof (FnlInitDesc)",
 						desc->size);
-	if (!header_accepted(desc->header_version))
-		return fnl_fail(FNL_ERR_VERSION_MISMATCH,
-						"header is version %u.%u, library is %u.%u",
-						desc->header_version >> 16,
-						(desc->header_version >> 8) & 0xff, FNL_VERSION_MAJOR,
-						FNL_VERSION_MINOR);
-
 	/* Copied into a zeroed one of this build's size before any field is
-	 * read: an older caller's descriptor stops short of the newer fields. */
+	 * read: an older caller's descriptor stops short of the newer fields.
+	 * The log sink goes in before the version is judged, so that a refusal
+	 * -- of this very function -- is reported through the caller's sink. */
 	FnlInitDesc d;
 	memset(&d, 0, sizeof d);
 	memcpy(&d, desc, desc->size);
-
-	/* The log sink first, so that everything below can report through it --
-	 * including the failures of this very function. */
 	fnl_set_log_fn(d.log, d.log_ud);
+
+	if (!header_accepted(d.header_version))
+		return fnl_fail(FNL_ERR_VERSION_MISMATCH,
+						"header is version %u.%u, library is %u.%u",
+						d.header_version >> 16, (d.header_version >> 8) & 0xff,
+						FNL_VERSION_MAJOR, FNL_VERSION_MINOR);
 
 	/* The host first: it owns the process-wide state and the window
 	 * registry, and the window's teardown asks it whether the signals are

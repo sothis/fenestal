@@ -39,12 +39,12 @@
  * time left (app_rank_draw()), and takes no input (app_rank_holds_input()):
  * a click would move it off the entry measured.
  *
- * FNL_GPU_RANK: unset, the above; =calibrate, every entry on this display
- * measured again; =keep, a ranking used and never measured; =order, the
- * list ordered by it and nothing else -- the window opens where the pick
- * puts it, and an index is the starting renderer's own; =off, none read.
- * The harness runs with it off, but for a round on a kernel driver, which
- * keeps or orders.
+ * FNL_GPU_RANK: unset, a kept ranking is read and nothing is measured;
+ * =calibrate, every entry on this display measured again; =keep, a ranking
+ * used and never measured; =order, the list ordered by it and nothing else
+ * -- the window opens where the pick puts it, and an index is the starting
+ * renderer's own; =off, none read. The harness runs with it off, but for a
+ * round on a kernel driver, which keeps or orders.
  */
 #include "core/app.h"
 

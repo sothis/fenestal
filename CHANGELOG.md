@@ -81,9 +81,7 @@ experimental in the header: no panel has shown it yet.
 - **Direct3D 12: a live `fnl_set_vsync()` moves the swapchain's tearing
   flag.** DXGI refuses a resize that adds or removes it, so the swapchain is
   made again at the new flags: vsync off can tear, and vsync on no longer
-  pays for the flag. The Vulkan renderer's DXGI bridge keeps the flag its
-  swapchain was made with and follows the vsync in the present interval
-  instead, so a policy change there rebuilds nothing.
+  pays for the flag.
 - **Towards 1.0: the API and the ABI baseline** (docs/api-1.0-plan.md).
   Source-breaking, as any 0.x release may be:
   - `FnlInitDesc::late_latch_fixed`, `scale_override120` and `gpu_index`, and
@@ -200,12 +198,14 @@ experimental in the header: no panel has shown it yet.
   Protocol server on a local socket, `$XDG_RUNTIME_DIR/fenestal-<pid>.sock`
   by default, speaking the stdio transport's framing, batches included
   (`socat - UNIX-CONNECT:<path>` bridges it). Tools: `state` (with the GPU,
-  output and mode lists, title, clipboard and composition), `events` (the
+  output and mode lists, title, clipboard and composition), `process` (the
+  process's CPU, memory and frames), `events` (the
   event echo's lines, the newest 256, `until` a text), `key` (names listed
   in its schema, aliases, repeat, modifiers), `text` (paced to the queue,
   counted), `pointer` (click, drag, relative for a captured pointer,
   modifiers; KMS's cursor follows it), `capture` (a compressed PNG, `region`
-  crop, a move waited out), `controls` (the titlebar's rectangles), `window`
+  crop, a move waited out), `controls` (the titlebar's rectangles), `log`
+  (the warnings and errors the library logged, with their level), `window`
   (fullscreen, antialias, GPU, mode, ...) and, in Debug trees, `fault`. Off
   unless asked for; one client at a time, and what a client left pressed is
   released when it goes. No API changes -- `FnlBackendVtbl` gains
@@ -299,11 +299,10 @@ experimental in the header: no panel has shown it yet.
 
 - **`fnl_present_mode()` reads only App's atomics**, so calling it from
   another thread while a renderer is built or moved no longer reads the
-  render thread's state; the Vulkan renderer's DXGI present is App's fact
-  now. A window created while a GPU move lands is refused before the
-  host's renderer is read, so it can no longer be built on the one the move
-  leaves; a window owed a renderer no longer crashes `fnl_start()`, and a
-  hand-asked recalibration waits until the host is one window again.
+  render thread's state. A window created while a GPU move lands is refused
+  before the host's renderer is read, so it can no longer be built on the one
+  the move leaves; a window owed a renderer no longer crashes `fnl_start()`,
+  and a hand-asked recalibration waits until the host is one window again.
 
 - **TAAU samples the scene's depth through a NEAREST sampler**, which a
   depth format without linear filtering requires, and Vulkan's device
@@ -314,12 +313,6 @@ experimental in the header: no panel has shown it yet.
   a subsurface and only a size change used to commit it; and a size asked
   while another request is pending keeps the size the compositor still
   believes.
-
-- **OpenGL retries a surface a recovery could not make**, so a driver with
-  no surfaceless context is not left failing for ever, and freeing a CGL
-  context on leave clears only that context. `fnl_gl.h` says what the
-  overlay leaves current: a library call leaves the library's program,
-  vertex array, unit and blend.
 
 - **Direct3D 12 releases the HDR probe's output on every path** and skips
   its occlusion test while the shown waiter is inside the swapchain;
@@ -365,11 +358,8 @@ experimental in the header: no panel has shown it yet.
   host mask rather than a walk of the window registry from any thread.
 
 - **Vulkan: a TAAU resize builds the scene target once**, with its depth
-  resident when the mode is on; the single-sampled pass stores the depth
-  only where TAAU reads it; and the DXGI present carries the tearing flag
-  its swapchain was made with, following the vsync in the present interval.
-  The DXGI present closes its waitable handle and labels its shown records
-  by the interval it presented.
+  resident when the mode is on, and the single-sampled pass stores the depth
+  only where TAAU reads it.
 
 - **X11: the SYNC counter is advertised only once the server confirmed
   it**, and the opening cursor costs no round trip at 100% (the font's own
@@ -414,10 +404,6 @@ experimental in the header: no panel has shown it yet.
   `+ jitter` in the shader, the demos and the header alike, the sign the
   resolve samples at.
 
-- **OpenGL presented red and blue swapped on KMS's copy path** -- the
-  readback is BGRA and was handed over as RGBA -- and **Vulkan's HDR encode
-  pass names its clear value**, which validation requires on every frame.
-
 - **A KMS page-flip completion belongs to the window that flipped.** With
   two windows on the card, one window's mode set no longer swallows the
   other's completion, and a mode set that was transiently refused is tried
@@ -426,8 +412,7 @@ experimental in the header: no panel has shown it yet.
 - **An image destroyed in the frame that recorded it** no longer leaves
   that recording to be resubmitted after the renderers have let the
   image's device object go -- the next recording is made afresh; the
-  testbed's picture is freed in the overlay phase, and the GL renderer
-  forgets a dead context's images rather than binding their names. The
+  testbed's picture is freed in the overlay phase. The
   IMAGE_LOST event, the compose length's freshness, Win32's composition
   reporting and X11's repeat release are documented as the code behaves.
 
@@ -482,7 +467,7 @@ experimental in the header: no panel has shown it yet.
   the connector's EDID carries the HDR metadata block, encoding in a last
   pass (`encode.frag`) so that nothing blends in PQ code values, and telling
   a KMS connector in `HDR_OUTPUT_METADATA` and `Colorspace` what it shows.
-  X11, and Vulkan through DXGI, present SDR.
+  X11 presents SDR.
   The testbed's `--colour=<srgb|linear|pq>` sets it, and its
   grey ramp climbs above SDR white on an HDR output.
 
@@ -552,25 +537,8 @@ experimental in the header: no panel has shown it yet.
   `xcb_connection_t *`, and one destroyed and rebuilt at the same address drew
   X errors and a bogus allocation from it. The pump's connection stays the
   window's.
-- An **OpenGL** window's `EGLDisplay` was the process's, not the window's:
-  every window on one window server asks EGL for the same display (X11's
-  graphics connection is one now, and Wayland's display always was), so
-  closing one window no longer terminates it under the others. Each window
-  holds it, as every listing of OpenGL's GPUs does, and the last hold given
-  back ends it; every `eglInitialize()` the library made is given back there,
-  so a driver that counts initializes ends where it began. The two-window
-  `x11-gl` round found it: the second window's close left the first swapping
-  `EGL_NOT_INITIALIZED`.
-- The OpenGL renderer's **entry-point table was the window's**, not the
-  process's: `gl.Name()` resolves through the calling thread's binding to the
-  window it last built, entered or destroyed (`RendererState::funcs`), so a
-  second window's build on the main thread no longer rewrites the table under
-  the first window's render thread, and each window keeps its own driver's
-  entry points. The 4.1 profile is the window's with it, and the 4.1 shim's
-  vertex-array records are the thread's. Found by the two-window `tsan` round
-  of `x11-gl`, whose reports also named the testbed's own shared state: its
-  scene pointer and its overlay's motion, help, crosshair and shapes flags
-  are atomic now, since two windows' render threads both touch them.
+- The testbed's scene pointer and its overlay's motion, help, crosshair and
+  shapes flags are atomic: two windows' render threads both touch them.
 - `FnlFrame::jitter_x` and `jitter_y` reach `on_record` as the frame's TAAU
   subpixel offset, as documented, in every renderer. They were zero before, so
   a caller that shifted its projection by them drew without the accumulation.

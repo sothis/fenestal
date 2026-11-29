@@ -183,10 +183,8 @@ typedef struct FnlRendererVtbl {
 	/* device_name, present_mode_name and max_samples are any thread's:
 	 * fnl_gpu_name(), fnl_present_mode() and fnl_max_samples() reach them
 	 * through renderer_any(), and a move to another renderer may free the
-	 * drawing one's state while they run. They read App's own atomics,
-	 * App::gpu_name under App::lock, and what the backend fixed before any
-	 * thread started (X11's `composited`), and never
-	 * App::renderer_state. */
+	 * drawing one's state while they run. They read App's own atomics and
+	 * App::gpu_name under App::lock, and never App::renderer_state. */
 
 	/* max_samples is the best count this device offers for both colour and
 	 * depth, or 1 when it offers none worth having; it is what

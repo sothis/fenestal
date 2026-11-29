@@ -7,6 +7,11 @@ Nothing was built or run for this plan; the facts below are read from the
 headers, the ABI tooling, the generated `build/linux/release/generated/`
 dump, the sources, `DESIGN.md`, `README.md`, `TODO.md` and the CI file.
 
+Record, not plan: the phases below were carried out for 1.0.0, and the TODO
+sections they name were folded into `DESIGN.md` when `TODO.md` was narrowed to
+what can be done here (2026-11-27), so a `TODO *...*` reference below is what
+was owed then, not a heading that exists now.
+
 The verdict all three reached is the same: **the declared API is close to
 complete, but the ABI baseline cannot yet back a 1.0 promise.** There are
 four blockers -- a stale `abidump`, versioning rules that are prose rather

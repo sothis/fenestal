@@ -891,14 +891,33 @@ static FnlResult pick_device(App *a)
 	 * few of the GPUs: the list and the inventory stay as they were for
 	 * the second or two until the window is on the GPU moved. */
 	VK(a)->pick_publish = !a->gpu_cross;
-	VK(a)->pick_n = seen < GPU_LIST_MAX ? seen : GPU_LIST_MAX;
-	VK(a)->pick_cur = best_i;
 
 	VK(a)->phys = best;
 	VK(a)->queue_family = (uint32_t)best_q;
 
 	VkPhysicalDeviceProperties props;
 	vkGetPhysicalDeviceProperties(VK(a)->phys, &props);
+	/* A pick past the entries the list holds is carried in its last slot,
+	 * or fnl_gpu_current() reports none while that device draws: the count
+	 * a caller and the titlebar both read. The cap leaves the device that
+	 * slot held unlisted, which is all a fixed list can say. */
+	if (best_i >= GPU_LIST_MAX) {
+		GpuEntry *e = &VK(a)->pick_list[GPU_LIST_MAX - 1];
+		memset(e, 0, sizeof *e);
+		snprintf(e->name, sizeof e->name, "%s", props.deviceName);
+		e->kind = device_kind(props.deviceType);
+		e->renderer = FNL_RENDERER_VULKAN;
+		e->direct = !VK(a)->bridge->direct ||
+					VK(a)->bridge->direct(a, best);
+		e->pick_rank = device_pick_rank(&props);
+		best_i = GPU_LIST_MAX - 1;
+		/* And the inventory's line for that slot, which the loop had given
+		 * the device the slot displaced: the log numbers the list. */
+		app_gpu_inventory(a, GPU_LIST_MAX - 1, props.deviceName,
+						  device_type_name(props.deviceType));
+	}
+	VK(a)->pick_n = seen < GPU_LIST_MAX ? seen : GPU_LIST_MAX;
+	VK(a)->pick_cur = best_i;
 	VK(a)->phys_software = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
 	VK(a)->phys_vram_unkept = device_passed_over(&props);
 	/* Under the lock: recovery re-picks on the render thread while

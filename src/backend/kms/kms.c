@@ -1761,12 +1761,13 @@ static void focus_set(App *a, App *win)
 }
 
 /* The pointer put where the desktop says, the window under it told, and the
- * focus followed; `a` is any window, to reach the host's list. */
-static void pointer_route(App *a)
+ * focus followed; `a` is any window, to reach the host's list. The desktop's
+ * size is passed where the caller has just measured it: pointer_to() scales
+ * an absolute report by it, and walking the window list twice for one report
+ * is work the list has already answered. */
+static void pointer_route_sized(App *a, double tw, double th)
 {
 	struct BackendHostState *hs = app_backend_host(a);
-	double tw, th;
-	desktop_size(a, &tw, &th);
 	hs->gx = clampd(hs->gx, 0.0, tw - 1.0);
 	hs->gy = clampd(hs->gy, 0.0, th - 1.0);
 	double lx, ly;
@@ -1778,6 +1779,13 @@ static void pointer_route(App *a)
 	p->ptr_y = clampd(ly, 0.0, p->mode_h - 1.0);
 	focus_set(a, win);
 	pointer_moved(win);
+}
+
+static void pointer_route(App *a)
+{
+	double tw, th;
+	desktop_size(a, &tw, &th);
+	pointer_route_sized(a, tw, th);
 }
 
 /* A delta in pixels: the pointer moves, or a captured one reports it. */
@@ -1827,7 +1835,7 @@ static void pointer_to(App *a, KmsInput *d)
 	desktop_size(a, &tw, &th);
 	hs->gx = ((double)d->ax - d->x_min) * (tw - 1.0) / sx;
 	hs->gy = ((double)d->ay - d->y_min) * (th - 1.0) / sy;
-	pointer_route(a);
+	pointer_route_sized(a, tw, th);
 }
 
 /* A millimetre of finger on a touchpad, in pixels, unaccelerated: about a

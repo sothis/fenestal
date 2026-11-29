@@ -425,7 +425,7 @@ typedef struct {
 _Static_assert(FRAME_RING == 1024,
 			   "fenestal.h states this number at fnl_frame_samples()");
 
-/* How long a drawn frame the GPU timed waits in that ring for its time
+/* How long a presented frame the GPU timed waits in that ring for its time
  * (FnlFrameSample::gpu_ms), and holds back the frames after it: as many
  * frames drawn after it, or as long since it was latched, whichever comes
  * first. The renderers read a time when the frame's slot or image is
@@ -1597,11 +1597,15 @@ struct FnlApp {
 	 * where none was taken. Render thread. */
 	double wall_cost;
 	double wall_mark;
-	/* The GPU's running mean over drawn frames, in seconds, and the sample
-	 * it last took in (gpu_sample_seq's), on the render thread; 0 until the
-	 * device in use has given one. */
+	/* The GPU's running mean over drawn frames, in seconds, on the render
+	 * thread; 0 until the device in use has given one. Each sample is folded
+	 * in where it is produced (app_gpu_time()), because one poll may hand
+	 * over several finished frames at once -- after a park, a stall or a
+	 * rest -- and gpu_sample_n counts them; gpu_sample_seen is the last a
+	 * publish has accounted for. */
 	double gpu_cost;
-	uint32_t gpu_cost_seq;
+	uint32_t gpu_sample_n;
+	uint32_t gpu_sample_seen;
 	/* When the two figures were last published (cost_*_us), whether frames
 	 * drawn since have moved them, and whether the frames being drawn now
 	 * count: not while the window draws only to show the figures, or each
@@ -2395,6 +2399,11 @@ struct FnlApp {
 	/* The titlebar band the published figures were measured against, in
 	 * points -- 0 in fullscreen. */
 	int pub_bar_h;
+	/* App::presents as the frame these describe left it, for the MCP port's
+	 * `process` tool: the counter itself is the render thread's, and the
+	 * port reads it from a thread of its own. Written in latch_take() under
+	 * this lock, so the reader takes the lock it was published under. */
+	uint64_t pub_presents;
 
 	/* What the caller claimed, in a bar of its own or in the presentable
 	 * area, published for the input thread's hit test (claim_at() in
@@ -2621,8 +2630,6 @@ struct FnlApp {
 	FnlAtomicU32 cost_gpu_us;
 	FnlAtomicU32 cost_cpu_us;
 	FnlAtomicU32 cost_turn_us;
-	FnlAtomicU32 gpu_sample_us;
-	FnlAtomicU32 gpu_sample_seq;
 	/* What fnl_input_latency_ms() reports, in microseconds, and the draw
 	 * state latches; COST_UNKNOWN before an input has reached the caller.
 	 * Written when published, as the two above are. */
@@ -3177,6 +3184,9 @@ void mcp_drain(App *a);
 /* An echoed line (echo.c), `n` bytes and a newline, for the port's events.
  * The polling thread. */
 void mcp_event_line(const App *a, const char *line, size_t n);
+/* Whether a client is attached: the echo builds nothing for a port none is
+ * reading, whose ring the next accept clears (mcp.c). */
+bool mcp_attached(const App *a);
 /* The frame read back (App::snap_owed), or none, for a capture the port is
  * waiting on. Render thread. */
 void mcp_frame(const App *a, const void *px, int w, int h, size_t pitch,
@@ -3314,6 +3324,9 @@ int ctl_popup_hit(const App *a, int win_w, int x, int y);
  * or swaps the list instead (ctl_press()). */
 bool ctl_modal(const App *a);
 void ctl_press(App *a, int win_w, int x, int y, int row) FNL_NONNULL;
+/* Put an open list away and act on nothing: a right or middle press, which
+ * is not the controls' to open or swap with (app_pointer_button()). */
+void ctl_dismiss(App *a);
 void ctl_motion(App *a, int win_w, int x, int y);
 
 /* ---- text_measure.c -------------------------------------------------------

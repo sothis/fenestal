@@ -24,7 +24,7 @@ card.
   frame's fence, and the backend copies the pixels into a dumb buffer on
   Intel's card (`present_pixels`). On the panel that is some ten points of
   a core more than the display path. At 4K it is four times 1080p's, and
-  it shows in the ranking (TODO *The calibration, entry by entry*).
+  it shows in the ranking (DESIGN *Ranked by measured frame rate*).
 
 **One device, one queue.** The Vulkan renderer takes a single queue family
 and queue (`src/renderer/vulkan/device.c`, `best_q`, `vkGetDeviceQueue`),

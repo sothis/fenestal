@@ -1238,7 +1238,11 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 		 * just made is never answered and must be cancelled -- else the loop
 		 * waits it out, reads the timeout as "not on screen" and skips the
 		 * frame that would have delivered it. The memory errors take this
-		 * branch with the losses for that reason. */
+		 * branch with the losses for that reason. The image stays acquired
+		 * and `render_done[img]` may be left signalled, so the swapchain is
+		 * replaced as a bailed frame's is (frame_bail()), which hands every
+		 * image back with it. */
+		a->resized = VK(a)->swap_spent = true;
 		if (!vk_lost(a, pr)) {
 			/* Recorded, not propagated: the frame *was* submitted. A loss is
 			 * announced by the recovery already. Bound rather than cast:

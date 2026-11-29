@@ -93,7 +93,7 @@ variants are `release`, `clang`, `asan`, `tsan`, `analyzer` and `gc`, each
 target taking the ones it can (below). Each tree holds `libfenestal.a` (or
 `libfenestal-static.lib` under MSVC), the shared object and two programs --
 `fenestal-testbed` and `fenestal-dev`, the development instruments, whose
-modes are `pace` and `lifecycle` -- and each demo's two, `<name>` and
+modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 `<name>-dyn`, as `.dll` and `.exe` in the Windows trees.
 
 - **`linux-arm64` is the `linux` tree for 64-bit ARM** (the Pi 4), built
@@ -227,7 +227,8 @@ modes are `pace` and `lifecycle` -- and each demo's two, `<name>` and
   alone. **Native it takes `release`, `asan`, `tsan` and `gc`; cross,
   `release` and `gc`**, the sysroot having no sanitizer runtime. CI builds
   the cross tree on Linux, as here; the harness has no FreeBSD environment
-  yet (TODO *FreeBSD*). DESIGN *Cross-compiling for FreeBSD*.
+  yet -- a machine the lab does not have, so DESIGN *Compatibility* records it
+  rather than TODO. DESIGN *Cross-compiling for FreeBSD*.
 - **`clang` is the release build compiled by clang** (`clang-21`, or
   `FNL_CLANG`), optimised, with `-Wthread-safety` and `-Werror`
   (`FNL_WERROR`). It is what makes warning-clean under clang a check.
@@ -463,7 +464,7 @@ modes are `pace` and `lifecycle` -- and each demo's two, `<name>` and
   path; `0`, `false`, `off`, `no` are off, any other word refused) opens a
   Model Context Protocol server in the program on
   `$XDG_RUNTIME_DIR/fenestal-<pid>.sock` (`socat - UNIX-CONNECT:<path>`
-  bridges a stdio client) with `state`, `events`, `key`, `text`,
+  bridges a stdio client) with `state`, `process`, `events`, `key`, `text`,
   `pointer`, `capture`, `controls`, `window`, `log` and, Debug, `fault`.
   Input goes
   in where the backend's would -- KMS's cursor follows it -- so it is no
@@ -679,10 +680,10 @@ finding not on it is new.
 - **The API reference is generated** (`tools/mkapidoc.py`, run by `build.sh`
   into `build/api/index.html`) from the headers, with `examples/*.c` as its
   examples. A new `FNL_API` function wants a comment directly above it, a thread
-  tag, and a caller in a program the build makes -- an example, the testbed, a
-  demo, `fenestal-dev`'s two modes or `tools/headercheck.c` (`CALLERS` there) --
-  or `build.sh` fails; a snippet names what it shows in its first comment
-  (`Shows: ...`).
+  tag, and a caller in a program the build makes -- an example, the testbed,
+  a demo, `fenestal-dev`'s three modes or `tools/headercheck.c` (`CALLERS`
+  there) -- or `build.sh` fails; a snippet names what it shows in its first
+  comment (`Shows: ...`).
 - **`fenestal::static` exports the API and nothing else.** The archive is one
   partially linked object with every non-`FNL_API` symbol made local; the
   list is read from the headers at configure. A program linking it must be

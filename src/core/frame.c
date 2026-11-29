@@ -1406,6 +1406,9 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 	 * the backend last knew it: latched with the size and the scale, so a
 	 * frame's FnlFrame::color and the palette it drew with cannot disagree. */
 	l->color = a->pub_color;
+	/* The presents count as this turn sees it, for the MCP port's reader on
+	 * another thread (App::pub_presents). */
+	a->pub_presents = a->presents;
 	memcpy(l->outname, a->want_output, sizeof l->outname);
 	memcpy(l->title, a->title, sizeof l->title);
 	*urgent |= a->want_urgent;
@@ -2546,8 +2549,12 @@ void *render_loop(void *arg)
 			frame_row.present_ms = (float)(a->fc_present * 1e3);
 			frame_row.draw_ms    = (float)((now_seconds() - t_draw) * 1e3);
 			frame_row.presented  = presented;
-			frame_row.gpu_ms = a->gpu_timed && submitted ? GPU_PENDING : -1.0f;
-			row_drawn        = true;
+			/* A frame drawn and not presented shares its index with the
+			 * next one and is never the row a GPU time is waited for
+			 * (gpu_late_fold()): only a presented frame is. */
+			frame_row.gpu_ms = a->gpu_timed && presented ? GPU_PENDING
+														 : -1.0f;
+			row_drawn = true;
 		}
 		a->frame = (a->frame + 1) % MAX_FRAMES_IN_FLIGHT;
 

@@ -60,18 +60,6 @@ Each is written with its reproduction and wants the account that files it.
   out (`landed_whole()` in tools/drive/round.c, kept as the client's guard).
   The cross-move path is not covered: there the list stands as it was until
   the window is on the GPU moved, by design.
-- **Vulkan's GPU list holds eight entries (`GPU_LIST_MAX`), and a pick
-  outside it publishes `cur = -1`.** A machine with nine or more devices
-  that can present, whose chosen one is the ninth or later, has
-  `fnl_gpu_current()` report none while that device draws. The fix is to
-  carry the pick's entry in the list's last slot.
-- **`App::presents` is read off the render thread by the MCP port.** Its
-  `process` tool reports the count with no lock and no atomic, where every
-  other cross-thread figure the port reports is published atomically
-  (`fnl_fps()`); the field is the render thread's. The counter is monotonic
-  and 64-bit, so the figure is stale at worst, but a TSan run that drove the
-  port would report it. A mirror atomic, or the count published with the
-  frame's cost figures, is the fix.
 - **HDR's encode pass samples the whole window's image into the window's
   rectangle** when the swapchain image is larger than the window (a resize
   drag on Wayland's viewport or X11's scaling): the encode framebuffer and

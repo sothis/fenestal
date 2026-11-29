@@ -321,6 +321,29 @@ static FnlResult choose_adapter(App *a)
 		 * the list says no GPU of its own is in use. */
 		pick_i = -1;
 	}
+	/* A pick past the entries the list holds is carried in its last slot,
+	 * as Vulkan's is, or fnl_gpu_current() reports none while it draws. */
+	if (pick_i >= GPU_LIST_MAX) {
+		DXGI_ADAPTER_DESC1 d;
+		if (SUCCEEDED(IDXGIAdapter1_GetDesc1(pick, &d))) {
+			GpuEntry *e = &list[GPU_LIST_MAX - 1];
+			adapter_name(&d, e->name, sizeof e->name);
+			e->kind     = d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE
+							  ? FNL_GPU_KIND_SOFTWARE
+							  : FNL_GPU_KIND_UNKNOWN;
+			e->renderer = FNL_RENDERER_D3D12;
+			e->direct   = true; /* its swapchain is the window's */
+			/* DXGI's performance order holds the first GPU_LIST_MAX
+			 * adapters alone; a later one is hardware it cannot rank. */
+			e->pick_rank = d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ? 1 : 2;
+			pick_i       = GPU_LIST_MAX - 1;
+			/* And the inventory's line for that slot, which the walk had
+			 * given the adapter the slot displaced. */
+			app_gpu_inventory(a, GPU_LIST_MAX - 1, e->name,
+							  e->kind == FNL_GPU_KIND_SOFTWARE ? "software"
+															   : "hardware");
+		}
+	}
 	g->adapter = pick;
 	app_gpu_list_publish(a, list, n, pick_i);
 	return FNL_OK;

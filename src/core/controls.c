@@ -1289,6 +1289,15 @@ static void ctl_select(App *a, int win_w, int item)
 	ctl_set_open(a, CTL_SHUT);
 }
 
+/* An open list put away, whatever the press landed on: a right or middle
+ * button is not one the controls act with, so it may not open or swap a
+ * list of its own on the way to dismissing one. */
+void ctl_dismiss(App *a)
+{
+	if (CTL_OPEN(a))
+		ctl_set_open(a, CTL_SHUT);
+}
+
 /* A press that landed on a control, from deco_press()'s ZONE_CONTROL branch.
  * The row is ctl_popup_hit()'s answer, or -1 when the press was in the band. */
 void ctl_press(App *a, int win_w, int x, int y, int row)

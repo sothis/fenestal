@@ -598,7 +598,7 @@ static bool create_scene_target(App *a, uint32_t w, uint32_t h, bool resident)
 		 * transient depth is never stored, so a lazy one costs no memory
 		 * and cannot be read. Every other offscreen frame -- FSAA's
 		 * included, where the single-sampled depth is never touched -- gets
-		 * the lazy one (TODO *Temporal upscaling, measured*). */
+		 * the lazy one, which is stored by nothing and costs no memory. */
 		!create_target_image(a, w, h, VK(a)->depth_format,
 							 VK_SAMPLE_COUNT_1_BIT,
 							 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |

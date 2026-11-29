@@ -139,7 +139,8 @@ SDK for macOS.
 ./build.sh linux                  # the release tree: Wayland, X11, KMS
 ./build.sh linux asan             # the same under AddressSanitizer
 ./build.sh win64                  # Windows, cross on the UCRT; needs linux
-./build.sh win64-msvc             # Windows, native; needs cl on PATH
+./build.sh win64-msvc             # Windows: cl.exe there, or clang-cl cross
+                                  # here against the fetched SDK; needs linux
 ./build.sh freebsd                # FreeBSD, native
 ./build.sh                        # every target this host can build
 ```
@@ -277,7 +278,7 @@ own copyright line.
 ### If your patch brings in someone else's work
 
 `LICENSE` clause 4 and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) exist
-because this project ships material it did not author: two fonts, nine Wayland
+because this project ships material it did not author: two fonts, ten Wayland
 protocol definitions, X.Org's keysyms, an excerpt of xkeyboard-config's rules.
 **Nothing in the build can detect that you have added to that set** -- a licence
 gate would have to know where a file came from -- so it is a review question,

@@ -94,7 +94,6 @@
 #endif
 #define FNL_CAPABILITY(name)   FNL_TSA(capability(name))
 #define FNL_REQUIRES(...)      FNL_TSA(requires_capability(__VA_ARGS__))
-#define FNL_EXCLUDES(...)      FNL_TSA(locks_excluded(__VA_ARGS__))
 #define FNL_ACQUIRE(...)       FNL_TSA(acquire_capability(__VA_ARGS__))
 #define FNL_RELEASE(...)       FNL_TSA(release_capability(__VA_ARGS__))
 #define FNL_NO_TSA             FNL_TSA(no_thread_safety_analysis)
@@ -144,11 +143,10 @@ static inline void fnl_aligned_free(void *p)
 /* ---- atomics -------------------------------------------------------------
  *
  * Everything this library shares between threads without a lock is a plain
- * load or store of a 32-bit scalar or a pointer, and fetch-and-add for three
+ * load or store of a 32-bit scalar or a pointer, and fetch-and-add for two
  * counters: the signal handlers in flight (app.c), which teardown has to
- * wait out and which no lock can guard, the GPU's frame-cost samples
- * (gpu_sample_seq, app.c), and the Debug trees' fault sites (fault.c). No
- * compare-and-swap. Every operation is sequentially
+ * wait out and which no lock can guard, and the Debug trees' fault sites
+ * (fault.c). No compare-and-swap. Every operation is sequentially
  * consistent.
  *
  * Not _Atomic, because MSVC supports C11 atomics only behind

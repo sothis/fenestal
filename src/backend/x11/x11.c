@@ -67,23 +67,14 @@ static void intern_atoms(struct BackendState *p)
 	/* Everything whose answer the second batch of requests is encoded from,
 	 * in one round trip: the atoms, whether the extensions are there, and
 	 * how long a request may be. The prefetch only queues the BIG-REQUESTS
-	 * ask; no wait is in it. Replies are taken last-sent first -- the name
-	 * below is interned after every atom -- because one reply's arrival
-	 * implies every request sent before it is answered. */
+	 * ask; no wait is in it. The replies are taken in the order they were
+	 * sent, each one's arrival implying every request before it was
+	 * answered. */
 	x11_ext_prefetch(p);
 	for (int i = 0; i < FNL_ATOM_COUNT; i++)
 		cookie[i] = xcb_intern_atom(p->conn, 0, (uint16_t)strlen(ATOM_NAMES[i]),
 									ATOM_NAMES[i]);
-	char cm[32];
-	const int cm_len = snprintf(cm, sizeof cm, "_NET_WM_CM_S%d", p->screen_num);
-	const xcb_intern_atom_cookie_t cm_cookie =
-		xcb_intern_atom(p->conn, 0, (uint16_t)cm_len, cm);
 	xcb_prefetch_maximum_request_length(p->conn);
-	/* Sent last among these: its reply implies the atoms' below. */
-	xcb_intern_atom_reply_t *r =
-		xcb_intern_atom_reply(p->conn, cm_cookie, NULL);
-	p->atom_cm = r ? r->atom : XCB_ATOM_NONE;
-	free(r);
 	for (int i = 0; i < FNL_ATOM_COUNT; i++) {
 		xcb_intern_atom_reply_t *a =
 			xcb_intern_atom_reply(p->conn, cookie[i], NULL);
@@ -2970,17 +2961,6 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 		XCB_ATOM_WINDOW, 0, 1);
 	const xcb_get_property_cookie_t resources_cookie = resources_ask(p);
 	const X11WorkAreaAsk area_ask                    = x11_work_area_ask(p);
-	/* In the same wait: whether a compositor owns the screen's selection. */
-	const xcb_get_selection_owner_cookie_t cm_cookie =
-		xcb_get_selection_owner(p->conn, p->atom_cm);
-
-	/* The selection owner was asked last, so its reply is the one whose
-	 * arrival implies every earlier reply: taken first, the rest below
-	 * wait for nothing. */
-	xcb_get_selection_owner_reply_t *cm =
-		xcb_get_selection_owner_reply(p->conn, cm_cookie, NULL);
-	p->composited = cm && cm->owner != XCB_WINDOW_NONE;
-	free(cm);
 
 	/* _NET_SUPPORTING_WM_CHECK is EWMH's own answer to whether anybody is
 	 * managing; everything asked of a manager has a manual path behind it. */

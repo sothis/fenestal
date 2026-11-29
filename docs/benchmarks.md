@@ -40,7 +40,6 @@ has the latest of each from the ledger, with how many commits old it is.
 | aspire | i7-6700HQ | HD 530, GTX 960M | live key (Arch, kernel 7.2.11, Mesa 26.2.6, NVIDIA 580.196.07) or Windows 26H2 |
 | schenker | i7-7700HQ | HD 630, GTX 1050 Ti | live key (as aspire's), Windows 26H2 or macOS 26.7.1 |
 | thinkpad | i3 M 370 | none Vulkan drives: lavapipe | live key (Arch, Mesa 26.2.6) |
-| win10, win11 | the desktop's, in VirtualBox | lavapipe, WARP | Windows 10 and 11 guests |
 | pi4 | Cortex-A72, 8 GB | V3D 4.2 (V3DV, Mesa 26.2.6) | Raspberry Pi 4, Arch Linux ARM, kernel 6.18.58, `linux-arm64` tree; no monitor, HDMI-A-1 forced on |
 
 The live key boots NVIDIA's 580 driver by default and NVK on its nouveau
@@ -55,8 +54,8 @@ layer. schenker goes into Windows and macOS from a cold start
 One release build of each tree, driven in every environment the harness
 reaches: the bare machines on their keys, schenker and aspire booted once
 on each of the key's two NVIDIA entries; both laptops on Windows, each
-GPU; schenker on macOS; the two VirtualBox guests; this desktop. Every
-round passed at its first run.
+GPU; schenker on macOS; the two VirtualBox guests (retired since); this
+desktop. Every round passed at its first run.
 `--capture` was off, so the picture checks are among the not
 applicable, and the bare rounds had `MESA_VK_WSI_DEBUG=noshm`. Each cell
 is the device, then checks / failed / not applicable (a check whose need
@@ -74,6 +73,11 @@ the environment does not meet).
 | `win64-d3d12-native@schenker` | HD 630 / GTX 1050 Ti | 99 / 0 / 8 each |
 | `macos-metal-native@schenker-mac` | HD 630 | 78 / 0 / 8 |
 | `macos-vulkan-native@schenker-mac` | HD 630 (MoltenVK) | 78 / 0 / 8 |
+
+The `-vm` rows are the VirtualBox guests, retired after this sweep: the
+Windows tree is driven on the laptops alone now. The Vulkan cells' "through
+DXGI" is the bridge the 1.0 tree removed; Vulkan on Win32 keeps its own
+swapchain (DESIGN *Windows: no Direct3D 11 bridge*).
 
 The bare machines, a column for each boot. On the nouveau entry the
 library's own pick is the integrated GPU (NVK's on a GPU before Turing

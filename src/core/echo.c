@@ -203,6 +203,11 @@ static void echo(const App *app, const char *fmt, ...) FNL_PRINTF(2, 3);
 static void one_line(char *s);
 static void echo(const App *app, const char *fmt, ...)
 {
+	/* Nothing is built for a port with no client attached: its ring is
+	 * cleared when one connects, so a line made now could never be
+	 * delivered, and the state it reads takes App::lock once per figure. */
+	if (!app->echo_events && !mcp_attached(app))
+		return;
 	va_list ap;
 	int cw = 0, ch = 0, ow = 0, oh = 0;
 	fnl_content_size_px(app, &cw, &ch);

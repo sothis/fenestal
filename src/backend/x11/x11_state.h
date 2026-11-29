@@ -186,10 +186,6 @@ struct BackendState {
 	xcb_window_t window;
 
 	xcb_atom_t atom[FNL_ATOM_COUNT];
-	/* _NET_WM_CM_S<screen>, the selection a compositing manager owns; its
-	 * name has the screen in it, so it is interned beside the list rather
-	 * than in it. */
-	xcb_atom_t atom_cm;
 
 	/* The cursor font and what has been cut from it so far: each is a
 	 * server-side object that costs a request, so none is made unasked. The
@@ -238,11 +234,6 @@ struct BackendState {
 	/* An EWMH window manager is running (_NET_SUPPORTING_WM_CHECK is set).
 	 * Without one this backend moves and sizes the window itself. */
 	bool ewmh;
-	/* A compositing manager owned _NET_WM_CM_S<screen> at open: what is
-	 * presented reaches the screen through it, at its refresh, and does not
-	 * tear. Read once -- a compositor that comes or goes afterwards is not
-	 * followed. */
-	bool composited;
 	/* The fullscreen state last asked of an EWMH manager, and whether one
 	 * is in flight: the window's own moves only when the property change
 	 * comes back, and a request that reverses one still in flight must not

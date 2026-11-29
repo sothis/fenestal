@@ -34,8 +34,8 @@ about it:
                     has one; and a composited picture, through a portal
     the machine     the same questions as an X server answers, put to Windows
                     by an agent on its desktop (windows_driver.py), and a
-                    picture of its whole screen. Twice: a virtual machine,
-                    and a laptop with a GPU and a panel of its own
+                    picture of its whole screen: a laptop with a GPU and a
+                    panel of its own
     bare X11        the X server's questions again, put to another
                     machine's Xorg with no window manager on it, through a
                     forwarded socket (bare_driver.py); the same machine's
@@ -60,10 +60,9 @@ declaration, and a round asks `if "server-rect" in b.CAN`, never
 Input is the RemoteDesktop portal for everything on this desktop, through
 one session whose restore token is saved (wayland_driver.py --consent, once
 per machine). Never XTEST: x11_driver.py says what that costs here. The
-virtual machine is driven at its own emulated keyboard and mouse, the
-laptop and the Mac by the agent on each, the bare X server by XTEST on that
-server, and weston and KMS there by uinput; none of them touches anything
-on this desktop or asks anybody.
+laptop and the Mac are driven by the agent on each, the bare X server by
+XTEST on that server, and weston and KMS there by uinput; none of them
+touches anything on this desktop or asks anybody.
 
 Aiming is one implementation too. move_to() takes a point *in the window*, in
 logical points -- the space the library lays its titlebar out in and the
