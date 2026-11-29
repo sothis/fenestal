@@ -4,6 +4,14 @@ What each release changed for a program that uses Fenestal. `DESIGN.md` is
 why; `fenestal.h` is the API, and its *stability* block says what is
 promised: before 1.0, nothing between minor releases.
 
+## Unreleased
+
+- **Vsync on Wayland presents with MAILBOX where the surface offers it**,
+  paced by the compositor's invitation as before, and `fnl_present_mode()`
+  says so. FIFO there added the compositor's own barrier, which KWin 6.8
+  released at 20 Hz on one output: 19 fps on a 75 Hz monitor, now 75.
+  The other backends keep FIFO.
+
 ## 1.0.0
 
 The API and the ABI are stable from this release: `fenestal.h` *stability*

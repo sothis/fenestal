@@ -265,10 +265,20 @@ static inline void vk_set_present_mode(App *a, VkPresentModeKHR m)
 }
 
 /* The mode a swapchain should be built with. Vsync is FIFO, the one mode the
- * spec guarantees every surface. */
+ * spec guarantees every surface -- but where the window server invites each
+ * frame, MAILBOX when the surface offers it. There the invitation already
+ * holds the loop to the display and MAILBOX does not tear, so FIFO is only
+ * a second throttle: the compositor's barrier (wp_fifo_v1), which KWin
+ * 6.8 released at 20 Hz on one 75 Hz output of three, 19 fps, where
+ * MAILBOX drew 75. DESIGN *Vsync and present modes*. */
 static inline VkPresentModeKHR vk_wanted_present_mode(const App *a, bool vsync)
 {
-	return vsync ? VK_PRESENT_MODE_FIFO_KHR : VK(a)->mode_tearing;
+	if (!vsync)
+		return VK(a)->mode_tearing;
+	return BACKEND(a)->invites &&
+				   VK(a)->mode_tearing == VK_PRESENT_MODE_MAILBOX_KHR
+			   ? VK_PRESENT_MODE_MAILBOX_KHR
+			   : VK_PRESENT_MODE_FIFO_KHR;
 }
 
 /* ---- vk_load.c ----------------------------------------------------------- */
