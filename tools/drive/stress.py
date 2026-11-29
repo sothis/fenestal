@@ -390,7 +390,10 @@ def check_bar(r, name, st, present=True):
     The portal hands back the whole desktop, so the bar has to be *found*
     and not sampled at a fixed offset. Two things pin it down: the colour is
     sRGB here, so the bar authored at 0.16 reads 41; and the run has to be as
-    wide as *this* window, or some other window's dark strip answers."""
+    wide as *this* window, or some other window's dark strip answers. A run
+    is contiguous: the span from the leftmost pixel of this shade on a row to
+    the rightmost is not, and another window's bar at the same height would
+    widen it past this window's width."""
     import numpy as np
 
     # The area's width in pixels, less the one-pixel window outline the
@@ -407,8 +410,14 @@ def check_bar(r, name, st, present=True):
             )
             for y in np.where(m.sum(axis=1) >= want - 8)[0]:
                 xs = np.where(m[y])[0]
-                if abs(int(xs.max() - xs.min() + 1) - want) <= 8:
-                    return (int(y), int(xs.min()))
+                if len(xs) == 0:
+                    continue
+                cut = np.r_[0, np.where(np.diff(xs) > 1)[0] + 1, len(xs)]
+                for i in range(len(cut) - 1):
+                    s = int(xs[cut[i]])
+                    e = int(xs[cut[i + 1] - 1])
+                    if abs((e - s + 1) - want) <= 8:
+                        return (int(y), s)
         return None
 
     # Looked at again when the picture disagrees, twice at most: the
@@ -3576,12 +3585,12 @@ def expected(line):
     )
 
 
-def lavapipe_lib():
-    """Lavapipe's library as its ICD file names it here, or None."""
+def icd_lib(pattern):
+    """An ICD's library as its ICD file names it here, or None."""
     import glob
     import json
 
-    for icd in glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json"):
+    for icd in glob.glob(pattern):
         with open(icd) as f:
             lib = json.load(f).get("ICD", {}).get("library_path")
         if lib:
@@ -3589,16 +3598,30 @@ def lavapipe_lib():
     return None
 
 
-def lavapipe_pinned():
+def lavapipe_lib():
+    """Lavapipe's library as its ICD file names it here, or None."""
+    return icd_lib("/usr/share/vulkan/icd.d/lvp_icd*.json")
+
+
+def nouveau_lib():
+    """NVK's library as its ICD file names it here, or None."""
+    return icd_lib("/usr/share/vulkan/icd.d/nouveau_icd*.json")
+
+
+def asan_pins():
     """LD_PRELOAD for an asan round here: ASan's runtime, first as it
-    must be, and lavapipe, kept loaded for bare_driver.py's LAVAPIPE_WHY.
-    A move to another renderer destroys the Vulkan instance, the loader
-    unloads lavapipe with it, and two 56-byte blocks its globals held read
-    as leaked from an unknown module. A bare round puts its own (Bare.
-    run_argv()); nothing where this desktop has no lavapipe."""
+    must be, and the drivers a round's moves meet late. Lavapipe is kept
+    loaded for bare_driver.py's LAVAPIPE_WHY -- a move to another renderer
+    destroys the Vulkan instance, the loader unloads lavapipe with it, and
+    two 56-byte blocks its globals held read as leaked from an unknown
+    module. NVK is kept loaded for the 32 bytes each device creation
+    leaves (lsan.supp): its frames were unknown to a symbolizer whose
+    module list was read before the loader opened it, and loaded here
+    they are named. A bare round puts its own (Bare.run_argv()); nothing
+    where this desk has neither driver."""
     import subprocess
 
-    lib = lavapipe_lib()
+    libs = [lib for lib in (lavapipe_lib(), nouveau_lib()) if lib]
     try:
         runtime = subprocess.run(
             ["gcc", "-print-file-name=libasan.so"],
@@ -3609,9 +3632,9 @@ def lavapipe_pinned():
     except (OSError, subprocess.SubprocessError):
         return {}
     # A name alone is the linker's to find, as the loader finds it.
-    if not lib or not os.path.isabs(runtime):
+    if not libs or not os.path.isabs(runtime):
         return {}
-    return {"LD_PRELOAD": ":".join((os.path.realpath(runtime), lib))}
+    return {"LD_PRELOAD": ":".join((os.path.realpath(runtime), *libs))}
 
 
 def lavapipe_supp():
@@ -4311,7 +4334,7 @@ def run_rounds(run, description, program=None, pictures=False, program_args=()):
             desk["TSAN_OPTIONS"] = "suppressions=%s" % lavapipe_supp()
     if args.variant == "asan":
         env["LSAN_OPTIONS"] = "suppressions=%s/lsan.supp" % ROOT
-        desk.update(lavapipe_pinned())
+        desk.update(asan_pins())
 
     # Named for the file that ran, which is what tells one round's line in
     # the ledger from another's.

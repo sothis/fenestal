@@ -11381,6 +11381,18 @@ specification makes internally synchronised. With it,
 and aspire's the same once. This desktop's
 own `tsan` rounds go through neither, and meet none of it.
 
+**And the validation layer brings reports of its own.** With it in the
+library's instance, as a checker round puts it, this desktop's `tsan`
+rounds met the layer's own object at a device build -- at `fnl_init`'s
+and again at one a GPU move rebuilt -- on both backends: an operator
+delete called inside libVkLayer_khronos_validation against the layer's
+own `pthread_rwlock_unlock`, on a thread the layer made, our frame only
+where the Vulkan call was made. The same rounds at `--validation off`
+are clean (Wayland's 79 checks, none failed and no line in the log,
+2026-11-29), so the reports are the layer's. Its frames are offsets into
+the library with no names (Ubuntu's 1.4.341.0-1, BuildId 12fc6d7c8ae8),
+which leaves the module as the key; `tsan.supp`'s last entry is it.
+
 A round on a kernel driver does not move the GPU to NVIDIA's own under
 ThreadSanitizer, as it does not start on it: the window landed there
 draws on NVIDIA's Vulkan driver, and the process died in TSan's
@@ -11406,6 +11418,17 @@ the first `calloc` on one is a SEGV inside TSan's allocator (gdb: the
 thread's cache at `0x8`). The harness says so and skips
 the round; `FNL_GPU=intel` on the same boot, the driver still loaded,
 passes `tsan` on Xorg and weston.
+
+**And NVK leaves 32 bytes at each device it builds.** A round's GPU moves
+build two on it -- the move to it, and the rebuild after the loss -- and
+the exit reports both, on either backend (2026-11-29). The frames are
+offsets into Ubuntu's mesa-vulkan-drivers 26.0.8 libvulkan_nouveau.so
+(BuildId c1f467b9eaf3), which has no debug info here, and read as an
+unknown module until the driver was preloaded: the symbolizer's module
+list is read before the loader opens it. The desktop's `asan` round
+preloads it beside lavapipe (`asan_pins()` in `stress.py`), and
+`lsan.supp` keys on the module; a `/proc/<pid>/maps` snapshot of the run
+named it first.
 
 `build.sh` sets each sanitizer on the compile *and* on both linker variables:
 the project links an archive and a shared object, and instrumenting only the

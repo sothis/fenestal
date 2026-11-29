@@ -81,3 +81,20 @@ leak:wsi_display_setup_crtc
 # against the kms-vulkan-bare asan round there: 156 bytes at each of the
 # two mode rows, and nothing else.
 leak:libvulkan_broadcom.so
+#
+# ---- NVK's device creation -----------------------------------------------
+# 32 bytes, direct, at each device NVK builds: a round's GPU moves build
+# two -- the move to it and the rebuild after the loss -- and the exit
+# reports both. Ubuntu's mesa-vulkan-drivers 26.0.8-1ubuntu0.3
+# (libvulkan_nouveau.so, BuildId c1f467b9eaf3), with no debug info
+# installed here, so its frames are offsets and the module is the
+# narrowest key: +0x503ba1 and +0x1ded7f in calloc, above the loader's
+# vkCreateDevice. The report said `<unknown module>` until the driver was
+# preloaded (asan_pins() in stress.py, for a symbolizer whose module list
+# is read before the loader opens it); a /proc/<pid>/maps snapshot of the
+# same run is what named it first. Our frames are the caller's alone --
+# create_device() through recover_from_loss() -- and each device is
+# destroyed through destroy_device_objects(), so nothing of this project
+# is allocated under one of the driver's frames. The same 32 bytes, by
+# the same offsets, on the x11 asan round as on the Wayland one.
+leak:libvulkan_nouveau.so

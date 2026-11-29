@@ -112,3 +112,19 @@ race:_mesa_hash_table_copy
 # race inside one is the driver's whatever the caller does. Five matches
 # in a kms-vulkan round (print_suppressions=1).
 race:vk_raw_data_cache_object_create
+#
+# ---- The Khronos validation layer ---------------------------------------
+# The layer's own object, not ours. Ubuntu's vulkan-validationlayers
+# 1.4.341.0-1 (libVkLayer_khronos_validation.so, BuildId 12fc6d7c8ae8),
+# in the library's instance alone (FNL_VK_VALIDATION=1) as every checker
+# round puts it: the tsan rounds on this desktop met it at the device
+# build -- at fnl_init's and again at each device a GPU move rebuilt -- on
+# both backends. The write is an operator delete called inside the layer,
+# and the read beside it the layer's own pthread_rwlock_unlock, on a
+# thread the layer made; our frame is only where the Vulkan call was made.
+# Established with the same rounds at --validation off: Wayland's 79
+# checks, none failed and no line in the log. The layer's frames are
+# offsets into the library rather than names, so no key on a function
+# matches, and nothing of this project is allocated under one of its
+# frames (it is given no allocation callbacks), which leaves the module.
+race:libVkLayer_khronos_validation.so
