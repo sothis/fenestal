@@ -4,14 +4,6 @@ What each release changed for a program that uses Fenestal. `DESIGN.md` is
 why; `fenestal.h` is the API, and its *stability* block says what is
 promised: before 1.0, nothing between minor releases.
 
-## Unreleased
-
-- **Vsync on Wayland presents with MAILBOX where the surface offers it**,
-  paced by the compositor's invitation as before, and `fnl_present_mode()`
-  says so. FIFO there added the compositor's own barrier, which KWin 6.8
-  released at 20 Hz on one output: 19 fps on a 75 Hz monitor, now 75.
-  The other backends keep FIFO.
-
 ## 1.0.0
 
 The API and the ABI are stable from this release: `fenestal.h` *stability*
@@ -843,6 +835,11 @@ experimental in the header: no panel has shown it yet.
 - **A titlebar double-click is counted as the library counts clicks**: the
   two presses within its double-click time and its drag slop, so two clicks
   at opposite ends of the bar no longer maximize the window.
+- **Vsync on Wayland presents with MAILBOX where the surface offers it**,
+  paced by the compositor's invitation as before, and `fnl_present_mode()`
+  says so. FIFO there added the compositor's own barrier, which KWin 6.8
+  released at 20 Hz on one output: 19 fps on a 75 Hz monitor, now 75. The
+  other backends keep FIFO (DESIGN *Vsync and present modes*).
 
 ## 0.9.0
 

@@ -2347,8 +2347,12 @@ FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
 FNL_API const char *fnl_output_name(const FnlApp *app);  /* [any] */
 FNL_API const char *fnl_present_mode(const FnlApp *app); /* [any] */
 
-/* Whether the window's presents wait for the display, off unless asked on --
- * by FNL_VSYNC=1 in the environment, or by this. A change lands at the next
+/* Whether the window presents in step with the display, off unless asked on
+ * -- by FNL_VSYNC=1 in the environment, or by this. On is FIFO, whose
+ * present waits for the display, except where the window server invites
+ * frames: there the invitation is the throttle and the present is MAILBOX,
+ * which does not tear, so a compositor's FIFO barrier is not a second
+ * throttle (DESIGN *Vsync and present modes*). A change lands at the next
  * frame, which builds the swapchain again: a tearing mode's is not the
  * vsynced one's. fnl_present_mode() says what the renderer resolved to, and
  * fnl_frame_samples() what the pacing then cost. */
