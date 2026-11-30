@@ -653,8 +653,8 @@ validated nothing. With it loaded, sync and best-practices on, the round is
 against a Windows driver, NVIDIA's 582.78 with Intel's 31.0.101.2145 on the
 panel. `pace.py` has a column for each laptop, the program started by the
 agent and its processor time the agent's account of it.
-`tools/probe/native_run.py` runs one program on the laptop and prints what
-it says.
+`build/<target>/<variant>/native-run` (tools/probe/native_run.c) runs one
+program on the laptop and prints what it says.
 
 **A laptop's GPUs are part of what a round is called.** After a machine's
 name in `native-hosts` go the devices a round is run on there, each by a
@@ -958,7 +958,7 @@ asks first as a laptop is asked: a console login there with a key pressed in
 the last two minutes (`FNL_DRIVE_BARE_BUSY`) makes it a skipped environment,
 since a round takes the panel to VT 7. Read off the tty, not the X server,
 whose idle time the last round's XTEST moved. `build/<tree>/<variant>/
-bare-run` (tools/probe/bare_run.c) is `native_run.py` for it: one program
+bare-run` (tools/probe/bare_run.c) is `native-run` for it: one program
 copied over, run on that server for so many seconds, and its stdout and
 stderr printed here; with `--kms` on the bare display instead, with
 `--weston` on weston (how `tools/probe/heldpresent.sh` runs that probe),

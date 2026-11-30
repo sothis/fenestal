@@ -133,7 +133,7 @@ int main(int argc, char **argv)
 				"    bare-run <exe> <seconds> [--kms | --weston]\n"
 				"             [--driver nouveau|nvidia] [--env NAME=VALUE]..."
 				" [args...]\n");
-		return 2;
+		return 1;
 	}
 	char  exe[3000];
 	char  seconds_w[64];

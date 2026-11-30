@@ -547,6 +547,230 @@ bool agent_run(Agent *a, const char *exe, const char *args,
 	return true;
 }
 
+/* ---- the probes' side ---------------------------------------------------- */
+
+/* FNL_DRIVE_NATIVE's entries are comma between, a machine's devices after
+ * its name; the file's are a line each, an address as a second word. */
+bool agent_first(char *host, size_t n)
+{
+	const char *env = getenv("FNL_DRIVE_NATIVE");
+	if (env && *env) {
+		const char *p = env;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		const size_t l = strcspn(p, ", \t");
+		if (l) {
+			snprintf(host, n, "%.*s", (int)l, p);
+			return true;
+		}
+	}
+	char file[600];
+	const char *state = getenv("XDG_STATE_HOME");
+	const char *home  = getenv("HOME");
+	if (state && *state)
+		snprintf(file, sizeof file, "%s/fenestal/native-hosts", state);
+	else if (home && *home)
+		snprintf(file, sizeof file, "%s/.local/state/fenestal/native-hosts",
+				 home);
+	else
+		return false;
+	FILE *f = fopen(file, "r");
+	if (!f)
+		return false;
+	char line[512];
+	bool ok = false;
+	while (fgets(line, sizeof line, f)) {
+		char *p = line;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (!*p || *p == '#' || *p == '\n' || *p == '\r')
+			continue;
+		const size_t l = strcspn(p, " \t\r\n#");
+		if (l) {
+			snprintf(host, n, "%.*s", (int)l, p);
+			ok = true;
+		}
+		break;
+	}
+	fclose(f);
+	return ok;
+}
+
+bool agent_install(Agent *a, const char *local, char *there, size_t n)
+{
+	if (!a->windows)
+		return false;
+	char mk[400];
+	snprintf(mk, sizeof mk, "if not exist \"%s\" mkdir \"%s\"",
+			 AGENT_DRIVE, AGENT_DRIVE);
+	Str  o  = { 0 };
+	int  rc = -1;
+	agent_ssh(a, mk, &o, &rc);
+	str_free(&o);
+	const char *base = strrchr(local, '/');
+	base             = base ? base + 1 : local;
+	char qctl[800], scp[2600];
+	shell_quote(qctl, sizeof qctl, a->ctl);
+	snprintf(scp, sizeof scp,
+			 "scp -q -o BatchMode=yes -o ControlPath=%s '%.900s' "
+			 "'%.200s:C:/fenestal/drive/%.200s'",
+			 qctl, local, a->host, base);
+	Str so = { 0 };
+	int sr = -1;
+	const bool sent = sh_run(scp, &so, &sr) && sr == 0;
+	str_free(&so);
+	if (!sent)
+		return false;
+	snprintf(there, n, "%s\\%.200s", AGENT_DRIVE, base);
+	return true;
+}
+
+static void relay_write(int fd, const char *p, size_t n)
+{
+	while (n) {
+		const ssize_t w = write(fd, p, n);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return;
+		}
+		p += w;
+		n -= (size_t)w;
+	}
+}
+
+bool agent_run_all(Agent *a, const char *exe, const char *args,
+				   const char *const env[], int nenv, ProcId *relay,
+				   long *pid, int to_fd)
+{
+	if (!a->windows)
+		return false;
+	char e_b[1600], a_b[2400], w_b[1200];
+	b64_line(exe, e_b, sizeof e_b);
+	b64_line(args ? args : "", a_b, sizeof a_b);
+	Str call = { 0 };
+	str_addf(&call, "runall %u %s %s", (unsigned)a->port_r, e_b,
+			 a_b[0] ? a_b : "-");
+	for (int i = 0; i < nenv; i++) {
+		b64_line(env[i], w_b, sizeof w_b);
+		str_addf(&call, " %s", w_b);
+	}
+	*relay = fork();
+	if (*relay == 0) {
+		struct pollfd rp = { .fd = a->listen_r, .events = POLLIN };
+		const int     fd = poll(&rp, 1, 30000) > 0
+							   ? accept(a->listen_r, NULL, NULL)
+							   : -1;
+		const char ack = 6;
+		if (fd < 0 || write(fd, &ack, 1) != 1)
+			_exit(125);
+		/* native_relay.py's reading: the bytes up to an 0x1e are the
+		 * program's, and the line after it is its exit code. */
+		char  buf[4096];
+		bool  ended = false;
+		Str   tail  = { 0 };
+		for (;;) {
+			const ssize_t got = read(fd, buf, sizeof buf);
+			if (got <= 0)
+				break;
+			if (ended) {
+				str_add(&tail, buf, (size_t)got);
+				continue;
+			}
+			const char *end = memchr(buf, 0x1e, (size_t)got);
+			if (!end) {
+				relay_write(to_fd, buf, (size_t)got);
+				continue;
+			}
+			const size_t before = (size_t)(end - buf);
+			if (before)
+				relay_write(to_fd, buf, before);
+			ended = true;
+			str_add(&tail, end + 1, (size_t)got - before - 1);
+		}
+		close(fd);
+		char *w[4];
+		int   nw = 0;
+		if (tail.n) {
+			char *p = tail.p;
+			while (*p && nw < 4) {
+				while (*p == ' ' || *p == '\t' || *p == '\n' ||
+					   *p == '\r')
+					p++;
+				if (!*p)
+					break;
+				w[nw++] = p;
+				while (*p && *p != ' ' && *p != '\t' && *p != '\n' &&
+					   *p != '\r')
+					p++;
+				if (*p)
+					*p++ = '\0';
+			}
+		}
+		if (nw != 2 || strcmp(w[0], "exit")) {
+			static const char said[] =
+				"the program's output stopped without its exit code\n";
+			relay_write(to_fd, said, sizeof said - 1);
+			_exit(125);
+		}
+		const long code = strtol(w[1], NULL, 10);
+		if (code) {
+			char said[80];
+			snprintf(said, sizeof said, "the program left with "
+					 "0x%08lX\n", (unsigned long)code & 0xFFFFFFFFul);
+			relay_write(to_fd, said, strlen(said));
+		}
+		_exit((int)(code & 0xff) ? (int)(code & 0xff) : (code ? 1 : 0));
+	}
+	close(a->listen_r);
+	a->listen_r = -1;
+	nap(0.1);
+	const int was = a->timeout_ms;
+	a->timeout_ms = 90000;
+	const bool started =
+		agent_ask(a, a->said, sizeof a->said, "%s", call.p ? call.p : "");
+	a->timeout_ms = was;
+	str_free(&call);
+	if (!started)
+		return false;
+	*pid = -1;
+	return sscanf(a->said, "ok %ld", pid) == 1 && *pid > 0;
+}
+
+bool agent_spawn(Agent *a, const char *exe, const char *args, const char *log,
+				 long *pid)
+{
+	if (!a->windows)
+		return false;
+	char e_b[1600], a_b[2400], l_b[2400];
+	b64_line(exe, e_b, sizeof e_b);
+	b64_line(args ? args : "", a_b, sizeof a_b);
+	b64_line(log, l_b, sizeof l_b);
+	if (!agent_ask(a, a->said, sizeof a->said, "spawn %s %s %s", e_b,
+				   a_b[0] ? a_b : "-", l_b))
+		return false;
+	*pid = -1;
+	return sscanf(a->said, "ok %ld", pid) == 1 && *pid > 0;
+}
+
+bool agent_kill(Agent *a, char *const names[], int n)
+{
+	if (!a->windows || n < 1)
+		return false;
+	Str call = { 0 };
+	str_adds(&call, "kill");
+	for (int i = 0; i < n; i++)
+		str_addf(&call, " %s", names[i]);
+	const bool ok = agent_ask(a, NULL, 0, "%s", call.p ? call.p : "kill");
+	str_free(&call);
+	return ok;
+}
+
+bool agent_close_window(Agent *a)
+{
+	return agent_ask(a, NULL, 0, "close");
+}
+
 /* ---- the Mac agent ------------------------------------------------------- */
 
 /* The agent, built here where it is older than its source: the same line

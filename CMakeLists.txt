@@ -2523,6 +2523,19 @@ else()
         set_target_properties(bare_run PROPERTIES OUTPUT_NAME bare-run)
         target_include_directories(bare_run PRIVATE
                                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
+        # native-run and nap: a program run on a laptop's desktop through
+        # its agent, and the suspend-and-wake probe (agent.c's install,
+        # `runall` relay, spawn, find and close).
+        add_executable(native_run tools/probe/native_run.c
+                       tools/drive/agent.c tools/drive/mcp_client.c)
+        set_target_properties(native_run PROPERTIES OUTPUT_NAME native-run)
+        target_include_directories(native_run PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
+        add_executable(native_nap tools/probe/native_nap.c
+                       tools/drive/agent.c tools/drive/mcp_client.c)
+        set_target_properties(native_nap PROPERTIES OUTPUT_NAME native-nap)
+        target_include_directories(native_nap PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
         add_executable(bare_checks tools/probe/bare_checks.c
                        tools/drive/bare.c tools/drive/mcp_client.c
                        tools/drive/ledger.c)
@@ -2537,7 +2550,8 @@ else()
                                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
         # Not in _drive_tools: the probes run by hand and not during the
         # build, so the checkers' -fno-sanitize does not apply to them.
-        foreach(_t xkbdiff screen_means dissolve_means bare_run bare_checks)
+        foreach(_t xkbdiff screen_means dissolve_means bare_run bare_checks
+                 native_run native_nap)
             target_compile_options(${_t} PRIVATE ${FNL_WARNINGS}
                                    ${FNL_PREFIX_MAP})
         endforeach()

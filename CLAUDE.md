@@ -313,8 +313,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `FNL_DRIVE_WIN_OUTPUT=DISPLAY2` runs a Windows round or sweep on that
   monitor of the machine (`FNL_DRIVE_OUTPUT` is this desktop's).
   `pace.py` has a column for each laptop, and
-  `tools/probe/native_run.py` runs one program there and prints what it
-  says.
+  `build/<target>/<variant>/native-run` (tools/probe/native_run.c) runs one
+  program there and prints what it says.
 - **And on a Mac, over ssh.** `macos-metal-native`,
   and `macos-vulkan-native` are the macOS tree, told
   each renderer, on schenker

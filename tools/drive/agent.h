@@ -82,6 +82,34 @@ char *agent_clip_get(Agent *a);
 bool agent_bridge(Agent *a, const char *mcp_path, const char *sock, char *out,
 				  size_t n);
 
+/* The first laptop FNL_DRIVE_NATIVE names, else the native-hosts file's
+ * first line: the machine a probe runs on when none is named. */
+bool agent_first(char *host, size_t n);
+
+/* `local` copied into the Windows laptop's drive directory; its path there,
+ * backslashed as the agent wants it. */
+bool agent_install(Agent *a, const char *local, char *there, size_t n);
+
+/* The program started with the agent's `runall`: both of its streams
+ * relayed, the relay -- the child `relay` names -- copying them to `to_fd`
+ * as they come and leaving with the program's exit code. `pid` is the
+ * program's there. native_relay.py's work, without a Python process. */
+bool agent_run_all(Agent *a, const char *exe, const char *args,
+				   const char *const env[], int nenv, ProcId *relay,
+				   long *pid, int to_fd);
+
+/* A program started and left to itself on the desktop: its two streams to
+ * `log` there, and it outlives the connection. Its pid there. */
+bool agent_spawn(Agent *a, const char *exe, const char *args, const char *log,
+				 long *pid);
+
+/* The processes `names` name, killed there. */
+bool agent_kill(Agent *a, char *const names[], int n);
+
+/* The window the agent found asked to close, as its own close button
+ * asks. */
+bool agent_close_window(Agent *a);
+
 void agent_close(Agent *a);
 
 #endif /* FNL_DRIVE_AGENT_H */

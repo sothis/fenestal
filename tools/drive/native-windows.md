@@ -188,7 +188,7 @@ python3 tools/drive/pace.py win64-vulkan-native
 VK_LOADER_LAYERS_ENABLE='*validation' VK_LAYER_VALIDATE_SYNC=1 \
 VK_LAYER_VALIDATE_BEST_PRACTICES=1 \
   python3 tools/drive/stress.py win64-vulkan-native
-tools/probe/native_run.py build/win64/release/fenestal-testbed.exe 10 \
+build/win64/release/native-run build/win64/release/fenestal-testbed.exe 10 \
   --env FNL_RENDERER=vulkan --frame-times
 ```
 

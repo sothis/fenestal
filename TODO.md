@@ -383,10 +383,20 @@ without.
   tree's generated/checks.txt run on the machine with the corpus beside
   it -- the six checks and their lines identical to bare_checks.py's on
   the Pi, a planted failing check's FAIL line and listing identical too,
-  and a ledger line each). Still Python's there: `native_run.py` and
-  `native_nap.py` -- a program run on a laptop's desktop, and the
-  suspend-and-wake probe -- which want agent.c's spawn, `runall` relay and
-  window find made a tool's.
+  and a ledger line each). And the two that run on a laptop are C's:
+  `native-run` (`native_run.c`, over agent.c's install, `runall` relay,
+  find and close: a program copied over, run on the desktop with its two
+  streams relayed to stderr -- native_relay.py's own reading of the
+  0x1e-marked exit line and its messages, without a Python process -- and
+  closed at its seconds rather than killed) and `native-nap`
+  (`native_nap.c`: the RTCWAKE setting asked, nap and the optional testbed
+  spawned and left, the logs read over plain ssh a connection at a time
+  across the sleep, `powercfg /requests` read for SYSTEM and DISPLAY, the
+  window and the screens looked at after the wake). Both build clean in
+  every tree and their no-laptop and not-Windows paths are checked, but
+  NOTHING has been run on a laptop with them: schenker was up in Linux
+  while they were written. Owed: a Windows boot of schenker, a native-run
+  beside native_run.py's and a native-nap beside native_nap.py's.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare
