@@ -2514,6 +2514,21 @@ else()
         add_executable(screen_means tools/probe/screen_means.c)
         set_target_properties(screen_means PROPERTIES OUTPUT_NAME
                               screen-means)
+        # bare-run and bare-checks: one program run on a bare machine and
+        # read as it runs, and the tree's generated checks run there
+        # (bare.c's staging and ssh), the part of bare_driver.py the probes
+        # used.
+        add_executable(bare_run tools/probe/bare_run.c tools/drive/bare.c
+                       tools/drive/mcp_client.c)
+        set_target_properties(bare_run PROPERTIES OUTPUT_NAME bare-run)
+        target_include_directories(bare_run PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
+        add_executable(bare_checks tools/probe/bare_checks.c
+                       tools/drive/bare.c tools/drive/mcp_client.c
+                       tools/drive/ledger.c)
+        set_target_properties(bare_checks PROPERTIES OUTPUT_NAME bare-checks)
+        target_include_directories(bare_checks PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
         add_executable(dissolve_means tools/probe/dissolve_means.c
                        tools/drive/shot.c)
         set_target_properties(dissolve_means PROPERTIES OUTPUT_NAME
@@ -2522,7 +2537,7 @@ else()
                                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
         # Not in _drive_tools: the probes run by hand and not during the
         # build, so the checkers' -fno-sanitize does not apply to them.
-        foreach(_t xkbdiff screen_means dissolve_means)
+        foreach(_t xkbdiff screen_means dissolve_means bare_run bare_checks)
             target_compile_options(${_t} PRIVATE ${FNL_WARNINGS}
                                    ${FNL_PREFIX_MAP})
         endforeach()

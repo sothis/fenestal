@@ -99,6 +99,49 @@ bool bare_setup(const char *name)
 	return false;
 }
 
+bool bare_first(char *name, size_t n)
+{
+	(void)name;
+	(void)n;
+	return false;
+}
+
+bool bare_arch(const char *dest, char *out, size_t n)
+{
+	(void)dest;
+	(void)out;
+	(void)n;
+	return false;
+}
+
+void bare_tree_name(const char *name, const char *tree, char *out, size_t n)
+{
+	(void)name;
+	snprintf(out, n, "%s", tree);
+}
+
+bool bare_send(const char *name, const char *local, const char *label,
+			   const char *variant, char *there, size_t n)
+{
+	(void)name;
+	(void)local;
+	(void)label;
+	(void)variant;
+	(void)there;
+	(void)n;
+	return false;
+}
+
+int bare_run_stream(const char *name, const char *command, const char *prog,
+					double seconds)
+{
+	(void)name;
+	(void)command;
+	(void)prog;
+	(void)seconds;
+	return -1;
+}
+
 bool bare_up(const char *name)
 {
 	(void)name;
@@ -2606,6 +2649,294 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	str_free(&out);
 	printf("stage: %s -> %s\n", exe, there);
 	return true;
+}
+
+/* ---- the probe tools' side ------------------------------------------------ */
+
+bool bare_first(char *name, size_t n)
+{
+	const char *env = getenv("FNL_DRIVE_BARE");
+	if (env && *env) {
+		const char *p = env;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		const size_t l = strcspn(p, ", \t\n");
+		if (l) {
+			snprintf(name, n, "%.*s", (int)l, p);
+			return true;
+		}
+	}
+	char file[512];
+	hosts_path(file, sizeof file);
+	FILE *f = fopen(file, "r");
+	if (!f)
+		return false;
+	char line[512];
+	bool ok = false;
+	while (fgets(line, sizeof line, f)) {
+		char *p = line;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (!*p || *p == '#' || *p == '\n' || *p == '\r')
+			continue;
+		const size_t l = strcspn(p, " \t\r\n#");
+		if (l) {
+			snprintf(name, n, "%.*s", (int)l, p);
+			ok = true;
+		}
+		break;
+	}
+	fclose(f);
+	return ok;
+}
+
+bool bare_arch(const char *dest, char *out, size_t n)
+{
+	out[0] = '\0';
+	Str  o  = { 0 };
+	int  rc = -1;
+	if (!ssh_capture(dest, "uname -m", &o, &rc) || rc != 0 || !o.p) {
+		str_free(&o);
+		return false;
+	}
+	trimmed(o.p, out, n);
+	str_free(&o);
+	return out[0] != '\0';
+}
+
+/* TREES: the Linux tree's programs come from linux-arm64 on ARM and
+ * freebsd's from the freebsd tree, and a tree the table does not name goes
+ * as it is (bare_driver's box.tree(), less its refusal). */
+void bare_tree_name(const char *name, const char *tree, char *out, size_t n)
+{
+	snprintf(out, n, "%s", tree);
+	if (strcmp(tree, "linux"))
+		return;
+	char         dest[256];
+	char         arch[64];
+	const System sys = bare_dest(name, dest, sizeof dest) ? system_of(dest)
+														  : SYS_UNKNOWN;
+	if (sys == SYS_UNKNOWN || !bare_arch(dest, arch, sizeof arch))
+		return;
+	if (sys == SYS_LINUX && !strcmp(arch, "aarch64"))
+		snprintf(out, n, "linux-arm64");
+	else if (sys == SYS_FREEBSD && !strcmp(arch, "amd64"))
+		snprintf(out, n, "freebsd");
+}
+
+static void nap_ms(int ms)
+{
+	struct timespec ts;
+	ts.tv_sec  = ms / 1000;
+	ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+	nanosleep(&ts, NULL);
+}
+
+static double mono_now(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+/* This program's build tree's top: build/<tree>/<variant>/ is three levels
+ * down from it. */
+static bool tree_root(char *out, size_t n)
+{
+	char self[1024];
+	if (!pf_self_dir(self, sizeof self))
+		return false;
+	snprintf(out, n, "%.900s/../../..", self);
+	return true;
+}
+
+bool bare_send(const char *name, const char *local, const char *label,
+			   const char *variant, char *there, size_t n)
+{
+	char dest[256];
+	if (!bare_dest(name, dest, sizeof dest)) {
+		fprintf(stderr, "send: %s: no such machine\n", name);
+		return false;
+	}
+	char home[600];
+	if (!bare_home(dest, home, sizeof home)) {
+		fprintf(stderr, "send: %s: no $HOME there\n", name);
+		return false;
+	}
+	char dst[1200];
+	snprintf(dst, sizeof dst, "%s/%s/%s-%s", home, DRIVE_DIR, label, variant);
+	char mk[1400];
+	snprintf(mk, sizeof mk, "mkdir -p '%s'", dst);
+	Str  o  = { 0 };
+	int  rc = -1;
+	ssh_capture(dest, mk, &o, &rc);
+	str_free(&o);
+	if (rc != 0) {
+		fprintf(stderr, "send: %s: cannot make %s\n", name, dst);
+		return false;
+	}
+	char root[1024];
+	if (!tree_root(root, sizeof root)) {
+		fprintf(stderr, "send: cannot find this program's directory\n");
+		return false;
+	}
+	/* The program and the two suppressions: a checker reads them, and a
+	 * program that is not one does not. */
+	char scp[4800];
+	snprintf(scp, sizeof scp,
+			 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1100s' "
+			 "'%.1000s/lsan.supp' '%.1000s/tsan.supp' '%.500s:%.1100s/' "
+			 "2>/dev/null",
+			 local, root, root, dest, dst);
+	str_free(&o);
+	rc = -1;
+	const bool sent = sh_run(scp, &o, &rc) && rc == 0;
+	if (!sent) {
+		/* The suppressions may be all that is missing: the program alone
+		 * still goes, and a checker then reads the machine's. */
+		char one[4400];
+		snprintf(one, sizeof one,
+				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1100s' "
+				 "'%.500s:%.1100s/'",
+				 local, dest, dst);
+		str_free(&o);
+		rc = -1;
+		if (!(sh_run(one, &o, &rc) && rc == 0)) {
+			fprintf(stderr, "send: %s: copying %s failed\n", name, local);
+			str_free(&o);
+			return false;
+		}
+	}
+	str_free(&o);
+	snprintf(there, n, "%s/%s", dst,
+			 strrchr(local, '/') ? strrchr(local, '/') + 1 : local);
+
+	/* The checkers' runtime, this desktop's own copy where the machine is
+	 * this processor's (bare_driver.install()): the instrumentation and the
+	 * runtime are one compiler's, and a program of another processor is
+	 * run by the machine's own. */
+	if (!strcmp(variant, "asan") || !strcmp(variant, "tsan")) {
+		char host[64] = "", arch[64] = "";
+		Str  u        = { 0 };
+		int  r        = -1;
+		if (sh_run("uname -m", &u, &r) && u.p)
+			trimmed(u.p, host, sizeof host);
+		str_free(&u);
+		(void)bare_arch(dest, arch, sizeof arch);
+		if (host[0] && !strcmp(host, arch)) {
+			char dyn[1300];
+			snprintf(dyn, sizeof dyn,
+					 "readelf -d '%.1100s' 2>/dev/null | "
+					 "grep -oE 'lib(asan|tsan|ubsan|lsan)\\.so\\.[0-9]+' | "
+					 "sort -u", local);
+			Str need = { 0 };
+			r        = -1;
+			if (sh_run(dyn, &need, &r) && need.p) {
+				for (char *line = need.p; *line;) {
+					char *nl = strchr(line, '\n');
+					if (nl)
+						*nl = '\0';
+					if (*line) {
+						char find[256];
+						Str  where = { 0 };
+						int  fr    = -1;
+						snprintf(find, sizeof find,
+								 "gcc -print-file-name='%.120s' "
+								 "2>/dev/null", line);
+						if (sh_run(find, &where, &fr) && where.p) {
+							char path[1024];
+							trimmed(where.p, path, sizeof path);
+							if (path[0] == '/' && access(path, R_OK) == 0) {
+								char rt_scp[2600];
+								snprintf(rt_scp, sizeof rt_scp,
+										 "scp -q -o BatchMode=yes "
+										 "'%.1000s' '%.500s:%.1100s/'",
+										 path, dest, dst);
+								Str ro = { 0 };
+								int rr = -1;
+								sh_run(rt_scp, &ro, &rr);
+								str_free(&ro);
+							}
+						}
+						str_free(&where);
+					}
+					line = nl ? nl + 1 : line + strlen(line);
+				}
+			}
+			str_free(&need);
+		}
+	}
+	/* It links there, under the same library path the run uses. */
+	char ldd[1700];
+	snprintf(ldd, sizeof ldd, "LD_LIBRARY_PATH='%s' ldd '%s' 2>&1", dst,
+			 there);
+	Str  out   = { 0 };
+	rc         = -1;
+	const bool asked = ssh_capture(dest, ldd, &out, &rc);
+	if (asked && out.p && strstr(out.p, "not found")) {
+		fprintf(stderr, "send: %s has not got a library %s links:\n%s\n",
+				name, local, out.p);
+		str_free(&out);
+		return false;
+	}
+	str_free(&out);
+	return true;
+}
+
+int bare_run_stream(const char *name, const char *command, const char *prog,
+					double seconds)
+{
+	char dest[256];
+	if (!bare_dest(name, dest, sizeof dest))
+		return -1;
+	const pid_t pid = fork();
+	if (pid < 0)
+		return -1;
+	if (pid == 0) {
+		execlp("ssh", "ssh", "-n", "-o", "BatchMode=yes", "-o",
+			   "ConnectTimeout=5", dest, command, (char *)NULL);
+		_exit(127);
+	}
+	const double end = mono_now() + seconds;
+	int          status = 0;
+	pid_t        got    = 0;
+	for (;;) {
+		got = waitpid(pid, &status, WNOHANG);
+		if (got == pid || (got < 0 && errno != EINTR))
+			break;
+		if (mono_now() >= end) {
+			/* By its own name, as pkill knows it: fifteen characters. */
+			char name15[16], killcmd[300];
+			snprintf(name15, sizeof name15, "%.15s", prog);
+			snprintf(killcmd, sizeof killcmd,
+					 "pkill -x '%s' 2>/dev/null", name15);
+			Str o = { 0 };
+			int r = -1;
+			ssh_capture(dest, killcmd, &o, &r);
+			str_free(&o);
+			const double end2 = mono_now() + 15.0;
+			while (mono_now() < end2) {
+				got = waitpid(pid, &status, WNOHANG);
+				if (got == pid || (got < 0 && errno != EINTR))
+					break;
+				nap_ms(50);
+			}
+			if (got != pid) {
+				/* The ssh, then, which a program that ignored the signal
+				 * keeps open. */
+				kill(pid, SIGKILL);
+				while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+					;
+			}
+			break;
+		}
+		nap_ms(10);
+	}
+	if (WIFEXITED(status))
+		return WEXITSTATUS(status);
+	if (WIFSIGNALED(status))
+		return 128 + WTERMSIG(status);
+	return -1;
 }
 
 #endif /* !_WIN32 */

@@ -109,6 +109,38 @@ bool bare_driver_move(const char *name, const char *driver);
  * (`--down`), as bare_driver.py's --down. */
 bool bare_down(const char *name);
 
+/* ---- the probe tools' side (POSIX only) ---------------------------------- */
+
+/* The first machine FNL_DRIVE_BARE names, else the bare-hosts file's first
+ * line: the machine a probe runs on when none is named, as hosts()[0] is. */
+bool bare_first(char *name, size_t n);
+
+/* The machine's processor as `uname -m` says it ("x86_64", "aarch64"), or
+ * "". */
+bool bare_arch(const char *dest, char *out, size_t n);
+
+/* The tree a machine takes in place of `tree`'s -- its processor's -- or
+ * `tree` itself where no tree is built for it (bare_driver.TREES, as
+ * box.tree() answers). */
+void bare_tree_name(const char *name, const char *tree, char *out, size_t n);
+
+/* A program copied to the machine's fenestal-drive/<label>-<variant>/,
+ * made there, with the two suppressions and -- where its processors match
+ * this desk's -- the sanitizer runtime it links; `there` is its path
+ * there. False, with a line, where it cannot be sent or would not start
+ * there. */
+bool bare_send(const char *name, const char *local, const char *label,
+			   const char *variant, char *there, size_t n);
+
+/* `command` run on the machine with this program's own standard input,
+ * output and error, its status returned: for a program run to be read as
+ * it runs, and not driven. `prog` names it there -- `seconds` after the
+ * start the machine is told `pkill -x` by the name's first fifteen
+ * characters, and the ssh is given fifteen seconds more. -1 where the
+ * machine could not be reached. */
+int bare_run_stream(const char *name, const char *command, const char *prog,
+					double seconds);
+
 /* What the machine is owed before a round can drive it, done there as root
  * and as bare_driver.py --setup does it: the packages, the account's groups
  * and uinput, nouveau quieted and the kernel's messages off the VT in front,

@@ -917,9 +917,8 @@ The machines are `FNL_DRIVE_BARE`'s or the lines of
 `~/.local/state/fenestal/bare-hosts`, a name and the ssh destination
 (`thinkpad user@thinkpad`), and a round there is
 `x11-vulkan-bare@thinkpad`. A `KEY=VALUE` word after the destination is
-that machine's: every program a round, `pace.py`, `bench.py` or
-`bare_run.py` starts there is given it unless this desk's environment
-names the variable too (`thinkpad user@thinkpad LP_NUM_THREADS=2`, the
+that machine's: every program a round or `bare-run` starts there is given
+it unless this desk's environment names the variable too (`thinkpad user@thinkpad LP_NUM_THREADS=2`, the
 setting that keeps that machine from resetting).
 `bare_driver.py --setup <name> [user@address]` installs what a minimal
 Debian or Arch with Xorg lacks -- the Vulkan loader and Mesa's drivers,
@@ -958,12 +957,12 @@ A bare round drives the machine as it drives the laptops, and
 asks first as a laptop is asked: a console login there with a key pressed in
 the last two minutes (`FNL_DRIVE_BARE_BUSY`) makes it a skipped environment,
 since a round takes the panel to VT 7. Read off the tty, not the X server,
-whose idle time the last round's XTEST moved. `tools/probe/bare_run.py` is
-`native_run.py` for it: one program copied over, run on that server for so
-many seconds, and its stdout and stderr printed here; with `--kms` on the
-bare display instead, with `--weston` on weston (how
-`tools/probe/heldpresent.sh` runs that probe), and with `--driver` the
-NVIDIA GPU moved to that kernel driver first.
+whose idle time the last round's XTEST moved. `build/<tree>/<variant>/
+bare-run` (tools/probe/bare_run.c) is `native_run.py` for it: one program
+copied over, run on that server for so many seconds, and its stdout and
+stderr printed here; with `--kms` on the bare display instead, with
+`--weston` on weston (how `tools/probe/heldpresent.sh` runs that probe),
+and with `--driver` the NVIDIA GPU moved to that kernel driver first.
 
 **A second monitor there is arranged, not left to Xorg.** With no desktop,
 nobody decides where a monitor goes: Xorg lights what is connected when it

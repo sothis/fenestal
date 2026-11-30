@@ -372,12 +372,21 @@ without.
   over a fake grab, black, changing, a failed grab and none read) and
   `dissolve_means.c` -> `dissolve-means` (the dissolve window captured
   with `import`, its means, bar and note the same as dissolve.py's against
-  an xmessage window, with PIL's grey rounding). Still Python's there:
-  `bare_run.py`, `native_run.py`, `bare_checks.py` and `native_nap.py` --
-  staging and running a program on a bare machine or a laptop, the tree's
-  checks on another processor, and the suspend-and-wake probe -- which
-  want their `bare.c` and `agent.c` machinery made a tool's before a
-  script's.
+  an xmessage window, with PIL's grey rounding), and the two that run
+  things on a bare machine are C's as well: `bare-run` (`bare_run.c`, over
+  bare.c's staging, ssh and server bring-up: one program copied over and
+  read as it runs, `--kms`, `--weston`, `--driver` and `--env` as the
+  script had them, the local tree swapped for the machine's and the
+  machine's own words handed over; its streams and exit code are the
+  program's, one outliving its seconds killed by name, the same 255
+  through ssh as the script got) and `bare-checks` (`bare_checks.c`: a
+  tree's generated/checks.txt run on the machine with the corpus beside
+  it -- the six checks and their lines identical to bare_checks.py's on
+  the Pi, a planted failing check's FAIL line and listing identical too,
+  and a ledger line each). Still Python's there: `native_run.py` and
+  `native_nap.py` -- a program run on a laptop's desktop, and the
+  suspend-and-wake probe -- which want agent.c's spawn, `runall` relay and
+  window find made a tool's.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare
