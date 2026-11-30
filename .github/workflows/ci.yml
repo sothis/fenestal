@@ -301,7 +301,7 @@ jobs:
                       python3 linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      xz-utils curl binutils-mingw-w64-x86-64
+                      xz-utils zstd curl binutils-mingw-w64-x86-64
             # mingw-w64's Ubuntu packaging is built for msvcrt, and the tree
             # links the Universal CRT. llvm-mingw's UCRT release is the cross
             # compiler the win64 tree takes; build.sh refuses any other.
@@ -376,7 +376,7 @@ jobs:
                       python3 linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      clang-21 lld-21 llvm-21
+                      clang-21 lld-21 llvm-21 zstd
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: Take the fetched toolchains
@@ -438,7 +438,7 @@ jobs:
                       python3 linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      clang-21 lld-21 llvm-21 xz-utils
+                      clang-21 lld-21 llvm-21 xz-utils zstd
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: Take the fetched toolchains
