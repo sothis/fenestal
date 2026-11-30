@@ -2417,6 +2417,13 @@ else()
         target_compile_options(uinput_hands PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools uinput_hands)
+        # kms-grab: what a bare display is scanning out, read by root there
+        # (tools/drive/kms_grab.c): with no compositor nobody else can take
+        # the picture the KMS round's "composited" checks read.
+        add_executable(kms_grab tools/drive/kms_grab.c)
+        target_compile_options(kms_grab PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools kms_grab)
     endif()
 endif()
 target_compile_options(round PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})

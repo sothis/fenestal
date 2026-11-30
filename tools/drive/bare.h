@@ -30,6 +30,17 @@ bool bare_dest(const char *name, char *dest, size_t n);
  * `*out` with free(). False where ssh itself could not run. */
 bool bare_sh(const char *dest, const char *script, char **out, int *rc);
 
+/* The same script as root there: a forced hotplug and a scanout read are
+ * root's, and nothing else a round asks is. */
+bool bare_root_sh(const char *dest, const char *script, char **out, int *rc);
+
+/* The machine's console keyboard, its XKB* names and their values, off
+ * Debian's /etc/default/keyboard or else systemd's /etc/vconsole.conf: what
+ * the KMS backend reads for itself and what "known-layout" types through.
+ * Empty strings where the machine configures none. */
+void bare_console_keyboard(const char *dest, char layout[64],
+						   char variant[64], char options[64]);
+
 /* `root@<address>` for the machine `dest` reaches, as bare_driver.py's
  * as_root(): the account's word replaced by root's, or root at the same
  * place. */

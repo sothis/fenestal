@@ -382,6 +382,47 @@ static void set_size(Env *e, double w, double h)
 	}
 }
 
+/* A drag whose pointer travel is aimed by the window's own place: the target
+ * is a root point, and a bare server's pointer is warped there a step at a
+ * time, so libinput's acceleration is not what the window's travel is
+ * measured against. An X window's alone; elsewhere drag_at(), whose travel
+ * the compositor maps. */
+static bool drag_root(Env *e, double x0, double y0, int tx, int ty, int steps,
+					  int *dx, int *dy)
+{
+	if (!e->x11 || !e->win || !e->remote)
+		return false;
+	if (!env_move_to(e, x0, y0))
+		return false;
+	int ax = 0, ay = 0;
+	if (!env_pointer(e, &ax, &ay))
+		return false;
+	if (!env_press(e, true))
+		return false;
+	nap(0.05);
+	for (int i = 1; i <= steps; i++) {
+		int      wx = 0, wy = 0;
+		unsigned ww = 0, wh = 0;
+		if (!env_rect(e, &wx, &wy, &ww, &wh))
+			break;
+		const int cx = ax + (int)((double)(tx - ax) * i / steps);
+		const int cy = ay + (int)((double)(ty - ay) * i / steps);
+		if (!x11q_warp(e->x11, e->win, cx - wx, cy - wy))
+			break;
+		nap(0.03);
+	}
+	nap(0.05);
+	if (!env_press(e, false))
+		return false;
+	int bx = 0, by = 0;
+	env_pointer(e, &bx, &by);
+	if (dx)
+		*dx = bx - ax;
+	if (dy)
+		*dy = by - ay;
+	return true;
+}
+
 static void section_drag(Env *e)
 {
 	if (!env_has(e, CAP_SERVER_RECT))
@@ -399,7 +440,15 @@ static void section_drag(Env *e)
 	const double cx = caption_x(s.window_w);
 	int          pdx = 0, pdy = 0;
 	env_focus(e);
-	if (!drag_at(e, cx, 17, cx + 120, 17 + 80, 24, &pdx, &pdy)) {
+	const int start_x = x0 + (int)(cx * g), start_y = y0 + (int)(17 * g);
+	/* A bare X server's alone: a laptop's pointer is its agent's, whose
+	 * relative motion is not libinput's. */
+	const bool warped = e->remote && e->x11 != NULL;
+	bool       dragged =
+		warped ? drag_root(e, cx, 17, start_x + (int)(120 * g),
+						   start_y + (int)(80 * g), 24, &pdx, &pdy)
+			   : drag_at(e, cx, 17, cx + 120, 17 + 80, 24, &pdx, &pdy);
+	if (!dragged) {
 		check("the titlebar drags the window", false, "no hand");
 		return;
 	}
@@ -422,10 +471,13 @@ static void section_drag(Env *e)
 				  : abs(wdx - cdx) <= 15 && abs(wdy - cdy) <= 15;
 	check("the titlebar drags the window", follows, info);
 	check("dragging does not resize", w1 == w0 && h1 == h0, info);
-	/* Back by what the window itself went: a compositor's drag maps the
-	 * pointer's travel to the window's its own way. */
-	drag_at(e, cx, 17, cx - (double)wdx / g, 17 - (double)wdy / g, 24,
-			NULL, NULL);
+	/* Back where the pointer started its carry: a bare server warps there,
+	 * a compositor's drag is carried back by what the window went. */
+	if (warped)
+		(void)drag_root(e, cx, 17, start_x, start_y, 24, NULL, NULL);
+	else
+		drag_at(e, cx, 17, cx - (double)wdx / g, 17 - (double)wdy / g, 24,
+				NULL, NULL);
 	env_quiet(e, PAUSE, 2.0);
 	int      x2 = 0, y2 = 0;
 	unsigned w2 = 0, h2 = 0;
@@ -439,7 +491,8 @@ static void section_drag(Env *e)
 	 * manager's edge; this is the X11 one's own. */
 	if (env_has(e, CAP_EDGE_RESIZE)) {
 		unsigned ww = 0, hh = 0;
-		env_rect(e, NULL, NULL, &ww, &hh);
+		int      wxr = 0, wyr = 0;
+		env_rect(e, &wxr, &wyr, &ww, &hh);
 		/* Room for the corner to move into: on a display the window fills,
 		 * it has nowhere to go, so the window is taken in first -- the
 		 * port's size knob, as stress.py's make_room(). */
@@ -462,12 +515,19 @@ static void section_drag(Env *e)
 				nh = 200.0;
 			set_size(e, nw, nh);
 			took = true;
-			env_rect_still(e, NULL, NULL, &ww, &hh);
+			env_rect_still(e, &wxr, &wyr, &ww, &hh);
 		}
 		State        corner = st_of(e);
 		const double ex = corner.window_w - 3, ey = corner.window_h - 3;
-		int          gx = 0, gy = 0;
-		if (drag_at(e, ex, ey, ex + 120, ey + 90, 20, &gx, &gy))
+		/* The corner's place on the screen before the drag: what the way
+		 * back aims at, a bare server warping there. */
+		const int cxr = wxr + (int)ww - 3, cyr = wyr + (int)hh - 3;
+		int       gx = 0, gy = 0;
+		const bool resized =
+			warped ? drag_root(e, ex, ey, cxr + (int)(120 * g),
+							   cyr + (int)(90 * g), 20, &gx, &gy)
+				   : drag_at(e, ex, ey, ex + 120, ey + 90, 20, &gx, &gy);
+		if (resized)
 			env_quiet(e, PAUSE, 2.0);
 		unsigned w3 = 0, h3 = 0;
 		env_rect_still(e, NULL, NULL, &w3, &h3);
@@ -488,9 +548,14 @@ static void section_drag(Env *e)
 			 * grew in pixels. */
 			State        s3 = st_of(e);
 			const double sc = s3.scale120 / 120.0;
-			drag_at(e, s3.window_w - 3, s3.window_h - 3,
-					s3.window_w - 3 - (double)grow_x / sc,
-					s3.window_h - 3 - (double)grow_y / sc, 20, NULL, NULL);
+			if (warped)
+				(void)drag_root(e, s3.window_w - 3, s3.window_h - 3, cxr,
+								cyr, 20, NULL, NULL);
+			else
+				drag_at(e, s3.window_w - 3, s3.window_h - 3,
+						s3.window_w - 3 - (double)grow_x / sc,
+						s3.window_h - 3 - (double)grow_y / sc, 20, NULL,
+						NULL);
 		}
 		env_quiet(e, PAUSE, 2.0);
 		unsigned w4 = 0, h4 = 0;
@@ -555,7 +620,1354 @@ static void section_minimize(Env *e)
 	}
 }
 
-/* ---- the clipboard's other program -------------------------------------- */
+/* ---- text entry, and the layouts it types through ------------------------ */
+
+/* `needle` in the first `len` bytes of `p`, and not anywhere later. */
+static bool line_has(const char *p, size_t len, const char *needle)
+{
+	const size_t n = strlen(needle);
+	for (size_t i = 0; i + n <= len; i++)
+		if (!memcmp(p + i, needle, n))
+			return true;
+	return false;
+}
+
+/* The characters typed since `mark`: each `text U+XXXX ...` echo line's
+ * codepoint, in the order they arrived. */
+static int typed_since(Env *e, long mark, unsigned *out, int max)
+{
+	const char *s = env_since(e, mark);
+	int         n = 0;
+	for (const char *p = s; *p;) {
+		const char  *nl  = strchr(p, '\n');
+		const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		if (len > 11 && !strncmp(p, "EV text U+", 10)) {
+			char        hex[8];
+			size_t      k = 0;
+			const char *h = p + 10;
+			while (k < sizeof hex - 1 && h < p + len &&
+				   ((*h >= '0' && *h <= '9') || (*h >= 'A' && *h <= 'F')))
+				hex[k++] = *h++;
+			hex[k] = '\0';
+			if (k && n < max)
+				out[n++] = (unsigned)strtoul(hex, NULL, 16);
+		}
+		p = nl ? nl + 1 : p + len;
+	}
+	return n;
+}
+
+static const char *show_cps(const unsigned *cs, int n, char *buf, size_t cap)
+{
+	size_t at = 0;
+	buf[0]    = '\0';
+	for (int i = 0; i < n; i++) {
+		const int w = snprintf(buf + at, at < cap ? cap - at : 0, "%sU+%04X",
+							   i ? " " : "", cs[i]);
+		if (w < 0 || (size_t)w >= (at < cap ? cap - at : 0))
+			break;
+		at += (size_t)w;
+	}
+	if (!n)
+		snprintf(buf, cap, "none");
+	return buf;
+}
+
+/* The first two lines that are a key or a text event: the key arrives before
+ * what it typed, which stress.py's "and the key arrives before what it
+ * typed" reads off the same echo. */
+static bool key_then_text(Env *e, long mark)
+{
+	const char *s  = env_since(e, mark);
+	int         n  = 0;
+	bool        ok = false;
+	for (const char *p = s; *p && n < 2;) {
+		const char  *nl  = strchr(p, '\n');
+		const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		const bool   key = len >= 7 && !strncmp(p, "EV key ", 7);
+		const bool   txt = len >= 8 && !strncmp(p, "EV text ", 8);
+		if (key || txt) {
+			if ((n == 0 && key) || (n == 1 && txt))
+				ok = true;
+			else
+				ok = false;
+			n++;
+			if (n == 1 && !key)
+				return false;
+		}
+		p = nl ? nl + 1 : p + len;
+	}
+	return n == 2 && ok;
+}
+
+/* The last composition's text at or before the end of the log: the string
+ * `fnl_compose_text()` handed the port, or the empty string for a
+ * composition that has ended. False where none was ever reported. */
+static bool compose_last(Env *e, char *out, size_t n)
+{
+	const char *s    = env_since(e, 0);
+	bool        seen = false;
+	for (const char *p = s; *p;) {
+		const char  *nl  = strchr(p, '\n');
+		const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		if (len > 12 && !strncmp(p, "EV compose ", 11)) {
+			const char *q = p + 11;
+			while (q < p + len && *q >= '0' && *q <= '9')
+				q++;
+			if (q < p + len && *q == ' ')
+				q++;
+			const char *bar = strstr(q, " | ");
+			if (bar && bar > p + len)
+				bar = NULL;
+			const size_t take =
+				bar ? (size_t)(bar - q) : (size_t)((p + len) - q);
+			snprintf(out, n, "%.*s", (int)take, q);
+			seen = true;
+		}
+		p = nl ? nl + 1 : p + len;
+	}
+	return seen;
+}
+
+static int compose_events(Env *e, long mark)
+{
+	const char *s = env_since(e, mark);
+	int         n = 0;
+	for (const char *p = s; *p;) {
+		const char  *nl = strchr(p, '\n');
+		const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		if (len >= 11 && !strncmp(p, "EV compose ", 11))
+			n++;
+		p = nl ? nl + 1 : p + len;
+	}
+	return n;
+}
+
+static void type_key(Env *e, const char *key)
+{
+	env_tap(e, key);
+	env_quiet(e, PAUSE * patience(), 3.0 * patience());
+}
+
+/* Modifier held, key tapped, modifier let go, whatever it typed drained. */
+static void chord(Env *e, const char *mod, const char *key)
+{
+	env_key(e, mod, true);
+	env_tap(e, key);
+	env_key(e, mod, false);
+	env_quiet(e, PAUSE * patience(), 3.0 * patience());
+}
+
+/* ---- the German layouts, as stress.py's LAYOUT_TYPES says them ----------- */
+
+typedef struct {
+	const char *m1, *k1; /* the first stroke's modifier, if any, and key */
+	const char *m2, *k2; /* the second stroke, or k2 NULL */
+	unsigned    want[2];
+	int         nwant;
+} KCase;
+
+static const KCase DE_KEYS[] = {
+	{ NULL, "Y", NULL, NULL, { 0x7A }, 1 },
+	{ NULL, "Z", NULL, NULL, { 0x79 }, 1 },
+	{ NULL, "Minus", NULL, NULL, { 0xDF }, 1 },
+	{ NULL, "Semicolon", NULL, NULL, { 0xF6 }, 1 },
+	{ NULL, "Apostrophe", NULL, NULL, { 0xE4 }, 1 },
+	{ NULL, "LBracket", NULL, NULL, { 0xFC }, 1 },
+	{ "LShift", "Semicolon", NULL, NULL, { 0xD6 }, 1 },
+	{ NULL, "IntlBackslash", NULL, NULL, { 0x3C }, 1 },
+	{ "LShift", "IntlBackslash", NULL, NULL, { 0x3E }, 1 },
+	{ "RAlt", "IntlBackslash", NULL, NULL, { 0x7C }, 1 },
+	{ "RAlt", "Q", NULL, NULL, { 0x40 }, 1 },
+	{ "RAlt", "E", NULL, NULL, { 0x20AC }, 1 },
+	{ "RAlt", "7", NULL, NULL, { 0x7B }, 1 },
+	{ "RAlt", "Minus", NULL, NULL, { 0x5C }, 1 },
+	{ "LShift", "3", NULL, NULL, { 0xA7 }, 1 },
+	{ "LShift", "7", NULL, NULL, { 0x2F }, 1 },
+	{ "LShift", "Grave", NULL, NULL, { 0xB0 }, 1 },
+};
+
+static const KCase DE_DEAD[] = {
+	{ NULL, "Equal", NULL, "E", { 0xE9 }, 1 },
+	{ "LShift", "Equal", NULL, "A", { 0xE0 }, 1 },
+	{ NULL, "Grave", NULL, "O", { 0xF4 }, 1 },
+	{ NULL, "Equal", NULL, "Space", { 0xB4 }, 1 },
+	{ NULL, "Grave", NULL, "Grave", { 0x5E }, 1 },
+	{ NULL, "Grave", NULL, "X", { 0x78 }, 1 },
+};
+
+/* The same keyboard with the accents as spacing characters: the acute and
+ * grave key types them at once, and the circumflex key its sign. */
+static const KCase DENODEAD_KEYS[] = {
+	{ NULL, "Y", NULL, NULL, { 0x7A }, 1 },
+	{ NULL, "Z", NULL, NULL, { 0x79 }, 1 },
+	{ NULL, "Minus", NULL, NULL, { 0xDF }, 1 },
+	{ NULL, "Semicolon", NULL, NULL, { 0xF6 }, 1 },
+	{ NULL, "Apostrophe", NULL, NULL, { 0xE4 }, 1 },
+	{ NULL, "LBracket", NULL, NULL, { 0xFC }, 1 },
+	{ "LShift", "Semicolon", NULL, NULL, { 0xD6 }, 1 },
+	{ NULL, "IntlBackslash", NULL, NULL, { 0x3C }, 1 },
+	{ "LShift", "IntlBackslash", NULL, NULL, { 0x3E }, 1 },
+	{ "RAlt", "IntlBackslash", NULL, NULL, { 0x7C }, 1 },
+	{ "RAlt", "Q", NULL, NULL, { 0x40 }, 1 },
+	{ "RAlt", "E", NULL, NULL, { 0x20AC }, 1 },
+	{ "RAlt", "7", NULL, NULL, { 0x7B }, 1 },
+	{ "RAlt", "Minus", NULL, NULL, { 0x5C }, 1 },
+	{ "LShift", "3", NULL, NULL, { 0xA7 }, 1 },
+	{ "LShift", "7", NULL, NULL, { 0x2F }, 1 },
+	{ "LShift", "Grave", NULL, NULL, { 0xB0 }, 1 },
+	{ NULL, "Grave", NULL, NULL, { 0x5E }, 1 },
+	{ NULL, "Equal", NULL, NULL, { 0xB4 }, 1 },
+	{ "LShift", "Equal", NULL, NULL, { 0x60 }, 1 },
+	{ NULL, "Equal", NULL, "E", { 0xB4, 0x65 }, 2 },
+};
+
+/* One case typed under text entry, the characters it made. */
+static bool case_typed(Env *e, const KCase *c, unsigned out[2], int *n)
+{
+	const long m = env_mark(e);
+	if (c->m1)
+		env_key(e, c->m1, true);
+	env_tap(e, c->k1);
+	if (c->m1)
+		env_key(e, c->m1, false);
+	env_quiet(e, PAUSE * patience(), 3.0 * patience());
+	if (c->k2) {
+		if (c->m2)
+			env_key(e, c->m2, true);
+		env_tap(e, c->k2);
+		if (c->m2)
+			env_key(e, c->m2, false);
+		env_quiet(e, PAUSE * patience(), 3.0 * patience());
+	}
+	*n = typed_since(e, m, out, 2);
+	return *n == c->nwant;
+}
+
+static const char *case_name(const KCase *c, char *buf, size_t n)
+{
+	if (c->k2)
+		snprintf(buf, n, "%s%s%s %s%s%s", c->m1 ? c->m1 : "",
+				 c->m1 ? "+" : "", c->k1, c->m2 ? c->m2 : "",
+				 c->m2 ? "+" : "", c->k2);
+	else
+		snprintf(buf, n, "%s%s%s", c->m1 ? c->m1 : "",
+				 c->m1 ? "+" : "", c->k1);
+	return buf;
+}
+
+/* stress.py's layout_types(): every key of the table for the layout the
+ * window types through, under text entry -- AltGr and the 102nd key's
+ * included, and the dead keys composed by the library's table. A dead key
+ * left held by a failure is let go with Escape, which takes an accent
+ * back. */
+static void known_layout(Env *e)
+{
+	char layout[64], lvar[64], options[64];
+	env_console_keyboard(e, layout, lvar, options);
+	const KCase *keys = NULL, *dead = NULL;
+	int          nk = 0, nd = 0;
+	if (!strcmp(layout, "de") && !lvar[0]) {
+		keys = DE_KEYS;
+		nk   = (int)(sizeof DE_KEYS / sizeof *DE_KEYS);
+		dead = DE_DEAD;
+		nd   = (int)(sizeof DE_DEAD / sizeof *DE_DEAD);
+	} else if (!strcmp(layout, "de") && !strcmp(lvar, "nodeadkeys")) {
+		keys = DENODEAD_KEYS;
+		nk   = (int)(sizeof DENODEAD_KEYS / sizeof *DENODEAD_KEYS);
+		dead = NULL;
+		nd   = 0;
+	} else {
+		check("the machine's layout types what its keys say", true,
+			  "no table for the layout it has");
+		return;
+	}
+	char label[160];
+	snprintf(label, sizeof label, "%s%s%s%s", layout, lvar[0] ? "(" : "",
+			 lvar, lvar[0] ? ")" : "");
+	char title[240];
+	snprintf(title, sizeof title, "the %s layout types what its keys say",
+			 label);
+	char buf[2048];
+	size_t at = 0;
+	buf[0]    = '\0';
+	unsigned got[2];
+	int      wrong = 0;
+	for (int i = 0; i < nk; i++) {
+		int n = 0;
+		case_typed(e, &keys[i], got, &n);
+		bool ok = n == keys[i].nwant;
+		for (int k = 0; ok && k < n; k++)
+			if (got[k] != keys[i].want[k])
+				ok = false;
+		if (!ok) {
+			char name[64], want[24] = "";
+			case_name(&keys[i], name, sizeof name);
+			show_cps(keys[i].want, keys[i].nwant, want, sizeof want);
+			at += (size_t)snprintf(buf + at,
+								   at < sizeof buf ? sizeof buf - at : 0,
+								   "%s%s typed wrongly, wanted %s",
+								   wrong ? "; " : "", name, want);
+			wrong++;
+			env_tap(e, "Escape");
+			env_quiet(e, PAUSE, 2.0);
+			if (at >= sizeof buf)
+				break;
+		}
+	}
+	char info[2100];
+	if (wrong)
+		snprintf(info, sizeof info, "%s", buf);
+	else
+		snprintf(info, sizeof info, "%d sequences", nk);
+	check(title, wrong == 0, info);
+	if (!nd) {
+		check("and its dead keys compose", true,
+			  "the layout has no dead keys");
+		return;
+	}
+	at    = 0;
+	buf[0] = '\0';
+	wrong = 0;
+	for (int i = 0; i < nd; i++) {
+		int n = 0;
+		case_typed(e, &dead[i], got, &n);
+		bool ok = n == dead[i].nwant;
+		for (int k = 0; ok && k < n; k++)
+			if (got[k] != dead[i].want[k])
+				ok = false;
+		if (!ok) {
+			char name[64], want[24] = "";
+			case_name(&dead[i], name, sizeof name);
+			show_cps(dead[i].want, dead[i].nwant, want, sizeof want);
+			at += (size_t)snprintf(buf + at,
+								   at < sizeof buf ? sizeof buf - at : 0,
+								   "%s%s typed wrongly, wanted %s",
+								   wrong ? "; " : "", name, want);
+			wrong++;
+			env_tap(e, "Escape");
+			env_quiet(e, PAUSE, 2.0);
+			if (at >= sizeof buf)
+				break;
+		}
+	}
+	if (wrong)
+		snprintf(info, sizeof info, "%s", buf);
+	else
+		snprintf(info, sizeof info, "%d sequences", nd);
+	check("and its dead keys compose", wrong == 0, info);
+}
+
+/* ---- the desk's own layout, switched through GNOME's settings ------------ */
+
+/* German with its dead keys: the key right of the sharp s is a dead acute,
+ * a dead grave with Shift, and E and U are where every Latin layout has
+ * them. */
+#define DESK_DEAD_LAYOUT "[('xkb', 'de')]"
+
+static bool desk_layout_missing(char *why, size_t n)
+{
+	why[0] = '\0';
+	const char *desk = getenv("XDG_CURRENT_DESKTOP");
+	if (!desk || !strstr(desk, "GNOME")) {
+		snprintf(why, n, "the desk's layout is switched through GNOME's "
+						 "settings");
+		return true;
+	}
+	Str  o  = { 0 };
+	int  rc = -1;
+	const bool has =
+		sh_run("command -v gsettings >/dev/null 2>&1", &o, &rc) && rc == 0;
+	str_free(&o);
+	if (!has) {
+		snprintf(why, n, "no gsettings to switch the desk's layout with");
+		return true;
+	}
+	return false;
+}
+
+/* The desk's layouts, as gsettings holds them, and them put: malloc'd into
+ * `was`. False where they could not be read, which is never switched
+ * without the setting to put back. */
+static bool gsettings_get(char **was)
+{
+	*was = NULL;
+	Str  o  = { 0 };
+	int  rc = -1;
+	if (!sh_run("gsettings get org.gnome.desktop.input-sources sources", &o,
+				&rc) ||
+		rc != 0) {
+		str_free(&o);
+		return false;
+	}
+	while (o.n && (o.p[o.n - 1] == '\n' || o.p[o.n - 1] == '\r'))
+		o.p[--o.n] = '\0';
+	if (!o.n) {
+		str_free(&o);
+		return false;
+	}
+	*was = o.p;
+	return true;
+}
+
+static bool gsettings_set(const char *value)
+{
+	char cmd[800];
+	snprintf(cmd, sizeof cmd,
+			 "gsettings set org.gnome.desktop.input-sources sources \"%s\"",
+			 value);
+	Str  o  = { 0 };
+	int  rc = -1;
+	const bool ok = sh_run(cmd, &o, &rc) && rc == 0;
+	str_free(&o);
+	return ok;
+}
+
+/* The user's own layouts, changed under them for the length of a few keys:
+ * put back by the code after the checks, and at exit as well, for a round
+ * that is killed between the two. */
+static char g_desk_was[512];
+static bool g_desk_owe;
+
+static void desk_restore(void)
+{
+	if (g_desk_owe)
+		(void)gsettings_set(g_desk_was);
+	g_desk_owe = false;
+}
+
+static void desk_settle(const char *was)
+{
+	snprintf(g_desk_was, sizeof g_desk_was, "%s", was);
+	g_desk_owe = true;
+	atexit(desk_restore);
+}
+
+/* ---- the text-entry section ---------------------------------------------- */
+
+static const char *UNBOUND(void)
+{
+	const char *v = getenv("FNL_NO_INPUT_METHOD");
+	return v && strcmp(v, "0") && *v ? "1" : "";
+}
+
+static void section_text(Env *e)
+{
+	if (!env_has(e, CAP_KNOWN_LAYOUT) && !env_has(e, CAP_REMAP_KEY) &&
+		!env_has(e, CAP_DEAD_LAYOUT) && !env_has(e, CAP_DESK_LAYOUT) &&
+		!env_has(e, CAP_INPUT_METHOD) && !env_has(e, CAP_LAYOUT_GROUPS))
+		return;
+	section("text entry");
+	g_port = env_port(e);
+	char info[256];
+	unsigned got[8];
+
+	/* F3 is the testbed's switch for it. */
+	env_tap(e, "F3");
+	State t = st_of(e);
+	const double end = mono() + 5.0 * patience();
+	while (mono() < end && !t.text_input) {
+		nap(0.1);
+		t = st_of(e);
+	}
+	check("text entry is on", t.text_input, "");
+	/* The F3's own key events drained, so the mark below starts at the key.
+	 * S and not A: macOS delivers every synthesized key but virtual keycode
+	 * 0, which is A's place on the board, and no event of it reaches an app
+	 * (2026-11-30, schenker's Mac; the agent posts it and nothing arrives). */
+	env_quiet(e, PAUSE, 2.0 * patience());
+
+	long m = env_mark(e);
+	type_key(e, "S");
+	int      nlow = typed_since(e, m, got, 8);
+	unsigned low  = nlow ? got[0] : 0;
+	check("a key types one character under text entry", nlow == 1,
+		  show_cps(got, nlow, info, sizeof info));
+	check("and the key arrives before what it typed", key_then_text(e, m), "");
+
+	m = env_mark(e);
+	env_key(e, "LShift", true);
+	env_tap(e, "S");
+	env_key(e, "LShift", false);
+	env_quiet(e, PAUSE * patience(), 2.0 * patience());
+	int      nup = typed_since(e, m, got, 8);
+	unsigned up  = nup ? got[0] : 0;
+	const bool other = nlow == 1 && nup == 1 && up != low &&
+					   ((low >= 'A' && low <= 'Z' ? low + 32 : low) ==
+						(up >= 'A' && up <= 'Z' ? up + 32 : up));
+	check("Shift types the other case of it", other, "");
+
+	m = env_mark(e);
+	type_key(e, "Space");
+	int nsp = typed_since(e, m, got, 8);
+	check("Space types a space", nsp == 1 && got[0] == 0x20,
+		  show_cps(got, nsp, info, sizeof info));
+
+	m = env_mark(e);
+	chord(e, "LCtrl", "S");
+	int nctl = typed_since(e, m, got, 8);
+	const char *since = env_since(e, m);
+	int         nkeys = 0;
+	for (const char *p = since; *p;) {
+		const char  *nl = strchr(p, '\n');
+		const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		if (len >= 7 && !strncmp(p, "EV key ", 7))
+			nkeys++;
+		p = nl ? nl + 1 : p + len;
+	}
+	snprintf(info, sizeof info, "%d typed, %d key events", nctl, nkeys);
+	check("a key under Ctrl types nothing", nctl == 0 && nkeys >= 4, info);
+
+	/* A held key, which is three different mechanisms: the server's repeat
+	 * on X11, the system's on Win32, and a timer of the backend's own on
+	 * Wayland because a compositor sends none. */
+	m = env_mark(e);
+	env_key(e, "S", true);
+	nap(e->slow ? 3.0 : 1.5);
+	const bool released = env_key(e, "S", false);
+	env_quiet(e, PAUSE * patience(), 2.0 * patience());
+	since = env_since(e, m);
+	int reps = 0, kev = 0;
+	for (const char *p = since; *p;) {
+		const char  *nl = strchr(p, '\n');
+		const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		if (len >= 7 && !strncmp(p, "EV key ", 7)) {
+			kev++;
+			if (line_has(p, len, " repeat"))
+				reps++;
+		}
+		p = nl ? nl + 1 : p + len;
+	}
+	unsigned many[128];
+	const int nheld = typed_since(e, m, many, 128);
+	snprintf(info, sizeof info, "%d repeats, %d typed, %d key events",
+			 reps, nheld, kev);
+	check("a held key repeats, and types each time",
+		  reps >= 3 && nheld == reps + 1 && released, info);
+
+	m = env_mark(e);
+	env_tap(e, "Escape");
+	env_quiet(e, PAUSE * patience(), 2.0 * patience());
+	since = env_since(e, m);
+	int esc = 0;
+	for (const char *p = since; *p;) {
+		const char  *nl = strchr(p, '\n');
+		const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		if (len >= 7 && !strncmp(p, "EV key ", 7))
+			esc++;
+		p = nl ? nl + 1 : p + len;
+	}
+	check("Escape is only a key while text entry is on",
+		  env_alive(e) && esc >= 2, "");
+
+	/* ---- composing: remap-key ------------------------------------------ */
+
+	if (env_has(e, CAP_REMAP_KEY)) {
+		/* The library's own: an accent key held, then joined to the
+		 * letter after it. No layout here has a dead key, so one is put on
+		 * a spare keycode for the duration -- which also asks whether the
+		 * environment notices its keymap being changed under it. */
+		unsigned save_lo = 0, save_hi = 0;
+		const bool had = env_keysyms(e, 97, &save_lo, &save_hi);
+		if (!env_set_keysyms(e, 97, 0xFE51, 0xFE57) || !had) {
+			check("a dead key types nothing and is reported as held", true,
+				  "the keymap would not take a spare key");
+		} else {
+			char comp[128] = "";
+			m              = env_mark(e);
+			env_tap_code(e, 89);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			int          ntyp = typed_since(e, m, got, 8);
+			const bool   seen = compose_last(e, comp, sizeof comp);
+			check("a dead key types nothing and is reported as held",
+				  ntyp == 0 && seen && !strcmp(comp, "\xC2\xB4"),
+				  comp);
+			m = env_mark(e);
+			type_key(e, "E");
+			ntyp = typed_since(e, m, got, 8);
+			check("and the letter after it arrives accented",
+				  ntyp == 1 && got[0] == 0xE9,
+				  show_cps(got, ntyp, info, sizeof info));
+			compose_last(e, comp, sizeof comp);
+			check("and the composition is over", !comp[0], comp);
+
+			m = env_mark(e);
+			env_key(e, "LShift", true);
+			env_tap_code(e, 89);
+			env_key(e, "LShift", false);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			int nu = 0;
+			type_key(e, "U");
+			nu = typed_since(e, m, got, 8);
+			check("Shift picks the dead key's other accent",
+				  nu == 1 && got[0] == 0xFC,
+				  show_cps(got, nu, info, sizeof info));
+
+			m = env_mark(e);
+			env_tap_code(e, 89);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			type_key(e, "Space");
+			int ns = typed_since(e, m, got, 8);
+			check("a dead key and a space type the accent itself",
+				  ns == 1 && got[0] == 0xB4,
+				  show_cps(got, ns, info, sizeof info));
+
+			m = env_mark(e);
+			env_tap_code(e, 89);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			type_key(e, "X");
+			int nx = typed_since(e, m, got, 8);
+			check("a letter the accent does not go on arrives bare",
+				  nx == 1 && (got[0] == 'x' || got[0] == 'X'),
+				  show_cps(got, nx, info, sizeof info));
+		}
+		if (had)
+			(void)env_set_keysyms(e, 97, save_lo, save_hi);
+	}
+
+	/* ---- composing: the laptops' own layout ---------------------------- */
+
+	if (env_has(e, CAP_DEAD_LAYOUT)) {
+		const char *dead_layout = agent_windows_p(e->agent)
+								 ? "00020409"
+								 : "com.apple.keylayout.USInternational-PC";
+		char was[128] = "", hkl[128] = "";
+		bool had   = false;
+		m          = env_mark(e);
+		env_tap(e, "Apostrophe");
+		env_quiet(e, PAUSE * patience(), 2.0 * patience());
+		int  plain_n = typed_since(e, m, got, 8);
+		bool ready   = plain_n > 0 && env_layout_get(e, was, sizeof was);
+		if (!ready) {
+			check("a layout switched under the window is typed through",
+				  true, "the desk's layout has a dead key there already");
+			env_tap(e, "Space");
+		} else if (!env_layout_load(e, dead_layout, hkl, sizeof hkl, &had) ||
+				   !env_layout_switch(e, hkl)) {
+			check("a layout switched under the window is typed through",
+				  true, "the layout would not be loaded");
+			ready = false;
+		}
+		if (ready) {
+			/* The keymap's arrival is echoed by nothing, so the key is
+			 * asked until it has stopped typing. */
+			double dl = mono() + 4.0 * patience();
+			while (mono() < dl) {
+				m = env_mark(e);
+				env_tap(e, "Apostrophe");
+				env_quiet(e, PAUSE * patience(), 2.0 * patience());
+				if (typed_since(e, m, got, 8) == 0)
+					break;
+			}
+			m = env_mark(e);
+			env_tap(e, "Space");
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			m = env_mark(e);
+			env_tap(e, "Apostrophe");
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			int ndk = typed_since(e, m, got, 8);
+			char comp[128] = "";
+			compose_last(e, comp, sizeof comp);
+			check("a layout switched under the window is typed through",
+				  ndk == 0, comp);
+
+			m = env_mark(e);
+			type_key(e, "E");
+			ndk = typed_since(e, m, got, 8);
+			check("and the letter after a dead key arrives accented",
+				  ndk == 1 && got[0] == 0xE9,
+				  show_cps(got, ndk, info, sizeof info));
+
+			m = env_mark(e);
+			env_key(e, "LShift", true);
+			env_tap(e, "Apostrophe");
+			env_key(e, "LShift", false);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			type_key(e, "U");
+			ndk = typed_since(e, m, got, 8);
+			/* The other accent the layout puts on the key: grave in the
+			 * desk's German, and diaeresis on Windows' US-International,
+			 * where Shift is the second dead key rather than the acute's
+			 * other case. */
+			check("Shift picks the dead key's other accent",
+				  ndk == 1 && (got[0] == 0xF9 || got[0] == 0xFC),
+				  show_cps(got, ndk, info, sizeof info));
+
+			m = env_mark(e);
+			env_tap(e, "Apostrophe");
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			type_key(e, "Space");
+			ndk = typed_since(e, m, got, 8);
+			check("a dead key and a space type one accent",
+				  ndk == 1 && (got[0] == 0xB4 || got[0] == 0x27),
+				  show_cps(got, ndk, info, sizeof info));
+
+			m = env_mark(e);
+			env_tap(e, "Apostrophe");
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			type_key(e, "X");
+			ndk = typed_since(e, m, got, 8);
+			check("a letter the accent does not go on arrives after it",
+				  ndk == 2 && got[0] == 0x27 &&
+					  (got[1] == 'x' || got[1] == 'X'),
+				  show_cps(got, ndk, info, sizeof info));
+
+			env_layout_switch(e, was);
+			if (!had && strcmp(hkl, was))
+				env_layout_drop(e, hkl);
+		}
+	}
+
+	/* ---- composing: the desk's own layout ------------------------------ */
+
+	if (env_has(e, CAP_DESK_LAYOUT)) {
+		char why[200];
+		char *was = NULL;
+		if (desk_layout_missing(why, sizeof why)) {
+			check("a dead key from the desk's own layout", true, why);
+		} else {
+			m = env_mark(e);
+			env_tap(e, "Equal");
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			int      plain_n  = typed_since(e, m, got, 8);
+			const unsigned plain_cp = plain_n ? got[0] : 0;
+			if (!plain_n) {
+				env_tap(e, "Space");
+				check("a dead key from the desk's own layout", true,
+					  "the desk's layout has a dead key there already");
+			} else if (!gsettings_get(&was) ||
+					   !gsettings_set(DESK_DEAD_LAYOUT)) {
+				free(was);
+				check("a dead key from the desk's own layout", true,
+					  "the desk's layouts could not be switched, so they "
+					  "are left as they are");
+			} else {
+				desk_settle(was);
+				/* The keymap's arrival is echoed by nothing, so the key
+				 * is asked until it has stopped typing. */
+				double dl = mono() + 4.0 * patience();
+				while (mono() < dl) {
+					m = env_mark(e);
+					env_tap(e, "Equal");
+					env_quiet(e, PAUSE * patience(), 2.0 * patience());
+					if (typed_since(e, m, got, 8) == 0)
+						break;
+				}
+				m = env_mark(e);
+				env_tap(e, "Space");
+				env_quiet(e, PAUSE * patience(), 2.0 * patience());
+				m = env_mark(e);
+				env_tap(e, "Equal");
+				env_quiet(e, PAUSE * patience(), 2.0 * patience());
+				int ndk = typed_since(e, m, got, 8);
+				char comp[128] = "";
+				compose_last(e, comp, sizeof comp);
+				check("a layout switched on the desk has its dead key",
+					  ndk == 0, comp);
+
+				m = env_mark(e);
+				type_key(e, "E");
+				ndk = typed_since(e, m, got, 8);
+				check("and the letter after it arrives accented",
+					  ndk == 1 && got[0] == 0xE9,
+					  show_cps(got, ndk, info, sizeof info));
+
+				m = env_mark(e);
+				env_key(e, "LShift", true);
+				env_tap(e, "Equal");
+				env_key(e, "LShift", false);
+				env_quiet(e, PAUSE * patience(), 2.0 * patience());
+				type_key(e, "U");
+				ndk = typed_since(e, m, got, 8);
+				check("Shift picks the dead key's other accent",
+					  ndk == 1 && got[0] == 0xF9,
+					  show_cps(got, ndk, info, sizeof info));
+
+				m = env_mark(e);
+				env_tap(e, "Equal");
+				env_quiet(e, PAUSE * patience(), 2.0 * patience());
+				type_key(e, "Space");
+				ndk = typed_since(e, m, got, 8);
+				check("a dead key and a space type one accent",
+					  ndk == 1 && (got[0] == 0xB4 || got[0] == 0x27),
+					  show_cps(got, ndk, info, sizeof info));
+				if (env_has(e, CAP_INPUT_METHOD) && UNBOUND()[0])
+					check("and it is the library's composer that typed it",
+						  ndk == 1 && got[0] == 0xB4,
+						  show_cps(got, ndk, info, sizeof info));
+
+				desk_restore();
+				free(was);
+				/* Not merely typing again: the switched layout's dead
+				 * key types too, every second strike, with the accent. */
+				double back = mono() + 4.0 * patience();
+				while (mono() < back) {
+					m = env_mark(e);
+					env_tap(e, "Equal");
+					env_quiet(e, PAUSE * patience(), 2.0 * patience());
+					if (typed_since(e, m, got, 8) == plain_n)
+						break;
+				}
+				m = env_mark(e);
+				env_tap(e, "Equal");
+				env_quiet(e, PAUSE * patience(), 2.0 * patience());
+				int nb = typed_since(e, m, got, 8);
+				check("and the key types as it did once the layout is back",
+					  nb == plain_n && got[0] == plain_cp,
+					  show_cps(got, nb, info, sizeof info));
+			}
+		}
+	}
+
+	/* ---- composing: the compositor's input method ---------------------- */
+
+	if (env_has(e, CAP_INPUT_METHOD)) {
+		/* Ctrl+Shift+U is the Unicode entry every IBus engine carries, and
+		 * it is the one sequence that needs no particular layout: U, the
+		 * hex digits, Space. */
+		char comp[128] = "";
+		m              = env_mark(e);
+		env_key(e, "LCtrl", true);
+		env_key(e, "LShift", true);
+		env_tap(e, "U");
+		env_key(e, "LShift", false);
+		env_key(e, "LCtrl", false);
+		const double im_end = mono() + 1.0;
+		while (mono() < im_end && !compose_events(e, m))
+			nap(0.05);
+		if (!compose_events(e, m)) {
+			env_tap(e, "Escape");
+			env_quiet(e, PAUSE, 2.0);
+			check("the input method composes a character", true,
+				  UNBOUND()[0] ? "FNL_NO_INPUT_METHOD left it unbound"
+							   : "no input method answered Ctrl+Shift+U on "
+								 "this desktop");
+		} else {
+			env_tap(e, "E");
+			env_tap(e, "9");
+			const double grow_end = mono() + 2.0 * patience();
+			while (mono() < grow_end && compose_events(e, m) < 3)
+				nap(0.05);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			const int grown = compose_events(e, m);
+			const int nty   = typed_since(e, m, got, 8);
+			snprintf(info, sizeof info, "%d compositions, %d typed", grown,
+					 nty);
+			check("the input method reports what is being composed",
+				  grown >= 3 && nty == 0, info);
+			env_tap(e, "Space");
+			const double done_end = mono() + 2.0 * patience();
+			while (mono() < done_end && !typed_since(e, m, got, 8))
+				nap(0.05);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			const int ndk = typed_since(e, m, got, 8);
+			check("the input method composes a character",
+				  ndk == 1 && got[0] == 0xE9,
+				  show_cps(got, ndk, info, sizeof info));
+			compose_last(e, comp, sizeof comp);
+			check("and its composition ends with the commit", !comp[0], comp);
+			m = env_mark(e);
+			type_key(e, "A");
+			check("and plain keys type through the layout again",
+				  typed_since(e, m, got, 8) == 1, "");
+		}
+	}
+
+	/* ---- the layout of a machine that has a console -------------------- */
+
+	if (env_has(e, CAP_KNOWN_LAYOUT))
+		known_layout(e);
+
+	if (env_has(e, CAP_LAYOUT_GROUPS)) {
+		/* A group key, under text entry: the program started with the
+		 * console's layout and a second group, Alt+Shift between them. The
+		 * Y key typed in each, and the line the backend says at each
+		 * switch. */
+		Str  lg = { 0 };
+		env_log(e, &lg);
+		const char *named = NULL;
+		if (lg.p)
+			for (const char *p = lg.p; *p;) {
+				const char *nl = strchr(p, '\n');
+				if (!strncmp(p, "KMS: layout ", 12)) {
+					named = p;
+					break;
+				}
+				p = nl ? nl + 1 : p + strlen(p);
+			}
+		bool second_group = false;
+		if (named) {
+			/* `KMS: layout de,us grp:alt_shift_toggle, ...` */
+			const char *comma = strchr(named, ',');
+			second_group = comma && !strncmp(comma + 1, "us", 2) &&
+						   (comma[3] == ' ' || comma[3] == ',');
+		}
+		str_free(&lg);
+		if (!second_group) {
+			check("a group key switches the layout", true,
+				  "the program was given no second group: the console's "
+				  "layout has more than one, or is us");
+			check("and switches it back", true, "the same");
+		} else {
+			unsigned one[4];
+			m = env_mark(e);
+			env_tap(e, "Y");
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			int first = typed_since(e, m, one, 4);
+
+			env_key(e, "LAlt", true);
+			env_tap(e, "LShift");
+			env_key(e, "LAlt", false);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+
+			m = env_mark(e);
+			env_tap(e, "Y");
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			int      oth   = typed_since(e, m, got, 4);
+			Str      gl    = { 0 };
+			env_log(e, &gl);
+			const bool said2 =
+				gl.p && strstr(gl.p, "KMS: typing in group 2 of");
+			str_free(&gl);
+			char a[64], b[64];
+			snprintf(info, sizeof info,
+					 "Y typed %s, then after Alt+Shift %s",
+					 show_cps(one, first, a, sizeof a),
+					 show_cps(got, oth, b, sizeof b));
+			check("a group key switches the layout",
+				  oth == 1 && got[0] == 0x79 && said2, info);
+
+			env_key(e, "LAlt", true);
+			env_tap(e, "LShift");
+			env_key(e, "LAlt", false);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+
+			m = env_mark(e);
+			env_tap(e, "Y");
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			int      back = typed_since(e, m, got, 4);
+			Str      gl2  = { 0 };
+			env_log(e, &gl2);
+			const bool said1 =
+				gl2.p && strstr(gl2.p, "KMS: typing in group 1 of");
+			str_free(&gl2);
+			check("and switches it back",
+				  back == first && got[0] == one[0] && said1, "");
+		}
+	}
+
+	/* Off again: what the leaving section's Escape needs. */
+	env_tap(e, "F3");
+	m = env_mark(e);
+	type_key(e, "S");
+	int ntyp = typed_since(e, m, got, 8);
+	env_quiet(e, PAUSE, 2.0);
+	const char *sincet = env_since(e, m);
+	int         nkeyt  = 0;
+	for (const char *p = sincet; *p;) {
+		const char  *nl = strchr(p, '\n');
+		const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		if (len >= 7 && !strncmp(p, "EV key ", 7))
+			nkeyt++;
+		p = nl ? nl + 1 : p + len;
+	}
+	check("and nothing is typed once it is off", ntyp == 0 && nkeyt >= 2, "");
+}
+
+/* ---- a display mode, and an output, for the window that is its output ---- */
+
+/* The program's log since a byte offset, malloc'd: the machine's fetched,
+ * this desk's read off the file. */
+static char *log_after(Env *e, long at)
+{
+	Str s = { 0 };
+	if (!env_log(e, &s))
+		return NULL;
+	const size_t off = at >= 0 && (size_t)at <= s.n ? (size_t)at : s.n;
+	char        *p   = malloc(s.n - off + 1);
+	if (p)
+		memcpy(p, s.p + off, s.n - off + 1);
+	str_free(&s);
+	return p;
+}
+
+static long log_len(Env *e)
+{
+	Str s = { 0 };
+	const long n = env_log(e, &s) ? (long)s.n : 0;
+	str_free(&s);
+	return n;
+}
+
+/* The state's output name, by its whole first word: so DP-1 is not eDP-1 or
+ * DP-10. */
+static bool output_named(Env *e, const char *name)
+{
+	const char *t = mcp_call(env_port(e), "state", "{}");
+	Str         v = { 0 };
+	bool        ok = false;
+	if (t && json_str_at(t, "output", &v) && v.p) {
+		char word[64];
+		size_t k = 0;
+		while (k < sizeof word - 1 && v.p[k] && v.p[k] != ' ')
+			word[k] = v.p[k], k++;
+		word[k] = '\0';
+		ok      = !strcmp(word, name);
+	}
+	str_free(&v);
+	return ok;
+}
+
+/* An output event since `mark` whose last word is `name`: the library's own
+ * line that the window has another output (`output <w> <h> pt <name>`) or a
+ * list has changed (`outputs <n>`). */
+static bool output_event_named(Env *e, long mark, const char *name)
+{
+	const char *s = env_since(e, mark);
+	for (const char *p = s; *p;) {
+		const char  *nl  = strchr(p, '\n');
+		const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+		/* `EV output <w> <h> pt <name> | area ...` */
+		if (len > 13 && !strncmp(p, "EV output ", 10)) {
+			const char *pt   = p + 10;
+			const char *bar  = memchr(p, '|', len);
+			const char *stop = bar ? bar : p + len;
+			while (pt + 4 <= stop && strncmp(pt, " pt ", 4))
+				pt++;
+			if (pt + 4 <= stop) {
+				pt += 4;
+				while (pt < stop && *pt == ' ')
+					pt++;
+				size_t n = (size_t)(stop - pt);
+				while (n && pt[n - 1] == ' ')
+					n--;
+				if (n == strlen(name) && !strncmp(pt, name, n))
+					return true;
+			}
+		}
+		p = nl ? nl + 1 : p + len;
+	}
+	return false;
+}
+
+/* A titlebar list opened and one of its rows clicked: the mark taken before
+ * the row's click. Rows are aimed through the port's own control rectangles
+ * -- the same functions as the draw -- and not at fixed offsets. */
+static long pick_row(Env *e, const char *box, int row)
+{
+	Ctl c[CTL_MAX];
+	int n = controls_get(env_port(e), c, CTL_MAX);
+	const Ctl *b = ctl_by_name(c, n, box);
+	if (!b)
+		return -1;
+	click_ctl(env_port(e), b);
+	nap(0.6); /* not a double-click on the box */
+	n = controls_get(env_port(e), c, CTL_MAX);
+	const char *rowname = !strcmp(box, "size") ? "size_row"
+						  : !strcmp(box, "output") ? "output_row"
+												   : "gpu_row";
+	int k = 0;
+	const Ctl *want = NULL;
+	for (int i = 0; i < n; i++)
+		if (!strcmp(c[i].name, rowname) && k++ == row)
+			want = &c[i];
+	if (!want)
+		return -1;
+	const long m = env_mark(e);
+	click_ctl(env_port(e), want);
+	return m;
+}
+
+/* The mode a `KMS: <name> at <w>x<h>, ...` line names, waited for after a
+ * pick. */
+static bool log_mode(Env *e, long at, const char *home, int *w, int *h)
+{
+	char *s = log_after(e, at);
+	bool  ok = false;
+	if (s)
+		for (const char *p = s; *p;) {
+			const char *nl = strchr(p, '\n');
+			char        needle[96];
+			snprintf(needle, sizeof needle, "KMS: %s at ", home);
+			if (!strncmp(p, needle, strlen(needle))) {
+				int gw = 0, gh = 0;
+				if (sscanf(p + strlen(needle), "%dx%d", &gw, &gh) == 2) {
+					*w  = gw;
+					*h  = gh;
+					ok = true;
+				}
+			}
+			p = nl ? nl + 1 : p + strlen(p);
+		}
+	free(s);
+	return ok;
+}
+
+static bool log_wait(Env *e, long at, const char *needle, double seconds)
+{
+	const double end = mono() + seconds * patience();
+	while (mono() < end) {
+		char *s = log_after(e, at);
+		const bool got = s && strstr(s, needle);
+		free(s);
+		if (got)
+			return true;
+		nap(0.1);
+	}
+	return false;
+}
+
+/* The window's output unplugged: the window moves to the other, and the
+ * output plugged back is listed again without the window moving; then the
+ * other unplugged, and it comes home. Each connector put back to what its
+ * cable says whatever happens. */
+static bool moved_to(Env *e, const char *name)
+{
+	const long   m = env_mark(e);
+	const double end = mono() + 10.0 * patience();
+	while (mono() < end) {
+		env_events(e, 100, NULL);
+		if (output_event_named(e, m, name))
+			break;
+	}
+	nap(2.0 * patience());
+	return output_named(e, name);
+}
+
+static void hotplug(Env *e, const char *home, const char *other,
+					double area0w, double area0h)
+{
+	/* The force first, listened for: where the kernel sends nothing for it,
+	 * nothing tells the program either, and the section is the kernel's to
+	 * say so, not the library's. */
+	long lg = log_len(e);
+	if (!env_force_output_heard(e, home, "off", 1.5)) {
+		env_force_output(e, home, "detect");
+		check("an unplugged output sends the window to another", true,
+			  "a forced unplug sends no hotplug uevent on this machine's "
+			  "kernel, so nothing tells the program");
+		check("and plugged back it is listed again, as the one it was", true,
+			  "the same");
+		check("without the window moving", true, "the same");
+		check("the other unplugged, it comes home", true, "the same");
+		return;
+	}
+	const bool moved = moved_to(e, other);
+	char       info[96];
+	State      st = st_of(e);
+	snprintf(info, sizeof info, "%dx%d", (int)st.content_w, (int)st.content_h);
+	check("an unplugged output sends the window to another",
+		  moved && env_alive(e), info);
+	lg = log_len(e);
+	env_force_output(e, home, "detect");
+	char needle[96];
+	snprintf(needle, sizeof needle, "KMS: %s plugged in", home);
+	const bool back = log_wait(e, lg, needle, 10.0);
+	check("and plugged back it is listed again, as the one it was", back, "");
+	check("without the window moving", output_named(e, other), "");
+	if (!env_force_output(e, other, "off")) {
+		check("the other unplugged, it comes home", true,
+			  "the connector could not be forced");
+		(void)env_force_output(e, home, "detect");
+		return;
+	}
+	const bool came = moved_to(e, home);
+	st              = st_of(e);
+	snprintf(info, sizeof info, "%dx%d", (int)st.content_w, (int)st.content_h);
+	check("the other unplugged, it comes home",
+		  came && near1(st.content_w, area0w) && near1(st.content_h, area0h),
+		  info);
+	/* Each put back whatever the one before did. */
+	(void)env_force_output(e, home, "detect");
+	(void)env_force_output(e, other, "detect");
+	nap(2.0 * patience());
+	check("and draws on after it all", env_alive(e), "");
+}
+
+static void section_modes(Env *e)
+{
+	if (!env_has(e, CAP_DISPLAY_MODES))
+		return;
+	section("display modes");
+	g_port = env_port(e);
+	Str  lg = { 0 };
+	env_log(e, &lg);
+	char home[64] = "", others[128] = "", info[160] = "";
+	int  modes    = 0;
+	bool found    = false;
+	if (lg.p)
+		for (const char *p = lg.p; *p;) {
+			const char  *nl  = strchr(p, '\n');
+			const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+			/* KMS: <out> on <node>, <w>x<h> at <hz> Hz, <n> modes on
+			 * offer; other outputs: <list> */
+			static const char *const PAT[2] = {
+				" modes on offer; other outputs: ",
+				" mode on offer; other outputs: ",
+			};
+			const char *at = NULL, *suffix = NULL;
+			for (int i = 0; i < 2 && !at; i++) {
+				const size_t pl = strlen(PAT[i]);
+				for (size_t j = 0; j + pl <= len; j++)
+					if (!memcmp(p + j, PAT[i], pl)) {
+						at     = p + j;
+						suffix = PAT[i];
+						break;
+					}
+			}
+			if (at && !strncmp(p, "KMS: ", 5)) {
+				const char *sp = memchr(p + 5, ' ', len - 5);
+				if (sp) {
+					size_t k = (size_t)(sp - (p + 5));
+					if (k >= sizeof home)
+						k = sizeof home - 1;
+					memcpy(home, p + 5, k);
+					home[k] = '\0';
+				}
+				char   num[16] = "";
+				size_t k       = 0;
+				const char *q  = at;
+				while (q > p && q[-1] >= '0' && q[-1] <= '9' && k < 15) {
+					q--;
+					k++;
+				}
+				if (k) {
+					memcpy(num, q, k);
+					num[k] = '\0';
+					modes  = atoi(num);
+				}
+				const char *list = at + strlen(suffix);
+				snprintf(others, sizeof others, "%.100s", list);
+				/* The line's end, and not the log's: the copy runs to
+				 * the next newline at most. */
+				char *end = strpbrk(others, "\r\n");
+				if (end)
+					*end = '\0';
+				found = true;
+				break;
+			}
+			p = nl ? nl + 1 : p + len;
+		}
+	str_free(&lg);
+	check("the open line names the modes and the outputs", found, home);
+	if (!found)
+		return;
+	State  s     = st_of(e);
+	double area0w = s.content_w, area0h = s.content_h;
+
+	if (modes < 2) {
+		check("a display mode picked from the titlebar", true, "one mode");
+	} else {
+		long before = log_len(e);
+		if (pick_row(e, "size", 1) < 0) {
+			check("the second row sets that mode", false, "no list");
+		} else {
+			char needle[96];
+			snprintf(needle, sizeof needle, "KMS: %s at", home);
+			const bool set = log_wait(e, before, needle, 10.0);
+			nap(2.0 * patience());
+			int  mw = 0, mh = 0;
+			(void)log_mode(e, before, home, &mw, &mh);
+			char said[96];
+			snprintf(said, sizeof said, "%dx%d", mw, mh);
+			check("the second row sets that mode", set, said);
+			s = st_of(e);
+			check("and the window is still the output's",
+				  output_named(e, home) && env_alive(e), home);
+
+			before = log_len(e);
+			if (pick_row(e, "size", 0) < 0) {
+				check("the first row sets the largest", false, "no list");
+			} else {
+				const bool set0 = log_wait(e, before, needle, 10.0);
+				nap(2.0 * patience());
+				int lw = 0, lh = 0;
+				(void)log_mode(e, before, home, &lw, &lh);
+				s = st_of(e);
+				snprintf(said, sizeof said, "%dx%d for %dx%d",
+						 (int)s.content_w, (int)s.content_h, lw, lh);
+				check("the first row sets the largest",
+					  set0 && near1(s.content_w, lw) &&
+						  lh - s.content_h > 0 &&
+						  lh - s.content_h <= BAR_H + 8,
+					  said);
+			}
+		}
+	}
+
+	if (!*others || !strcmp(others, "none")) {
+		check("the window moved to another output", true,
+			  "one output connected");
+		return;
+	}
+	/* The rows are the card's order, which the line does not give: the row
+	 * that is not the one the window is on is found by trying. */
+	int      rows = 1;
+	for (const char *p = others; *p; p++)
+		if (*p == ',')
+			rows++;
+	int moved = -1;
+	for (int row = 0; row < rows; row++) {
+		if (pick_row(e, "output", row) < 0)
+			break;
+		const double end = mono() + 10.0 * patience();
+		bool         ok  = false;
+		while (mono() < end) {
+			env_events(e, 100, NULL);
+			if (!output_named(e, home)) {
+				ok = true;
+				break;
+			}
+		}
+		if (ok) {
+			moved = row;
+			break;
+		}
+		nap(0.6);
+	}
+	snprintf(info, sizeof info, "%.100s", others);
+	check("the output list moves the window", moved >= 0, info);
+	if (moved < 0)
+		return;
+	nap(2.0 * patience());
+	check("and it is drawn there", env_alive(e), "");
+	int back = -1;
+	for (int row = 0; row < rows; row++) {
+		if (pick_row(e, "output", row) < 0)
+			break;
+		const double end = mono() + 10.0 * patience();
+		bool         ok  = false;
+		while (mono() < end) {
+			env_events(e, 100, NULL);
+			if (output_named(e, home)) {
+				ok = true;
+				break;
+			}
+		}
+		if (ok) {
+			back = row;
+			break;
+		}
+		nap(0.6);
+	}
+	nap(2.0 * patience());
+	s = st_of(e);
+	check("and goes back",
+		  back >= 0 && output_named(e, home) && near1(s.content_w, area0w) &&
+			  near1(s.content_h, area0h),
+		  home);
+	char other[64];
+	snprintf(other, sizeof other, "%.63s", others);
+	char *comma = strchr(other, ',');
+	if (comma)
+		*comma = '\0';
+	if (env_has(e, CAP_FORCED_HOTPLUG))
+		hotplug(e, home, other, area0w, area0h);
+	else
+		check("the window leaves an output unplugged", true,
+			  "nothing here can unplug one");
+}
+
 
 static void section_clipboard(Env *e)
 {
@@ -617,6 +2029,141 @@ static void section_picture(Env *e)
 	check("a picture in the overlay draws", drawn > 0.03, info);
 	check("I takes it away", gone >= 0.0 && gone < 0.01, info);
 	check("and it is made again after its destroy", again > 0.03, info);
+}
+
+/* ---- the pointer, where nothing but the library draws it ----------------- */
+
+/* Two pictures with the pointer at either of two points, against one with it
+ * off both: the arrow is what differs from the scene, and it is where the
+ * library says the pointer is. The scene must not move between them, so its
+ * clock is stopped for the pictures and started again after. */
+static bool scene_moving(Env *e)
+{
+	Str lg = { 0 };
+	bool moving = false;
+	if (env_log(e, &lg) && lg.p)
+		for (const char *p = lg.p; *p;) {
+			const char *nl = strchr(p, '\n');
+			if (!strncmp(p, "scene motion: on", 16))
+				moving = true;
+			else if (!strncmp(p, "scene motion: off", 17))
+				moving = false;
+			p = nl ? nl + 1 : p + strlen(p);
+		}
+	str_free(&lg);
+	return moving;
+}
+
+/* The scene's clock where `on` asks, pressing F2 only where it is not: the
+ * press makes no event of the caller's, so the log is what is waited for. */
+static void scene_set(Env *e, bool on)
+{
+	if (scene_moving(e) == on)
+		return;
+	env_tap(e, "F2");
+	const double end = mono() + 2.0 * patience();
+	while (mono() < end && scene_moving(e) != on)
+		nap(0.05);
+}
+
+/* The RGB box a 12 by 19 arrow covers at `at`, as rows of a picture. */
+static bool shot_box(Env *e, double atx, double aty, double sc,
+					 unsigned char *out, int *n)
+{
+	char path[1200];
+	snprintf(path, sizeof path, "%s/%s-ptr.png", g_dir, env_name(e));
+	if (!env_capture(e, path))
+		return false;
+	Pic pic;
+	if (!pic_load(path, &pic))
+		return false;
+	const int x0 = (int)(atx * sc), y0 = (int)(aty * sc);
+	int       k = 0;
+	for (int y = y0; y < y0 + 19; y++)
+		for (int x = x0; x < x0 + 12; x++) {
+			const unsigned char *q = NULL;
+			if (x >= 0 && y >= 0 && x < pic.w && y < pic.h)
+				q = pic.p + ((size_t)y * (size_t)pic.w + (size_t)x) * 3;
+			out[k * 3]     = q ? q[0] : 0;
+			out[k * 3 + 1] = q ? q[1] : 0;
+			out[k * 3 + 2] = q ? q[2] : 0;
+			k++;
+		}
+	*n = k;
+	pic_free(&pic);
+	return true;
+}
+
+static void section_drawn(Env *e)
+{
+	if (!env_has(e, CAP_DRAWN_POINTER))
+		return;
+	section("the drawn pointer");
+	if (!g_capture) {
+		check("the pointer is drawn where it is", true, "--capture is off");
+		return;
+	}
+	g_port = env_port(e);
+	State  s  = st_of(e);
+	const double sc = s.scale120 / 120.0;
+	const double y  = BAR_H + s.content_h / 2;
+	const double ax = s.content_w / 3, bx = 2 * s.content_w / 3;
+	const bool   moving = scene_moving(e);
+	if (moving)
+		scene_set(e, false);
+	unsigned char base[2][12 * 19 * 3];
+	int           nb    = 0;
+	bool          ok    = false;
+	bool          moved = env_move_to(e, 4, BAR_H + 4);
+	const double  spots[2][2] = { { ax, y }, { bx, y } };
+	int           diff[2][2] = { { 0, 0 }, { 0, 0 } };
+	if (moved) {
+		env_quiet(e, PAUSE * patience(), 2.0 * patience());
+		ok = shot_box(e, ax, y, sc, base[0], &nb) &&
+			 shot_box(e, bx, y, sc, base[1], &nb);
+	}
+	for (int i = 0; i < 2 && ok; i++) {
+		unsigned char im[12 * 19 * 3];
+		if (!env_move_to(e, spots[i][0], spots[i][1])) {
+			moved = false;
+			ok    = false;
+			break;
+		}
+		env_quiet(e, PAUSE * patience(), 2.0 * patience());
+		if (!shot_box(e, ax, y, sc, im, &nb)) {
+			ok = false;
+			break;
+		}
+		for (int k = 0; k < nb; k++)
+			if (memcmp(im + k * 3, base[0] + k * 3, 3) != 0)
+				diff[i][0]++;
+		if (!shot_box(e, bx, y, sc, im, &nb)) {
+			ok = false;
+			break;
+		}
+		for (int k = 0; k < nb; k++)
+			if (memcmp(im + k * 3, base[1] + k * 3, 3) != 0)
+				diff[i][1]++;
+	}
+	if (moving)
+		scene_set(e, true);
+	if (!ok) {
+		/* A machine whose mouse device the backend did not take is no
+		 * answer about the drawing: a skip with the reason, as a place
+		 * that cannot do a thing is. */
+		check("the pointer is drawn where it is", true,
+			  moved ? "no composited capture"
+					: "the pointer does not follow the hand");
+		return;
+	}
+	char info[128];
+	snprintf(info, sizeof info,
+			 "differs by %d/%d where the pointer is, %d/%d where it is not",
+			 diff[0][0], diff[1][1], diff[1][0], diff[0][1]);
+	check("the pointer is drawn where it is",
+		  diff[0][0] >= 40 && diff[1][1] >= 40 && diff[1][0] < 12 &&
+			  diff[0][1] < 12,
+		  info);
 }
 
 /* ---- the library's round, over the same window --------------------------- */
@@ -765,8 +2312,11 @@ static int one(Env *e)
 	section_fullscreen(e);
 	section_drag(e);
 	section_minimize(e);
+	section_text(e);
+	section_modes(e);
 	section_clipboard(e);
 	section_picture(e);
+	section_drawn(e);
 	/* The port serves one client at a time: the library's round is the
 	 * next, and this one has asked all it will. */
 	env_port_close(e);

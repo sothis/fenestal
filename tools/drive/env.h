@@ -154,12 +154,51 @@ bool env_frame_extents(Env *e, int out[4]);
 bool env_reparented(Env *e, bool *framed, unsigned *fw, unsigned *fh);
 bool env_wm_class(Env *e, char *instance, size_t n, char *cls, size_t m);
 bool env_remap_spare(Env *e, unsigned lo, unsigned hi);
+/* The X server's first two keysyms on a keycode, read and put. */
+bool env_keysyms(Env *e, unsigned keycode, unsigned *lo, unsigned *hi);
+bool env_set_keysyms(Env *e, unsigned keycode, unsigned lo, unsigned hi);
+
+/* The console's XKB names, on a machine that has a console: what its KMS,
+ * weston and Xorg are given, and what "known-layout" types through. */
+void env_console_keyboard(Env *e, char layout[64], char variant[64],
+						  char options[64]);
+
+/* A connector forced off, on, or back to what its cable says, from root
+ * there; and the same forced with the kernel's uevents watched, answering
+ * whether the write was heard -- a machine with every connector
+ * hotplug-capable sends none for a forced status. */
+bool env_force_output(Env *e, const char *name, const char *state);
+bool env_force_output_heard(Env *e, const char *name, const char *state,
+							double wait);
+
+/* The program's own stderr so far: its kept lines here, or the log fetched
+ * from the machine. malloc'd into `out`. */
+bool env_log(Env *e, Str *out);
+
+/* What the display scans out, as a PPM at `path`, where there is no
+ * compositor to ask (a bare machine's KMS): read by root there by the
+ * staged kms_grab. False with the reason on stderr where it cannot. */
+bool env_display_shot(Env *e, const char *path);
+
+/* The desktop's keyboard layout: the handle in force, one loaded by its name
+ * (whether the session had it already), one asked of the window and waited
+ * for, and one dropped. A handle is Windows' eight hex digits or macOS's
+ * input source ID. */
+bool env_layout_get(Env *e, char *out, size_t n);
+bool env_layout_load(Env *e, const char *name, char *hkl, size_t n,
+					 bool *had);
+bool env_layout_switch(Env *e, const char *hkl);
+void env_layout_drop(Env *e, const char *hkl);
 
 /* ---- a hand on the machine ------------------------------------------- */
 
 bool env_move_to(Env *e, double wx, double wy);
 bool env_key(Env *e, const char *name, bool down);
 bool env_tap(Env *e, const char *name);
+/* A key by its evdev code, which the portal and uinput take as they are:
+ * for a key no FnlKey names, as a remapped spare one is. */
+bool env_key_code(Env *e, int evdev, bool down);
+bool env_tap_code(Env *e, int evdev);
 bool env_click_at(Env *e, double wx, double wy);
 bool env_click_here(Env *e);
 bool env_button(Env *e, int code, bool down);

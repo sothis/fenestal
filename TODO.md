@@ -232,8 +232,44 @@ without.
   the window server post a move of its own, so the agent's note is written
   at its exit, or the next round skips the machine it just drove; and a
   Windows agent's `alive` can refuse the process it names, where a port
-  that still answers cannot. What it does not reach yet is the layouts and
-  display modes, `kms_grab`, and the instruments below.
+  that still answers cannot.
+
+  The layouts and display modes are C's now (2026-11-30): text entry, its
+  dead keys and the two composing paths (the library's on X11's spare
+  keycode, the desk's layout through gsettings), the compositor's input
+  method, `known-layout` on the bare machines (17 keys and 6 dead
+  sequences of the German layout), `layout-groups` on KMS, and the
+  titlebar's mode and output lists with the forced hotplug. `kms_grab` is
+  `tools/drive/kms_grab.c`, run there by root: the framebuffer mapped (or,
+  for i915's own -- which is no dumb buffer -- exported and read back by
+  Mesa's EGL through dlopen) and the cursor plane blended in, so the
+  round's pictures are the scanout and `drawn-pointer` can run. Four
+  findings came with them: the portal's relative motion is accepted by
+  mutter and moves nothing on this desk (2026-11-30; keys arrive, the
+  pointer does not, and the desk's drag checks fail until it moves again);
+  a bare Xorg keeps the US keymap on a device it opened, so the console's
+  layout is given to every keyboard by `-configdir` and an InputClass, and
+  not by `setxkbmap` after the start, which changes the core keyboard
+  alone; `DRM_IOCTL_MODE_MAP_DUMB`'s fake offset must be used before
+  `GEM_CLOSE`, or i915's mmap is refused; and a `KMS: <out> ... <n> modes`
+  line's count must be read backwards from the noun, or a mode list of six
+  reads as one; and a bare server's drag is warped a step at a time, the
+  pointer's travel aimed at a point and not by libinput's acceleration.
+  Results: the Pi's three environments 50, 71 and 52 checks, none failed;
+  schenker's KMS 48 with the drawn pointer seen in the scanout (119
+  pixels); `win64-vulkan-native@schenker:intel` 69, none failed, its
+  `dead-layout` on the agent's `layoutload`/`layoutask` seam and Windows'
+  US-International's Shift accent taken as diaeresis (ü); `wayland-vulkan`
+  58 and none failed; `x11-vulkan` 82, none failed, once mutter's pointer
+  moved again -- for an hour the portal took its relative motion and moved
+  nothing on this desk (2026-11-30), and a session that wedges that way
+  fails the round's two drag checks alone; and `macos-metal-native` and
+  `macos-vulkan-native` 69 each and none failed, `dead-layout` included.
+  The Mac taught one thing of its own: a synthesized key of virtual
+  keycode 0 (A's place on the board) never reaches an application --
+  every other key does, and the agent answers that it posted it -- so the
+  text-entry checks type S, which is no statement about A and is delivered
+  everywhere. Owed: nothing of the layouts; the instruments below.
 
   A Windows round through `round.exe` on schenker's Windows (2026-11-28)
   runs and passes all 33 checks, the second window's own port included --
@@ -244,7 +280,8 @@ without.
   numbers it correctly (traced: `n=1` live, `continue`, `n=2` bound and
   served), and that run had staged an older `fenestal-testbed.exe`; a
   current tree's build has nothing owed here.
-- **C. The checks `round.c` has not learned.** Done: what the port can
+- **C. The checks `round.c` has not learned.** Done, the layouts and
+  display modes included (2026-11-30; see the paragraph above). What the port can
   answer of them -- the log's cleanliness by the level the sink was handed
   (the new `log` tool: a warning is one the library called a warning, which
   no whitelist of a good round's text could say), a resize through the
@@ -253,17 +290,16 @@ without.
   machines: `server-rect`'s other half, the work area, the WM properties,
   the composited titlebar, minimize and unminimize (X11's), a titlebar drag
   measured by the pointer's own travel, and a paste from another program
-  through `xclip`. Owed, all of it the window server's side and not the
-  port's: `known-layout` and `layout-groups`, the dead-key and group
-  switches and `remap-key` (each changes the desk's layout), the desk's
-  layout and the input method; `forced-hotplug` and `display-modes` whole;
-  the KMS scanout's own `kms_grab`; and the agents' own copies of the ones
-  above. Each needs A's portal, X11's own side, uinput or KMS, as
-  `environment.py`'s drivers have them, not a tool of the port's.
+  through `xclip`. The bare machines' layout checks are there too, the
+  X server's keymap given the console's by an InputClass. Still owed: the
+  laptops' own layout switches (the agents' `layoutload`/`layoutask`
+  commands are the seam, and `env_layout_get` is in), and the desk's own
+  rounds while mutter moves no pointer.
 - **D. What stays whatever A to C say.** `selftest.py`, `signals.py`,
-  `soak.py`, `status.py`, `ledger.py`; `kms_grab.py` and `uinput_hands.py` for
-  the bare machines, where there is no portal and uinput is the way in;
-  `input_hold.py` while any Python driver still holds the desk's devices.
+  `soak.py`, `status.py`, `ledger.py`; `input_hold.py` while any Python
+  driver still holds the desk's devices. (`kms_grab.py` and
+  `uinput_hands.py` have C twins now: `kms_grab.c` and
+  `uinput_hands.c`.)
 
 ## After 1.0: what the 1.0 plan left out
 

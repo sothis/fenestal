@@ -81,7 +81,9 @@ bool x11q_move(X11q *x, uint32_t win, int nx, int ny);
 bool x11q_warp(X11q *x, uint32_t win, int wx, int wy);
 
 /* Two keysyms on one keycode, as ChangeKeyboardMapping is -- for a key made
- * a dead one for the length of a check. The caller puts them back. */
+ * a dead one for the length of a check. The caller puts them back, reading
+ * the old pair first. */
+bool x11q_keysyms(X11q *x, unsigned keycode, unsigned *lo, unsigned *hi);
 bool x11q_set_keysym(X11q *x, unsigned keycode, unsigned lo, unsigned hi);
 
 #endif /* FNL_DRIVE_X11Q_H */

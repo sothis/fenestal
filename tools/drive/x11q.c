@@ -498,11 +498,39 @@ bool x11q_row(X11q *x, uint32_t win, unsigned y, unsigned char **row,
 	return x11q_row_of(x, win, 0, (int)y, ww, row, w, stride);
 }
 
+bool x11q_keysyms(X11q *x, unsigned keycode, unsigned *lo, unsigned *hi)
+{
+	xcb_get_keyboard_mapping_reply_t *r = xcb_get_keyboard_mapping_reply(
+		x->c, xcb_get_keyboard_mapping(x->c, (xcb_keycode_t)keycode, 1),
+		NULL);
+	if (!r)
+		return false;
+	const int w = r->keysyms_per_keycode;
+	const xcb_keysym_t *syms = xcb_get_keyboard_mapping_keysyms(r);
+	const bool ok = w >= 2;
+	if (ok) {
+		*lo = syms[0];
+		*hi = syms[1];
+	}
+	free(r);
+	return ok;
+}
+
 bool x11q_set_keysym(X11q *x, unsigned keycode, unsigned lo, unsigned hi)
 {
 	uint32_t syms[2] = { lo, hi };
 	xcb_change_keyboard_mapping(x->c, 1, (xcb_keycode_t)keycode, 2, syms);
-	/* A round trip, so the mapping is in force before a key is sent. */
-	free(xcb_get_input_focus_reply(x->c, xcb_get_input_focus(x->c), NULL));
-	return true;
+	/* Until the server reports the mapping it was given: the library is
+	 * told by an event the server queues at the same moment, so it is
+	 * ahead of any key pressed after this returns -- and a server that
+	 * refused would otherwise answer a check with the old layout. */
+	const double end = mono() + 2.0;
+	unsigned     got[2] = { 0, 0 };
+	while (mono() < end) {
+		if (x11q_keysyms(x, keycode, &got[0], &got[1]) && got[0] == lo &&
+			got[1] == hi)
+			return true;
+		rest(0.01);
+	}
+	return false;
 }

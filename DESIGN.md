@@ -11778,7 +11778,12 @@ The stress round is that seam put together (`stress`, `tools/drive/stress.c`,
 answer is `env.c`'s -- the X server's rectangle, focus, work area and
 properties through core xcb (`x11q.c`), a hand through the compositor's held
 `portal --serve` session, and a picture read through ImageMagick's PPM
-(`shot.c`). The library's checks are not written twice: `round` is run
+(`shot.c`). The text entry is there too: what a key, Shift, Space, Ctrl and
+a held key's repeats type, and the composing paths each environment has --
+the library's own on X11's spare keycode, the desk's layout through
+gsettings, the compositor's input method, the bare machines' console layout
+key by key with its dead sequences, and KMS's second group. The library's
+checks are not written twice: `round` is run
 against the same window's port (`--socket`, `--keep-alive`), and its count is
 folded into the stress round's. One thing the port serves is one client, so
 the stress round lets go of the port before round connects; the frame a
@@ -11803,7 +11808,27 @@ things it found on the way: a bare X server's process name is cut to fifteen
 characters, so `pkill -x fenestal-testbed` left the old program holding the
 staged file; and **weston 15 with no shell named runs kiosk**, which
 maximises every window and ignores `unset_maximized`, so the ini names
-`shell=desktop` and round asks again for a request weston drops.
+`shell=desktop` and round asks again for a request weston drops. Two more
+came with the layout checks: a bare Xorg keeps the US keymap on the device
+it opened, so `setxkbmap` after the start changes the core keyboard alone
+and the console's layout is given to every keyboard by `-configdir` and an
+InputClass; and XWayland's root warp is not a plain root warp -- a window's
+own is, and a bare server's is used for the drags whose travel must not be
+libinput's. The KMS round's pictures are the scanout, `kms_grab.c`: the
+framebuffer mapped with `MAP_DUMB`'s fake offset used before `GEM_CLOSE`
+(i915's mmap is refused otherwise), its tiled layout decoded, and where the
+CPU may not map it -- i915's display path, amdgpu's VRAM -- exported and
+read back by Mesa's EGL through `dlopen`, with the cursor plane blended in
+by its ARGB. That is what `drawn-pointer` needs: the arrow's 119 pixels
+where the echo says the pointer is and none at the other spot, seen on the
+Pi (102) and schenker (119), 50 and 48 checks, none failed. On this desk
+mutter's portal takes a relative pointer motion and moves nothing
+(2026-11-30; the keyboard still arrives), so a desk round's titlebar drag
+fails until it moves again -- a fact about the session, not the library.
+And on the Mac a synthesized key of virtual keycode 0 (A's place on the
+board) never reaches an application, though every other key does and the
+agent answers that it posted it (2026-11-30), so the text-entry checks
+type S: what they are about is text entry, not the letter.
 
 The laptops are `agent.c`'s, one line protocol for the two agents. The
 Windows one is a scheduled task the laptop's user registers; the master ssh

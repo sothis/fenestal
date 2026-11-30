@@ -411,8 +411,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   it opens the DRM node first and has the panel; lavapipe has no display,
   so there it runs the copy path (a headless surface, read back and
   page-flipped), and its picture is the scanned-out framebuffer
-  (`kms_grab.py`, as root). Only one of Xorg and
-  weston runs at a time; asking for either stops the other, and the KMS
+  (`kms_grab`, run there by root, `tools/drive/kms_grab.c`). Only one of
+  Xorg and weston runs at a time; asking for either stops the other, and the KMS
   round stops both. Their input is uinput (`uinput_hands.py`, run there as
   root), devices the kernel offers like any others -- the Wayland and bare
   display's XTEST, allowed for the same reason: it reaches that machine

@@ -32,6 +32,24 @@ bool bare_sh(const char *dest, const char *script, char **out, int *rc)
 	return false;
 }
 
+bool bare_root_sh(const char *dest, const char *script, char **out, int *rc)
+{
+	(void)dest;
+	(void)script;
+	if (out)
+		*out = NULL;
+	if (rc)
+		*rc = -1;
+	return false;
+}
+
+void bare_console_keyboard(const char *dest, char layout[64],
+						   char variant[64], char options[64])
+{
+	(void)dest;
+	layout[0] = variant[0] = options[0] = '\0';
+}
+
 void bare_root(const char *dest, char *out, size_t n)
 {
 	snprintf(out, n, "root@%s", dest);
@@ -156,6 +174,14 @@ static const Distro DISTROS[] = {
 #define WESTON_UNIT "fenestal-weston"
 #define VT_SAVED "vt-saved"
 
+/* The console's keyboard, XKB* names to values, as bare_driver.py reads it:
+ * Debian's /etc/default/keyboard, else systemd's /etc/vconsole.conf, which
+ * is Arch's. What weston.ini and Xorg's keymap are given. */
+typedef struct {
+	char model[64], layout[64], variant[64], options[64];
+} Keyboard;
+static void keyboard_read(const char *dest, Keyboard *kb);
+
 /* A string quoted for a shell: single quotes around it, each of its own
  * turned into the `'\''` a single-quoted string takes. */
 static void shq(char *out, size_t n, const char *s)
@@ -212,6 +238,22 @@ static bool ssh_stream(const char *dest, const char *script, int timeout_s,
 			 "%sssh -o BatchMode=yes -o ConnectTimeout=5 %.500s %s%s", tmo,
 			 dest, quoted, in);
 	return sh_run(cmd, out, rc);
+}
+
+bool bare_root_sh(const char *dest, const char *script, char **out, int *rc)
+{
+	char root[300];
+	bare_root(dest, root, sizeof root);
+	Str  o = { 0 };
+	int  r = -1;
+	const bool ran = ssh_capture(root, script, &o, &r);
+	if (out)
+		*out = o.p;
+	else
+		str_free(&o);
+	if (rc)
+		*rc = r;
+	return ran;
 }
 
 /* DISTROS' entry for a machine: Arch and what is built on it, and Debian for
@@ -744,12 +786,14 @@ static bool x_running(const char *root)
  * round would read as its own pixels. */
 static bool x_start(const char *root, const char *xorg, const char *there)
 {
-	char q[700], script[1800];
+	char q[700], cq[800], conf[800], script[2200];
 	shq(q, sizeof q, there);
+	snprintf(conf, sizeof conf, "%s/xorg.conf.d", there);
+	shq(cq, sizeof cq, conf);
 	snprintf(script, sizeof script,
 			 "exec systemd-run --unit=%s --collect --quiet %s :%d vt%d "
-			 "-nolisten tcp -noreset -auth %s/xauth -s 0 -dpms",
-			 XORG_UNIT, xorg, DISPLAY_NO, VT, q);
+			 "-nolisten tcp -noreset -auth %s/xauth -configdir %s -s 0 -dpms",
+			 XORG_UNIT, xorg, DISPLAY_NO, VT, q, cq);
 	Str  out = { 0 };
 	int  rc  = -1;
 	const bool ok = ssh_stream(root, script, 20, NULL, &out, &rc) && rc == 0;
@@ -844,6 +888,41 @@ bool bare_up(const char *name)
 		fprintf(stderr, "up: %s: no cookie in %s/xauth\n", name, there);
 		return false;
 	}
+	/* The console's layout given to every keyboard the server opens: a
+	 * device keeps the keymap it was made with, and the console's is not
+	 * the server's default -- setxkbmap after the start changes the core
+	 * keyboard alone, and the rounds type on a device. */
+	{
+		Keyboard kb;
+		keyboard_read(dest, &kb);
+		if (kb.layout[0]) {
+			Str c = { 0 };
+			char dq[700];
+			shq(dq, sizeof dq, there);
+			str_addf(&c,
+					 "mkdir -p %s/xorg.conf.d && cat > %s/xorg.conf.d/"
+					 "10-fenestal-keyboard.conf <<'EOF'\n"
+					 "Section \"InputClass\"\n"
+					 "\tIdentifier \"fenestal keymap\"\n"
+					 "\tMatchIsKeyboard \"on\"\n",
+					 dq, dq);
+			if (kb.model[0])
+				str_addf(&c, "\tOption \"XkbModel\" \"%s\"\n", kb.model);
+			str_addf(&c, "\tOption \"XkbLayout\" \"%s\"\n", kb.layout);
+			if (kb.variant[0])
+				str_addf(&c, "\tOption \"XkbVariant\" \"%s\"\n",
+						 kb.variant);
+			if (kb.options[0])
+				str_addf(&c, "\tOption \"XkbOptions\" \"%s\"\n",
+						 kb.options);
+			str_adds(&c, "EndSection\nEOF\n");
+			Str o = { 0 };
+			int r = -1;
+			ssh_capture(dest, c.p ? c.p : "true", &o, &r);
+			str_free(&o);
+			str_free(&c);
+		}
+	}
 	const bool was = x_running(root);
 	if (!was) {
 		/* One server at a time, as bare_driver.py starts them: the
@@ -878,6 +957,35 @@ bool bare_up(const char *name)
 		}
 	}
 	x_arrange(dest, there);
+	/* The console's layout on the server's keyboard: Xorg starts with US,
+	 * and every key the round types would be read by that legend instead
+	 * of the console's -- keymap.c's table is given de, and the X server
+	 * has to agree. bare_driver.py's xtest_layout(), less the XTEST
+	 * device, which this round does not type through. */
+	{
+		Keyboard kb;
+		keyboard_read(dest, &kb);
+		if (kb.layout[0]) {
+			char q[700];
+			shq(q, sizeof q, there);
+			Str c = { 0 };
+			str_addf(&c, "DISPLAY=:%d XAUTHORITY=%s/xauth setxkbmap",
+					 DISPLAY_NO, q);
+			if (kb.model[0])
+				str_addf(&c, " -model %s", kb.model);
+			str_addf(&c, " -layout %s", kb.layout);
+			if (kb.variant[0])
+				str_addf(&c, " -variant %s", kb.variant);
+			if (kb.options[0])
+				str_addf(&c, " -option %s", kb.options);
+			str_adds(&c, " 2>/dev/null; true");
+			Str o = { 0 };
+			int r = -1;
+			ssh_capture(dest, c.p ? c.p : "true", &o, &r);
+			str_free(&o);
+			str_free(&c);
+		}
+	}
 	printf("  Xorg :%d on VT %d%s; a program there wants DISPLAY=:%d and\n"
 		   "  XAUTHORITY=%s/xauth\n",
 		   DISPLAY_NO, VT, was ? " (was up)" : "", DISPLAY_NO, there);
@@ -923,13 +1031,6 @@ bool bare_down(const char *name)
 
 /* ---- weston ------------------------------------------------------------- */
 
-/* The console's keyboard, XKB* names to values, as bare_driver.py reads it:
- * Debian's /etc/default/keyboard, else systemd's /etc/vconsole.conf, which
- * is Arch's. What weston.ini is given. */
-typedef struct {
-	char model[64], layout[64], variant[64], options[64];
-} Keyboard;
-
 static void keyboard_read(const char *dest, Keyboard *kb)
 {
 	memset(kb, 0, sizeof *kb);
@@ -973,6 +1074,16 @@ static void keyboard_read(const char *dest, Keyboard *kb)
 		p = e ? e + 1 : p + strlen(p);
 	}
 	str_free(&out);
+}
+
+void bare_console_keyboard(const char *dest, char layout[64],
+						   char variant[64], char options[64])
+{
+	Keyboard kb;
+	keyboard_read(dest, &kb);
+	snprintf(layout, 64, "%s", kb.layout);
+	snprintf(variant, 64, "%s", kb.variant);
+	snprintf(options, 64, "%s", kb.options);
 }
 
 /* weston.ini's text: no panel, no lock, no animation, no blanking; a repaint
@@ -1778,6 +1889,23 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 		int hr = -1;
 		sh_run(hscp, &ho, &hr);
 		str_free(&ho);
+	}
+	/* And the scanout's reader, for the KMS round's pictures. */
+	char grab[1300];
+	snprintf(grab, sizeof grab, "%s/build/%s/%s/kms_grab", root, tree,
+			 variant);
+	FILE *gf = fopen(grab, "rb");
+	if (gf) {
+		fclose(gf);
+		char gscp[4400];
+		snprintf(gscp, sizeof gscp,
+				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
+				 "'%.500s:%.1100s/'",
+				 grab, dest, dst);
+		Str go = { 0 };
+		int gr = -1;
+		sh_run(gscp, &go, &gr);
+		str_free(&go);
 	}
 	snprintf(there, n, "%s/fenestal-testbed", dst);
 

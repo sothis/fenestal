@@ -1004,6 +1004,22 @@ static bool bare_start(Env *e, const char *variant)
 		str_addf(&cmd, "FNL_BACKEND=%s ", e->backend);
 	str_addf(&cmd, "FNL_RENDERER=%s FNL_ECHO_EVENTS=1 FNL_GPU_RANK=off ",
 			 e->renderer);
+	if (e->kind == EK_KMS_BARE) {
+		/* The layout the program is given: the console's own as group 1,
+		 * which "known-layout" types through unchanged, and US as group
+		 * 2, which "layout-groups" switches to with Alt+Shift. Left out
+		 * where the console's is several groups already, or is US, and
+		 * that check then skips with the reason. */
+		char layout[64], lvar[64], options[64];
+		bare_console_keyboard(dest, layout, lvar, options);
+		if (layout[0] && !strchr(layout, ',') && strcmp(layout, "us")) {
+			char spec[400];
+			snprintf(spec, sizeof spec, "%s%s%s%s,us %s%sgrp:alt_shift_toggle",
+					 layout, lvar[0] ? "(" : "", lvar, lvar[0] ? ")" : "",
+					 options, options[0] ? "," : "");
+			str_addf(&cmd, "FNL_KMS_LAYOUT='%s' ", spec);
+		}
+	}
 	if (checker)
 		str_adds(&cmd,
 				 "FNL_VK_VALIDATION=1 TSAN_OPTIONS=suppressions=");
@@ -1261,6 +1277,29 @@ static bool agent_start(Env *e, const char *variant)
 		snprintf(e->skip, sizeof e->skip,
 				 "the port answered no initialize");
 		return false;
+	}
+	/* The window on the desk in front: a round that types into a window
+	 * that is not the key window is typing into another application. The
+	 * agent is asked for the focus, and the library's own `active` waited
+	 * for -- on the Mac the app is ssh's, and nothing else puts it there. */
+	{
+		const double fend = mono() + 8.0;
+		for (;;) {
+			Str  s = { 0 };
+			bool a = false;
+			if (state_json_of(e, &s))
+				a = json_bool_at(s.p ? s.p : "", "active", false);
+			str_free(&s);
+			if (a)
+				break;
+			if (mono() > fend) {
+				snprintf(e->skip, sizeof e->skip,
+						 "the window did not take the keyboard");
+				return false;
+			}
+			(void)agent_ask(e->agent, NULL, 0, "focus");
+			nap(0.2);
+		}
 	}
 	e->bridge_set = true;
 	e->remote     = true;
@@ -1695,8 +1734,10 @@ bool env_capture(Env *e, const char *path)
 			return system(cmd) == 0;
 		}
 		/* A KMS window is the output: the frame the library read back is
-		 * the one page-flipped in the copy path, which is a picture no
-		 * screenshot can take. kms_grab's scanout is still owed. */
+		 * the one page-flipped in the copy path, and the screen itself is
+		 * what root reads off the scanout. */
+		if (e->kind == EK_KMS_BARE)
+			return env_display_shot(e, path);
 		return env_shot(e, path);
 	}
 	/* The Screenshot portal, one call: it has no session to keep, and a
@@ -1813,6 +1854,265 @@ bool env_remap_spare(Env *e, unsigned lo, unsigned hi)
 		return false;
 	/* 97 is evdev 89, KEY_RO: a keycode no layout uses outside Japan. */
 	return x11q_set_keysym(e->x11, 97, lo, hi);
+}
+
+bool env_keysyms(Env *e, unsigned keycode, unsigned *lo, unsigned *hi)
+{
+	if (!e->x11)
+		return false;
+	return x11q_keysyms(e->x11, keycode, lo, hi);
+}
+
+bool env_set_keysyms(Env *e, unsigned keycode, unsigned lo, unsigned hi)
+{
+	if (!e->x11)
+		return false;
+	return x11q_set_keysym(e->x11, keycode, lo, hi);
+}
+
+void env_console_keyboard(Env *e, char layout[64], char variant[64],
+						  char options[64])
+{
+	layout[0] = variant[0] = options[0] = '\0';
+	if (e->remote && e->dest[0])
+		bare_console_keyboard(e->dest, layout, variant, options);
+}
+
+bool env_force_output(Env *e, const char *name, const char *state)
+{
+	if (!e->remote || !e->dest[0] || !name || !*name)
+		return false;
+	/* The connector's name as the kernel spells it (HDMI-A-1): it is a
+	 * path in root's shell there, which a quote would not keep inside
+	 * /sys/class/drm. */
+	for (const char *p = name; *p; p++)
+		if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+			  (*p >= '0' && *p <= '9') || *p == '-'))
+			return false;
+	if (strcmp(state, "off") && strcmp(state, "on") && strcmp(state, "detect"))
+		return false;
+	char script[700];
+	snprintf(script, sizeof script,
+			 "for f in /sys/class/drm/card*-%s/status; do %secho %s > \"$f\"; "
+			 "done",
+			 name,
+			 strcmp(state, "detect") ? "" : "[ -e \"$f\" ] || continue; ",
+			 state);
+	/* A connector gone from every card -- unbound, or moved to another
+	 * driver since it was forced -- has nothing to put back: skipped, or
+	 * one stale record would fail every bring-up after it. */
+	char *out = NULL;
+	int   rc  = -1;
+	const bool ran = bare_root_sh(e->dest, script, &out, &rc);
+	free(out);
+	return ran && rc == 0;
+}
+
+bool env_force_output_heard(Env *e, const char *name, const char *state,
+							double wait)
+{
+	if (!e->remote || !e->dest[0] || !name || !*name)
+		return false;
+	for (const char *p = name; *p; p++)
+		if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+			  (*p >= '0' && *p <= '9') || *p == '-'))
+			return false;
+	if (strcmp(state, "off") && strcmp(state, "on") && strcmp(state, "detect"))
+		return false;
+	/* The window is the write's own moment and no longer: an event the
+	 * write causes is milliseconds away, where drm sends "change" events of
+	 * its own at odd moments -- a monitor's power state, another
+	 * connector's probe -- and a long window took one of those as an
+	 * answer. For the same reason an event from before the write does not
+	 * count: the kernel's timestamps are /proc/uptime's, and the write's
+	 * reading is taken just after it. */
+	char script[900];
+	snprintf(script, sizeof script,
+			 "t=$(mktemp /tmp/fenestal-uevent.XXXXXX) || exit 1; "
+			 "timeout %g udevadm monitor -k -s drm > \"$t\" 2>&1 & m=$!; "
+			 "sleep 0.5; for f in /sys/class/drm/card*-%s/status; do "
+			 "echo %s > \"$f\"; done; u=$(cut -d' ' -f1 /proc/uptime); "
+			 "sleep %g; kill $m 2>/dev/null; wait $m 2>/dev/null; "
+			 "echo \"UPTIME $u\"; grep '^KERNEL\\[' \"$t\"; rm -f \"$t\"",
+			 0.5 + wait + 2.0, name, state, wait);
+	char *out = NULL;
+	int   rc  = -1;
+	const bool ran = bare_root_sh(e->dest, script, &out, &rc);
+	double wrote = -1.0;
+	int    heard = 0;
+	if (ran && out) {
+		for (const char *p = out; *p;) {
+			const char *e2 = strchr(p, '\n');
+			const size_t len = e2 ? (size_t)(e2 - p) : strlen(p);
+			if (len > 7 && !strncmp(p, "UPTIME ", 7))
+				wrote = strtod(p + 7, NULL);
+			else if (len > 7 && !strncmp(p, "KERNEL[", 7) && wrote >= 0) {
+				const double at = strtod(p + 7, NULL);
+				/* 0.3 s of slack: the write, the event and the
+				 * reading of the clock are three syscalls, and the
+				 * kernel's stamp is the event's own. */
+				if (at >= wrote - 0.3 && at <= wrote + wait)
+					heard++;
+			}
+			p = e2 ? e2 + 1 : p + len;
+		}
+	}
+	free(out);
+	return heard > 0;
+}
+
+bool env_log(Env *e, Str *out)
+{
+	out->p   = NULL;
+	out->n   = 0;
+	out->cap = 0;
+	if (e->remote_log[0] && e->dest[0]) {
+		char cmd[1400];
+		snprintf(cmd, sizeof cmd,
+				 "ssh -o BatchMode=yes %.400s 'cat %.240s' 2>/dev/null",
+				 e->dest, e->remote_log);
+		int rc = -1;
+		return sh_run(cmd, out, &rc) && rc == 0;
+	}
+	FILE *f = fopen(e->log_path, "rb");
+	if (!f)
+		return false;
+	char buf[4096];
+	size_t got;
+	while ((got = fread(buf, 1, sizeof buf, f)) > 0)
+		str_add(out, buf, got);
+	fclose(f);
+	return out->n > 0;
+}
+
+bool env_display_shot(Env *e, const char *path)
+{
+	if (!e->remote || !e->dest[0] || !e->there[0])
+		return false;
+	char dir[900];
+	snprintf(dir, sizeof dir, "%s", e->there);
+	char *slash = strrchr(dir, '/');
+	if (slash)
+		*slash = '\0';
+	/* The output the window is on, which the first CRTC lit need not be:
+	 * the console can still be on another. */
+	Str  s     = { 0 };
+	char outname[64] = "";
+	if (state_json_of(e, &s)) {
+		Str v = { 0 };
+		if (json_str_at(s.p ? s.p : "", "output", &v) && v.p)
+			snprintf(outname, sizeof outname, "%.60s", v.p);
+		str_free(&v);
+	}
+	str_free(&s);
+	char remote[300], local[400];
+	snprintf(remote, sizeof remote, "/tmp/fenestal-scanout-%ld.ppm",
+			 (long)getpid());
+	snprintf(local, sizeof local, "%s.ppm", path);
+	char script[900];
+	snprintf(script, sizeof script,
+			 "'%.600s/kms_grab'%s%s > %.200s", dir,
+			 outname[0] ? " --output " : "", outname, remote);
+	char *said = NULL;
+	int   rc   = -1;
+	const bool ran = bare_root_sh(e->dest, script, &said, &rc);
+	free(said);
+	if (!ran || rc != 0)
+		return false;
+	char scp[1200];
+	snprintf(scp, sizeof scp,
+			 "scp -q -o BatchMode=yes '%.400s:%.200s' '%.300s'", e->dest,
+			 remote, local);
+	const bool got = system(scp) == 0;
+	char rm[800];
+	snprintf(rm, sizeof rm, "ssh -o BatchMode=yes %.400s 'rm -f %.240s'",
+			 e->dest, remote);
+	if (system(rm) != 0) {
+		/* Left there: the next round overwrites it. */
+	}
+	if (!got)
+		return false;
+	/* ImageMagick takes the PPM to the PNG every picture check reads. */
+	char conv[1600];
+	snprintf(conv, sizeof conv, "convert '%.300s' '%.300s' 2>/dev/null",
+			 local, path);
+	const bool ok = system(conv) == 0;
+	if (!ok)
+		rename(local, path);
+	else
+		remove(local);
+	return ok || access(path, R_OK) == 0;
+}
+
+static void ok_strip(char *said)
+{
+	if (!strncmp(said, "ok ", 3))
+		memmove(said, said + 3, strlen(said + 3) + 1);
+	else if (!strcmp(said, "ok"))
+		said[0] = '\0';
+}
+
+bool env_layout_get(Env *e, char *out, size_t n)
+{
+	out[0] = '\0';
+	if (!e->agent)
+		return false;
+	char said[256];
+	if (!agent_ask(e->agent, said, sizeof said, "layout"))
+		return false;
+	ok_strip(said);
+	/* Windows answers "hex", macOS "com.apple.keylayout.US": the first
+	 * word is either. */
+	char *sp = strchr(said, ' ');
+	if (sp)
+		*sp = '\0';
+	snprintf(out, n, "%.200s", said);
+	return out[0] != '\0';
+}
+
+bool env_layout_load(Env *e, const char *name, char *hkl, size_t n, bool *had)
+{
+	if (had)
+		*had = false;
+	if (!e->agent)
+		return false;
+	char said[256];
+	if (!agent_ask(e->agent, said, sizeof said, "layoutload %.200s", name))
+		return false;
+	ok_strip(said);
+	char handle[64] = "", was[8] = "";
+	if (sscanf(said, "%63s %7s", handle, was) < 1)
+		return false;
+	snprintf(hkl, n, "%s", handle);
+	if (had)
+		*had = !strcmp(was, "1");
+	return hkl[0] != '\0';
+}
+
+bool env_layout_switch(Env *e, const char *hkl)
+{
+	if (!e->agent)
+		return false;
+	char said[256];
+	if (!agent_ask(e->agent, said, sizeof said, "layoutask %.200s", hkl))
+		return false;
+	/* The request is the window's to honour: asked until it says so. */
+	const double end = mono() + 3.0;
+	char         now[64];
+	while (mono() < end) {
+		if (env_layout_get(e, now, sizeof now) && !strcmp(now, hkl))
+			return true;
+		nap(0.05);
+	}
+	return false;
+}
+
+void env_layout_drop(Env *e, const char *hkl)
+{
+	if (!e->agent)
+		return;
+	char said[256];
+	(void)agent_ask(e->agent, said, sizeof said, "layoutdrop %.200s", hkl);
 }
 
 /* ---- a hand -------------------------------------------------------------- */
@@ -2044,6 +2344,28 @@ bool env_tap(Env *e, const char *name)
 	if (!guard(e))
 		return false;
 	return hands_tap_key(e->hands, code, 0.05);
+}
+
+bool env_key_code(Env *e, int evdev, bool down)
+{
+	if (e->agent) {
+		if (down && !guard(e))
+			return false;
+		return agent_key(e->agent, evdev, down);
+	}
+	if (!e->hands)
+		return false;
+	if (down && !guard(e))
+		return false;
+	return hands_key(e->hands, evdev, down);
+}
+
+bool env_tap_code(Env *e, int evdev)
+{
+	if (!env_key_code(e, evdev, true))
+		return false;
+	nap(0.05);
+	return env_key_code(e, evdev, false);
 }
 
 bool env_button(Env *e, int code, bool down)

@@ -112,13 +112,16 @@ own checks to `round --socket --keep-alive` against the same window: round's
 The two desktops run this way; so do the bare machines, started over ssh
 with the program staged there and driven by `uinput-hands`
 (`tools/drive/uinput_hands.c`, made there as root), round reached through
-`--connect` over the same bridge. On the Pi: `kms-vulkan-bare` 31 checks,
-`x11-vulkan-bare` 54 (the X server forwarded through ssh, its cookie
-rewritten for the loopback port) and `wayland-vulkan-bare` 41. The laptops
+`--connect` over the same bridge. On the Pi: `kms-vulkan-bare` 50 checks
+(with `--capture`: the scanout, `kms_grab.c`, below), `x11-vulkan-bare` 71
+(the X server forwarded through ssh, its cookie rewritten for the loopback
+port, and the console's layout given to every keyboard by an InputClass)
+and `wayland-vulkan-bare` 52. The laptops
 are `agent.c`'s: the Windows agent started as a scheduled task and dialled
 back through ssh's reverse forwards, the Mac's as the last command of a held
-ssh connection; `win64-vulkan-native` and `win64-d3d12-native` pass 55
-checks each, `macos-metal-native` and `macos-vulkan-native` 55 each. A Mac's
+ssh connection. With the layout checks, `win64-vulkan-native` passes 69
+(2026-11-30), `macos-metal-native` and `macos-vulkan-native` 69 each, their
+`dead-layout` through the same commands. A Mac's
 pointer is moved by absolute CGEvents -- a relative nudge carries only a
 captured pointer's deltas -- so a drag there is a warp a step at a time.
 The port serves one client, so the stress round lets go of it before round
@@ -128,6 +131,30 @@ there is no Python left in a round.
 A bare machine's weston names `shell=desktop` in its ini: weston 15 with no
 shell named runs kiosk, which maximises every window and ignores
 `unset_maximized`.
+
+The text-entry section is the round's too: what a key types, Shift, Space,
+Ctrl and a held key's repeats; the library's composer on X11's spare
+keycode (`remap-key`), the desk's layout switched through gsettings
+(`desk-layout`), the compositor's input method (`input-method`), and on the
+bare machines the console's own layout key by key with its dead sequences
+(`known-layout`) and, on KMS, the second group (`layout-groups`). The
+laptops' `dead-layout` is the agents' `layoutload`/`layoutask` seam. The
+`display-modes` section picks from the titlebar's mode and output lists and
+forces a hotplug from root where the harness can.
+
+## The scanout, in C
+
+`build/linux/<arch>/<variant>/kms_grab [--output <connector>]`, run there as
+root by the stress round (staged beside the programs), is `kms_grab.py` in
+C: what a bare display is scanning out, as a PPM on stdout. The CRTC
+driving the output -- or the first lit one -- its framebuffer mapped through
+`MAP_DUMB` (the fake offset used before `GEM_CLOSE`, or i915 refuses the
+mmap), read out of its layout (linear, or Intel's X and Y tiling) or, where
+the CPU may not map it -- i915's display path, amdgpu's VRAM -- exported
+and imported into Mesa's EGL through `dlopen` and read back by the GPU;
+and the cursor plane on that CRTC blended in by its ARGB. It is what makes
+the KMS pictures the *screen* and `drawn-pointer` possible: the arrow's
+119 pixels found where the echo puts the pointer, none where it does not.
 
 ## The portal, in C
 
@@ -855,10 +882,9 @@ On the thinkpad the KMS round runs the copy path: lavapipe answers
 `vkGetDrmDisplayEXT` with `VK_ERROR_EXTENSION_NOT_PRESENT`, so each frame
 is drawn headless and flipped on by the backend (DESIGN *KMS: no window
 server*). Its picture is the framebuffer the CRTC scans out, read by root
-there (`kms_grab.py`): the screen itself, so the round declares
-`composited`. 39 checks with `--capture`, none failed. The harness reports
-a program gone before its window as a skipped environment, with its last line
-as the reason.
+there (`kms_grab`, `tools/drive/kms_grab.c`): the screen itself, so the
+round declares `composited`. The harness reports a program gone before its
+window as a skipped environment, with its last line as the reason.
 
 Kernel drivers written after a machine's address in `bare-hosts`
 (`schenker user@schenker nouveau nvidia`), or named by
