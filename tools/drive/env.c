@@ -909,10 +909,25 @@ static bool bare_start(Env *e, const char *variant)
 		snprintf(e->skip, sizeof e->skip, "%s", why);
 		return false;
 	}
-	/* A window a former round left is not this round's. The kernel's comm
-	 * is cut to fifteen characters, so `pkill -x fenestal-testbed` misses
-	 * it and the copy that follows would find the file in use. */
-	(void)sh_ok(dest, "pkill -x fenestal-testbe 2>/dev/null; true");
+	/* A window a former round left is not this round's. Linux's comm is
+	 * cut to fifteen characters and FreeBSD's to nineteen, so both names
+	 * the same program has there are asked for. */
+	/* KILL too: a program wedged in Mesa's WSI queue takes the TERM and
+	 * stays, and the copy that follows would find the file in use. */
+	(void)sh_ok(dest,
+				"pkill -x fenestal-testbe 2>/dev/null; "
+				"pkill -x fenestal-testbed 2>/dev/null; sleep 0.5; "
+				"pkill -9 -x fenestal-testbed 2>/dev/null; true");
+	/* The machine's system, known before its server is started: what it
+	 * cannot answer here is taken off the round's capabilities. */
+	e->freebsd = bare_is_freebsd(dest);
+	if (e->freebsd) {
+		/* No sysfs for a forced unplug, and no Linux DRM ioctls for the
+		 * scanout: the checks that lean on either skip rather than fail. */
+		e->caps &= ~CAP_FORCED_HOTPLUG;
+		if (e->kind == EK_KMS_BARE)
+			e->caps &= ~(CAP_COMPOSITED | CAP_DRAWN_POINTER);
+	}
 	/* The server this environment is: Xorg, weston, or neither. */
 	bool up = true;
 	if (e->kind == EK_X11_BARE)
@@ -969,16 +984,19 @@ static bool bare_start(Env *e, const char *variant)
 		snprintf(pre, sizeof pre, "DISPLAY=:9 XAUTHORITY=%.500s/%s/xauth ",
 				 home, "fenestal-drive");
 	} else if (e->kind == EK_WAYLAND_BARE) {
-		char uid[32] = "";
-		char *o      = NULL;
-		int   rc     = -1;
-		if (bare_sh(dest, "id -u", &o, &rc) && rc == 0 && o)
-			snprintf(uid, sizeof uid, "%.30s", o);
-		free(o);
-		snprintf(pre, sizeof pre,
-				 "XDG_RUNTIME_DIR=/run/user/%.16s WAYLAND_DISPLAY="
-				 "wayland-fenestal ",
-				 uid);
+		/* The compositor's socket: weston's fixed name under logind's
+		 * /run/user/<uid> on Linux, and sway's own wayland-N under the
+		 * drive directory's run/ on FreeBSD. */
+		char drv[900], run[900], disp[300];
+		snprintf(drv, sizeof drv, "%s/fenestal-drive", home);
+		if (!bare_wayland_env(dest, drv, run, sizeof run, disp,
+							  sizeof disp)) {
+			snprintf(e->skip, sizeof e->skip,
+					 "the compositor's socket was not found");
+			return false;
+		}
+		snprintf(pre, sizeof pre, "XDG_RUNTIME_DIR=%.700s WAYLAND_DISPLAY=%.200s ",
+				 run, disp);
 	}
 	const bool checker = !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
 						 !strcmp(variant, "gc");
@@ -1004,6 +1022,15 @@ static bool bare_start(Env *e, const char *variant)
 		str_addf(&cmd, "FNL_BACKEND=%s ", e->backend);
 	str_addf(&cmd, "FNL_RENDERER=%s FNL_ECHO_EVENTS=1 FNL_GPU_RANK=off ",
 			 e->renderer);
+	/* The machine's own words, as its line has them: fpbox's Mesa wedges
+	 * under rapid swapchain recreation unless its WSI takes the copy path
+	 * (MESA_VK_WSI_DEBUG=noshm), and a line that says so is the one that
+	 * knows. */
+	{
+		char extra[600];
+		if (bare_line_env(name, extra, sizeof extra) && extra[0])
+			str_adds(&cmd, extra);
+	}
 	if (e->kind == EK_KMS_BARE) {
 		/* The layout the program is given: the console's own as group 1,
 		 * which "known-layout" types through unchanged, and US as group
@@ -1050,7 +1077,17 @@ static bool bare_start(Env *e, const char *variant)
 	e->remote_pid = pid;
 
 	char rt[300] = "";
-	if (!bare_runtime(dest, rt, sizeof rt)) {
+	/* The program's port lives in the runtime directory it was started
+	 * with: on FreeBSD's Wayland round that is the compositor's own run/
+	 * under the drive directory, which no ssh session's environment
+	 * carries, so it is named here and not probed. */
+	if (e->freebsd && e->kind == EK_WAYLAND_BARE &&
+		snprintf(rt, sizeof rt, "%s/fenestal-drive/run", home) >=
+			(int)sizeof rt) {
+		snprintf(e->skip, sizeof e->skip, "the run directory's path");
+		return false;
+	} else if (!(e->freebsd && e->kind == EK_WAYLAND_BARE) &&
+			   !bare_runtime(dest, rt, sizeof rt)) {
 		snprintf(e->skip, sizeof e->skip, "no runtime directory there");
 		return false;
 	}
@@ -1718,6 +1755,25 @@ bool env_capture(Env *e, const char *path)
 					 e->xauth, e->display, e->win, path);
 			return system(cmd) == 0;
 		}
+		if (e->kind == EK_WAYLAND_BARE && e->freebsd) {
+			/* grim, the compositor's own screenshot, with the socket and
+			 * runtime directory sway made for it. */
+			char drv[900], run[900], disp[300], remote[1000];
+			snprintf(drv, sizeof drv, "%s/fenestal-drive", e->home);
+			if (!bare_wayland_env(e->dest, drv, run, sizeof run, disp,
+								  sizeof disp))
+				return false;
+			snprintf(remote, sizeof remote, "%.700s/fnl-grim-%ld.png", run,
+					 (long)getpid());
+			char cmd[4200];
+			snprintf(cmd, sizeof cmd,
+					 "ssh -o BatchMode=yes %.300s "
+					 "'XDG_RUNTIME_DIR=%.700s WAYLAND_DISPLAY=%.100s grim "
+					 "%.900s' >/dev/null 2>&1 && "
+					 "scp -q -o BatchMode=yes %.300s:%.900s '%.900s'",
+					 e->dest, run, disp, remote, e->dest, remote, path);
+			return system(cmd) == 0;
+		}
 		if (e->kind == EK_WAYLAND_BARE) {
 			/* weston's own screenshooter writes the file there. */
 			char remote[300];
@@ -1987,7 +2043,7 @@ bool env_log(Env *e, Str *out)
 
 bool env_display_shot(Env *e, const char *path)
 {
-	if (!e->remote || !e->dest[0] || !e->there[0])
+	if (!e->remote || !e->dest[0] || !e->there[0] || e->freebsd)
 		return false;
 	char dir[900];
 	snprintf(dir, sizeof dir, "%s", e->there);

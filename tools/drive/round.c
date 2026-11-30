@@ -895,6 +895,10 @@ static bool warn_expected(const char *t)
 		 * assumed and not negotiated, the tree's known limitation, and a
 		 * round's checks are the library's own. */
 		"the compositor imposed server-side decorations",
+		/* FreeBSD's kernel has no netlink uevent socket, so a GPU plugged
+		 * in later is not heard of and KMS rescans on a deadline instead
+		 * (2026-11-30, fpbox). */
+		"no uevents here; a GPU plugged in later is not seen",
 	};
 	for (size_t i = 0; i < sizeof OK / sizeof OK[0]; i++)
 		if (!strncmp(t, OK[i], strlen(OK[i])))

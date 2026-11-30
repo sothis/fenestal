@@ -156,6 +156,37 @@ and the cursor plane on that CRTC blended in by its ARGB. It is what makes
 the KMS pictures the *screen* and `drawn-pointer` possible: the arrow's
 119 pixels found where the echo puts the pointer, none where it does not.
 
+## FreeBSD, in C
+
+`bare.c` stages the `freebsd` tree's programs (`uname -s` with `uname -m`,
+as `bare_driver.py`'s TREES) and runs the rounds there: Xorg through
+`daemon(8)` with a pidfile (there is no systemd and no logind), the console's
+`rc.conf` keymap turned into XKB names (`de.noacc` is `de` with
+`nodeadkeys`), the VT given back with `vidcontrol`, and sway in place of
+weston -- seatd-launch on a seat of its own, every toplevel floating at the
+size it asked for, the socket its own `wayland-N` under the drive
+directory, and `grim` for the pictures. The hands are the portable
+`uinput-hands`, which includes FreeBSD's `/dev/evdev/uinput.h`: the same
+structs, the ioctls its own macros encode. `env.c` takes `forced-hotplug`
+and the KMS scanout off a FreeBSD machine's capabilities -- no sysfs for a
+forced unplug, and no Linux DRM ioctls for the picture -- hands the
+program its line's own environment (`MESA_*`, `LP_*`, `VK_*`), and
+`--status` prints its facts off `sysctl`, `pciconf`, `kldstat` and
+`drm_info`. `round --status <name>` is the C account of a machine.
+
+Two hazards there cost a kernel panic to learn, on fpbox (2026-11-30).
+Xorg must carry the machine's config directory and pin the modesetting
+driver: a start whose `-configdir` drops the machine's own has Xorg
+autoselect the legacy intel DDX, whose GTT mapping i915 faults on and
+panics the kernel -- the round writes its own Device pin beside its
+keyboard InputClass. And a server already up without that directory keeps
+the US keymap on the device the round types through, so `bare_up` asks the
+server's own command line (by its pid: `ps -axo args | grep` matches the
+shell running it) and restarts it when it is not the round's. Its results
+on fpbox: `x11-vulkan-bare` 69 checks, none failed; `kms-vulkan-bare` 47,
+none failed; `wayland-vulkan-bare` on sway 50, with the two a floating
+view cannot do, maximize and unmaximize.
+
 ## The portal, in C
 
 `build/linux/<variant>/portal [--probe | --status | --consent | --serve |

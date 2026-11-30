@@ -11825,6 +11825,19 @@ Pi (102) and schenker (119), 50 and 48 checks, none failed. On this desk
 mutter's portal takes a relative pointer motion and moves nothing
 (2026-11-30; the keyboard still arrives), so a desk round's titlebar drag
 fails until it moves again -- a fact about the session, not the library.
+FreeBSD is the same round with the system's own pieces: Xorg by daemon(8)
+and a pidfile, `rc.conf`'s keymap as the XKB names, `vidcontrol` for the
+VT, sway for weston (seatd-launch, a literal config, `grim` for the
+pictures), and the portable `uinput-hands`; a FreeBSD machine's
+forced-hotplug and KMS scanout are off its capabilities, since the one is
+sysfs's and the other Linux's DRM ioctls, and its line's own environment
+(`MESA_*`, `LP_*`, `VK_*`) is the program's. The round's `-configdir`
+must carry the machine's, or name the modesetting driver itself: with
+xf86-video-intel installed, a start without it has Xorg autoselect the
+legacy DDX, and i915 faults on the GTT mapping it makes -- a kernel
+panic (fpbox, 2026-11-30, twice). On fpbox that is x11-bare 69 checks,
+KMS 47 and sway 50, the last with the two a floating view cannot do.
+
 And on the Mac a synthesized key of virtual keycode 0 (A's place on the
 board) never reaches an application, though every other key does and the
 agent answers that it posted it (2026-11-30), so the text-entry checks

@@ -23,8 +23,16 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#if defined(__FreeBSD__)
+/* The same structs and ioctl names, the encodings FreeBSD's own macros
+ * give them: _IO and _IOWINT are IOC_VOID there, and the bit setters take
+ * their int by value, as Linux's _IOW('U', 100, int) does. */
+#include <dev/evdev/input.h>
+#include <dev/evdev/uinput.h>
+#else
 #include <linux/input.h>
 #include <linux/uinput.h>
+#endif
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -62,6 +62,14 @@ bool bare_home(const char *dest, char *out, size_t n)
 	return false;
 }
 
+bool bare_line_env(const char *name, char *out, size_t n)
+{
+	(void)name;
+	if (out)
+		out[0] = '\0';
+	return false;
+}
+
 bool bare_listed(const char *name)
 {
 	(void)name;
@@ -149,6 +157,16 @@ static const Distro DISTROS[] = {
 	  "--no-install-recommends",
 	  "/usr/lib/xorg/Xorg",
 	  "https://debuginfod.debian.net" },
+	{ "freebsd",
+	  "pkg info -e \"$1\" >/dev/null 2>&1",
+	  "pkg query \"%v\" \"$1\" 2>/dev/null",
+	  { "xorg-server", "sway", "mesa-dri" },
+	  "xorg-server xauth xrandr setxkbmap xkbcomp xkeyboard-config "
+	  "vulkan-loader mesa-dri vulkan-tools vulkan-validation-layers xclip "
+	  "sway xwayland grim seatd libinput drm-kmod drm_info",
+	  "pkg install -y",
+	  "/usr/local/bin/Xorg",
+	  "" },
 	{ "arch",
 	  "pacman -Q \"$1\" >/dev/null 2>&1",
 	  "pacman -Q \"$1\" 2>/dev/null | cut -d' ' -f2",
@@ -240,6 +258,44 @@ static bool ssh_stream(const char *dest, const char *script, int timeout_s,
 	return sh_run(cmd, out, rc);
 }
 
+/* What system a machine runs, as the stage names the tree it takes: the
+ * three the matrix drives over ssh -- Linux (the bare machines), macOS and
+ * Windows. */
+typedef enum {
+	SYS_UNKNOWN,
+	SYS_LINUX,
+	SYS_FREEBSD,
+	SYS_MAC,
+	SYS_WINDOWS
+} System;
+
+static System system_of(const char *dest)
+{
+	Str  o  = { 0 };
+	int  rc = -1;
+	System s = SYS_UNKNOWN;
+	if (ssh_capture(dest, "uname -s", &o, &rc) && rc == 0 && o.p) {
+		if (strstr(o.p, "Darwin"))
+			s = SYS_MAC;
+		else if (strstr(o.p, "Linux"))
+			s = SYS_LINUX;
+		else if (strstr(o.p, "FreeBSD"))
+			s = SYS_FREEBSD;
+	}
+	str_free(&o);
+	if (s != SYS_UNKNOWN)
+		return s;
+	/* cmd is the shell there, and a `cmd /c` inside it comes back with the
+	 * ssh wrapper's own quote on it ("'ver\"' is not recognized"): the
+	 * variable cmd sets is asked instead. */
+	o = (Str){ 0 };
+	if (ssh_capture(dest, "set OS", &o, &rc) && rc == 0 && o.p &&
+		strstr(o.p, "Windows_NT"))
+		s = SYS_WINDOWS;
+	str_free(&o);
+	return s;
+}
+
 bool bare_root_sh(const char *dest, const char *script, char **out, int *rc)
 {
 	char root[300];
@@ -281,8 +337,10 @@ static const Distro *distro_of(const char *os_release)
 		const char *nl = strchr(p, '\n');
 		p = nl ? nl + 1 : p + strlen(p);
 	}
-	if (strstr(ids, "arch"))
+	if (strstr(ids, "freebsd"))
 		return &DISTROS[1];
+	if (strstr(ids, "arch"))
+		return &DISTROS[2];
 	return &DISTROS[0];
 }
 
@@ -395,6 +453,73 @@ bool bare_dest(const char *name, char *dest, size_t n)
 		return true;
 	snprintf(dest, n, "%s", name);
 	return false;
+}
+
+/* The KEY=VALUE words of a machine's line -- after its name, its
+ * destination and the kernel drivers -- as a program there is given them
+ * (`MESA_*`, `LP_*`, `VK_*`): the line's own, from FNL_DRIVE_BARE or the
+ * host file, each quoted for the shell and with a space after it. False
+ * where the machine has none. */
+bool bare_line_env(const char *name, char *out, size_t n)
+{
+	if (out)
+		out[0] = '\0';
+	char file[512];
+	hosts_path(file, sizeof file);
+	char buf[8192];
+	read_text(file, buf, sizeof buf);
+	Str got = { 0 };
+	/* FNL_DRIVE_BARE's entries, comma between; then the file's line. */
+	const char *env = getenv("FNL_DRIVE_BARE");
+	const char *src[2] = { env && *env ? env : NULL, buf };
+	for (int which = 0; which < 2 && !got.n; which++) {
+		const char *text = src[which];
+		if (!text || !*text)
+			continue;
+		char tmp[8192];
+		snprintf(tmp, sizeof tmp, "%s", text);
+		for (char *p = tmp; *p;) {
+			/* A variable's entries are comma-separated and the file's
+			 * one a line; the first word of either is a machine's name. */
+			char *sep = which == 0 ? strchr(p, ',') : strchr(p, '\n');
+			char *end = sep ? sep : p + strlen(p);
+			char *q     = p;
+			while (q < end && (*q == ' ' || *q == '\t'))
+				q++;
+			char *ne = q;
+			while (ne < end && *ne != ' ' && *ne != '\t')
+				ne++;
+			if ((size_t)(ne - q) == strlen(name) && !strncmp(q, name,
+															 ne - q))
+				for (char *w = ne; w < end;) {
+					while (w < end && (*w == ' ' || *w == '\t'))
+						w++;
+					char *we = w;
+					while (we < end && *we != ' ' && *we != '\t')
+						we++;
+					const char *eq = memchr(w, '=', (size_t)(we - w));
+					if (eq && we > w) {
+						/* The value quoted and not the name: an
+						 * assignment word with its name quoted is a
+						 * command word, and the shell would look for a
+						 * program named FOO=bar. */
+						str_add(&got, w, (size_t)(eq - w) + 1);
+						str_adds(&got, "'");
+						str_add(&got, eq + 1, (size_t)(we - eq) - 1);
+						str_adds(&got, "' ");
+					}
+					w = we;
+				}
+			p = sep ? sep + 1 : end;
+		}
+	}
+	if (!got.n || !out) {
+		str_free(&got);
+		return false;
+	}
+	snprintf(out, n, "%s", got.p);
+	str_free(&got);
+	return true;
 }
 
 bool bare_listed(const char *name)
@@ -617,6 +742,53 @@ bool bare_status(const char *name)
 	}
 	const Distro *d = distro_of(os.p ? os.p : "");
 	str_free(&os);
+	if (system_of(dest) == SYS_FREEBSD) {
+		/* FreeBSD's facts, what bare_driver.py reads off sysctl, pciconf
+		 * and kldstat where Linux has lscpu and sysfs, and its status:
+		 * no units, no /run/user and sway in place of weston. */
+		char script[4200];
+		snprintf(script, sizeof script,
+				 "ver() { pkg query \"%%v\" \"$1\" 2>/dev/null; }\n"
+				 ". /etc/os-release 2>/dev/null; echo \"$PRETTY_NAME, kernel "
+				 "$(uname -r)\"\nsysctl -n hw.model\n"
+				 "for m in i915kms amdgpu nvidia-modeset; do "
+				 "kldstat -m $m >/dev/null 2>&1 && echo \"$m loaded\"; done\n"
+				 "echo \"xorg $(ver xorg-server), sway $(ver sway), "
+				 "mesa $(ver mesa-dri)\"\n"
+				 "if command -v vulkaninfo >/dev/null; then vulkaninfo "
+				 "--summary 2>/dev/null | sed -n "
+				 "'s/^[[:space:]]*deviceName *= */vulkan: /p'; fi\n"
+				 "echo \"uptime: $(uptime | sed 's/^[[:space:]]*//')\"\n"
+				 "for p in %s; do pkg info -e \"$p\" >/dev/null 2>&1 || "
+				 "echo \"missing package: $p\"; done\n"
+				 "if test -S /tmp/.X11-unix/X%d; then echo \"X server on "
+				 ":%d: up\"; else echo \"X server on :%d: down -- --up "
+				 "starts it, and a round does\"; fi\n"
+				 "if pgrep -x sway >/dev/null; then echo \"sway: up\"; "
+				 "else echo \"sway: down -- --weston starts it, and a "
+				 "Wayland round does\"; fi\n"
+				 "id -nG | grep -qw input || echo \"not in group input, so "
+				 "the KMS backend reads no device -- --setup\"\n"
+				 "test -e /dev/uinput || echo \"no /dev/uinput, so a Wayland "
+				 "or KMS round has no hands -- --setup\"\n"
+				 "command -v grim >/dev/null || echo \"no grim, so a "
+				 "Wayland round takes no picture\"\n"
+				 "pgrep -x 'xfwm4|openbox|mutter|kwin_x11|i3|fluxbox|twm|"
+				 "xfce4-session' >/dev/null && echo \"a window manager is "
+				 "running, which this machine is for having none\"\n"
+				 "echo \"no debuginfod serves FreeBSD's drivers: a checker "
+				 "names no frame in one\"",
+				 d->packages, DISPLAY_NO, DISPLAY_NO, DISPLAY_NO);
+		Str out = { 0 };
+		if (ssh_capture(dest, script, &out, &rc) && rc == 0)
+			print_indented(out.p ? out.p : "");
+		str_free(&out);
+		printf("  a round drives it without being told: %s\n",
+			   (listed || bare_listed(name))
+				   ? "yes"
+				   : "no -- --setup writes it into the host file");
+		return true;
+	}
 
 	/* FACTS. */
 	{
@@ -764,14 +936,21 @@ static bool x_cookie(const char *dest, const char *there)
 
 /* The server up: the unit active and its socket there, as bare_driver.py
  * asks -- the unit as well as the socket, since a server that crashed
- * leaves its socket behind. */
-static bool x_running(const char *root)
+ * leaves its socket behind. FreeBSD has no unit, and the server daemon(8)
+ * started is the second proof. */
+static bool x_running(System sys, const char *root)
 {
 	char script[256];
-	snprintf(script, sizeof script,
-			 "systemctl is-active -q %s && test -S /tmp/.X11-unix/X%d && "
-			 "echo up",
-			 XORG_UNIT, DISPLAY_NO);
+	if (sys == SYS_FREEBSD)
+		snprintf(script, sizeof script,
+				 "test -S /tmp/.X11-unix/X%d && pgrep -x Xorg >/dev/null && "
+				 "echo up",
+				 DISPLAY_NO);
+	else
+		snprintf(script, sizeof script,
+				 "systemctl is-active -q %s && test -S /tmp/.X11-unix/X%d && "
+				 "echo up",
+				 XORG_UNIT, DISPLAY_NO);
 	Str  out = { 0 };
 	int  rc  = -1;
 	const bool up = ssh_capture(root, script, &out, &rc) && rc == 0 && out.p &&
@@ -784,19 +963,38 @@ static bool x_running(const char *root)
  * listening socket on TCP, no reset on the last client, the cookie's
  * authority file, and neither blanking nor DPMS, whose screen a paused
  * round would read as its own pixels. */
-static bool x_start(const char *root, const char *xorg, const char *there)
+static bool x_start(System sys, const char *root, const char *xorg,
+					const char *there)
 {
-	char q[700], cq[800], conf[800], script[2200];
+	char q[700], cq[800], conf[800], script[2600];
 	shq(q, sizeof q, there);
 	snprintf(conf, sizeof conf, "%s/xorg.conf.d", there);
 	shq(cq, sizeof cq, conf);
-	snprintf(script, sizeof script,
-			 "exec systemd-run --unit=%s --collect --quiet %s :%d vt%d "
-			 "-nolisten tcp -noreset -auth %s/xauth -configdir %s -s 0 -dpms",
-			 XORG_UNIT, xorg, DISPLAY_NO, VT, q, cq);
 	Str  out = { 0 };
 	int  rc  = -1;
-	const bool ok = ssh_stream(root, script, 20, NULL, &out, &rc) && rc == 0;
+	bool ok;
+	if (sys == SYS_FREEBSD) {
+		/* daemon(8) detaches the server from the ssh session and writes
+		 * the pid --down kills; no VT is named, so Xorg takes the first
+		 * free one and gives the console back itself on exit. */
+		char pidq[800], logq[800], pidf[800], logf[800];
+		snprintf(pidf, sizeof pidf, "%s/xorg.pid", there);
+		snprintf(logf, sizeof logf, "%s/xorg.log", there);
+		shq(pidq, sizeof pidq, pidf);
+		shq(logq, sizeof logq, logf);
+		snprintf(script, sizeof script,
+				 "/usr/sbin/daemon -f -p %s -o %s %s :%d -nolisten tcp "
+				 "-noreset -auth %s/xauth -configdir %s -s 0 -dpms",
+				 pidq, logq, xorg, DISPLAY_NO, q, cq);
+		ok = ssh_capture(root, script, &out, &rc) && rc == 0;
+	} else {
+		snprintf(script, sizeof script,
+				 "exec systemd-run --unit=%s --collect --quiet %s :%d vt%d "
+				 "-nolisten tcp -noreset -auth %s/xauth -configdir %s -s 0 "
+				 "-dpms",
+				 XORG_UNIT, xorg, DISPLAY_NO, VT, q, cq);
+		ok = ssh_stream(root, script, 20, NULL, &out, &rc) && rc == 0;
+	}
 	if (!ok)
 		fprintf(stderr, "up: Xorg would not start: %s\n",
 				out.p ? out.p : "no answer");
@@ -878,6 +1076,7 @@ bool bare_up(const char *name)
 	}
 	const Distro *d = distro_of(os.p ? os.p : "");
 	str_free(&os);
+	const System sys = system_of(dest);
 	char there[600], root[520];
 	if (!there_of(dest, there, sizeof there)) {
 		fprintf(stderr, "up: %s: no $HOME\n", name);
@@ -916,6 +1115,21 @@ bool bare_up(const char *name)
 				str_addf(&c, "\tOption \"XkbOptions\" \"%s\"\n",
 						 kb.options);
 			str_adds(&c, "EndSection\nEOF\n");
+			if (sys == SYS_FREEBSD) {
+				/* The video driver pinned beside it: a -configdir that
+				 * drops the machine's own would leave Xorg
+				 * autoselecting, and with xf86-video-intel installed
+				 * that is the legacy DDX, whose GTT mapping i915
+				 * faults on -- a kernel panic (2026-11-30, fpbox). */
+				str_addf(&c,
+						 "cat > %s/xorg.conf.d/10-fenestal-video.conf "
+						 "<<'EOF'\n"
+						 "Section \"Device\"\n"
+						 "\tIdentifier \"fenestal-modesetting\"\n"
+						 "\tDriver \"modesetting\"\n"
+						 "EndSection\nEOF\n",
+						 dq);
+			}
 			Str o = { 0 };
 			int r = -1;
 			ssh_capture(dest, c.p ? c.p : "true", &o, &r);
@@ -923,32 +1137,78 @@ bool bare_up(const char *name)
 			str_free(&c);
 		}
 	}
-	const bool was = x_running(root);
+	bool was = x_running(sys, root);
+	/* FreeBSD's Xorg may already be up from another round or another
+	 * harness's start, and the console's layout reaches a device only
+	 * through the InputClass our -configdir carries: a server started
+	 * without it keeps the default, and the round's keys would type that
+	 * legend. It is restarted for ours. */
+	if (was && sys == SYS_FREEBSD) {
+		char q[700], chk[1400];
+		shq(q, sizeof q, there);
+		/* The server's own command line, by its pid: `ps -axo args`
+		 * would match the shell running this very check, whose words
+		 * are the pattern -- it did, and the server was never restarted
+		 * (2026-11-30). */
+		snprintf(chk, sizeof chk,
+				 "p=$(pgrep -x Xorg | head -n1); [ -n \"$p\" ] && "
+				 "ps -o args= -p \"$p\" | grep -q -- "
+				 "'-configdir %s/xorg.conf.d'",
+				 q);
+		Str o = { 0 };
+		int r = -1;
+		const bool ours = ssh_capture(root, chk, &o, &r) && r == 0;
+		str_free(&o);
+		if (!ours) {
+			printf("  Xorg is not this round's: restarted for the "
+				   "keyboard's layout\n");
+			Str dd = { 0 };
+			ssh_capture(root,
+						"pkill -x Xorg 2>/dev/null; "
+						"for i in 1 2 3 4 5 6 7 8 9 10; do "
+						"pgrep -x Xorg >/dev/null || break; sleep 0.2; done; "
+						"true",
+						&dd, &r);
+			str_free(&dd);
+			was = false;
+		}
+	}
 	if (!was) {
 		/* One server at a time, as bare_driver.py starts them: the
 		 * compositors that would hold the display are stopped first. */
 		/* One at a time: systemctl refuses the whole transaction when
 		 * any unit it names is not loaded, and stops none of them. */
 		char stop[400];
-		snprintf(stop, sizeof stop,
-				 "for u in %s; do systemctl stop $u 2>/dev/null; done; true",
-				 WESTON_UNIT);
+		if (sys == SYS_FREEBSD)
+			snprintf(stop, sizeof stop, "pkill -x sway 2>/dev/null; true");
+		else
+			snprintf(stop, sizeof stop,
+					 "for u in %s; do systemctl stop $u 2>/dev/null; done; "
+					 "true",
+					 WESTON_UNIT);
 		Str o = { 0 };
 		int r = -1;
 		ssh_capture(root, stop, &o, &r);
 		str_free(&o);
-		if (!x_start(root, d->xorg, there))
+		if (!x_start(sys, root, d->xorg, there))
 			return false;
 		bool up = false;
 		for (int i = 0; i < 100 && !up; i++) {
-			up = x_running(root);
+			up = x_running(sys, root);
 			if (!up)
 				sleep_s(0.2);
 		}
 		if (!up) {
 			Str log = { 0 };
-			char j[256];
-			snprintf(j, sizeof j, "journalctl -u %s -n 5 -o cat", XORG_UNIT);
+			char j[512];
+			if (sys == SYS_FREEBSD) {
+				char q[700];
+				shq(q, sizeof q, there);
+				snprintf(j, sizeof j, "tail -n 5 %s/xorg.log", q);
+			} else {
+				snprintf(j, sizeof j, "journalctl -u %s -n 5 -o cat",
+						 XORG_UNIT);
+			}
 			ssh_capture(root, j, &log, &r);
 			fprintf(stderr, "up: Xorg opened no socket: %s\n",
 					log.p ? log.p : "no journal");
@@ -986,9 +1246,14 @@ bool bare_up(const char *name)
 			str_free(&c);
 		}
 	}
-	printf("  Xorg :%d on VT %d%s; a program there wants DISPLAY=:%d and\n"
-		   "  XAUTHORITY=%s/xauth\n",
-		   DISPLAY_NO, VT, was ? " (was up)" : "", DISPLAY_NO, there);
+	if (sys == SYS_FREEBSD)
+		printf("  Xorg :%d%s; a program there wants DISPLAY=:%d and\n"
+			   "  XAUTHORITY=%s/xauth\n",
+			   DISPLAY_NO, was ? " (was up)" : "", DISPLAY_NO, there);
+	else
+		printf("  Xorg :%d on VT %d%s; a program there wants DISPLAY=:%d and\n"
+			   "  XAUTHORITY=%s/xauth\n",
+			   DISPLAY_NO, VT, was ? " (was up)" : "", DISPLAY_NO, there);
 	return true;
 }
 
@@ -1003,6 +1268,37 @@ bool bare_down(const char *name)
 		return false;
 	}
 	root_of(dest, root, sizeof root);
+	if (system_of(dest) == SYS_FREEBSD) {
+		char q[700];
+		shq(q, sizeof q, there);
+		char script[1600];
+		/* The pid daemon(8) wrote, then the server itself where it has
+		 * gone; sway and its seatd-launch supervisor end the same way,
+		 * sway first, since seatd-launch ends the seatd it made when its
+		 * command exits. */
+		snprintf(script, sizeof script,
+				 "p=$(cat %s/xorg.pid 2>/dev/null); "
+				 "[ -n \"$p\" ] && kill $p 2>/dev/null; "
+				 "pkill -x Xorg 2>/dev/null; "
+				 "pkill -x sway 2>/dev/null; "
+				 "sp=$(cat %s/sway-super.pid 2>/dev/null); "
+				 "[ -n \"$sp\" ] && kill $sp 2>/dev/null; true",
+				 q, q);
+		Str o = { 0 };
+		int r = -1;
+		ssh_capture(root, script, &o, &r);
+		str_free(&o);
+		snprintf(script, sizeof script,
+				 "v=$(cat %s/vt-saved 2>/dev/null); rm -f %s/vt-saved; "
+				 "case $v in ''|*[!0-9]*) ;; *) vidcontrol -s $v < "
+				 "/dev/ttyv0 ;; esac",
+				 q, q);
+		o = (Str){ 0 };
+		ssh_capture(root, script, &o, &r);
+		str_free(&o);
+		printf("  the servers stopped and the VT given back\n");
+		return true;
+	}
 	/* One at a time: systemctl refuses the whole transaction when any unit
 	 * it names is not loaded, and stops none of them (measured, schenker,
 	 * 2026-11-29: --down left Xorg running on its VT). */
@@ -1031,11 +1327,51 @@ bool bare_down(const char *name)
 
 /* ---- weston ------------------------------------------------------------- */
 
+/* FreeBSD's console keymaps (kbdmap(5)) as the XKB names a round sets
+ * the server to: the lab's German no-accents console keymap is XKB's de
+ * with nodeadkeys. A name not here takes its first word for the layout,
+ * which is right for the plain ones. */
+static void fbsd_keymap(const char *name, char *layout, size_t ln,
+						char *variant, size_t vn)
+{
+	if (!strcmp(name, "de.noacc")) {
+		snprintf(layout, ln, "de");
+		snprintf(variant, vn, "nodeadkeys");
+	} else if (!strcmp(name, "de") || !strcmp(name, "us")) {
+		snprintf(layout, ln, "%s", name);
+	} else {
+		snprintf(layout, ln, "%.*s", (int)strcspn(name, "."), name);
+	}
+}
+
 static void keyboard_read(const char *dest, Keyboard *kb)
 {
 	memset(kb, 0, sizeof *kb);
 	Str  out = { 0 };
 	int  rc  = -1;
+	if (system_of(dest) == SYS_FREEBSD) {
+		if (!ssh_capture(dest, "cat /etc/rc.conf 2>/dev/null", &out, &rc) ||
+			rc != 0 || !out.p) {
+			str_free(&out);
+			return;
+		}
+		const char *key = strstr(out.p, "keymap=\"");
+		if (!key) {
+			str_free(&out);
+			return;
+		}
+		key += strlen("keymap=\"");
+		const size_t len = strcspn(key, "\"");
+		char         name[64];
+		snprintf(name, sizeof name, "%.*s", (int)len, key);
+		char *kbd = strstr(name, ".kbd");
+		if (kbd)
+			*kbd = '\0';
+		fbsd_keymap(name, kb->layout, sizeof kb->layout, kb->variant,
+					sizeof kb->variant);
+		str_free(&out);
+		return;
+	}
 	if (!ssh_capture(dest,
 					 "cat /etc/default/keyboard 2>/dev/null || "
 					 "cat /etc/vconsole.conf 2>/dev/null",
@@ -1120,11 +1456,265 @@ static void weston_ini(const Keyboard *kb, char *out, size_t n)
 	str_free(&s);
 }
 
+/* ---- sway, FreeBSD's compositor ---------------------------------------- */
+
+/* sway's config: the pointer unaccelerated, which is how a drag of so many
+ * points moves so many; a black background; every toplevel floating, at the
+ * size it asked for, with no decoration of sway's -- tiling would size the
+ * window to the output and refuse the move a titlebar drag asks for -- and
+ * the console's layout on every keyboard it is given, the round's uinput
+ * one included. */
+static void sway_conf(const Keyboard *kb, char *out, size_t n)
+{
+	Str s = { 0 };
+	str_adds(&s, "default_border none\n"
+				 "default_floating_border none\n"
+				 "for_window [app_id=\".*\"] floating enable\n"
+				 "input type:pointer accel_profile flat\n"
+				 "output * bg #000000 solid_color\n");
+	if (kb->layout[0])
+		str_addf(&s, "input type:keyboard xkb_layout %s\n", kb->layout);
+	if (kb->variant[0])
+		str_addf(&s, "input type:keyboard xkb_variant %s\n", kb->variant);
+	if (kb->model[0])
+		str_addf(&s, "input type:keyboard xkb_model %s\n", kb->model);
+	if (kb->options[0])
+		str_addf(&s, "input type:keyboard xkb_options %s\n", kb->options);
+	snprintf(out, n, "%s", s.p ? s.p : "");
+	str_free(&s);
+}
+
+/* sway running, started if it is not, as the account on a seat of
+ * seatd-launch's: FreeBSD has no logind to make a unit a session and hand
+ * it the DRM node and the input devices, and seatd-launch, setuid and
+ * group video's, starts a seatd for it and drops to the real user. The VT
+ * is switched first, by root with vidcontrol, since nothing else moves the
+ * console there. The socket is sway's own wayland-N under the run
+ * directory, which a client is told. */
+static bool sway_up(const char *name, const char *dest, const char *there,
+					char *run, size_t rn, char *display, size_t dn)
+{
+	Keyboard kb;
+	keyboard_read(dest, &kb);
+	char text[1600], conf[700], qconf[720];
+	sway_conf(&kb, text, sizeof text);
+	snprintf(conf, sizeof conf, "%s/sway.conf", there);
+	shq(qconf, sizeof qconf, conf);
+	Str  now = { 0 };
+	int  rc  = -1;
+	char cmd[900];
+	snprintf(cmd, sizeof cmd, "cat %s 2>/dev/null", qconf);
+	ssh_capture(dest, cmd, &now, &rc);
+	const bool same = rc == 0 && now.p && !strcmp(now.p, text);
+	str_free(&now);
+	if (!same) {
+		char tmp[] = "/tmp/fnl-sway-XXXXXX";
+		const int fd = mkstemp(tmp);
+		if (fd < 0)
+			return false;
+		FILE *f = fdopen(fd, "w");
+		if (!f) {
+			close(fd);
+			remove(tmp);
+			return false;
+		}
+		fputs(text, f);
+		fclose(f);
+		char qdir[620], wscript[900];
+		shq(qdir, sizeof qdir, there);
+		snprintf(wscript, sizeof wscript, "mkdir -p %s && cat > %s", qdir,
+				 qconf);
+		Str o = { 0 };
+		int r = -1;
+		const bool wrote =
+			ssh_stream(dest, wscript, 0, tmp, &o, &r) && r == 0;
+		str_free(&o);
+		remove(tmp);
+		if (!wrote) {
+			fprintf(stderr, "weston: %s: writing %s failed\n", name, conf);
+			return false;
+		}
+	}
+	snprintf(run, rn, "%s/run", there);
+	char qrun[720], qthere[720], root[520];
+	shq(qrun, sizeof qrun, run);
+	shq(qthere, sizeof qthere, there);
+	root_of(dest, root, sizeof root);
+	char up_test[1000];
+	snprintf(up_test, sizeof up_test,
+			 "pgrep -x sway >/dev/null && ls %s/wayland-* >/dev/null "
+			 "2>&1 && echo up",
+			 qrun);
+	Str uo = { 0 };
+	const bool up = ssh_capture(dest, up_test, &uo, &rc) && rc == 0 && uo.p &&
+					strstr(uo.p, "up");
+	str_free(&uo);
+	if (up && same) {
+		/* The socket sway made, for a client to name. */
+		char ls[900];
+		snprintf(ls, sizeof ls, "ls -1d %s/wayland-* 2>/dev/null | head -n1",
+				 qrun);
+		Str o = { 0 };
+		ssh_capture(dest, ls, &o, &rc);
+		char named[300] = "wayland-0";
+		if (o.p) {
+			const char *base = strrchr(o.p, '/');
+			if (base)
+				trimmed(base + 1, named, sizeof named);
+		}
+		snprintf(display, dn, "%s", named);
+		str_free(&o);
+		printf("  sway on VT %d, socket %s; a client there wants\n"
+			   "  WAYLAND_DISPLAY=%s and XDG_RUNTIME_DIR=%s\n",
+			   VT, display, display, run);
+		return true;
+	}
+	/* The servers give the display up first: Xorg by the pid daemon(8)
+	 * wrote, and any sway. */
+	char stop[1600];
+	snprintf(stop, sizeof stop,
+			 "p=$(cat %s/xorg.pid 2>/dev/null); [ -n \"$p\" ] && kill $p; "
+			 "pkill -x Xorg 2>/dev/null; true",
+			 qthere);
+	Str o = { 0 };
+	int r = -1;
+	ssh_capture(root, stop, &o, &r);
+	str_free(&o);
+	snprintf(stop, sizeof stop,
+			 "pkill -x sway 2>/dev/null; sp=$(cat %s/sway-super.pid "
+			 "2>/dev/null); [ -n \"$sp\" ] && kill $sp 2>/dev/null; true",
+			 qthere);
+	o = (Str){ 0 };
+	ssh_capture(dest, stop, &o, &r);
+	str_free(&o);
+	/* The VT taken and saved, as bare_driver.py's _vt_take(): vidcontrol
+	 * wants a console's descriptor, and the number it reports is what -s
+	 * takes back. */
+	snprintf(stop, sizeof stop,
+			 "f=%s/vt-saved; { [ -e $f ] || vidcontrol -i active < "
+			 "/dev/ttyv0 > $f; } 2>/dev/null; vidcontrol -s %d < "
+			 "/dev/ttyv0",
+			 qthere, VT);
+	o = (Str){ 0 };
+	ssh_capture(root, stop, &o, &r);
+	str_free(&o);
+	snprintf(stop, sizeof stop,
+			 "mkdir -p %s && chmod 700 %s && rm -f %s/wayland-* 2>/dev/null; "
+			 "true",
+			 qrun, qrun, qrun);
+	o = (Str){ 0 };
+	ssh_capture(dest, stop, &o, &r);
+	str_free(&o);
+	/* Started as the account: seatd-launch is what makes the seat, and
+	 * daemon(8) detaches it and writes the pids --down kills. The
+	 * supervisor's pidfile is its own: it holds the child pidfile's lock
+	 * until the child is reaped. */
+	char start[2600];
+	snprintf(start, sizeof start,
+			 "env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR=%s /usr/sbin/daemon "
+			 "-f -p %s/sway.pid -P %s/sway-super.pid -o %s/sway.log "
+			 "/usr/local/bin/seatd-launch -- /usr/local/bin/sway -c %s",
+			 qrun, qthere, qthere, qthere, qconf);
+	o = (Str){ 0 };
+	if (!ssh_capture(dest, start, &o, &r) || r != 0) {
+		fprintf(stderr, "weston: sway would not start: %s\n",
+				o.p ? o.p : "no answer");
+		str_free(&o);
+		return false;
+	}
+	str_free(&o);
+	bool live = false;
+	for (int i = 0; i < 150 && !live; i++) {
+		Str w = { 0 };
+		live = ssh_capture(dest, up_test, &w, &rc) && rc == 0 && w.p &&
+			   strstr(w.p, "up");
+		str_free(&w);
+		if (!live)
+			sleep_s(0.2);
+	}
+	if (!live) {
+		char tail[900];
+		snprintf(tail, sizeof tail, "tail -n 8 %s/sway.log 2>/dev/null",
+				 qthere);
+		Str lg = { 0 };
+		ssh_capture(dest, tail, &lg, &rc);
+		fprintf(stderr, "weston: sway opened no socket: %s\n",
+				lg.p ? lg.p : "no log");
+		str_free(&lg);
+		return false;
+	}
+	char ls[900];
+	snprintf(ls, sizeof ls, "ls -1d %s/wayland-* 2>/dev/null | head -n1",
+			 qrun);
+	Str so = { 0 };
+	ssh_capture(dest, ls, &so, &rc);
+	char named[300] = "wayland-0";
+	if (so.p) {
+		const char *base = strrchr(so.p, '/');
+		if (base)
+			trimmed(base + 1, named, sizeof named);
+	}
+	snprintf(display, dn, "%s", named);
+	str_free(&so);
+	printf("  sway on VT %d, socket %s; a client there wants\n"
+		   "  WAYLAND_DISPLAY=%s and XDG_RUNTIME_DIR=%s\n",
+		   VT, display, display, run);
+	return true;
+}
+
+bool bare_is_freebsd(const char *dest)
+{
+	return system_of(dest) == SYS_FREEBSD;
+}
+
+bool bare_wayland_env(const char *dest, const char *there, char *run,
+					  size_t rn, char *display, size_t dn)
+{
+	if (system_of(dest) == SYS_FREEBSD) {
+		snprintf(run, rn, "%s/run", there);
+		char qrun[720], cmd[900];
+		shq(qrun, sizeof qrun, run);
+		snprintf(cmd, sizeof cmd,
+				 "ls -1d %s/wayland-* 2>/dev/null | head -n1", qrun);
+		Str o = { 0 };
+		int r = -1;
+		ssh_capture(dest, cmd, &o, &r);
+		char named[300] = "wayland-0";
+		if (o.p) {
+			const char *base = strrchr(o.p, '/');
+			if (base)
+				trimmed(base + 1, named, sizeof named);
+		}
+		snprintf(display, dn, "%s", named);
+		str_free(&o);
+		return true;
+	}
+	Str uid = { 0 };
+	int rc  = -1;
+	if (!ssh_capture(dest, "id -u", &uid, &rc) || rc != 0 || !uid.p)
+		return false;
+	char u[32];
+	trimmed(uid.p, u, sizeof u);
+	str_free(&uid);
+	snprintf(run, rn, "/run/user/%s", u);
+	snprintf(display, dn, "%s", WAYLAND_SOCKET);
+	return true;
+}
+
 bool bare_weston(const char *name)
 {
 	char dest[256];
 	bare_dest(name, dest, sizeof dest);
 	printf("%s, as %s\n", name, dest);
+	if (system_of(dest) == SYS_FREEBSD) {
+		char there[600], run[700], display[300];
+		if (!there_of(dest, there, sizeof there)) {
+			fprintf(stderr, "weston: %s: no $HOME\n", name);
+			return false;
+		}
+		return sway_up(name, dest, there, run, sizeof run, display,
+					   sizeof display);
+	}
 	Str uid = { 0 };
 	int rc  = -1;
 	if (!ssh_capture(dest, "id -u", &uid, &rc) || rc != 0) {
@@ -1653,44 +2243,24 @@ static unsigned elf_machine(const char *path)
 
 /* The tree a processor's Linux programs come from, and ELF's e_machine for
  * it: TREES in bare_driver.py. */
-static const char *tree_for(const char *arch, unsigned *machine)
+/* The tree whose programs run on a machine of `sys` and `arch` (bare_driver's
+ * TREES): FreeBSD's amd64 and arm64 are the same processors as Linux's
+ * x86_64 and aarch64, and only the amd64 tree is built. */
+static const char *tree_for(System sys, const char *arch, unsigned *machine)
 {
+	if (sys == SYS_FREEBSD) {
+		if (!strcmp(arch, "amd64")) {
+			*machine = 0x3E;
+			return "freebsd";
+		}
+		return NULL;
+	}
 	if (!strcmp(arch, "aarch64")) {
 		*machine = 0xB7;
 		return "linux-arm64";
 	}
 	*machine = 0x3E;
 	return "linux";
-}
-
-/* What system a machine runs, as the stage names the tree it takes: the
- * three the matrix drives over ssh -- Linux (the bare machines), macOS and
- * Windows. */
-typedef enum { SYS_UNKNOWN, SYS_LINUX, SYS_MAC, SYS_WINDOWS } System;
-
-static System system_of(const char *dest)
-{
-	Str  o  = { 0 };
-	int  rc = -1;
-	System s = SYS_UNKNOWN;
-	if (ssh_capture(dest, "uname -s", &o, &rc) && rc == 0 && o.p) {
-		if (strstr(o.p, "Darwin"))
-			s = SYS_MAC;
-		else if (strstr(o.p, "Linux"))
-			s = SYS_LINUX;
-	}
-	str_free(&o);
-	if (s != SYS_UNKNOWN)
-		return s;
-	/* cmd is the shell there, and a `cmd /c` inside it comes back with the
-	 * ssh wrapper's own quote on it ("'ver\"' is not recognized"): the
-	 * variable cmd sets is asked instead. */
-	o = (Str){ 0 };
-	if (ssh_capture(dest, "set OS", &o, &rc) && rc == 0 && o.p &&
-		strstr(o.p, "Windows_NT"))
-		s = SYS_WINDOWS;
-	str_free(&o);
-	return s;
 }
 
 /* A program and the bridge staged on a machine whose system is not Linux's:
@@ -1789,6 +2359,7 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 			return false;
 	}
 
+	const System sys = system_of(dest);
 	Str arch = { 0 }, home = { 0 };
 	int rc = -1;
 	if (!ssh_capture(dest, "uname -m", &arch, &rc) || rc != 0) {
@@ -1807,7 +2378,13 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	str_free(&home);
 
 	unsigned     want = 0;
-	const char  *tree = tree_for(a, &want);
+	const char  *tree = tree_for(sys, a, &want);
+	if (!tree) {
+		fprintf(stderr,
+				"stage: %s is %s %s, and no tree is built for it\n", name,
+				sys == SYS_FREEBSD ? "FreeBSD" : "Linux", a);
+		return false;
+	}
 
 	/* This program's own directory is build/<tree>/<variant>/; three
 	 * levels up is the tree, and the program to send is the target tree's

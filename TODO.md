@@ -295,6 +295,34 @@ without.
   laptops' own layout switches (the agents' `layoutload`/`layoutask`
   commands are the seam, and `env_layout_get` is in), and the desk's own
   rounds while mutter moves no pointer.
+  FreeBSD is C's too, in parallel with the Python port there: `bare.c`
+  knows FreeBSD's `/etc/os-release`, gives the machine the `freebsd`
+  tree (`uname -s` with `uname -m`), starts Xorg through `daemon(8)` with
+  a pidfile and reads its keymap out of `rc.conf` (`de.noacc` is XKB's
+  `de` with `nodeadkeys`), gives the VT back with `vidcontrol`, runs sway
+  in place of weston (seatd-launch, a literal config, its own wayland-N
+  under the drive directory), stages the portable `uinput-hands`
+  (FreeBSD's `/dev/evdev/uinput.h`: same structs, its ioctls) and prints
+  its facts and status off `sysctl`/`pciconf`/`kldstat` and `drm_info`
+  where Linux has lscpu and sysfs. `env.c` takes `forced-hotplug` and the
+  KMS scanout off a FreeBSD machine's capabilities (no sysfs, no Linux
+  DRM ioctls), takes the Wayland round's picture with `grim`, and hands
+  the program its line's own environment (`MESA_*`, `LP_*`, `VK_*`), as
+  bare_driver.py's forwarding did.
+  On fpbox: `x11-vulkan-bare` 69 checks, none failed; `kms-vulkan-bare`
+  47, none failed (the library reads FreeBSD's xkeyboard-config, and
+  `FNL_KMS_LAYOUT`'s de(nodeadkeys),us switches with Alt+Shift);
+  `wayland-vulkan-bare` (sway) 50, with the two a floating view cannot
+  do -- maximize and unmaximize -- which the Python round there has too.
+  Three things it taught: an Xorg already up without the round's
+  `-configdir` keeps the US keymap on the device the round types through,
+  and a start that drops the machine's own config dir lets Xorg pick the
+  legacy intel DDX, whose GTT mapping panics i915 (two reboots, fpbox,
+  2026-11-30), so the round writes its own modesetting Device pin beside
+  the keyboard InputClass; a `ps -axo args | grep` check matches the
+  shell running it and never restarts anything (ask the server's pid);
+  and a program wedged in Mesa's WSI queue takes the TERM and keeps the
+  staged file busy, so the cleanup ends with KILL.
 - **D. What stays whatever A to C say.** `selftest.py`, `signals.py`,
   `soak.py`, `status.py`, `ledger.py`; `input_hold.py` while any Python
   driver still holds the desk's devices. (`kms_grab.py` and

@@ -49,6 +49,11 @@ void bare_root(const char *dest, char *out, size_t n);
 /* The account's home there, trimmed. */
 bool bare_home(const char *dest, char *out, size_t n);
 
+/* The KEY=VALUE words of a machine's line, quoted, with a space after
+ * each: what a program there is handed beside its own (`MESA_*`, `LP_*`,
+ * `VK_*`). False where it has none. */
+bool bare_line_env(const char *name, char *out, size_t n);
+
 /* Whether `name` is one the file or the environment lists -- what `--status`
  * ends with ("a round drives it without being told"). */
 bool bare_listed(const char *name);
@@ -76,6 +81,18 @@ bool bare_stage_dest(const char *dest, const char *variant, char *there,
  * arranged, as bare_driver.py's x_up() does. False where it would not start,
  * with what the unit said. */
 bool bare_up(const char *name);
+/* Whether the machine runs FreeBSD: its /dev/uinput, its Xorg and its
+ * compositor are the system's own, and the round's checks that lean on
+ * Linux's -- sysfs's forced unplug, DRM's Linux ioctl encoding -- are off
+ * there. */
+bool bare_is_freebsd(const char *dest);
+
+/* The Wayland socket a bare machine's compositor made, and its runtime
+ * directory: weston's fixed name under logind's /run/user/<uid> on Linux,
+ * and sway's own wayland-N under <there>/run on FreeBSD, found there. */
+bool bare_wayland_env(const char *dest, const char *there, char *run,
+					  size_t rn, char *display, size_t dn);
+
 /* weston started on the round's VT as a login session of the account's
  * (`--weston`), its ini written into the machine's DRIVE_DIR and the VT
  * taken and saved, as bare_driver.py's weston_up(). False where it would not

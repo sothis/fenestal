@@ -107,6 +107,7 @@ typedef struct Env {
 	bool   remote;
 	char   bridge[2300]; /* the command round reaches the port through */
 	bool   bridge_set;
+	bool   freebsd; /* the machine's system, where it is a bare one's */
 } Env;
 
 /* Every place this machine can drive, selected by `spec` as environment.py

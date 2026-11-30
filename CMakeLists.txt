@@ -2410,16 +2410,22 @@ else()
     endif()
     # uinput-hands: the keyboard and the mouse a bare machine is driven
     # with, made there as root (tools/drive/uinput_hands.c). Staged by
-    # `round --stage` and the stress round.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # `round --stage` and the stress round. FreeBSD's /dev/uinput takes the
+    # same structs, its own header and ioctl encodings.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL
+       "FreeBSD")
         add_executable(uinput_hands tools/drive/uinput_hands.c)
         set_target_properties(uinput_hands PROPERTIES OUTPUT_NAME uinput-hands)
         target_compile_options(uinput_hands PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools uinput_hands)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # kms-grab: what a bare display is scanning out, read by root there
         # (tools/drive/kms_grab.c): with no compositor nobody else can take
-        # the picture the KMS round's "composited" checks read.
+        # the picture the KMS round's "composited" checks read. Linux's DRM
+        # ioctls only; FreeBSD's DRM encodes them its own way, and that is
+        # not read there yet.
         add_executable(kms_grab tools/drive/kms_grab.c)
         target_compile_options(kms_grab PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
