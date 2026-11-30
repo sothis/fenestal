@@ -6,6 +6,13 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **A retired Vulkan swapchain waits for its last present.** Where the
+  device has `VK_EXT`/`VK_KHR_swapchain_maintenance1`, every present is given
+  a fence and a swapchain replaced by a resize is destroyed only once the
+  presentation engine has signalled it, so a driver that presents from a
+  thread of its own -- Mesa's X11 present -- no longer touches an image of a
+  swapchain already destroyed: repeated resizes made Xorg log `ShmAttach`
+  and `DRI3 FenceFromFD` errors, and no longer do.
 - **The titlebar has a frame-rate spin box.** An integer between 0 and 999,
   0 for no cap, typed into or stepped by a wheel notch; it changes the cap a
   window drawn without vsync keeps, where before only `FNL_MAX_FPS` named

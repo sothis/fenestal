@@ -1273,30 +1273,36 @@ static FnlResult create_device(App *a, VkDevice borrow)
 	static const char PORTABILITY_SUBSET[] = "VK_KHR_portability_subset";
 	if (device_has_extension(a, PORTABILITY_SUBSET))
 		exts[n_exts++] = PORTABILITY_SUBSET;
-	/* A swapchain larger than the window, presented one to one from its
-	 * corner (swapchain.c). One device extension: the KHR where the
-	 * device lists it, else the EXT. Not again after a scaled swapchain
-	 * was refused (`scale_refused`), and not without the feature, which
-	 * is what makes the create-info legal. */
-	VK(a)->present_scale = false;
-	VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR scale_want = {
+	/* VK_EXT/KHR_swapchain_maintenance1: the KHR where the device lists it,
+	 * else the EXT, with its feature. Two uses. Its present fences let a
+	 * retired swapchain be destroyed only once the presentation engine has
+	 * finished with its last present (swapchain.c, *the reaper*), and are
+	 * why it is enabled on a device that does not scale one. And a
+	 * swapchain larger than the window, presented one to one from its
+	 * corner (swapchain.c), is legal only with the surface's maintenance
+	 * extension beside it, and not again after one was refused
+	 * (`scale_refused`). */
+	VK(a)->present_scale = VK(a)->present_fence = false;
+	VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR maint_want = {
 		.sType =
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
 		.swapchainMaintenance1 = VK_TRUE,
 	};
-	if (!VK(a)->scale_refused && VK(a)->surface_maint && VK(a)->get_features2 &&
-		n_exts < 20) {
-		const char *scale_name = NULL;
+	if (VK(a)->get_features2 && n_exts < 20 &&
+		!FNL_FAULT("no-present-fence")) {
+		const char *maint_name = NULL;
 		if (device_has_extension(a,
 								 VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
-			scale_name = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+			maint_name = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
 		else if (device_has_extension(
 					 a, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
-			scale_name = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
-		if (scale_name &&
+			maint_name = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+		if (maint_name &&
 			swapchain_maintenance(VK(a)->phys, VK(a)->get_features2)) {
-			exts[n_exts++] = scale_name;
-			VK(a)->present_scale = true;
+			exts[n_exts++]       = maint_name;
+			VK(a)->present_fence = true;
+			VK(a)->present_scale = !VK(a)->scale_refused &&
+								   VK(a)->surface_maint;
 		}
 	}
 	/* Where the device offers it, so that vk_gpu_memory()'s query has
@@ -1324,9 +1330,9 @@ static FnlResult create_device(App *a, VkDevice borrow)
 	if (VK(a)->present_timing)
 		features_next = &id2_want;
 #endif
-	if (VK(a)->present_scale) {
-		scale_want.pNext = (void *)features_next;
-		features_next = &scale_want;
+	if (VK(a)->present_fence) {
+		maint_want.pNext = (void *)features_next;
+		features_next    = &maint_want;
 	}
 	/* The scene's feature chain goes on the end of ours. A
 	 * VkPhysicalDeviceFeatures2 in it would make `pEnabledFeatures` illegal
@@ -1687,7 +1693,23 @@ static FnlResult create_sync(App *a)
 		VK_TRY(vkCreateFence(VK(a)->device, &fci, NULL, &fence));
 		VK(a)->in_flight[i] = fence;
 		VK(a)->slot_serial[i] = 0;
+		if (VK(a)->present_fence) {
+			/* Signalled, as the frame's are: a slot's first present
+			 * waits one that has never been used, and a present that
+			 * failed may never signal its own (present_fence_stale,
+			 * frame.c makes that one again). */
+			fence = VK_NULL_HANDLE;
+			VK_TRY(vkCreateFence(VK(a)->device, &fci, NULL, &fence));
+			VK(a)->present_fence_of[i]    = fence;
+			VK(a)->present_fence_stale[i] = false;
+		}
 	}
+	VK(a)->sc_present_fence      = VK_NULL_HANDLE;
+	VK(a)->sc_present_fence_slot = -1;
+	if (VK(a)->present_fence)
+		fnl_log(FNL_LOG_INFO,
+				"Vulkan: a retired swapchain waits for its last present's "
+				"fence");
 	return FNL_OK;
 }
 
@@ -1913,9 +1935,15 @@ static void destroy_device_objects(App *a, bool save_cache)
 	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 		vkDestroySemaphore(VK(a)->device, VK(a)->img_available[i], NULL);
 		vkDestroyFence(VK(a)->device, VK(a)->in_flight[i], NULL);
-		VK(a)->img_available[i] = VK_NULL_HANDLE;
-		VK(a)->in_flight[i] = VK_NULL_HANDLE;
+		vkDestroyFence(VK(a)->device, VK(a)->present_fence_of[i], NULL);
+		VK(a)->img_available[i]    = VK_NULL_HANDLE;
+		VK(a)->in_flight[i]        = VK_NULL_HANDLE;
+		VK(a)->present_fence_of[i] = VK_NULL_HANDLE;
 	}
+	/* The fences these named go with the device; sc_present_fence only
+	 * ever borrows one of them. */
+	VK(a)->sc_present_fence      = VK_NULL_HANDLE;
+	VK(a)->sc_present_fence_slot = -1;
 
 	destroy_swapchain(a);
 	destroy_instance_buffers(a, OVERLAY_MAX_IMAGES, VK(a)->readback,

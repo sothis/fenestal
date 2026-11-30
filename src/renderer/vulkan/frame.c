@@ -1132,6 +1132,48 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 		}
 	}
 #endif
+	/* A fence on the present, where the device signals one when the
+	 * presentation engine has finished with the frame's images: the one
+	 * thing that says a driver's own present thread is done, which the
+	 * frame countdown and vkQueueWaitIdle do not (vk_state.h,
+	 * present_fence). The slot's is reused only once its last present was
+	 * waited for; one a failed present may never signal is made again at
+	 * its next use, and one a swapchain retired with has left the slot
+	 * (swapchain_hand_over()), which makes a fresh one the same way. */
+	VkSwapchainPresentFenceInfoKHR pf = {
+		.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR,
+		.swapchainCount = 1,
+	};
+	bool fenced = false;
+	if (VK(a)->present_fence && !VK(a)->surfaceless) {
+		VkFence *f = &VK(a)->present_fence_of[frame];
+		if (*f == VK_NULL_HANDLE || VK(a)->present_fence_stale[frame]) {
+			/* A stale one never left the slot, so only it is ours to
+			 * destroy. */
+			if (*f != VK_NULL_HANDLE)
+				vkDestroyFence(VK(a)->device, *f, NULL);
+			const VkFenceCreateInfo rfci = {
+				.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+				.flags = VK_FENCE_CREATE_SIGNALED_BIT,
+			};
+			VkFence nf = VK_NULL_HANDLE;
+			if (vkCreateFence(VK(a)->device, &rfci, NULL, &nf) !=
+				VK_SUCCESS) {
+				*f = VK_NULL_HANDLE;
+				return; /* presented without a fence this time */
+			}
+			*f                                = nf;
+			VK(a)->present_fence_stale[frame] = false;
+		}
+		if (vkWaitForFences(VK(a)->device, 1, f, VK_TRUE, UINT64_MAX) ==
+			VK_SUCCESS) {
+			(void)vkResetFences(VK(a)->device, 1, f);
+			pf.pFences = f;
+			pf.pNext  = pi.pNext;
+			pi.pNext  = &pf;
+			fenced    = true;
+		}
+	}
 	const VkPresentTimeGOOGLE gt = {
 		.presentID = (uint32_t)present_id,
 	};
@@ -1165,6 +1207,20 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 	/* Nothing to present where the window is the renderer's own images: the
 	 * readback below is the present (RendererState::surfaceless). */
 	VkResult pr = VK(a)->surfaceless ? VK_SUCCESS : vk_queue_present(a, &pi);
+	if (fenced) {
+		if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) {
+			VK(a)->sc_present_fence      = VK(a)->present_fence_of[frame];
+			VK(a)->sc_present_fence_slot = (int)frame;
+		} else {
+			VK(a)->present_fence_stale[frame] = true;
+			/* The slot this one was waited and reset for will not
+			 * signal it: it is no longer the swapchain's word. */
+			if (VK(a)->sc_present_fence_slot == (int)frame) {
+				VK(a)->sc_present_fence      = VK_NULL_HANDLE;
+				VK(a)->sc_present_fence_slot = -1;
+			}
+		}
+	}
 	a->present_calls++;
 	if (VK(a)->present_copy && (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR))
 		present_copied(a, frame, img);

@@ -148,6 +148,11 @@ typedef struct {
 	 * (RendererState::present, encode_fb), null in an SDR tree. */
 	TargetImage       present[OVERLAY_MAX_IMAGES];
 	VkFramebuffer     encode_fb[OVERLAY_MAX_IMAGES];
+	/* The fence the last present that named this swapchain was given, or
+	 * null. Owned by this entry: the swapchain handle is destroyed only
+	 * once the fence has signalled, and the fence goes with it
+	 * (swapchain.c, *the reaper*). */
+	VkFence           present_fence;
 	uint32_t          image_count;
 	uint32_t          countdown;
 } RetiredSwapchain;
@@ -333,6 +338,9 @@ struct RendererState {
 	FnlMutex              reap_lock;
 	FnlCond               reap_cond;
 	VkSwapchainKHR        reap_q[REAP_MAX];
+	/* The fence each queued swapchain's last present was given: waited
+	 * for before its destroy, where present fences are on. */
+	VkFence               reap_fq[REAP_MAX];
 	int                   reap_n;
 	bool                  reap_busy, reap_quit;
 
@@ -480,6 +488,27 @@ struct RendererState {
 	bool                  present_wait;
 	uint64_t              present_id;
 	PFN_vkWaitForPresentKHR wait_for_present;
+	/* VK_EXT/KHR_swapchain_maintenance1's present fences, where the device
+	 * has the feature: every present names a slot's fence, which the
+	 * presentation engine signals when it has finished with that frame's
+	 * images. A retired swapchain's handle is destroyed only once its last
+	 * present's fence has signalled -- Mesa's X11 present hands the image
+	 * to a thread of its own, so neither the frame countdown nor
+	 * vkQueueWaitIdle says the driver is done with it, and its attach of
+	 * a pixmap already destroyed is a stream of X errors (2026-11-30,
+	 * fpbox). A present that failed may never signal, so its slot's fence
+	 * is made again at its next use (present_fence_stale). */
+	bool                  present_fence;
+	VkFence               present_fence_of[MAX_FRAMES_IN_FLIGHT];
+	bool                  present_fence_stale[MAX_FRAMES_IN_FLIGHT];
+	/* The live swapchain's last present, handed over when it retires:
+	 * the entry owns the fence from then on -- its slot's handle is
+	 * dropped and a fresh fence made at the slot's next present -- so
+	 * nothing resets or destroys a fence the presentation engine may
+	 * still be about to signal. `sc_present_fence_slot` names that slot,
+	 * -1 when there is no fence. */
+	VkFence               sc_present_fence;
+	int                   sc_present_fence_slot;
 	/* VK_EXT_present_timing, where the bridge asks for the driver's
 	 * stamps (VkBridge::driver_stamps) and the device has the extension
 	 * and those it depends on: `present_timing` the device's, `timing_on`

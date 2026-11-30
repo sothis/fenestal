@@ -30,6 +30,7 @@
 static const char *const SITES[] = {
 	"no-dual-src",          /* create_device: no dualSrcBlend */
 	"no-present-timing",    /* create_device: no driver present stamps */
+	"no-present-fence",     /* create_device: no swapchain present fences */
 	"no-msaa",              /* every renderer: one sample is the best */
 	"unorm-surface",        /* query_surface_info: a UNORM format chosen */
 	"no-viewporter",        /* wayland: wp_viewporter not bound */

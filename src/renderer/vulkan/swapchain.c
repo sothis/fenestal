@@ -934,6 +934,18 @@ static void swapchain_hand_over(App *a, RetiredSwapchain *r)
 	memcpy(r->own, VK(a)->own, sizeof r->own);
 	memcpy(r->present, VK(a)->present, sizeof r->present);
 	memcpy(r->encode_fb, VK(a)->encode_fb, sizeof r->encode_fb);
+	/* The entry owns the last present's fence from here: the slot is
+	 * emptied, and the next present on it makes a fresh fence (frame.c),
+	 * so nothing resets or destroys one the presentation engine is still
+	 * about to signal. */
+	r->present_fence = VK(a)->sc_present_fence;
+	if (r->present_fence != VK_NULL_HANDLE) {
+		const int s = VK(a)->sc_present_fence_slot;
+		if (s >= 0 && s < MAX_FRAMES_IN_FLIGHT)
+			VK(a)->present_fence_of[s] = VK_NULL_HANDLE;
+	}
+	VK(a)->sc_present_fence      = VK_NULL_HANDLE;
+	VK(a)->sc_present_fence_slot = -1;
 	r->image_count = VK(a)->image_count;
 	r->countdown   = MAX_FRAMES_IN_FLIGHT;
 
@@ -984,10 +996,21 @@ static void *reap_main(void *arg)
 			fnl_cond_wait_for(&VK(a)->reap_cond, &VK(a)->reap_lock, 1.0);
 		if (VK(a)->reap_n == 0)
 			break;
-		const VkSwapchainKHR sc = VK(a)->reap_q[--VK(a)->reap_n];
+		--VK(a)->reap_n;
+		const VkSwapchainKHR sc = VK(a)->reap_q[VK(a)->reap_n];
+		const VkFence        pf = VK(a)->reap_fq[VK(a)->reap_n];
 		VK(a)->reap_busy        = true;
 		fnl_mutex_unlock(&VK(a)->reap_lock);
 
+		/* Waited and destroyed here, ahead of the serial: the driver's
+		 * present thread must be done with the images, and the serial
+		 * is another window's create waiting on this thread
+		 * (swapchain.c, *the reaper*). */
+		if (pf != VK_NULL_HANDLE) {
+			(void)vkWaitForFences(VK(a)->device, 1, &pf, VK_TRUE,
+								  UINT64_MAX);
+			vkDestroyFence(VK(a)->device, pf, NULL);
+		}
 		fnl_mutex_lock(&g_swapchain_serial);
 		vkDestroySwapchainKHR(VK(a)->device, sc, NULL);
 		fnl_mutex_unlock(&g_swapchain_serial);
@@ -1022,13 +1045,16 @@ static bool reap_hand_over(App *a, RetiredSwapchain *r)
 	bool taken = false;
 	fnl_mutex_lock(&VK(a)->reap_lock);
 	if (VK(a)->reap_n < REAP_MAX) {
-		VK(a)->reap_q[VK(a)->reap_n++] = r->swapchain;
-		taken                          = true;
+		VK(a)->reap_q[VK(a)->reap_n]  = r->swapchain;
+		VK(a)->reap_fq[VK(a)->reap_n] = r->present_fence;
+		VK(a)->reap_n++;
+		taken = true;
 	}
 	fnl_mutex_unlock(&VK(a)->reap_lock);
 	if (taken) {
 		fnl_cond_signal(&VK(a)->reap_cond);
-		r->swapchain = VK_NULL_HANDLE;
+		r->swapchain     = VK_NULL_HANDLE;
+		r->present_fence = VK_NULL_HANDLE;
 	}
 	return taken;
 }
@@ -1078,6 +1104,17 @@ static void retired_destroy(App *a, RetiredSwapchain *r, bool may_defer)
 							 r->img_cmd);
 	if (may_defer && r->swapchain != VK_NULL_HANDLE && reap_hand_over(a, r))
 		return;
+	/* The presentation engine, not the queue, is what has to be done with
+	 * the swapchain's images: its last present's fence is the only word
+	 * for it where the device signals one (Mesa's X11 present is a thread
+	 * of its own; vk_state.h, present_fence). The entry owned the fence,
+	 * and it goes with the swapchain. */
+	if (r->present_fence != VK_NULL_HANDLE) {
+		(void)vkWaitForFences(VK(a)->device, 1, &r->present_fence, VK_TRUE,
+							  UINT64_MAX);
+		vkDestroyFence(VK(a)->device, r->present_fence, NULL);
+		r->present_fence = VK_NULL_HANDLE;
+	}
 	const double t0 = now_seconds();
 	fnl_mutex_lock(&g_swapchain_serial);
 	vkDestroySwapchainKHR(VK(a)->device, r->swapchain, NULL);

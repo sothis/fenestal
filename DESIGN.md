@@ -5451,10 +5451,35 @@ less forgiving on the same per-image pattern would make it visible.
 Retired swapchains are freed once `MAX_FRAMES_IN_FLIGHT` further frames have
 been submitted; a burst deeper than `MAX_RETIRED` forces an early flush.
 
+**The presentation engine is a thread of its own on some drivers, and the
+countdown does not see it.** `vkQueueWaitIdle` says the queue's work is done,
+and the countdown says further frames were submitted, but neither says the
+driver has finished handing an image to the server: Mesa's X11 present gives
+each image to a thread of its own, and a swapchain destroyed before that
+thread had attached the pixmap made Xorg answer `ShmAttach` and `DRI3
+FenceFromFD` errors over two hundred rapid resizes on fpbox, with the SHM
+path on (2026-11-30). So where the device has VK_EXT/KHR_swapchain_maintenance1
+the extension is enabled for its present fences -- even where no swapchain is
+scaled, which is the other thing it is for -- and every present names a fence
+from a per-frame-slot array (`VkSwapchainPresentFenceInfoKHR`). A retired
+swapchain's handle is destroyed only once the fence its last present was
+given has signalled: on the frame's thread where the destroy is made in
+line, on the reaper where it is deferred. `FNL_FAULT("no-present-fence")`
+turns it off, and a driver without the feature falls back to the countdown
+and the queue idle.
+
+The entry owns that fence from the hand-over on. Its slot in the array is
+emptied at the hand-over and a fresh fence is made at that slot's next
+present, so nothing waits, resets or destroys one the presentation engine
+may still be about to signal -- a stale fence is the one a failed present
+may never signal, and it never left its slot, which is what lets it be
+destroyed and made again.
+
 Each is freed as it expires, and **batching the drains was tried and turned
-down**. The destroy needs a `vkQueueWaitIdle` — Vulkan 1.0 has no fence for a
-present, so queue idle is the only evidence a retired `render_done[]` wait has
-retired — and a drag-resize retires one swapchain per configure, so that is one
+down**. The destroy needs a `vkQueueWaitIdle` — Vulkan 1.0 gives a present no
+fence for the semaphores it waits, so queue idle is the only evidence a retired
+`render_done[]` wait has retired, and the present fence above is about the
+images — and a drag-resize retires one swapchain per configure, so that is one
 full CPU/GPU rendezvous per frame for the length of a drag. Holding expired
 entries until the whole set goes quiet folds them into one drain per
 `MAX_RETIRED`, which is the obvious-looking win.
@@ -11566,6 +11591,7 @@ time, so the sixth reaches the scaled MLAA image.
 | grayscale text (no `dualSrcBlend`) | `FNL_FAULT=no-dual-src` | legible text, no colour fringing |
 | no multisampling | `FNL_FAULT=no-msaa` | FSAA inert, no multisampled pass built |
 | no present stamps from the driver (Vulkan) | `FNL_FAULT=no-present-timing`, a Debug tree on KMS's display path or the Mac's MoltenVK | neither `VK_EXT_present_timing` nor `VK_GOOGLE_display_timing` enabled: the frames drawn as before and none stamped as shown, so no latch-to-screen figure there |
+| no present fences from the driver (Vulkan) | `FNL_FAULT=no-present-fence`, a Debug tree on X11 with Mesa's SHM present | neither VK_EXT nor VK_KHR_swapchain_maintenance1 enabled, and a retired swapchain waited out by the countdown alone: `ShmAttach` and `DRI3 FenceFromFD` errors from Xorg at a rapid resize, the path the fences remove |
 | UNORM surface | `FNL_FAULT=unorm-surface` | the palette *not* linearised |
 | no `wp_viewporter` | `FNL_FAULT=no-viewporter` | integer `set_buffer_scale`; `--scale=1.25` rounds **up** to 2.00 |
 | no unaccelerated relative motion (Wayland) | `FNL_FAULT=wl-accelerated-relative`, a Debug tree on Wayland, the pointer captured | `relative motion: the compositor gives no unaccelerated delta; accelerated instead`, once; the reticle moved by the desktop's curve. Run 2026-11-03: `wayland-vulkan` on the `gc` tree, the line once and the round's 75 checks otherwise clean |
