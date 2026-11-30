@@ -363,6 +363,21 @@ without.
   the latency rows -- everywhere but this desk, as bench.py says.
   `input_hold.py` stays only while a Python round is what holds the desk's
   devices.
+  Under `tools/probe` the three scripts that only read what a program or a
+  machine says are C's: `xkbdiff.c` -> `xkbdiff` (keymapdump's reading
+  against xkbcli's, or setxkbmap's through xkbcomp, over every pair the
+  data lists: its lines and counts xkbdiff.py's, the full 594 pairs, the
+  16 that differ, and the `--verbose` keys), `screen_means.c` ->
+  `screen-means` (kms_grab's PPM sampled: the same rows as screen_means.py
+  over a fake grab, black, changing, a failed grab and none read) and
+  `dissolve_means.c` -> `dissolve-means` (the dissolve window captured
+  with `import`, its means, bar and note the same as dissolve.py's against
+  an xmessage window, with PIL's grey rounding). Still Python's there:
+  `bare_run.py`, `native_run.py`, `bare_checks.py` and `native_nap.py` --
+  staging and running a program on a bare machine or a laptop, the tree's
+  checks on another processor, and the suspend-and-wake probe -- which
+  want their `bare.c` and `agent.c` machinery made a tool's before a
+  script's.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare

@@ -2503,6 +2503,29 @@ else()
         target_compile_options(mcp_check PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools mcp_check)
+        # The probe tools that need nothing of the library, the window
+        # server's own programs and a shell only, built where the hand-built
+        # probes land (tools/probe): xkbdiff, the KMS keymap's reader
+        # against the tool's (tools/probe/xkbdiff.c); screen-means, what a
+        # bare machine's display scans out (screen_means.c, beside
+        # kms_grab); and dissolve-means, the dissolve window's captures
+        # (dissolve_means.c, read by shot.c).
+        add_executable(xkbdiff tools/probe/xkbdiff.c)
+        add_executable(screen_means tools/probe/screen_means.c)
+        set_target_properties(screen_means PROPERTIES OUTPUT_NAME
+                              screen-means)
+        add_executable(dissolve_means tools/probe/dissolve_means.c
+                       tools/drive/shot.c)
+        set_target_properties(dissolve_means PROPERTIES OUTPUT_NAME
+                              dissolve-means)
+        target_include_directories(dissolve_means PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
+        # Not in _drive_tools: the probes run by hand and not during the
+        # build, so the checkers' -fno-sanitize does not apply to them.
+        foreach(_t xkbdiff screen_means dissolve_means)
+            target_compile_options(${_t} PRIVATE ${FNL_WARNINGS}
+                                   ${FNL_PREFIX_MAP})
+        endforeach()
     endif()
     # uinput-hands: the keyboard and the mouse a bare machine is driven
     # with, made there as root (tools/drive/uinput_hands.c). Staged by
