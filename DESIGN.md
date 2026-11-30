@@ -2574,8 +2574,9 @@ told.
 
 Beside the four window buttons the bar carries two checkboxes — `VSync` and
 `Fs Upsample` (two buttons, and no `Fs Upsample`, where the window is the
-output) — an antialiasing drop-down, an output drop-down, a GPU drop-down and
-a size drop-down. The three antialiasing modes are one drop-down because they
+output) — a frame-rate spin box, an antialiasing drop-down, an output
+drop-down, a GPU drop-down and a size drop-down. The three antialiasing modes
+are one drop-down because they
 exclude each other, `No AA` is its first row and the way out of the others,
 and a mode the renderer cannot draw (FSAA without a sample count worth having,
 TAAU without a resolve) is a row left out; without the offscreen target the
@@ -2585,11 +2586,14 @@ test for whether a control belongs there is simple: **it turns a knob the
 library already owns.** All of them do — `fnl_set_antialias()`,
 `fnl_set_scene_size_px()`, `fnl_request_size_pt()`, `fnl_request_output()`,
 `fnl_request_gpu()` — so every application that wanted them would otherwise
-write the same code against the same public calls.
+write the same code against the same public calls. The frame-rate cap is the
+one knob with no public call: the box writes `App::fps_cap_mhz`, the figure
+*The cap* gives the render thread.
 
-They act through exactly those public calls, and that is worth stating because
-it is what keeps the arrangement honest: a control here has no privileged route
-into the library. What follows a click is the ordinary
+They act through exactly those public calls -- all but the spin box, which
+has none to make -- and that is worth stating because it is what keeps the
+arrangement honest: a control here has no privileged route into the library.
+What follows a click is the ordinary
 `FNL_EVENT_ANTIALIAS`, `FNL_EVENT_SCENE_SIZE`, `FNL_EVENT_RESIZE`,
 `FNL_EVENT_OUTPUT` or `FNL_EVENT_GPU`, produced by the frame's own
 diff (see *The event queue*) rather than posted by the control. So a change made
@@ -2599,7 +2603,35 @@ holds too: the antialiasing box names the mode the frame latched, and the
 vsync box is drawn from the knob, so a mode or a vsync the application set
 with `fnl_set_antialias()` or `fnl_set_vsync()` shows as it is.
 The scaling box keeps a tick of its own, since the size it holds is the
-drop-down's pick, which nothing else records.
+drop-down's pick, which nothing else records. The spin box draws from
+`App::fps_cap_mhz` for the same reason: the cap has no event and no other
+recorder.
+
+**The frame-rate spin box types an integer, 0 for no cap.** It stands after
+the checkboxes, before the antialiasing box, so the cap and the `VSync` box
+that replaces it with the display's pace read together. A click into the
+digits takes the keyboard with the number in force ready to be replaced: the
+first digit starts a new number, a later one appends, the two arrows step it
+(the arrows alone step the cap in force), and Backspace, Return and Escape
+edit it; anything that is not a digit is not the field's. `ctl_fps_text()`
+and `ctl_fps_key()` are routed from `app_text()` and `app_key()`, so the
+field types on every backend whether or not the caller asked for text entry
+-- each backend whose character path gates on text entry (X11, Wayland,
+KMS, Cocoa) computes it for the field's sake -- and what it takes never
+reaches the caller's text. Three digits, 0 to 999: every display's refresh
+is inside that, and the run may grow only 53 points before
+`deco_min_window()`'s floor passes `CONTENT_MIN_W`.
+
+**Vsync names the refresh in it, and turning vsync off comes back to the
+cap.** While the display paces the loop the box shows the output's refresh,
+rounded to whole hertz (`App::out_refresh_mhz`), and is drawn dim and inert:
+the display is the cap, and the number is what it is pacing to. The cap
+itself is left where it was, so `fnl_set_vsync(app, false)` -- by the box
+or by the application -- restores the old setting with no separate save. An
+edit still open when `fnl_set_vsync(app, true)` arrives is dropped rather
+than committed, since the number it was typing is not the one the box then
+names; a press on the VSync box settles the edit first, as any press outside
+the digits does.
 
 **The GPU box is always there.** Once the renderer has listed its GPUs a GPU
 box stands before the size box, reading the GPU in use by its number (`GPU 2`)
@@ -2644,8 +2676,8 @@ window alone. A fullscreen window on the Mac is a Space of its own, entered
 and left through AppKit's animation, and is not moved.
 
 Under a window server the box is **the one control that gives way.** Its
-109 points on the run would put the floor at 753, past `CONTENT_MIN_W`;
-so it joins the run where the window is 753 wide or more
+109 points on the run would put the floor past `CONTENT_MIN_W`;
+so it joins the run where the window is wide enough for it beside the rest
 (`ctl_output_in()`), and the floor is the run without it. On KMS it is
 always there, and in the floor. Like every rectangle here it is a function
 of the window width alone.
@@ -2668,7 +2700,10 @@ step by step; every width reads back as the window's own): the box is listed
 at 760, 759, 758, 754 and 753 and not at 752, 751, 750 or 700; a request for
 600 or 500 opens at 644, the floor with the GPU box, and at 644 and at 753
 the controls' rectangles run from 11 to the window buttons with eight points
-between each pair and no overlap.
+between each pair and no overlap. The frame-rate spin box (2026-11-30) then
+adds 53 points to the run, so every width above moves by that difference --
+the output box gives way below 806 and the floor is 697 -- which is the
+run's arithmetic and not yet re-measured (TODO.md).
 
 **The size list is derived, not shipped.** A hand-written list of resolutions
 would be a product decision, and the library has no business having one. What
@@ -2889,6 +2924,11 @@ wide, so a floor that held it would move with every `fnl_set_title()` and
 refuse sizes worth having. The presentable area is allowed to be nothing at all
 — `content_rect()` clamps it to a point — and that is the trade: a window
 dragged to the floor is all chrome and no content, which is recoverable.
+The frame-rate spin box adds 53 points to every run above (its 45 and the gap
+after it, at a body advance of 8), so the floor is **697** under a window
+server, three under `CONTENT_MIN_W`, and the output box joins the run at 806
+rather than 753. Those two are the run's arithmetic, not yet re-measured on
+the screen; TODO.md holds the round.
 
 Static asserts pin `DECO_MIN_*` to the constants they are derived from and
 `CONTENT_MIN_*` above them; the run's width is the baked font's advance and
@@ -5197,7 +5237,9 @@ where it ran a little long so the rate is the cap's and not a shade under it,
 and woken early for a quit or an urgent change. Not a rebuild or an urgent
 frame, which answer the window server, and not at rest, where the loop sleeps
 anyway; vsynced frames are the display's. `FNL_MAX_FPS` in the environment
-names another figure and `0` none, read once with `FNL_VSYNC`: it is how a
+names another figure and `0` none, read once with `FNL_VSYNC`; the titlebar's
+spin box then changes it live, in whole hertz and never while vsync is on
+(*The titlebar controls*). `FNL_MAX_FPS` is how a
 measurement is taken flat out, which is every figure here taken under
 `fenestal-dev pace --draw --no-vsync` or a benchmark row with vsync off, and
 those two set it themselves. What

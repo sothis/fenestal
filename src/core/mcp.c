@@ -2196,10 +2196,11 @@ static const struct {
 	  "\"required\":[\"x\",\"y\",\"w\",\"h\"]}}}" },
 	{ "controls", tool_controls,
 	  "The library's own titlebar: each window button and control (the "
-	  "vsync and fs_upsample checkboxes, and the antialiasing, output, GPU "
-	  "and size drop-downs) with its rectangle in window points, whether it "
-	  "acts and a checkbox's tick, and the rows of a drop-down while one is "
-	  "open. Click the middle of a rectangle.",
+	  "vsync and fs_upsample checkboxes, the frame-rate spin box, and the "
+	  "antialiasing, output, GPU and size drop-downs) with its rectangle in "
+	  "window points, whether it acts and a checkbox's tick or the spin "
+	  "box's number, and the rows of a drop-down while one is open. Click "
+	  "the middle of a rectangle.",
 	  "{\"type\":\"object\",\"properties\":{}}" },
 	{ "window", tool_window,
 	  "The window's own knobs, as the titlebar and a caller drive them: "

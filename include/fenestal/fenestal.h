@@ -198,14 +198,17 @@ typedef enum {
  * FnlInitDesc::no_titlebar_controls. The antialiasing modes -- FSAA, MLAA
  * and TAAU, and none -- are one drop-down and one bit: they are the choice of
  * how the scene is sampled, and exclude each other. The vsync checkbox has a
- * bit of its own: a program that leaves the other controls out by name has to
- * name it too, or pass FNL_TITLEBAR_ALL. */
+ * bit of its own, and the frame-rate spin box another: a program
+ * that leaves the other controls out by name has to name these too, or pass
+ * FNL_TITLEBAR_ALL. The spin box types an integer, 0 for no cap, and names
+ * the display's refresh in its place while vsync is on. */
 #define FNL_TITLEBAR_ANTIALIAS (1u << 0) /* the antialiasing drop-down */
 #define FNL_TITLEBAR_SCALE (1u << 1)     /* the render-scale checkbox  */
 #define FNL_TITLEBAR_OUTPUT (1u << 2)    /* the output box             */
 #define FNL_TITLEBAR_GPU (1u << 3)       /* the GPU box                */
 #define FNL_TITLEBAR_MODE (1u << 4)      /* the size or mode drop-down */
 #define FNL_TITLEBAR_VSYNC (1u << 5)     /* the vsync checkbox         */
+#define FNL_TITLEBAR_FPS (1u << 6)       /* the frame-rate spin box    */
 #define FNL_TITLEBAR_ALL (0xffffffffu)
 
 /* A result's name, a string literal the library owns for its life. It leaves
@@ -2346,7 +2349,9 @@ FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
  * or sync interval of 0 elsewhere -- and may still be paced by the refresh
  * where nothing else is on offer (DESIGN *Vsync and present modes*). The
  * frames of a window without vsync are capped at 240 a second; FNL_MAX_FPS
- * names another figure, 0 for none, read at fnl_init() as well. */
+ * names another figure, 0 for none, read at fnl_init() as well, and the
+ * library's own titlebar carries a spin box that changes it at run time
+ * (*The titlebar's controls* in DESIGN). */
 FNL_API const char *fnl_output_name(const FnlApp *app);  /* [any] */
 FNL_API const char *fnl_present_mode(const FnlApp *app); /* [any] */
 

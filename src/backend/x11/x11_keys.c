@@ -283,7 +283,9 @@ static KeyMods key_mods(const struct BackendState *p, uint16_t state)
 static void key_text(App *a, const xcb_key_press_event_t *e, bool repeat)
 {
 	struct BackendState *p = a->backend_state;
-	if (!app_text_input(a))
+	/* The titlebar's spin box is a field of the library's own, and wants
+	 * the character even with the caller's text entry off. */
+	if (!app_text_input(a) && !ctl_fps_editing(a))
 		return;
 	if (p->keymap_stale)
 		x11_keymap_take(p, x11_keymap_ask(p));

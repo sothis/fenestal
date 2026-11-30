@@ -89,6 +89,14 @@ Each is written with its reproduction and wants the account that files it.
 
 ## Checks that can be run here and have not been
 
+- **The titlebar's widths with the frame-rate spin box.** The run grew 53
+  points (45 and its gap), so `deco_min_window()`'s floor is 697 and the
+  output box joins the run at 806 -- both the run's arithmetic in DESIGN
+  *The size floor*, not measured. The round is the one the controls'
+  paragraph records: the testbed's `--width` through the MCP port's
+  `controls`, stepped down to the floor, with the output box's first and
+  last widths found; and the corner carried to the window's own left edge
+  on an environment with a window manager, for `FLOOR_W`.
 - **A native Windows `abidump` for the Direct3D 12 baselines.** The sweep's
   Windows trees are cross builds, which skip the layout dump, so
   `tools/abi/fenestal-1-d3d12*.abi` is checked only by a native build's

@@ -1613,7 +1613,9 @@ static void on_key(App *a, unsigned code, int value)
 	const FnlKey k         = key_from_evdev(code);
 
 	if (value == 2) {
-		if (app_text_input(a) &&
+		/* The titlebar's spin box is a field of the library's own, and
+		 * wants the character even with the caller's text entry off. */
+		if ((app_text_input(a) || ctl_fps_editing(a)) &&
 			keymap_held_repeats(&hs->keymap, code + 8u, k)) {
 			app_key_repeat(a, k);
 			key_type(a, code, true);
@@ -1639,7 +1641,7 @@ static void on_key(App *a, unsigned code, int value)
 
 	/* Key first, text second: the order fenestal.h promises. */
 	app_key(a, k, pressed);
-	if (pressed && app_text_input(a))
+	if (pressed && (app_text_input(a) || ctl_fps_editing(a)))
 		key_type(a, code, false);
 }
 

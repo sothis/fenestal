@@ -573,7 +573,9 @@ static void key_repeat_fire(struct BackendHostState *hs)
 		key_repeat_stop(hs);
 		return;
 	}
-	if (!app_text_input(a)) {
+	/* The titlebar's spin box is a field of the library's own, and wants
+	 * the character even with the caller's text entry off. */
+	if (!app_text_input(a) && !ctl_fps_editing(a)) {
 		key_repeat_stop(hs);
 		return;
 	}
@@ -679,7 +681,7 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial,
 	 * the library's, seeded by kb_enter() from the compositor's array. */
 	if (pressed && k != FNL_KEY_UNKNOWN && fnl_key_down(a, k)) {
 		app_key_repeat(a, k);
-		if (app_text_input(a))
+		if (app_text_input(a) || ctl_fps_editing(a))
 			key_type(a, key, true);
 		return;
 	}
@@ -692,7 +694,8 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial,
 			key_repeat_stop(hs);
 		return;
 	}
-	if (!app_text_input(a))
+	/* The titlebar's own field, as above. */
+	if (!app_text_input(a) && !ctl_fps_editing(a))
 		return;
 
 	key_type(a, key, false);

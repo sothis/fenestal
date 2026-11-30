@@ -4,6 +4,19 @@ What each release changed for a program that uses Fenestal. `DESIGN.md` is
 why; `fenestal.h` is the API, and its *stability* block says what is
 promised: from 1.0, only additions within a major release.
 
+## Unreleased
+
+- **The titlebar has a frame-rate spin box.** An integer between 0 and 999,
+  0 for no cap, typed into or stepped by its arrows; it changes the cap a
+  window drawn without vsync keeps, where before only `FNL_MAX_FPS` named
+  one. While vsync is on the box names the output's refresh instead -- the
+  display is the cap -- and is inert, and turning vsync off comes back to
+  the cap the box held before. `FNL_TITLEBAR_FPS` (new) leaves it out;
+  `FNL_TITLEBAR_ALL` still leaves out everything. The MCP port's controls
+  name it `fps`, its number in the row's `label`. The run is 53 points
+  wider, so the window's size floor is 697 rather than 644 with the GPU box
+  in it.
+
 ## 1.0.0
 
 The API and the ABI are stable from this release: `fenestal.h` *stability*

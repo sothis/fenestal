@@ -2513,6 +2513,15 @@ struct FnlApp {
 	FnlAtomicU32 ctl_combo_open;
 	/* The row under the pointer, plus one, so that zero is "none". */
 	FnlAtomicU32 ctl_combo_hover1;
+	/* The frame-rate spin box: the digits being typed while it has the
+	 * keyboard, whether the next digit starts a new number (the field is
+	 * fresh when it is focused), and whether it has the keyboard at all.
+	 * The pump writes them from the input it routes; the frame draws from
+	 * them. The cap itself is `fps_cap_mhz`, which the box leaves alone
+	 * while vsync is on: the display names the refresh then, and the cap
+	 * is what turning vsync off comes back to. */
+	FnlAtomicU32 ctl_fps_edit;
+	FnlAtomicBool ctl_fps_focus, ctl_fps_fresh;
 
 	/* The refresh rate of the monitor the window is on, in millihertz, as
 	 * its window server reports the mode; zero where it reports none. The
@@ -2533,10 +2542,13 @@ struct FnlApp {
 	/* Off unless FNL_VSYNC says otherwise, set once in fnl_init() before
 	 * any thread reads it. */
 	FnlAtomicBool vsync;
-	/* The least time between two frames drawn without vsync, seconds; 0.0
-	 * for no cap. Set with `vsync` and read by the render thread, which
-	 * keeps `cap_at`, when the last such frame was let go (frame_cap_wait()). */
-	double fps_cap_period;
+	/* The frame rate cap, in millihertz, for a frame drawn without vsync;
+	 * 0 for none. fnl_init() sets it from the environment and the titlebar's
+	 * spin box changes it live; the render thread reads it and keeps
+	 * `cap_at`, when the last such frame was let go (frame_cap_wait()).
+	 * Millihertz rather than a period so the box's whole number and
+	 * FNL_MAX_FPS's fraction name the same figure. */
+	FnlAtomicU32 fps_cap_mhz;
 	double cap_at;
 	/* fnl_set_cost_sampling()'s: a window at rest draws a frame every
 	 * COST_WINDOW, to keep the cost figures measured. */
@@ -3301,17 +3313,19 @@ FNL_MUST_USE FnlResult ctl_draw_popup(App *a, const FnlDrawState *ds,
 									  int win_w);
 /* Which control is at a point inside the bar: -1, a checkbox index,
  * CTL_CHECK_COUNT for the size box, one past it for the output box, two
- * past it for the GPU box, three for the antialiasing box. */
+ * past it for the GPU box, three for the antialiasing box, four for the
+ * frame-rate spin box. */
 int ctl_hit(const App *a, int win_w, int x, int y);
 /* One control, window button or row of the open drop-down, for
  * ctl_describe(): its name, rectangle in window points, whether it acts, and
- * a checkbox's tick (-1 for none) or a row's pick. */
+ * a checkbox's tick (-1 for none) or a row's pick. The spin box's number is
+ * its label. */
 typedef struct {
 	const char *name;
 	int x, y, w, h;
 	bool enabled;
 	int on;
-	char label[64]; /* a row of an open drop-down: its text */
+	char label[64]; /* a row of a drop-down, or the spin box's number */
 } CtlInfo;
 int ctl_describe(const App *a, int win_w, CtlInfo *out, int max);
 /* Which row of the open drop-down is at a point *anywhere in the window*, or
@@ -3331,6 +3345,16 @@ void ctl_press(App *a, int win_w, int x, int y, int row) FNL_NONNULL;
  * is not the controls' to open or swap with (app_pointer_button()). */
 void ctl_dismiss(App *a);
 void ctl_motion(App *a, int win_w, int x, int y);
+
+/* The frame-rate spin box's keyboard, routed from app_key() and app_text():
+ * the field cannot be a caller's, since the cap is the library's, and it
+ * types on every backend whether or not the caller asked for text entry.
+ * ctl_fps_editing() is whether it holds the keyboard now; ctl_fps_text()
+ * hands it a typed character and ctl_fps_key() an editing key, each
+ * answering whether it took it. */
+bool ctl_fps_editing(const App *a);
+bool ctl_fps_text(App *a, uint32_t cp);
+bool ctl_fps_key(App *a, FnlKey k);
 
 /* ---- text_measure.c -------------------------------------------------------
  * The portable half of the text. Safe from any thread: the cell table is

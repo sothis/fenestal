@@ -865,9 +865,11 @@ def antialias_box(r):
     # (controls.c): the buttons' run ends 158 in, then the size box 157
     # wide, the GPU box and its gap 69 once listed, the output box and its
     # gap 109 where the window is wide enough to hold it
-    # (ctl_output_in()), the antialiasing box's gap 8 and half its 61.
+    # (ctl_output_in()), the antialiasing box's gap 8 and half its 61. The
+    # frame-rate spin box is left of the antialiasing box, so every figure
+    # measured from the right edge is unchanged; the run's width counts it.
     gpu = 69 if gpus_listed(b) else 0
-    run = 180 + 61 + 8 + gpu + 157
+    run = 180 + 53 + 61 + 8 + gpu + 157
     out = 109 if w >= 157 + 12 + run + 109 else 0
     dx = 158 + 157 + gpu + out + 8 + 30
     seen = []

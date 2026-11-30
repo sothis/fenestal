@@ -223,6 +223,33 @@ def run(port, gpu=True, fullscreen=True):
         ok("and back to none", st()["antialias"] == "none")
     else:
         ok("controls lists the antialiasing box", False)
+    # The frame-rate spin box: click its digits, type a number, Return. It
+    # is inert while vsync is on, where it names the refresh instead.
+    was_vsync = st()["vsync"]
+    port.text("window", vsync=False)
+    time.sleep(0.8)
+    fbox = control("fps")
+    if fbox:
+        before = fbox.get("label", "240")
+        fx, fy, fw, fh = fbox["rect_pt"]
+        port.text("pointer", action="click", x=fx + fw * 0.25, y=fy + fh / 2)
+        port.text("text", text="42")
+        port.text("key", key="Return")
+        time.sleep(0.5)
+        after = control("fps")
+        ok("the frame-rate spinner takes an integer",
+           after is not None and after.get("label") == "42",
+           after.get("label") if after else "no fps control")
+        # Back to what it was, for the rounds that follow.
+        port.text("pointer", action="click", x=fx + fw * 0.25, y=fy + fh / 2)
+        port.text("text", text=before)
+        port.text("key", key="Return")
+        time.sleep(0.5)
+    else:
+        ok("controls lists the frame-rate spinner", False)
+    if was_vsync:
+        port.text("window", vsync=True)
+        time.sleep(0.8)
     # The vsync checkbox is the knob: a click flips it, a second flips it back.
     vbox = control("vsync")
     if vbox:

@@ -289,7 +289,7 @@ options that name one set it.
 | `FNL_SCALE120` | a test fixture: run at this surface scale in 120ths (120 is 100%) instead of the desktop's, for every window of the program |
 | `FNL_LATE_LATCH_MS` | a tuning fixture: hold the late-latch delay at this many milliseconds instead of tuning it |
 | `FNL_VSYNC=1` | present with vsync; it is off by default, and `fnl_set_vsync()` turns it on at run time |
-| `FNL_MAX_FPS=<n>` | the frame rate a window without vsync is capped at, 240 by default; `0` draws flat out, for measuring |
+| `FNL_MAX_FPS=<n>` | the frame rate a window without vsync is capped at, 240 by default; `0` draws flat out, for measuring; the titlebar's spin box changes it at run time |
 | `FNL_ECHO_EVENTS=1` | print every event the program is handed, on stderr |
 | `FNL_COST_PARTS=1` | in the frame-times log (the testbed's `--frame-times`), what the two cost figures are made of (`docs/comparable-frame-costs.md`) |
 | `FNL_GPU_RANK` | the GPU list ranked by measured frame rate (the testbed's `--gpu-rank`) |
@@ -401,8 +401,9 @@ is a test pattern. `fenestal-dev`, beside it in every tree, is the
 harness's own instrument (its `pace`, `lifecycle` and `open` modes).
 
 The titlebar is the library's, as in every program: window buttons, a
-size drop-down, the `VSync` and `Fs Upsample` checkboxes, an antialiasing
-drop-down (`No AA`, `FSAA`, `MLAA`, `TAAU`), and a GPU
+size drop-down, the `VSync` and `Fs Upsample` checkboxes, a frame-rate spin
+box (an integer, 0 for no cap, naming the display's refresh while vsync is
+on), an antialiasing drop-down (`No AA`, `FSAA`, `MLAA`, `TAAU`), and a GPU
 drop-down that moves the window onto another GPU while it stays open -- a
 second card, lavapipe beside the hardware, or a GPU of another renderer,
 Direct3D 12's beside Vulkan's -- drawn dim where there is only one; and before

@@ -163,22 +163,25 @@ static void hold_wait(App *a, double seconds, bool for_configure)
 }
 
 /* A frame drawn without vsync waits for the cap's period since the last one
- * (App::fps_cap_period), or the loop would present as fast as the GPU lets
+ * (App::fps_cap_mhz), or the loop would present as fast as the GPU lets
  * it. The schedule is kept where the wait ran a little long, so the rate is
  * the cap's and not a shade under it, and restarted where the loop was held
  * up for longer than a period. Wakes early for shutdown and an urgent change
- * like any hold. */
+ * like any hold. 0, from an empty FNL_MAX_FPS or the spin box's own 0, is no
+ * cap. */
 static void frame_cap_wait(App *a)
 {
-	if (!(a->fps_cap_period > 0.0))
+	const uint32_t mhz = fnl_atomic_load_u32(&a->fps_cap_mhz);
+	if (mhz == 0)
 		return;
-	const double due = a->cap_at + a->fps_cap_period;
-	double t         = now_seconds();
+	const double period = 1000.0 / (double)mhz;
+	const double due    = a->cap_at + period;
+	double t            = now_seconds();
 	if (t < due) {
 		hold_wait(a, due - t, false);
 		t = now_seconds();
 	}
-	a->cap_at = t < due || t - due > a->fps_cap_period ? t : due;
+	a->cap_at = t < due || t - due > period ? t : due;
 }
 
 /* The delay in force: the pinned one where there is one. */

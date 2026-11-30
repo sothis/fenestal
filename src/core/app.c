@@ -2267,10 +2267,17 @@ bool app_key_repeats(FnlKey k)
 
 void app_key_repeat(App *a, FnlKey k)
 {
+	if (app_rank_holds_input(a))
+		return;
+	/* The spin box's own repeat: a held Backspace or arrow -- digits repeat
+	 * as characters through app_text(). Nothing of the caller's was typed
+	 * into, so no repeat event is owed. */
+	if (ctl_fps_editing(a) && ctl_fps_key(a, k))
+		return;
 	/* A held modifier is held, not typed again: Win32 auto-repeats Shift and
 	 * Ctrl, and X11 does whatever the server's per-key setting says, so the
 	 * filter is here and not in the one backend that times its own. */
-	if (!app_text_input(a) || !app_key_repeats(k) || app_rank_holds_input(a))
+	if (!app_text_input(a) || !app_key_repeats(k))
 		return;
 	/* Straight to the queue. app_key() is where the bindings are, and a
 	 * repeat must reach none of them: the held set already has the key, and
@@ -2284,7 +2291,14 @@ void app_key_repeat(App *a, FnlKey k)
 
 void app_text(App *a, uint32_t cp)
 {
-	if (!app_text_input(a) || app_rank_holds_input(a))
+	if (app_rank_holds_input(a))
+		return;
+	/* The titlebar's own field next: what an integer there is typed from,
+	 * and the caller's text entry is not where it goes. It wants the
+	 * character even with text entry off, which the gate below would drop. */
+	if (ctl_fps_text(a, cp))
+		return;
+	if (!app_text_input(a))
 		return;
 	/* What a text field inserts, and nothing else. The C0 and C1 controls go
 	 * because Enter, Tab, Backspace and Escape are keys, and Win32 would
@@ -2458,6 +2472,13 @@ void app_key(App *a, FnlKey k, bool pressed)
 
 	key_held_set(a, k, pressed);
 
+	/* Whether the titlebar's spin box holds the keyboard, read before the
+	 * keys below can settle its edit: its Escape cancels the field and must
+	 * not also close the window. */
+	const bool field = pressed && ctl_fps_editing(a);
+	if (field)
+		ctl_fps_key(a, k);
+
 	if (!pressed) {
 		/* No binding acts on a release, but the caller still gets it: a chord
 		 * or a press-and-hold of its own needs both edges. */
@@ -2487,7 +2508,7 @@ void app_key(App *a, FnlKey k, bool pressed)
 	case FNL_KEY_ESCAPE:
 		/* Not while a text field has the keyboard: Escape is how a field is
 		 * cancelled. The event below still goes. */
-		if (!app_text_input(a))
+		if (!app_text_input(a) && !field)
 			fnl_atomic_store_bool(&a->should_close, true);
 		break;
 	/* F1 is deliberately absent: it belongs to whatever panel a caller draws,
@@ -3215,21 +3236,23 @@ static bool vsync_default(void)
 	return vs && vs[0] && !(vs[0] == '0' && !vs[1]);
 }
 
-/* The shortest time between two frames a window presents without vsync,
- * which would otherwise draw as fast as the GPU lets it: FRAME_CAP_HZ, or
- * FNL_MAX_FPS in the environment, where 0 is no cap (for measuring). 0.0
- * here is no cap. */
-static double fps_cap_period(void)
+/* The frame rate cap's figure in millihertz, which a frame drawn without
+ * vsync keeps to: FRAME_CAP_HZ, or FNL_MAX_FPS in the environment, where 0
+ * is no cap (for measuring). 0 here is no cap. A fraction is kept, since a
+ * panel may run at 59.94; the titlebar's box rewrites it in whole hertz. */
+static uint32_t fps_cap_mhz(void)
 {
-	double hz        = FRAME_CAP_HZ;
+	double hz       = FRAME_CAP_HZ;
 	const char *cap = getenv("FNL_MAX_FPS");
 	if (cap && cap[0]) {
 		char *end        = NULL;
 		const double got = strtod(cap, &end);
-		if (end && !*end && got >= 0.0)
+		/* Past this the millhertz figure would not fit the atomic, and no
+		 * display is within four orders of it. */
+		if (end && !*end && got >= 0.0 && got <= 4294967.0)
 			hz = got;
 	}
-	return hz > 0.0 ? 1.0 / hz : 0.0;
+	return hz > 0.0 ? (uint32_t)(hz * 1000.0 + 0.5) : 0;
 }
 
 FnlResult fnl_init(const FnlInitDesc *desc, App **out)
@@ -3315,7 +3338,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	 * FNL_MAX_FPS say otherwise: diagnostics read once, as FNL_ECHO_EVENTS
 	 * is. */
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
-	a->fps_cap_period = fps_cap_period();
+	fnl_atomic_store_u32(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
 	/* The metrics panel hidden, on F5 until the caller binds another key,
@@ -3660,7 +3683,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	 * until the caller binds another key, the default sizes and the library's
 	 * own titlebar. */
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
-	a->fps_cap_period = fps_cap_period();
+	fnl_atomic_store_u32(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->metrics_key, (uint32_t)FNL_KEY_F5);

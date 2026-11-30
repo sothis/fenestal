@@ -871,7 +871,9 @@ static void left_release(App *a, NSPoint pt)
 		app_key_repeat(app, k);
 	else
 		app_key(app, k, true);
-	if (app_text_input(app))
+	/* The titlebar's spin box is a field of the library's own, and wants
+	 * the character even with the caller's text entry off. */
+	if (app_text_input(app) || ctl_fps_editing(app))
 		[self interpretKeyEvents:@[ e ]];
 }
 

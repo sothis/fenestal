@@ -309,6 +309,12 @@ void fnl_set_vsync(FnlApp *app, bool on)
 	App *a = (App *)app;
 	if (!a)
 		return;
+	/* An edit open under vsync would be typing at a cap the display no
+	 * longer paces by -- the spin box names the refresh instead -- and the
+	 * cap it would have set is not the old setting vsync off comes back
+	 * to. The edit is dropped, not committed. */
+	if (on)
+		fnl_atomic_store_bool(&a->ctl_fps_focus, false);
 	fnl_atomic_store_bool(&a->vsync, on);
 	fnl_invalidate(a);
 }

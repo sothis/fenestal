@@ -252,11 +252,11 @@ FORCED = ("FNL_BACKEND", "FNL_RENDERER")
 
 # The narrowest window the library's bar allows, in points of window
 # geometry: the button strip, the gap and the controls' run with the GPU box
-# (deco_min_window(), DESIGN *The size floor*): 157 + 12 + the run's 475 at a
-# body advance of 8 points -- VSync and Fs Upsample, the antialiasing box,
-# the GPU box and the size box. A window that is its output has another, and
-# is never resized.
-FLOOR_W = 644
+# (deco_min_window(), DESIGN *The size floor*): 157 + 12 + the run's 528 at a
+# body advance of 8 points -- VSync and Fs Upsample, the frame-rate spin box,
+# the antialiasing box, the GPU box and the size box. A window that is its
+# output has another, and is never resized.
+FLOOR_W = 697
 # A point of the bar that is caption where the window is wide enough: left
 # of the controls, in the title. Not near the floor, where the controls
 # reach past it (caption_x()).

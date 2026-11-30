@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The controls in the titlebar: two checkboxes -- *VSync* and *Fs Upsample* --
- * an antialiasing drop-down and a size drop-down; a
+ * a frame-rate spin box, an antialiasing drop-down and a size drop-down; a
  * GPU drop-down before the size one, dim where the renderer lists one GPU;
  * an output drop-down before that, naming the monitor the window is on and
  * dim where there is one, or where the bar cannot move the window
@@ -14,13 +14,23 @@
  * (ctl_check_shown()).
  *
  * The library's own, because each drives a knob the library already owns --
- * vsync, the antialiasing mode (one drop-down, since FSAA, MLAA and TAAU
+ * vsync, the frame rate cap (an integer, 0 for none; the display's refresh
+ * names itself while vsync paces the loop), the antialiasing mode (one
+ * drop-down, since FSAA, MLAA and TAAU
  * exclude each other and *No AA* is the way out of all three), the
  * render-scale pin, the window size, the GPU
  * (fnl_request_gpu()), the output (fnl_request_output()), and where the
  * window is the output its display mode. They call the same public
  * knobs a caller would, so the event that reports a change comes out of the
- * frame's diff (src/core/events.c) either way.
+ * frame's diff (src/core/events.c) either way. The spin box is the one with
+ * no public call to make: the cap is the library's own figure (DESIGN *The
+ * cap*), so it writes the atomic the render thread paces from.
+ *
+ * The spin box is the one control typed into rather than clicked: a digit
+ * edits it, the arrows step it, and Backspace, Return and Escape are the
+ * field's while it holds the keyboard. app_key() and app_text() route those
+ * here (ctl_fps_key(), ctl_fps_text()), so it types on every backend whether
+ * or not the caller asked for text entry.
  *
  * The size list is derived, not shipped: standard sizes filtered against the
  * size floor and the room the output has. Where the window is the output it
@@ -47,6 +57,14 @@
 #define CTL_CHECK_GAP 6  /* square to label        */
 #define CTL_CHECK_PAD 8  /* label to what is right */
 
+/* The spin box's digits. Three is past every display's refresh, and the run
+ * may grow by only so much: the floor is three points under CONTENT_MIN_W
+ * already (deco_min_window() asserts it), and a fourth digit would pass it
+ * and leave the size list nothing to offer. */
+#define CTL_FPS_DIGITS 3
+#define CTL_FPS_MAX 999
+_Static_assert(CTL_FPS_MAX < 1000, "CTL_FPS_DIGITS has no room for it");
+
 /* ---- the sizes on offer -------------------------------------------------- */
 
 /* CTL_MAX_ITEMS bounds a drop-down's list. A fixed array because it is
@@ -72,12 +90,14 @@ enum {
 	CTL_OPEN_GPU    = 3,
 	CTL_OPEN_AA     = 4
 };
-/* What ctl_hit() answers past the checkboxes: the four boxes. */
+/* What ctl_hit() answers past the checkboxes: the four boxes and the spin
+ * box. */
 enum {
 	CTL_HIT_SIZE   = CTL_CHECK_COUNT,
 	CTL_HIT_OUTPUT = CTL_CHECK_COUNT + 1,
 	CTL_HIT_GPU    = CTL_CHECK_COUNT + 2,
-	CTL_HIT_AA     = CTL_CHECK_COUNT + 3
+	CTL_HIT_AA     = CTL_CHECK_COUNT + 3,
+	CTL_HIT_FPS    = CTL_CHECK_COUNT + 4
 };
 
 /* The antialiasing modes as the box names them, by FnlAntialias's value. The
@@ -181,6 +201,9 @@ static void ctl_size_name(char *buf, size_t n, const CtlRes *r)
 #define CTL_PIN_W(a) ((int)fnl_atomic_load_u32(&(a)->ctl_pin_w))
 #define CTL_PIN_H(a) ((int)fnl_atomic_load_u32(&(a)->ctl_pin_h))
 #define CTL_HOVER(a) ((int)fnl_atomic_load_u32(&(a)->ctl_combo_hover1) - 1)
+#define CTL_FPS_FOCUS(a) fnl_atomic_load_bool(&(a)->ctl_fps_focus)
+#define CTL_FPS_FRESH(a) fnl_atomic_load_bool(&(a)->ctl_fps_fresh)
+#define CTL_FPS_EDIT(a) fnl_atomic_load_u32(&(a)->ctl_fps_edit)
 
 static void ctl_set_hover(App *a, int row)
 {
@@ -468,6 +491,66 @@ static int ctl_box_w(int chars)
 		   CTL_COMBO_ARROW_W + CTL_COMBO_PAD;
 }
 
+/* The frame-rate spin box, and the gap after it; neither where the caller
+ * left it out. */
+static int ctl_fps_w(const App *a)
+{
+	return ctl_wanted(a, FNL_TITLEBAR_FPS) ? ctl_box_w(CTL_FPS_DIGITS) : 0;
+}
+
+static int ctl_fps_gap(const App *a)
+{
+	return ctl_wanted(a, FNL_TITLEBAR_FPS) ? CTL_CHECK_PAD : 0;
+}
+
+/* Whether the spin box can be typed into or stepped: not while vsync paces
+ * the loop, where it names the display's refresh instead (DESIGN *The
+ * cap*). */
+static bool ctl_fps_enabled(const App *a)
+{
+	return !fnl_vsync(a);
+}
+
+/* Whether the box holds the keyboard now: a field that was clicked into,
+ * and whose bar is still the one shown. A window gone to fullscreen or to a
+ * caller's own bar loses it, rather than typing where nothing is drawn. The
+ * input path's, so the pump's own view of the bar, as deco_hit() reads it. */
+bool ctl_fps_editing(const App *a)
+{
+	return CTL_FPS_FOCUS(a) && ctl_fps_w(a) > 0 &&
+		   deco_client(a->is_fullscreen) && !a->deco_custom;
+}
+
+/* The same, for the draw and the MCP report, which may not read the pump's
+ * is_fullscreen from another thread: both are reached only where the bar is
+ * drawn (deco_client() has already answered), so the atomic is the whole
+ * question there. */
+static bool ctl_fps_focused(const App *a)
+{
+	return CTL_FPS_FOCUS(a) && ctl_fps_w(a) > 0;
+}
+
+/* The number the box shows: the display's refresh while vsync paces the
+ * loop -- the "correct refresh rate" the box names automatically -- else
+ * the cap in force, in whole hertz and held to the digits it has. */
+static uint32_t ctl_fps_value(const App *a)
+{
+	uint32_t mhz = fnl_atomic_load_u32(&a->fps_cap_mhz);
+	if (fnl_vsync(a)) {
+		const uint32_t out = fnl_atomic_load_u32(&a->out_refresh_mhz);
+		if (out)
+			mhz = out;
+	}
+	const uint32_t hz = (uint32_t)(((uint64_t)mhz + 500) / 1000);
+	return hz > CTL_FPS_MAX ? CTL_FPS_MAX : hz;
+}
+
+/* The digits, which are the edit's while it is being typed into. */
+static uint32_t ctl_fps_shown(const App *a)
+{
+	return ctl_fps_focused(a) ? CTL_FPS_EDIT(a) : ctl_fps_value(a);
+}
+
 /* The size box: wide enough for the widest label it can hold. */
 static int ctl_combo_w(const App *a)
 {
@@ -521,16 +604,16 @@ int ctl_run_w(const App *a)
 	 * and an empty stretch in the run would answer presses as the size
 	 * box's. */
 	const bool out = BACKEND(a)->is_output && ctl_wanted(a, FNL_TITLEBAR_OUTPUT);
-	return ctl_checks_w(a) + ctl_aa_w(a) + ctl_aa_gap(a) +
-		   (out ? ctl_output_room() : 0) + ctl_gpu_w(a) + ctl_gpu_gap(a) +
-		   ctl_combo_w(a);
+	return ctl_checks_w(a) + ctl_fps_w(a) + ctl_fps_gap(a) + ctl_aa_w(a) +
+		   ctl_aa_gap(a) + (out ? ctl_output_room() : 0) + ctl_gpu_w(a) +
+		   ctl_gpu_gap(a) + ctl_combo_w(a);
 }
 
 /* Whether the output box is in the run of a window w wide. Where the window
  * is the output, always, and the floor holds it. Under a window server it
- * is the one control that gives way: with the box the floor would be 753,
- * above CONTENT_MIN_W's 700, and a size list filtered against a floor that
- * high would be empty (DESIGN *The size floor*). So it joins the run where the
+ * is the one control that gives way: with the box the floor would pass
+ * CONTENT_MIN_W's 700, and a size list filtered against a floor that high
+ * would be empty (DESIGN *The size floor*). So it joins the run where the
  * window has room for it beside the rest, and the floor is the run
  * without it. */
 static bool ctl_output_in(const App *a, int w)
@@ -560,10 +643,17 @@ int ctl_run_w_at(const App *a, int w)
 							   : 0);
 }
 
-/* Where each box starts, from the run's left edge. */
-static int ctl_aa_x(const App *a, int rx)
+/* Where each box starts, from the run's left edge. The spin box comes
+ * before the antialiasing box, so the two figures it names -- the cap and
+ * the checkbox that replaces it with the refresh -- are read together. */
+static int ctl_fps_x(const App *a, int rx)
 {
 	return rx + ctl_checks_w(a);
+}
+
+static int ctl_aa_x(const App *a, int rx)
+{
+	return ctl_fps_x(a, rx) + ctl_fps_w(a) + ctl_fps_gap(a);
 }
 
 static int ctl_output_x(const App *a, int rx)
@@ -801,6 +891,44 @@ static void ctl_draw_combo(App *a, int x, int y, int w, int h,
 	overlay_elbow(a, ax, ay, ax + 3.0f, ay + 3.5f, ax + 6.0f, ay, 1.4f, ink);
 }
 
+/* The frame-rate spin box: the number right-aligned against the arrows, a
+ * caret after it while it is typed into, and the two arrows stepped by a
+ * press. Dim and inert while vsync is on: the box then names the display's
+ * refresh, which is not the cap it would write. */
+static void ctl_draw_fps(App *a, int x, int y, int w, int h, bool active)
+{
+	const bool on     = ctl_fps_enabled(a);
+	const bool focus  = ctl_fps_focused(a) && active;
+	const float *line = a->pal[COL_LINE_ON];
+	const float *ink  = a->pal[COL_CTL_DIM];
+	if (on)
+		ink = a->pal[focus ? COL_CTL_LIVE : active ? COL_ICON_ON : COL_CTL_DIM];
+
+	overlay_rect(a, x, y, w, h, a->pal[COL_CTL_BOX]);
+	overlay_frame(a, x, y, w, h, line);
+
+	char num[8];
+	snprintf(num, sizeof num, "%u", ctl_fps_shown(a));
+	const int n  = (int)strlen(num);
+	const int ax = x + w - CTL_COMBO_PAD - CTL_COMBO_ARROW_W;
+	const int tx = ax - CTL_COMBO_PAD - n * text_advance(TEXT_BODY);
+	text_draw(a, tx, y + (h - text_height(TEXT_BODY)) / 2, TEXT_BODY, ink, num);
+	if (focus)
+		overlay_rect(a, tx + n * text_advance(TEXT_BODY) + 1, y + 4, 1, h - 8,
+					 ink);
+
+	/* The arrows, one bend each as the drop-down's is: up above the middle,
+	 * down below. */
+	const int sep = ax - 2;
+	overlay_rect(a, sep, y + 3, 1, h - 6, a->pal[COL_LINE_OFF]);
+	const float uy = (float)(y + h / 2 - 4);
+	const float dy = (float)(y + h / 2);
+	overlay_elbow(a, (float)ax, uy + 3.0f, (float)ax + 3.0f, uy,
+				  (float)ax + 6.0f, uy + 3.0f, 1.2f, ink);
+	overlay_elbow(a, (float)ax, dy, (float)ax + 3.0f, dy + 3.0f,
+				  (float)ax + 6.0f, dy, 1.2f, ink);
+}
+
 /* From draw_decorations(), with the bar already painted. Draws nothing when
  * the run was refused, which only a window below its floor can see. */
 void ctl_draw(App *a, const FnlDrawState *ds, int win_w, int area_w, int area_h)
@@ -821,6 +949,8 @@ void ctl_draw(App *a, const FnlDrawState *ds, int win_w, int area_w, int area_h)
 					   ctl_check_enabled(a, i, n), ds->is_active);
 		x += ctl_check_w(a, i);
 	}
+	if (ctl_fps_w(a) > 0)
+		ctl_draw_fps(a, ctl_fps_x(a, rx), ry, ctl_fps_w(a), rh, ds->is_active);
 	/* The antialiasing mode the frame was latched with, whoever set it: a
 	 * mode the caller chose with fnl_set_antialias() reads here too. */
 	if (ctl_aa_w(a) > 0)
@@ -1059,7 +1189,7 @@ FnlResult ctl_draw_popup(App *a, const FnlDrawState *ds, int win_w)
 /* Which control is at a point in the band. -1 for none, 0..CTL_CHECK_COUNT-1
  * for a checkbox, CTL_HIT_SIZE for the size box, CTL_HIT_OUTPUT for the
  * output box, CTL_HIT_GPU for the GPU box, CTL_HIT_AA for the
- * antialiasing box. */
+ * antialiasing box, CTL_HIT_FPS for the frame-rate spin box. */
 int ctl_hit(const App *a, int win_w, int x, int y)
 {
 	int rx, ry, rw, rh;
@@ -1075,6 +1205,9 @@ int ctl_hit(const App *a, int win_w, int x, int y)
 			return i;
 		cx += cw;
 	}
+	const int fx = ctl_fps_x(a, rx);
+	if (x >= fx && x < fx + ctl_fps_w(a))
+		return CTL_HIT_FPS;
 	const int ax = ctl_aa_x(a, rx);
 	if (x >= ax && x < ax + ctl_aa_w(a))
 		return CTL_HIT_AA;
@@ -1134,6 +1267,15 @@ int ctl_describe(const App *a, int win_w, CtlInfo *out, int max)
 		PUT(CHECK_NAME[i], x, ry, ctl_check_w(a, i) - CTL_CHECK_PAD, rh,
 			ctl_check_enabled(a, i, n_sizes), ctl_ticked(a, i));
 		x += ctl_check_w(a, i);
+	}
+	/* The spin box reports the number as its label, since `on` is a
+	 * checkbox's tick and this is not one. */
+	if (ctl_fps_w(a) > 0 && n < max) {
+		CtlInfo *o = &out[n++];
+		*o         = (CtlInfo){ .name = "fps", .x = ctl_fps_x(a, rx), .y = ry,
+								.w = ctl_fps_w(a), .h = rh,
+								.enabled = ctl_fps_enabled(a), .on = -1 };
+		snprintf(o->label, sizeof o->label, "%u", ctl_fps_shown(a));
 	}
 	/* The box names the mode in force as its list does: `on` is that
 	 * mode's value, FNL_AA_NONE (0) included. */
@@ -1204,6 +1346,120 @@ int ctl_popup_hit(const App *a, int win_w, int x, int y)
 }
 
 /* ---- acting -------------------------------------------------------------- */
+
+/* The spin box's edit: commit writes the cap the digits name, cancel leaves
+ * the cap as it was, and starting a fresh edit selects the number in force
+ * so the first digit begins a new one. */
+static void ctl_fps_commit(App *a)
+{
+	if (!CTL_FPS_FOCUS(a))
+		return;
+	fnl_atomic_store_u32(&a->fps_cap_mhz, CTL_FPS_EDIT(a) * 1000u);
+	fnl_atomic_store_bool(&a->ctl_fps_focus, false);
+	fnl_invalidate(a);
+}
+
+static void ctl_fps_cancel(App *a)
+{
+	if (!CTL_FPS_FOCUS(a))
+		return;
+	fnl_atomic_store_bool(&a->ctl_fps_focus, false);
+	fnl_invalidate(a);
+}
+
+static void ctl_fps_begin(App *a)
+{
+	fnl_atomic_store_u32(&a->ctl_fps_edit, ctl_fps_value(a));
+	fnl_atomic_store_bool(&a->ctl_fps_fresh, true);
+	fnl_atomic_store_bool(&a->ctl_fps_focus, true);
+	fnl_invalidate(a);
+}
+
+/* A press on an arrow: the cap in force stepped, held to the box's range
+ * (0 is no cap, and down from it stays there). */
+static void ctl_fps_step(App *a, int d)
+{
+	int v = (int)ctl_fps_value(a) + d;
+	if (v < 0)
+		v = 0;
+	if (v > CTL_FPS_MAX)
+		v = CTL_FPS_MAX;
+	fnl_atomic_store_u32(&a->fps_cap_mhz, (uint32_t)v * 1000u);
+	fnl_invalidate(a);
+}
+
+/* An arrow while the field is being typed into steps the edit, which the
+ * return or the click away settles. */
+static void ctl_fps_edit_step(App *a, int d)
+{
+	int v = (int)CTL_FPS_EDIT(a) + d;
+	if (v < 0)
+		v = 0;
+	if (v > CTL_FPS_MAX)
+		v = CTL_FPS_MAX;
+	fnl_atomic_store_u32(&a->ctl_fps_edit, (uint32_t)v);
+	fnl_atomic_store_bool(&a->ctl_fps_fresh, false);
+	fnl_invalidate(a);
+}
+
+/* A digit typed into the field: the first of an edit starts the number, a
+ * later one appends, and one that would overrun the digits holds the largest
+ * rather than wrapping. Anything that is not a digit is the caller's. */
+bool ctl_fps_text(App *a, uint32_t cp)
+{
+	if (!ctl_fps_editing(a) || cp < '0' || cp > '9')
+		return false;
+	const uint32_t d = cp - '0';
+	uint32_t v       = CTL_FPS_EDIT(a);
+	if (CTL_FPS_FRESH(a))
+		v = d;
+	else if (v > (CTL_FPS_MAX - d) / 10u)
+		v = CTL_FPS_MAX;
+	else
+		v = v * 10u + d;
+	fnl_atomic_store_u32(&a->ctl_fps_edit, v);
+	fnl_atomic_store_bool(&a->ctl_fps_fresh, false);
+	fnl_invalidate(a);
+	return true;
+}
+
+/* An editing key while the field holds the keyboard. True when the field
+ * took it; Tab settles the edit and is still Tab's to move the focus. */
+bool ctl_fps_key(App *a, FnlKey k)
+{
+	if (!ctl_fps_editing(a))
+		return false;
+	switch (k) {
+	case FNL_KEY_BACKSPACE: {
+		/* The first one clears a just-focused field, since its whole number
+		 * is what was selected. */
+		const uint32_t v = CTL_FPS_FRESH(a) ? 0 : CTL_FPS_EDIT(a) / 10u;
+		fnl_atomic_store_u32(&a->ctl_fps_edit, v);
+		fnl_atomic_store_bool(&a->ctl_fps_fresh, false);
+		fnl_invalidate(a);
+		return true;
+	}
+	case FNL_KEY_UP: ctl_fps_edit_step(a, 1); return true;
+	case FNL_KEY_DOWN: ctl_fps_edit_step(a, -1); return true;
+	case FNL_KEY_ENTER:
+	case FNL_KEY_KP_ENTER: ctl_fps_commit(a); return true;
+	case FNL_KEY_ESCAPE: ctl_fps_cancel(a); return true;
+	case FNL_KEY_TAB: ctl_fps_commit(a); return false;
+	default: return false;
+	}
+}
+
+/* Whether a press is on the spin box's digits, the one press that does not
+ * settle an open edit -- clicking back into the field keeps what was typed. */
+static bool ctl_fps_digits_at(const App *a, int win_w, int x, int y)
+{
+	int rx, ry, rw, rh;
+	if (ctl_fps_w(a) <= 0 || !ctl_run_rect(a, win_w, &rx, &ry, &rw, &rh))
+		return false;
+	const int fx = ctl_fps_x(a, rx);
+	const int ax = fx + ctl_fps_w(a) - CTL_COMBO_PAD - CTL_COMBO_ARROW_W;
+	return x >= fx && x < ax && y >= ry && y < ry + rh;
+}
 
 static void ctl_toggle(App *a, int which)
 {
@@ -1302,6 +1558,11 @@ void ctl_dismiss(App *a)
  * The row is ctl_popup_hit()'s answer, or -1 when the press was in the band. */
 void ctl_press(App *a, int win_w, int x, int y, int row)
 {
+	/* A press anywhere but the spin box's own digits settles an open edit:
+	 * leaving a field is a commit, and the click then does what it says. */
+	if (CTL_FPS_FOCUS(a) && !ctl_fps_digits_at(a, win_w, x, y))
+		ctl_fps_commit(a);
+
 	if (row >= 0) {
 		ctl_select(a, win_w, row);
 		return;
@@ -1313,6 +1574,24 @@ void ctl_press(App *a, int win_w, int x, int y, int row)
 		 * every press here while it is open (ctl_modal()). */
 		if (CTL_OPEN(a))
 			ctl_set_open(a, CTL_SHUT);
+		return;
+	}
+	/* The spin box: the digits focus it, the arrows step it, and nothing
+	 * acts while vsync names the display's refresh in it. */
+	if (what == CTL_HIT_FPS) {
+		if (CTL_OPEN(a))
+			ctl_set_open(a, CTL_SHUT);
+		if (!ctl_fps_enabled(a))
+			return;
+		int rx, ry, rw, rh;
+		if (!ctl_run_rect(a, win_w, &rx, &ry, &rw, &rh))
+			return;
+		const int fx = ctl_fps_x(a, rx);
+		const int ax = fx + ctl_fps_w(a) - CTL_COMBO_PAD - CTL_COMBO_ARROW_W;
+		if (x >= ax)
+			ctl_fps_step(a, y < ry + rh / 2 ? 1 : -1);
+		else if (!CTL_FPS_FOCUS(a))
+			ctl_fps_begin(a);
 		return;
 	}
 	/* A box opens its list, shuts it, or swaps the other's for its own. */
