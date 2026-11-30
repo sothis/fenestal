@@ -87,6 +87,17 @@ jobs:
         steps:
             - name: Install packages
               run: |
+                  # The container's sources name archive.ubuntu.com, which
+                  # was unreachable from the hosted runners and from here on
+                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
+                  # images use, and carries every suite the image asks for.
+                  M=//azure.archive.ubuntu.com
+                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
+                         -e "s|//security.ubuntu.com|$M|g" \
+                         /etc/apt/sources.list \
+                         /etc/apt/sources.list.d/*.list \
+                         /etc/apt/sources.list.d/*.sources \
+                         2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates python3 xz-utils zstd curl
@@ -146,6 +157,17 @@ jobs:
         steps:
             - name: Install packages
               run: |
+                  # The container's sources name archive.ubuntu.com, which
+                  # was unreachable from the hosted runners and from here on
+                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
+                  # images use, and carries every suite the image asks for.
+                  M=//azure.archive.ubuntu.com
+                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
+                         -e "s|//security.ubuntu.com|$M|g" \
+                         /etc/apt/sources.list \
+                         /etc/apt/sources.list.d/*.list \
+                         /etc/apt/sources.list.d/*.sources \
+                         2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
@@ -182,6 +204,17 @@ jobs:
             # tree is a tarball, and build.sh skips the pack silently.
             - name: Install packages
               run: |
+                  # The container's sources name archive.ubuntu.com, which
+                  # was unreachable from the hosted runners and from here on
+                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
+                  # images use, and carries every suite the image asks for.
+                  M=//azure.archive.ubuntu.com
+                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
+                         -e "s|//security.ubuntu.com|$M|g" \
+                         /etc/apt/sources.list \
+                         /etc/apt/sources.list.d/*.list \
+                         /etc/apt/sources.list.d/*.sources \
+                         2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
@@ -239,6 +272,17 @@ jobs:
         steps:
             - name: Install packages
               run: |
+                  # The container's sources name archive.ubuntu.com, which
+                  # was unreachable from the hosted runners and from here on
+                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
+                  # images use, and carries every suite the image asks for.
+                  M=//azure.archive.ubuntu.com
+                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
+                         -e "s|//security.ubuntu.com|$M|g" \
+                         /etc/apt/sources.list \
+                         /etc/apt/sources.list.d/*.list \
+                         /etc/apt/sources.list.d/*.sources \
+                         2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
@@ -295,6 +339,17 @@ jobs:
         steps:
             - name: Install packages
               run: |
+                  # The container's sources name archive.ubuntu.com, which
+                  # was unreachable from the hosted runners and from here on
+                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
+                  # images use, and carries every suite the image asks for.
+                  M=//azure.archive.ubuntu.com
+                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
+                         -e "s|//security.ubuntu.com|$M|g" \
+                         /etc/apt/sources.list \
+                         /etc/apt/sources.list.d/*.list \
+                         /etc/apt/sources.list.d/*.sources \
+                         2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
@@ -370,6 +425,17 @@ jobs:
         steps:
             - name: Install packages
               run: |
+                  # The container's sources name archive.ubuntu.com, which
+                  # was unreachable from the hosted runners and from here on
+                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
+                  # images use, and carries every suite the image asks for.
+                  M=//azure.archive.ubuntu.com
+                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
+                         -e "s|//security.ubuntu.com|$M|g" \
+                         /etc/apt/sources.list \
+                         /etc/apt/sources.list.d/*.list \
+                         /etc/apt/sources.list.d/*.sources \
+                         2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
@@ -432,6 +498,17 @@ jobs:
         steps:
             - name: Install packages
               run: |
+                  # The container's sources name archive.ubuntu.com, which
+                  # was unreachable from the hosted runners and from here on
+                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
+                  # images use, and carries every suite the image asks for.
+                  M=//azure.archive.ubuntu.com
+                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
+                         -e "s|//security.ubuntu.com|$M|g" \
+                         /etc/apt/sources.list \
+                         /etc/apt/sources.list.d/*.list \
+                         /etc/apt/sources.list.d/*.sources \
+                         2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
@@ -507,6 +584,17 @@ jobs:
         steps:
             - name: Install packages
               run: |
+                  # The container's sources name archive.ubuntu.com, which
+                  # was unreachable from the hosted runners and from here on
+                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
+                  # images use, and carries every suite the image asks for.
+                  M=//azure.archive.ubuntu.com
+                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
+                         -e "s|//security.ubuntu.com|$M|g" \
+                         /etc/apt/sources.list \
+                         /etc/apt/sources.list.d/*.list \
+                         /etc/apt/sources.list.d/*.sources \
+                         2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
