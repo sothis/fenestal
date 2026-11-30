@@ -1609,8 +1609,10 @@ static bool output_named(Env *e, const char *name)
 	if (t && json_str_at(t, "output", &v) && v.p) {
 		char word[64];
 		size_t k = 0;
-		while (k < sizeof word - 1 && v.p[k] && v.p[k] != ' ')
-			word[k] = v.p[k], k++;
+		while (k < sizeof word - 1 && v.p[k] && v.p[k] != ' ') {
+			word[k] = v.p[k];
+			k++;
+		}
 		word[k] = '\0';
 		ok      = !strcmp(word, name);
 	}

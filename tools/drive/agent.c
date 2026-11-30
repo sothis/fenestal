@@ -471,7 +471,7 @@ Agent *agent_windows(const char *host, const char *script, char *why, size_t n)
 
 bool agent_run(Agent *a, const char *exe, const char *args,
 			   const char *const env[], int nenv, char *cmd, size_t cmdn,
-			   pid_t *relay, const char *log_path, long *pid)
+			   ProcId *relay, const char *log_path, long *pid)
 {
 	if (!a->windows)
 		return false;

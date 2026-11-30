@@ -58,6 +58,7 @@ void bare_root(const char *dest, char *out, size_t n)
 bool bare_home(const char *dest, char *out, size_t n)
 {
 	(void)dest;
+	(void)n;
 	out[0] = '\0';
 	return false;
 }
@@ -65,6 +66,7 @@ bool bare_home(const char *dest, char *out, size_t n)
 bool bare_line_env(const char *name, char *out, size_t n)
 {
 	(void)name;
+	(void)n;
 	if (out)
 		out[0] = '\0';
 	return false;

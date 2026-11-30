@@ -825,8 +825,10 @@ static bool x11_forward(Env *e, const char *dest)
 		while (*m == ' ' || *m == '\t')
 			m++;
 		size_t cn = 0;
-		while (cn < sizeof cookie - 1 && isxdigit((unsigned char)m[cn]))
-			cookie[cn] = m[cn], cn++;
+		while (cn < sizeof cookie - 1 && isxdigit((unsigned char)m[cn])) {
+			cookie[cn] = m[cn];
+			cn++;
+		}
 		cookie[cn] = '\0';
 	}
 	free(list);
@@ -1429,7 +1431,10 @@ bool env_rect_still(Env *e, int *x, int *y, unsigned *w, unsigned *h)
 			return false;
 		if (nx == lx && ny == ly && nw == lw && nh == lh)
 			break;
-		lx = nx, ly = ny, lw = nw, lh = nh;
+		lx = nx;
+		ly = ny;
+		lw = nw;
+		lh = nh;
 	}
 	if (x)
 		*x = lx;
@@ -1451,8 +1456,10 @@ bool env_work_area(Env *e, int *x, int *y, unsigned *w, unsigned *h)
 			sscanf(said, "ok %79s %d %d %d %d %d %d %d %d", name, &v[0],
 				   &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) != 9)
 			return false;
-		*x = v[4], *y = v[5];
-		*w = (unsigned)v[6], *h = (unsigned)v[7];
+		*x = v[4];
+		*y = v[5];
+		*w = (unsigned)v[6];
+		*h = (unsigned)v[7];
 		return true;
 	}
 	if (e->x11) {
@@ -1461,7 +1468,10 @@ bool env_work_area(Env *e, int *x, int *y, unsigned *w, unsigned *h)
 		/* No window manager publishes one; the screen is the work area. */
 		unsigned rw = 0, rh = 0;
 		if (x11q_root_size(e->x11, &rw, &rh)) {
-			*x = 0, *y = 0, *w = rw, *h = rh;
+			*x = 0;
+			*y = 0;
+			*w = rw;
+			*h = rh;
 			return true;
 		}
 	}
@@ -1530,7 +1540,10 @@ static int monitors_parse(const char *text, Mon *out, int max)
 		Mon *m = &out[n++];
 		snprintf(m->name, sizeof m->name, "%.63s", name);
 		m->primary = pri;
-		m->x = mx, m->y = my, m->w = mw, m->h = mh;
+		m->x = mx;
+		m->y = my;
+		m->w = mw;
+		m->h = mh;
 	}
 	free(copy);
 	return n;
@@ -1553,8 +1566,10 @@ int env_monitors(Env *e, Mon *out, int max)
 			Mon *m = &out[n++];
 			snprintf(m->name, sizeof m->name, "%.63s", name);
 			m->primary = pri != 0;
-			m->x = x, m->y = y;
-			m->w = (unsigned)w, m->h = (unsigned)h;
+			m->x = x;
+			m->y = y;
+			m->w = (unsigned)w;
+			m->h = (unsigned)h;
 			p += used;
 		}
 		return n;
@@ -1624,8 +1639,10 @@ bool env_monitor(Env *e, Mon *out)
 			return false;
 		snprintf(out->name, sizeof out->name, "%.63s", name);
 		out->primary = false;
-		out->x = v[0], out->y = v[1];
-		out->w = (unsigned)v[2], out->h = (unsigned)v[3];
+		out->x = v[0];
+		out->y = v[1];
+		out->w = (unsigned)v[2];
+		out->h = (unsigned)v[3];
 		return true;
 	}
 	Mon mons[16];
@@ -1681,7 +1698,10 @@ bool env_root_box(Env *e, int *x, int *y, int *w, int *h)
 		if (mons[i].y + (int)mons[i].h > y1)
 			y1 = mons[i].y + (int)mons[i].h;
 	}
-	*x = x0, *y = y0, *w = x1 - x0, *h = y1 - y0;
+	*x = x0;
+	*y = y0;
+	*w = x1 - x0;
+	*h = y1 - y0;
 	return true;
 }
 

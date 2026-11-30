@@ -54,7 +54,7 @@ bool agent_ask(Agent *a, char *said, size_t n, const char *fmt, ...)
  * `log_path` as `relay`, and the program's pid there. */
 bool agent_run(Agent *a, const char *exe, const char *args,
 			   const char *const env[], int nenv, char *cmd, size_t cmdn,
-			   pid_t *relay, const char *log_path, long *pid);
+			   ProcId *relay, const char *log_path, long *pid);
 
 /* The pointer, the buttons and the keys: evdev codes, as the harness names
  * them, mapped to what each desktop takes. */
