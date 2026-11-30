@@ -371,9 +371,9 @@ endmacro()
 #                export costs nothing unless referenced.
 #
 # FNL_HOST_INCLUDE is where the host's headers are looked for: /usr/include
-# on a Linux build machine.
-# A Mac has none there, so a Mac building the macOS tree names a copy of a
-# Linux machine's (.github/workflows/ci.yml does).
+# on a Linux build machine. A Mac has none there, so a Mac building the
+# macOS tree names the ones it fetched -- Homebrew's vulkan-headers in
+# .github/workflows/ci.yml.
 set(FNL_HOST_INCLUDE /usr/include CACHE PATH
     "The build machine's headers, for a cross tree's Vulkan ones")
 if(NOT vulkan IN_LIST FNL_RENDERERS)
@@ -1187,6 +1187,20 @@ if(NOT FNL_FONT_FROM)
             VERBATIM)
         list(APPEND FNL_GEN_FILES ${FNL_GEN_DIR}/font_verified.stamp)
     endif()
+endif()
+
+# The bake and nothing else, for build.sh's `bake` and for a cross tree that
+# lends itself one: a host configure builds just these outputs, so no tree
+# waits on a full build of another target for the baked font. A borrowing
+# tree has nothing to bake.
+if(FNL_FONT_FROM)
+    add_custom_target(fenestal_bake)
+else()
+    set(_bake_deps ${FNL_FONT_HDRS} ${FNL_FONT_BINS} ${FNL_FONT_STUB})
+    if(FNL_VERIFY_FONT)
+        list(APPEND _bake_deps ${FNL_GEN_DIR}/font_verified.stamp)
+    endif()
+    add_custom_target(fenestal_bake DEPENDS ${_bake_deps})
 endif()
 
 # verifykeymap and the fuzz harnesses below run the library's own code on

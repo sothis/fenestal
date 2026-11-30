@@ -7,12 +7,21 @@
 # attaches what the build made to a GitHub Release. The weekly run, and one
 # asked for by hand, builds the checker trees as well -- clang, asan, tsan,
 # analyzer and gc for Linux, ARM Linux and both Windows trees, and gc for
-# the Mac; a push to a branch builds the release trees alone.
-# They are compiled and never run. The run's artifacts are the commented
-# source zip and an archive of what each target made (.github/stage.sh). A
-# build that succeeds has run verifyfont, verifykeymap, the fuzz replay,
-# the ABI comparison, the layering, the tables and the API reference's
-# caller check, so a green Linux build is those as well.
+# the Mac; a push to a branch builds the release trees alone. They are
+# compiled and never run. The run's artifacts are the commented source zip
+# and an archive of what each target made (.github/stage.sh). A build that
+# succeeds has run verifyfont, verifykeymap, the fuzz replay, the ABI
+# comparison, the layering, the tables and the API reference's caller check,
+# so a green Linux build is those as well.
+#
+# Every target is a job of its own, so the trees build in parallel and one
+# target's failure stops no other. Two small jobs feed them, and neither
+# builds a target: `fetch` downloads the MSVC CRT and SDK, the FreeBSD
+# sysroot and dxc once for the run, and `bake` runs tools/mkfont and
+# verifyfont on the host into build/bake/generated. The baked font is the
+# same bytes for every target, so every tree that cannot bake its own --
+# every cross tree, and a checker tree with no release tree beside it --
+# takes that one instead, and no tree waits on another target's build.
 #
 # What it cannot run: a program. There is no display or GPU here, and the
 # harness (tools/drive/) drives desktops and machines of its own; a change in
@@ -27,15 +36,14 @@
 # tree's ABI layouts against its baseline runs only in a native build: the
 # Direct3D 12 layout baselines (tools/abi/fenestal-1-d3d12*.abi) are not
 # compared by CI, and a native win64-msvc build on Windows is what checks
-# them. Linux runs
-# in Ubuntu 26.04, the release the tree is developed on, so gcc's warnings
-# are the ones a developer sees. Only the macOS tree needs a runner that is
-# not Linux: Apple's SDK is licensed to Apple's machines, so it is never
-# copied to Linux here, where a cache or an artifact would hand it to
-# anyone. It is still the cross build, clang-21 and ld64.lld, both
-# processors' slices joined by lipo, with what a Linux machine supplies to
-# it -- the baked font and the Vulkan headers -- handed over from the Linux
-# job.
+# them. Linux runs in Ubuntu 26.04, the release the tree is developed on,
+# so gcc's warnings are the ones a developer sees. Only the macOS tree needs
+# a runner that is not Linux: Apple's SDK is licensed to Apple's machines,
+# so it is never copied to Linux here, where a cache or an artifact would
+# hand it to anyone. It is still the cross build, clang-21 and ld64.lld,
+# both processors' slices joined by lipo, with what a Linux machine
+# supplies to it -- the baked font, handed over as an artifact -- and the
+# Vulkan headers from Homebrew on the Mac.
 #
 # Actions are pinned by commit, the tag above each.
 
@@ -47,78 +55,43 @@ on:
         tags: ['v*']
     pull_request:
     workflow_dispatch:
-    # Mondays at 04:00 UTC: the checker trees, which a push skips.
+    # Mondays at 04:00 UTC: the checker trees, which a branch push skips.
     schedule:
         - cron: '0 4 * * 1'
 
 permissions:
     contents: read
 
-env:
-    # The cache entry the Linux job hands the macOS job, this run's alone
-    # and not this attempt's: a runner-shortage retry re-runs only the jobs
-    # that lost their runner, so a key with the attempt in it could never
-    # restore what the Linux job saved in the attempt before.
-    MACOS_INPUTS: macos-inputs-${{ github.run_id }}
-
 concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-    # One job for every release tree a Linux machine builds -- the two
-    # Windows ones and FreeBSD as well as its own, by the cross compiles it
-    # runs by hand; their checkers are the job below. The cross trees borrow
-    # the Linux tree's baked font, which build.sh lends only when its files
-    # are newer than their sources and its check newer than the bake.
-    linux:
-        name: linux, win64, win64-msvc, linux-arm64, freebsd
+    # The toolchains every cross tree draws on -- the MSVC CRT and SDK
+    # (tools/msvc_sdk.py), the FreeBSD sysroot and its packages
+    # (tools/freebsd_sysroot.py) and Microsoft's dxc (tools/dxc.py) --
+    # downloaded once for the run and handed on through the cache. The key
+    # is the tools' pins, so a pin change is a new cache and never a stale
+    # SDK. The tools skip what is already there, so a warm cache costs this
+    # job seconds.
+    fetch:
+        name: fetch
         runs-on: ubuntu-latest
-        timeout-minutes: 150
+        timeout-minutes: 30
         container:
             image: ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
-        # The macOS job wants the bake, and not the cross trees' passing.
         outputs:
-            bake: ${{ steps.linux.outcome }}
+            key: fenestal-fetched-${{ steps.pins.outputs.key }}
         steps:
-            # What every Linux tree needs (README *Building*), the two gcc
-            # cross compilers, LLVM 21 for the clang-cl and FreeBSD cross
-            # trees, and git, which mkdist.py reads the file list from:
-            # checked out without it, the tree is a tarball, and build.sh
-            # skips the pack silently.
             - name: Install packages
               run: |
                   apt-get update -q
                   apt-get install -qy \
-                      git ca-certificates cmake make gcc g++ pkgconf \
-                      python3 linux-libc-dev libvulkan-dev \
-                      libwayland-dev libwayland-bin libxcb1-dev \
-                      libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      xz-utils zstd curl binutils-mingw-w64-x86-64 \
-                      gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-                      clang-21 lld-21 llvm-21
-            # mingw-w64's Ubuntu packaging is built for msvcrt, and the tree
-            # links the Universal CRT. llvm-mingw's UCRT release is the cross
-            # compiler the win64 tree takes; build.sh refuses any other.
-            - name: Install llvm-mingw's UCRT toolchain
-              run: |
-                  url=https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
-                  sha=e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701
-                  curl -fsSL "$url" -o /tmp/llvm-mingw.tar.xz
-                  echo "$sha  /tmp/llvm-mingw.tar.xz" | sha256sum -c -
-                  mkdir -p /opt/llvm-mingw
-                  tar -xJf /tmp/llvm-mingw.tar.xz -C /opt/llvm-mingw \
-                      --strip-components=1
-                  echo "FNL_MINGW_PREFIX=/opt/llvm-mingw/bin/x86_64-w64-mingw32-" >> "$GITHUB_ENV"
+                      git ca-certificates python3 xz-utils zstd curl
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-            # The MSVC CRT and SDK, the FreeBSD sysroot and dxc are fetched
-            # once into ~/.local/state by the tools the trees' toolchain
-            # files name, and what was fetched is kept: the key is the
-            # tools' pins, so a pin change is a new cache and never a stale
-            # SDK, and the checkers job restores what this job saved.
             - name: The fetches' pins
               id: pins
               run: |
@@ -143,7 +116,78 @@ jobs:
                       ~/.local/state/fenestal/msvc-sdk
                       ~/.local/state/fenestal/freebsd-sysroot
                       ~/.local/state/fenestal/dxc
-                  key: fenestal-fetched-${{ steps.pins.outputs.key }}
+                  key: ${{ steps.pins.outputs.key }}
+            - name: Fetch what the cache missed
+              run: |
+                  python3 - <<'EOF'
+                  import sys
+                  sys.path.insert(0, "tools")
+                  import dxc, freebsd_sysroot, msvc_sdk
+                  for tool in (dxc, freebsd_sysroot, msvc_sdk):
+                      if not tool.ready():
+                          tool.fetch()
+                      print("%s ready" % tool.__name__, flush=True)
+                  EOF
+
+    # The baked font and nothing else. tools/mkfont links FreeType and runs
+    # during the build, so a cross build cannot make it, and the bytes are
+    # the same for every target: this is the bake every other job takes.
+    # Linux bakes its own inside its release build, needing none of this.
+    bake:
+        name: bake
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        container:
+            image: ubuntu:26.04
+        env:
+            DEBIAN_FRONTEND: noninteractive
+        steps:
+            - name: Install packages
+              run: |
+                  apt-get update -q
+                  apt-get install -qy \
+                      git ca-certificates cmake make gcc g++ pkgconf \
+                      python3 linux-libc-dev libvulkan-dev \
+                      libwayland-dev libwayland-bin libxcb1-dev \
+                      libfreetype-dev glslang-tools spirv-cross xkb-data
+            # v7.0.1
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+            - name: The bake
+              run: |
+                  git config --global --add safe.directory "$GITHUB_WORKSPACE"
+                  ./build.sh bake
+            - name: Keep the bake
+              # v7.0.2
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                  name: font-bake
+                  path: build/bake/generated
+                  if-no-files-found: error
+
+    # The Linux tree is where the source checks run and the zips are packed;
+    # it bakes its own font as every native tree does.
+    linux:
+        name: linux
+        runs-on: ubuntu-latest
+        timeout-minutes: 90
+        container:
+            image: ubuntu:26.04
+        env:
+            DEBIAN_FRONTEND: noninteractive
+        steps:
+            # What every Linux tree needs (README *Building*) and git, which
+            # mkdist.py reads the file list from: checked out without it, the
+            # tree is a tarball, and build.sh skips the pack silently.
+            - name: Install packages
+              run: |
+                  apt-get update -q
+                  apt-get install -qy \
+                      git ca-certificates cmake make gcc g++ pkgconf \
+                      python3 linux-libc-dev libvulkan-dev \
+                      libwayland-dev libwayland-bin libxcb1-dev \
+                      libfreetype-dev glslang-tools spirv-cross xkb-data
+            # v7.0.1
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             # The checkout is the runner's user's and the container runs as
             # root, so git calls it dubious and answers nothing -- and
             # build.sh, finding no checkout, skips the pack as silently as
@@ -163,6 +207,7 @@ jobs:
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
+                  name: linux-archive
                   path: ${{ steps.linux.outputs.archive }}
                   archive: false
                   if-no-files-found: error
@@ -173,102 +218,262 @@ jobs:
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
+                  name: source-archive
                   path: ${{ steps.source.outputs.archive }}
                   archive: false
                   if-no-files-found: error
-            # The four files a cross tree takes from the bake, and the stamp
-            # build.sh reads as verifyfont's pass; the Vulkan headers the
-            # macOS tree finds in /usr/include on Linux, which a Mac has
-            # none of (FNL_HOST_INCLUDE); and what every target's archive
-            # holds, whose API reference the Mac does not make.
-            - name: Gather the macOS tree's inputs
+
+    linux-arm64:
+        name: linux-arm64
+        needs: [bake]
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+        container:
+            image: ubuntu:26.04
+        env:
+            DEBIAN_FRONTEND: noninteractive
+            FNL_NO_DIST: 1
+        steps:
+            - name: Install packages
               run: |
-                  g=build/linux/release/generated
-                  mkdir -p mac/font mac/include
-                  cp $g/font_data.h $g/font_metrics.h $g/font_atlas.bin \
-                     $g/font_cells.bin $g/font_verified.stamp mac/font/
-                  cp -R /usr/include/vulkan /usr/include/vk_video \
-                     mac/include/
-                  cp -R stage/common mac/common
-            # The Mac restores them through the cache: the key is this run's
-            # alone, and zstd above is what makes the entry the Mac's to
-            # restore, the compression being part of a cache's version and
-            # the Mac's tar having zstd.
-            - name: Hand them to the macOS job
-              # v6.1.0
-              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+                  apt-get update -q
+                  apt-get install -qy \
+                      git ca-certificates cmake make gcc g++ pkgconf \
+                      python3 linux-libc-dev libvulkan-dev \
+                      libwayland-dev libwayland-bin libxcb1-dev \
+                      libfreetype-dev glslang-tools spirv-cross xkb-data \
+                      gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+            # v7.0.1
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+            - name: Take the bake
+              # v8.0.2
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
               with:
-                  path: mac
-                  key: ${{ env.MACOS_INPUTS }}
-            # Each cross tree after the Linux one, and the second whether or
-            # not the first passed: they find different things.
-            - name: win64 release
-              id: win64
-              if: ${{ !cancelled() && steps.linux.outcome == 'success' }}
-              # The checkout's source checks and zips are the linux release
-              # step's, on this same checkout.
-              env:
-                  FNL_NO_DIST: 1
+                  name: font-bake
+                  path: build/bake/generated
+            # The files keep the bake job's times, older than this checkout,
+            # and build.sh lends a bake only when its files are newer than
+            # their sources and verifyfont's stamp newer than the bake, so
+            # the two are dated again in that order.
+            - name: Date the bake
               run: |
-                  ./build.sh win64 release
-                  .github/stage.sh win64
-            - name: Keep the win64 archive
-              if: ${{ !cancelled() && steps.win64.outcome == 'success' }}
-              # v7.0.2
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-              with:
-                  path: ${{ steps.win64.outputs.archive }}
-                  archive: false
-                  if-no-files-found: error
+                  touch build/bake/generated/font_atlas.bin
+                  sleep 1
+                  touch build/bake/generated/font_verified.stamp
+            - name: The API reference and the common files
+              run: |
+                  python3 tools/mkapidoc.py --quiet
+                  .github/stage.sh common
             - name: linux-arm64 release
               id: arm64
-              if: ${{ !cancelled() && steps.linux.outcome == 'success' }}
-              env:
-                  FNL_NO_DIST: 1
               run: |
+                  git config --global --add safe.directory "$GITHUB_WORKSPACE"
                   ./build.sh linux-arm64 release
                   .github/stage.sh linux-arm64
             - name: Keep the linux-arm64 archive
-              if: ${{ !cancelled() && steps.arm64.outcome == 'success' }}
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
+                  name: linux-arm64-archive
                   path: ${{ steps.arm64.outputs.archive }}
                   archive: false
                   if-no-files-found: error
-            # The two Windows trees and FreeBSD are cross-compiled here, as
-            # they are by hand: clang-cl against the fetched MSVC CRT and
-            # SDK, and clang-21 and lld against the fetched FreeBSD sysroot.
-            # Each borrows the Linux bake like win64 and linux-arm64.
+
+    win64:
+        name: win64
+        needs: [fetch, bake]
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+        container:
+            image: ubuntu:26.04
+        env:
+            DEBIAN_FRONTEND: noninteractive
+            FNL_NO_DIST: 1
+        steps:
+            - name: Install packages
+              run: |
+                  apt-get update -q
+                  apt-get install -qy \
+                      git ca-certificates cmake make gcc g++ pkgconf \
+                      python3 linux-libc-dev libvulkan-dev \
+                      libwayland-dev libwayland-bin libxcb1-dev \
+                      libfreetype-dev glslang-tools spirv-cross xkb-data \
+                      xz-utils curl binutils-mingw-w64-x86-64
+            # mingw-w64's Ubuntu packaging is built for msvcrt, and the tree
+            # links the Universal CRT. llvm-mingw's UCRT release is the cross
+            # compiler the win64 tree takes; build.sh refuses any other.
+            - name: Install llvm-mingw's UCRT toolchain
+              run: |
+                  url=https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
+                  sha=e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701
+                  curl -fsSL "$url" -o /tmp/llvm-mingw.tar.xz
+                  echo "$sha  /tmp/llvm-mingw.tar.xz" | sha256sum -c -
+                  mkdir -p /opt/llvm-mingw
+                  tar -xJf /tmp/llvm-mingw.tar.xz -C /opt/llvm-mingw \
+                      --strip-components=1
+                  echo "FNL_MINGW_PREFIX=/opt/llvm-mingw/bin/x86_64-w64-mingw32-" >> "$GITHUB_ENV"
+            # v7.0.1
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+            - name: Take the fetched toolchains
+              # v6.1.0
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              with:
+                  path: |
+                      ~/.local/state/fenestal/msvc-sdk
+                      ~/.local/state/fenestal/freebsd-sysroot
+                      ~/.local/state/fenestal/dxc
+                  key: ${{ needs.fetch.outputs.key }}
+                  fail-on-cache-miss: true
+            - name: Take the bake
+              # v8.0.2
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+              with:
+                  name: font-bake
+                  path: build/bake/generated
+            - name: Date the bake
+              run: |
+                  touch build/bake/generated/font_atlas.bin
+                  sleep 1
+                  touch build/bake/generated/font_verified.stamp
+            - name: The API reference and the common files
+              run: |
+                  python3 tools/mkapidoc.py --quiet
+                  .github/stage.sh common
+            - name: win64 release
+              id: win64
+              run: |
+                  git config --global --add safe.directory "$GITHUB_WORKSPACE"
+                  ./build.sh win64 release
+                  .github/stage.sh win64
+            - name: Keep the win64 archive
+              # v7.0.2
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                  name: win64-archive
+                  path: ${{ steps.win64.outputs.archive }}
+                  archive: false
+                  if-no-files-found: error
+
+    win64-msvc:
+        name: win64-msvc
+        needs: [fetch, bake]
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+        container:
+            image: ubuntu:26.04
+        env:
+            DEBIAN_FRONTEND: noninteractive
+            FNL_NO_DIST: 1
+        steps:
+            - name: Install packages
+              run: |
+                  apt-get update -q
+                  apt-get install -qy \
+                      git ca-certificates cmake make gcc g++ pkgconf \
+                      python3 linux-libc-dev libvulkan-dev \
+                      libwayland-dev libwayland-bin libxcb1-dev \
+                      libfreetype-dev glslang-tools spirv-cross xkb-data \
+                      clang-21 lld-21 llvm-21
+            # v7.0.1
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+            - name: Take the fetched toolchains
+              # v6.1.0
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              with:
+                  path: |
+                      ~/.local/state/fenestal/msvc-sdk
+                      ~/.local/state/fenestal/freebsd-sysroot
+                      ~/.local/state/fenestal/dxc
+                  key: ${{ needs.fetch.outputs.key }}
+                  fail-on-cache-miss: true
+            - name: Take the bake
+              # v8.0.2
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+              with:
+                  name: font-bake
+                  path: build/bake/generated
+            - name: Date the bake
+              run: |
+                  touch build/bake/generated/font_atlas.bin
+                  sleep 1
+                  touch build/bake/generated/font_verified.stamp
+            - name: The API reference and the common files
+              run: |
+                  python3 tools/mkapidoc.py --quiet
+                  .github/stage.sh common
             - name: win64-msvc release
               id: msvc
-              if: ${{ !cancelled() && steps.linux.outcome == 'success' }}
-              env:
-                  FNL_NO_DIST: 1
               run: |
+                  git config --global --add safe.directory "$GITHUB_WORKSPACE"
                   ./build.sh win64-msvc release
                   .github/stage.sh win64-msvc
             - name: Keep the win64-msvc archive
-              if: ${{ !cancelled() && steps.msvc.outcome == 'success' }}
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
+                  name: win64-msvc-archive
                   path: ${{ steps.msvc.outputs.archive }}
                   archive: false
                   if-no-files-found: error
+
+    freebsd:
+        name: freebsd
+        needs: [fetch, bake]
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+        container:
+            image: ubuntu:26.04
+        env:
+            DEBIAN_FRONTEND: noninteractive
+            FNL_NO_DIST: 1
+        steps:
+            - name: Install packages
+              run: |
+                  apt-get update -q
+                  apt-get install -qy \
+                      git ca-certificates cmake make gcc g++ pkgconf \
+                      python3 linux-libc-dev libvulkan-dev \
+                      libwayland-dev libwayland-bin libxcb1-dev \
+                      libfreetype-dev glslang-tools spirv-cross xkb-data \
+                      clang-21 lld-21 llvm-21
+            # v7.0.1
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+            - name: Take the fetched toolchains
+              # v6.1.0
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              with:
+                  path: |
+                      ~/.local/state/fenestal/msvc-sdk
+                      ~/.local/state/fenestal/freebsd-sysroot
+                      ~/.local/state/fenestal/dxc
+                  key: ${{ needs.fetch.outputs.key }}
+                  fail-on-cache-miss: true
+            - name: Take the bake
+              # v8.0.2
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+              with:
+                  name: font-bake
+                  path: build/bake/generated
+            - name: Date the bake
+              run: |
+                  touch build/bake/generated/font_atlas.bin
+                  sleep 1
+                  touch build/bake/generated/font_verified.stamp
+            - name: The API reference and the common files
+              run: |
+                  python3 tools/mkapidoc.py --quiet
+                  .github/stage.sh common
             - name: freebsd release
               id: freebsd
-              if: ${{ !cancelled() && steps.linux.outcome == 'success' }}
-              env:
-                  FNL_NO_DIST: 1
               run: |
+                  git config --global --add safe.directory "$GITHUB_WORKSPACE"
                   ./build.sh freebsd release
                   .github/stage.sh freebsd
             - name: Keep the freebsd archive
-              if: ${{ !cancelled() && steps.freebsd.outcome == 'success' }}
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
+                  name: freebsd-archive
                   path: ${{ steps.freebsd.outputs.archive }}
                   archive: false
                   if-no-files-found: error
@@ -276,18 +481,16 @@ jobs:
     # The checker trees, which a push to a branch does not build: the weekly
     # run, one asked for by hand, and a v* tag do -- the tag's before the
     # release job, which waits on this one. They have a job and a container
-    # of their own:
-    # TSan's shadow cannot share the runner's ASLR layout, and it disables
-    # ASLR itself with personality(), which the default seccomp profile
-    # refuses -- so this job's container is the one unconfined, and no
-    # push's. The bake and the fetched toolchains come from the Linux job's
-    # caches, as the Mac's inputs do.
+    # of their own: TSan's shadow cannot share the runner's ASLR layout, and
+    # it disables ASLR itself with personality(), which the default seccomp
+    # profile refuses -- so this job's container is the one unconfined, and
+    # no push's. The bake and the fetched toolchains come from the jobs
+    # above.
     checkers:
         name: checkers
-        needs: linux
+        needs: [fetch, bake]
         if: >-
             ${{ !cancelled() &&
-                needs.linux.result == 'success' &&
                 (github.event_name == 'schedule' ||
                  github.event_name == 'workflow_dispatch' ||
                  startsWith(github.ref, 'refs/tags/v')) }}
@@ -310,7 +513,7 @@ jobs:
                       xz-utils zstd clang-21 curl binutils-mingw-w64-x86-64 \
                       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
                       lld-21 llvm-21
-            # The win64 checker trees need the same UCRT compiler the Linux
+            # The win64 checker trees need the same UCRT compiler the win64
             # job builds the release tree with; see that job's step.
             - name: Install llvm-mingw's UCRT toolchain
               run: |
@@ -324,56 +527,34 @@ jobs:
                   echo "FNL_MINGW_PREFIX=/opt/llvm-mingw/bin/x86_64-w64-mingw32-" >> "$GITHUB_ENV"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-            # What the Linux job fetched, by the same pins, for the two
+            # What the fetch job downloaded, by the same pins, for the two
             # cross trees whose checkers are here.
-            - name: The fetches' pins
-              id: pins
-              run: |
-                  key=$(python3 - <<'EOF'
-                  import sys
-                  sys.path.insert(0, "tools")
-                  import dxc, freebsd_sysroot, msvc_sdk
-                  print(msvc_sdk.VERSION, msvc_sdk.SHA256,
-                        msvc_sdk.MANIFEST,
-                        freebsd_sysroot.VERSION,
-                        freebsd_sysroot.BASE_SHA256,
-                        freebsd_sysroot.INDEX_SHA256, dxc.VERSION, dxc.SHA256)
-                  EOF
-                  )
-                  echo "key=$(printf '%s' "$key" | sha256sum | cut -c1-16)" \
-                      >> "$GITHUB_OUTPUT"
-            - name: The fetched toolchains
+            - name: Take the fetched toolchains
               # v6.1.0
-              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
               with:
                   path: |
                       ~/.local/state/fenestal/msvc-sdk
                       ~/.local/state/fenestal/freebsd-sysroot
                       ~/.local/state/fenestal/dxc
-                  key: fenestal-fetched-${{ steps.pins.outputs.key }}
-            # The font tools run during the build and a cross or checker
-            # tree takes the host's bake rather than making one; the Linux
-            # job saved it with verifyfont's pass, which a lender needs.
-            - name: Take the Linux job's font
-              # v6.1.0
-              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-              with:
-                  path: mac
-                  key: ${{ env.MACOS_INPUTS }}
+                  key: ${{ needs.fetch.outputs.key }}
                   fail-on-cache-miss: true
-            - name: Place the font
+            - name: Take the bake
+              # v8.0.2
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+              with:
+                  name: font-bake
+                  path: build/bake/generated
+            - name: Date the bake
               run: |
-                  g=build/linux/release/generated
-                  mkdir -p $g
-                  cp mac/font/* $g/
-                  touch $g/font_atlas.bin
+                  touch build/bake/generated/font_atlas.bin
                   sleep 1
-                  touch $g/font_verified.stamp
+                  touch build/bake/generated/font_verified.stamp
             # Every variant the target takes. Each is a build with its
             # in-build checks, and none is run -- there is no desktop here.
+            # The source checks and the zips are the checkout's, and the
+            # Linux job has run them: no tree here packs them again.
             - name: Checker trees
-              # The source checks and the zips are the checkout's, and the
-              # Linux job has run them: no tree here packs them again.
               env:
                   FNL_NO_DIST: 1
               run: |
@@ -403,7 +584,7 @@ jobs:
                   done
                   # The cross trees whose release trees the Linux job makes:
                   # their gc is here. They take the MSVC SDK and the FreeBSD
-                  # sysroot the cache step put back.
+                  # sysroot from the cache.
                   for t in win64-msvc freebsd; do
                       echo "::group::$t gc"
                       ./build.sh $t gc
@@ -412,8 +593,7 @@ jobs:
 
     macos:
         name: macos
-        needs: linux
-        if: ${{ !cancelled() && needs.linux.outputs.bake == 'success' }}
+        needs: [bake]
         runs-on: macos-26
         timeout-minutes: 45
         env:
@@ -423,15 +603,33 @@ jobs:
         steps:
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+            - name: Take the bake
+              # v8.0.2
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+              with:
+                  name: font-bake
+                  path: build/bake/generated
+            # The files keep the bake job's times, older than this checkout,
+            # and build.sh lends a bake only when its files are newer than
+            # their sources and verifyfont's stamp newer than the bake, so
+            # the two are dated again in that order; the bake job's build
+            # passed verifyfont, or it would have kept nothing.
+            - name: Date the bake
+              run: |
+                  touch build/bake/generated/font_atlas.bin
+                  sleep 1
+                  touch build/bake/generated/font_verified.stamp
             # clang-21, as on Linux, by FNL_CLANG; LLVM's tools and lld on
             # PATH, where the toolchain file looks for them by name. llvm@21
             # comes in as lld@21's dependency and is not named: named, it is
             # installed on request, and Homebrew then warns that it left it
             # unlinked beside the image's llvm@20 -- a link nothing here
-            # uses, since every path is brew --prefix's.
-            - name: Install LLVM 21 and the shader tools
+            # uses, since every path is brew --prefix's. The Vulkan headers
+            # come from Homebrew: a Linux runner would supply the ones the
+            # Mac lacks, and a Mac job fetches its own.
+            - name: Install LLVM 21, the shader tools and the Vulkan headers
               run: |
-                  brew install lld@21 glslang spirv-cross
+                  brew install lld@21 glslang spirv-cross vulkan-headers
                   echo "$(brew --prefix llvm@21)/bin" >> "$GITHUB_PATH"
                   echo "$(brew --prefix lld@21)/bin" >> "$GITHUB_PATH"
                   echo "FNL_CLANG=$(brew --prefix llvm@21)/bin/clang" \
@@ -464,39 +662,21 @@ jobs:
                   print("macOS SDK %s: %s" % (macos_sdk.VERSION,
                                               found[macos_sdk.VERSION]))
                   EOF
-            - name: Take the Linux job's font, headers and common files
-              # v6.1.0
-              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-              with:
-                  path: mac
-                  key: ${{ env.MACOS_INPUTS }}
-                  fail-on-cache-miss: true
-            # Where build.sh looks for the bake. The files keep the Linux
-            # job's times, older than this checkout, and build.sh lends a
-            # bake only when it is newer than its sources and verifyfont's
-            # stamp newer than it, so the two are dated again in that order;
-            # the Linux job's build passed verifyfont, or it would have
-            # saved nothing.
-            - name: Place the font and the common files
+            # What every target's archive holds. The Mac makes its own: the
+            # API reference is Python over the headers and the same bytes
+            # everywhere, and the source checks are the Linux job's.
+            - name: The API reference and the common files
               run: |
-                  g=build/linux/release/generated
-                  mkdir -p $g
-                  cp mac/font/* $g/
-                  touch $g/font_atlas.bin
-                  sleep 1
-                  touch $g/font_verified.stamp
-                  mkdir -p stage
-                  cp -R mac/common stage/common
+                  python3 tools/mkapidoc.py --quiet
+                  .github/stage.sh common
             # Both processors' slices and the universal tree they join, in
             # one target: build.sh makes the archive of universal binaries
             # and app bundles (.github/stage.sh).
             - name: macos release
               id: macos
               run: |
-                  inc="$PWD/mac/include"
+                  inc="$(brew --prefix vulkan-headers)/include"
                   echo "::group::macos release"
-                  # Homebrew's opt has no version or prefix in its name,
-                  # which the toolchain file does not take on its own.
                   ./build.sh macos release "-DFNL_HOST_INCLUDE=$inc" \
                       "-DFNL_VULKAN_INCLUDE_DIR=$inc" \
                       "-DFNL_LLVM_OPT=$(brew --prefix llvm@21)/bin/opt"
@@ -511,7 +691,7 @@ jobs:
             # check.cmake's rules after; the version is the project's major.
             - name: ABI layout on macOS
               run: |
-                  inc="$PWD/mac/include"
+                  inc="$(brew --prefix vulkan-headers)/include"
                   major=$(sed -n 's/^#define FNL_VERSION_MAJOR //p' \
                       include/fenestal/fenestal.h)
                   cc -std=c11 -I include -I "$inc" -DFNL_ABI_VULKAN \
@@ -524,6 +704,7 @@ jobs:
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
+                  name: macos-archive
                   path: ${{ steps.macos.outputs.archive }}
                   archive: false
                   if-no-files-found: error
@@ -535,7 +716,7 @@ jobs:
                       github.event_name == 'workflow_dispatch' ||
                       startsWith(github.ref, 'refs/tags/v') }}
               run: |
-                  inc="$PWD/mac/include"
+                  inc="$(brew --prefix vulkan-headers)/include"
                   echo "::group::macos gc"
                   ./build.sh macos gc "-DFNL_HOST_INCLUDE=$inc" \
                       "-DFNL_VULKAN_INCLUDE_DIR=$inc" \
@@ -559,10 +740,13 @@ jobs:
     # which a reader downloads without signing in and which does not expire
     # as a run's artifacts do. The assets are named for the tag, not the
     # commit, and the notes are CHANGELOG.md's section for it. A tag with no
-    # section falls back to GitHub's generated notes.
+    # section falls back to GitHub's generated notes. The bake is not a
+    # release asset, and the `-archive` pattern leaves it out.
     release:
         name: publish
-        needs: [linux, macos, ruff, checkers]
+        needs:
+            [linux, linux-arm64, win64, win64-msvc, freebsd, macos, ruff,
+             checkers]
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         runs-on: ubuntu-latest
         timeout-minutes: 10
@@ -582,6 +766,7 @@ jobs:
               uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
               with:
                   path: dist
+                  pattern: '*-archive'
                   merge-multiple: true
                   skip-decompress: true
             - name: Publish the release
@@ -638,7 +823,9 @@ jobs:
         # `workflow_run` because that trigger fires for every completed run,
         # and when the retry job's `if` then skips it GitHub still creates the
         # run and lists it as skipped.
-        needs: [linux, checkers, macos, ruff, release]
+        needs:
+            [fetch, bake, linux, linux-arm64, win64, win64-msvc, freebsd,
+             checkers, macos, ruff, release]
         # A real failure is handed over too; the retry workflow tells it apart
         # and leaves the run alone. A cancelled job is the shortage's own
         # signature; `!cancelled()` keeps out a run superseded by a newer

@@ -103,9 +103,9 @@ beats one the script chose. A bare `./build.sh` sweeps every tree this host
 can build -- on Linux every cross tree, the two Windows ones, `freebsd`
 and the macOS tree; `freebsd` on FreeBSD; the two Windows trees on
 Windows; the macOS tree on a Mac -- host target
-first and `release` first within it. The cross tree borrows the host release
-tree's baked atlases, so that order is what keeps the sweep self-sufficient;
-a target whose compiler is not installed is skipped with one line. It stops
+first and `release` first within it. A cross tree takes the shared bake under
+`build/bake` -- or makes one -- so no target waits on another's build; a
+target whose compiler is not installed is skipped with one line. It stops
 at the first failure. A build that succeeds is followed by
 `tools/check-layering.py`, once for a sweep, and a reference that crosses the
 layers fails the script with the trees already built. From clean, the
@@ -162,7 +162,8 @@ The hardened build is what both columns ran.
 **A checker tree borrows its own target's release bake when it can.**
 `tools/mkfont`'s output is the same bytes in every native tree, so `build.sh`
 hands a `clang`, `asan`, `tsan` or `gc` tree the release tree's `generated/`
-through `FNL_FONT_DIR` — when all four baked files are there and nothing the
+through `FNL_FONT_DIR` -- or, with no release tree there, the shared bake
+under `build/bake` -- when all four baked files are there and nothing the
 bake reads (`tools/mkfont.c`, `tools/font_charset.h`, `tools/font_codec.h`,
 `tools/font_raster.h`, the fonts) is newer than they are. A stale lender
 would hand over an old atlas under new sources, so the answer then is no and
@@ -172,6 +173,13 @@ where `-fanalyzer` reads `mkfont.c` and `verifyfont.c`. `verifyfont` runs only
 where the bake ran; a borrowed bake was checked by the tree that lent it.
 `FNL_FONT_DIR` lends the font and nothing else, so `verifykeymap` still builds
 and runs in every native tree.
+
+**The bake is a target of its own.** `./build.sh bake` configures a host
+tree under `build/bake` and builds `fenestal_bake`, whose outputs are the
+four baked files and `verifyfont`'s stamp and nothing else: a cross target
+then waits on no other target's build for its font, which is what CI's
+per-target jobs rely on, and a cross build asked for on a clean checkout
+makes one rather than refusing.
 
 Two smaller things the configure does. The LTO probe is a try-compile and
 `build.sh` configures on every invocation, so its answer is cached, keyed on
@@ -237,11 +245,12 @@ The built image's import tables are checked for it (tools/check-crt.cmake),
 so a compiler that slipped through fails the link.
 
 `tools/mkfont` links FreeType and runs *during* the build, so a cross build
-would compile it for Windows and then fail to run it. The cross tree borrows a
-host tree's `generated/` instead, which `build.sh` wires up through
-`FNL_GENERATED_DIR` and refuses to configure without — or with a bake older
-than what it is baked from, the test a checker tree's lender passes, since the
-cross tree cannot answer a stale one by baking its own. Shaders need no such
+would compile it for Windows and then fail to run it. The cross tree takes a
+host bake instead -- `build/bake/generated`, made by `./build.sh bake` or on
+demand -- which `build.sh` wires up through `FNL_GENERATED_DIR` and refuses
+to configure without, or with a bake older than what it is baked from, the
+test a checker tree's lender passes, since a stale one is answered by a new
+bake rather than taken. Shaders need no such
 help:
 SPIR-V is architecture-independent and `glslangValidator` on `PATH` is the
 host's.
@@ -397,7 +406,7 @@ programs run on and keeps it under `~/.local/state/fenestal`. Building on
 the Mac instead was the alternative: it would put a sweep at the mercy of
 which system schenker happens to be booted into, and leave `glslangValidator`,
 `spirv-cross` and the font's FreeType to be installed there as well. The font
-is borrowed from the host tree as the Windows trees borrow it, for their
+is baked on the host and taken as the Windows trees take it, for their
 reason.
 
 The target is macOS 13 on x86-64: the oldest Apple still ships an SDK that
@@ -606,7 +615,7 @@ empty functions with the soname `libvulkan.so.1`, which the Pi's own
 loader answers. The build RPATH is off in the toolchain file, or every
 program would name the stub's directory in this tree.
 
-The font is borrowed as the other cross trees borrow it, and for the same
+The font is taken as the other cross trees take it, and for the same
 reason mkfont and the ABI comparison run in the native tree alone.
 `verifykeymap` and the fuzz harnesses are built for ARM and run by none
 of the build: `tools/probe/bare_checks.py` sends them to the Pi with the
@@ -2394,10 +2403,11 @@ macOS one, thirteen trees where there were forty-seven, and the ARM Linux
 one's four where its compiler is. `freebsd` and `win64-msvc` came after
 them, then one `macos` target that builds both processors' slices and joins
 them; the Build section above and `build.sh`
-list what a tree is built as now. The cross trees borrow `linux/release`'s
-bake. A configure option keeps a build of one platform (`FNL_BACKEND`
-taking one name as well as `linux`, as it does now, and `FNL_RENDERER` one
-as well as all) for a consumer who wants the smaller library; the sweep
+list what a tree is built as now. The cross trees take the shared bake
+under `build/bake`. A configure option keeps a build of one platform
+(`FNL_BACKEND` taking one name as well as `linux`, as it does now, and
+`FNL_RENDERER` one as well as all) for a consumer who wants the smaller
+library; the sweep
 builds only the full ones. The environments stay: each names a
 tree and a platform, forced by the two variables, and the ledger records
 the platform the inventory reports rather than the tree's name. One check

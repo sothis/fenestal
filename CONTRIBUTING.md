@@ -138,16 +138,17 @@ SDK for macOS.
 ```sh
 ./build.sh linux                  # the release tree: Wayland, X11, KMS
 ./build.sh linux asan             # the same under AddressSanitizer
-./build.sh win64                  # Windows, cross on the UCRT; needs linux
+./build.sh win64                  # Windows, cross on the UCRT
 ./build.sh win64-msvc             # Windows: cl.exe there, or clang-cl cross
-                                  # here against the fetched SDK; needs linux
+                                  # here against the fetched SDK
 ./build.sh freebsd                # FreeBSD, native
 ./build.sh                        # every target this host can build
 ```
 
 Every tree lands under `build/<target>/<variant>`, and clean is
-`rm -rf build`. The cross targets borrow the `linux` release tree's baked
-font, so build that first.
+`rm -rf build`. The cross targets take a baked font made by
+`./build.sh bake` -- a cross build makes one itself when none is there --
+so no other target's build comes first.
 
 `tools/drive/` is the harness that drives the built programs on real
 desktops, guests and machines (`tools/drive/README.md`). It needs a desktop

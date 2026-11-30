@@ -57,10 +57,12 @@ list; hardware the lab does not have is recorded in `DESIGN.md` *Compatibility*,
   push to `main` and on a pull request -- every Linux-buildable tree on
   the Ubuntu runner, by the cross compiles `./build.sh` runs here, and
   macOS on a Mac runner, against its Xcode's SDK, since Apple's SDK
-  reaches no other machine -- and runs ruff; a push to a branch builds no
-  checker tree and opens no window, and the scheduled or hand-asked run,
-  and a `v*` tag, build the checker and clang trees and run none of
-  them. A tag publishes the release only once those have passed.
+  reaches no other machine -- and runs ruff; each target is a job of its
+  own, fed by two that build no target, the fetched toolchains and the
+  baked font. A push to a branch builds no checker tree and opens no
+  window; the scheduled or hand-asked run, and a `v*` tag, build the
+  checker and clang trees and run none of them. A tag publishes the
+  release only once those have passed.
   This tree's own work takes no PR flow — do not propose one;
   pull requests are how others send changes (`CONTRIBUTING.md`).
 
@@ -86,6 +88,8 @@ list; hardware the lab does not have is recorded in `DESIGN.md` *Compatibility*,
 ./build.sh linux clang            # that target, built by clang
 ./build.sh dist                   # the two source zips alone, from the
                                   # working tree as it stands
+./build.sh bake                   # the baked font alone, which every
+                                  # cross tree takes
 ```
 
 Every tree lands under **`build/<target>/<variant>`**. Targets are
@@ -108,8 +112,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   sanitizer runtimes are packages of their own (`libasan`, `libubsan`,
   `libtsan` for aarch64): a host with the compiler alone skips the ARM
   `asan` and `tsan` trees with one line and still builds its release and
-  `gc`, and a tree asked for by name says so and exits. It borrows
-  `build/linux/release`'s bake as the other cross trees do. It builds
+  `gc`, and a tree asked for by name says so and exits. It takes the
+  shared bake as the other cross trees do. It builds
   `verifykeymap` and the fuzz harnesses for ARM and runs none:
   `tools/probe/bare_checks.py` runs them on the Pi, from the commands the
   tree writes to `generated/checks.txt`. DESIGN *Cross-compiling for ARM
@@ -141,23 +145,23 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   (where a UCRT compiler is), `win64-msvc` (where clang-cl and the MSVC SDK
   are), `macos` and `freebsd` (against the sysroot); on FreeBSD `freebsd`;
   on Windows `win64` and `win64-msvc`; on a Mac the macOS tree, where a
-  Linux release tree's bake has been placed for it to lend (CI stages one;
-  a bare Mac checkout builds none and says so). `release` comes first within
-  each — the cross trees borrow `build/linux/release`'s baked atlases, by
-  that name, so that order is what keeps the sweep self-sufficient — and a
-  tree whose compiler or runtime is missing is skipped with one line. It
-  stops at the first failure.
-- The cross targets need `linux`'s release tree first: `tools/mkfont`
-  links FreeType and
-  runs *during* the build, so a cross build would compile it for Windows and
-  then fail to run it. `build.sh` borrows that tree's atlases and says so if
-  it is missing, older than what it is baked from or not yet passed by
-  `verifyfont` (`FNL_VERIFY_FONT` off), the test a checker tree's lender
-  passes. A native target bakes in its `release` and
-  `analyzer` trees;
-  its `clang`, `asan`, `tsan` and `gc` trees borrow the release tree's bake
-  when it is there and fresh (`FNL_FONT_DIR`), and bake their own when it is
-  not.
+  bake has been placed for it to take (CI hands one over; a bare Mac
+  checkout builds none and says so). `release` comes first within each,
+  the checker trees taking its baked font; a cross tree takes — or makes
+  once — the shared bake under `build/bake`, so no target waits on
+  another's build — and a tree whose compiler or runtime is missing is
+  skipped with one line. It stops at the first failure.
+- **A cross target takes a bake; no other target's build comes first.**
+  `tools/mkfont` links FreeType and runs *during* the build, so a cross
+  build would compile it for Windows and then fail to run it. The `bake`
+  target (via `./build.sh bake`) makes the bake alone, into
+  `build/bake/generated`, from which every cross tree takes the four
+  files and verifyfont's stamp; a fresh `build/linux/release` bake is
+  taken when that one is missing, and a cross build makes a bake when
+  neither is there. A native target bakes in its `release` and
+  `analyzer` trees; its `clang`, `asan`, `tsan` and `gc` trees take the
+  release tree's bake when it is there and fresh (`FNL_FONT_DIR`), else
+  the shared one, and bake their own when neither is.
 - mingw-w64 has **no sanitizer runtimes**, so `win64` refuses `asan` and
   `tsan` and takes `release`, `analyzer` and `gc` — both of the latter are
   compile- and link-time passes needing no runtime. Its `gc` tree also
@@ -197,7 +201,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 - **The macOS tree is cross-compiled here**, by clang-21 and `ld64.lld`
   (`lld-21`) against Apple's SDK, which `tools/macos_sdk.py --fetch` copies once
   from the Mac (schenker's stick, `ssh schenker-mac`) into
-  `~/.local/state/fenestal/macos-sdk/`; it borrows the host tree's bake as the
+  `~/.local/state/fenestal/macos-sdk/`; it takes the shared bake as the
   Windows tree does and takes `release` and `gc`, the Debug tree there
   (`-dead_strip` where a GNU linker takes `--gc-sections`). `src/backend/cocoa/`
   and `src/renderer/metal/` are **Objective-C under ARC**; the archive's one
@@ -849,10 +853,9 @@ finding not on it is new.
   harnesses (`SANITIZED` in their `fnl_host_tool()` lines): what they look
   for -- an over-read in damaged input -- is only found when a checker is
   watching. Running during the build is also why a cross build cannot
-  bake its own font; the
-  cross target borrows the host tree's `generated/`, which `build.sh`
-  wires up and `FNL_GENERATED_DIR` names. `FNL_FONT_DIR` is the same loan for
-  the font alone, between trees of one native target.
+  bake its own font: it takes the shared bake, which `build.sh` wires up
+  as `FNL_GENERATED_DIR`. `FNL_FONT_DIR` is the same loan for the font
+  alone, between trees of one native target.
 
 ## Source layout
 

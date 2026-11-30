@@ -89,15 +89,15 @@ MSVC), and:
 ```sh
 ./build.sh linux                  # one target, release: Wayland, X11, KMS
 ./build.sh linux asan             # one target under a checker
-./build.sh win64                  # cross build on UCRT; needs linux first
+./build.sh win64                  # cross build on UCRT
 ./build.sh win64-msvc             # MSVC's tree: cl on Windows, else clang-cl
                                   # here against the CRT and the SDK
-./build.sh macos                  # cross build for macOS, both processors;
-                                  # needs linux
+./build.sh macos                  # cross build for macOS, both processors
 ./build.sh freebsd                # FreeBSD: Wayland, X11, KMS -- natively,
                                   # or cross from here against a sysroot
-./build.sh linux-arm64            # cross build for ARM Linux; needs linux
+./build.sh linux-arm64            # cross build for ARM Linux
 ./build.sh                        # every target this host can build
+./build.sh bake                   # the baked font alone, for a cross tree
 ./build.sh dist                   # the source zips alone, no build
 ```
 
@@ -136,10 +136,12 @@ Arguments after the target and variant go to the configure step. Clean is
 `rm -rf build`.
 
 The cross targets -- `win64`, `macos`, `freebsd` and `linux-arm64` --
-borrow the `linux` release tree's baked font, since the font tool runs
-during the build and would otherwise be compiled for the target. The
-Windows tree produces `libfenestal.dll`, `libfenestal.a` and the `.exe`
-programs, the library importing only Windows' own DLLs -- `KERNEL32`,
+take a baked font rather than making one, since the font tool runs
+during the build and would otherwise be compiled for the target.
+`./build.sh bake` makes it alone, and a cross build makes one when none
+is there. The Windows tree produces `libfenestal.dll`, `libfenestal.a`
+and the `.exe` programs, the library importing only Windows' own DLLs --
+`KERNEL32`,
 the UCRT's `api-ms-win-crt-*` contracts, `USER32`, `GDI32`, `WS2_32`, `d3d12`
 and `dxgi` -- and opening
 `vulkan-1.dll` when it tries Vulkan. It links the Universal CRT and not
@@ -151,7 +153,7 @@ every entry, so a machine without one runs them on Direct3D 12.
 `win64-msvc` is the same tree built natively by cl.exe, with Ninja, from
 a Windows shell with the Visual Studio environment set: it produces
 `libfenestal.dll`, its `fenestal.lib` import library,
-`libfenestal-static.lib` and the `.exe` programs. The font is the Linux
+`libfenestal-static.lib` and the `.exe` programs. The font is the shared
 bake (`FNL_FONT_DIR`), or FreeType's if the tree bakes its own; dxc comes
 from `tools/dxc.py`'s Windows release. MSVC has no relocatable link and
 no objcopy, so the static archive keeps its internal symbols global: the

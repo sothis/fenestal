@@ -29,6 +29,9 @@
 #   ./build.sh dist                   build/fenestal.zip and
 #                                     fenestal-commented.zip alone, from
 #                                     the working tree as it stands
+#   ./build.sh bake                   build/bake/generated: tools/mkfont
+#                                     and verifyfont alone, which a cross
+#                                     tree takes instead of baking its own
 #
 # Anything after the target and the variant goes to the configure step, and
 # goes *last*, so a flag on the command line overrides one this script chose.
@@ -413,6 +416,37 @@ font_ready() {
     return 0
 }
 
+# ---- baking the font alone -------------------------------------------------
+# tools/mkfont links FreeType and runs during the build, so a cross build
+# cannot make the bake: the host makes one and every target takes it, the
+# bytes being the same in each. One build/bake tree, made by `./build.sh
+# bake` or on demand, so no target waits on another target's full build for
+# its font.
+BAKE_DIR="$PWD/build/bake"
+BAKE_GEN="$BAKE_DIR/generated"
+
+make_bake() {
+    cmake -S . -B "$BAKE_DIR" -DCMAKE_BUILD_TYPE=Release \
+          -DFNL_VERIFY_FONT=ON || exit 1
+    cmake --build "$BAKE_DIR" --target fenestal_bake || exit 1
+    if ! font_ready "$BAKE_GEN"; then
+        echo "build.sh: the bake is not there or did not pass verifyfont" >&2
+        exit 1
+    fi
+}
+
+# The bake a cross tree takes: the one under build/bake when it is fresh,
+# else a Linux release tree's, which is the same bytes, and else a new one.
+ensure_bake() {
+    font_ready "$BAKE_GEN" && return 0
+    if font_ready "$PWD/build/linux/release/generated"; then
+        BAKE_GEN="$PWD/build/linux/release/generated"
+        return 0
+    fi
+    printf '\n==> baking the font for every tree that takes one\n'
+    make_bake
+}
+
 # ---- the layering ----------------------------------------------------------
 # Neither the compiler nor the linker objects when src/core/ names a window
 # server, so the script that counts is run here, where every build passes.
@@ -508,6 +542,16 @@ if [ "${1:-}" = dist ]; then
     exit 0
 fi
 
+# ---- bake: the font alone, for every tree that cannot make it --------------
+if [ "${1:-}" = bake ]; then
+    if [ $# -gt 1 ]; then
+        echo "build.sh: bake takes no arguments" >&2
+        exit 1
+    fi
+    make_bake
+    exit 0
+fi
+
 # ---- no arguments: every tree this host can build --------------------------
 # A Linux host builds every cross tree -- the ARM one, both Windows ones,
 # the macOS one and FreeBSD against its sysroot; a FreeBSD host builds its
@@ -516,10 +560,9 @@ fi
 # not here is skipped with one line, never a failure -- as linux-arm64 has
 # been.
 #
-# The order is load-bearing. Release comes first within a target because the
-# checker trees and the clang tree take its baked font, and linux comes
-# before the others because the cross trees take that one's and cannot
-# bake at all.
+# Release comes first within a target because the checker trees and the
+# clang tree take its baked font. A cross tree takes -- or makes -- the
+# shared one under build/bake, so no target waits on another's full build.
 #
 # One re-entry per tree and not a loop around the body: each tree assembles
 # its own configure line with `set --`, and POSIX sh has one argument list.
@@ -565,12 +608,13 @@ if [ $# -eq 0 ]; then
                 printf '\n==> macos skipped: no macOS SDK or LLVM tools'
                 printf ' (tools/macos_sdk.py --fetch)\n'
                 continue; }
-            # The tree takes a Linux release tree's bake rather than making
-            # one (tools/mkfont runs during the build), and a Mac can make
-            # none: a sweep there skips it with the reason.
-            font_ready "$PWD/build/linux/release/generated" || {
-                printf '\n==> macos skipped: no Linux release bake to lend'
-                printf ' (build/linux/release/generated)\n'
+            # The tree takes a bake rather than making one (tools/mkfont
+            # runs during the build); a Mac with none is handed one first,
+            # so a sweep there skips it with the reason.
+            { font_ready "$PWD/build/bake/generated" ||
+              font_ready "$PWD/build/linux/release/generated"; } || {
+                printf '\n==> macos skipped: no bake to lend'
+                printf ' (build/bake/generated, from ./build.sh bake)\n'
                 continue; }
             # The one tree is universal: both slices are built and joined.
             find_lipo >/dev/null 2>&1 || {
@@ -894,18 +938,11 @@ win64)
             exit 1; }
         say_mingw_prefix "$UCRT"
         # mkfont links FreeType and runs *during* the build; compiled for
-        # Windows it would not run. The cross tree takes the host release
-        # tree's bake, on the terms a native checker tree does: there, and
-        # not stale.
+        # Windows it would not run, so the host bakes and this tree takes
+        # it: build/bake's, or a Linux release tree's, or a new one.
         WIN64_CROSS=1
-        HOST_GEN="$PWD/build/linux/release/generated"
-        if ! font_ready "$HOST_GEN"; then
-            echo "build.sh: $TARGET needs the host build first, for a" >&2
-            echo "          baked font no older than what it is baked from" >&2
-            echo "          and checked by verifyfont (FNL_VERIFY_FONT on):" >&2
-            echo "          ./build.sh linux release -DFNL_VERIFY_FONT=ON" >&2
-            exit 1
-        fi
+        ensure_bake
+        HOST_GEN="$BAKE_GEN"
         # Direct3D 12's shaders are DXIL, which Microsoft's dxc compiles
         # and signs; tools/dxc.py fetches the pinned release once, for a
         # set that has the renderer.
@@ -952,18 +989,11 @@ win64-msvc)
             echo "build.sh: the MSVC tree cross-compiles with clang-cl," \
                  "and no clang is here (clang-21 or FNL_CLANG)" >&2
             exit 1; }
-        # The same borrowed bake as every cross tree, and for its reason:
-        # mkfont runs during the build and this one would compile it for
-        # Windows.
+        # The same bake as every cross tree, and for its reason: mkfont
+        # runs during the build and this one would compile it for Windows.
         WIN64_CROSS=1
-        HOST_GEN="$PWD/build/linux/release/generated"
-        if ! font_ready "$HOST_GEN"; then
-            echo "build.sh: $TARGET needs the host build first, for a" >&2
-            echo "          baked font no older than what it is baked from" >&2
-            echo "          and checked by verifyfont (FNL_VERIFY_FONT on):" >&2
-            echo "          ./build.sh linux release -DFNL_VERIFY_FONT=ON" >&2
-            exit 1
-        fi
+        ensure_bake
+        HOST_GEN="$BAKE_GEN"
         if want_d3d12 "$@"; then
             DXC=${FNL_DXC:-$(python3 tools/dxc.py --path)}
             set -- "-DFNL_DXC=$DXC" "$@"
@@ -1003,17 +1033,11 @@ freebsd)
             echo "build.sh: the FreeBSD archive needs llvm-objcopy" >&2
             echo "          (llvm-21's tools, or FNL_OBJCOPY)" >&2
             exit 1; }
-        # The same borrowed bake as the other cross trees, and for the same
-        # reason: mkfont runs during the build and this one would compile
-        # it for FreeBSD.
-        HOST_GEN="$PWD/build/linux/release/generated"
-        if ! font_ready "$HOST_GEN"; then
-            echo "build.sh: $TARGET needs the host build first, for a" >&2
-            echo "          baked font no older than what it is baked from" >&2
-            echo "          and checked by verifyfont (FNL_VERIFY_FONT on):" >&2
-            echo "          ./build.sh linux release -DFNL_VERIFY_FONT=ON" >&2
-            exit 1
-        fi
+        # The same bake as the other cross trees, and for the same reason:
+        # mkfont runs during the build and this one would compile it for
+        # FreeBSD.
+        ensure_bake
+        HOST_GEN="$BAKE_GEN"
         set -- -DCMAKE_TOOLCHAIN_FILE=cmake/freebsd-x86_64.cmake \
                "-DFNL_FREEBSD_SYSROOT=$SYSROOT" \
                "-DCMAKE_OBJCOPY=$OBJCOPY" \
@@ -1021,18 +1045,12 @@ freebsd)
                "-DFNL_GENERATED_DIR=$HOST_GEN" "$@"
     fi ;;
 macos)
-    # The same borrowed bake as the Windows trees, for the same reason, and
-    # Apple's SDK, copied once from a Mac (tools/macos_sdk.py). One toolchain
-    # file for each processor, the arm64 one the x86-64 one included; the
-    # slice the re-entry named says which, x86-64 when none did.
-    HOST_GEN="$PWD/build/linux/release/generated"
-    if ! font_ready "$HOST_GEN"; then
-        echo "build.sh: $TARGET needs the host build first, for a baked" >&2
-        echo "          font no older than what it is baked from and" >&2
-        echo "          checked by verifyfont (FNL_VERIFY_FONT on):" >&2
-        echo "          ./build.sh linux release -DFNL_VERIFY_FONT=ON" >&2
-        exit 1
-    fi
+    # The same bake as the Windows trees, for the same reason, and Apple's
+    # SDK, copied once from a Mac (tools/macos_sdk.py). One toolchain file
+    # for each processor, the arm64 one the x86-64 one included; the slice
+    # the re-entry named says which, x86-64 when none did.
+    ensure_bake
+    HOST_GEN="$BAKE_GEN"
     SDK=$(python3 tools/macos_sdk.py --path)
     TOOLCHAIN=cmake/macos-x86_64.cmake
     if [ "${FNL_MACOS_SLICE:-x86_64}" = arm64 ]; then
@@ -1042,16 +1060,10 @@ macos)
            "-DFNL_MACOS_SDK=$SDK" -DFNL_RENDERER=all \
            "-DFNL_GENERATED_DIR=$HOST_GEN" "$@" ;;
 linux-arm64)
-    # The same borrowed bake again; the compiler is Ubuntu's aarch64 gcc
+    # The same bake again; the compiler is Ubuntu's aarch64 gcc
     # (cmake/linux-aarch64.cmake says which packages).
-    HOST_GEN="$PWD/build/linux/release/generated"
-    if ! font_ready "$HOST_GEN"; then
-        echo "build.sh: $TARGET needs the host build first, for a baked" >&2
-        echo "          font no older than what it is baked from and" >&2
-        echo "          checked by verifyfont (FNL_VERIFY_FONT on):" >&2
-        echo "          ./build.sh linux release -DFNL_VERIFY_FONT=ON" >&2
-        exit 1
-    fi
+    ensure_bake
+    HOST_GEN="$BAKE_GEN"
     if ! have_arm64; then
         echo "build.sh: $TARGET needs gcc-aarch64-linux-gnu and" >&2
         echo "          g++-aarch64-linux-gnu" >&2
@@ -1064,9 +1076,10 @@ esac
 
 # ---- whose font ------------------------------------------------------------
 # A native checker tree takes its own target's release bake when that can be
-# lent, and bakes its own when it cannot -- so one tree asked for on a clean
-# checkout still builds unaided. Release is the lender. The analyser tree
-# always bakes: it is where -fanalyzer reads mkfont.c and verifyfont.c.
+# lent, else the shared one under build/bake, and bakes its own when neither
+# is there -- so one tree asked for on a clean checkout still builds
+# unaided. Release is the preferred lender. The analyser tree always bakes:
+# it is where -fanalyzer reads mkfont.c and verifyfont.c.
 #
 # Always passed, empty included, or a tree would go on borrowing from a
 # lender its cache remembers and the disk no longer has.
@@ -1092,6 +1105,10 @@ elif [ "$borrow" = true ]; then
     LENDER="$PWD/build/$TARGET/release/generated"
     if font_ready "$LENDER"; then
         set -- "-DFNL_FONT_DIR:PATH=$LENDER" "$@"
+    elif font_ready "$BAKE_GEN"; then
+        # The shared bake, for a job that builds trees with no release tree
+        # of their own beside them.
+        set -- "-DFNL_FONT_DIR:PATH=$BAKE_GEN" "$@"
     else
         set -- -DFNL_FONT_DIR:PATH= "$@"
     fi
