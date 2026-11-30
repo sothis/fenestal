@@ -302,6 +302,23 @@ check.py's, over the whole record corpus and over a file of deliberately
 broken records; a pattern it does not know is a problem said, not one
 ignored.
 
+## The bench report, in C
+
+`build/linux/release/bench-report [<record or directory>...]` is
+`tools/bench/report.py` in C. Markdown by default, a row a series -- the mean
+of its complete runs with the standard deviation beside it, invalid and
+aborted runs counted and left out -- with the presented size, the image a
+second and what a frame cost; `--csv` a line a run with every metric a
+column; `--compare A B` two records or two series by id, each metric of B
+against A with the change in per cent; `--fit` each place's line in the
+area, a frame's fixed cost and its cost a megapixel, GPU and CPU, with the
+standard errors; `--html` the table or the comparison as one self-contained
+page whose charts are inline SVG (the interval's distribution on the tail
+axis, frame by frame, the run's series, the library's phases). Every record
+is checked first, as `bench-check` checks it, and one that fails is named
+and left out. Its output is report.py's line for line -- Markdown, CSV, the
+comparison, the fit and the page.
+
 ## The round
 
 ```sh

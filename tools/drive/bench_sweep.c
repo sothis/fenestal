@@ -489,7 +489,7 @@ int main(int argc, char **argv)
 						while (l && (said[l - 1] == '\n' ||
 									 said[l - 1] == '\r'))
 							said[--l] = '\0';
-						snprintf(head, sizeof head, "%s", said);
+						snprintf(head, sizeof head, "%.60s", said);
 					}
 					pclose(g);
 				}

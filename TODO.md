@@ -346,11 +346,14 @@ without.
   `tools/bench/schema.json` (the same verdicts and lines as
   `tools/bench/check.py`, over the whole record corpus and a set of broken
   ones), `bench-check` is that check by hand, and each record is kept with
-  the tree's commit and a line in the ledger. Still Python's there: the
-  `border` row (the testbed's corner and the round's hands), bench.py's
-  `--hands` (the same hands again, for the latency rows), and
-  `tools/bench/report.py`'s tables; `input_hold.py` only while a Python
-  round is what holds the desk's devices.
+  the tree's commit and a line in the ledger. And the tables are C's:
+  `bench_report.c` is `tools/bench/report.py` -- Markdown, `--csv`,
+  `--compare`, `--fit` and the `--html` page with its SVG charts -- its
+  output report.py's line for line over the whole record corpus. Still
+  Python's there: the `border` row (the testbed's corner and the round's
+  hands), bench.py's `--hands` (the same hands again, for the latency
+  rows), and `mcp_check.py`; `input_hold.py` only while a Python round is
+  what holds the desk's devices.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare

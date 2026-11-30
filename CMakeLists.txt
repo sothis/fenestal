@@ -2480,6 +2480,17 @@ else()
         target_compile_options(bench_sweep PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools bench_sweep)
+        # bench-report: the tables, the comparison, the fit and the page --
+        # tools/bench/report.py in C (tools/drive/bench_report.c), reading
+        # the records the sweep and bench.py keep.
+        add_executable(bench_report tools/drive/bench_report.c
+                       tools/drive/benchcheck.c tools/drive/json.c
+                       tools/drive/mcp_client.c)
+        set_target_properties(bench_report PROPERTIES OUTPUT_NAME bench-report)
+        target_link_libraries(bench_report PRIVATE m)
+        target_compile_options(bench_report PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools bench_report)
     endif()
     # uinput-hands: the keyboard and the mouse a bare machine is driven
     # with, made there as root (tools/drive/uinput_hands.c). Staged by
