@@ -2454,6 +2454,32 @@ else()
         target_compile_options(pace_sweep PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools pace_sweep)
+        # bench-check: a fenestal-bench/1 record against tools/bench/
+        # schema.json (tools/drive/benchcheck_main.c, benchcheck.c and
+        # json.c) -- check.py in C, for the benchmark sweep and by hand.
+        add_executable(benchcheck tools/drive/benchcheck_main.c
+                       tools/drive/benchcheck.c tools/drive/json.c
+                       tools/drive/mcp_client.c)
+        set_target_properties(benchcheck PROPERTIES OUTPUT_NAME bench-check)
+        target_link_libraries(benchcheck PRIVATE m)
+        target_compile_options(benchcheck PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools benchcheck)
+        # bench-sweep: the benchmark matrix -- the testbed's own mode run in
+        # each environment a round would drive, its records brought home,
+        # checked (benchcheck.c) and kept, a line each in the ledger
+        # (tools/drive/bench_sweep.c) -- bench.py in C.
+        add_executable(bench_sweep tools/drive/bench_sweep.c
+                       tools/drive/env.c tools/drive/hands.c
+                       tools/drive/x11q.c tools/drive/bare.c
+                       tools/drive/agent.c tools/drive/mcp_client.c
+                       tools/drive/ledger.c tools/drive/benchcheck.c
+                       tools/drive/json.c)
+        set_target_properties(bench_sweep PROPERTIES OUTPUT_NAME bench-sweep)
+        target_link_libraries(bench_sweep PRIVATE PkgConfig::XCB m)
+        target_compile_options(bench_sweep PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools bench_sweep)
     endif()
     # uinput-hands: the keyboard and the mouse a bare machine is driven
     # with, made there as root (tools/drive/uinput_hands.c). Staged by

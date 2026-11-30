@@ -280,6 +280,28 @@ row; a column leaves its `cells` in the ledger, and status shows them. The
 `border` row -- the harness holding the testbed's corner -- is still the
 Python sweep's.
 
+## The benchmark sweep and its check, in C
+
+`build/linux/release/bench-sweep <target>... [--variant <v>] [--out <dir>]
+[--sizes <WxH[,WxH...]>] [--] [--bench-<key>=<value> ...]` is bench.py in C:
+fenestal-testbed's own benchmark mode started in each environment a round
+would drive, as a round starts its program (`env.c`), told
+`--bench-run --bench-quit --bench-emit` and whatever follows `--`. The
+records come home on its stderr between their markers, which is the one way
+home every environment has; each is checked against the schema, written to
+the state directory's `bench/` (or `--out`) with the tree's commit added,
+and recorded in the ledger, so status shows the latest. `--sizes` runs each
+environment once per area. `--hands` -- the pointer moving through each
+measure, for the latency rows -- is not this program's yet.
+
+`build/linux/release/bench-check <record.json>...` is tools/bench/check.py
+in C: a fenestal-bench/1 record against `tools/bench/schema.json`, read as
+data by the JSON Schema keywords check.py reads, with the schema's
+`pattern`s searched by a reader of its own. Its verdict and its lines are
+check.py's, over the whole record corpus and over a file of deliberately
+broken records; a pattern it does not know is a problem said, not one
+ignored.
+
 ## The round
 
 ```sh

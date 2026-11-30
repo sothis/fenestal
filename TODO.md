@@ -340,12 +340,17 @@ without.
   sweep's rate rows are `pace_sweep.c`'s, a column an environment started as
   a round starts one (`env.c` now takes any program, its words and its own
   ENV), the figures the drive's count and the port's CPU, the cells and the
-  device in the ledger. Still Python's there: the `border` row (the
-  testbed's corner and the round's hands) -- and `bench.py` whole, whose
-  records are checked against `tools/bench/schema.json` by
-  `tools/bench/check.py`, a JSON-schema walker that wants its own port
-  first. `input_hold.py` only while a Python round is what holds the desk's
-  devices.
+  device in the ledger. And the benchmark sweep is C's too: `bench_sweep.c`
+  runs the testbed's bench mode in each environment as a round starts it,
+  brings the records home, `benchcheck.c` checks them against
+  `tools/bench/schema.json` (the same verdicts and lines as
+  `tools/bench/check.py`, over the whole record corpus and a set of broken
+  ones), `bench-check` is that check by hand, and each record is kept with
+  the tree's commit and a line in the ledger. Still Python's there: the
+  `border` row (the testbed's corner and the round's hands), bench.py's
+  `--hands` (the same hands again, for the latency rows), and
+  `tools/bench/report.py`'s tables; `input_hold.py` only while a Python
+  round is what holds the desk's devices.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare

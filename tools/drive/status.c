@@ -724,6 +724,17 @@ static void result_of(const Line *l, char *out, size_t n)
 
 /* ---- the table --------------------------------------------------------- */
 
+/* `text` in a column `width` wide, padded on the right: and whole where it
+ * is longer, which a rounded name or a bench's ratio is. */
+static void padded(char *out, size_t n, const char *text, int width)
+{
+	const int lim = (int)(n > 1 ? n - 1 : 1);
+	if (strlen(text) < (size_t)width)
+		snprintf(out, n, "%-*.*s", width, lim, text);
+	else
+		snprintf(out, n, "%.*s", lim, text);
+}
+
 static int by_row(const void *a, const void *b)
 {
 	const Row *x = a, *y = b;
@@ -956,7 +967,7 @@ int main(int argc, char **argv)
 			qsort(rows, (size_t)nrows, sizeof rows[0], by_row);
 			/* What will be printed, the never rows first classed: an
 			 * empty table prints no header. */
-			char out[64][512];
+			char out[64][720];
 			int  nout = 0;
 			for (int k = 0; k < nrows && nout < 64; k++) {
 				if (rows[k].line.instrument[0] == '!') {
@@ -968,8 +979,12 @@ int main(int argc, char **argv)
 				const int   n = behind(l->commit);
 				if (stale >= 0 && n >= 0 && n < stale)
 					continue;
-				char said[256], res[256], com[64], age[32];
+				char said[700], res[256], respad[300], instpad[80];
+				char howpad[200], com[64], age[32];
 				result_of(l, res, sizeof res);
+				padded(instpad, sizeof instpad, rows[k].inst, 8);
+				padded(howpad, sizeof howpad, rows[k].how, 20);
+				padded(respad, sizeof respad, res, 24);
 				snprintf(com, sizeof com, "%s%s", l->commit,
 						 l->dirty ? "+" : "");
 				if (n < 0)
@@ -979,8 +994,8 @@ int main(int argc, char **argv)
 				else
 					snprintf(age, sizeof age, "%d behind", n);
 				snprintf(said, sizeof said,
-						 "  %-8.8s %-20.20s %-24.24s %-9.9s %-10.10s %.10s", rows[k].inst,
-						 rows[k].how, res, com, age, l->when);
+						 "  %s %s %s %-9.9s %-10.10s %.10s", instpad, howpad,
+						 respad, com, age, l->when);
 				snprintf(out[nout++], sizeof out[0], "%s", said);
 				for (int j = 0; j < l->nfails && nout < 64; j++) {
 					snprintf(out[nout++], sizeof out[0], "  %-8s   %s", "",
