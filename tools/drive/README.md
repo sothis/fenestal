@@ -268,7 +268,7 @@ of this desktop's own environments and send no input.
 
 `build/linux/release/pace-sweep [<target>...] [--variant <v>]
 [--rates <a,b,...>] [--seconds <s>] [--settle <s>] [--window <s>] [--draw]
-[--no-vsync] [--no-late-latch]` is pace.py in C: every environment a round
+[--border] [--no-vsync] [--no-late-latch]` is pace.py in C: every environment a round
 would drive, told each rate of sizes to ask for, in one table -- the presents
 a second while the program drove, from the count it prints when it stops,
 and the share of one core over the window inside the drive. A cell is
@@ -276,9 +276,13 @@ fenestal-dev's `pace` mode started where a round starts its program
 (`env.c`): the tree's own on this desk, staged and taken to a bare machine,
 or started through a laptop's agent, with the column's backend, renderer and
 GPU named. A sweep with no `--rates` has the default rates and the `draw`
-row; a column leaves its `cells` in the ledger, and status shows them. The
-`border` row -- the harness holding the testbed's corner -- is still the
-Python sweep's.
+row; a column leaves its `cells` in the ledger, and status shows them. A
+sweep with no `--rates`, or one given `--border`, has the `border` row as
+well: the testbed started as a round starts it and left to rest, then its
+bottom-right corner held and carried in and out for `--seconds`, the rate
+the `--frame-times` lines count under the press over the time they span
+and the CPU over the whole gesture -- pace.py's `measure_border()`,
+`env_scrub()` and `logtail.c` in C.
 
 ## The benchmark sweep and its check, in C
 
@@ -291,8 +295,13 @@ records come home on its stderr between their markers, which is the one way
 home every environment has; each is checked against the schema, written to
 the state directory's `bench/` (or `--out`) with the tree's commit added,
 and recorded in the ledger, so status shows the latest. `--sizes` runs each
-environment once per area. `--hands` -- the pointer moving through each
-measure, for the latency rows -- is not this program's yet.
+environment once per area. `--hands` moves the pointer round a small circle
+over the window through each measure, for the record's latency rows: the
+program's own `bench: measuring,` and `bench: measured` lines, read off the
+log as it is written (`logtail.c`), say when, and the pointer is put over
+the window's middle at each measure's start on a bare X server and a
+laptop. Everywhere but this desk, whose portal reaches whatever is focused
+-- bench.py's rule, and its words.
 
 `build/linux/release/bench-check <record.json>...` is tools/bench/check.py
 in C: a fenestal-bench/1 record against `tools/bench/schema.json`, read as

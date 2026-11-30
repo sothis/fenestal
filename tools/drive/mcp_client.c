@@ -198,6 +198,17 @@ const char *json_unescape(const char *p, Str *out)
 
 /* ---- the port ------------------------------------------------------------ */
 
+#if !defined(_WIN32)
+/* A program can go between two tools -- a pace cell samples the CPU after
+ * the drive, and a drive can end first -- and a write to its socket must
+ * fail the call, not kill the tool: every reader here treats a gone port
+ * as a failed call (as hands.c's and portal.c's helpers do). */
+static __attribute__((constructor)) void no_sigpipe(void)
+{
+	signal(SIGPIPE, SIG_IGN);
+}
+#endif
+
 int  g_timeout_s = 5;
 bool g_quiet;
 /* A command that speaks the port's framing on its standard input and output,
@@ -285,7 +296,7 @@ bool json_str_at(const char *obj, const char *key, Str *out)
 {
 	Str pat = { 0 };
 	str_addf(&pat, "\"%s\":\"", key);
-	const char *at = strstr(obj, pat.p);
+	const char *at = obj ? strstr(obj, pat.p) : NULL;
 	str_free(&pat);
 	if (!at)
 		return false;
@@ -299,7 +310,7 @@ double json_num_at(const char *obj, const char *key, double dflt)
 {
 	Str pat = { 0 };
 	str_addf(&pat, "\"%s\":", key);
-	const char *at = strstr(obj, pat.p);
+	const char *at = obj ? strstr(obj, pat.p) : NULL;
 	str_free(&pat);
 	if (!at)
 		return dflt;
@@ -311,7 +322,7 @@ bool json_bool_at(const char *obj, const char *key, bool dflt)
 {
 	Str pat = { 0 };
 	str_addf(&pat, "\"%s\":", key);
-	const char *at = strstr(obj, pat.p);
+	const char *at = obj ? strstr(obj, pat.p) : NULL;
 	str_free(&pat);
 	if (!at)
 		return dflt;

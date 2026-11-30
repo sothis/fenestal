@@ -151,6 +151,10 @@ bool env_focus(Env *e);
 bool env_pointer(Env *e, int *x, int *y);
 bool env_rect(Env *e, int *x, int *y, unsigned *w, unsigned *h);
 bool env_rect_still(Env *e, int *x, int *y, unsigned *w, unsigned *h);
+/* The window's size in points with the client titlebar in it -- the port's
+ * own window_pt, or the window server's rectangle where the port is not
+ * answering. A hand aimed at (w-2, h-2) holds the bottom-right border. */
+bool env_window_pt(Env *e, double *w, double *h);
 bool env_work_area(Env *e, int *x, int *y, unsigned *w, unsigned *h);
 bool env_minimized(Env *e);
 bool env_unminimize(Env *e);
@@ -192,6 +196,9 @@ bool env_force_output_heard(Env *e, const char *name, const char *state,
 /* The program's own stderr so far: its kept lines here, or the log fetched
  * from the machine. malloc'd into `out`. */
 bool env_log(Env *e, Str *out);
+/* The same from byte `from` on, for a log followed as it is written: a
+ * seek in the file here, `tail -c` on the machine. */
+bool env_log_from(Env *e, long from, Str *out);
 
 /* What the display scans out, as a PPM at `path`, where there is no
  * compositor to ask (a bare machine's KMS): read by root there by the
@@ -225,6 +232,13 @@ bool env_button(Env *e, int code, bool down);
 bool env_press(Env *e, bool down);
 bool env_rel(Env *e, double dx, double dy);
 bool env_drag(Env *e, double x0, double y0, double x1, double y1, int steps);
+/* One press carried out by (dx, dy) and back, again and again for
+ * `seconds`, then let go: a hand that stays on a border. `tick` is asked
+ * between steps for what the program is saying meanwhile, and false from
+ * it ends the gesture early, the button still released. Returns the legs,
+ * or -1 where the hands failed. */
+int env_scrub(Env *e, double x0, double y0, double dx, double dy,
+			  double seconds, int steps, bool (*tick)(void *), void *ctx);
 bool env_scroll(Env *e, int axis, int steps);
 bool env_quiet(Env *e, double pause, double timeout);
 bool env_settle(Env *e, const char *event, int timeout_ms);

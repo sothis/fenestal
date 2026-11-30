@@ -23,12 +23,15 @@
  * With --sizes each environment runs once per area, a record each: the
  * window asked for it in points and, on KMS, as a display mode.
  *
- * Not yet this program's: `--hands`, the pointer moving through each
- * measure for the latency rows, which is the round's hands again; a record
- * made here has those rows null.
+ * With `--hands` the pointer is moved round a small circle over the window
+ * through each measure the program announces, for the record's latency
+ * rows: the program's own lines say when a measure begins and ends, read
+ * as it is written (logtail.c). Everywhere but this desk, whose portal
+ * reaches whatever is focused -- bench.py's rule, and its words.
  */
 #include <ctype.h>
 #include <math.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +44,7 @@
 #include "env.h"
 #include "json.h"
 #include "ledger.h"
+#include "logtail.h"
 #include "mcp_client.h"
 
 #define MAX_PLACES 32
@@ -62,6 +66,28 @@ static Place places[MAX_PLACES];
 static int   nplaces;
 
 static char root[1024];
+static bool g_hands;
+
+/* A kill or a closed terminal stops the sweep, as it stops the Python one:
+ * the program up on the desk or the machine is stopped before the exit,
+ * and the run it was in writes no ledger line (bench.py's handler). */
+static volatile sig_atomic_t g_sig;
+
+static void on_signal(int n)
+{
+	g_sig = n;
+}
+
+static void catch_signals(void)
+{
+	struct sigaction sa;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = on_signal;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGHUP, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
+}
 
 static double mono(void)
 {
@@ -232,6 +258,82 @@ static void mkdirs(const char *dir)
 	}
 }
 
+/* ---- the hands ---------------------------------------------------------- */
+
+/* The bench's two lines around each measure (bench.c's drive()). */
+#define MEASURING "bench: measuring, "
+#define MEASURED  "bench: measured"
+/* bench.py's pointer motion: a circle this many pixels across, round once
+ * a second, a step every HAND_STEP -- 100 Hz, a mouse's slowest report. */
+#define HAND_RADIUS 40.0
+#define HAND_STEP   0.01
+
+typedef struct {
+	Env   *e;
+	double phase;
+	bool   moving;
+	bool   broken;
+	double next; /* when the log is read next */
+} BenchHands;
+
+/* The pointer put over the window's middle at each measure's start, where
+ * the harness must find it: a bare X server's, a laptop's and the Mac's.
+ * weston and KMS put it there already (bench.py's x11_aim()). */
+static void hands_aim(BenchHands *h)
+{
+	Env *e = h->e;
+	if (e->kind != EK_X11_BARE && !e->agent)
+		return;
+	double w = 0, ht = 0;
+	if (!env_window_pt(e, &w, &ht) || !env_move_to(e, w / 2, ht / 2))
+		printf("  the hands found no window to aim at\n");
+}
+
+static void hands_line(void *ctx, const char *ln, double t)
+{
+	BenchHands *h = ctx;
+	(void)t;
+	if (!strncmp(ln, MEASURING, strlen(MEASURING))) {
+		h->moving = true;
+		hands_aim(h);
+	} else if (!strncmp(ln, MEASURED, strlen(MEASURED))) {
+		h->moving = false;
+	}
+}
+
+/* One step: the lines read for the next measure, or motion along the
+ * circle -- the difference of two points on it, so the pointer goes round
+ * in place and never drifts off. The log is read every fifth of a second
+ * and not at the step's 100 Hz: a machine's log is an ssh fetch. A motion
+ * that fails ends the hands for this run and not the run. */
+static void hands_step(BenchHands *h, LogTail *tail)
+{
+	if (h->broken) {
+		nap(0.5);
+		return;
+	}
+	const double now = mono();
+	if (now >= h->next) {
+		logtail_poll(tail, hands_line, h);
+		h->next = now + 0.2;
+	}
+	if (!h->moving) {
+		nap(0.05);
+		return;
+	}
+	const double pi  = 3.14159265358979323846;
+	const double nxt = h->phase + 2.0 * pi * HAND_STEP;
+	const double dx  = HAND_RADIUS * (cos(nxt) - cos(h->phase));
+	const double dy  = HAND_RADIUS * (sin(nxt) - sin(h->phase));
+	h->phase = fmod(nxt, 2.0 * pi);
+	if (!env_rel(h->e, dx, dy)) {
+		printf("  the hands stopped\n");
+		h->broken = true;
+		return;
+	}
+	nap(HAND_STEP);
+}
+
 /* One run of one place at one area: started, waited for, its log read. The
  * reason it did not run, in `why`; `failed` for one that started and did
  * not end. */
@@ -241,6 +343,13 @@ static bool run_place(const Place *p, const char *variant,
 {
 	Env *e = p->e;
 	*failed = false;
+	/* No hands here: the portal's go to whatever the desktop has focused,
+	 * which a run that only measures does not check (bench.py's
+	 * run_local()). */
+	if (g_hands && (e->kind == EK_WAYLAND || e->kind == EK_X11)) {
+		snprintf(why, wn, "--hands drives this desk's windows not at all");
+		return false;
+	}
 	static char pargs[2048];
 	char        outdir[1200];
 	snprintf(outdir, sizeof outdir, "%s/build/drive/bench", root);
@@ -264,7 +373,7 @@ static bool run_place(const Place *p, const char *variant,
 	e->program    = NULL; /* the testbed */
 	e->pargs      = pargs;
 	e->penv       = NULL;
-	e->need_hands = false;
+	e->need_hands = g_hands; /* a round's window found, its input held */
 	if (!env_start(e, variant)) {
 		snprintf(why, wn, "%s", env_skip(e));
 		env_stop(e);
@@ -272,12 +381,35 @@ static bool run_place(const Place *p, const char *variant,
 	}
 	const int    timeout = timeout_for(passed, np);
 	const double end     = mono() + (double)timeout;
-	bool         alive   = true;
-	while (mono() < end && (alive = env_alive(e)))
-		nap(0.5);
+	BenchHands   h       = { .e = e };
+	LogTail      tail    = { 0 };
+	if (g_hands)
+		logtail_open(&tail, e);
+	double asked     = 0;
+	bool   timed_out = true;
+	while (mono() < end && !g_sig) {
+		/* Whether it is still there, asked twice a second and not at
+		 * every step. */
+		if (mono() - asked >= 0.5) {
+			if (!env_alive(e)) {
+				timed_out = false;
+				break;
+			}
+			asked = mono();
+		}
+		if (g_hands)
+			hands_step(&h, &tail);
+		else
+			nap(0.5);
+	}
+	logtail_close(&tail);
 	(void)env_log(e, log);
 	env_stop(e);
-	if (alive) {
+	if (g_sig) {
+		snprintf(why, wn, "stopped");
+		return false;
+	}
+	if (timed_out) {
 		snprintf(why, wn, "no end within %d s", timeout);
 		*failed = true;
 		return false;
@@ -285,8 +417,24 @@ static bool run_place(const Place *p, const char *variant,
 	return true;
 }
 
+/* Whether a target word names this place, chosen as pace.py's are: the
+ * whole place, the environment's name before its @, or a place whose
+ * machine or device it names (startswith(t + ":")). */
+static bool target_is(const char *place, const char *t)
+{
+	if (!strcmp(t, place))
+		return true;
+	const char  *at = strchr(place, '@');
+	const size_t base = at ? (size_t)(at - place) : strlen(place);
+	if (strlen(t) == base && !strncmp(place, t, base))
+		return true;
+	const size_t tl = strlen(t);
+	return tl < strlen(place) && !strncmp(place, t, tl) && place[tl] == ':';
+}
+
 int main(int argc, char **argv)
 {
+	catch_signals();
 	const char *only[MAX_PLACES];
 	int         nonly = 0;
 	const char *variant = "release";
@@ -328,10 +476,7 @@ int main(int argc, char **argv)
 		} else if (nonly < MAX_PLACES)
 			only[nonly++] = argv[i];
 	}
-	if (hands)
-		fprintf(stderr, "bench-sweep: --hands is not this program's yet: "
-						"the pointer stays still and the records' latency "
-						"rows are null\n");
+	g_hands = hands;
 
 	/* Where the records are kept: --out, or the state directory's bench/. */
 	char state[600];
@@ -347,6 +492,9 @@ int main(int argc, char **argv)
 			snprintf(state, sizeof state, ".");
 		out_dir = state;
 	}
+	/* As keep() makes it: a sweep into a directory that is not there yet
+	 * still keeps what it measured. */
+	mkdirs(out_dir);
 
 	/* The areas: one run and a record each. */
 	Area sizes[MAX_SIZES];
@@ -380,14 +528,7 @@ int main(int argc, char **argv)
 		place_of(envs[k], place, sizeof place);
 		bool want = nonly == 0;
 		for (int j = 0; j < nonly && !want; j++) {
-			const char *t   = only[j];
-			const size_t tl = strlen(t);
-			const char  *at = strchr(place, '@');
-			const size_t base = at ? (size_t)(at - place) : strlen(place);
-			want = strstr(place, t) != NULL ||
-				   (tl <= base && !strncmp(place, t, tl) &&
-					(place[tl] == '\0' || place[tl] == '@' ||
-					 place[tl] == ':'));
+			want = target_is(place, only[j]);
 		}
 		if (!want)
 			continue;
@@ -417,9 +558,9 @@ int main(int argc, char **argv)
 	}
 
 	int bad = 0;
-	for (int pi = 0; pi < nplaces; pi++) {
+	for (int pi = 0; pi < nplaces && !g_sig; pi++) {
 		Place *pl = &places[pi];
-		for (int si = 0; si < (nsizes ? nsizes : 1); si++) {
+		for (int si = 0; si < (nsizes ? nsizes : 1) && !g_sig; si++) {
 			const Area *size = nsizes ? &sizes[si] : NULL;
 			if (size)
 				printf("%s %dx%d:\n", pl->place, size->w, size->h);
@@ -429,8 +570,15 @@ int main(int argc, char **argv)
 			Str  log = { 0 };
 			char why[300] = "";
 			bool failed   = false;
+			/* bench.py's clock for the line the place prints when it is
+			 * done: the run and the keeping of its records. */
+			const double began = mono();
 			if (!run_place(pl, variant, passed, np, size, &log, why,
 						   sizeof why, &failed)) {
+				if (g_sig) {
+					str_free(&log);
+					return 128 + (int)g_sig;
+				}
 				printf("  %s -- %s\n", failed ? "failed" : "skipped", why);
 				Str ex = { 0 };
 				if (failed) {
@@ -506,8 +654,7 @@ int main(int argc, char **argv)
 					pclose(d);
 				}
 			}
-			int    kept_here = 0;
-			double began     = mono();
+			int kept_here = 0;
 			for (int r = 0; r < nrec; r++) {
 				JVal *doc = json_parse(recs[r].p ? recs[r].p : "", err,
 									   sizeof err);

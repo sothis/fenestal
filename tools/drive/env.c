@@ -1814,6 +1814,29 @@ bool env_rect(Env *e, int *x, int *y, unsigned *w, unsigned *h)
 	return false;
 }
 
+bool env_window_pt(Env *e, double *w, double *h)
+{
+	Str    s = { 0 };
+	double v[2];
+	const bool said =
+		state_json_of(e, &s) &&
+		state_read_pairs(s.p ? s.p : "", "window_pt", v, 2) == 2 && v[0] > 0 &&
+		v[1] > 0;
+	str_free(&s);
+	if (said) {
+		*w = v[0];
+		*h = v[1];
+		return true;
+	}
+	int      x = 0, y = 0;
+	unsigned uw = 0, uh = 0;
+	if (!env_rect(e, &x, &y, &uw, &uh) || !uw || !uh)
+		return false;
+	*w = uw;
+	*h = uh;
+	return true;
+}
+
 bool env_rect_still(Env *e, int *x, int *y, unsigned *w, unsigned *h)
 {
 	int      lx = 0, ly = 0;
@@ -2459,6 +2482,39 @@ bool env_log(Env *e, Str *out)
 	return out->n > 0;
 }
 
+bool env_log_from(Env *e, long from, Str *out)
+{
+	out->p   = NULL;
+	out->n   = 0;
+	out->cap = 0;
+	if (from < 0)
+		from = 0;
+	if (e->remote_log[0] && e->dest[0]) {
+		/* tail counts from one, and a log the run has not written yet
+		 * answers nothing rather than failing. */
+		char cmd[1400];
+		snprintf(cmd, sizeof cmd,
+				 "ssh -o BatchMode=yes %.400s 'tail -c +%ld %.240s' "
+				 "2>/dev/null",
+				 e->dest, from + 1, e->remote_log);
+		int rc = -1;
+		return sh_run(cmd, out, &rc) && rc == 0;
+	}
+	FILE *f = fopen(e->log_path, "rb");
+	if (!f)
+		return false;
+	if (fseek(f, from, SEEK_SET) != 0) {
+		fclose(f);
+		return false;
+	}
+	char   buf[4096];
+	size_t got;
+	while ((got = fread(buf, 1, sizeof buf, f)) > 0)
+		str_add(out, buf, got);
+	fclose(f);
+	return out->n > 0;
+}
+
 bool env_display_shot(Env *e, const char *path)
 {
 	if (!e->remote || !e->dest[0] || !e->there[0] || e->freebsd)
@@ -2903,6 +2959,48 @@ bool env_drag(Env *e, double x0, double y0, double x1, double y1, int steps)
 	}
 	nap(0.05);
 	return env_button(e, 0x110, false);
+}
+
+int env_scrub(Env *e, double x0, double y0, double dx, double dy,
+			  double seconds, int steps, bool (*tick)(void *), void *ctx)
+{
+	if (steps < 1)
+		steps = 1;
+	/* An aim the echo can decline, as a round's drags are: a window that
+	 * cannot be found is a border that will not be held, and the caller
+	 * reads that from the frames that never came. */
+	(void)env_move_to(e, x0, y0);
+	if (!env_press(e, true))
+		return -1;
+	nap(0.08);
+	const double end  = mono() + seconds;
+	bool         stop = false;
+	int          legs = 0;
+	while (mono() < end && !stop) {
+		/* Each leg out has its leg back, so the time is looked at only
+		 * where a leg pair has ended and the window is where it began. */
+		for (int way = 1; way >= -1 && !stop; way -= 2) {
+			for (int i = 0; i < steps; i++) {
+				if (!env_rel(e, way * dx * e->gain / steps,
+							 way * dy * e->gain / steps))
+					return -1;
+				nap(0.02);
+				if (tick && !tick(ctx)) {
+					/* The caller's stop: the button comes up and the
+					 * border with it. */
+					stop = true;
+					break;
+				}
+			}
+			if (!stop)
+				legs++;
+		}
+	}
+	nap(0.08);
+	if (!env_press(e, false))
+		return -1;
+	nap(0.4);
+	return legs;
 }
 
 bool env_scroll(Env *e, int axis, int steps)

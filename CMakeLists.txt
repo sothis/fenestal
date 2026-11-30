@@ -2448,7 +2448,8 @@ else()
         add_executable(pace_sweep tools/drive/pace_sweep.c tools/drive/env.c
                        tools/drive/hands.c tools/drive/x11q.c
                        tools/drive/bare.c tools/drive/agent.c
-                       tools/drive/mcp_client.c tools/drive/ledger.c)
+                       tools/drive/mcp_client.c tools/drive/ledger.c
+                       tools/drive/logtail.c)
         set_target_properties(pace_sweep PROPERTIES OUTPUT_NAME pace-sweep)
         target_link_libraries(pace_sweep PRIVATE PkgConfig::XCB m)
         target_compile_options(pace_sweep PRIVATE ${FNL_WARNINGS}
@@ -2473,8 +2474,8 @@ else()
                        tools/drive/env.c tools/drive/hands.c
                        tools/drive/x11q.c tools/drive/bare.c
                        tools/drive/agent.c tools/drive/mcp_client.c
-                       tools/drive/ledger.c tools/drive/benchcheck.c
-                       tools/drive/json.c)
+                       tools/drive/ledger.c tools/drive/logtail.c
+                       tools/drive/benchcheck.c tools/drive/json.c)
         set_target_properties(bench_sweep PROPERTIES OUTPUT_NAME bench-sweep)
         target_link_libraries(bench_sweep PRIVATE PkgConfig::XCB m)
         target_compile_options(bench_sweep PRIVATE ${FNL_WARNINGS}

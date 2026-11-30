@@ -23,11 +23,15 @@
  * differently from its neighbours shows reading across a row and not down a
  * column. Each column leaves a line in the ledger, which status reads back.
  *
- * Not yet this program's: the `border` row, where the harness itself holds
- * a window's corner -- a round's hands and the testbed's scene -- which
- * needs the window found and dragged, and owes its own cell.
+ * The `border` row is the one a round's hands make: the testbed started as
+ * a round starts it, left to rest, and its bottom-right corner held and
+ * carried in and out for `seconds` -- the rate the --frame-times lines
+ * count under the press, the CPU over the whole gesture. A sweep with
+ * --rates measures it only when asked (--border); a bare sweep has it as
+ * pace.py's does, and only with late latching and vsync as they are.
  */
 #include <math.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +41,7 @@
 
 #include "env.h"
 #include "ledger.h"
+#include "logtail.h"
 #include "mcp_client.h"
 
 /* Zero is the floor every other row is read against; the display rate and
@@ -62,6 +67,14 @@ typedef struct {
 	double fps[MAX_RATE];
 	double cpu[MAX_RATE];
 	int    n;
+	/* The border row's cell, where it was measured, and why not where it
+	 * was not -- a column that measured its rates can still have no
+	 * border, and that is said apart from a skip. */
+	bool   has_border;
+	double border_fps, border_cpu;
+	bool   unheld; /* the border row stopped: see bwhy */
+	bool   border_failed;
+	char   bwhy[256];
 } Col;
 
 static Col  cols[MAX_COL];
@@ -69,6 +82,27 @@ static int  ncols;
 static bool g_draw;
 static bool g_no_vsync;
 static bool g_late_latch = true;
+
+/* A kill or a closed terminal stops the sweep, as it stops the Python one:
+ * the program up on the desk or the machine is stopped before the exit,
+ * and the columns not measured write no ledger line (pace.py's handler). */
+static volatile sig_atomic_t g_sig;
+
+static void on_signal(int n)
+{
+	g_sig = n;
+}
+
+static void catch_signals(void)
+{
+	struct sigaction sa;
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = on_signal;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGHUP, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
+}
 
 static double mono(void)
 {
@@ -83,6 +117,15 @@ static void nap(double s)
 	ts.tv_sec  = (time_t)s;
 	ts.tv_nsec = (long)((s - (double)ts.tv_sec) * 1e9);
 	nanosleep(&ts, NULL);
+}
+
+/* A wait a signal can cut short; false where it did. */
+static bool settle_for(double seconds)
+{
+	const double end = mono() + seconds;
+	while (mono() < end && !g_sig)
+		nap(0.05);
+	return !g_sig;
 }
 
 /* `needle` in `hay`'s first `n` bytes: memmem without a GNU-ism. */
@@ -278,10 +321,18 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 	}
 	/* The settle, then the window the CPU is sampled over, both inside the
 	 * drive. */
-	nap(settle + 1.0);
+	if (!settle_for(settle + 1.0)) {
+		env_stop(e);
+		snprintf(c->why, sizeof c->why, "stopped");
+		return false;
+	}
 	Port *p = env_port(e);
 	(void)mcp_call(p, "process", "{}"); /* the clock starts here */
-	nap(window);
+	if (!settle_for(window)) {
+		env_stop(e);
+		snprintf(c->why, sizeof c->why, "stopped");
+		return false;
+	}
 	const char *pr  = mcp_call(p, "process", "{}");
 	const double cpu = json_num_at(pr, "cpu_pm", -1) / 10.0;
 	/* The program drives for its seconds and ends itself; give it that.
@@ -289,8 +340,13 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 	 * first already had. */
 	const double end = mono() + seconds + 30.0;
 	bool alive = true;
-	while (mono() < end && (alive = env_alive(e)))
+	while (mono() < end && !g_sig && (alive = env_alive(e)))
 		nap(0.1);
+	if (g_sig) {
+		env_stop(e);
+		snprintf(c->why, sizeof c->why, "stopped");
+		return false;
+	}
 	Str log = { 0 };
 	(void)env_log(e, &log);
 	env_stop(e);
@@ -316,10 +372,193 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 	return true;
 }
 
+/* ---- the border row ----------------------------------------------------- */
+
+/* How far the corner is carried, in points, and in ten steps a leg at the
+ * driver's pace: a third of a second each way. Inwards, so the window is
+ * never larger than it opened and no leg runs off a screen the pointer is
+ * clamped to -- which would shorten the leg back and walk the window away.
+ * Seconds the window is left alone before the press: past the sixty presents
+ * every estimator in frame.c waits for, twice over. */
+#define BORDER_REACH_X (-200.0)
+#define BORDER_REACH_Y (-150.0)
+#define BORDER_STEPS   10
+#define BORDER_REST    3.0
+
+/* Frames drawn and the seconds they span, from the --frame-times lines that
+ * arrived after `t0`: pace.py's frames_between(). A line's stamp is the
+ * read that saw it, so the span ends at the last line read before the
+ * release. */
+typedef struct {
+	double t0, frames, last;
+	bool   on, any;
+} Frames;
+
+/* The frames a --frame-times line says its window drew. A line of neither
+ * shape -- "gpu idle n/m", a rest -- counts as nothing, as testbed.py's two
+ * patterns read it. */
+static int frames_said(const char *ln)
+{
+	if (!strncmp(ln, "frame at rest: ", 15)) {
+		int n = 0, used = 0;
+		if (sscanf(ln + 15,
+				   "%d drawn to show the figures, none for a change%n", &n,
+				   &used) == 1 &&
+			ln[15 + used] == '\0')
+			return n;
+		return 0;
+	}
+	const char *p = ln;
+	while ((p = strstr(p, "gpu idle ")) != NULL) {
+		p += strlen("gpu idle ");
+		if (*p < '0' || *p > '9')
+			continue;
+		while (*p >= '0' && *p <= '9')
+			p++;
+		if (*p != '/') {
+			p++;
+			continue;
+		}
+		p++;
+		if (*p < '0' || *p > '9')
+			continue;
+		return (int)strtol(p, NULL, 10);
+	}
+	return 0;
+}
+
+/* The lines testbed.py keeps as a frame line: the rest's, and a timed one's
+ * that says its rate. Only these count, and only the last of them ends the
+ * span. */
+static bool frame_line_p(const char *ln)
+{
+	return (!strncmp(ln, "frame ", 6) && strstr(ln, " fps,")) ||
+		   !strncmp(ln, "frame at rest: ", 15);
+}
+
+static void frames_line(void *ctx, const char *ln, double t)
+{
+	Frames *f = ctx;
+	if (!f->on || t <= f->t0 || !frame_line_p(ln))
+		return;
+	f->frames += frames_said(ln);
+	f->last = t;
+	f->any  = true;
+}
+
+typedef struct {
+	LogTail tail;
+	Frames  fr;
+	double  next; /* when the log is read next */
+} BorderPoll;
+
+/* The reading done between the gesture's steps, a tenth of a second or so
+ * apart: a fetch from a machine is an ssh's, and a frame line comes five
+ * times a second. */
+static bool border_tick(void *ctx)
+{
+	BorderPoll  *b   = ctx;
+	const double now = mono();
+	if (g_sig)
+		return false;
+	if (now < b->next)
+		return true;
+	logtail_poll(&b->tail, frames_line, &b->fr);
+	b->next = now + 0.15;
+	return true;
+}
+
+/* One environment's border cell: the testbed started as a round starts one
+ * and left to rest, then a hand on its bottom-right corner for `seconds`.
+ * The rate is the frames the --frame-times lines counted under the press
+ * over the time they span; the CPU is over the whole gesture, the aim and
+ * the release with it. pace.py's measure_border(). */
+static bool border_cell(Col *c, const char *variant, double seconds,
+						double *fps_out, double *cpu_out)
+{
+	Env *e = c->e;
+	if (!env_has(e, CAP_EDGE_RESIZE)) {
+		snprintf(c->bwhy, sizeof c->bwhy, "no border the harness can drag");
+		c->unheld        = true;
+		c->border_failed = false;
+		return false;
+	}
+	e->program    = NULL; /* the testbed */
+	e->pargs      = NULL; /* --frame-times */
+	e->penv       = NULL;
+	e->need_hands = true;
+	if (!env_start(e, variant)) {
+		snprintf(c->bwhy, sizeof c->bwhy, "%s", env_skip(e));
+		c->unheld        = true;
+		c->border_failed = false;
+		env_stop(e);
+		return false;
+	}
+	if (!settle_for(BORDER_REST)) {
+		snprintf(c->bwhy, sizeof c->bwhy, "stopped");
+		c->unheld = true;
+		env_stop(e);
+		return false;
+	}
+	double w = 0, h = 0;
+	if (!env_window_pt(e, &w, &h)) {
+		snprintf(c->bwhy, sizeof c->bwhy, "no window from the program");
+		c->unheld        = true;
+		c->border_failed = true;
+		env_stop(e);
+		return false;
+	}
+	BorderPoll bp = { 0 };
+	logtail_open(&bp.tail, e);
+	/* What came before the press is drained and left out: the span is the
+	 * gesture's. */
+	logtail_poll(&bp.tail, frames_line, &bp.fr);
+	Port *p = env_port(e);
+	(void)mcp_call(p, "process", "{}"); /* the CPU's clock starts here */
+	bp.fr.t0 = mono();
+	bp.fr.on = true;
+	const double t0 = bp.fr.t0;
+	int legs = env_scrub(e, w - 2, h - 2, BORDER_REACH_X, BORDER_REACH_Y,
+						 seconds, BORDER_STEPS, border_tick, &bp);
+	if (g_sig) {
+		snprintf(c->bwhy, sizeof c->bwhy, "stopped");
+		c->unheld = true;
+		logtail_close(&bp.tail);
+		env_stop(e);
+		return false;
+	}
+	/* The lines the release was followed by count: pace.py takes t1 after
+	 * the gesture has ended. */
+	(void)border_tick(&bp);
+	const char  *pr  = mcp_call(p, "process", "{}");
+	const double cpu = json_num_at(pr, "cpu_pm", -1) / 10.0;
+	Str log = { 0 };
+	(void)env_log(e, &log);
+	if (!c->device[0])
+		device_of(log.p ? log.p : "", c->device, sizeof c->device);
+	str_free(&log);
+	env_stop(e);
+	const double span = bp.fr.any ? bp.fr.last - t0 : 0.0;
+	logtail_close(&bp.tail);
+	/* Half the drag at least, or the figure is a few lines' and not the
+	 * gesture's: a window that rests through most of a press is a finding,
+	 * and says so here rather than as a rate. */
+	if (legs <= 0 || span < seconds / 2.0) {
+		snprintf(c->bwhy, sizeof c->bwhy,
+				 "frame lines over %.1f s of a %.0f s drag", span, seconds);
+		c->unheld        = true;
+		c->border_failed = true;
+		return false;
+	}
+	*fps_out = bp.fr.frames / span;
+	*cpu_out = cpu;
+	return true;
+}
+
 /* ---- the table ---------------------------------------------------------- */
 
 /* The cells a column measured as ledger.py records them:
- * {"0": [fps, cpu], "draw": [...]}. */
+ * {"0": [fps, cpu], "draw": [...], "border": [fps, cpu]}. */
 static void cells_json(const Col *c, Str *s)
 {
 	str_addc(s, '{');
@@ -332,11 +571,33 @@ static void cells_json(const Col *c, Str *s)
 			str_addf(s, "\"%d\": [", c->rate[i]);
 		str_addf(s, "%.1f, %.1f]", c->fps[i], c->cpu[i]);
 	}
+	if (c->has_border) {
+		if (c->n)
+			str_adds(s, ", ");
+		str_addf(s, "\"border\": [%.1f, %.1f]", c->border_fps,
+				 c->border_cpu);
+	}
 	str_addc(s, '}');
+}
+
+/* Whether a target word names this place, chosen as pace.py's are: the
+ * whole place, the environment's name before its @, or a place whose
+ * machine or device it names (startswith(t + ":")). */
+static bool target_is(const char *place, const char *t)
+{
+	if (!strcmp(t, place))
+		return true;
+	const char  *at = strchr(place, '@');
+	const size_t base = at ? (size_t)(at - place) : strlen(place);
+	if (strlen(t) == base && !strncmp(place, t, base))
+		return true;
+	const size_t tl = strlen(t);
+	return tl < strlen(place) && !strncmp(place, t, tl) && place[tl] == ':';
 }
 
 int main(int argc, char **argv)
 {
+	catch_signals();
 	const char *only[MAX_COL];
 	int         nonly = 0;
 	const char *variant = "release";
@@ -405,17 +666,7 @@ int main(int argc, char **argv)
 		place_of(e, place, sizeof place);
 		bool want = nonly == 0;
 		for (int k = 0; k < nonly && !want; k++) {
-			const char *t   = only[k];
-			const size_t tl = strlen(t);
-			const char  *at = strchr(place, '@');
-			const size_t base =
-				at ? (size_t)(at - place) : strlen(place);
-			want = strstr(place, t) != NULL ||
-				   (tl <= base &&
-					!strncmp(place, t, tl) &&
-					(place[tl] == '\0' || place[tl] == '@' ||
-					 place[tl] == ':')) ||
-				   (tl <= base && !strncmp(place, t, base) && tl == base);
+			want = target_is(place, only[k]);
 		}
 		if (!want)
 			continue;
@@ -450,7 +701,7 @@ int main(int argc, char **argv)
 	printf("\n");
 
 	int failed = 0;
-	for (int r = 0; r < nrates; r++) {
+	for (int r = 0; r < nrates && !g_sig; r++) {
 		char label[16];
 		if (rates[r] == DRIVE_ROW)
 			snprintf(label, sizeof label, "draw");
@@ -476,8 +727,6 @@ int main(int argc, char **argv)
 				 * rate: the reason does not change between them. */
 				c->skipped = true;
 				c->failed  = broke || failed_after_start(c->why);
-				if (c->failed)
-					failed++;
 				snprintf(row[i], sizeof row[i], "-");
 				continue;
 			}
@@ -495,12 +744,50 @@ int main(int argc, char **argv)
 				c->n++;
 			}
 		}
+		if (g_sig)
+			return 128 + (int)g_sig;
 		printf("%-8s", label);
 		for (int i = 0; i < ncols; i++)
 			printf(CELL, row[i]);
 		printf("\n");
 		fflush(stdout);
 	}
+
+	/* The border row: a sweep given --border or no --rates has it, and only
+	 * with late latching and vsync as they are, as pace.py's. A column that
+	 * already stopped is not asked for it. */
+	if (!g_sig && (border || !rates_w) && g_late_latch && !g_no_vsync) {
+		char brow[MAX_COL][64];
+		for (int i = 0; i < ncols; i++) {
+			Col *c = &cols[i];
+			if (c->skipped) {
+				snprintf(brow[i], sizeof brow[i], "-");
+				continue;
+			}
+			double fps = 0, cpu = 0;
+			if (!border_cell(c, variant, seconds, &fps, &cpu)) {
+				snprintf(brow[i], sizeof brow[i], "-");
+				continue;
+			}
+			c->has_border = true;
+			c->border_fps = round(fps * 10.0) / 10.0;
+			c->border_cpu = round(cpu * 10.0) / 10.0;
+			if (cpu < 0)
+				snprintf(brow[i], sizeof brow[i], "%3.0f fps %5s%%", fps,
+						 "?");
+			else
+				snprintf(brow[i], sizeof brow[i], "%3.0f fps %5.1f%%", fps,
+						 cpu);
+		}
+		printf("%-8s", "border");
+		for (int i = 0; i < ncols; i++)
+			printf(CELL, brow[i]);
+		printf("\n");
+		fflush(stdout);
+	}
+
+	if (g_sig)
+		return 128 + (int)g_sig;
 
 	/* A line a column, with what it got before it stopped if it stopped. */
 	for (int i = 0; i < ncols; i++) {
@@ -512,7 +799,7 @@ int main(int argc, char **argv)
 			str_addf(&ex, "\"skipped\": \"%.200s\"", c->why);
 			first = false;
 		}
-		if (c->n) {
+		if (c->n || c->has_border) {
 			if (!first)
 				str_adds(&ex, ", ");
 			str_adds(&ex, "\"cells\": ");
@@ -546,22 +833,38 @@ int main(int argc, char **argv)
 		str_free(&ex);
 	}
 
-	int shown = 0;
-	for (int i = 0; i < ncols; i++)
-		if (cols[i].skipped)
-			shown++;
-	if (shown) {
-		printf("\n");
-		for (int i = 0; i < ncols; i++) {
-			if (!cols[i].skipped)
-				continue;
-			printf("%s: %s -- %s\n", cols[i].title,
-				   cols[i].failed ? "FAILED after it started" : "skipped",
-				   cols[i].why);
-		}
+	/* A column whose program started and then failed -- exited, hung, said
+	 * no rate -- is not a skip, and the sweep must not exit 0 for it: a
+	 * crash and a machine that is not there are not the same answer. The
+	 * border row's failure counts as the column's, as pace.py's does. */
+	bool stopped = false;
+	for (int i = 0; i < ncols; i++) {
+		Col *c = &cols[i];
+		if (c->skipped && c->failed)
+			failed++;
+		if (c->unheld && c->border_failed)
+			failed++;
+		if (c->skipped || c->unheld)
+			stopped = true;
 	}
-	if (border)
-		printf("border: not measured yet -- the round's hands own that "
-			   "row\n");
+	if (stopped) {
+		printf("\n");
+		for (int i = 0; i < ncols; i++)
+			if (cols[i].skipped && !cols[i].failed)
+				printf("%s: skipped -- %s\n", cols[i].title,
+					   cols[i].why);
+		for (int i = 0; i < ncols; i++)
+			if (cols[i].unheld && !cols[i].border_failed)
+				printf("%s: no border row -- %s\n", cols[i].title,
+					   cols[i].bwhy);
+		for (int i = 0; i < ncols; i++)
+			if (cols[i].skipped && cols[i].failed)
+				printf("%s: FAILED after it started -- %s\n",
+					   cols[i].title, cols[i].why);
+		for (int i = 0; i < ncols; i++)
+			if (cols[i].unheld && cols[i].border_failed)
+				printf("%s: FAILED after it started -- %s\n",
+					   cols[i].title, cols[i].bwhy);
+	}
 	return failed ? 1 : 0;
 }

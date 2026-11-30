@@ -353,10 +353,16 @@ without.
   port's own check is C's: `mcp_check.c` -> `mcp-check` (a socket or a
   command's pipes, the same checks, PASS or FAIL, the capture's size read
   off its PNG and a line in the ledger) -- its verdicts mcp_check.py's,
-  check for check, over the same program. Still Python's there: the
-  `border` row (the testbed's corner and the round's hands) and bench.py's
-  `--hands` (the same hands again, for the latency rows); `input_hold.py`
-  only while a Python round is what holds the desk's devices.
+  check for check, over the same program. And the sweep's `border` row is
+  C's: the testbed started as a round starts it, its bottom-right corner
+  held by `env_scrub()` for `--seconds`, the rates read off the
+  `--frame-times` lines as they are written (`logtail.c`) -- pace.py's
+  `measure_border()`, and the row a column of the sweep. And bench.py's
+  `--hands` is C's too: the same reading of the log for the measuring
+  markers, the pointer moving round the window through each measure, for
+  the latency rows -- everywhere but this desk, as bench.py says.
+  `input_hold.py` stays only while a Python round is what holds the desk's
+  devices.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare
