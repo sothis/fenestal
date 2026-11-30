@@ -319,6 +319,23 @@ is checked first, as `bench-check` checks it, and one that fails is named
 and left out. Its output is report.py's line for line -- Markdown, CSV, the
 comparison, the fit and the page.
 
+## The port's check, in C
+
+`build/linux/release/mcp-check <name> --socket <path>` (or
+`--command "ssh host fenestal-mcp"`) is mcp_check.py in C: the port checked
+against a program started with `FNL_MCP` set and `--text-input`. It drives
+it as an agent would -- state, a key and a modifier, text a character an
+event, the titlebar's controls found by `controls` and clicked (the
+antialiasing drop-down, the frame-rate spinner with a wheel notch, the
+vsync box), a capture and its geometry against the window and the grab
+ring, a cropped capture, the pointer's motion and buttons, a drag, the
+title, fullscreen, an `events until`, and a move to another GPU where the
+machine has one -- and says PASS or FAIL a check, `--no-gpu` and
+`--no-fullscreen` leaving out what the machine has no second of. The
+capture's size is its PNG's IHDR, not PIL's. Its verdicts are mcp_check's
+over the same program, check for check, and a line goes to the ledger as
+`mcp` with the environment's name.
+
 ## The round
 
 ```sh

@@ -2491,6 +2491,17 @@ else()
         target_compile_options(bench_report PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools bench_report)
+        # mcp-check: the port's own check, against a running program
+        # (tools/drive/mcp_check.c) -- mcp_check.py in C, over a socket or a
+        # command's pipes.
+        add_executable(mcp_check tools/drive/mcp_check.c
+                       tools/drive/json.c tools/drive/mcp_client.c
+                       tools/drive/ledger.c)
+        set_target_properties(mcp_check PROPERTIES OUTPUT_NAME mcp-check)
+        target_link_libraries(mcp_check PRIVATE m)
+        target_compile_options(mcp_check PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools mcp_check)
     endif()
     # uinput-hands: the keyboard and the mouse a bare machine is driven
     # with, made there as root (tools/drive/uinput_hands.c). Staged by

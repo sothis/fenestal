@@ -349,11 +349,14 @@ without.
   the tree's commit and a line in the ledger. And the tables are C's:
   `bench_report.c` is `tools/bench/report.py` -- Markdown, `--csv`,
   `--compare`, `--fit` and the `--html` page with its SVG charts -- its
-  output report.py's line for line over the whole record corpus. Still
-  Python's there: the `border` row (the testbed's corner and the round's
-  hands), bench.py's `--hands` (the same hands again, for the latency
-  rows), and `mcp_check.py`; `input_hold.py` only while a Python round is
-  what holds the desk's devices.
+  output report.py's line for line over the whole record corpus. And the
+  port's own check is C's: `mcp_check.c` -> `mcp-check` (a socket or a
+  command's pipes, the same checks, PASS or FAIL, the capture's size read
+  off its PNG and a line in the ledger) -- its verdicts mcp_check.py's,
+  check for check, over the same program. Still Python's there: the
+  `border` row (the testbed's corner and the round's hands) and bench.py's
+  `--hands` (the same hands again, for the latency rows); `input_hold.py`
+  only while a Python round is what holds the desk's devices.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare
