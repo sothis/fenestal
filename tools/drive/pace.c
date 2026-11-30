@@ -546,6 +546,11 @@ int pace_main(int argc, char **argv)
 			 fnl_backend_name(g_app), how, fnl_gpu_short_name(g_app));
 	fnl_set_title(g_app, title);
 
+	/* No scene, and the instrument reads a window at rest: the clock is
+	 * stopped, or a window at a rate of zero would draw every frame and the
+	 * rest the other rates are read against would never come. */
+	fnl_set_scene_motion(g_app, false);
+
 	/* Started before fnl_run(), there being no callback to start it from:
 	 * a thread of the caller's own, which is what the [any] tag allows. */
 #if defined(_WIN32)

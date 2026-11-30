@@ -929,10 +929,10 @@ static inline bool fnl_draw_state_eq(const FnlDrawState *x,
  * moved. */
 #define TAAU_HISTORY 0.85f
 
-/* The most frames a second a window draws with vsync off, unless
- * FNL_MAX_FPS says another figure (0: none). With vsync on the display
- * paces the loop. */
-#define FRAME_CAP_HZ 240.0
+/* The most frames a second a window draws with vsync off, until FNL_MAX_FPS
+ * or the titlebar's spin box names another figure (0: none). With vsync on
+ * the display paces the loop. */
+#define FRAME_CAP_HZ 360.0
 
 /* How far a history sample may sit behind this frame in eye depth, relative
  * to the pixel's own, before FNL_AA_TAAU drops it as having moved across a
@@ -2522,6 +2522,9 @@ struct FnlApp {
 	 * is what turning vsync off comes back to. */
 	FnlAtomicU32 ctl_fps_edit;
 	FnlAtomicBool ctl_fps_focus, ctl_fps_fresh;
+	/* A smooth wheel's notches not yet summed to a whole one, which steps
+	 * the box (ctl_scroll()). The pump's alone, as the scroll events are. */
+	double ctl_fps_wheel;
 
 	/* The refresh rate of the monitor the window is on, in millihertz, as
 	 * its window server reports the mode; zero where it reports none. The
@@ -2591,8 +2594,8 @@ struct FnlApp {
 	 * one coordinate, for one commit, as a hint to somebody else's popup. */
 	FnlAtomicU32 text_rect[4];
 	FnlAtomicBool text_rect_set;
-	/* Whether the scene's animation clock runs. Off by default, so that a
-	 * still window re-records nothing (see FnlDrawState::scene_time). */
+	/* Whether the scene's animation clock runs. On by default; stopped by
+	 * F2, a still window re-records nothing (see FnlDrawState::scene_time). */
 	FnlAtomicBool scene_motion;
 
 	/* The largest buffer this device will allocate for the surface, or zero
@@ -3355,6 +3358,10 @@ void ctl_motion(App *a, int win_w, int x, int y);
 bool ctl_fps_editing(const App *a);
 bool ctl_fps_text(App *a, uint32_t cp);
 bool ctl_fps_key(App *a, FnlKey k);
+/* A wheel turn at a point, from app_pointer_scroll(): over the spin box it
+ * steps the cap (or the edit it is typing), a notch a step. The event still
+ * goes to the caller, as every scroll does. */
+void ctl_scroll(App *a, double x_pt, double y_pt, double dy);
 
 /* ---- text_measure.c -------------------------------------------------------
  * The portable half of the text. Safe from any thread: the cell table is

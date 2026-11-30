@@ -89,9 +89,9 @@ Each is written with its reproduction and wants the account that files it.
 
 ## Checks that can be run here and have not been
 
-- **The titlebar's widths with the frame-rate spin box.** The run grew 53
-  points (45 and its gap), so `deco_min_window()`'s floor is 697 and the
-  output box joins the run at 806 -- both the run's arithmetic in DESIGN
+- **The titlebar's widths with the frame-rate spin box.** The run grew 42
+  points (34 and its gap), so `deco_min_window()`'s floor is 686 and the
+  output box joins the run at 795 -- both the run's arithmetic in DESIGN
   *The size floor*, not measured. The round is the one the controls'
   paragraph records: the testbed's `--width` through the MCP port's
   `controls`, stepped down to the floor, with the output box's first and

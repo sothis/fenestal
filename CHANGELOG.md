@@ -7,15 +7,19 @@ promised: from 1.0, only additions within a major release.
 ## Unreleased
 
 - **The titlebar has a frame-rate spin box.** An integer between 0 and 999,
-  0 for no cap, typed into or stepped by its arrows; it changes the cap a
+  0 for no cap, typed into or stepped by a wheel notch; it changes the cap a
   window drawn without vsync keeps, where before only `FNL_MAX_FPS` named
   one. While vsync is on the box names the output's refresh instead -- the
   display is the cap -- and is inert, and turning vsync off comes back to
   the cap the box held before. `FNL_TITLEBAR_FPS` (new) leaves it out;
   `FNL_TITLEBAR_ALL` still leaves out everything. The MCP port's controls
-  name it `fps`, its number in the row's `label`. The run is 53 points
-  wider, so the window's size floor is 697 rather than 644 with the GPU box
+  name it `fps`, its number in the row's `label`. The run is 42 points
+  wider, so the window's size floor is 686 rather than 644 with the GPU box
   in it.
+- **The frame rate cap is 360 when nothing names it**, up from 240, and the
+  scene's animation clock runs from the first frame: `F2` stops and starts
+  it, where before it started stopped. A window that wants a still one says
+  so with `fnl_set_scene_motion(app, false)`.
 
 ## 1.0.0
 

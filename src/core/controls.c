@@ -27,10 +27,12 @@
  * cap*), so it writes the atomic the render thread paces from.
  *
  * The spin box is the one control typed into rather than clicked: a digit
- * edits it, the arrows step it, and Backspace, Return and Escape are the
- * field's while it holds the keyboard. app_key() and app_text() route those
- * here (ctl_fps_key(), ctl_fps_text()), so it types on every backend whether
- * or not the caller asked for text entry.
+ * edits it, a wheel notch over it steps it (there are no arrows), and
+ * Backspace, Return and Escape are the field's while it holds the keyboard.
+ * app_key() and app_text() route the keys and characters here, and
+ * app_pointer_scroll() the wheel (ctl_fps_key(), ctl_fps_text(),
+ * ctl_scroll()), so it works on every backend whether or not the caller
+ * asked for text entry.
  *
  * The size list is derived, not shipped: standard sizes filtered against the
  * size floor and the room the output has. Where the window is the output it
@@ -58,12 +60,14 @@
 #define CTL_CHECK_PAD 8  /* label to what is right */
 
 /* The spin box's digits. Three is past every display's refresh, and the run
- * may grow by only so much: the floor is three points under CONTENT_MIN_W
- * already (deco_min_window() asserts it), and a fourth digit would pass it
- * and leave the size list nothing to offer. */
+ * stays narrow: the box is its digits and the pads, with no arrow column. */
 #define CTL_FPS_DIGITS 3
 #define CTL_FPS_MAX 999
 _Static_assert(CTL_FPS_MAX < 1000, "CTL_FPS_DIGITS has no room for it");
+/* The most notches one scroll event may step: a backend's own figure is
+ * bounded, but a smooth source's jump is not, and a long run of steps under
+ * one event is a stall rather than a flick. */
+#define CTL_FPS_WHEEL_MAX 8
 
 /* ---- the sizes on offer -------------------------------------------------- */
 
@@ -492,10 +496,13 @@ static int ctl_box_w(int chars)
 }
 
 /* The frame-rate spin box, and the gap after it; neither where the caller
- * left it out. */
+ * left it out. No arrow column: it is typed into or scrolled, so a box is
+ * its digits and the pads. */
 static int ctl_fps_w(const App *a)
 {
-	return ctl_wanted(a, FNL_TITLEBAR_FPS) ? ctl_box_w(CTL_FPS_DIGITS) : 0;
+	return ctl_wanted(a, FNL_TITLEBAR_FPS)
+			   ? 2 * CTL_COMBO_PAD + CTL_FPS_DIGITS * text_advance(TEXT_BODY)
+			   : 0;
 }
 
 static int ctl_fps_gap(const App *a)
@@ -891,10 +898,11 @@ static void ctl_draw_combo(App *a, int x, int y, int w, int h,
 	overlay_elbow(a, ax, ay, ax + 3.0f, ay + 3.5f, ax + 6.0f, ay, 1.4f, ink);
 }
 
-/* The frame-rate spin box: the number right-aligned against the arrows, a
- * caret after it while it is typed into, and the two arrows stepped by a
- * press. Dim and inert while vsync is on: the box then names the display's
- * refresh, which is not the cap it would write. */
+/* The frame-rate spin box: the number, right-aligned, and a caret after it
+ * while it is typed into. Typed into or scrolled; there are no arrows, which
+ * were too small to hit and took a column the floor counts. Dim and inert
+ * while vsync is on: the box then names the display's refresh, which is not
+ * the cap it would write. */
 static void ctl_draw_fps(App *a, int x, int y, int w, int h, bool active)
 {
 	const bool on     = ctl_fps_enabled(a);
@@ -910,23 +918,11 @@ static void ctl_draw_fps(App *a, int x, int y, int w, int h, bool active)
 	char num[8];
 	snprintf(num, sizeof num, "%u", ctl_fps_shown(a));
 	const int n  = (int)strlen(num);
-	const int ax = x + w - CTL_COMBO_PAD - CTL_COMBO_ARROW_W;
-	const int tx = ax - CTL_COMBO_PAD - n * text_advance(TEXT_BODY);
+	const int tx = x + w - CTL_COMBO_PAD - n * text_advance(TEXT_BODY);
 	text_draw(a, tx, y + (h - text_height(TEXT_BODY)) / 2, TEXT_BODY, ink, num);
 	if (focus)
 		overlay_rect(a, tx + n * text_advance(TEXT_BODY) + 1, y + 4, 1, h - 8,
 					 ink);
-
-	/* The arrows, one bend each as the drop-down's is: up above the middle,
-	 * down below. */
-	const int sep = ax - 2;
-	overlay_rect(a, sep, y + 3, 1, h - 6, a->pal[COL_LINE_OFF]);
-	const float uy = (float)(y + h / 2 - 4);
-	const float dy = (float)(y + h / 2);
-	overlay_elbow(a, (float)ax, uy + 3.0f, (float)ax + 3.0f, uy,
-				  (float)ax + 6.0f, uy + 3.0f, 1.2f, ink);
-	overlay_elbow(a, (float)ax, dy, (float)ax + 3.0f, dy + 3.0f,
-				  (float)ax + 6.0f, dy, 1.2f, ink);
 }
 
 /* From draw_decorations(), with the bar already painted. Draws nothing when
@@ -1449,16 +1445,54 @@ bool ctl_fps_key(App *a, FnlKey k)
 	}
 }
 
-/* Whether a press is on the spin box's digits, the one press that does not
- * settle an open edit -- clicking back into the field keeps what was typed. */
-static bool ctl_fps_digits_at(const App *a, int win_w, int x, int y)
+/* Whether a press is on the spin box, the one press that does not settle an
+ * open edit -- clicking back into the field keeps what was typed. */
+static bool ctl_fps_at(const App *a, int win_w, int x, int y)
 {
 	int rx, ry, rw, rh;
 	if (ctl_fps_w(a) <= 0 || !ctl_run_rect(a, win_w, &rx, &ry, &rw, &rh))
 		return false;
 	const int fx = ctl_fps_x(a, rx);
-	const int ax = fx + ctl_fps_w(a) - CTL_COMBO_PAD - CTL_COMBO_ARROW_W;
-	return x >= fx && x < ax && y >= ry && y < ry + rh;
+	return x >= fx && x < fx + ctl_fps_w(a) && y >= ry && y < ry + rh;
+}
+
+/* A wheel turn over the spin box steps it, a notch a step: up raises the
+ * cap and down lowers it, since positive notches are down (FnlScrollEvent).
+ * A smooth device's fractions are summed until a whole notch arrives, and a
+ * jump of many notches is begun but not run to its end -- a flick's tail
+ * under one event is a stall, not a step. Typing into the field steps the
+ * edit, as the keyboard's arrows do. */
+void ctl_scroll(App *a, double x_pt, double y_pt, double dy)
+{
+	/* Nothing is drawn of it in fullscreen or under a caller's bar, and a
+	 * list that is open is modal: a wheel while either is so turns nothing. */
+	if (!ctl_fps_enabled(a) || a->deco_custom ||
+		!deco_client(a->is_fullscreen) || ctl_modal(a))
+		return;
+	if (!ctl_fps_at(a, a->cur_w, (int)floor(x_pt), (int)floor(y_pt)))
+		return;
+
+	a->ctl_fps_wheel += dy;
+	int whole = (int)a->ctl_fps_wheel;
+	if (whole > CTL_FPS_WHEEL_MAX)
+		whole = CTL_FPS_WHEEL_MAX;
+	if (whole < -CTL_FPS_WHEEL_MAX)
+		whole = -CTL_FPS_WHEEL_MAX;
+	if (!whole)
+		return;
+	a->ctl_fps_wheel -= (double)whole;
+	/* The remainder is a body's drag and keeps; a jump's does not, or the
+	 * next small event would step for it. */
+	if (a->ctl_fps_wheel >= 1.0 || a->ctl_fps_wheel <= -1.0)
+		a->ctl_fps_wheel = 0.0;
+
+	const int d = whole > 0 ? -1 : 1;
+	for (int i = 0; i < (whole > 0 ? whole : -whole); i++) {
+		if (CTL_FPS_FOCUS(a))
+			ctl_fps_edit_step(a, d);
+		else
+			ctl_fps_step(a, d);
+	}
 }
 
 static void ctl_toggle(App *a, int which)
@@ -1558,9 +1592,9 @@ void ctl_dismiss(App *a)
  * The row is ctl_popup_hit()'s answer, or -1 when the press was in the band. */
 void ctl_press(App *a, int win_w, int x, int y, int row)
 {
-	/* A press anywhere but the spin box's own digits settles an open edit:
-	 * leaving a field is a commit, and the click then does what it says. */
-	if (CTL_FPS_FOCUS(a) && !ctl_fps_digits_at(a, win_w, x, y))
+	/* A press anywhere but the spin box settles an open edit: leaving a
+	 * field is a commit, and the click then does what it says. */
+	if (CTL_FPS_FOCUS(a) && !ctl_fps_at(a, win_w, x, y))
 		ctl_fps_commit(a);
 
 	if (row >= 0) {
@@ -1576,21 +1610,12 @@ void ctl_press(App *a, int win_w, int x, int y, int row)
 			ctl_set_open(a, CTL_SHUT);
 		return;
 	}
-	/* The spin box: the digits focus it, the arrows step it, and nothing
-	 * acts while vsync names the display's refresh in it. */
+	/* The spin box: a press takes the keyboard. It has no arrows; the wheel
+	 * steps it (ctl_scroll()) and so do the keyboard's. */
 	if (what == CTL_HIT_FPS) {
 		if (CTL_OPEN(a))
 			ctl_set_open(a, CTL_SHUT);
-		if (!ctl_fps_enabled(a))
-			return;
-		int rx, ry, rw, rh;
-		if (!ctl_run_rect(a, win_w, &rx, &ry, &rw, &rh))
-			return;
-		const int fx = ctl_fps_x(a, rx);
-		const int ax = fx + ctl_fps_w(a) - CTL_COMBO_PAD - CTL_COMBO_ARROW_W;
-		if (x >= ax)
-			ctl_fps_step(a, y < ry + rh / 2 ? 1 : -1);
-		else if (!CTL_FPS_FOCUS(a))
+		if (ctl_fps_enabled(a) && !CTL_FPS_FOCUS(a))
 			ctl_fps_begin(a);
 		return;
 	}

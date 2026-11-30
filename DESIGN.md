@@ -833,7 +833,7 @@ What a consumer has to know beyond the build:
   cached and the library cannot see a camera, so whatever is moving asks for
   the next frame from the current one, and stops asking when it stops.
   `FnlFrame::scene_time` is the library's scene clock, behind `F2` and
-  `fnl_set_scene_motion()`, stopped until one starts it.
+  `fnl_set_scene_motion()`, running until one stops it.
 - **Per-draw data is push constants.** They live in the recording, so there is
   no buffer for a cached command buffer to name after its contents have moved
   on. 128 bytes is all a device must offer: one matrix and a light, not two
@@ -1000,7 +1000,7 @@ to `/WX`: its warning set has not been gone over, and the branches in
 | `Shift` | run modifier |
 | Left click in the presentable area | captures the pointer |
 | `F1` | keybindings panel and status lines |
-| `F2` | set the test pattern moving |
+| `F2` | start and stop the test pattern moving |
 | `F3` | text entry on and off (see `--echo-events`) |
 | `F4` / `F6` | copy a fixed string / ask for the clipboard |
 | `F5` | the library's metrics panel, shown from the start here: FPS, frame cost, input latency, this process's CPU, RAM, VRAM and GPU use |
@@ -1210,7 +1210,7 @@ over, and averages to `Get-Process`'s.
 | `--transition=<ms>` | how long the first frames after a move to another GPU, renderer or kernel driver dissolve from the last frame before it; the library's own is 250, and 0 is a cut — see *The veil, and what the screen shows across a move* |
 | `--custom-titlebar` | draw the titlebar in the testbed instead of the library — see *Replacing the titlebar* |
 | `--frame-times` | where each frame's wall clock went, a line each half second on stderr |
-| `--vsync` | present with vsync; off, capped at 240 fps, is the default, and `FNL_VSYNC=1` in the environment does the same for any program (*Vsync and present modes*) |
+| `--vsync` | present with vsync; off, capped at 360 fps, is the default, and `FNL_VSYNC=1` in the environment does the same for any program (*Vsync and present modes*) |
 | `--no-vsync` | draw flat out, for measuring: no vsync and no cap, `FNL_VSYNC=0 FNL_MAX_FPS=0` for any program (*Vsync and present modes*) |
 | `--echo-events` | print every event the library delivers, for a test harness — the library's own echo, which `FNL_ECHO_EVENTS=1` switches on for any program built on it |
 | `--text-input` | text entry on at startup: with `--echo-events` each character a key types is a line of its own, a held key repeats, and Escape no longer closes the window, so close it from the titlebar — see *Text entry* |
@@ -2609,18 +2609,20 @@ recorder.
 
 **The frame-rate spin box types an integer, 0 for no cap.** It stands after
 the checkboxes, before the antialiasing box, so the cap and the `VSync` box
-that replaces it with the display's pace read together. A click into the
-digits takes the keyboard with the number in force ready to be replaced: the
-first digit starts a new number, a later one appends, the two arrows step it
-(the arrows alone step the cap in force), and Backspace, Return and Escape
-edit it; anything that is not a digit is not the field's. `ctl_fps_text()`
-and `ctl_fps_key()` are routed from `app_text()` and `app_key()`, so the
-field types on every backend whether or not the caller asked for text entry
--- each backend whose character path gates on text entry (X11, Wayland,
-KMS, Cocoa) computes it for the field's sake -- and what it takes never
-reaches the caller's text. Three digits, 0 to 999: every display's refresh
-is inside that, and the run may grow only 53 points before
-`deco_min_window()`'s floor passes `CONTENT_MIN_W`.
+that replaces it with the display's pace read together. A click into it
+takes the keyboard with the number in force ready to be replaced: the
+first digit starts a new number, a later one appends, and Backspace, Return
+and Escape edit it; anything that is not a digit is not the field's. There
+are **no arrow buttons** -- too small to hit, and their column cost the
+floor -- so a wheel notch over it steps the cap instead (or the edit it is
+typing, while it holds the keyboard), a notch a step (up raises it), and a
+smooth device's fractions are summed until a whole notch arrives. `ctl_fps_text()` and `ctl_fps_key()` are routed from `app_text()`
+and `app_key()`, and the wheel from `app_pointer_scroll()`, so the field
+works on every backend whether or not the caller asked for text entry --
+each backend whose character path gates on text entry (X11, Wayland, KMS,
+Cocoa) computes it for the field's sake -- and what it takes never reaches
+the caller's text. Three digits, 0 to 999: every display's refresh is
+inside that.
 
 **Vsync names the refresh in it, and turning vsync off comes back to the
 cap.** While the display paces the loop the box shows the output's refresh,
@@ -2701,8 +2703,8 @@ at 760, 759, 758, 754 and 753 and not at 752, 751, 750 or 700; a request for
 600 or 500 opens at 644, the floor with the GPU box, and at 644 and at 753
 the controls' rectangles run from 11 to the window buttons with eight points
 between each pair and no overlap. The frame-rate spin box (2026-11-30) then
-adds 53 points to the run, so every width above moves by that difference --
-the output box gives way below 806 and the floor is 697 -- which is the
+adds 42 points to the run, so every width above moves by that difference --
+the output box gives way below 795 and the floor is 686 -- which is the
 run's arithmetic and not yet re-measured (TODO.md).
 
 **The size list is derived, not shipped.** A hand-written list of resolutions
@@ -2924,9 +2926,9 @@ wide, so a floor that held it would move with every `fnl_set_title()` and
 refuse sizes worth having. The presentable area is allowed to be nothing at all
 — `content_rect()` clamps it to a point — and that is the trade: a window
 dragged to the floor is all chrome and no content, which is recoverable.
-The frame-rate spin box adds 53 points to every run above (its 45 and the gap
-after it, at a body advance of 8), so the floor is **697** under a window
-server, three under `CONTENT_MIN_W`, and the output box joins the run at 806
+The frame-rate spin box adds 42 points to every run above (its 34 and the gap
+after it, at a body advance of 8), so the floor is **686** under a window
+server, fourteen under `CONTENT_MIN_W`, and the output box joins the run at 795
 rather than 753. Those two are the run's arithmetic, not yet re-measured on
 the screen; TODO.md holds the round.
 
@@ -2987,7 +2989,8 @@ With the floor this low, every layout threshold above it is reachable, so each
 one has to be a *give-way* rather than an assumption. The rule, throughout:
 
 **buttons and the library's controls never yield (but for the output box under
-a window server, below 753); the title yields to those; a
+a window server, below 795 with the frame-rate spin box); the title yields
+to those; a
 caller's run yields to all three; a panel you can turn off yields to one you
 cannot; everything yields to the titlebar.**
 
@@ -3003,7 +3006,9 @@ natural way to use it, so it stores the width only when it moved: the pump's
 hit test reads the same word. Measured on 2026-11-05 through the testbed's
 `--reserve-log`: with its title, a 120-point caller's run is invisible until
 the window is about 1300 points wide -- the run yields to the title long
-before the output box gives way at 734 (753 since the antialiasing box) -- and where it is visible its left
+before the output box gives way at 734 (753 since the antialiasing box, 795
+with the frame-rate spin box, by the run's arithmetic) -- and where it is
+visible its left
 edge holds 855 points in from the window's right edge as the window widens.
 The last two are a caller's own, and `testbed/overlay.c` is one worked answer.
 
@@ -5230,7 +5235,7 @@ present is the throttle.
 **The cap.** Without vsync nothing paces the loop, and a window that draws a
 frame in a tenth of a millisecond would present ten thousand a second and
 keep a core and a GPU busy for nothing a display can show. So a frame drawn
-without vsync waits for `FRAME_CAP_HZ` (240) since the last one
+without vsync waits for `FRAME_CAP_HZ` (360) since the last one
 (`frame_cap_wait()`, the render thread's own `cap_at`): a high-resolution wait
 (`fnl_cond_wait_for()`, the waitable timer on Windows), the schedule kept
 where it ran a little long so the rate is the cap's and not a shade under it,
@@ -8204,13 +8209,13 @@ is on screen is what the upscale made of it:
 | the continuous ramp's last quarter, on HDR | the output's headroom: it climbs above SDR white to the peak, and clamps on an SDR output |
 | two-pixel border at the scene's edge | the scene's rectangle, so letterboxing is visible as a gap |
 
-It is **still** by default and `F2` sets it moving. Still by default because a
-window whose draw state does not change re-records nothing and re-presents the
-command buffer it already has. The animation clock lives in `FnlDrawState`, so
-switching motion on is what breaks that comparison and switching it off restores
-it — and `scene_time == 0` is the one instant reproducible across runs and
-machines, which is what makes a captured frame something a later capture can be
-compared against.
+It **moves** by default and `F2` stops it. A still window is the one whose
+draw state does not change, so it re-records nothing and re-presents the
+command buffer it already has; the animation clock lives in `FnlDrawState`, so
+stopping it is what restores that comparison and starting it is what breaks
+it. `scene_time == 0` is the one instant reproducible across runs and
+machines, which is what makes a captured frame something a later capture can
+be compared against -- `F2` stops the clock there.
 
 ## Text
 

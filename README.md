@@ -289,7 +289,7 @@ options that name one set it.
 | `FNL_SCALE120` | a test fixture: run at this surface scale in 120ths (120 is 100%) instead of the desktop's, for every window of the program |
 | `FNL_LATE_LATCH_MS` | a tuning fixture: hold the late-latch delay at this many milliseconds instead of tuning it |
 | `FNL_VSYNC=1` | present with vsync; it is off by default, and `fnl_set_vsync()` turns it on at run time |
-| `FNL_MAX_FPS=<n>` | the frame rate a window without vsync is capped at, 240 by default; `0` draws flat out, for measuring; the titlebar's spin box changes it at run time |
+| `FNL_MAX_FPS=<n>` | the frame rate a window without vsync is capped at, 360 by default; `0` draws flat out, for measuring; the titlebar's spin box changes it at run time |
 | `FNL_ECHO_EVENTS=1` | print every event the program is handed, on stderr |
 | `FNL_COST_PARTS=1` | in the frame-times log (the testbed's `--frame-times`), what the two cost figures are made of (`docs/comparable-frame-costs.md`) |
 | `FNL_GPU_RANK` | the GPU list ranked by measured frame rate (the testbed's `--gpu-rank`) |
@@ -402,8 +402,9 @@ harness's own instrument (its `pace`, `lifecycle` and `open` modes).
 
 The titlebar is the library's, as in every program: window buttons, a
 size drop-down, the `VSync` and `Fs Upsample` checkboxes, a frame-rate spin
-box (an integer, 0 for no cap, naming the display's refresh while vsync is
-on), an antialiasing drop-down (`No AA`, `FSAA`, `MLAA`, `TAAU`), and a GPU
+box (an integer, 0 for no cap, typed into or turned by the wheel, naming the
+display's refresh while vsync is on), an antialiasing drop-down (`No AA`,
+`FSAA`, `MLAA`, `TAAU`), and a GPU
 drop-down that moves the window onto another GPU while it stays open -- a
 second card, lavapipe beside the hardware, or a GPU of another renderer,
 Direct3D 12's beside Vulkan's -- drawn dim where there is only one; and before
@@ -424,7 +425,7 @@ double-click to maximize.
 | `F12` | testbed | what the second window draws: its own scene, a joined canvas, a mirror |
 | `I` | testbed | the picture on and off |
 | `O` | testbed | the shapes panel on and off |
-| `F2` | library | the scene's clock, which sets the test pattern moving |
+| `F2` | library | the scene's clock, which starts and stops the test pattern's motion |
 | `F5` | library | the metrics panel (`fnl_set_metrics_panel()`), shown from the start here: FPS counter, frame cost, input latency, and this process's CPU (share of one core), RAM, VRAM on the GPU drawing (named) and GPU use (its frames' share of the GPU's time) |
 | Left click in the scene | library | captures the pointer; `F9` releases it |
 | `F11` | library | fullscreen |
@@ -450,11 +451,11 @@ Its options, beside the environment variables above:
 | `--frame-stats-log` | the frame loop's totals and the rows they are made of, twice a second on stderr |
 | `--reserve-log` | `fnl_titlebar_reserve()`'s answer twice a second, for a caller's titlebar |
 | `--shapes` | the shapes panel from the first frame (`O` toggles it): the wash, rounded rectangle, disc and gradient |
-| `--freeze` | the scene at a held pose while the library's clock runs, so TAAU still gathers its samples (`F2` starts the clock) |
+| `--freeze` | the scene at a held pose while the library's clock runs, so TAAU still gathers its samples (`F2` stops the clock) |
 | `--fps=<n>` | hold the window to `n` presents a second: a moving scene advances further between frames |
 | `--width=<pt>` | open the window at this presentable width in points, for capturing the titlebar where a control gives way |
 | `--cursor-image` | the pointer over the scene as a picture of the program's, with whether the backend shows it on stderr |
-| `--vsync` | present with vsync (`FNL_VSYNC=1` for any program); it is off by default, capped at 240 fps |
+| `--vsync` | present with vsync (`FNL_VSYNC=1` for any program); it is off by default, capped at 360 fps |
 | `--no-vsync` | draw flat out, for measuring: no vsync and no cap (`FNL_VSYNC=0 FNL_MAX_FPS=0` for any program) |
 | `--transition=<ms>` | how long the first frames after a move to another GPU, renderer or kernel driver dissolve from the last frame before it; the library's own is 250, and 0 is a cut |
 | `--echo-events` | print every event (`FNL_ECHO_EVENTS=1` for any program) |

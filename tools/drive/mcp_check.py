@@ -230,7 +230,7 @@ def run(port, gpu=True, fullscreen=True):
     time.sleep(0.8)
     fbox = control("fps")
     if fbox:
-        before = fbox.get("label", "240")
+        before = fbox.get("label", "360")
         fx, fy, fw, fh = fbox["rect_pt"]
         port.text("pointer", action="click", x=fx + fw * 0.25, y=fy + fh / 2)
         port.text("text", text="42")
@@ -240,6 +240,16 @@ def run(port, gpu=True, fullscreen=True):
         ok("the frame-rate spinner takes an integer",
            after is not None and after.get("label") == "42",
            after.get("label") if after else "no fps control")
+        # A wheel notch over it steps the cap, up a notch the higher one.
+        x, y = middle(fbox["rect_pt"])
+        port.text("pointer", action="scroll", x=x, y=y, dy=-1)
+        time.sleep(0.5)
+        wheeled = control("fps")
+        ok("a wheel notch over the spinner steps it",
+           wheeled is not None and wheeled.get("label") == "43",
+           wheeled.get("label") if wheeled else "no fps control")
+        port.text("pointer", action="scroll", x=x, y=y, dy=1)
+        time.sleep(0.5)
         # Back to what it was, for the rounds that follow.
         port.text("pointer", action="click", x=fx + fw * 0.25, y=fy + fh / 2)
         port.text("text", text=before)

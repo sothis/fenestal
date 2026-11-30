@@ -869,7 +869,7 @@ def antialias_box(r):
     # frame-rate spin box is left of the antialiasing box, so every figure
     # measured from the right edge is unchanged; the run's width counts it.
     gpu = 69 if gpus_listed(b) else 0
-    run = 180 + 53 + 61 + 8 + gpu + 157
+    run = 180 + 42 + 61 + 8 + gpu + 157
     out = 109 if w >= 157 + 12 + run + 109 else 0
     dx = 158 + 157 + gpu + out + 8 + 30
     seen = []
@@ -971,6 +971,32 @@ def gpus_listed(b):
     """The GPUs of the GPU box, as gpu_rows(), without the moves to another
     kernel driver."""
     return {n: v for n, v in gpu_rows(b).items() if ", on " not in v[0]}
+
+
+def scene_motion(b):
+    """The scene's clock as the testbed's echo last said it, or None before it
+    has said: F2 is the library's own binding and makes no event of the
+    caller's, so the echo is the only state the harness can read."""
+    for line in reversed(b.dump(1 << 30)):
+        m = re.match(r"scene motion: (on|off)$", line)
+        if m:
+            return m.group(1) == "on"
+    return None
+
+
+def want_motion(b, on):
+    """The scene's clock where `on` asks, pressing F2 only where it is not.
+    The press waits for the release's echo; the motion line is printed a
+    moment later, in the testbed's own drain, so the state is waited for on
+    the echo -- the library's F2 makes no event of the caller's. False where
+    the testbed has not said."""
+    now = scene_motion(b)
+    if now is None:
+        return False
+    if now != on:
+        b.press("F2")
+        b.until(lambda: scene_motion(b) == on, timeout=2.0 * b.patience())
+    return scene_motion(b) == on
 
 
 def gpu_in_use(b, listed):
@@ -2698,17 +2724,18 @@ def run(r):
         )
 
     # ---- another GPU, from the titlebar ------------------------------------
-    # Every switch with the scene moving (F2), as the window is used: a
-    # rebuild under a frame in flight, not under a still one. Pressed again
-    # after, so the clock ends where it started.
-    m = b.mark()
-    b.press("F2")
-    check("the scene moves for the switches (F2)", bool(b.since(m, "key")))
+    # Every switch with the scene moving, as the window is used: a rebuild
+    # under a frame in flight, not under a still one. The clock runs unless a
+    # check before stopped it, so it is only pressed where it is not.
+    check(
+        "the scene moves for the switches",
+        want_motion(b, True),
+        "the scene's clock is running",
+    )
     gpu_moves(r)
     gpu_driver_moves(r)
     gpu_every_pair(r)
     gpu_on_other_outputs(r)
-    b.press("F2")
 
     # ---- how long an unbound event takes to arrive ------------------------
     #
@@ -2740,6 +2767,7 @@ def run(r):
             "%.0f" % statistics.median(lat) if lat else "n/a",
         )
 
+    want_motion(b, False)
     lat = timed_f1(STILL)
     check(
         "the event queue is drained every frame", len(lat) >= 7, delivered(lat)
@@ -2748,9 +2776,8 @@ def run(r):
     # And on a window that is drawing, where a still one now draws nothing
     # and is woken by the key itself: the frame loop's own pacing is then in
     # the figure, which is the one to compare between environments.
-    b.press("F2")
+    want_motion(b, True)
     lat = timed_f1(HOLD)
-    b.press("F2")
     b.quiet()
     check("and while the scene moves", len(lat) >= 7, delivered(lat))
 
@@ -3276,9 +3303,10 @@ def run(r):
     # ---- minimize, and the off-screen skip --------------------------------
     if r.can("unminimize"):
         # A window with nothing moving draws nothing (DESIGN *At rest*), so
-        # the scene's clock is started: what is measured is a window
-        # drawing every refresh, and what minimizing it takes away.
-        b.press("F2")
+        # the scene's clock is made to run where a check before stopped it:
+        # what is measured is a window drawing every refresh, and what
+        # minimizing it takes away.
+        want_motion(b, True)
         time.sleep(MOTION_LEAD)
         fm = r.frames_mark()
         visible = r.cpu_percent()
@@ -3350,7 +3378,6 @@ def run(r):
             and back >= visible_fps * RESTORED_SHARE,
             "%s, %s before" % (fps_said(back), fps_said(visible_fps)),
         )
-        b.press("F2")  # the clock stopped again
     else:
         r.skip("minimize and restore", b.NO_UNMINIMIZE)
 
@@ -4137,20 +4164,17 @@ def two_window(b, r):
         wait_second(False)
     b.aim(prim)
 
-    # The second window draws its scene, not only its bar. The click above
-    # activated it and left it focused, so F2 -- the library's, to this
-    # window's clock -- reaches the second's: on, the scene moves and a row
-    # read some frames apart differs, where a window drawing only the
-    # background and its bar holds the same row. Off, the clock stops and a
-    # still window records nothing, so the clock is switched on and back.
+    # The second window draws its scene, not only its bar. Its clock runs
+    # from its first frame, as the library's does: on, the scene moves and a
+    # row read some frames apart differs, where a window drawing only the
+    # background and its bar holds the same row. A still window records
+    # nothing, so no press is made here -- F2 would stop it.
     if r.can("read-pixels"):
         b.aim(second)
-        b.press("F2")
         rows = []
         for _ in range(6):
             time.sleep(LIVE_APART)
             rows.append(b.scene_row())
-        b.press("F2")
         rows = [row for row in rows if row is not None]
         if not rows:
             r.skip("the second window draws the scene", "no picture of it")

@@ -200,8 +200,9 @@ typedef enum {
  * how the scene is sampled, and exclude each other. The vsync checkbox has a
  * bit of its own, and the frame-rate spin box another: a program
  * that leaves the other controls out by name has to name these too, or pass
- * FNL_TITLEBAR_ALL. The spin box types an integer, 0 for no cap, and names
- * the display's refresh in its place while vsync is on. */
+ * FNL_TITLEBAR_ALL. The spin box types an integer, 0 for no cap, takes a
+ * wheel notch as a step, and names the display's refresh in its place while
+ * vsync is on. */
 #define FNL_TITLEBAR_ANTIALIAS (1u << 0) /* the antialiasing drop-down */
 #define FNL_TITLEBAR_SCALE (1u << 1)     /* the render-scale checkbox  */
 #define FNL_TITLEBAR_OUTPUT (1u << 2)    /* the output box             */
@@ -2012,8 +2013,8 @@ FNL_API double fnl_input_latency_ms(const FnlApp *app); /* [any] */
  * it stops. Since 0.9. */
 FNL_API void fnl_set_cost_sampling(FnlApp *app, bool on); /* [any] */
 
-/* The scene's animation clock, which F2 also switches: on, scene_time runs
- * from zero and every frame records again; off, the default, it stops at
+/* The scene's animation clock, which F2 also switches: on, the default,
+ * scene_time runs from zero and every frame records again; off, it stops at
  * zero and a still window records nothing (FnlFrame::scene_time). The GPU
  * ranking's measure runs the clock while it measures whatever this says,
  * and leaves the setting alone: fnl_scene_motion() reads what was last
@@ -2348,7 +2349,7 @@ FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
  * present the surface offers -- MAILBOX, then IMMEDIATE, under Vulkan; a swap
  * or sync interval of 0 elsewhere -- and may still be paced by the refresh
  * where nothing else is on offer (DESIGN *Vsync and present modes*). The
- * frames of a window without vsync are capped at 240 a second; FNL_MAX_FPS
+ * frames of a window without vsync are capped at 360 a second; FNL_MAX_FPS
  * names another figure, 0 for none, read at fnl_init() as well, and the
  * library's own titlebar carries a spin box that changes it at run time
  * (*The titlebar's controls* in DESIGN). */

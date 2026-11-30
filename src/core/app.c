@@ -2237,6 +2237,9 @@ void app_pointer_scroll(App *a, double x_pt, double y_pt, double dx, double dy)
 	ev.scroll.dx = dx;
 	ev.scroll.dy = dy;
 	app_event(a, &ev);
+	/* The library's own controls take a wheel turn over them as a press is
+	 * taken over them; the caller has had the event either way. */
+	ctl_scroll(a, x_pt, y_pt, dy);
 }
 
 void app_close_requested(App *a)
@@ -2514,8 +2517,8 @@ void app_key(App *a, FnlKey k, bool pressed)
 	/* F1 is deliberately absent: it belongs to whatever panel a caller draws,
 	 * and reaches the application through the event queue like any other. */
 	case FNL_KEY_F2:
-		/* The scene's animation clock starts stopped, so a still window
-		 * re-records nothing (see FnlDrawState::scene_time). */
+		/* The scene's animation clock, running from the first frame; stopped,
+		 * a still window re-records nothing (see FnlDrawState::scene_time). */
 		fnl_atomic_store_bool(&a->scene_motion,
 							  !fnl_atomic_load_bool(&a->scene_motion));
 		break;
@@ -3336,8 +3339,9 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 
 	/* Vsync is off and the frame rate capped, unless FNL_VSYNC and
 	 * FNL_MAX_FPS say otherwise: diagnostics read once, as FNL_ECHO_EVENTS
-	 * is. */
+	 * is. The scene's clock runs from the first frame until F2 stops it. */
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
+	fnl_atomic_store_bool(&a->scene_motion, true);
 	fnl_atomic_store_u32(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
@@ -3683,6 +3687,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	 * until the caller binds another key, the default sizes and the library's
 	 * own titlebar. */
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
+	fnl_atomic_store_bool(&a->scene_motion, true);
 	fnl_atomic_store_u32(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
