@@ -332,12 +332,20 @@ without.
   while the instruments that write through them are Python's -- the soak's
   line is `ledger.c`'s now (the one writer round.c shares) and the table is
   `status.c`'s, the same output line for line, `--stale` and the filters
-  included; and the selftest, the signal round and the soak are C's:
+  included; the selftest, the signal round and the soak are C's:
   `selftest.c` (twelve probes, reported as selftest.py's are), `signals.c`
   (INT, TERM and HUP at random moments, the second into a teardown) and
   `soak.c` (the resident set sampled and the line in the ledger), the last
-  two on one of this desktop's environments (2026-11-30). `input_hold.py`
-  only while a Python round is what holds the desk's devices.
+  two on one of this desktop's environments (2026-11-30); and the pacing
+  sweep's rate rows are `pace_sweep.c`'s, a column an environment started as
+  a round starts one (`env.c` now takes any program, its words and its own
+  ENV), the figures the drive's count and the port's CPU, the cells and the
+  device in the ledger. Still Python's there: the `border` row (the
+  testbed's corner and the round's hands) -- and `bench.py` whole, whose
+  records are checked against `tools/bench/schema.json` by
+  `tools/bench/check.py`, a JSON-schema walker that wants its own port
+  first. `input_hold.py` only while a Python round is what holds the desk's
+  devices.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare

@@ -2441,6 +2441,19 @@ else()
                                    ${FNL_PREFIX_MAP})
             list(APPEND _drive_tools ${_t})
         endforeach()
+        # pace-sweep: the pacing matrix, every environment the round would
+        # drive, each rate measured by the program itself (tools/drive/
+        # pace_sweep.c) -- pace.py in C, its table in one place and a line
+        # a column in the ledger.
+        add_executable(pace_sweep tools/drive/pace_sweep.c tools/drive/env.c
+                       tools/drive/hands.c tools/drive/x11q.c
+                       tools/drive/bare.c tools/drive/agent.c
+                       tools/drive/mcp_client.c tools/drive/ledger.c)
+        set_target_properties(pace_sweep PROPERTIES OUTPUT_NAME pace-sweep)
+        target_link_libraries(pace_sweep PRIVATE PkgConfig::XCB m)
+        target_compile_options(pace_sweep PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools pace_sweep)
     endif()
     # uinput-hands: the keyboard and the mouse a bare machine is driven
     # with, made there as root (tools/drive/uinput_hands.c). Staged by

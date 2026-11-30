@@ -77,6 +77,15 @@ typedef struct Env {
 	const char *device;   /* a laptop's GPU, "" for the library's pick */
 	unsigned    caps;
 
+	/* What env_start() starts: the testbed with --frame-times unless a
+	 * sweep names another program, its words and the KEY=VALUE words it is
+	 * handed besides. `need_hands` is whether the place's own hands are to
+	 * be had -- a round's are, a sweep's ask nothing of the window. */
+	const char *program;   /* "fenestal-dev", NULL for the testbed */
+	const char *pargs;     /* the program's words, space-separated */
+	const char *penv;      /* KEY=VALUE words, space-separated */
+	bool        need_hands;
+
 	/* A started round. */
 	bool   started;
 	char   variant[32];

@@ -264,6 +264,22 @@ warm-up it may not still grow (under a checker's quarantine it is printed
 and not judged), and what it leaves is a line in the ledger. Both take one
 of this desktop's own environments and send no input.
 
+## The pacing sweep, in C
+
+`build/linux/release/pace-sweep [<target>...] [--variant <v>]
+[--rates <a,b,...>] [--seconds <s>] [--settle <s>] [--window <s>] [--draw]
+[--no-vsync] [--no-late-latch]` is pace.py in C: every environment a round
+would drive, told each rate of sizes to ask for, in one table -- the presents
+a second while the program drove, from the count it prints when it stops,
+and the share of one core over the window inside the drive. A cell is
+fenestal-dev's `pace` mode started where a round starts its program
+(`env.c`): the tree's own on this desk, staged and taken to a bare machine,
+or started through a laptop's agent, with the column's backend, renderer and
+GPU named. A sweep with no `--rates` has the default rates and the `draw`
+row; a column leaves its `cells` in the ledger, and status shows them. The
+`border` row -- the harness holding the testbed's corner -- is still the
+Python sweep's.
+
 ## The round
 
 ```sh

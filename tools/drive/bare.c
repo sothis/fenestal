@@ -2276,6 +2276,7 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 	const bool mac = sys == SYS_MAC;
 	const char *tree = mac ? "macos" : "win64";
 	char self[1024], root[1024], dir[1200], exe[1400], mcp[1400];
+	char dev[1400];
 	if (!pf_self_dir(self, sizeof self)) {
 		fprintf(stderr, "stage: cannot find this program's directory\n");
 		return false;
@@ -2284,13 +2285,18 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 	snprintf(dir, sizeof dir, "%s/build/%s/%s", root, tree, variant);
 	snprintf(exe, sizeof exe, "%s/fenestal-testbed%s", dir, mac ? "" : ".exe");
 	snprintf(mcp, sizeof mcp, "%s/fenestal-mcp%s", dir, mac ? "" : ".exe");
+	/* fenestal-dev beside them: a sweep's program on that machine. */
+	snprintf(dev, sizeof dev, "%s/fenestal-dev%s", dir, mac ? "" : ".exe");
 	/* MoltenVK beside the program, where the library opens it directly: a
 	 * Metal round still lists Vulkan's GPUs for the titlebar's box, and
 	 * without it the listing is an error. */
 	char molten[1400];
 	snprintf(molten, sizeof molten, "%s/libMoltenVK.dylib", dir);
-	for (int i = 0; i < (mac ? 3 : 2); i++) {
-		const char *f_name = i == 0 ? exe : i == 1 ? mcp : molten;
+	for (int i = 0; i < (mac ? 4 : 3); i++) {
+		const char *f_name = i == 0   ? exe
+							 : i == 1 ? mcp
+							 : i == 2 ? molten
+									  : dev;
 		FILE *f = fopen(f_name, "rb");
 		if (!f) {
 			fprintf(stderr, "stage: no %s -- ./build.sh %s %s\n", f_name, tree,
@@ -2304,7 +2310,7 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 		snprintf(dst, sizeof dst, "fenestal/drive/%s", variant);
 	else
 		snprintf(dst, sizeof dst, "C:/fenestal/drive");
-	char mk[1600], o_s[6200];
+	char mk[1600], o_s[7000];
 	Str  o  = { 0 };
 	int  rc = -1;
 	if (mac)
@@ -2318,13 +2324,13 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 	if (mac)
 		snprintf(o_s, sizeof o_s,
 				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
-				 "'%.1200s' '%.1200s' '%.500s:%.1000s/'",
-				 exe, mcp, molten, dest, dst);
+				 "'%.1200s' '%.1200s' '%.1200s' '%.500s:%.1000s/'",
+				 exe, mcp, molten, dev, dest, dst);
 	else
 		snprintf(o_s, sizeof o_s,
 				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
-				 "'%.1200s' '%.500s:%.1100s/'",
-				 exe, mcp, dest, dst);
+				 "'%.1200s' '%.1200s' '%.500s:%.1100s/'",
+				 exe, mcp, dev, dest, dst);
 	const bool sent = sh_run(o_s, &o, &rc) && rc == 0;
 	if (!sent) {
 		fprintf(stderr, "stage: %s: copying %s failed\n", dest, exe);
@@ -2439,11 +2445,13 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	if (slash)
 		*slash = '\0';
 	snprintf(mcp, sizeof mcp, "%.1100s/fenestal-mcp", dir);
-	char scp[4800];
+	char dev[1300];
+	snprintf(dev, sizeof dev, "%.1100s/fenestal-dev", dir);
+	char scp[6200];
 	snprintf(scp, sizeof scp,
 			 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
-			 "'%.1200s' '%.500s:%.1100s/'",
-			 exe, mcp, dest, dst);
+			 "'%.1200s' '%.1200s' '%.500s:%.1100s/'",
+			 exe, mcp, dev, dest, dst);
 	const bool sent = sh_run(scp, &o, &rc) && rc == 0;
 	str_free(&o);
 	if (!sent) {

@@ -197,8 +197,9 @@ static Env *mk(const char *name, const char *tree, const char *backend,
 	e->device   = device ? strdup(device) : NULL;
 	if (dest && *dest)
 		snprintf(e->dest, sizeof e->dest, "%s", dest);
-	e->win  = 0;
-	e->gain = 1.0;
+	e->win        = 0;
+	e->gain       = 1.0;
+	e->need_hands = true;
 	return e;
 }
 
@@ -390,7 +391,10 @@ static bool alive_prog(const Prog *pr)
 	if (pr->pid <= 0)
 		return false;
 	int status = 0;
-	return waitpid(pr->pid, &status, WNOHANG) != pr->pid;
+	const pid_t r = waitpid(pr->pid, &status, WNOHANG);
+	/* Already reaped -- by an earlier check of this same question -- is
+	 * not alive either. */
+	return r != pr->pid && !(r < 0 && errno == ECHILD);
 }
 
 static void kill_prog(Prog *pr)
@@ -822,24 +826,82 @@ static double xwayland_scale(void)
 	return cached;
 }
 
+
+/* The program an environment starts, and its words: the testbed with
+ * --frame-times unless a sweep named another (env.h). */
+static const char *program_of(const Env *e)
+{
+	return e->program && *e->program ? e->program : "fenestal-testbed";
+}
+
+static const char *pargs_of(const Env *e)
+{
+	return e->pargs ? e->pargs : "--frame-times";
+}
+
+/* `words` cut at spaces into the caller's store, each one's string in it. */
+static int split_words(const char *words, char store[][256], char **out,
+					   int max)
+{
+	int n = 0;
+	const char *p = words;
+	while (p && *p && n < max) {
+		while (*p == ' ')
+			p++;
+		if (!*p)
+			break;
+		size_t l = strcspn(p, " ");
+		if (l > 255)
+			l = 255;
+		memcpy(store[n], p, l);
+		store[n][l] = '\0';
+		out[n]      = store[n];
+		n++;
+		p += strcspn(p, " ");
+	}
+	return n;
+}
+
+/* Whether `word`'s key -- what is before its '=' -- is one of the
+ * KEY=VALUE words of `penv`. */
+static bool penv_has(const char *penv, const char *word)
+{
+	const size_t k = strcspn(word, "=");
+	if (!penv || !word[k] || word[k] != '=')
+		return false;
+	const char *p = penv;
+	while (*p) {
+		while (*p == ' ')
+			p++;
+		if (!*p)
+			break;
+		const size_t l = strcspn(p, " =");
+		if (l == k && !strncmp(p, word, k))
+			return true;
+		p += strcspn(p, " ");
+	}
+	return false;
+}
+
 static bool start_local(Env *e, const char *variant)
 {
 	char own[1000], root[1024];
 	if (!self_dir(own, sizeof own))
 		return false;
-	snprintf(root, sizeof root, "%s/../../..", own);
-	snprintf(e->exe, sizeof e->exe, "%s/build/%.80s/%.32s/fenestal-testbed",
-			 root, e->tree, variant);
+	snprintf(root, sizeof root, "%.1000s/../../..", own);
+	snprintf(e->exe, sizeof e->exe, "%.900s/build/%.80s/%.32s/%.64s", root,
+			 e->tree, variant, program_of(e));
 	if (access(e->exe, X_OK) != 0) {
 		snprintf(e->skip, sizeof e->skip,
-				 "no testbed -- ./build.sh %.80s %.32s", e->tree, variant);
+				 "no %.64s -- ./build.sh %.80s %.32s", program_of(e), e->tree,
+				 variant);
 		return false;
 	}
 	/* A window a former run left is not this round's. */
 	{
 		Str  o = { 0 };
 		int  st = -1;
-		sh_run("pkill -x fenestal-testbed 2>/dev/null", &o, &st);
+		sh_run("pkill -x fenestal-testbed 2>/dev/null; pkill -x fenestal-dev 2>/dev/null", &o, &st);
 		str_free(&o);
 	}
 	/* The environment: the port on, the backend and renderer named, the
@@ -870,6 +932,9 @@ static bool start_local(Env *e, const char *variant)
 			!strncmp(*v, "TSAN_OPTIONS=", 13) ||
 			!strncmp(*v, "LSAN_OPTIONS=", 13))
 			continue;
+		/* A sweep's own word wins over what this desk has. */
+		if (penv_has(e->penv, *v))
+			continue;
 		envp[ne++] = *v;
 	}
 	envp[ne++] = env_mcp;
@@ -886,6 +951,13 @@ static bool start_local(Env *e, const char *variant)
 		envp[ne++] = env_tsan;
 	if (!strcmp(variant, "asan"))
 		envp[ne++] = env_lsan;
+	if (e->penv) {
+		static char pstore[16][256];
+		char       *pwords[16];
+		const int   pn = split_words(e->penv, pstore, pwords, 16);
+		for (int i = 0; i < pn && ne < 500; i++)
+			envp[ne++] = pwords[i];
+	}
 	envp[ne] = NULL;
 
 	char dir[1100];
@@ -898,7 +970,12 @@ static bool start_local(Env *e, const char *variant)
 	 * the KMS backend does, to keep keys off the console -- then finds the
 	 * machine's own held and has the round's hands alone. */
 	hold_begin_local(e);
-	char *argv[4] = { e->exe, (char *)"--frame-times", NULL };
+	static char awords[16][256];
+	char       *argv[18];
+	int         an = 0;
+	argv[an++]     = e->exe;
+	an += split_words(pargs_of(e), awords, argv + an, 16);
+	argv[an] = NULL;
 	prog_start(&e->prog, argv, envp, e->log_path);
 	prog_sockets(&e->prog);
 	if (!prog_wait_socket(&e->prog, 1, 30.0)) {
@@ -910,7 +987,7 @@ static bool start_local(Env *e, const char *variant)
 		snprintf(e->skip, sizeof e->skip, "the port answered no initialize");
 		return false;
 	}
-	if (e->kind == EK_X11 && e->win == 0) {
+	if (e->need_hands && e->kind == EK_X11 && e->win == 0) {
 		e->x11 = x11q_open();
 		if (e->x11)
 			e->win = x11q_find(e->x11, (long)e->prog.pid, "Fenestal",
@@ -921,14 +998,17 @@ static bool start_local(Env *e, const char *variant)
 		}
 	}
 	/* The hands: the compositor's, with the grant the state directory
-	 * keeps. No grant is a skipped environment, not a failed one. */
-	char portal[1200];
-	snprintf(portal, sizeof portal, "%s/portal", own);
-	e->hands = hands_portal(portal);
-	if (!e->hands) {
-		snprintf(e->skip, sizeof e->skip,
-				 "no portal session -- portal --consent, once");
-		return false;
+	 * keeps. No grant is a skipped environment, not a failed one. A
+	 * sweep asks nothing of the window and takes none. */
+	if (e->need_hands) {
+		char portal[1200];
+		snprintf(portal, sizeof portal, "%s/portal", own);
+		e->hands = hands_portal(portal);
+		if (!e->hands) {
+			snprintf(e->skip, sizeof e->skip,
+					 "no portal session -- portal --consent, once");
+			return false;
+		}
 	}
 	Str st = { 0 };
 	double v[6];
@@ -1183,7 +1263,8 @@ static bool bare_start(Env *e, const char *variant)
 	 * stays, and the copy that follows would find the file in use. */
 	(void)sh_ok(dest,
 				"pkill -x fenestal-testbe 2>/dev/null; "
-				"pkill -x fenestal-testbed 2>/dev/null; sleep 0.5; "
+				"pkill -x fenestal-testbed 2>/dev/null; "
+				"pkill -x fenestal-dev 2>/dev/null; sleep 0.5; "
 				"pkill -9 -x fenestal-testbed 2>/dev/null; true");
 	/* The machine's system, known before its server is started: what it
 	 * cannot answer here is taken off the round's capabilities. */
@@ -1223,8 +1304,9 @@ static bool bare_start(Env *e, const char *variant)
 	bare_home(dest, home, sizeof home);
 	snprintf(e->home, sizeof e->home, "%s", home);
 	/* The hands before the program: a bare display reads its keyboard at
-	 * open, and one made after it is a warning and no input. */
-	{
+	 * open, and one made after it is a warning and no input. A sweep
+	 * types nothing and takes none. */
+	if (e->need_hands) {
 		char rootd[300];
 		bare_root(dest, rootd, sizeof rootd);
 		char handsbin[1000];
@@ -1293,6 +1375,8 @@ static bool bare_start(Env *e, const char *variant)
 		str_addf(&cmd, "FNL_BACKEND=%s ", e->backend);
 	str_addf(&cmd, "FNL_RENDERER=%s FNL_ECHO_EVENTS=1 FNL_GPU_RANK=off ",
 			 e->renderer);
+	if (e->penv)
+		str_addf(&cmd, "%s ", e->penv);
 	/* The machine's own words, as its line has them: fpbox's Mesa wedges
 	 * under rapid swapchain recreation unless its WSI takes the copy path
 	 * (MESA_VK_WSI_DEBUG=noshm), and a line that says so is the one that
@@ -1325,10 +1409,8 @@ static bool bare_start(Env *e, const char *variant)
 		str_addf(&cmd, "'%s/tsan.supp' ", dir);
 	else if (checker)
 		str_addf(&cmd, "'%s/lsan.supp' ", dir);
-	str_addf(&cmd,
-			 "nohup ./fenestal-testbed --frame-times < /dev/null > %s 2>&1 "
-			 "& echo $!",
-			 e->remote_log);
+	str_addf(&cmd, "nohup ./%s %s < /dev/null > %s 2>&1 & echo $!",
+			 program_of(e), pargs_of(e), e->remote_log);
 	char *out = NULL;
 	int   rc  = -1;
 	if (!bare_sh(dest, cmd.p ? cmd.p : "", &out, &rc) || rc != 0 || !out) {
@@ -1401,7 +1483,7 @@ static bool bare_start(Env *e, const char *variant)
 	}
 	/* The hands were made before the program, so a bare display has its
 	 * keyboard at open. */
-	if (e->kind == EK_X11_BARE) {
+	if (e->need_hands && e->kind == EK_X11_BARE) {
 		if (!x11_forward(e, dest)) {
 			snprintf(e->skip, sizeof e->skip,
 					 "the X server could not be reached");
@@ -1477,9 +1559,47 @@ static bool agent_start(Env *e, const char *variant)
 	if (checker)
 		envs[ne++] = "FNL_VK_VALIDATION=1";
 	envs[ne] = NULL;
+	/* The staged program a sweep asked for is beside the testbed, whose
+	 * path e->there is: the same directory, the program's own name. */
+	static char prog_there[1200];
+	if (e->program && *e->program) {
+		char dir[1000];
+		snprintf(dir, sizeof dir, "%s", e->there);
+		char *slash = strrchr(dir, '/');
+		if (!slash)
+			slash = strrchr(dir, '\\');
+		if (slash)
+			*slash = '\0';
+		if (win)
+			snprintf(prog_there, sizeof prog_there, "%s\\%s.exe", dir,
+					 e->program);
+		else
+			snprintf(prog_there, sizeof prog_there, "%s/%s", dir,
+					 e->program);
+	} else {
+		snprintf(prog_there, sizeof prog_there, "%s", e->there);
+	}
+	if (e->penv && ne < 18) {
+		static char pstore[16][64];
+		const char *p = e->penv;
+		for (int i = 0; i < 16 && p && *p; i++) {
+			while (*p == ' ')
+				p++;
+			if (!*p)
+				break;
+			size_t l = strcspn(p, " ");
+			if (l > 63)
+				l = 63;
+			memcpy(pstore[i], p, l);
+			pstore[i][l] = '\0';
+			envs[ne++]   = pstore[i];
+			p += strcspn(p, " ");
+		}
+		envs[ne] = NULL;
+	}
 	if (win) {
 		long pid = 0;
-		if (!agent_run(e->agent, e->there, "--frame-times", envs, ne,
+		if (!agent_run(e->agent, prog_there, pargs_of(e), envs, ne,
 					   e->bridge, sizeof e->bridge, &e->relay, e->log_path,
 					   &pid)) {
 			snprintf(e->skip, sizeof e->skip,
@@ -1489,8 +1609,11 @@ static bool agent_start(Env *e, const char *variant)
 		e->remote_pid = pid;
 		/* The agent answers rect, focus and iconic about the window its
 		 * `find` found: the program's image and title. */
-		long wpid = 0;
-		agent_find(e->agent, "fenestal-testbed", "Fenestal", 25.0, &wpid);
+		if (e->need_hands) {
+			long wpid = 0;
+			agent_find(e->agent, "fenestal-testbed", "Fenestal", 25.0,
+					   &wpid);
+		}
 	} else {
 		/* The Mac's program is ssh's, as round's --ssh runs one: a program
 		 * started from an ssh session reaches the window server. The agent
@@ -1507,14 +1630,14 @@ static bool agent_start(Env *e, const char *variant)
 				 "cd %.700s; FNL_MCP=1 FNL_RENDERER=%.60s FNL_ECHO_EVENTS=1 "
 				 "FNL_GPU_RANK=off ",
 				 dir, e->renderer);
+		if (e->penv)
+			str_addf(&cmd, "%s ", e->penv);
 		if (e->device && *e->device)
 			str_addf(&cmd, "FNL_GPU=%.60s ", e->device);
 		if (checker)
 			str_adds(&cmd, "FNL_VK_VALIDATION=1 ");
-		str_addf(&cmd,
-				 "nohup ./fenestal-testbed --frame-times < /dev/null > %.200s "
-				 "2>&1 & echo $!",
-				 e->remote_log);
+		str_addf(&cmd, "nohup ./%s %s < /dev/null > %.200s 2>&1 & echo $!",
+				 program_of(e), pargs_of(e), e->remote_log);
 		Str out = { 0 };
 		int rc  = -1;
 		if (!agent_ssh(e->agent, cmd.p ? cmd.p : "", &out, &rc) || rc != 0 ||
@@ -1563,8 +1686,11 @@ static bool agent_start(Env *e, const char *variant)
 		snprintf(mcp, sizeof mcp, "%s/fenestal-mcp", dir);
 		agent_bridge(e->agent, mcp, e->sock, e->bridge,
 					 sizeof e->bridge);
-		long wpid = 0;
-		agent_find(e->agent, "fenestal-testbed", "Fenestal", 25.0, &wpid);
+		if (e->need_hands) {
+			long wpid = 0;
+			agent_find(e->agent, "fenestal-testbed", "Fenestal", 25.0,
+					   &wpid);
+		}
 	}
 	{
 		char *copy = strdup(e->bridge);
