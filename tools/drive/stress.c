@@ -41,6 +41,9 @@
 
 static const char *g_variant = "release";
 static bool        g_capture;
+/* A hand took the input back with the chord: the sweep stops after the
+ * round it happened in, as input_hold.py's by_hand does. */
+static bool        g_by_hand;
 static const char *g_round_exe;
 static char        g_dir[1024];
 
@@ -2327,6 +2330,10 @@ static int one(Env *e)
 	printf("%-58s %d checks, %d failed\n", label, c, f);
 	fflush(stdout);
 	env_stop(e);
+	if (env_held_by_hand(e)) {
+		printf("input taken back by hand on %s: the sweep stops\n", label);
+		g_by_hand = true;
+	}
 	return f;
 }
 
@@ -2400,6 +2407,8 @@ int main(int argc, char **argv)
 			const int f = one(all[k]);
 			failed += f;
 			ran++;
+			if (g_by_hand)
+				break;
 		}
 	} else {
 		for (int k = 0; k < nonly; k++) {
@@ -2410,7 +2419,11 @@ int main(int argc, char **argv)
 			for (int j = 0; j < n; j++) {
 				failed += one(sel[j]);
 				ran++;
+				if (g_by_hand)
+					break;
 			}
+			if (g_by_hand)
+				break;
 		}
 	}
 	printf("\n%d environments, %d checks, %d failed\n", ran, g_checks,

@@ -2469,6 +2469,24 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 		sh_run(hscp, &ho, &hr);
 		str_free(&ho);
 	}
+	/* And the hold on the machine's own devices, which the round takes
+	 * before it starts the program. */
+	char hold[1300];
+	snprintf(hold, sizeof hold, "%s/build/%s/%s/input-hold", root, tree,
+			 variant);
+	FILE *lf = fopen(hold, "rb");
+	if (lf) {
+		fclose(lf);
+		char lscp[4400];
+		snprintf(lscp, sizeof lscp,
+				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
+				 "'%.500s:%.1100s/'",
+				 hold, dest, dst);
+		Str lo = { 0 };
+		int lr = -1;
+		sh_run(lscp, &lo, &lr);
+		str_free(&lo);
+	}
 	/* And the scanout's reader, for the KMS round's pictures. */
 	char grab[1300];
 	snprintf(grab, sizeof grab, "%s/build/%s/%s/kms_grab", root, tree,

@@ -206,6 +206,43 @@ is a ScreenCast session whose PipeWire stream GStreamer reads into a
 Matroska file, the descriptor taken over the bus after the `NEGOTIATE_UNIX_FD`
 a client must ask for -- `screencast.py`'s job, in C.
 
+## The hold, in C
+
+`build/<tree>/<variant>/input-hold serve <seconds>`, run as root by ssh --
+on this desk with the state directory's `root-key`, on a bare machine
+staged beside the hands -- is `input_hold.py`'s serve in C: the machine's
+own keyboards, mice and touchpads grabbed (`EVIOCGRAB`) for the round's
+length, so a hand on the same machine cannot land in the middle of it.
+Linux classifies the devices through sysfs, whose `device` link leads to
+`/devices/virtual/` for uinput's; FreeBSD has none, so each device is
+asked for its capabilities and `BUS_VIRTUAL` names uinput's there. What
+the harness sends is never one of them -- the portal's input enters the
+compositor, a bare machine's enters through uinput -- and a key or button
+still down is waited for before the grab, since it would swallow the
+release. The grab goes with the process: its stdin's end is the release,
+and so is the time limit or Ctrl+Alt+Escape, which exits 3 -- the sweep
+stops after that round, as the Python's `by_hand` does. `FNL_DRIVE_HOLD=0`
+holds nothing. The laptops' and the Mac's are the agents' own hooks and
+event tap (`hold`, `held`, `release`).
+
+## Status, in C
+
+`build/linux/release/status [--stale <n>] [<filter>...]` is `status.py` in C:
+what was last run where, read from the rounds' ledger. The rounds already
+write their own lines in C (`round.c` for a round or a skip, `benchc.c` for
+a benchmark), one JSON object a run; this reads them back as a block for
+each environment and device, and under it the latest run of each kind --
+the instrument, the variant, whether the validation layer was in front --
+with the commit it ran at and how many commits the tree has moved since.
+The environments are the ones a bare round would drive today, from the same
+matrix the stress round uses, so a row nobody has run is printed as `never`;
+the devices each machine was written with, and its kernel drivers, are
+blocks of their own. `--stale` leaves out the rows younger than that many
+commits, and the positional filters keep the environments whose names hold
+any of them. Its output is status.py's line for line, over the same ledger:
+the Python instrument stays beside it until the rounds that write through
+`ledger.py` are C's too.
+
 ## The round
 
 ```sh

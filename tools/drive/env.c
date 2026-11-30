@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -421,10 +422,269 @@ static void port_drop(Port *p)
 	memset(p, 0, sizeof *p);
 }
 
+/* ---- the machine's own input, held away from it --------------------------
+ *
+ * input_hold.py's hold, in C: a round types and clicks into a desktop, and
+ * a hand on the same machine -- a key, a nudge of the mouse, a palm on the
+ * touchpad -- lands in the middle of it. The device grabs are the helper's
+ * (tools/drive/input-hold, run as root by ssh); this is who starts it,
+ * where, and what the chord means. */
+
+/* Whether rounds hold input at all: FNL_DRIVE_HOLD=0 says not. */
+static bool hold_wanted(void)
+{
+	const char *v = getenv("FNL_DRIVE_HOLD");
+	return !(v && (!strcmp(v, "0") || !*v));
+}
+
+/* The key this desk's root ssh takes, as environment.py's root_key_args():
+ * FNL_DRIVE_ROOT_KEY, or the path the state directory's root-key names
+ * beside the machines' lists. False leaves ssh to the agent's own key. */
+static bool root_key(char *out, size_t n)
+{
+	const char *v = getenv("FNL_DRIVE_ROOT_KEY");
+	if (v && *v) {
+		snprintf(out, n, "%.500s", v);
+		return true;
+	}
+	const char *state = getenv("XDG_STATE_HOME");
+	const char *home  = getenv("HOME");
+	char        file[600];
+	if (state && *state)
+		snprintf(file, sizeof file, "%.200s/fenestal/root-key", state);
+	else if (home)
+		snprintf(file, sizeof file, "%.200s/.local/state/fenestal/root-key",
+				 home);
+	else
+		return false;
+	FILE *f = fopen(file, "r");
+	if (!f)
+		return false;
+	char  line[600] = "";
+	char *got       = fgets(line, sizeof line, f);
+	fclose(f);
+	if (!got)
+		return false;
+	size_t l = strlen(line);
+	while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' ||
+				 line[l - 1] == ' ' || line[l - 1] == '\t'))
+		line[--l] = '\0';
+	if (!line[0])
+		return false;
+	/* A leading ~ is the account's home, as the Python's expanduser(). */
+	if (line[0] == '~' && line[1] == '/' && home)
+		snprintf(out, n, "%.200s/%.290s", home, line + 2);
+	else
+		snprintf(out, n, "%.500s", line);
+	return true;
+}
+
+/* The helper started, its first line read: `held N: ...` once the grabs
+ * are taken, anything else a hold that did not happen, which a round says
+ * and goes on without. `where` names the machine in the round's lines. */
+static void hold_spawn(Env *e, char *const argv[], const char *where)
+{
+	e->hold_pid = 0;
+	e->hold_in = e->hold_out = -1;
+	int to[2] = { -1, -1 }, back[2] = { -1, -1 };
+	if (pipe(to) != 0 || pipe(back) != 0) {
+		for (int i = 0; i < 2; i++) {
+			if (to[i] >= 0)
+				close(to[i]);
+			if (back[i] >= 0)
+				close(back[i]);
+		}
+		printf("  input not held on %s: no pipe\n", where);
+		return;
+	}
+	const pid_t pid = fork();
+	if (pid < 0) {
+		for (int i = 0; i < 2; i++) {
+			close(to[i]);
+			close(back[i]);
+		}
+		printf("  input not held on %s: no process\n", where);
+		return;
+	}
+	if (pid == 0) {
+		dup2(to[0], 0);
+		dup2(back[1], 1);
+		dup2(back[1], 2);
+		close(to[0]);
+		close(to[1]);
+		close(back[0]);
+		close(back[1]);
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	close(to[0]);
+	close(back[1]);
+	char   line[512] = "";
+	size_t got       = 0;
+	const double end = mono() + 15.0;
+	while (mono() < end && got + 1 < sizeof line) {
+		struct pollfd p = { back[0], POLLIN, 0 };
+		if (poll(&p, 1, 100) <= 0)
+			continue;
+		char c;
+		const ssize_t k = read(back[0], &c, 1);
+		if (k <= 0)
+			break;
+		if (c == '\n')
+			break;
+		line[got++] = c;
+	}
+	line[got] = '\0';
+	int held  = 0;
+	if (!strncmp(line, "held ", 5))
+		held = atoi(line + 5);
+	/* "held 0:" is nothing grabbed -- no keyboard or mouse the account may
+	 * open -- which is not the hold this round means to take. */
+	if (held <= 0) {
+		printf("  input not held on %s: %s\n", where,
+			   line[0] ? line : "no answer");
+		close(to[1]);
+		close(back[0]);
+		kill(pid, SIGTERM);
+		waitpid(pid, NULL, 0);
+		return;
+	}
+	printf("  input held on %s (%s) -- Ctrl+Alt+Escape gives it back\n",
+		   where, line);
+	fflush(stdout);
+	e->hold_pid = (long)pid;
+	e->hold_in  = to[1];
+	e->hold_out = back[0];
+}
+
+/* This desk's own devices, held as root by ssh: the compositor reads them
+ * directly, and the hands the round uses enter through the portal, so the
+ * grab never catches the round's own input. */
+static void hold_begin_local(Env *e)
+{
+	if (!hold_wanted())
+		return;
+	char own[1024], key[600], helper[1200];
+	if (!self_dir(own, sizeof own))
+		return;
+	snprintf(helper, sizeof helper, "%.1100s/input-hold", own);
+	if (access(helper, X_OK) != 0)
+		return; /* a tree from before this tool: no hold, and no word */
+	static char keyarg[600];
+	char       *argv[12];
+	int         n = 0;
+	argv[n++] = (char *)"ssh";
+	if (root_key(key, sizeof key)) {
+		snprintf(keyarg, sizeof keyarg, "%s", key);
+		argv[n++] = (char *)"-i";
+		argv[n++] = keyarg;
+		argv[n++] = (char *)"-o";
+		argv[n++] = (char *)"IdentitiesOnly=yes";
+	}
+	argv[n++] = (char *)"-o";
+	argv[n++] = (char *)"BatchMode=yes";
+	argv[n++] = (char *)"root@localhost";
+	argv[n++] = helper;
+	argv[n++] = (char *)"serve";
+	argv[n++] = (char *)"1800";
+	argv[n]   = NULL;
+	hold_spawn(e, argv, "this desk");
+}
+
+/* A bare machine's, held as root there: its compositor or KMS backend
+ * reads evdev itself, and the round's hands are uinput's virtual devices,
+ * which the helper leaves alone. */
+static void hold_begin_bare(Env *e, const char *dest, const char *dir)
+{
+	if (!hold_wanted())
+		return;
+	char rootd[320], helper[1300], where[300];
+	bare_root(dest, rootd, sizeof rootd);
+	snprintf(helper, sizeof helper, "%.1100s/input-hold", dir);
+	snprintf(where, sizeof where, "%.200s", e->machine ? e->machine : dest);
+	char *argv[8];
+	int   n = 0;
+	argv[n++] = (char *)"ssh";
+	argv[n++] = (char *)"-o";
+	argv[n++] = (char *)"BatchMode=yes";
+	argv[n++] = rootd;
+	argv[n++] = helper;
+	argv[n++] = (char *)"serve";
+	argv[n++] = (char *)"1800";
+	argv[n]   = NULL;
+	(void)n;
+	hold_spawn(e, argv, where);
+}
+
+/* A laptop's or the Mac's, asked of the agent, whose hooks and event tap
+ * drop what is not its own: `hold`, `held` (1 still holding, 2 given back
+ * by hand) and `release`. */
+static void hold_begin_agent(Env *e)
+{
+	if (!hold_wanted() || !e->agent)
+		return;
+	const char *where = e->machine ? e->machine : "the machine";
+	if (!agent_ask(e->agent, NULL, 0, "hold")) {
+		printf("  input not held on %s: the agent would not\n", where);
+		return;
+	}
+	e->hold_agent = true;
+	printf("  input held on %s -- Ctrl+Alt+Escape (Control+Option+Escape "
+		   "on a Mac) gives it back\n",
+		   where);
+	fflush(stdout);
+}
+
+static void hold_end(Env *e)
+{
+	if (e->hold_agent) {
+		e->hold_agent = false;
+		/* Each asked alone: an agent that cannot say how the hold ended
+		 * may still be holding, and is asked to let go regardless. */
+		char said[128];
+		if (agent_ask(e->agent, said, sizeof said, "held") &&
+			!strncmp(said, "ok 2", 4))
+			e->hold_by_hand = true;
+		(void)agent_ask(e->agent, NULL, 0, "release");
+	}
+	if (e->hold_pid <= 0)
+		return;
+	/* stdin's end is the release: the helper says why and exits, 3 for
+	 * the chord. */
+	close(e->hold_in);
+	e->hold_in = -1;
+	const pid_t pid = (pid_t)e->hold_pid;
+	int         st  = 0;
+	bool        reaped = false;
+	const double end   = mono() + 10.0;
+	while (mono() < end) {
+		if (waitpid(pid, &st, WNOHANG) == pid) {
+			reaped = true;
+			break;
+		}
+		nap(0.02);
+	}
+	if (!reaped) {
+		kill(pid, SIGKILL);
+		waitpid(pid, &st, 0);
+	}
+	if (WIFEXITED(st) && WEXITSTATUS(st) == 3)
+		e->hold_by_hand = true;
+	close(e->hold_out);
+	e->hold_out = -1;
+	e->hold_pid = 0;
+}
+
+bool env_held_by_hand(const Env *e)
+{
+	return e->hold_by_hand;
+}
+
 void env_stop(Env *e)
 {
 	if (!e)
 		return;
+	hold_end(e);
 	if (e->agent) {
 		/* A Mac's program is ssh's, so it is ended here before the agent
 		 * goes; a Windows one the agent stops when it is told to quit. */
@@ -633,6 +893,11 @@ static bool start_local(Env *e, const char *variant)
 	mkdir(dir, S_IRWXU);
 	snprintf(e->log_path, sizeof e->log_path, "%.600s/%.200s-%.24s.log",
 			 dir, e->name, variant);
+	/* The machine's own devices held before the program starts, as
+	 * input_hold.py holds them: a program that grabs keyboards itself --
+	 * the KMS backend does, to keep keys off the console -- then finds the
+	 * machine's own held and has the round's hands alone. */
+	hold_begin_local(e);
 	char *argv[4] = { e->exe, (char *)"--frame-times", NULL };
 	prog_start(&e->prog, argv, envp, e->log_path);
 	prog_sockets(&e->prog);
@@ -980,6 +1245,10 @@ static bool bare_start(Env *e, const char *variant)
 			return false;
 		}
 	}
+	/* The machine's own devices held too, before the program, as the
+	 * hands are: they are the round's, the uinput devices are virtual and
+	 * not grabbed. */
+	hold_begin_bare(e, dest, dir);
 
 	char pre[1800] = "";
 	if (e->kind == EK_X11_BARE) {
@@ -1340,6 +1609,9 @@ static bool agent_start(Env *e, const char *variant)
 			nap(0.2);
 		}
 	}
+	/* The laptop's or the Mac's own input held, now that its agent and
+	 * the program are up: the agent's hooks drop what is not its own. */
+	hold_begin_agent(e);
 	e->bridge_set = true;
 	e->remote     = true;
 	e->started    = true;

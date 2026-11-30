@@ -2407,6 +2407,18 @@ else()
         target_link_libraries(stress PRIVATE PkgConfig::XCB m)
         target_compile_options(stress PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools stress)
+        # status: what was last run where, from the rounds' ledger
+        # (tools/drive/status.c) -- status.py in C. It reads the same lines
+        # round.c and benchc.c write, and lists the environments a round
+        # would drive today, so it shares the stress round's matrix.
+        add_executable(status tools/drive/status.c tools/drive/env.c
+                       tools/drive/hands.c tools/drive/x11q.c
+                       tools/drive/bare.c tools/drive/agent.c
+                       tools/drive/mcp_client.c)
+        target_link_libraries(status PRIVATE PkgConfig::XCB m)
+        target_compile_options(status PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools status)
     endif()
     # uinput-hands: the keyboard and the mouse a bare machine is driven
     # with, made there as root (tools/drive/uinput_hands.c). Staged by
@@ -2419,6 +2431,15 @@ else()
         target_compile_options(uinput_hands PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools uinput_hands)
+        # input-hold: the machine's own keyboards, mice and touchpads held
+        # away from it for a round (tools/drive/input_hold.c), run as root
+        # by ssh on this desk and staged to a bare machine beside the hands
+        # that drive it. The same ioctls on both systems, their own macros.
+        add_executable(input_hold tools/drive/input_hold.c)
+        set_target_properties(input_hold PROPERTIES OUTPUT_NAME input-hold)
+        target_compile_options(input_hold PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools input_hold)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # kms-grab: what a bare display is scanning out, read by root there

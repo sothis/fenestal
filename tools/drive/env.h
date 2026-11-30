@@ -92,6 +92,11 @@ typedef struct Env {
 	X11q  *x11;
 	pid_t  relay;   /* the child copying a Windows program's stderr */
 	pid_t  x11_fwd; /* the ssh forwarding a bare machine's X socket */
+	int    hold_in; /* stdin of the serve holding the machine's input */
+	int    hold_out;
+	long   hold_pid;
+	bool   hold_by_hand; /* the chord was pressed: the sweep stops */
+	bool   hold_agent;   /* the hold is the agent's, not a serve */
 	uint32_t win; /* the X window a check aims at, where there is one */
 	char   skip[256]; /* why this place cannot run here, or "" */
 	char   dest[256]; /* the ssh destination a machine is reached by */
@@ -120,6 +125,9 @@ bool        env_start(Env *e, const char *variant);
 void        env_stop(Env *e);
 void        env_port_close(Env *e);
 bool        env_alive(const Env *e);
+/* Whether a hand took the machine's input back with the chord during the
+ * round, which stops the sweep after it (input_hold.py's `by_hand`). */
+bool        env_held_by_hand(const Env *e);
 Port       *env_port(Env *e);
 const char *env_name(const Env *e);
 const char *env_machine(const Env *e);

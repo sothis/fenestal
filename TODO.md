@@ -210,7 +210,12 @@ without.
   (`tools/drive/stress.c`, 2026-11-30): it starts the program, asks the
   window server's half through `env.c`/`x11q`/`portal --serve`/`shot`, and
   hands the library's checks to `round --socket --keep-alive` against the
-  same window, so round's 32 are not a second copy. `x11-vulkan` passes 64
+  same window, so round's 32 are not a second copy. A hand on the machine
+  cannot land in it: its own keyboards, mice and touchpads are held by
+  `input-hold` (`tools/drive/input_hold.c`), started as root by ssh on this
+  desk and staged to a bare machine before the program, and given back at
+  the round's end -- by its stdin, or by the chord, which stops the sweep.
+  `x11-vulkan` passes 64
   checks and `wayland-vulkan` 45, `--capture` included. The bare machines
   are C's too, driven there by `uinput-hands` (`tools/drive/uinput_hands.c`)
   as root and reached by `round --connect` over the bridge: on the Pi
@@ -324,10 +329,17 @@ without.
   and a program wedged in Mesa's WSI queue takes the TERM and keeps the
   staged file busy, so the cleanup ends with KILL.
 - **D. What stays whatever A to C say.** `selftest.py`, `signals.py`,
-  `soak.py`, `status.py`, `ledger.py`; `input_hold.py` while any Python
-  driver still holds the desk's devices. (`kms_grab.py` and
-  `uinput_hands.py` have C twins now: `kms_grab.c` and
-  `uinput_hands.c`.)
+  `soak.py`, `ledger.py`; `status.py` only while the instruments that write
+  through `ledger.py` are Python's -- its table is C's now (`status.c`:
+  `build/linux/release/status`, the same output line for line over the same
+  ledger, `--stale` and the filters included, 2026-11-30); `input_hold.py`
+  only while a Python round is what holds the desk's devices.
+  (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
+  `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
+  the round before the program -- as root by ssh on this desk and on a bare
+  machine -- and ended with it, the chord's exit 3 stopping the sweep. This
+  desk and fpbox hold their own devices: 82 and 69 checks, none failed,
+  2026-11-30.)
 
 ## After 1.0: what the 1.0 plan left out
 
