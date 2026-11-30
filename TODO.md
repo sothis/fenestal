@@ -206,6 +206,35 @@ without.
   `environment.py`, the drivers, `pace.py`, `bench.py` and `mcp_check.py`
   are a launcher.
 
+  The stress round itself is C's now for both desktops
+  (`tools/drive/stress.c`, 2026-11-30): it starts the program, asks the
+  window server's half through `env.c`/`x11q`/`portal --serve`/`shot`, and
+  hands the library's checks to `round --socket --keep-alive` against the
+  same window, so round's 32 are not a second copy. `x11-vulkan` passes 64
+  checks and `wayland-vulkan` 45, `--capture` included. The bare machines
+  are C's too, driven there by `uinput-hands` (`tools/drive/uinput_hands.c`)
+  as root and reached by `round --connect` over the bridge: on the Pi
+  `kms-vulkan-bare` passes 31 checks, `x11-vulkan-bare` 54 (the X server
+  forwarded through ssh, bare_driver.py's way) and `wayland-vulkan-bare` 41.
+  Two findings came with them: a bare X server's `comm` is fifteen
+  characters, so `pkill -x fenestal-testbed` left the old program holding
+  the staged file; and weston 15 with no shell named runs **kiosk**, which
+  maximises every window and ignores `unset_maximized` -- the ini now names
+  `shell=desktop`, and weston's dropped requests are asked again by round.
+  The two laptops are C's too (`tools/drive/agent.c`, one line protocol for
+  `windows_agent.ps1` and `mac_agent.m`): `win64-vulkan-native` and
+  `win64-d3d12-native` on schenker's Windows pass 55 checks each,
+  `macos-metal-native` and `macos-vulkan-native` on its Mac 55 each, and
+  round's own `--agent` is that code now rather than a second copy. Three
+  things the laptops taught: a Mac's pointer moves by absolute CGEvents (a
+  relative nudge only carries a captured pointer's deltas), so a drag there
+  is a warp a step at a time; a program closed under a Mac's pointer makes
+  the window server post a move of its own, so the agent's note is written
+  at its exit, or the next round skips the machine it just drove; and a
+  Windows agent's `alive` can refuse the process it names, where a port
+  that still answers cannot. What it does not reach yet is the layouts and
+  display modes, `kms_grab`, and the instruments below.
+
   A Windows round through `round.exe` on schenker's Windows (2026-11-28)
   runs and passes all 33 checks, the second window's own port included --
   opening, keys, the titlebar, the pointer and its capture, the frame read
@@ -220,15 +249,17 @@ without.
   (the new `log` tool: a warning is one the library called a warning, which
   no whitelist of a good round's text could say), a resize through the
   `size` knob, and maximize and restore with the window's height growing
-  and coming back. Owed, all of it the window server's side and not the
+  and coming back. Done in `stress.c` for the two desktops and the bare
+  machines: `server-rect`'s other half, the work area, the WM properties,
+  the composited titlebar, minimize and unminimize (X11's), a titlebar drag
+  measured by the pointer's own travel, and a paste from another program
+  through `xclip`. Owed, all of it the window server's side and not the
   port's: `known-layout` and `layout-groups`, the dead-key and group
   switches and `remap-key` (each changes the desk's layout), the desk's
   layout and the input method; `forced-hotplug` and `display-modes` whole;
-  `server-rect`'s other half; the composited picture and `read-pixels`;
-  minimize and unminimize (a Wayland client cannot ask to be unminimized,
-  so the manager must); and a paste from another program. Each needs A's
-  portal, X11's own side, uinput or KMS, as `environment.py`'s drivers have
-  them, not a tool of the port's.
+  the KMS scanout's own `kms_grab`; and the agents' own copies of the ones
+  above. Each needs A's portal, X11's own side, uinput or KMS, as
+  `environment.py`'s drivers have them, not a tool of the port's.
 - **D. What stays whatever A to C say.** `selftest.py`, `signals.py`,
   `soak.py`, `status.py`, `ledger.py`; `kms_grab.py` and `uinput_hands.py` for
   the bare machines, where there is no portal and uinput is the way in;

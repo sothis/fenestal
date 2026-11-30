@@ -1,0 +1,1035 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Copyright (c) 2026 Janos Sonntag
+ *
+ * The two agents, one line protocol. agent.h says what this is: the Windows
+ * setup is round's, moved here so the stress round could have it too; the
+ * Mac's follows mac_driver.py.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "agent.h"
+#include "platform.h"
+
+#define AGENT_TASK "fenestal-agent"
+#define AGENT_PS "windows_agent.ps1"
+#define AGENT_DRIVE "C:\\fenestal\\drive"
+#define POWERSHELL                                                          \
+	"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+#define MAC_DRIVE "fenestal/drive"
+#define MAC_AGENT "mac-agent"
+
+struct Agent {
+	bool windows;
+	char host[200];
+	char ctl[600];
+	pid_t ssh;   /* the master's ssh */
+	pid_t child; /* the Mac's agent, its ssh's last command */
+	int   fd;    /* the Windows socket, the Mac's agent stdin */
+	int   fd_out; /* the Mac's agent stdout; the Windows socket's own */
+	int   listen_a, listen_r;
+	unsigned short port_a, port_r;
+	char  said[4096];
+	int   timeout_ms;
+	bool  iso;
+	char  dir[300];
+};
+
+static void nap(double s)
+{
+	struct timespec ts;
+	ts.tv_sec  = (time_t)s;
+	ts.tv_nsec = (long)((s - (double)ts.tv_sec) * 1e9);
+	nanosleep(&ts, NULL);
+}
+
+/* A string quoted for a shell, as bare.c's has it. */
+static void shell_quote(char *out, size_t n, const char *s)
+{
+	size_t at = 0;
+	if (at + 1 < n)
+		out[at++] = '\'';
+	for (; *s && at + 1 < n; s++) {
+		if (*s == '\'') {
+			if (at + 4 >= n)
+				break;
+			memcpy(out + at, "'\\''", 4);
+			at += 4;
+		} else {
+			out[at++] = *s;
+		}
+	}
+	if (at + 1 < n)
+		out[at++] = '\'';
+	out[at] = '\0';
+}
+
+/* base64, the alphabet with its padding: what the agent's verbs take, name
+ * and command line alike. */
+static void b64_enc(const char *in, size_t n, char *out, size_t cap)
+{
+	static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+							"abcdefghijklmnopqrstuvwxyz0123456789+/";
+	size_t at = 0;
+	for (size_t i = 0; i < n && at + 5 < cap; i += 3) {
+		const unsigned a = (unsigned char)in[i];
+		const unsigned b = i + 1 < n ? (unsigned char)in[i + 1] : 0;
+		const unsigned c = i + 2 < n ? (unsigned char)in[i + 2] : 0;
+		const unsigned v = a << 16 | b << 8 | c;
+		out[at++]        = T[(v >> 18) & 63];
+		out[at++]        = T[(v >> 12) & 63];
+		out[at++]        = i + 1 < n ? T[(v >> 6) & 63] : '=';
+		out[at++]        = i + 2 < n ? T[v & 63] : '=';
+	}
+	out[at] = '\0';
+}
+
+static void b64_line(const char *text, char *out, size_t n)
+{
+	b64_enc(text, strlen(text), out, n);
+}
+
+/* A listening socket on the loopback, its port out. */
+static int listen_loop(unsigned short *port)
+{
+	const int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		return -1;
+	int one = 1;
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+	struct sockaddr_in a;
+	memset(&a, 0, sizeof a);
+	a.sin_family      = AF_INET;
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	a.sin_port        = 0;
+	if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0 ||
+		listen(fd, 1) != 0) {
+		close(fd);
+		return -1;
+	}
+	socklen_t al = sizeof a;
+	if (getsockname(fd, (struct sockaddr *)&a, &al) != 0) {
+		close(fd);
+		return -1;
+	}
+	*port = ntohs(a.sin_port);
+	return fd;
+}
+
+/* The last line the agent answered, read only where a caller parses it. */
+bool agent_ask(Agent *a, char *said, size_t n, const char *fmt, ...)
+{
+	char    line[2048];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof line - 2, fmt, ap);
+	va_end(ap);
+	const size_t len = strlen(line);
+	line[len]        = '\n';
+	line[len + 1]    = '\0';
+	size_t off       = 0;
+	while (off < len + 1) {
+		const ssize_t w = write(a->fd, line + off, len + 1 - off);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return false;
+		}
+		off += (size_t)w;
+	}
+	struct pollfd pf = { .fd = a->fd_out, .events = POLLIN };
+	if (poll(&pf, 1, a->timeout_ms) <= 0) {
+		fprintf(stderr, "agent: %s did not answer '%s'\n", a->host, line);
+		return false;
+	}
+	char   got[4096];
+	size_t at = 0;
+	for (;;) {
+		if (at + 1 >= sizeof got)
+			return false;
+		const ssize_t r = read(a->fd_out, got + at, 1);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0) {
+			fprintf(stderr, "agent: %s hung up on '%s'\n", a->host, line);
+			return false;
+		}
+		if (got[at] == '\n')
+			break;
+		at++;
+	}
+	got[at] = '\0';
+	snprintf(a->said, sizeof a->said, "%s", got);
+	if (said)
+		snprintf(said, n, "%s", got);
+	if (strncmp(got, "ok", 2) != 0) {
+		fprintf(stderr, "agent: %s said '%s' to '%s'\n", a->host, got, line);
+		return false;
+	}
+	return true;
+}
+
+bool agent_ssh(Agent *a, const char *cmd, Str *out, int *rc)
+{
+	char q[4000], run[4600];
+	shell_quote(q, sizeof q, cmd);
+	snprintf(run, sizeof run, "ssh -o BatchMode=yes -S '%.500s' %.200s %s",
+			 a->ctl, a->host, q);
+	return sh_run(run, out, rc);
+}
+
+bool agent_windows_p(Agent *a)
+{
+	return a && a->windows;
+}
+
+/* ---- the Windows agent --------------------------------------------------- */
+
+static bool ssh_master(Agent *a, const char *forward)
+{
+	char master[2400];
+	snprintf(master, sizeof master,
+			 "exec ssh -M -S '%.500s' -N -o BatchMode=yes "
+			 "-o ExitOnForwardFailure=yes -o ServerAliveInterval=15 "
+			 "%s %.500s",
+			 a->ctl, forward, a->host);
+	const pid_t ssh = fork();
+	if (ssh < 0)
+		return false;
+	if (ssh == 0) {
+		char err[700];
+		snprintf(err, sizeof err, "%s.err", a->ctl);
+		const int fd = open(err, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		if (fd >= 0) {
+			dup2(fd, 2);
+			close(fd);
+		}
+		static char sh_w[] = "sh", c_w[] = "-c";
+		char *argv[] = { sh_w, c_w, master, NULL };
+		execvp("sh", argv);
+		_exit(127);
+	}
+	a->ssh = ssh;
+	char check[1200];
+	snprintf(check, sizeof check,
+			 "ssh -o BatchMode=yes -S '%s' -O check %.500s 2>/dev/null",
+			 a->ctl, a->host);
+	bool up = false;
+	for (int i = 0; i < 150 && !up; i++) {
+		Str o = { 0 };
+		int r = -1;
+		up = sh_run(check, &o, &r) && r == 0;
+		str_free(&o);
+		if (!up)
+			nap(0.1);
+	}
+	return up;
+}
+
+Agent *agent_windows(const char *host, const char *script, char *why, size_t n)
+{
+	/* Asked before anything is set up: a laptop that boots more than one
+	 * system may be up in another under the same name. */
+	{
+		char cmd[700], *out = NULL;
+		int  rc = -1;
+		Str  o  = { 0 };
+		snprintf(cmd, sizeof cmd,
+				 "ssh -o BatchMode=yes -o ConnectTimeout=5 %.500s ver "
+				 "2>/dev/null",
+				 host);
+		const bool ran = sh_run(cmd, &o, &rc) && rc == 0 && o.p &&
+						 strstr(o.p, "Windows");
+		if (!ran) {
+			Str  u = { 0 };
+			char other[64] = "";
+			snprintf(cmd, sizeof cmd,
+					 "ssh -o BatchMode=yes -o ConnectTimeout=5 %.500s "
+					 "uname -s 2>/dev/null",
+					 host);
+			int ur = -1;
+			if (sh_run(cmd, &u, &ur) && ur == 0 && u.p) {
+				size_t l = strlen(u.p);
+				while (l && (u.p[l - 1] == '\n' || u.p[l - 1] == '\r'))
+					l--;
+				snprintf(other, sizeof other, "%.*s", (int)l, u.p);
+			}
+			str_free(&u);
+			str_free(&o);
+			free(out);
+			if (other[0])
+				snprintf(why, n,
+						 "%s is up in %s, not Windows -- tools/drive/power.py "
+						 "boot %s windows",
+						 host, other, host);
+			else
+				snprintf(why, n, "%s is not reachable", host);
+			return NULL;
+		}
+		str_free(&o);
+		free(out);
+	}
+	Agent *a = calloc(1, sizeof *a);
+	if (!a)
+		return NULL;
+	a->windows  = true;
+	a->fd = a->fd_out = -1;
+	a->listen_a = a->listen_r = -1;
+	a->timeout_ms = 30000;
+	snprintf(a->host, sizeof a->host, "%s", host);
+	snprintf(a->dir, sizeof a->dir, "%s/fnl-agent-%ld", socket_dir(),
+			 (long)getpid());
+	pf_mkdir(a->dir);
+	snprintf(a->ctl, sizeof a->ctl, "%s/ssh", a->dir);
+
+	a->listen_a = listen_loop(&a->port_a);
+	a->listen_r = listen_loop(&a->port_r);
+	if (a->listen_a < 0 || a->listen_r < 0) {
+		snprintf(why, n, "no loopback port to listen on");
+		agent_close(a);
+		return NULL;
+	}
+	char fwd[256];
+	snprintf(fwd, sizeof fwd,
+			 "-R 127.0.0.1:%u:127.0.0.1:%u -R 127.0.0.1:%u:127.0.0.1:%u",
+			 a->port_a, a->port_a, a->port_r, a->port_r);
+	if (!ssh_master(a, fwd)) {
+		char said[400] = "";
+		char err[700];
+		snprintf(err, sizeof err, "%s.err", a->ctl);
+		FILE *f = fopen(err, "r");
+		if (f) {
+			char ln[400];
+			while (fgets(ln, sizeof ln, f))
+				snprintf(said, sizeof said, "%.380s", ln);
+			fclose(f);
+		}
+		snprintf(why, n, "no ssh to %s%s%s", host, said[0] ? ": " : "",
+				 said);
+		agent_close(a);
+		return NULL;
+	}
+	Str o  = { 0 };
+	int rc = -1;
+	if (!agent_ssh(a, "schtasks /query /tn " AGENT_TASK, &o, &rc) || rc != 0) {
+		snprintf(why, n,
+				 "no scheduled task %s on %s -- tools/drive/"
+				 "native-windows.md registers one",
+				 AGENT_TASK, host);
+		str_free(&o);
+		agent_close(a);
+		return NULL;
+	}
+	str_free(&o);
+	char self[1024], root[1024], tmp[] = "/tmp/fnl-agent-XXXXXX";
+	if (!pf_self_dir(self, sizeof self)) {
+		snprintf(why, n, "cannot find this program's directory");
+		agent_close(a);
+		return NULL;
+	}
+	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	(void)script;
+	char agent_ps[1200];
+	snprintf(agent_ps, sizeof agent_ps, "%s/tools/drive/%s", root, AGENT_PS);
+	FILE *probe = fopen(agent_ps, "rb");
+	if (!probe) {
+		snprintf(why, n, "no %s", agent_ps);
+		agent_close(a);
+		return NULL;
+	}
+	fclose(probe);
+	const int tfd = mkstemp(tmp);
+	if (tfd < 0) {
+		snprintf(why, n, "no temporary file");
+		agent_close(a);
+		return NULL;
+	}
+	FILE *lf = fdopen(tfd, "w");
+	if (!lf) {
+		close(tfd);
+		remove(tmp);
+		agent_close(a);
+		return NULL;
+	}
+	fprintf(lf,
+			"@start \"\" conhost.exe --headless \"%s\" -NoProfile "
+			"-ExecutionPolicy Bypass -File \"%s\\%s\" %u 127.0.0.1\r\n",
+			POWERSHELL, AGENT_DRIVE, AGENT_PS, (unsigned)a->port_a);
+	fclose(lf);
+	char script_s[3000];
+	snprintf(script_s, sizeof script_s,
+			 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.700s' "
+			 "'%.1000s' '%.500s:" AGENT_DRIVE "/'",
+			 a->ctl, agent_ps, tmp, host);
+	o = (Str){ 0 };
+	bool sent = sh_run(script_s, &o, &rc) && rc == 0;
+	if (sent) {
+		snprintf(script_s, sizeof script_s,
+				 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.700s' "
+				 "'%.500s:" AGENT_DRIVE "/agent.cmd'",
+				 a->ctl, tmp, host);
+		str_free(&o);
+		o    = (Str){ 0 };
+		sent = sh_run(script_s, &o, &rc) && rc == 0;
+	}
+	remove(tmp);
+	str_free(&o);
+	if (!sent) {
+		snprintf(why, n, "the agent was not copied to %s", host);
+		agent_close(a);
+		return NULL;
+	}
+	agent_ssh(a, "schtasks /end /tn " AGENT_TASK, &o, &rc);
+	str_free(&o);
+	o = (Str){ 0 };
+	const bool ran =
+		agent_ssh(a, "schtasks /run /tn " AGENT_TASK, &o, &rc) && rc == 0;
+	str_free(&o);
+	if (!ran) {
+		snprintf(why, n, "the task %s would not run on %s", AGENT_TASK,
+				 host);
+		agent_close(a);
+		return NULL;
+	}
+	struct pollfd pf = { .fd = a->listen_a, .events = POLLIN };
+	int           pr = 0;
+	const double  end = now_s() + 40.0;
+	do
+		pr = poll(&pf, 1, 200);
+	while (pr == 0 && now_s() < end);
+	if (pr <= 0) {
+		snprintf(why, n,
+				 "the agent on %s never called back -- is its user "
+				 "logged in to the desktop?",
+				 host);
+		agent_close(a);
+		return NULL;
+	}
+	a->fd = accept(a->listen_a, NULL, NULL);
+	close(a->listen_a);
+	a->listen_a = -1;
+	a->fd_out   = a->fd;
+	if (a->fd < 0) {
+		snprintf(why, n, "the agent's connection was not taken");
+		agent_close(a);
+		return NULL;
+	}
+	int one = 1;
+	setsockopt(a->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+	char said[256];
+	if (!agent_ask(a, said, sizeof said, "hello")) {
+		snprintf(why, n, "the agent did not greet %s", host);
+		agent_close(a);
+		return NULL;
+	}
+	agent_ask(a, NULL, 0, "kill fenestal-testbed fenestal-dev");
+	/* Asked now and not met mid-round: behind the lock screen the agent
+	 * runs and answers, and no input it sends arrives anywhere. */
+	if (!agent_ask(a, said, sizeof said, "ptr")) {
+		snprintf(why, n,
+				 "the desktop of %s is locked, or showing a prompt that "
+				 "has the input",
+				 host);
+		agent_close(a);
+		return NULL;
+	}
+	const char *v = getenv("FNL_DRIVE_NATIVE_BUSY");
+	const double busy = v && *v ? atof(v) : 120.0;
+	char note[600], note_b[900], idle[128];
+	/* Asked even with the busy check off, for the note it names. */
+	snprintf(note, sizeof note, AGENT_DRIVE "\\last-input");
+	b64_line(note, note_b, sizeof note_b);
+	if (agent_ask(a, idle, sizeof idle, "idle %s", note_b) && busy > 0) {
+		const long ms = strtol(idle + 3, NULL, 10);
+		if (ms >= 0 && ms < (long)(busy * 1000)) {
+			snprintf(why, n,
+					 "somebody was at %s %ld s ago, and a round types "
+					 "into its desktop -- FNL_DRIVE_NATIVE_BUSY=0 to "
+					 "drive it anyway",
+					 host, ms / 1000);
+			agent_close(a);
+			return NULL;
+		}
+	}
+	return a;
+}
+
+bool agent_run(Agent *a, const char *exe, const char *args,
+			   const char *const env[], int nenv, char *cmd, size_t cmdn,
+			   pid_t *relay, const char *log_path, long *pid)
+{
+	if (!a->windows)
+		return false;
+	char e_b[1600], a_b[1200], w_b[1200];
+	b64_line(exe, e_b, sizeof e_b);
+	b64_line(args ? args : "", a_b, sizeof a_b);
+	Str call = { 0 };
+	str_addf(&call, "run %u %s %s", (unsigned)a->port_r, e_b, a_b);
+	for (int i = 0; i < nenv; i++) {
+		b64_line(env[i], w_b, sizeof w_b);
+		str_addf(&call, " %s", w_b);
+	}
+	/* The program's stderr comes down the second port, and the agent's own
+	 * start is what dials it: the relay listens before `run` is asked. */
+	*relay = fork();
+	if (*relay == 0) {
+		struct pollfd rp = { .fd = a->listen_r, .events = POLLIN };
+		const int     fd = poll(&rp, 1, 30000) > 0
+							   ? accept(a->listen_r, NULL, NULL)
+							   : -1;
+		const char ack = 6;
+		if (fd < 0 || write(fd, &ack, 1) != 1)
+			_exit(1);
+		FILE *out = fopen(log_path, "w");
+		if (!out)
+			_exit(1);
+		char buf[4096];
+		for (;;) {
+			const ssize_t got = read(fd, buf, sizeof buf);
+			if (got <= 0)
+				break;
+			fwrite(buf, 1, (size_t)got, out);
+			fflush(out);
+		}
+		fclose(out);
+		_exit(0);
+	}
+	close(a->listen_r);
+	a->listen_r = -1;
+	nap(0.1);
+	const int was = a->timeout_ms;
+	a->timeout_ms = 90000;
+	bool started = agent_ask(a, a->said, sizeof a->said, "%s",
+							 call.p ? call.p : "");
+	a->timeout_ms = was;
+	str_free(&call);
+	if (!started)
+		return false;
+	*pid = -1;
+	if (sscanf(a->said, "ok %ld", pid) != 1 || *pid <= 0)
+		return false;
+	char socktest[900];
+	snprintf(socktest, sizeof socktest,
+			 "if exist \"%%TEMP%%\\fenestal-%ld.sock\" echo up", *pid);
+	bool live = false;
+	for (int i = 0; i < 300 && !live; i++) {
+		Str po = { 0 };
+		int pr = -1;
+		live   = agent_ssh(a, socktest, &po, &pr) && pr == 0 && po.p &&
+				 strstr(po.p, "up");
+		str_free(&po);
+		if (!live)
+			nap(0.2);
+	}
+	if (!live)
+		return false;
+	/* No quotes anywhere: words() cuts this string, and cmd takes a quote
+	 * as part of a name. */
+	snprintf(cmd, cmdn,
+			 "ssh -o BatchMode=yes -S %.400s %.200s %s\\fenestal-mcp "
+			 "%%TEMP%%\\fenestal-%ld.sock",
+			 a->ctl, a->host, AGENT_DRIVE, *pid);
+	return true;
+}
+
+/* ---- the Mac agent ------------------------------------------------------- */
+
+/* The agent, built here where it is older than its source: the same line
+ * mac_driver.py builds it with, by the toolchain the macOS tree's cross
+ * compile uses. */
+static bool mac_agent_built(char *out, size_t n, char *why, size_t wn)
+{
+	char self[1024], root[1024], src[1200], dst[1200];
+	if (!pf_self_dir(self, sizeof self)) {
+		snprintf(why, wn, "cannot find this program's directory");
+		return false;
+	}
+	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	snprintf(src, sizeof src, "%s/tools/drive/mac_agent.m", root);
+	snprintf(dst, sizeof dst, "%s/build/drive/%s", root, MAC_AGENT);
+	struct stat st_src, st_dst;
+	if (stat(dst, &st_dst) == 0 && stat(src, &st_src) == 0 &&
+		st_dst.st_mtime >= st_src.st_mtime) {
+		snprintf(out, n, "%s", dst);
+		return true;
+	}
+	/* The SDK's path is macos_sdk.py's to say, and it is a tool this
+	 * project runs, not a program the round drives. */
+	char sdk_cmd[1200], sdk[1024] = "";
+	snprintf(sdk_cmd, sizeof sdk_cmd, "cd %.900s && python3 tools/macos_sdk.py "
+									  "--path 2>/dev/null",
+			 root);
+	FILE *p = popen(sdk_cmd, "r");
+	if (p) {
+		if (!fgets(sdk, sizeof sdk, p))
+			sdk[0] = '\0';
+		pclose(p);
+	}
+	size_t sl = strlen(sdk);
+	while (sl && (sdk[sl - 1] == '\n' || sdk[sl - 1] == '\r'))
+		sdk[--sl] = '\0';
+	const char *clang = getenv("FNL_CLANG");
+	if (!clang || !*clang)
+		clang = "clang-21";
+	if (!sdk[0]) {
+		snprintf(why, wn,
+				 "no macOS SDK to build the agent with -- python3 "
+				 "tools/macos_sdk.py --fetch");
+		return false;
+	}
+	char build[4000];
+	snprintf(build, sizeof build,
+			 "%s --target=x86_64-apple-macos13 -isysroot '%s' -O2 "
+			 "-fobjc-arc -Wall -Wextra -fuse-ld=lld '%s' -framework AppKit "
+			 "-framework ApplicationServices -framework Carbon -framework "
+			 "IOKit -framework ImageIO -o '%s' >/dev/null 2>&1",
+			 clang, sdk, src, dst);
+	if (system(build) != 0) {
+		snprintf(why, wn, "the Mac agent did not build");
+		return false;
+	}
+	snprintf(out, n, "%s", dst);
+	return true;
+}
+
+Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
+{
+	Agent *a = calloc(1, sizeof *a);
+	if (!a)
+		return NULL;
+	a->fd = a->fd_out = -1;
+	a->timeout_ms     = 30000;
+	snprintf(a->host, sizeof a->host, "%s", host);
+	snprintf(a->dir, sizeof a->dir, "%s/fnl-mac-%ld", socket_dir(),
+			 (long)getpid());
+	pf_mkdir(a->dir);
+	snprintf(a->ctl, sizeof a->ctl, "%s/ssh", a->dir);
+	if (!ssh_master(a, "")) {
+		char said[400] = "";
+		char err[700];
+		snprintf(err, sizeof err, "%s.err", a->ctl);
+		FILE *f = fopen(err, "r");
+		if (f) {
+			char ln[400];
+			while (fgets(ln, sizeof ln, f))
+				snprintf(said, sizeof said, "%.380s", ln);
+			fclose(f);
+		}
+		snprintf(why, n,
+				 "no ssh to %s%s%s -- is it booted into macOS? "
+				 "tools/drive/power.py boot <name> macos",
+				 host, said[0] ? ": " : "", said);
+		agent_close(a);
+		return NULL;
+	}
+	char bin[1200];
+	if (!mac_agent_built(bin, sizeof bin, why, n)) {
+		agent_close(a);
+		return NULL;
+	}
+	(void)source;
+	Str  o  = { 0 };
+	int  rc = -1;
+	char mk[400];
+	snprintf(mk, sizeof mk, "mkdir -p " MAC_DRIVE);
+	agent_ssh(a, mk, &o, &rc);
+	str_free(&o);
+	o = (Str){ 0 };
+	char scp[2400];
+	snprintf(scp, sizeof scp,
+			 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.1000s' "
+			 "'%.500s:" MAC_DRIVE "/%s'",
+			 a->ctl, bin, host, MAC_AGENT);
+	if (!sh_run(scp, &o, &rc) || rc != 0) {
+		str_free(&o);
+		snprintf(why, n, "the Mac agent was not copied to %s", host);
+		agent_close(a);
+		return NULL;
+	}
+	str_free(&o);
+	int to[2], back[2];
+	if (pipe(to) != 0 || pipe(back) != 0) {
+		snprintf(why, n, "no pipes for the Mac agent");
+		agent_close(a);
+		return NULL;
+	}
+	const pid_t child = fork();
+	if (child == 0) {
+		dup2(to[0], 0);
+		dup2(back[1], 1);
+		close(to[0]);
+		close(to[1]);
+		close(back[0]);
+		close(back[1]);
+		static char ssh_w[] = "ssh", opt_w[] = "-o";
+		static char batch_w[] = "BatchMode=yes", s_w[] = "-S";
+		char sockopt[700], exec_s[300];
+		snprintf(sockopt, sizeof sockopt, "%.600s", a->ctl);
+		snprintf(exec_s, sizeof exec_s, "exec ./%s/%s", MAC_DRIVE,
+				 MAC_AGENT);
+		char *argv[] = { ssh_w, s_w, sockopt, opt_w, batch_w,
+						 (char *)host, exec_s, NULL };
+		execvp("ssh", argv);
+		_exit(127);
+	}
+	close(to[0]);
+	close(back[1]);
+	a->child = child;
+	a->fd = to[1];
+	a->fd_out = back[0];
+	char said[256];
+	if (!agent_ask(a, said, sizeof said, "hello")) {
+		snprintf(why, n, "the Mac agent did not greet %s", host);
+		agent_close(a);
+		return NULL;
+	}
+	if (!agent_ask(a, said, sizeof said, "trusted") ||
+		strncmp(said + 3, "1", 1) != 0) {
+		snprintf(why, n,
+				 "%s has not granted Accessibility to what an ssh session "
+				 "is -- tools/drive/mac_driver.py --setup %s asks for it",
+				 host, host);
+		agent_close(a);
+		return NULL;
+	}
+	if (!agent_ask(a, said, sizeof said, "screen") ||
+		strncmp(said + 3, "1", 1) != 0) {
+		snprintf(why, n,
+				 "%s has not granted Screen Recording to what an ssh "
+				 "session is, or wants it confirmed again -- by a hand on "
+				 "the Mac",
+				 host);
+		agent_close(a);
+		return NULL;
+	}
+	const char *v = getenv("FNL_DRIVE_MAC_BUSY");
+	const double busy = v && *v ? atof(v) : 120.0;
+	char note_b[256], idle[128];
+	/* Asked even with the busy check off: it is where the agent is told the
+	 * note to leave, which the next round reads as "this input was ours". */
+	b64_line(MAC_DRIVE "/last-input", note_b, sizeof note_b);
+	if (agent_ask(a, idle, sizeof idle, "idle %s", note_b) && busy > 0) {
+		const long ms = strtol(idle + 3, NULL, 10);
+		if (ms >= 0 && ms < (long)(busy * 1000)) {
+			snprintf(why, n,
+					 "somebody was at %s %ld s ago, and a round types "
+					 "into its desktop -- FNL_DRIVE_MAC_BUSY=0 to drive "
+					 "it anyway",
+					 host, ms / 1000);
+			agent_close(a);
+			return NULL;
+		}
+	}
+	if (agent_ask(a, said, sizeof said, "iso"))
+		a->iso = strncmp(said + 3, "1", 1) == 0;
+	return a;
+}
+
+/* ---- the pointer, the buttons and the keys ------------------------------- */
+
+static const struct {
+	int evdev;
+	int scan;
+} EXTENDED[] = {
+	{ 96, 0x1c },  { 97, 0x1d },  { 98, 0x35 },  { 99, 0x37 },  { 100, 0x38 },
+	{ 102, 0x47 }, { 103, 0x48 }, { 104, 0x49 }, { 105, 0x4b }, { 106, 0x4d },
+	{ 107, 0x4f }, { 108, 0x50 }, { 109, 0x51 }, { 110, 0x52 }, { 111, 0x53 },
+	{ 125, 0x5b }, { 126, 0x5c }, { 127, 0x5d },
+};
+
+/* The Mac's virtual key codes, joined to evdev's through the library's two
+ * tables, read from the sources as mac_driver.py reads them: one place a
+ * key is written down, and the harness follows it. */
+typedef struct {
+	char name[24];
+	int  ev;
+	int  mac;
+} KeyRow;
+static KeyRow g_keys[256];
+static int    g_nkeys = -1;
+
+static int key_rows(const char *path, const char *marker, int hex,
+					KeyRow *out, int max)
+{
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return 0;
+	char  text[1 << 16];
+	size_t got = fread(text, 1, sizeof text - 1, f);
+	text[got]  = '\0';
+	fclose(f);
+	const char *at = strstr(text, marker);
+	if (!at)
+		return 0;
+	const char *end = strstr(at, "};");
+	int         n   = 0;
+	for (const char *p = at; p && end && p < end && n < max; p++) {
+		if (*p != '[')
+			continue;
+		char *q = NULL;
+		const long code = strtol(p + 1, &q, hex ? 0 : 10);
+		if (!q || *q != ']')
+			continue;
+		const char *name = strstr(q, "FNL_KEY_");
+		if (!name || (end && name > end))
+			continue;
+		char nm[24];
+		int  i = 0;
+		for (const char *r = name + 8;
+			 i < (int)sizeof nm - 1 && (*r == '_' || (*r >= 'A' && *r <= 'Z') ||
+										 (*r >= '0' && *r <= '9'));
+			 r++)
+			nm[i++] = *r;
+		nm[i] = '\0';
+		snprintf(out[n].name, sizeof out[n].name, "%s", nm);
+		out[n].ev = hex ? 0 : (int)code;
+		out[n].mac = hex ? (int)code : 0;
+		n++;
+	}
+	return n;
+}
+
+static void keys_build(void)
+{
+	if (g_nkeys >= 0)
+		return;
+	g_nkeys = 0;
+	char self[1024], root[1024], path[1400];
+	if (!pf_self_dir(self, sizeof self))
+		return;
+	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	KeyRow ev[256], mac[256];
+	snprintf(path, sizeof path, "%s/src/backend/evdev_keys.h", root);
+	const int nev = key_rows(path, "EVDEV_KEYS[", 0, ev, 256);
+	snprintf(path, sizeof path, "%s/src/backend/cocoa/cocoa.m", root);
+	const int nmac = key_rows(path, "MAC_KEYS[", 1, mac, 256);
+	for (int i = 0; i < nev && g_nkeys < 256; i++) {
+		for (int j = 0; j < nmac; j++)
+			if (!strcmp(ev[i].name, mac[j].name)) {
+				snprintf(g_keys[g_nkeys].name, sizeof g_keys[0].name, "%.23s",
+						 ev[i].name);
+				g_keys[g_nkeys].ev  = ev[i].ev;
+				g_keys[g_nkeys].mac = mac[j].mac;
+				g_nkeys++;
+				break;
+			}
+	}
+}
+
+bool agent_key(Agent *a, int evdev, bool down)
+{
+	if (a->windows) {
+		if (evdev == 119) /* PAUSE: the one key that goes by a virtual key */
+			return agent_ask(a, NULL, 0, "key 69 0 %d 19", down ? 1 : 0);
+		if (evdev > 0 && evdev < 89)
+			return agent_ask(a, NULL, 0, "key %d 0 %d 0", evdev,
+							 down ? 1 : 0);
+		for (size_t i = 0; i < sizeof EXTENDED / sizeof EXTENDED[0]; i++)
+			if (EXTENDED[i].evdev == evdev)
+				return agent_ask(a, NULL, 0, "key %d 1 %d 0",
+								 EXTENDED[i].scan, down ? 1 : 0);
+		return false;
+	}
+	keys_build();
+	int code = -1;
+	for (int i = 0; i < g_nkeys; i++)
+		if (g_keys[i].ev == evdev) {
+			code = g_keys[i].mac;
+			break;
+		}
+	if (code < 0)
+		return false;
+	/* An ISO board's two keys swapped, as cocoa.m swaps them back. */
+	if (a->iso && code == 0x0a)
+		code = 0x32;
+	else if (a->iso && code == 0x32)
+		code = 0x0a;
+	return agent_ask(a, NULL, 0, "key %d %d", code, down ? 1 : 0);
+}
+
+bool agent_warp(Agent *a, int x, int y)
+{
+	return agent_ask(a, NULL, 0, "warp %d %d", x, y);
+}
+
+bool agent_nudge(Agent *a, double dx, double dy)
+{
+	return agent_ask(a, NULL, 0, "nudge %d %d", (int)(dx < 0 ? dx - 0.5
+															 : dx + 0.5),
+					 (int)(dy < 0 ? dy - 0.5 : dy + 0.5));
+}
+
+bool agent_button(Agent *a, int btn, bool down)
+{
+	/* The harness's evdev buttons (BTN_LEFT 272 and on) as each agent's
+	 * own small number. */
+	int n = btn == 0x111 ? 2 : btn == 0x112 ? 3 : 1;
+	return agent_ask(a, NULL, 0, "button %d %d", n, down ? 1 : 0);
+}
+
+bool agent_wheel(Agent *a, int steps)
+{
+	return agent_ask(a, NULL, 0, "wheel %d", steps);
+}
+
+bool agent_shot(Agent *a, const char *remote, const char *local)
+{
+	char b[1600];
+	b64_line(remote, b, sizeof b);
+	if (!agent_ask(a, NULL, 0, "shot %s", b))
+		return false;
+	char scp[3000];
+	const char *dest = remote;
+	if (a->windows) {
+		/* scp reads a drive letter as a host: C:/ is the path. */
+		static char winpath[1200];
+		snprintf(winpath, sizeof winpath, "%s", remote);
+		for (char *p = winpath; *p; p++)
+			if (*p == '\\')
+				*p = '/';
+		dest = winpath;
+	}
+	snprintf(scp, sizeof scp,
+			 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.500s:%.1200s' "
+			 "'%.1000s' 2>/dev/null",
+			 a->ctl, a->host, dest, local);
+	Str o  = { 0 };
+	int rc = -1;
+	const bool got = sh_run(scp, &o, &rc) && rc == 0;
+	str_free(&o);
+	return got;
+}
+
+bool agent_alive(Agent *a)
+{
+	char said[64];
+	return agent_ask(a, said, sizeof said, "alive") &&
+		   strncmp(said + 3, "1", 1) == 0;
+}
+
+/* base64 back: the clipboard's answer is a line of it. */
+static size_t b64_dec(const char *s, unsigned char *out, size_t max)
+{
+	static signed char dec[256];
+	static bool        ready;
+	if (!ready) {
+		memset(dec, -1, sizeof dec);
+		for (int i = 0; i < 64; i++)
+			dec[(unsigned char)"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+								"abcdefghijklmnopqrstuvwxyz0123456789+/"[i]] =
+				(signed char)i;
+		ready = true;
+	}
+	size_t   got  = 0;
+	unsigned acc  = 0;
+	int      bits = 0;
+	for (const char *q = s; *q && got < max; q++) {
+		const signed char v = dec[(unsigned char)*q];
+		if (v < 0)
+			continue;
+		acc = (acc << 6) | (unsigned)v;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			out[got++] = (unsigned char)((acc >> bits) & 0xFF);
+		}
+	}
+	return got;
+}
+
+bool agent_clip_put(Agent *a, const char *text)
+{
+	char b[1600];
+	b64_line(text, b, sizeof b);
+	return agent_ask(a, NULL, 0, "clipput %s", b);
+}
+
+char *agent_clip_get(Agent *a)
+{
+	char said[4096];
+	if (!agent_ask(a, said, sizeof said, "clipget"))
+		return NULL;
+	unsigned char *raw = malloc(strlen(said) + 1);
+	if (!raw)
+		return NULL;
+	const size_t got = b64_dec(said + 3, raw, strlen(said) + 1);
+	raw[got]         = '\0';
+	return (char *)raw;
+}
+
+bool agent_find(Agent *a, const char *image, const char *title,
+				double seconds, long *pid)
+{
+	const double end = now_s() + seconds;
+	*pid             = 0;
+	for (;;) {
+		char said[128];
+		if (agent_ask(a, said, sizeof said, "find %s %s", image, title))
+			*pid = strtol(said + 3, NULL, 10);
+		if (*pid > 0 || now_s() >= end)
+			return *pid > 0;
+		nap(0.1);
+	}
+}
+
+bool agent_bridge(Agent *a, const char *mcp_path, const char *sock, char *out,
+				  size_t n)
+{
+	snprintf(out, n, "ssh -o BatchMode=yes -S %.500s %.200s %.900s %.500s",
+			 a->ctl, a->host, mcp_path, sock);
+	return true;
+}
+
+void agent_close(Agent *a)
+{
+	if (!a)
+		return;
+	if (a->fd >= 0) {
+		static const char q[] = "quit\n";
+		const ssize_t     w = write(a->fd, q, sizeof q - 1);
+		(void)w;
+		close(a->fd);
+		a->fd = -1;
+	}
+	if (a->fd_out >= 0 && a->fd_out != a->fd) {
+		close(a->fd_out);
+		a->fd_out = -1;
+	}
+	if (a->child > 0) {
+		kill(a->child, SIGTERM);
+		waitpid(a->child, NULL, 0);
+		a->child = 0;
+	}
+	if (a->listen_a >= 0)
+		close(a->listen_a);
+	if (a->listen_r >= 0)
+		close(a->listen_r);
+	if (a->ssh > 0) {
+		kill(a->ssh, SIGTERM);
+		waitpid(a->ssh, NULL, 0);
+		a->ssh = 0;
+	}
+	if (a->ctl[0]) {
+		char e[700];
+		remove(a->ctl);
+		snprintf(e, sizeof e, "%s.err", a->ctl);
+		remove(e);
+		rmdir(a->dir);
+	}
+	free(a);
+}

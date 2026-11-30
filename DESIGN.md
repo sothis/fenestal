@@ -11773,6 +11773,54 @@ has them; and a click that is not a double-click waits out
 `DECO_DBLCLICK_MS` *before* pressing, which is why two `click` calls are two
 clicks where a hand's two would be one.
 
+The stress round is that seam put together (`stress`, `tools/drive/stress.c`,
+2026-11-30): it starts the program, and the half only the window server can
+answer is `env.c`'s -- the X server's rectangle, focus, work area and
+properties through core xcb (`x11q.c`), a hand through the compositor's held
+`portal --serve` session, and a picture read through ImageMagick's PPM
+(`shot.c`). The library's checks are not written twice: `round` is run
+against the same window's port (`--socket`, `--keep-alive`), and its count is
+folded into the stress round's. One thing the port serves is one client, so
+the stress round lets go of the port before round connects; the frame a
+picture check reads is the port's own capture, because XWayland refuses
+`GetImage` on its root and a window's own drawable can be a frame behind what
+is on screen. `x11-vulkan` passes 64 checks and `wayland-vulkan` 45 with
+`--capture`, the composited titlebar among them.
+
+The bare machines are the same round with the outside half moved there. The
+tree is staged (`bare_stage`), the program started over ssh with the server's
+`DISPLAY`/`XAUTHORITY` or `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`, and the port
+reached by `round --connect`, whose command is the same ssh bridge: there is
+no local socket to connect. A hand is `uinput-hands`, a keyboard and a mouse
+made of uinput and run there as root -- made *before* the program, because a
+bare display reads its keyboard at open and one made after it is the warning
+and no input (the Pi's KMS backend found that). The X server is reached the
+way `bare_driver.py` reached it: its socket forwarded to a loopback port,
+the remote cookie rewritten for that port, because the cookie's display
+number and the address family are both part of the lookup. On the Pi that
+is 31 checks for KMS, 54 for X11 with no manager and 41 for weston. Two
+things it found on the way: a bare X server's process name is cut to fifteen
+characters, so `pkill -x fenestal-testbed` left the old program holding the
+staged file; and **weston 15 with no shell named runs kiosk**, which
+maximises every window and ignores `unset_maximized`, so the ini names
+`shell=desktop` and round asks again for a request weston drops.
+
+The laptops are `agent.c`'s, one line protocol for the two agents. The
+Windows one is a scheduled task the laptop's user registers; the master ssh
+forwards two loopback ports, the agent dials back and the program's stderr
+comes down the second. The Mac's is the last command of a held ssh
+connection, its stdin and stdout the line; the program itself is ssh's, as
+round's `--ssh` starts one. `win64-vulkan-native` and
+`win64-d3d12-native` pass 55 checks each, `macos-metal-native` and
+`macos-vulkan-native` 55 each. Three things the laptops taught: a Mac's
+pointer moves by absolute CGEvents, a relative nudge carrying only a
+captured pointer's deltas, so a drag there is a warp a step at a time; a
+program closed under a Mac's pointer makes the window server post a move of
+its own, so the agent's note is written at its exit, or the next round
+skips the machine it just drove; and a Windows agent's `alive` can refuse
+the process it names, where a port that still answers cannot. round's own
+`--agent` uses that code now, rather than a copy of it.
+
 Beside them is the compositor's side, which none of the three can reach
 because they are inside the window: `portal` (`tools/drive/portal.c`) speaks
 the session bus through a client of this tree's own (`dbus.c`: EXTERNAL

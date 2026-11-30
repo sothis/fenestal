@@ -21,6 +21,29 @@ bool bare_dest(const char *name, char *dest, size_t n)
 	return false;
 }
 
+bool bare_sh(const char *dest, const char *script, char **out, int *rc)
+{
+	(void)dest;
+	(void)script;
+	if (out)
+		*out = NULL;
+	if (rc)
+		*rc = -1;
+	return false;
+}
+
+void bare_root(const char *dest, char *out, size_t n)
+{
+	snprintf(out, n, "root@%s", dest);
+}
+
+bool bare_home(const char *dest, char *out, size_t n)
+{
+	(void)dest;
+	out[0] = '\0';
+	return false;
+}
+
 bool bare_listed(const char *name)
 {
 	(void)name;
@@ -613,6 +636,43 @@ static void root_of(const char *dest, char *root, size_t n)
 	snprintf(root, n, "root@%s", at ? at + 1 : dest);
 }
 
+void bare_root(const char *dest, char *out, size_t n)
+{
+	root_of(dest, out, n);
+}
+
+bool bare_home(const char *dest, char *out, size_t n)
+{
+	Str h  = { 0 };
+	int rc = -1;
+	if (!ssh_capture(dest, "echo $HOME", &h, &rc) || rc != 0) {
+		str_free(&h);
+		return false;
+	}
+	const char *p = h.p ? h.p : "";
+	size_t      l = strlen(p);
+	while (l && (p[l - 1] == '\n' || p[l - 1] == '\r'))
+		l--;
+	snprintf(out, n, "%.*s", (int)l, p);
+	str_free(&h);
+	return l > 0;
+}
+
+bool bare_sh(const char *dest, const char *script, char **out, int *rc)
+{
+	Str s = { 0 };
+	if (out)
+		*out = NULL;
+	if (!ssh_capture(dest, script, &s, rc)) {
+		str_free(&s);
+		return false;
+	}
+	if (out)
+		*out = s.p ? strdup(s.p) : strdup("");
+	str_free(&s);
+	return true;
+}
+
 /* 32 hex from /dev/urandom, the cookie a new server is given. */
 static bool cookie_new(char out[33])
 {
@@ -928,7 +988,13 @@ static void weston_ini(const Keyboard *kb, char *out, size_t n)
 							   { "keymap_options", kb->options } };
 	Str s = { 0 };
 	str_adds(&s, "[core]\nidle-time=0\nrequire-input=false\n"
-				 "repaint-window=10\n\n[shell]\npanel-position=none\n"
+				 "repaint-window=10\n"
+				 /* Named, not left to the default: weston 15 runs the
+				  * kiosk shell here otherwise, which maximises every
+				  * window and ignores its unset_maximized -- the round's
+				  * maximize-and-restore found it (the Pi, 2026-11-30).
+				  * `desktop`, not the module's file name. */
+				 "shell=desktop\n\n[shell]\npanel-position=none\n"
 				 "locking=false\nanimation=none\nclose-animation=none\n"
 				 "startup-animation=none\n\n[libinput]\naccel-profile=flat\n");
 	bool any = false;
@@ -1020,13 +1086,15 @@ bool bare_weston(const char *name)
 				return false;
 			}
 		}
-		if (up) {
-			/* The other servers give the display up first. */
-			char stop[400];
+		{
+			/* The servers give the display up first -- its own included:
+			 * systemd-run refuses a unit that is loaded, and a weston
+			 * still running would keep the ini it was started with. */
+			char stop[500];
 			snprintf(stop, sizeof stop,
-					 "for u in %s; do systemctl stop $u 2>/dev/null; "
+					 "for u in %s %s; do systemctl stop $u 2>/dev/null; "
 					 "done; true",
-					 XORG_UNIT);
+					 XORG_UNIT, WESTON_UNIT);
 			Str o = { 0 };
 			int r = -1;
 			ssh_capture(root, stop, &o, &r);
@@ -1589,14 +1657,25 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 	return true;
 }
 
+bool bare_stage_dest(const char *dest, const char *variant, char *there,
+					 size_t n)
+{
+	const System sys = system_of(dest);
+	if (sys == SYS_MAC || sys == SYS_WINDOWS)
+		return stage_other(dest, sys, variant, there, n);
+	return false;
+}
+
 bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 {
 	char dest[256];
 	bare_dest(name, dest, sizeof dest);
+	if (bare_stage_dest(dest, variant, there, n))
+		return true;
 	{
 		const System sys = system_of(dest);
 		if (sys == SYS_MAC || sys == SYS_WINDOWS)
-			return stage_other(dest, sys, variant, there, n);
+			return false;
 	}
 
 	Str arch = { 0 }, home = { 0 };
@@ -1680,6 +1759,25 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	if (!sent) {
 		fprintf(stderr, "stage: %s: copying %s failed\n", name, exe);
 		return false;
+	}
+	/* The hands too: uinput devices made there, as root. A tree builds
+	 * one; one that is missing is a stage without hands, and a round there
+	 * says so rather than typing into nothing. */
+	char hands[1300];
+	snprintf(hands, sizeof hands, "%s/build/%s/%s/uinput-hands", root, tree,
+			 variant);
+	FILE *hf = fopen(hands, "rb");
+	if (hf) {
+		fclose(hf);
+		char hscp[4400];
+		snprintf(hscp, sizeof hscp,
+				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
+				 "'%.500s:%.1100s/'",
+				 hands, dest, dst);
+		Str ho = { 0 };
+		int hr = -1;
+		sh_run(hscp, &ho, &hr);
+		str_free(&ho);
 	}
 	snprintf(there, n, "%s/fenestal-testbed", dst);
 

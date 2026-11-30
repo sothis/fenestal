@@ -1,0 +1,46 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Copyright (c) 2026 Janos Sonntag
+ *
+ * The way a round puts a hand on a machine: through the compositor's portal
+ * on a desktop, by evdev codes under the name the echo gives each key. What
+ * a bare machine's uinput devices add is another backend of this, not
+ * another seam -- a check presses "A" and asks what came back, never how it
+ * was made to.
+ *
+ * A portal session is held open for the round (portal --serve): aiming the
+ * pointer is a closed loop on the program's own echo, so one key is one
+ * press and one release, and a session for each would cost the round more
+ * than the input.
+ */
+#ifndef FNL_DRIVE_HANDS_H
+#define FNL_DRIVE_HANDS_H
+
+#include <stdbool.h>
+
+typedef struct Hands Hands;
+
+/* The portal at `exe` (beside the tool, in the tree), its session started
+ * and the grant read from the state directory; NULL where there is none,
+ * with the reason on stderr. */
+Hands *hands_portal(const char *exe);
+/* A command that speaks the same protocol on its standard input and output
+ * and prints `ready` when it can take commands: the portal, or uinput-hands
+ * on a bare machine over ssh. NULL where it would not start. */
+Hands *hands_command(char *const argv[]);
+void   hands_close(Hands *h);
+
+bool hands_move(Hands *h, double dx, double dy);
+bool hands_button(Hands *h, int code, bool down);
+bool hands_key(Hands *h, int evdev, bool down);
+bool hands_scroll(Hands *h, int axis, int steps);
+/* Down and up: `hold` seconds between, and the reply of each. */
+bool hands_tap_key(Hands *h, int evdev, double hold);
+/* A key by the echo's name (Escape, A, LShift, IntlBackslash, ...): its
+ * evdev code, or -1 where the name is not one a keyboard has. */
+int hands_evdev(const char *name);
+/* The name a key echo prints, by evdev code (for a table check), or "". */
+const char *hands_name(int evdev);
+
+#endif /* FNL_DRIVE_HANDS_H */

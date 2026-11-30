@@ -9,6 +9,7 @@
  *   portal --probe               what this session's portals offer
  *   portal --status              whether the two grants are held
  *   portal --consent             the dialogs, once, remembered as tokens
+ *   portal --serve               one session held open, commands on stdin
  *   portal --move <dx> <dy>      a relative motion through the compositor
  *   portal --key <evdev> <0|1>   a key by its evdev code, pressed or released
  *   portal --button <code> <0|1> a pointer button (0x110 is the left)
@@ -406,6 +407,15 @@ static void write_button(DBuf *b, void *ud)
 	dbuf_u32_arg(b, (uint32_t)(v[1] ? 1u : 0u));
 }
 
+/* A wheel's notch on an axis: the axis is an unsigned, the steps a signed
+ * count. NotifyPointerAxisDiscrete's `iu`. */
+static void write_axis(DBuf *b, void *ud)
+{
+	const int *v = ud;
+	dbuf_u32_arg(b, (uint32_t)v[0]);
+	dbuf_i32(b, v[1]);
+}
+
 /* The numbers a word can be, and whether it was one: a conversion that says
  * what it did instead of reading a mistake as nought. */
 static bool number(const char *word, double *out)
@@ -535,6 +545,96 @@ static int do_screenshot(const char *dest)
 		return 1;
 	}
 	printf("portal: picture at %s\n", dest);
+	return 0;
+}
+
+/* ---- a session held open, for a harness that types many times ------- */
+
+/* `portal --serve` reads one command a line from stdin and answers `ok` or
+ * `err ...`, on one RemoteDesktop session for as long as it runs:
+ *
+ *     move <dx> <dy>
+ *     key <evdev> <0|1>
+ *     button <code> <0|1>
+ *     scroll <axis> <steps>
+ *
+ * A round moves the pointer in small steps and aims by the program's own
+ * echo, so CreateSession, SelectDevices and Start for every step would cost
+ * more than the input it buys. The session is started once, with the grant
+ * already taken (`--consent`); what this left held is released when the
+ * harness goes, as the port releases what it pressed. */
+static int do_serve(void)
+{
+	RD rd;
+	if (!rd_start(&rd, false)) {
+		fprintf(stderr, "portal: no session for --serve -- take the grant "
+						"with `portal --consent`\n");
+		return 1;
+	}
+	/* What is down, so a harness that goes away leaves nothing held. */
+	struct {
+		int  code;
+		bool key;
+	} held[48];
+	int nheld = 0;
+	puts("ready");
+	fflush(stdout);
+	char line[256];
+	while (fgets(line, sizeof line, stdin)) {
+		char   what[16] = "";
+		double a = 0.0, b = 0.0;
+		if (sscanf(line, "%15s %lf %lf", what, &a, &b) != 3) {
+			puts("err usage");
+			fflush(stdout);
+			continue;
+		}
+		bool       ok = false;
+		const bool key = !strcmp(what, "key");
+		if (!strcmp(what, "move")) {
+			double d[2] = { a, b };
+			ok = notify(&rd, "NotifyPointerMotion", "oa{sv}dd", write_move,
+						d);
+		} else if (key || !strcmp(what, "button")) {
+			int v[2] = { (int)a, b != 0.0 };
+			if (v[0] < 1 || v[0] > 0x2ff)
+				ok = false;
+			else
+				ok = notify(&rd, key ? "NotifyKeyboardKeycode"
+									 : "NotifyPointerButton",
+							"oa{sv}iu", write_button, v);
+			if (ok) {
+				int at = -1;
+				for (int i = 0; i < nheld; i++)
+					if (held[i].code == v[0] && held[i].key == key)
+						at = i;
+				if (!v[1]) {
+					if (at >= 0) {
+						held[at] = held[nheld - 1];
+						nheld--;
+					}
+				} else if (at < 0 && nheld < (int)(sizeof held /
+												   sizeof held[0])) {
+					held[nheld].code = v[0];
+					held[nheld].key  = key;
+					nheld++;
+				}
+			}
+		} else if (!strcmp(what, "scroll")) {
+			/* No notch is left held, so nothing to release. */
+			int v[2] = { (int)a, (int)b };
+			ok = notify(&rd, "NotifyPointerAxisDiscrete", "oa{sv}iu",
+						write_axis, v);
+		}
+		puts(ok ? "ok" : "err refused");
+		fflush(stdout);
+	}
+	for (int i = nheld - 1; i >= 0; i--) {
+		int v[2] = { held[i].code, 0 };
+		notify(&rd, held[i].key ? "NotifyKeyboardKeycode"
+								: "NotifyPointerButton",
+			   "oa{sv}iu", write_button, v);
+	}
+	rd_close(&rd);
 	return 0;
 }
 
@@ -828,6 +928,8 @@ int main(int argc, char **argv)
 		return do_status();
 	if (argc > 1 && !strcmp(argv[1], "--consent"))
 		return do_consent();
+	if (argc > 1 && !strcmp(argv[1], "--serve"))
+		return do_serve();
 	if (argc > 2 && !strcmp(argv[1], "--screenshot"))
 		return do_screenshot(argv[2]);
 	if (argc > 3 && !strcmp(argv[1], "--record")) {
@@ -854,8 +956,9 @@ int main(int argc, char **argv)
 	}
 usage:
 	fprintf(stderr,
-			"portal: --probe | --status | --consent | --move <dx> <dy> | "
-			"--key <evdev> <0|1> | --button <code> <0|1> | "
-			"--screenshot <file> | --record <s> <file>\n");
+			"portal: --probe | --status | --consent | --serve | "
+			"--move <dx> <dy> | --key <evdev> <0|1> | "
+			"--button <code> <0|1> | --screenshot <file> | "
+			"--record <s> <file>\n");
 	return 2;
 }

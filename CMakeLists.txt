@@ -2352,6 +2352,11 @@ target_compile_options(fenestal_dev PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 # Windows round drives its own.
 add_executable(round tools/drive/round.c tools/drive/mcp_client.c
                      tools/drive/bare.c)
+if(NOT WIN32)
+    # The agent on a Windows laptop, over ssh (tools/drive/agent.c): POSIX's,
+    # as ssh is; a Windows round drives its own window.
+    target_sources(round PRIVATE tools/drive/agent.c)
+endif()
 # pace: one cell of the pacing measurement, read through the port
 # (tools/drive/pacers.c) -- where pace.py sweeps the whole matrix.
 add_executable(pace tools/drive/pacers.c tools/drive/mcp_client.c)
@@ -2387,6 +2392,32 @@ else()
     # POSIX's, so it is not built on Windows.
     add_executable(portal tools/drive/portal.c tools/drive/dbus.c)
     list(APPEND _drive_tools portal)
+    # stress: the round over every environment, in C (tools/drive/stress.c):
+    # the outside half here and the library's checks from `round` over the
+    # same window's port. Linux's host only -- its hands are the portal's,
+    # its X server's answers are core xcb's, and its pictures go through
+    # ImageMagick -- so a cross tree builds none.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET PkgConfig::XCB
+       AND NOT CMAKE_CROSSCOMPILING)
+        add_executable(stress tools/drive/stress.c tools/drive/env.c
+                       tools/drive/hands.c tools/drive/shot.c
+                       tools/drive/harness.c tools/drive/x11q.c
+                       tools/drive/bare.c tools/drive/agent.c
+                       tools/drive/mcp_client.c)
+        target_link_libraries(stress PRIVATE PkgConfig::XCB m)
+        target_compile_options(stress PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools stress)
+    endif()
+    # uinput-hands: the keyboard and the mouse a bare machine is driven
+    # with, made there as root (tools/drive/uinput_hands.c). Staged by
+    # `round --stage` and the stress round.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(uinput_hands tools/drive/uinput_hands.c)
+        set_target_properties(uinput_hands PROPERTIES OUTPUT_NAME uinput-hands)
+        target_compile_options(uinput_hands PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools uinput_hands)
+    endif()
 endif()
 target_compile_options(round PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 target_compile_options(pace PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})

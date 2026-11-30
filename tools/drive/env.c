@@ -1,0 +1,2327 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Copyright (c) 2026 Janos Sonntag
+ *
+ * The matrix, in C: environment.py's environments for the places this
+ * machine can reach, and the ways in that are C's now. Linux's two desktops
+ * and the bare machines' servers are here; a laptop's Windows and the Mac
+ * wait on their agents' C clients, and say so as a skip.
+ */
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "env.h"
+#include "bare.h"
+
+/* ---- the catalog --------------------------------------------------------- */
+
+#define C_LOCAL_X11                                                           \
+	(CAP_SERVER_RECT | CAP_WM_PROPS | CAP_EDGE_RESIZE | CAP_READ_PIXELS |     \
+	 CAP_MULTI_OUTPUT | CAP_UNMINIMIZE | CAP_REMAP_KEY | CAP_DESK_LAYOUT |    \
+	 CAP_RESIZABLE | CAP_OUTPUT_PICK | CAP_SECOND_WINDOW | CAP_CLIPBOARD)
+#define C_LOCAL_WAYLAND                                                       \
+	(CAP_GRAB_RING | CAP_COMPOSITED | CAP_MULTI_OUTPUT | CAP_INPUT_METHOD |   \
+	 CAP_DESK_LAYOUT | CAP_RESIZABLE | CAP_SECOND_WINDOW | CAP_CLIPBOARD)
+#define C_BARE_X11                                                            \
+	(CAP_SERVER_RECT | CAP_EDGE_RESIZE | CAP_READ_PIXELS | CAP_WM_PROPS |     \
+	 CAP_REMAP_KEY | CAP_MULTI_OUTPUT | CAP_RESIZABLE | CAP_KNOWN_LAYOUT |    \
+	 CAP_CLIPBOARD)
+#define C_BARE_WAYLAND                                                        \
+	(CAP_GRAB_RING | CAP_COMPOSITED | CAP_MULTI_OUTPUT | CAP_RESIZABLE |      \
+	 CAP_KNOWN_LAYOUT)
+#define C_BARE_KMS                                                            \
+	(CAP_COMPOSITED | CAP_DRAWN_POINTER | CAP_KNOWN_LAYOUT |                  \
+	 CAP_DISPLAY_MODES | CAP_FORCED_HOTPLUG | CAP_LAYOUT_GROUPS |             \
+	 CAP_SECOND_WINDOW)
+#define C_WINDOWS                                                             \
+	(CAP_SERVER_RECT | CAP_EDGE_RESIZE | CAP_UNMINIMIZE | CAP_READ_PIXELS |   \
+	 CAP_COMPOSITED | CAP_MULTI_OUTPUT | CAP_OUTPUT_PICK | CAP_DEAD_LAYOUT |  \
+	 CAP_RESIZABLE | CAP_SECOND_WINDOW | CAP_CLIPBOARD)
+#define C_MACOS                                                               \
+	(CAP_SERVER_RECT | CAP_EDGE_RESIZE | CAP_UNMINIMIZE | CAP_READ_PIXELS |   \
+	 CAP_COMPOSITED | CAP_MULTI_OUTPUT | CAP_DEAD_LAYOUT | CAP_RESIZABLE |    \
+	 CAP_SECOND_WINDOW | CAP_CLIPBOARD)
+
+static const struct {
+	EnvKind     kind;
+	const char *name;
+	const char *tree;
+	const char *backend;
+	const char *renderer;
+	unsigned    caps;
+} CATALOG[] = {
+	{ EK_WAYLAND, "wayland-vulkan", "linux", "wayland", "vulkan",
+	  C_LOCAL_WAYLAND },
+	{ EK_X11, "x11-vulkan", "linux", "x11", "vulkan", C_LOCAL_X11 },
+	{ EK_WIN64_VULKAN, "win64-vulkan-native", "win64", "", "vulkan",
+	  C_WINDOWS },
+	{ EK_WIN64_D3D12, "win64-d3d12-native", "win64", "", "d3d12",
+	  C_WINDOWS },
+	{ EK_X11_BARE, "x11-vulkan-bare", "linux", "x11", "vulkan",
+	  C_BARE_X11 },
+	{ EK_WAYLAND_BARE, "wayland-vulkan-bare", "linux", "wayland", "vulkan",
+	  C_BARE_WAYLAND },
+	{ EK_KMS_BARE, "kms-vulkan-bare", "linux", "kms", "vulkan",
+	  C_BARE_KMS },
+	{ EK_MACOS_METAL, "macos-metal-native", "macos", "", "metal",
+	  C_MACOS },
+	{ EK_MACOS_VULKAN, "macos-vulkan-native", "macos", "", "vulkan",
+	  C_MACOS },
+};
+
+#define NCAT ((int)(sizeof CATALOG / sizeof CATALOG[0]))
+
+static bool is_local(EnvKind k)
+{
+	return k == EK_X11 || k == EK_WAYLAND;
+}
+
+static bool is_bare(EnvKind k)
+{
+	return k == EK_X11_BARE || k == EK_WAYLAND_BARE || k == EK_KMS_BARE;
+}
+
+/* ---- the host files ------------------------------------------------------ */
+
+#define HOSTS_MAX 8
+#define DEVS_MAX 4
+typedef struct {
+	char name[64];
+	char dest[128];
+	char device[DEVS_MAX][64];
+	int  ndevice;
+} Host;
+
+static const char *state_dir(char *out, size_t n)
+{
+	const char *s = getenv("XDG_STATE_HOME");
+	const char *h = getenv("HOME");
+	if (s && *s)
+		snprintf(out, n, "%s/fenestal", s);
+	else if (h && *h)
+		snprintf(out, n, "%s/.local/state/fenestal", h);
+	else
+		snprintf(out, n, ".");
+	return out;
+}
+
+/* The entries of `var`, or else the lines of `file` in the state directory.
+ * A bare line is `name user@address [drivers...] [KEY=VALUE...]`; a Windows
+ * laptop's is `name [devices...]`; the Mac's is `name`. */
+static int hosts_read(const char *var, const char *file, bool with_dest,
+					  Host *out, int max)
+{
+	int         count = 0;
+	const char *val   = getenv(var);
+	char        text[8192] = "";
+	if (!val || !*val) {
+		char path[512];
+		snprintf(path, sizeof path, "%s/%s", state_dir(text, sizeof text),
+				 file);
+		FILE *f = fopen(path, "r");
+		if (!f)
+			return 0;
+		const size_t got = fread(text, 1, sizeof text - 1, f);
+		text[got]        = '\0';
+		fclose(f);
+		val = text;
+	}
+	/* A machine an entry each, comma-separated. */
+	char *copy = strdup(val);
+	if (!copy)
+		return 0;
+	char *save = NULL;
+	for (char *ent = strtok_r(copy, ",\n", &save); ent && count < max;
+		 ent = strtok_r(NULL, ",\n", &save)) {
+		char *words[16];
+		int   n = 0;
+		for (char *w = strtok(ent, " \t\r\n"); w && n < 16;
+			 w = strtok(NULL, " \t\r\n"))
+			words[n++] = w;
+		if (n < 1)
+			continue;
+		Host *h = &out[count];
+		memset(h, 0, sizeof *h);
+		snprintf(h->name, sizeof h->name, "%s", words[0]);
+		int at = 1;
+		if (with_dest && n > 1) {
+			snprintf(h->dest, sizeof h->dest, "%s", words[1]);
+			at = 2;
+		}
+		/* The devices, and the KEY=VALUE words after them: a device is a
+		 * word with no '=' in it. */
+		for (int i = at; i < n && h->ndevice < DEVS_MAX; i++) {
+			if (strchr(words[i], '='))
+				continue;
+			snprintf(h->device[h->ndevice++], sizeof h->device[0], "%s",
+					 words[i]);
+		}
+		count++;
+	}
+	free(copy);
+	return count;
+}
+
+/* ---- selection ----------------------------------------------------------- */
+
+static Env *mk(const char *name, const char *tree, const char *backend,
+			   const char *renderer, EnvKind kind, unsigned caps,
+			   const char *machine, const char *device, const char *dest)
+{
+	Env *e = calloc(1, sizeof *e);
+	if (!e)
+		return NULL;
+	e->kind     = kind;
+	e->name     = name;
+	e->tree     = tree;
+	e->backend  = backend;
+	e->renderer = renderer;
+	e->caps     = caps;
+	e->machine  = machine ? strdup(machine) : NULL;
+	e->device   = device ? strdup(device) : NULL;
+	if (dest && *dest)
+		snprintf(e->dest, sizeof e->dest, "%s", dest);
+	e->win  = 0;
+	e->gain = 1.0;
+	return e;
+}
+
+static int add(Env **out, int max, int have, const char *name,
+			   const char *tree, const char *backend, const char *renderer,
+			   EnvKind kind, unsigned caps, const char *machine,
+			   const char *device, const char *dest)
+{
+	if (have < max)
+		out[have] = mk(name, tree, backend, renderer, kind, caps, machine,
+					   device, dest);
+	return have + 1;
+}
+
+int env_select(const char *spec, Env **out, int max)
+{
+	char base[64] = "", machine[64] = "", device[64] = "";
+	bool want_machine = false, want_device = false;
+	if (spec) {
+		const char *at = strchr(spec, '@');
+		size_t      bl = at ? (size_t)(at - spec) : strlen(spec);
+		if (bl >= sizeof base)
+			bl = sizeof base - 1;
+		memcpy(base, spec, bl);
+		base[bl] = '\0';
+		if (at) {
+			want_machine = true;
+			const char *colon = strchr(at + 1, ':');
+			size_t      ml    = colon ? (size_t)(colon - at - 1)
+									  : strlen(at + 1);
+			if (ml >= sizeof machine)
+				ml = sizeof machine - 1;
+			memcpy(machine, at + 1, ml);
+			machine[ml] = '\0';
+			if (colon) {
+				want_device = true;
+				snprintf(device, sizeof device, "%s", colon + 1);
+			}
+		}
+	}
+	int have = 0, known = spec == NULL;
+	for (int c = 0; c < NCAT; c++) {
+		const bool this = !*base || !strcmp(base, CATALOG[c].name);
+		if (this)
+			known = true;
+		if (!this)
+			continue;
+		if (is_local(CATALOG[c].kind)) {
+			if (!want_machine)
+				have = add(out, max, have, CATALOG[c].name, CATALOG[c].tree,
+						   CATALOG[c].backend, CATALOG[c].renderer,
+						   CATALOG[c].kind, CATALOG[c].caps, NULL, NULL, NULL);
+			continue;
+		}
+		/* A place on another machine: the host file's entries, and a
+		 * skipped round when it has none, as environment.py's each(). */
+		const bool bare = is_bare(CATALOG[c].kind);
+		const bool win = CATALOG[c].kind == EK_WIN64_VULKAN ||
+						 CATALOG[c].kind == EK_WIN64_D3D12;
+		Host host[HOSTS_MAX];
+		const int nh = hosts_read(bare ? "FNL_DRIVE_BARE"
+									 : win ? "FNL_DRIVE_NATIVE"
+										   : "FNL_DRIVE_MAC",
+								  bare ? "bare-hosts"
+									   : win ? "native-hosts" : "mac-hosts",
+								  bare, host, HOSTS_MAX);
+		if (nh == 0) {
+			if (!want_machine)
+				have = add(out, max, have, CATALOG[c].name, CATALOG[c].tree,
+						   CATALOG[c].backend, CATALOG[c].renderer,
+						   CATALOG[c].kind, CATALOG[c].caps, NULL, NULL, NULL);
+			continue;
+		}
+		for (int h = 0; h < nh; h++) {
+			if (want_machine && strcmp(machine, host[h].name))
+				continue;
+			/* The rounds a machine has: one per GPU on a laptop, one per
+			 * kernel driver on a KMS machine, and one otherwise. */
+			const bool per = CATALOG[c].kind == EK_KMS_BARE || win;
+			const int  nr  = per && host[h].ndevice ? host[h].ndevice : 1;
+			for (int d = 0; d < nr; d++) {
+				const char *dev = per && host[h].ndevice
+									  ? host[h].device[d]
+									  : "";
+				if (want_device && strcmp(device, dev))
+					continue;
+				have = add(out, max, have, CATALOG[c].name,
+						   CATALOG[c].tree, CATALOG[c].backend,
+						   CATALOG[c].renderer, CATALOG[c].kind,
+						   CATALOG[c].caps, host[h].name, dev,
+						   host[h].dest);
+			}
+		}
+	}
+	if (!known) {
+		fprintf(stderr, "stress: no environment is called %s\n", spec);
+		return -1;
+	}
+	return have;
+}
+
+/* ---- small readers ------------------------------------------------------- */
+
+const char *env_name(const Env *e) { return e->name; }
+const char *env_machine(const Env *e) { return e->machine; }
+const char *env_skip(const Env *e) { return e->skip; }
+unsigned    env_caps(const Env *e) { return e->caps; }
+bool        env_has(const Env *e, unsigned cap) { return (e->caps & cap) != 0; }
+bool        env_local(const Env *e) { return !e->machine; }
+Port       *env_port(Env *e) { return &e->port; }
+
+static double mono(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static void nap(double s)
+{
+	struct timespec ts;
+	ts.tv_sec  = (time_t)s;
+	ts.tv_nsec = (long)((s - (double)ts.tv_sec) * 1e9);
+	nanosleep(&ts, NULL);
+}
+
+static bool self_dir(char *out, size_t n)
+{
+	char          self[1024];
+	const ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
+	if (sl <= 0)
+		return false;
+	self[sl]    = '\0';
+	char *slash = strrchr(self, '/');
+	if (!slash)
+		return false;
+	*slash = '\0';
+	snprintf(out, n, "%.*s", (int)(n - 1), self);
+	return true;
+}
+
+/* The port at `path`, initialized: the stress round's one way into a
+ * window, as round's is. */
+static bool port_join(Port *p, const char *path, const char *who)
+{
+	p->rfd = p->wfd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (p->rfd < 0)
+		return false;
+	/* Not inherited by the portal or by the library's round: the server
+	 * serves one client, and a child holding this end open would keep the
+	 * first client's session alive after this one let go. */
+	(void)fcntl(p->rfd, F_SETFD, FD_CLOEXEC);
+	struct sockaddr_un a;
+	memset(&a, 0, sizeof a);
+	a.sun_family = AF_UNIX;
+	const size_t n = strlen(path);
+	if (n >= sizeof a.sun_path) {
+		close(p->rfd);
+		return false;
+	}
+	memcpy(a.sun_path, path, n + 1);
+	if (connect(p->wfd, (struct sockaddr *)&a, sizeof a) != 0) {
+		close(p->rfd);
+		return false;
+	}
+	char init[256];
+	snprintf(init, sizeof init,
+			 "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
+			 "\"clientInfo\":{\"name\":\"%s\",\"version\":\"1\"}}",
+			 who);
+	if (!rpc(p, "initialize", init, NULL)) {
+		close(p->rfd);
+		close(p->wfd);
+		return false;
+	}
+	return true;
+}
+
+/* ---- starting ------------------------------------------------------------ */
+
+static char **environ_of(void);
+
+static bool state_json_of(Env *e, Str *out);
+
+static bool target_monitor(Env *e, Mon *out);
+
+static bool alive_prog(const Prog *pr)
+{
+	if (pr->pid <= 0)
+		return false;
+	int status = 0;
+	return waitpid(pr->pid, &status, WNOHANG) != pr->pid;
+}
+
+static void kill_prog(Prog *pr)
+{
+	if (pr->pid <= 0)
+		return;
+	int status = 0;
+	if (waitpid(pr->pid, &status, WNOHANG) != pr->pid) {
+		kill(pr->pid, SIGTERM);
+		for (int i = 0; i < 100; i++) {
+			if (waitpid(pr->pid, &status, WNOHANG) == pr->pid)
+				return;
+			nap(0.02);
+		}
+		kill(pr->pid, SIGKILL);
+		waitpid(pr->pid, &status, 0);
+	}
+}
+
+static void port_drop(Port *p)
+{
+	if (p->rfd > 0)
+		close(p->rfd);
+	if (p->wfd > 0 && p->wfd != p->rfd)
+		close(p->wfd);
+	str_free(&p->text);
+	str_free(&p->image);
+	str_free(&p->buf);
+	memset(p, 0, sizeof *p);
+}
+
+void env_stop(Env *e)
+{
+	if (!e)
+		return;
+	if (e->agent) {
+		/* A Mac's program is ssh's, so it is ended here before the agent
+		 * goes; a Windows one the agent stops when it is told to quit. */
+		if ((e->kind == EK_MACOS_METAL || e->kind == EK_MACOS_VULKAN) &&
+			e->remote_pid > 0) {
+			char cmd[96];
+			snprintf(cmd, sizeof cmd, "kill %ld 2>/dev/null", e->remote_pid);
+			Str o  = { 0 };
+			int rc = -1;
+			agent_ssh(e->agent, cmd, &o, &rc);
+			str_free(&o);
+		}
+		agent_close(e->agent);
+		e->agent = NULL;
+		if (e->relay > 0) {
+			int st = 0;
+			waitpid(e->relay, &st, 0);
+			e->relay = 0;
+		}
+		if (e->port.rfd > 0)
+			port_drop(&e->port);
+		e->started    = false;
+		e->remote_pid = 0;
+		return;
+	}
+	if (e->hands) {
+		hands_close(e->hands);
+		e->hands = NULL;
+	}
+	if (e->x11) {
+		x11q_close(e->x11);
+		e->x11 = NULL;
+	}
+	if (e->x11_fwd > 0) {
+		kill(e->x11_fwd, SIGTERM);
+		waitpid(e->x11_fwd, NULL, 0);
+		e->x11_fwd = 0;
+	}
+	if (e->port.rfd > 0)
+		port_drop(&e->port);
+	if (e->remote && e->remote_pid > 0) {
+		char cmd[64];
+		snprintf(cmd, sizeof cmd, "kill %ld 2>/dev/null", e->remote_pid);
+		char *out = NULL;
+		int   rc  = -1;
+		bare_sh(e->dest, cmd, &out, &rc);
+		free(out);
+		e->remote_pid = 0;
+	} else if (e->started) {
+		kill_prog(&e->prog);
+	}
+	e->started = false;
+}
+
+/* Let go of the port, so another client can have it: the server serves one
+ * at a time, and the library's round is that other client. */
+void env_port_close(Env *e)
+{
+	if (e->port.rfd > 0)
+		port_drop(&e->port);
+}
+
+bool env_alive(const Env *e)
+{
+	if (!e->started)
+		return false;
+	if (e->agent) {
+		if (agent_alive(e->agent))
+			return true;
+		/* The agent's own `alive` is about the window it found, and can
+		 * refuse the process it names; a port that still answers is a
+		 * program that is still there. */
+		Str s = { 0 };
+		const bool up = state_json_of((Env *)e, &s) && s.n > 0;
+		str_free(&s);
+		return up;
+	}
+	if (e->remote)
+		return e->remote_pid > 0 && !remote_gone(e->dest, e->remote_pid);
+	return alive_prog(&e->prog);
+}
+
+static int state_read_pairs(const char *json, const char *key, double *v,
+							int n)
+{
+	char pat[64];
+	snprintf(pat, sizeof pat, "\"%s\":[", key);
+	const char *at = json ? strstr(json, pat) : NULL;
+	if (!at)
+		return 0;
+	int got = 0;
+	at += strlen(pat);
+	for (int i = 0; i < n && *at; i++) {
+		char *end = NULL;
+		v[i]     = strtod(at, &end);
+		if (end == at)
+			break;
+		got++;
+		at = end;
+		if (*at == ',')
+			at++;
+	}
+	return got;
+}
+
+static bool state_json_of(Env *e, Str *out)
+{
+	const char *t = mcp_call(&e->port, "state", "{\"live\":false}");
+	if (!t)
+		return false;
+	str_adds(out, t);
+	return true;
+}
+
+/* The scale the library draws at, and XWayland's own: portal points per
+ * window point is the first over the second, as environment.py's
+ * _driver_gain(). */
+static double xwayland_scale(void)
+{
+	static double cached;
+	if (cached > 0)
+		return cached;
+	cached = 1.0;
+	Str  o = { 0 };
+	int  st = -1;
+	if (sh_run("xrdb -query 2>/dev/null", &o, &st) && o.p) {
+		const char *p = strstr(o.p, "Xft.dpi:");
+		if (p) {
+			const int dpi = atoi(p + strlen("Xft.dpi:"));
+			if (dpi > 96)
+				cached = (double)dpi / 96.0;
+		}
+	}
+	str_free(&o);
+	return cached;
+}
+
+static bool start_local(Env *e, const char *variant)
+{
+	char own[1000], root[1024];
+	if (!self_dir(own, sizeof own))
+		return false;
+	snprintf(root, sizeof root, "%s/../../..", own);
+	snprintf(e->exe, sizeof e->exe, "%s/build/%.80s/%.32s/fenestal-testbed",
+			 root, e->tree, variant);
+	if (access(e->exe, X_OK) != 0) {
+		snprintf(e->skip, sizeof e->skip,
+				 "no testbed -- ./build.sh %.80s %.32s", e->tree, variant);
+		return false;
+	}
+	/* A window a former run left is not this round's. */
+	{
+		Str  o = { 0 };
+		int  st = -1;
+		sh_run("pkill -x fenestal-testbed 2>/dev/null", &o, &st);
+		str_free(&o);
+	}
+	/* The environment: the port on, the backend and renderer named, the
+	 * echo on and the ranking off, and a checker's own lists -- round's
+	 * words, because this program is started here and not by round. */
+	static char env_mcp[]     = "FNL_MCP=1";
+	static char env_echo[]    = "FNL_ECHO_EVENTS=1";
+	static char env_rank[]    = "FNL_GPU_RANK=off";
+	static char env_val[]     = "FNL_VK_VALIDATION=1";
+	static char env_backend[128], env_renderer[128], env_tsan[1100],
+		env_lsan[1100];
+	snprintf(env_backend, sizeof env_backend, "FNL_BACKEND=%.60s",
+			 e->backend);
+	snprintf(env_renderer, sizeof env_renderer, "FNL_RENDERER=%.60s",
+			 e->renderer);
+	snprintf(env_tsan, sizeof env_tsan,
+			 "TSAN_OPTIONS=suppressions=%s/tsan.supp", root);
+	snprintf(env_lsan, sizeof env_lsan,
+			 "LSAN_OPTIONS=suppressions=%s/lsan.supp", root);
+	static char *envp[512];
+	int          ne = 0;
+	for (char **v = environ_of(); *v && ne < 400; v++) {
+		if (!strncmp(*v, "FNL_MCP=", 8) || !strncmp(*v, "FNL_BACKEND=", 12) ||
+			!strncmp(*v, "FNL_RENDERER=", 13) ||
+			!strncmp(*v, "FNL_GPU_RANK=", 13) ||
+			!strncmp(*v, "FNL_ECHO_EVENTS=", 16) ||
+			!strncmp(*v, "FNL_VK_VALIDATION=", 18) ||
+			!strncmp(*v, "TSAN_OPTIONS=", 13) ||
+			!strncmp(*v, "LSAN_OPTIONS=", 13))
+			continue;
+		envp[ne++] = *v;
+	}
+	envp[ne++] = env_mcp;
+	envp[ne++] = env_echo;
+	envp[ne++] = env_rank;
+	if (*e->backend)
+		envp[ne++] = env_backend;
+	envp[ne++] = env_renderer;
+	const bool checker = !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
+						 !strcmp(variant, "gc");
+	if (checker)
+		envp[ne++] = env_val;
+	if (!strcmp(variant, "tsan"))
+		envp[ne++] = env_tsan;
+	if (!strcmp(variant, "asan"))
+		envp[ne++] = env_lsan;
+	envp[ne] = NULL;
+
+	char dir[1100];
+	snprintf(dir, sizeof dir, "%s/build/drive", root);
+	mkdir(dir, S_IRWXU);
+	snprintf(e->log_path, sizeof e->log_path, "%.600s/%.200s-%.24s.log",
+			 dir, e->name, variant);
+	char *argv[4] = { e->exe, (char *)"--frame-times", NULL };
+	prog_start(&e->prog, argv, envp, e->log_path);
+	prog_sockets(&e->prog);
+	if (!prog_wait_socket(&e->prog, 1, 30.0)) {
+		snprintf(e->skip, sizeof e->skip, "no port for the program");
+		return false;
+	}
+	snprintf(e->sock, sizeof e->sock, "%s", e->prog.sock);
+	if (!port_join(&e->port, e->sock, "stress")) {
+		snprintf(e->skip, sizeof e->skip, "the port answered no initialize");
+		return false;
+	}
+	if (e->kind == EK_X11 && e->win == 0) {
+		e->x11 = x11q_open();
+		if (e->x11)
+			e->win = x11q_find(e->x11, (long)e->prog.pid, "Fenestal",
+							   25.0, 0);
+		if (!e->win) {
+			snprintf(e->skip, sizeof e->skip, "no window appeared");
+			return false;
+		}
+	}
+	/* The hands: the compositor's, with the grant the state directory
+	 * keeps. No grant is a skipped environment, not a failed one. */
+	char portal[1200];
+	snprintf(portal, sizeof portal, "%s/portal", own);
+	e->hands = hands_portal(portal);
+	if (!e->hands) {
+		snprintf(e->skip, sizeof e->skip,
+				 "no portal session -- portal --consent, once");
+		return false;
+	}
+	Str st = { 0 };
+	double v[6];
+	if (state_json_of(e, &st)) {
+		const char *json = st.p ? st.p : "";
+		double      scale120 = json_num_at(json, "scale120", 120);
+		e->gain              = e->kind == EK_X11
+								   ? (scale120 / 120.0) / xwayland_scale()
+								   : 1.0;
+		(void)v;
+	}
+	str_free(&st);
+	/* A window a manager placed across two monitors is read and pictured
+	 * at a place that means nothing: a round one monitor, as
+	 * environment.py's pin_to_target(). */
+	if (e->x11 && e->win) {
+		Mon      t;
+		int      x = 0, y = 0;
+		unsigned w = 0, h = 0;
+		if (target_monitor(e, &t) && env_rect(e, &x, &y, &w, &h)) {
+			const int cx = x + (int)w / 2, cy = y + (int)h / 2;
+			const bool in = cx >= t.x && cx < t.x + (int)t.w &&
+							cy >= t.y && cy < t.y + (int)t.h;
+			if (!in) {
+				int nx = t.x + ((int)t.w - (int)w) / 2;
+				int ny = t.y + ((int)t.h - (int)h) / 2;
+				if (nx < 0)
+					nx = 0;
+				if (ny < 0)
+					ny = 0;
+				x11q_move(e->x11, e->win, nx, ny);
+				nap(0.2);
+			}
+		}
+	}
+	if (e->x11)
+		x11q_focus_settled(e->x11, e->win, 4.0);
+	e->started = true;
+	return true;
+}
+
+/* ---- the bare machines --------------------------------------------------- */
+
+static bool sh_ok(const char *dest, const char *script)
+{
+	char *out = NULL;
+	int   rc  = -1;
+	const bool ran = bare_sh(dest, script, &out, &rc);
+	free(out);
+	return ran && rc == 0;
+}
+
+/* A console login there that is not the round's own: bare_driver.Bare.busy()
+ * by its essentials -- a tty login's idle time under the limit is a hand on
+ * the machine, and a skipped round. */
+static bool bare_busy(const char *dest, char *why, size_t n)
+{
+	const char *v     = getenv("FNL_DRIVE_BARE_BUSY");
+	const double limit = v && *v ? atof(v) : 120.0;
+	if (limit <= 0)
+		return false;
+	char *out = NULL;
+	int   rc  = -1;
+	if (!bare_sh(dest, "who -u 2>/dev/null", &out, &rc) || rc != 0) {
+		free(out);
+		return false; /* cannot tell is not a hand */
+	}
+	bool busy = false;
+	if (out) {
+		char *copy = strdup(out);
+		char *save = NULL;
+		for (char *line = strtok_r(copy, "\n", &save); line && !busy;
+			 line = strtok_r(NULL, "\n", &save)) {
+			char user[64], tty[64], d[32], t[32], idle[32];
+			if (sscanf(line, "%63s %63s %31s %31s %31s", user, tty, d, t,
+					   idle) != 5)
+				continue;
+			if (strncmp(tty, "tty", 3))
+				continue;
+			double secs = -1;
+			int    h = 0, m = 0;
+			if (!strcmp(idle, "."))
+				secs = 0;
+			else if (sscanf(idle, "%d:%d", &h, &m) == 2)
+				secs = h * 3600.0 + m * 60.0;
+			else if (sscanf(idle, "%d", &m) == 1)
+				secs = m * 60.0;
+			else if (!strcmp(idle, "old"))
+				secs = limit + 1;
+			if (secs >= 0 && secs < limit) {
+				snprintf(why, n,
+						 "%s is logged in on %s and idle %s ago -- "
+						 "FNL_DRIVE_BARE_BUSY=0 to drive it anyway",
+						 user, tty, idle);
+				busy = true;
+			}
+		}
+		free(copy);
+	}
+	free(out);
+	return busy;
+}
+
+/* The account's runtime directory there, as mcp.c chooses it. */
+static bool bare_runtime(const char *dest, char *out, size_t n)
+{
+	char *o  = NULL;
+	int   rc = -1;
+	if (!bare_sh(dest, "echo ${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}", &o, &rc) ||
+		rc != 0 || !o) {
+		free(o);
+		return false;
+	}
+	size_t l = strlen(o);
+	while (l && (o[l - 1] == '\n' || o[l - 1] == '\r'))
+		l--;
+	snprintf(out, n, "%.*s", (int)l, o);
+	free(o);
+	return l > 0;
+}
+
+/* The bare machine's X server, reached the way bare_driver.py reaches it: a
+ * loopback port forwarded to its Unix socket, and a local cookie naming that
+ * port -- the same display number the server's own cookie has, which is
+ * what both libxcb and xauth then look up. */
+static bool tcp_up(int port)
+{
+	const int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		return false;
+	struct sockaddr_in a;
+	memset(&a, 0, sizeof a);
+	a.sin_family      = AF_INET;
+	a.sin_port        = htons((uint16_t)port);
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	const bool up = connect(fd, (struct sockaddr *)&a, sizeof a) == 0;
+	close(fd);
+	return up;
+}
+
+static bool x11_forward(Env *e, const char *dest)
+{
+	char remote_auth[1000];
+	snprintf(remote_auth, sizeof remote_auth, "%s/fenestal-drive/xauth",
+			 e->home);
+	char script[1200];
+	snprintf(script, sizeof script, "xauth -f '%.900s' list 2>/dev/null",
+			 remote_auth);
+	char *list = NULL;
+	int   rc   = -1;
+	if (!bare_sh(dest, script, &list, &rc) || rc != 0 || !list) {
+		free(list);
+		return false;
+	}
+	const char *m = strstr(list, "MIT-MAGIC-COOKIE-1");
+	char        cookie[64] = "";
+	if (m) {
+		m += strlen("MIT-MAGIC-COOKIE-1");
+		while (*m == ' ' || *m == '\t')
+			m++;
+		size_t cn = 0;
+		while (cn < sizeof cookie - 1 && isxdigit((unsigned char)m[cn]))
+			cookie[cn] = m[cn], cn++;
+		cookie[cn] = '\0';
+	}
+	free(list);
+	if (!cookie[0])
+		return false;
+	char own[1024];
+	if (!self_dir(own, sizeof own))
+		return false;
+	snprintf(e->xauth, sizeof e->xauth,
+			 "%.600s/../../../build/drive/%.120s-xauth", own, e->name);
+	remove(e->xauth);
+	for (int dno = 10; dno < 100; dno++) {
+		const int port = 6000 + dno;
+		const pid_t pid = fork();
+		if (pid == 0) {
+			char l[256];
+			snprintf(l, sizeof l, "127.0.0.1:%d:/tmp/.X11-unix/X9", port);
+			execlp("ssh", "ssh", "-N", "-o", "BatchMode=yes", "-o",
+				   "ExitOnForwardFailure=yes", "-L", l, dest, (char *)NULL);
+			_exit(127);
+		}
+		if (pid < 0)
+			return false;
+		nap(0.4);
+		if (!tcp_up(port)) {
+			kill(pid, SIGTERM);
+			waitpid(pid, NULL, 0);
+			continue;
+		}
+		char cmd[1800];
+		snprintf(cmd, sizeof cmd,
+				 "xauth -q -f '%.900s' add 127.0.0.1:%d MIT-MAGIC-COOKIE-1 %s "
+				 "2>/dev/null",
+				 e->xauth, dno, cookie);
+		if (system(cmd) != 0) {
+			kill(pid, SIGTERM);
+			waitpid(pid, NULL, 0);
+			continue;
+		}
+		char disp[32];
+		snprintf(disp, sizeof disp, "127.0.0.1:%d", dno);
+		snprintf(e->display, sizeof e->display, "%.15s", disp);
+		/* XCB reads the cookie through XAUTHORITY at connect, and not
+		 * after. */
+		const char *old = getenv("XAUTHORITY");
+		char        keep[1000] = "";
+		if (old)
+			snprintf(keep, sizeof keep, "%s", old);
+		setenv("XAUTHORITY", e->xauth, 1);
+		e->x11 = x11q_open_at(disp);
+		if (old)
+			setenv("XAUTHORITY", keep, 1);
+		else
+			unsetenv("XAUTHORITY");
+		if (e->x11) {
+			e->x11_fwd = pid;
+			return true;
+		}
+		kill(pid, SIGTERM);
+		waitpid(pid, NULL, 0);
+	}
+	return false;
+}
+
+static bool bare_start(Env *e, const char *variant)
+{
+	const char *name = e->machine;
+	char        dest[256];
+	if (e->dest[0])
+		snprintf(dest, sizeof dest, "%s", e->dest);
+	else
+		bare_dest(name, dest, sizeof dest);
+	snprintf(e->dest, sizeof e->dest, "%s", dest);
+	if (!sh_ok(dest, "true")) {
+		snprintf(e->skip, sizeof e->skip, "%s is not reachable", name);
+		return false;
+	}
+	char why[256];
+	if (bare_busy(dest, why, sizeof why)) {
+		snprintf(e->skip, sizeof e->skip, "%s", why);
+		return false;
+	}
+	/* A window a former round left is not this round's. The kernel's comm
+	 * is cut to fifteen characters, so `pkill -x fenestal-testbed` misses
+	 * it and the copy that follows would find the file in use. */
+	(void)sh_ok(dest, "pkill -x fenestal-testbe 2>/dev/null; true");
+	/* The server this environment is: Xorg, weston, or neither. */
+	bool up = true;
+	if (e->kind == EK_X11_BARE)
+		up = bare_up(name);
+	else if (e->kind == EK_WAYLAND_BARE)
+		up = bare_weston(name);
+	else
+		up = bare_down(name);
+	if (!up) {
+		snprintf(e->skip, sizeof e->skip, "the %s server did not start",
+				 e->kind == EK_X11_BARE ? "X"
+				 : e->kind == EK_WAYLAND_BARE ? "weston"
+											  : "bare");
+		return false;
+	}
+	if (!bare_stage(name, variant, e->there, sizeof e->there)) {
+		snprintf(e->skip, sizeof e->skip, "the tree could not be staged");
+		return false;
+	}
+	char dir[900];
+	snprintf(dir, sizeof dir, "%s", e->there);
+	char *slash = strrchr(dir, '/');
+	if (slash)
+		*slash = '\0';
+	char home[600] = "";
+	bare_home(dest, home, sizeof home);
+	snprintf(e->home, sizeof e->home, "%s", home);
+	/* The hands before the program: a bare display reads its keyboard at
+	 * open, and one made after it is a warning and no input. */
+	{
+		char rootd[300];
+		bare_root(dest, rootd, sizeof rootd);
+		char handsbin[1000];
+		snprintf(handsbin, sizeof handsbin, "%s/uinput-hands", dir);
+		char *argv[8];
+		int   n = 0;
+		argv[n++] = (char *)"ssh";
+		argv[n++] = (char *)"-o";
+		argv[n++] = (char *)"BatchMode=yes";
+		argv[n++] = rootd;
+		argv[n++] = handsbin;
+		argv[n]   = NULL;
+		(void)n;
+		e->hands = hands_command(argv);
+		if (!e->hands) {
+			snprintf(e->skip, sizeof e->skip,
+					 "no uinput hands there -- --setup, and uinput");
+			return false;
+		}
+	}
+
+	char pre[1800] = "";
+	if (e->kind == EK_X11_BARE) {
+		snprintf(pre, sizeof pre, "DISPLAY=:9 XAUTHORITY=%.500s/%s/xauth ",
+				 home, "fenestal-drive");
+	} else if (e->kind == EK_WAYLAND_BARE) {
+		char uid[32] = "";
+		char *o      = NULL;
+		int   rc     = -1;
+		if (bare_sh(dest, "id -u", &o, &rc) && rc == 0 && o)
+			snprintf(uid, sizeof uid, "%.30s", o);
+		free(o);
+		snprintf(pre, sizeof pre,
+				 "XDG_RUNTIME_DIR=/run/user/%.16s WAYLAND_DISPLAY="
+				 "wayland-fenestal ",
+				 uid);
+	}
+	const bool checker = !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
+						 !strcmp(variant, "gc");
+	snprintf(e->remote_log, sizeof e->remote_log,
+			 "/tmp/fenestal-stress-%.80s-%s.log", e->name, variant);
+	/* Where the log is fetched to, and where round reads it: the same
+	 * build/drive as this desk's rounds. */
+	{
+		char self[1024], root[1024];
+		if (self_dir(self, sizeof self)) {
+			snprintf(root, sizeof root, "%.900s/../../..", self);
+			char dlog[1100];
+			snprintf(dlog, sizeof dlog, "%.900s/build/drive", root);
+			mkdir(dlog, S_IRWXU);
+			snprintf(e->log_path, sizeof e->log_path,
+					 "%.900s/%.200s-%.24s.log", dlog, e->name, variant);
+		}
+	}
+	Str cmd = { 0 };
+	str_addf(&cmd, "cd '%s'; LD_LIBRARY_PATH='%s' %s", dir, dir, pre);
+	str_adds(&cmd, "FNL_MCP=1 ");
+	if (*e->backend)
+		str_addf(&cmd, "FNL_BACKEND=%s ", e->backend);
+	str_addf(&cmd, "FNL_RENDERER=%s FNL_ECHO_EVENTS=1 FNL_GPU_RANK=off ",
+			 e->renderer);
+	if (checker)
+		str_adds(&cmd,
+				 "FNL_VK_VALIDATION=1 TSAN_OPTIONS=suppressions=");
+	if (!strcmp(variant, "tsan"))
+		str_addf(&cmd, "'%s/tsan.supp' ", dir);
+	else if (checker)
+		str_addf(&cmd, "'%s/lsan.supp' ", dir);
+	str_addf(&cmd,
+			 "nohup ./fenestal-testbed --frame-times < /dev/null > %s 2>&1 "
+			 "& echo $!",
+			 e->remote_log);
+	char *out = NULL;
+	int   rc  = -1;
+	if (!bare_sh(dest, cmd.p ? cmd.p : "", &out, &rc) || rc != 0 || !out) {
+		str_free(&cmd);
+		free(out);
+		snprintf(e->skip, sizeof e->skip, "the program did not start");
+		return false;
+	}
+	str_free(&cmd);
+	const long pid = strtol(out, NULL, 10);
+	free(out);
+	if (pid <= 0) {
+		snprintf(e->skip, sizeof e->skip, "the program did not start");
+		return false;
+	}
+	e->remote     = true;
+	e->remote_pid = pid;
+
+	char rt[300] = "";
+	if (!bare_runtime(dest, rt, sizeof rt)) {
+		snprintf(e->skip, sizeof e->skip, "no runtime directory there");
+		return false;
+	}
+	snprintf(e->sock, sizeof e->sock, "%.240s/fenestal-%ld.sock", rt, pid);
+	{
+		char q[800];
+		snprintf(q, sizeof q, "test -S %.600s", e->sock);
+		const double end = mono() + 90.0;
+		bool         up2 = false;
+		while (mono() < end && !up2) {
+			up2 = sh_ok(dest, q);
+			if (!up2)
+				nap(0.1);
+		}
+		if (!up2) {
+			snprintf(e->skip, sizeof e->skip, "no port for the program");
+			return false;
+		}
+	}
+	/* The bridge over the same connection's own ssh: its stdio is the
+	 * port's framing. */
+	{
+		char  mcmd[2300];
+		snprintf(mcmd, sizeof mcmd,
+				 "ssh -o BatchMode=yes %.400s LD_LIBRARY_PATH='%.600s' "
+				 "'%.600s/fenestal-mcp' %.400s",
+				 dest, dir, dir, e->sock);
+		char *argv_cmd[16];
+		words(mcmd, argv_cmd, 15);
+		port_spawn(&e->port, argv_cmd);
+		char init[256];
+		snprintf(init, sizeof init,
+				 "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
+				 "\"clientInfo\":{\"name\":\"stress\",\"version\":\"1\"}}");
+		if (!rpc(&e->port, "initialize", init, NULL)) {
+			snprintf(e->skip, sizeof e->skip,
+					 "the port answered no initialize");
+			return false;
+		}
+	}
+	/* The hands were made before the program, so a bare display has its
+	 * keyboard at open. */
+	if (e->kind == EK_X11_BARE) {
+		if (!x11_forward(e, dest)) {
+			snprintf(e->skip, sizeof e->skip,
+					 "the X server could not be reached");
+			return false;
+		}
+		e->win = x11q_find(e->x11, pid, "Fenestal", 25.0, 0);
+		if (!e->win) {
+			snprintf(e->skip, sizeof e->skip, "no window appeared");
+			return false;
+		}
+		x11q_focus_settled(e->x11, e->win, 4.0);
+	}
+	e->gain    = 1.0;
+	e->started = true;
+	return true;
+}
+
+/* ---- the laptops --------------------------------------------------------- */
+
+static bool agent_start(Env *e, const char *variant)
+{
+	const bool win =
+		e->kind == EK_WIN64_VULKAN || e->kind == EK_WIN64_D3D12;
+	char host[256];
+	snprintf(host, sizeof host, "%s", e->dest[0] ? e->dest : e->machine);
+	snprintf(e->dest, sizeof e->dest, "%s", host);
+	char self[1024], root[1024], why[400] = "";
+	if (!self_dir(self, sizeof self)) {
+		snprintf(e->skip, sizeof e->skip,
+				 "cannot find this program's directory");
+		return false;
+	}
+	snprintf(root, sizeof root, "%.900s/../../..", self);
+	if (win) {
+		char script[1200];
+		snprintf(script, sizeof script, "%s/tools/drive/windows_agent.ps1",
+				 root);
+		e->agent = agent_windows(host, script, why, sizeof why);
+	} else {
+		char source[1200];
+		snprintf(source, sizeof source, "%s/tools/drive/mac_agent.m", root);
+		e->agent = agent_mac(host, source, why, sizeof why);
+	}
+	if (!e->agent) {
+		snprintf(e->skip, sizeof e->skip, "%s", why);
+		return false;
+	}
+	if (!bare_stage_dest(host, variant, e->there, sizeof e->there)) {
+		snprintf(e->skip, sizeof e->skip, "the tree could not be staged");
+		return false;
+	}
+	{
+		char dlog[1100];
+		snprintf(dlog, sizeof dlog, "%.900s/build/drive", root);
+		mkdir(dlog, S_IRWXU);
+		snprintf(e->log_path, sizeof e->log_path, "%.900s/%.200s-%.24s.log",
+				 dlog, e->name, variant);
+	}
+	const bool checker = !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
+						 !strcmp(variant, "gc");
+	static char er[128], eg[128];
+	const char *envs[10];
+	int         ne = 0;
+	envs[ne++] = "FNL_MCP=1";
+	snprintf(er, sizeof er, "FNL_RENDERER=%.60s", e->renderer);
+	envs[ne++] = er;
+	envs[ne++] = "FNL_ECHO_EVENTS=1";
+	envs[ne++] = "FNL_GPU_RANK=off";
+	if (e->device && *e->device) {
+		snprintf(eg, sizeof eg, "FNL_GPU=%.60s", e->device);
+		envs[ne++] = eg;
+	}
+	if (checker)
+		envs[ne++] = "FNL_VK_VALIDATION=1";
+	envs[ne] = NULL;
+	if (win) {
+		long pid = 0;
+		if (!agent_run(e->agent, e->there, "--frame-times", envs, ne,
+					   e->bridge, sizeof e->bridge, &e->relay, e->log_path,
+					   &pid)) {
+			snprintf(e->skip, sizeof e->skip,
+					 "the agent did not start the program");
+			return false;
+		}
+		e->remote_pid = pid;
+		/* The agent answers rect, focus and iconic about the window its
+		 * `find` found: the program's image and title. */
+		long wpid = 0;
+		agent_find(e->agent, "fenestal-testbed", "Fenestal", 25.0, &wpid);
+	} else {
+		/* The Mac's program is ssh's, as round's --ssh runs one: a program
+		 * started from an ssh session reaches the window server. The agent
+		 * is for the questions and the input. */
+		char dir[900];
+		snprintf(dir, sizeof dir, "%s", e->there);
+		char *slash = strrchr(dir, '/');
+		if (slash)
+			*slash = '\0';
+		snprintf(e->remote_log, sizeof e->remote_log,
+				 "/tmp/fenestal-stress-%.80s-%s.log", e->name, variant);
+		Str cmd = { 0 };
+		str_addf(&cmd,
+				 "cd %.700s; FNL_MCP=1 FNL_RENDERER=%.60s FNL_ECHO_EVENTS=1 "
+				 "FNL_GPU_RANK=off ",
+				 dir, e->renderer);
+		if (e->device && *e->device)
+			str_addf(&cmd, "FNL_GPU=%.60s ", e->device);
+		if (checker)
+			str_adds(&cmd, "FNL_VK_VALIDATION=1 ");
+		str_addf(&cmd,
+				 "nohup ./fenestal-testbed --frame-times < /dev/null > %.200s "
+				 "2>&1 & echo $!",
+				 e->remote_log);
+		Str out = { 0 };
+		int rc  = -1;
+		if (!agent_ssh(e->agent, cmd.p ? cmd.p : "", &out, &rc) || rc != 0 ||
+			!out.p || strtol(out.p, NULL, 10) <= 0) {
+			str_free(&cmd);
+			str_free(&out);
+			snprintf(e->skip, sizeof e->skip,
+					 "the program did not start on the Mac");
+			return false;
+		}
+		str_free(&cmd);
+		const long pid = strtol(out.p, NULL, 10);
+		str_free(&out);
+		e->remote_pid = pid;
+		Str rt = { 0 };
+		agent_ssh(e->agent, "echo ${TMPDIR:-/tmp}", &rt, &rc);
+		char rtd[300] = "/tmp";
+		if (rt.p && *rt.p) {
+			size_t l = strlen(rt.p);
+			while (l && (rt.p[l - 1] == '\n' || rt.p[l - 1] == '\r'))
+				l--;
+			snprintf(rtd, sizeof rtd, "%.*s", (int)l, rt.p);
+		}
+		str_free(&rt);
+		snprintf(e->sock, sizeof e->sock, "%.240s/fenestal-%ld.sock", rtd,
+				 pid);
+		char q[900];
+		snprintf(q, sizeof q, "test -S %.600s && echo up", e->sock);
+		const double end = mono() + 90.0;
+		bool         up  = false;
+		while (mono() < end && !up) {
+			Str o = { 0 };
+			int r = -1;
+			up    = agent_ssh(e->agent, q, &o, &r) && r == 0 && o.p &&
+				 strstr(o.p, "up");
+			str_free(&o);
+			if (!up)
+				nap(0.1);
+		}
+		if (!up) {
+			snprintf(e->skip, sizeof e->skip,
+					 "the program opened no port");
+			return false;
+		}
+		char mcp[1100];
+		snprintf(mcp, sizeof mcp, "%s/fenestal-mcp", dir);
+		agent_bridge(e->agent, mcp, e->sock, e->bridge,
+					 sizeof e->bridge);
+		long wpid = 0;
+		agent_find(e->agent, "fenestal-testbed", "Fenestal", 25.0, &wpid);
+	}
+	{
+		char *copy = strdup(e->bridge);
+		char *argv[16];
+		if (!copy) {
+			snprintf(e->skip, sizeof e->skip, "out of memory");
+			return false;
+		}
+		words(copy, argv, 15);
+		port_spawn(&e->port, argv);
+		free(copy);
+	}
+	char init[256];
+	snprintf(init, sizeof init,
+			 "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
+			 "\"clientInfo\":{\"name\":\"stress\",\"version\":\"1\"}}");
+	if (!rpc(&e->port, "initialize", init, NULL)) {
+		snprintf(e->skip, sizeof e->skip,
+				 "the port answered no initialize");
+		return false;
+	}
+	e->bridge_set = true;
+	e->remote     = true;
+	e->started    = true;
+	return true;
+}
+
+bool env_start(Env *e, const char *variant)
+{
+	e->started = false;
+	e->skip[0] = '\0';
+	snprintf(e->variant, sizeof e->variant, "%s", variant);
+	e->slow = !strcmp(variant, "asan") || !strcmp(variant, "tsan");
+	if (!e->machine && is_local(e->kind))
+		return start_local(e, variant);
+	if (!e->machine) {
+		snprintf(e->skip, sizeof e->skip,
+				 "no %s machine is listed here",
+				 is_bare(e->kind) ? "bare"
+								  : e->kind == EK_MACOS_METAL ||
+											e->kind == EK_MACOS_VULKAN
+										? "Mac"
+										: "Windows");
+		return false;
+	}
+	if (is_bare(e->kind))
+		return bare_start(e, variant);
+	return agent_start(e, variant);
+}
+
+/* ---- the window server's answers ---------------------------------------- */
+
+bool env_focus(Env *e)
+{
+	if (e->agent)
+		return agent_ask(e->agent, NULL, 0, "focus");
+	if (e->x11 && e->win)
+		return x11q_focus_settled(e->x11, e->win, 4.0);
+	/* A Wayland client has no way to ask; the window that opened has the
+	 * keyboard unless something took it, and the checks read `active`. */
+	return true;
+}
+
+bool env_pointer(Env *e, int *x, int *y)
+{
+	if (e->agent) {
+		char said[128];
+		if (!agent_ask(e->agent, said, sizeof said, "ptr"))
+			return false;
+		return sscanf(said, "ok %d %d", x, y) == 2;
+	}
+	return e->x11 ? x11q_pointer(e->x11, x, y) : false;
+}
+
+bool env_rect(Env *e, int *x, int *y, unsigned *w, unsigned *h)
+{
+	if (e->agent) {
+		char said[256];
+		int  vx = 0, vy = 0, vw = 0, vh = 0;
+		if (!agent_ask(e->agent, said, sizeof said, "rect") ||
+			sscanf(said, "ok %d %d %d %d", &vx, &vy, &vw, &vh) != 4)
+			return false;
+		if (x)
+			*x = vx;
+		if (y)
+			*y = vy;
+		if (w)
+			*w = (unsigned)vw;
+		if (h)
+			*h = (unsigned)vh;
+		return true;
+	}
+	if (e->x11 && e->win)
+		return x11q_geom(e->x11, e->win, x, y, w, h);
+	return false;
+}
+
+bool env_rect_still(Env *e, int *x, int *y, unsigned *w, unsigned *h)
+{
+	int      lx = 0, ly = 0;
+	unsigned lw = 0, lh = 0;
+	if (!env_rect(e, &lx, &ly, &lw, &lh))
+		return false;
+	const double end = mono() + 2.0;
+	while (mono() < end) {
+		int      nx = 0, ny = 0;
+		unsigned nw = 0, nh = 0;
+		nap(0.05);
+		if (!env_rect(e, &nx, &ny, &nw, &nh))
+			return false;
+		if (nx == lx && ny == ly && nw == lw && nh == lh)
+			break;
+		lx = nx, ly = ny, lw = nw, lh = nh;
+	}
+	if (x)
+		*x = lx;
+	if (y)
+		*y = ly;
+	if (w)
+		*w = lw;
+	if (h)
+		*h = lh;
+	return true;
+}
+
+bool env_work_area(Env *e, int *x, int *y, unsigned *w, unsigned *h)
+{
+	if (e->agent) {
+		char said[512], name[80];
+		int  v[8];
+		if (!agent_ask(e->agent, said, sizeof said, "mon") ||
+			sscanf(said, "ok %79s %d %d %d %d %d %d %d %d", name, &v[0],
+				   &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) != 9)
+			return false;
+		*x = v[4], *y = v[5];
+		*w = (unsigned)v[6], *h = (unsigned)v[7];
+		return true;
+	}
+	if (e->x11) {
+		if (x11q_work_area(e->x11, x, y, w, h))
+			return true;
+		/* No window manager publishes one; the screen is the work area. */
+		unsigned rw = 0, rh = 0;
+		if (x11q_root_size(e->x11, &rw, &rh)) {
+			*x = 0, *y = 0, *w = rw, *h = rh;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool env_minimized(Env *e)
+{
+	if (e->agent) {
+		char said[64];
+		return agent_ask(e->agent, said, sizeof said, "iconic") &&
+			   strncmp(said + 3, "1", 1) == 0;
+	}
+	return e->x11 && e->win ? x11q_minimized(e->x11, e->win) : false;
+}
+
+bool env_unminimize(Env *e)
+{
+	if (e->agent) {
+		agent_ask(e->agent, NULL, 0, "focus");
+		const double end = mono() + 3.0;
+		while (env_minimized(e) && mono() < end)
+			nap(0.05);
+		return !env_minimized(e);
+	}
+	if (!e->x11 || !e->win)
+		return false;
+	if (!x11q_focus_settled(e->x11, e->win, 6.0))
+		return false;
+	const double end = mono() + 3.0;
+	while (x11q_minimized(e->x11, e->win) && mono() < end)
+		nap(0.05);
+	return !x11q_minimized(e->x11, e->win);
+}
+
+/* `xrandr --listmonitors` read, whichever X server said it. */
+static int monitors_parse(const char *text, Mon *out, int max)
+{
+	int   n = 0;
+	char *copy = strdup(text ? text : "");
+	char *save = NULL;
+	for (char *line = strtok_r(copy, "\n", &save); line && n < max;
+		 line = strtok_r(NULL, "\n", &save)) {
+		char *tok[4];
+		int   nt = 0;
+		for (char *w = strtok(line, " \t"); w && nt < 4;
+			 w = strtok(NULL, " \t"))
+			tok[nt++] = w;
+		if (nt < 3)
+			continue;
+		const char *name = tok[1];
+		bool        pri  = false;
+		if (*name == '+') {
+			name++;
+			if (*name == '*') {
+				pri = true;
+				name++;
+			} else if (*name == '+') {
+				name++;
+			}
+		}
+		unsigned mw = 0, mh = 0;
+		int      mx = 0, my = 0;
+		if (sscanf(tok[2], "%u/%*ux%u/%*u+%d+%d", &mw, &mh, &mx, &my) != 4)
+			continue;
+		Mon *m = &out[n++];
+		snprintf(m->name, sizeof m->name, "%.63s", name);
+		m->primary = pri;
+		m->x = mx, m->y = my, m->w = mw, m->h = mh;
+	}
+	free(copy);
+	return n;
+}
+
+int env_monitors(Env *e, Mon *out, int max)
+{
+	if (e->agent) {
+		char said[2048];
+		if (!agent_ask(e->agent, said, sizeof said, "mons"))
+			return 0;
+		const char *p = said + 3;
+		int         n = 0;
+		while (n < max) {
+			char name[80];
+			int  pri = 0, x = 0, y = 0, w = 0, h = 0, used = 0;
+			if (sscanf(p, " %79s %d %d %d %d %d%n", name, &pri, &x, &y,
+					   &w, &h, &used) != 6)
+				break;
+			Mon *m = &out[n++];
+			snprintf(m->name, sizeof m->name, "%.63s", name);
+			m->primary = pri != 0;
+			m->x = x, m->y = y;
+			m->w = (unsigned)w, m->h = (unsigned)h;
+			p += used;
+		}
+		return n;
+	}
+	if (e->remote) {
+		if (e->kind != EK_X11_BARE)
+			return 0;
+		char script[1400];
+		snprintf(script, sizeof script,
+				 "DISPLAY=:9 XAUTHORITY=%.500s/fenestal-drive/xauth "
+				 "xrandr --listmonitors 2>/dev/null",
+				 e->home);
+		char *text = NULL;
+		int   rc   = -1;
+		if (!bare_sh(e->dest, script, &text, &rc) || rc != 0 || !text) {
+			free(text);
+			return 0;
+		}
+		const int n = monitors_parse(text, out, max);
+		free(text);
+		return n;
+	}
+	Str o  = { 0 };
+	int st = -1;
+	if (!sh_run("xrandr --listmonitors 2>/dev/null", &o, &st) || !o.p) {
+		str_free(&o);
+		return 0;
+	}
+	const int n = monitors_parse(o.p, out, max);
+	str_free(&o);
+	return n;
+}
+
+/* The monitor a round is pinned to: FNL_DRIVE_OUTPUT's, else the primary,
+ * else the first. What the window is moved onto if it opened straddling. */
+static bool target_monitor(Env *e, Mon *out)
+{
+	Mon mons[16];
+	const int n = env_monitors(e, mons, 16);
+	if (!n)
+		return false;
+	const char *want = getenv("FNL_DRIVE_OUTPUT");
+	if (want && *want) {
+		for (int i = 0; i < n; i++)
+			if (!strcmp(mons[i].name, want)) {
+				*out = mons[i];
+				return true;
+			}
+	}
+	for (int i = 0; i < n; i++)
+		if (mons[i].primary) {
+			*out = mons[i];
+			return true;
+		}
+	*out = mons[0];
+	return true;
+}
+
+bool env_monitor(Env *e, Mon *out)
+{
+	if (e->agent) {
+		char said[512], name[80];
+		int  v[8];
+		if (!agent_ask(e->agent, said, sizeof said, "mon") ||
+			sscanf(said, "ok %79s %d %d %d %d %d %d %d %d", name, &v[0],
+				   &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) != 9)
+			return false;
+		snprintf(out->name, sizeof out->name, "%.63s", name);
+		out->primary = false;
+		out->x = v[0], out->y = v[1];
+		out->w = (unsigned)v[2], out->h = (unsigned)v[3];
+		return true;
+	}
+	Mon mons[16];
+	const int n = env_monitors(e, mons, 16);
+	if (!n)
+		return false;
+	if (env_has(e, CAP_SERVER_RECT)) {
+		int x = 0, y = 0;
+		unsigned w = 0, h = 0;
+		if (env_rect(e, &x, &y, &w, &h)) {
+			const int cx = x + (int)w / 2, cy = y + (int)h / 2;
+			for (int i = 0; i < n; i++)
+				if (cx >= mons[i].x &&
+					cx < mons[i].x + (int)mons[i].w && cy >= mons[i].y &&
+					cy < mons[i].y + (int)mons[i].h) {
+					*out = mons[i];
+					return true;
+				}
+		}
+	}
+	const char *want = getenv("FNL_DRIVE_OUTPUT");
+	if (want && *want) {
+		for (int i = 0; i < n; i++)
+			if (!strcmp(mons[i].name, want)) {
+				*out = mons[i];
+				return true;
+			}
+	}
+	for (int i = 0; i < n; i++)
+		if (mons[i].primary) {
+			*out = mons[i];
+			return true;
+		}
+	*out = mons[0];
+	return true;
+}
+
+bool env_root_box(Env *e, int *x, int *y, int *w, int *h)
+{
+	Mon mons[16];
+	const int n = env_monitors(e, mons, 16);
+	if (!n)
+		return false;
+	int x0 = mons[0].x, y0 = mons[0].y;
+	int x1 = x0 + (int)mons[0].w, y1 = y0 + (int)mons[0].h;
+	for (int i = 1; i < n; i++) {
+		if (mons[i].x < x0)
+			x0 = mons[i].x;
+		if (mons[i].y < y0)
+			y0 = mons[i].y;
+		if (mons[i].x + (int)mons[i].w > x1)
+			x1 = mons[i].x + (int)mons[i].w;
+		if (mons[i].y + (int)mons[i].h > y1)
+			y1 = mons[i].y + (int)mons[i].h;
+	}
+	*x = x0, *y = y0, *w = x1 - x0, *h = y1 - y0;
+	return true;
+}
+
+/* A PNG written from the port's capture: the frame the library read back,
+ * which every environment can give, a bare KMS display included. */
+static size_t b64_decode(const char *s, unsigned char *out, size_t max)
+{
+	static signed char dec[256];
+	static bool        ready;
+	if (!ready) {
+		memset(dec, -1, sizeof dec);
+		for (int i = 0; i < 64; i++)
+			dec[(unsigned char)"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+								"abcdefghijklmnopqrstuvwxyz0123456789+/"[i]] =
+				(signed char)i;
+		ready = true;
+	}
+	size_t   got  = 0;
+	unsigned acc  = 0;
+	int      bits = 0;
+	for (const char *q = s; *q && got < max; q++) {
+		const signed char v = dec[(unsigned char)*q];
+		if (v < 0)
+			continue;
+		acc = (acc << 6) | (unsigned)v;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			out[got++] = (unsigned char)((acc >> bits) & 0xFF);
+		}
+	}
+	return got;
+}
+
+bool env_shot(Env *e, const char *path)
+{
+	Port *p = env_port(e);
+	ask(p, "capture", "{\"max_width\":0}");
+	if (!p->image.p || p->image.n < 32)
+		return false;
+	unsigned char *raw = malloc(p->image.n);
+	if (!raw)
+		return false;
+	const size_t got = b64_decode(p->image.p, raw, p->image.n);
+	FILE        *f   = fopen(path, "wb");
+	if (!f) {
+		free(raw);
+		return false;
+	}
+	fwrite(raw, 1, got, f);
+	fclose(f);
+	free(raw);
+	return got > 8;
+}
+
+bool env_capture(Env *e, const char *path)
+{
+	if (e->agent) {
+		const char *remote = e->kind == EK_WIN64_VULKAN ||
+									 e->kind == EK_WIN64_D3D12
+								 ? "C:\\fenestal\\drive\\shot.bmp"
+								 : "fenestal/drive/shot.png";
+		return agent_shot(e->agent, remote, path);
+	}
+	if (e->remote) {
+		if (e->kind == EK_X11_BARE && e->x11 && e->win) {
+			char cmd[2400];
+			snprintf(cmd, sizeof cmd,
+					 "XAUTHORITY='%.700s' import -display %.15s -window "
+					 "0x%x '%s' 2>/dev/null",
+					 e->xauth, e->display, e->win, path);
+			return system(cmd) == 0;
+		}
+		if (e->kind == EK_WAYLAND_BARE) {
+			/* weston's own screenshooter writes the file there. */
+			char remote[300];
+			snprintf(remote, sizeof remote, "/tmp/fnl-weston-%ld.png",
+					 (long)getpid());
+			char cmd[1600];
+			snprintf(cmd, sizeof cmd,
+					 "ssh -o BatchMode=yes %.400s "
+					 "'XDG_RUNTIME_DIR=/run/user/$(id -u) "
+					 "WAYLAND_DISPLAY=wayland-fenestal weston-screenshooter "
+					 "%.200s' >/dev/null 2>&1 && "
+					 "scp -q -o BatchMode=yes %.400s:%.200s '%s'",
+					 e->dest, remote, e->dest, remote, path);
+			return system(cmd) == 0;
+		}
+		/* A KMS window is the output: the frame the library read back is
+		 * the one page-flipped in the copy path, which is a picture no
+		 * screenshot can take. kms_grab's scanout is still owed. */
+		return env_shot(e, path);
+	}
+	/* The Screenshot portal, one call: it has no session to keep, and a
+	 * round takes a handful of pictures. */
+	char own[1024];
+	if (!self_dir(own, sizeof own))
+		return false;
+	char cmd[2400];
+	snprintf(cmd, sizeof cmd, "%s/portal --screenshot '%s' >/dev/null 2>&1",
+			 own, path);
+	const int rc = system(cmd);
+	return rc == 0;
+}
+
+bool env_scene_row(Env *e, int top, unsigned char **row, unsigned *n,
+				   unsigned *stride)
+{
+	if (!e->x11 || !e->win || !env_has(e, CAP_READ_PIXELS))
+		return false;
+	int x = 0, y = 0;
+	unsigned w = 0, h = 0;
+	if (!env_rect(e, &x, &y, &w, &h))
+		return false;
+	const int yy = top + (int)(h - (unsigned)top) / 2;
+	/* The window's own drawable: XWayland refuses GetImage on the root, so
+	 * the composited screen is the portal's to take and this is the frame
+	 * the client drew, as x11_driver.scene_row() reads it. */
+	return x11q_row(e->x11, e->win, (unsigned)yy, row, n, stride);
+}
+
+double env_white_share(Env *e, int top)
+{
+	unsigned char *row = NULL;
+	unsigned       n = 0, stride = 0;
+	if (!env_scene_row(e, top, &row, &n, &stride))
+		return -1.0;
+	int white = 0, pix = 0;
+	for (unsigned i = 0; i + stride <= n; i += stride) {
+		pix++;
+		if (row[i] > 235 && row[i + 1] > 235 && row[i + 2] > 235)
+			white++;
+	}
+	free(row);
+	return pix ? (double)white / (double)pix : -1.0;
+}
+
+double env_black_pct(Env *e, int top)
+{
+	if (!e->x11 || !e->win)
+		return -1.0;
+	int x = 0, y = 0;
+	unsigned w = 0, h = 0;
+	if (!env_rect(e, &x, &y, &w, &h) || w < 8 || h < (unsigned)top + 8)
+		return 0.0;
+	int black = 0, tot = 0;
+	for (int k = 1; k <= 5; k++) {
+		const unsigned yy =
+			(unsigned)(top + (int)(h - (unsigned)top) * k / 6);
+		unsigned char *row = NULL;
+		unsigned       n = 0, stride = 0;
+		if (!x11q_row(e->x11, e->win, yy, &row, &n, &stride))
+			return -1.0;
+		for (unsigned i = 0; i + 2 < n; i += stride * 7) {
+			tot++;
+			if (row[i] < 12 && row[i + 1] < 12 && row[i + 2] < 12)
+				black++;
+		}
+		free(row);
+	}
+	return tot ? 100.0 * (double)black / (double)tot : -1.0;
+}
+
+bool env_picture_changed(Env *e, int top, double seconds, bool *changed)
+{
+	unsigned char *a = NULL, *b = NULL;
+	unsigned       na = 0, sa = 0, nb = 0, sb = 0;
+	if (!env_scene_row(e, top, &a, &na, &sa))
+		return false;
+	nap(seconds);
+	if (!env_scene_row(e, top, &b, &nb, &sb)) {
+		free(a);
+		return false;
+	}
+	*changed = !(na == nb && sa == sb && !memcmp(a, b, na));
+	free(a);
+	free(b);
+	return true;
+}
+
+bool env_frame_extents(Env *e, int out[4])
+{
+	if (!e->x11 || !e->win)
+		return false;
+	return x11q_frame_extents(e->x11, e->win, out);
+}
+
+bool env_reparented(Env *e, bool *framed, unsigned *fw, unsigned *fh)
+{
+	if (!e->x11 || !e->win)
+		return false;
+	return x11q_reparented(e->x11, e->win, framed, fw, fh);
+}
+
+bool env_wm_class(Env *e, char *instance, size_t n, char *cls, size_t m)
+{
+	if (!e->x11 || !e->win)
+		return false;
+	return x11q_wm_class(e->x11, e->win, instance, n, cls, m);
+}
+
+bool env_remap_spare(Env *e, unsigned lo, unsigned hi)
+{
+	if (!e->x11)
+		return false;
+	/* 97 is evdev 89, KEY_RO: a keycode no layout uses outside Japan. */
+	return x11q_set_keysym(e->x11, 97, lo, hi);
+}
+
+/* ---- a hand -------------------------------------------------------------- */
+
+static bool pointer_now(Env *e, double *x, double *y)
+{
+	Str s = { 0 };
+	if (!state_json_of(e, &s)) {
+		str_free(&s);
+		return false;
+	}
+	double v[4];
+	int    got = state_read_pairs(s.p ? s.p : "", "pointer_pt", v, 2);
+	str_free(&s);
+	if (got != 2)
+		return false;
+	*x = v[0];
+	*y = v[1];
+	return true;
+}
+
+/* Put the pointer at a window point: the X server reads back both, so an X
+ * window aims by arithmetic (_XEnvironment._aim); a Wayland one steers by
+ * the application's own report, which is all it has and needs nothing
+ * else. */
+bool env_move_to(Env *e, double wx, double wy)
+{
+	if (e->agent) {
+		int      x = 0, y = 0;
+		unsigned w = 0, h = 0;
+		if (!env_rect(e, &x, &y, &w, &h))
+			return false;
+		Str s = { 0 };
+		double scale120 = 120;
+		if (state_json_of(e, &s))
+			scale120 = json_num_at(s.p ? s.p : "", "scale120", 120);
+		str_free(&s);
+		const double sc = scale120 / 120.0;
+		const int    tx = (int)(x + wx * sc), ty = (int)(y + wy * sc);
+		if (!agent_warp(e->agent, tx, ty))
+			return false;
+		nap(0.06);
+		int px = 0, py = 0;
+		return env_pointer(e, &px, &py) && abs(px - tx) <= 2 &&
+			   abs(py - ty) <= 2;
+	}
+	if (!e->hands)
+		return false;
+	if (e->x11 && e->win && env_has(e, CAP_SERVER_RECT)) {
+		int x = 0, y = 0;
+		unsigned w = 0, h = 0;
+		if (!env_rect(e, &x, &y, &w, &h))
+			return false;
+		Str s = { 0 };
+		double scale120 = 120;
+		if (state_json_of(e, &s))
+			scale120 = json_num_at(s.p ? s.p : "", "scale120", 120);
+		str_free(&s);
+		const double g   = scale120 / 120.0;
+		const double tx  = x + wx * g;
+		const double ty  = y + wy * g;
+		/* A bare server is warped: core protocol, no XTEST, and exact
+		 * where a forwarded libinput accelerates a relative pointer. */
+		if (e->remote) {
+			if (!x11q_warp(e->x11, e->win, (int)(wx * g), (int)(wy * g)))
+				return false;
+			nap(0.06);
+			int px = 0, py = 0;
+			return x11q_pointer(e->x11, &px, &py) &&
+				   abs(px - (int)tx) <= 2 && abs(py - (int)ty) <= 2;
+		}
+		const double per  = xwayland_scale();
+		const double damp = 1.0;
+		for (int i = 0; i < 8; i++) {
+			int px = 0, py = 0;
+			if (!x11q_pointer(e->x11, &px, &py))
+				break;
+			const double dx = tx - px, dy = ty - py;
+			if (fabs(dx) <= 1.0 && fabs(dy) <= 1.0)
+				return true;
+			if (!hands_move(e->hands, dx * damp / per, dy * damp / per))
+				return false;
+			nap(0.06);
+		}
+		return false;
+	}
+	double px = 0, py = 0;
+	for (int i = 0; i < 8; i++) {
+		if (!pointer_now(e, &px, &py))
+			return false;
+		const double dx = wx - px, dy = wy - py;
+		if (fabs(dx) <= 1.5 && fabs(dy) <= 1.5)
+			return true;
+		if (!hands_move(e->hands, dx * e->gain, dy * e->gain))
+			return false;
+		double qx = px, qy = py;
+		const double end = mono() + 0.8;
+		while (mono() < end) {
+			if (!pointer_now(e, &qx, &qy))
+				break;
+			if (fabs(qx - px) > 0.5 || fabs(qy - py) > 0.5)
+				break;
+			nap(0.03);
+		}
+		if (fabs(qx - px) <= 0.5 && fabs(qy - py) <= 0.5) {
+			hands_move(e->hands, -dx * e->gain * 0.5,
+					   -dy * e->gain * 0.5);
+			nap(0.1);
+			if (!pointer_now(e, &qx, &qy))
+				return false;
+			if (fabs(qx - px) <= 0.5 && fabs(qy - py) <= 0.5)
+				return false;
+		}
+	}
+	return fabs(px - wx) <= 2.0 && fabs(py - wy) <= 2.0;
+}
+
+/* Whether the window under test has the keyboard: the X server's focus and
+ * the manager's together, or the library's own `active` on Wayland. Nothing
+ * is typed unless it is, so a round cannot type into a window that is not
+ * the one it drives -- environment.py's keyboard_is_ours(). */
+static bool ours(Env *e)
+{
+	if (e->x11 && e->win)
+		return x11q_focused(e->x11, e->win);
+	Str s = { 0 };
+	bool a = false;
+	if (state_json_of(e, &s))
+		a = json_bool_at(s.p ? s.p : "", "active", false);
+	str_free(&s);
+	return a;
+}
+
+static bool guard(Env *e)
+{
+	if (e->agent) {
+		/* The laptop's desktop has a hand of its own: nothing is typed
+		 * unless the window under test has the keyboard, as this desk's
+		 * rounds ask. */
+		Str  s = { 0 };
+		bool a = false;
+		if (state_json_of(e, &s))
+			a = json_bool_at(s.p ? s.p : "", "active", false);
+		str_free(&s);
+		if (a)
+			return true;
+		agent_ask(e->agent, NULL, 0, "focus");
+		const double end = mono() + 2.0;
+		while (mono() < end) {
+			s = (Str){ 0 };
+			a = false;
+			if (state_json_of(e, &s))
+				a = json_bool_at(s.p ? s.p : "", "active", false);
+			str_free(&s);
+			if (a)
+				return true;
+			nap(0.05);
+		}
+		fprintf(stderr, "stress: the window under test does not have the "
+						"keyboard, so no key was sent\n");
+		return false;
+	}
+	/* A bare machine has one window and no desktop to type into: its keys
+	 * are the round's by construction, and a server with no window manager
+	 * has no _NET_ACTIVE_WINDOW to ask about anyway. The pointer is put
+	 * back inside the window first: with PointerRoot focus, a key goes to
+	 * the window under it. */
+	if (e->remote) {
+		if (e->x11 && e->win) {
+			int      x = 0, y = 0, px = 0, py = 0;
+			unsigned w = 0, h = 0;
+			if (env_rect(e, &x, &y, &w, &h) &&
+				x11q_pointer(e->x11, &px, &py) &&
+				(px < x || px >= x + (int)w || py < y ||
+				 py >= y + (int)h))
+				x11q_warp(e->x11, e->win, (int)w / 2, (int)h / 2);
+		}
+		return true;
+	}
+	if (ours(e))
+		return true;
+	if (!env_focus(e))
+		return false;
+	const double end = mono() + 2.0;
+	while (mono() < end) {
+		if (ours(e))
+			return true;
+		nap(0.05);
+	}
+	fprintf(stderr, "stress: the window under test does not have the "
+					"keyboard, so no key was sent\n");
+	return false;
+}
+
+bool env_key(Env *e, const char *name, bool down)
+{
+	if (e->agent) {
+		const int code = hands_evdev(name);
+		if (code < 0)
+			return false;
+		if (down && !guard(e))
+			return false;
+		return agent_key(e->agent, code, down);
+	}
+	const int code = hands_evdev(name);
+	if (code < 0 || !e->hands)
+		return false;
+	if (down && !guard(e))
+		return false;
+	return hands_key(e->hands, code, down);
+}
+
+bool env_tap(Env *e, const char *name)
+{
+	if (e->agent) {
+		const int code = hands_evdev(name);
+		if (code < 0)
+			return false;
+		if (!guard(e))
+			return false;
+		if (!agent_key(e->agent, code, true))
+			return false;
+		nap(0.05);
+		return agent_key(e->agent, code, false);
+	}
+	const int code = hands_evdev(name);
+	if (code < 0 || !e->hands)
+		return false;
+	if (!guard(e))
+		return false;
+	return hands_tap_key(e->hands, code, 0.05);
+}
+
+bool env_button(Env *e, int code, bool down)
+{
+	if (e->agent)
+		return agent_button(e->agent, code, down);
+	return e->hands && hands_button(e->hands, code, down);
+}
+
+bool env_press(Env *e, bool down)
+{
+	return env_button(e, 0x110, down);
+}
+
+bool env_rel(Env *e, double dx, double dy)
+{
+	if (e->agent) {
+		/* A Mac's pointer moves by absolute CGEvents: a relative one only
+		 * carries the deltas a captured pointer reads. With a button held,
+		 * the agent posts a dragged event, so this is the drag too. */
+		if (!agent_windows_p(e->agent)) {
+			int x = 0, y = 0;
+			if (!env_pointer(e, &x, &y))
+				return false;
+			return agent_warp(e->agent, (int)(x + dx), (int)(y + dy));
+		}
+		return agent_nudge(e->agent, dx, dy);
+	}
+	return e->hands && hands_move(e->hands, dx, dy);
+}
+
+bool env_click_here(Env *e)
+{
+	if (!env_button(e, 0x110, true))
+		return false;
+	nap(0.05);
+	return env_button(e, 0x110, false);
+}
+
+bool env_click_at(Env *e, double wx, double wy)
+{
+	if (!env_move_to(e, wx, wy))
+		return false;
+	return env_click_here(e);
+}
+
+bool env_drag(Env *e, double x0, double y0, double x1, double y1, int steps)
+{
+	if (steps < 1)
+		steps = 1;
+	if (!env_move_to(e, x0, y0))
+		return false;
+	if (!env_button(e, 0x110, true))
+		return false;
+	nap(0.05);
+	for (int i = 1; i <= steps; i++) {
+		if (!hands_move(e->hands, (x1 - x0) * e->gain / steps,
+						(y1 - y0) * e->gain / steps))
+			return false;
+		nap(0.02);
+	}
+	nap(0.05);
+	return env_button(e, 0x110, false);
+}
+
+bool env_scroll(Env *e, int axis, int steps)
+{
+	if (e->agent) {
+		(void)axis;
+		return agent_wheel(e->agent, steps);
+	}
+	return e->hands && hands_scroll(e->hands, axis, steps);
+}
+
+/* Until the echo has said nothing for `pause`, or `timeout` has passed. The
+ * lines read are kept in envlog, so a check after it sees what arrived. */
+bool env_quiet(Env *e, double pause, double timeout)
+{
+	const double end  = mono() + timeout;
+	double       last = mono();
+	while (mono() < end) {
+		const char *got = env_events(e, 100, NULL);
+		if (got && *got)
+			last = mono();
+		else if (mono() - last >= pause)
+			return true;
+		nap(0.05);
+	}
+	return mono() - last >= pause;
+}
+
+bool env_settle(Env *e, const char *event, int timeout_ms)
+{
+	const char *got = env_events(e, timeout_ms, event);
+	return got && strstr(got, event);
+}
+
+long env_mark(Env *e)
+{
+	return (long)e->evlog.n;
+}
+
+const char *env_since(Env *e, long mark)
+{
+	if (!e->evlog.p || mark < 0 || (size_t)mark > e->evlog.n)
+		return "";
+	return e->evlog.p + mark;
+}
+
+const char *env_events(Env *e, int wait_ms, const char *until)
+{
+	char args[256];
+	const long at = (long)e->evlog.n;
+	if (until)
+		snprintf(args, sizeof args, "{\"wait_ms\":%d,\"until\":\"%s\"}",
+				 wait_ms, until);
+	else
+		snprintf(args, sizeof args, "{\"wait_ms\":%d}", wait_ms);
+	const char *t = mcp_call(&e->port, "events", args);
+	if (!t || !*t || !strcmp(t, "no events"))
+		return "";
+	str_adds(&e->evlog, t);
+	if (e->evlog.p && e->evlog.n && e->evlog.p[e->evlog.n - 1] != '\n')
+		str_addc(&e->evlog, '\n');
+	return e->evlog.p + at;
+}
+
+/* ---- the clipboard's other program -------------------------------------- */
+
+/* The other program's machine: this desk's xclip, or the bare X server's
+ * through the same ssh and the cookie it was started with. */
+static bool clip_prefix(Env *e, char *out, size_t n)
+{
+	out[0] = '\0';
+	if (!e->remote)
+		return true;
+	if (e->kind != EK_X11_BARE)
+		return false;
+	snprintf(out, n, "DISPLAY=:9 XAUTHORITY=%.500s/fenestal-drive/xauth ",
+			 e->home);
+	return true;
+}
+
+bool env_clipboard_ready(Env *e)
+{
+	if (e->agent)
+		return true;
+	char pre[900];
+	if (!clip_prefix(e, pre, sizeof pre))
+		return false;
+	if (!e->remote) {
+		Str  o  = { 0 };
+		int  st = -1;
+		const bool has = sh_run("command -v xclip >/dev/null 2>&1", &o, &st) &&
+						 st == 0;
+		str_free(&o);
+		return has;
+	}
+	return sh_ok(e->dest, "command -v xclip >/dev/null 2>&1");
+}
+
+bool env_clipboard_put(Env *e, const char *text)
+{
+	if (e->agent)
+		return agent_clip_put(e->agent, text);
+	char pre[900];
+	if (!clip_prefix(e, pre, sizeof pre))
+		return false;
+	char path[] = "/tmp/fnl-clip-XXXXXX";
+	const int fd = mkstemp(path);
+	if (fd < 0)
+		return false;
+	const size_t n = strlen(text);
+	if (write(fd, text, n) != (ssize_t)n) {
+		close(fd);
+		remove(path);
+		return false;
+	}
+	close(fd);
+	bool ok = false;
+	if (e->remote) {
+		/* In the foreground and in the background of the shell, its
+		 * descriptors detached: an xclip that stays to serve the selection
+		 * must not hold the ssh channel open. Its pid comes back, so
+		 * clipboard_done() ends that xclip alone. */
+		char script[1600];
+		snprintf(script, sizeof script,
+				 "f=$(mktemp) && cat >\"$f\" && exec 3<\"$f\" && rm -f "
+				 "\"$f\" && { %.800s xclip -quiet -i -selection clipboard "
+				 "<&3 >/dev/null 2>&1 3<&- & } && echo $!",
+				 pre);
+		char cmd[2600];
+		snprintf(cmd, sizeof cmd,
+				 "ssh -o BatchMode=yes %.400s '%s' < '%.700s' 2>/dev/null",
+				 e->dest, script, path);
+		FILE *p = popen(cmd, "r");
+		if (p) {
+			char pid[64] = "";
+			if (fgets(pid, sizeof pid, p)) {
+				const int v = atoi(pid);
+				if (v > 0 && e->nclip < (int)(sizeof e->clip_pids /
+											  sizeof e->clip_pids[0]))
+					e->clip_pids[e->nclip++] = v;
+				ok = v > 0;
+			}
+			pclose(p);
+		}
+	} else {
+		char cmd[1000];
+		snprintf(cmd, sizeof cmd,
+				 "xclip -selection clipboard -i '%s' >/dev/null 2>&1 &",
+				 path);
+		ok = system(cmd) == 0;
+	}
+	/* xclip keeps the text itself; the file is this call's. */
+	nap(0.2);
+	remove(path);
+	return ok;
+}
+
+char *env_clipboard_get(Env *e)
+{
+	if (e->agent)
+		return agent_clip_get(e->agent);
+	char pre[900];
+	if (!clip_prefix(e, pre, sizeof pre))
+		return NULL;
+	if (e->remote) {
+		char script[1200];
+		snprintf(script, sizeof script, "%.800s xclip -selection clipboard -o "
+										"2>/dev/null", pre);
+		char *out = NULL;
+		int   rc  = -1;
+		if (!bare_sh(e->dest, script, &out, &rc) || rc != 0) {
+			free(out);
+			return NULL;
+		}
+		return out;
+	}
+	Str o  = { 0 };
+	int st = -1;
+	if (!sh_run("xclip -selection clipboard -o 2>/dev/null", &o, &st))
+		return NULL;
+	if (st != 0) {
+		str_free(&o);
+		return NULL;
+	}
+	char *out = o.p ? strdup(o.p) : NULL;
+	str_free(&o);
+	return out;
+}
+
+void env_clipboard_done(Env *e)
+{
+	if (e->agent) {
+		agent_clip_put(e->agent, "");
+		return;
+	}
+	if (!e->remote) {
+		(void)env_clipboard_put(e, "");
+		return;
+	}
+	/* Each by its pid, and only the ones this round started: the account's
+	 * own xclip is not ours to end. */
+	for (int i = 0; i < e->nclip; i++) {
+		char cmd[80];
+		snprintf(cmd, sizeof cmd, "kill %d 2>/dev/null", e->clip_pids[i]);
+		char *out = NULL;
+		int   rc  = -1;
+		bare_sh(e->dest, cmd, &out, &rc);
+		free(out);
+	}
+	e->nclip = 0;
+}
+
+/* ---- the process table --------------------------------------------------- */
+
+static char **environ_of(void)
+{
+	return environ;
+}

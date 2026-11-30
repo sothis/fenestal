@@ -1,0 +1,188 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Copyright (c) 2026 Janos Sonntag
+ *
+ * The matrix a stress round sweeps: environment.py's ALL, in C -- one place
+ * a window can be driven, what may be asked of it there, and the ways in.
+ * A check asks `env_has(e, CAP_...)`; it never names an environment.
+ *
+ * Linux's two desktops and the bare machines are here; the laptop's Windows
+ * and the Mac are the agent clients still owed, and a round of either is a
+ * skipped environment with the reason until they are.
+ */
+#ifndef FNL_DRIVE_ENV_H
+#define FNL_DRIVE_ENV_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "agent.h"
+#include "hands.h"
+#include "mcp_client.h"
+#include "x11q.h"
+
+/* What a round may ask of a window here, as environment.py's CAN sets. */
+enum {
+	CAP_SERVER_RECT = 1u << 0, /* where the window is, and its monitor */
+	CAP_WM_PROPS    = 1u << 1, /* frame extents, reparenting, WM_CLASS */
+	CAP_EDGE_RESIZE = 1u << 2,
+	CAP_READ_PIXELS = 1u << 3, /* the window's own pixels, no portal */
+	CAP_GRAB_RING   = 1u << 4,
+	CAP_MULTI_OUTPUT = 1u << 5,
+	CAP_UNMINIMIZE  = 1u << 6,
+	CAP_COMPOSITED  = 1u << 7,
+	CAP_REMAP_KEY   = 1u << 8,
+	CAP_DEAD_LAYOUT = 1u << 9,
+	CAP_DESK_LAYOUT = 1u << 10,
+	CAP_INPUT_METHOD = 1u << 11,
+	CAP_RESIZABLE   = 1u << 12,
+	CAP_KNOWN_LAYOUT = 1u << 13,
+	CAP_DRAWN_POINTER = 1u << 14,
+	CAP_DISPLAY_MODES = 1u << 15,
+	CAP_FORCED_HOTPLUG = 1u << 16,
+	CAP_LAYOUT_GROUPS = 1u << 17,
+	CAP_OUTPUT_PICK = 1u << 18,
+	CAP_SECOND_WINDOW = 1u << 19,
+	CAP_CLIPBOARD   = 1u << 20,
+};
+
+typedef enum {
+	EK_WAYLAND,
+	EK_X11,
+	EK_X11_BARE,
+	EK_WAYLAND_BARE,
+	EK_KMS_BARE,
+	EK_WIN64_VULKAN,
+	EK_WIN64_D3D12,
+	EK_MACOS_METAL,
+	EK_MACOS_VULKAN,
+} EnvKind;
+
+typedef struct {
+	char     name[64];
+	bool     primary;
+	int      x, y;
+	unsigned w, h;
+} Mon;
+
+typedef struct Env {
+	EnvKind     kind;
+	const char *name;     /* x11-vulkan, kms-vulkan-bare, ... */
+	const char *tree;     /* linux, win64, macos */
+	const char *backend;  /* FNL_BACKEND, "" where the tree has one */
+	const char *renderer; /* FNL_RENDERER */
+	const char *machine;  /* NULL for this machine */
+	const char *device;   /* a laptop's GPU, "" for the library's pick */
+	unsigned    caps;
+
+	/* A started round. */
+	bool   started;
+	char   variant[32];
+	char   exe[1200];
+	char   log_path[1200];
+	char   sock[600];
+	char   remote_log[512];
+	long   remote_pid;
+	Prog   prog;
+	Port   port;
+	Hands *hands;
+	Agent *agent;
+	X11q  *x11;
+	pid_t  relay;   /* the child copying a Windows program's stderr */
+	pid_t  x11_fwd; /* the ssh forwarding a bare machine's X socket */
+	uint32_t win; /* the X window a check aims at, where there is one */
+	char   skip[256]; /* why this place cannot run here, or "" */
+	char   dest[256]; /* the ssh destination a machine is reached by */
+	char   there[800]; /* the staged program's directory there */
+	char   xauth[800]; /* the local copy of a bare X server's cookie */
+	char   display[16]; /* the forwarded X display, ":90" and the like */
+	char   home[600];  /* the account's home there */
+	int    clip_pids[8]; /* the xclips a bare machine's puts left behind */
+	int    nclip;
+	Str    evlog;     /* every echo line read, for since() */
+	double gain;      /* portal points per window point */
+	bool   slow;
+	bool   remote;
+	char   bridge[2300]; /* the command round reaches the port through */
+	bool   bridge_set;
+} Env;
+
+/* Every place this machine can drive, selected by `spec` as environment.py
+ * selects: an environment's name, and as much of `@machine:device` after it
+ * as narrows it; NULL for all. Returns how many, or -1 on an unknown name
+ * (with the reason on stderr). */
+int env_select(const char *spec, Env **out, int max);
+
+bool        env_start(Env *e, const char *variant);
+void        env_stop(Env *e);
+void        env_port_close(Env *e);
+bool        env_alive(const Env *e);
+Port       *env_port(Env *e);
+const char *env_name(const Env *e);
+const char *env_machine(const Env *e);
+const char *env_skip(const Env *e);
+unsigned    env_caps(const Env *e);
+bool        env_has(const Env *e, unsigned cap);
+bool        env_local(const Env *e);
+
+/* ---- what the window server answers ---------------------------------- */
+
+bool env_focus(Env *e);
+bool env_pointer(Env *e, int *x, int *y);
+bool env_rect(Env *e, int *x, int *y, unsigned *w, unsigned *h);
+bool env_rect_still(Env *e, int *x, int *y, unsigned *w, unsigned *h);
+bool env_work_area(Env *e, int *x, int *y, unsigned *w, unsigned *h);
+bool env_minimized(Env *e);
+bool env_unminimize(Env *e);
+int  env_monitors(Env *e, Mon *out, int max);
+bool env_monitor(Env *e, Mon *out);
+bool env_root_box(Env *e, int *x, int *y, int *w, int *h);
+bool env_capture(Env *e, const char *path);
+/* The frame the library read back, as a PNG at `path`: the port's capture,
+ * for a picture no screenshot can take (KMS) and for every picture check. */
+bool env_shot(Env *e, const char *path);
+/* The scene's middle row: the window's own pixels where they can be read
+ * (CAP_READ_PIXELS), else NULL. malloc'd; stride of a pixel. */
+bool env_scene_row(Env *e, int top, unsigned char **row, unsigned *n,
+				   unsigned *stride);
+double env_white_share(Env *e, int top);
+double env_black_pct(Env *e, int top);
+bool   env_picture_changed(Env *e, int top, double seconds, bool *changed);
+bool env_frame_extents(Env *e, int out[4]);
+bool env_reparented(Env *e, bool *framed, unsigned *fw, unsigned *fh);
+bool env_wm_class(Env *e, char *instance, size_t n, char *cls, size_t m);
+bool env_remap_spare(Env *e, unsigned lo, unsigned hi);
+
+/* ---- a hand on the machine ------------------------------------------- */
+
+bool env_move_to(Env *e, double wx, double wy);
+bool env_key(Env *e, const char *name, bool down);
+bool env_tap(Env *e, const char *name);
+bool env_click_at(Env *e, double wx, double wy);
+bool env_click_here(Env *e);
+bool env_button(Env *e, int code, bool down);
+/* The left button, and a relative motion: where a drag is measured from
+ * the pointer itself, not from the command that moved it. */
+bool env_press(Env *e, bool down);
+bool env_rel(Env *e, double dx, double dy);
+bool env_drag(Env *e, double x0, double y0, double x1, double y1, int steps);
+bool env_scroll(Env *e, int axis, int steps);
+bool env_quiet(Env *e, double pause, double timeout);
+bool env_settle(Env *e, const char *event, int timeout_ms);
+
+/* The echo, as testbed.py's ring has it: every line read is kept, and a mark
+ * is an offset into that log. A quiet wait still reads (the port's events
+ * tool drains), so a check after one sees what arrived during it. */
+const char *env_events(Env *e, int wait_ms, const char *until);
+long        env_mark(Env *e);
+const char *env_since(Env *e, long mark);
+
+/* The clipboard's other program: xclip here, as environment.py has it. */
+bool  env_clipboard_ready(Env *e);
+bool  env_clipboard_put(Env *e, const char *text);
+char *env_clipboard_get(Env *e);
+void  env_clipboard_done(Env *e);
+
+#endif /* FNL_DRIVE_ENV_H */

@@ -25,6 +25,19 @@
  * `dest` is the ssh destination, or `name` itself where the file has none. */
 bool bare_dest(const char *name, char *dest, size_t n);
 
+/* A script run on `dest` over ssh: its whole output, malloc'd and NUL
+ * terminated (`*out` is NULL when it said nothing), and its status. Free
+ * `*out` with free(). False where ssh itself could not run. */
+bool bare_sh(const char *dest, const char *script, char **out, int *rc);
+
+/* `root@<address>` for the machine `dest` reaches, as bare_driver.py's
+ * as_root(): the account's word replaced by root's, or root at the same
+ * place. */
+void bare_root(const char *dest, char *out, size_t n);
+
+/* The account's home there, trimmed. */
+bool bare_home(const char *dest, char *out, size_t n);
+
 /* Whether `name` is one the file or the environment lists -- what `--status`
  * ends with ("a round drives it without being told"). */
 bool bare_listed(const char *name);
@@ -40,6 +53,12 @@ bool bare_status(const char *name);
  * be sent or it would not run. */
 bool bare_stage(const char *name, const char *variant, char *there,
 				size_t n);
+
+/* The same for a machine named by its ssh destination rather than by an
+ * entry of the bare-hosts file -- a laptop's, whose Windows or macOS the
+ * staging detects -- or false where it is neither. */
+bool bare_stage_dest(const char *dest, const char *variant, char *there,
+					 size_t n);
 
 /* The machine's X server started, if it is not (`--up`): the cookie made in
  * its DRIVE_DIR, Xorg as a transient unit on the round's VT, and every output

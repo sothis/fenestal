@@ -741,9 +741,17 @@ static void leave_note(const char *note)
 {
 	if (!note[0] || g_last_input <= 0.0)
 		return;
+	/* The agent's own event, or its exit -- the later: a program closed
+	 * under the pointer makes the window server post a move of its own,
+	 * and that is the round's, not a hand's, which would make the next
+	 * round skip the machine it just drove (found on schenker, 2026-11-30). */
+	double t = g_last_input;
+	const double now = now_s();
+	if (now > t)
+		t = now;
 	FILE *f = fopen(note, "w");
 	if (f) {
-		fprintf(f, "%.3f\n", g_last_input);
+		fprintf(f, "%.3f\n", t);
 		fclose(f);
 	}
 }

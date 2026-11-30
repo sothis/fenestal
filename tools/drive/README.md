@@ -101,9 +101,37 @@ and proves it links there with the machine's own `ldd`. A bare machine is
 named by `FNL_DRIVE_BARE` or the `bare-hosts` file (`name user@address`).
 DESIGN *Driven from inside*.
 
+## The stress round, in C
+
+`build/linux/<variant>/stress [--variant v] [--capture] [--list] [<env>...]`
+is the round over every environment, in C. It starts the program itself, asks
+the window server's half through `env.c` (the X server through `x11q`, a hand
+through `portal --serve`, pictures through `shot`), and hands the library's
+own checks to `round --socket --keep-alive` against the same window: round's
+32 are not written a second time, and its count is folded into this one's.
+The two desktops run this way; so do the bare machines, started over ssh
+with the program staged there and driven by `uinput-hands`
+(`tools/drive/uinput_hands.c`, made there as root), round reached through
+`--connect` over the same bridge. On the Pi: `kms-vulkan-bare` 31 checks,
+`x11-vulkan-bare` 54 (the X server forwarded through ssh, its cookie
+rewritten for the loopback port) and `wayland-vulkan-bare` 41. The laptops
+are `agent.c`'s: the Windows agent started as a scheduled task and dialled
+back through ssh's reverse forwards, the Mac's as the last command of a held
+ssh connection; `win64-vulkan-native` and `win64-d3d12-native` pass 55
+checks each, `macos-metal-native` and `macos-vulkan-native` 55 each. A Mac's
+pointer is moved by absolute CGEvents -- a relative nudge carries only a
+captured pointer's deltas -- so a drag there is a warp a step at a time.
+The port serves one client, so the stress round lets go of it before round
+connects. Every Linux environment and both laptops' are the C round's now;
+there is no Python left in a round.
+
+A bare machine's weston names `shell=desktop` in its ini: weston 15 with no
+shell named runs kiosk, which maximises every window and ignores
+`unset_maximized`.
+
 ## The portal, in C
 
-`build/linux/<variant>/portal [--probe | --status | --consent |
+`build/linux/<variant>/portal [--probe | --status | --consent | --serve |
 --move <dx> <dy> | --key <evdev> <0|1> | --button <code> <0|1> |
 --screenshot <file> | --record <s> <file>]` is the compositor's own account
 of a window (tools/drive/portal.c over dbus.c, a bus client of this tree's
@@ -111,7 +139,11 @@ own): the xdg desktop portal's RemoteDesktop session takes input through the
 compositor, and Screenshot takes the frame as the compositor drew it. It is
 what `wayland_driver.py`'s injection and the `composited` check want, with no
 python3-dbus and no GObject; the grants are the same restore tokens in the
-state directory, so a desktop already granted is not asked twice. `--record`
+state directory, so a desktop already granted is not asked twice. `--serve`
+holds one session open and reads `move <dx> <dy>`, `key <evdev> <0|1>` and
+`button <code> <0|1>` a line from stdin, answering `ok` or `err ...`: a round
+that aims the pointer by the program's own echo makes many small moves, and a
+session per move would cost more than the input. `--record`
 is a ScreenCast session whose PipeWire stream GStreamer reads into a
 Matroska file, the descriptor taken over the bus after the `NEGOTIATE_UNIX_FD`
 a client must ask for -- `screencast.py`'s job, in C.

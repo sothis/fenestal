@@ -481,14 +481,22 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   (`tools/drive/round.c`) is the round in C, built in every tree the
   Windows one included: the library's side of the seam, in fifteen seconds,
   where `stress.py` is the window server's. It takes
-  `--ssh host --remote-dir dir` for a window on another machine, and
-  `--command` for one reached through a bridge; `--env` names it in the
+  `--ssh host --remote-dir dir` for a window on another machine,
+  `--command` for one reached through a bridge, and `--socket`/`--connect`
+  (with `--log` and `--keep-alive`) for a program another program started;
+  `--env` names it in the
   ledger, `--output` pins it to a monitor, `--skip` writes a skipped line and
   exits 3, `--pass NAME=VALUE` hands the program a word (a checker's
   `LD_PRELOAD`) and not the round a sanitizer, and `--status <machine>` and `--stage <machine> [--variant v]`
   are a bare machine's facts and the tree's program copied to it
-  (`tools/drive/bare.c`, bare_driver.py's account in C). DESIGN *Driven from
-  inside*.
+  (`tools/drive/bare.c`, bare_driver.py's account in C). `stress`
+  (`tools/drive/stress.c`) is that round over every environment, the window
+  server's half in C and round over the same window's port; Linux's two
+  desktops and the three bare machines run it, the bare ones with
+  `uinput-hands` (`tools/drive/uinput_hands.c`) driving them, and the two
+  laptops through their agents (`tools/drive/agent.c`, one line protocol
+  for `windows_agent.ps1` and `mac_agent.m`; round's `--agent` is that code
+  too). DESIGN *Driven from inside*.
 - **The event echo is the library's** (`src/core/echo.c`, inside
   `fnl_poll_event()`): `FnlInitDesc::echo_events`, or `FNL_ECHO_EVENTS=1` in
   the environment for a program with no flag. The harness sets the variable
