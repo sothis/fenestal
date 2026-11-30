@@ -76,6 +76,14 @@ bool dbus_call_write(Dbus *b, const char *dest, const char *path,
 					 const char *iface, const char *member, const char *sig,
 					 const DBuf *body);
 
+/* The same, with the call's own answer expected as well: a portal emits the
+ * Response of a call it takes -- sometimes before the method's return is
+ * flushed -- and answers a call it will not take with an error and no
+ * Response at all. The caller reads `dbus_next()` for either. */
+bool dbus_call_write_expect(Dbus *b, const char *dest, const char *path,
+							const char *iface, const char *member,
+							const char *sig, const DBuf *body);
+
 /* The serial the last call was sent with: what `dbus_reply()` is asked for
  * where a call is written and its answer read apart -- a portal call, whose
  * answer is a Response signal and not this call's return. */

@@ -165,8 +165,10 @@ without.
   read and written, SCM_RIGHTS after the `NEGOTIATE_UNIX_FD` a peer must ask
   for). `portal --move/--key/--button` inject through the compositor,
   `--screenshot` takes the composited picture and `--record` a ScreenCast
-  video through GStreamer -- what `wayland_driver.py`'s injection, the
-  `composited` check and `screencast.py` want, in C. Owed: X11 keeps
+  video through GStreamer -- what `wayland_driver.py`'s injection and the
+  `composited` check want, in C; `tools/drive/screencast.c` is
+  `screencast.py`'s own tool, the grant and the token its own. Owed: X11
+  keeps
   `x11_driver.py`'s XTEST for its own side, or the unmanaged Xorg round gets
   a portal client of its own; macOS keeps the server's side, so
   `native_driver.py` and `mac_driver.py` stay.
@@ -396,7 +398,18 @@ without.
   every tree and their no-laptop and not-Windows paths are checked, but
   NOTHING has been run on a laptop with them: schenker was up in Linux
   while they were written. Owed: a Windows boot of schenker, a native-run
-  beside native_run.py's and a native-nap beside native_nap.py's.
+  beside native_run.py's and a native-nap beside native_nap.py's. And
+  tools/drive's last two operational scripts are C's: `power` (`power.c`:
+  where, boot, learn and wake -- efibootmgr's next boot from the key,
+  `{fwbootmgr} bootsequence` from Windows, a plain restart out of macOS,
+  the magic packet and the waits for a logon's input to age; `where` and
+  `learn` checked against power.py's, the boot and wake paths never run)
+  and `screencast` (`screencast.c`: the ScreenCast portal, its token and
+  GStreamer -- `--status` and the no-token refusal identical to
+  screencast.py's). A recording cannot be checked on this desk yet: GNOME
+  50's portal answers SelectSources `org.freedesktop.portal.Error.
+  InvalidArgument: Unavailable cursor mode 2`, portal.c's `--record` as well, so the composited capture wants asking after --
+  a defect to settle, not the port's.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare

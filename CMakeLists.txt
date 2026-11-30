@@ -2528,6 +2528,22 @@ else()
         # `runall` relay, spawn, find and close).
         add_executable(native_run tools/probe/native_run.c
                        tools/drive/agent.c tools/drive/mcp_client.c)
+        # power: which system a laptop boots, a reboot into it, and waking
+        # one that is off (tools/drive/power.c, power.py in C).
+        add_executable(power tools/drive/power.c tools/drive/mcp_client.c)
+        # screencast: the ScreenCast portal and GStreamer, a recording of
+        # the desktop (tools/drive/screencast.c, screencast.py in C), over
+        # dbus.c as the input portal's tool is.
+        if(TARGET PkgConfig::XCB)
+            add_executable(screencast tools/drive/screencast.c
+                           tools/drive/dbus.c tools/drive/mcp_client.c)
+            target_compile_options(screencast PRIVATE ${FNL_WARNINGS}
+                                   ${FNL_PREFIX_MAP})
+            list(APPEND _drive_tools screencast)
+        endif()
+        target_compile_options(power PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools power)
         set_target_properties(native_run PROPERTIES OUTPUT_NAME native-run)
         target_include_directories(native_run PRIVATE
                                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)

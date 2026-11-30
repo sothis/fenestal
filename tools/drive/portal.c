@@ -171,12 +171,17 @@ static bool request(Dbus *b, Answer *a, double timeout, const char *token,
 {
 	char req[512];
 	request_path(b, token, req, sizeof req);
-	/* The call, written before the Response is waited for: a portal that
-	 * answers at once still answers after this, on this one connection. */
-	if (!dbus_call_write(b, dest, PORTAL_PATH, iface, member, sig, body)) {
+	/* The call, written before the Response is waited for, its own answer
+	 * expected too: a portal emits the Response of a call it takes --
+	 * sometimes before the method's return is flushed -- and answers a call
+	 * it will not take with an error and no Response, which a NO_REPLY
+	 * call leaves waiting out the timeout with nothing said. */
+	if (!dbus_call_write_expect(b, dest, PORTAL_PATH, iface, member, sig,
+								body)) {
 		fprintf(stderr, "portal: the call %s could not be sent\n", member);
 		return false;
 	}
+	const uint32_t serial = dbus_last_serial(b);
 	a->code     = -1;
 	a->had_body = false;
 	memset(&a->msg, 0, sizeof a->msg);
@@ -193,6 +198,26 @@ static bool request(Dbus *b, Answer *a, double timeout, const char *token,
 		const double t0 = dbus_now();
 		if (!dbus_next(b, &m, left))
 			break;
+		if (m.type == 3 && m.reply_serial == serial) {
+			/* The portal's refusal in words, which a Response never
+			 * carries; the callers say the member's name with it. */
+			char detail[256] = "";
+			DCur c;
+			dcur_body(&c, &m);
+			(void)dcur_str(&c, detail, sizeof detail);
+			fprintf(stderr, "portal: %s refused: %s%s%s\n", member,
+					m.error ? m.error : "an error",
+					detail[0] ? ": " : "", detail);
+			a->code = 1;
+			dbus_msg_free(&m);
+			return true;
+		}
+		if (m.type == 2 && m.reply_serial == serial) {
+			/* The method's return, with the Response still to come. */
+			dbus_msg_free(&m);
+			waited += dbus_now() - t0;
+			continue;
+		}
 		if (m.type == 4 && m.iface && !strcmp(m.iface, IF_REQ) &&
 			m.member && !strcmp(m.member, "Response") && m.path &&
 			!strcmp(m.path, req)) {

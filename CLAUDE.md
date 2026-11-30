@@ -318,7 +318,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 - **And on a Mac, over ssh.** `macos-metal-native`,
   and `macos-vulkan-native` are the macOS tree, told
   each renderer, on schenker
-  booted into macOS (`power.py boot schenker macos`), driven as the laptop
+  booted into macOS (`power boot schenker macos`), driven as the laptop
   is by an
   agent of their own (`tools/drive/mac_driver.py`, `mac_agent.m`, built
   here by the cross toolchain and copied over each round). ssh is the

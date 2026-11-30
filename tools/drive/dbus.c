@@ -722,6 +722,24 @@ bool dbus_call_write(Dbus *b, const char *dest, const char *path,
 	return ok;
 }
 
+bool dbus_call_write_expect(Dbus *b, const char *dest, const char *path,
+							const char *iface, const char *member,
+							const char *sig, const DBuf *body)
+{
+	if (!b || b->fd < 0)
+		return false;
+	const uint32_t serial = ++b->serial;
+	DBuf           h      = { 0 };
+	const bool ok = call_bytes(&h, 0, serial, dest, path, iface, member,
+							   sig, body);
+	if (ok && !write_all(b->fd, h.p, h.n)) {
+		dbuf_free(&h);
+		return false;
+	}
+	dbuf_free(&h);
+	return ok;
+}
+
 uint32_t dbus_last_serial(const Dbus *b)
 {
 	return b ? b->serial : 0;

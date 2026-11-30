@@ -204,7 +204,9 @@ that aims the pointer by the program's own echo makes many small moves, and a
 session per move would cost more than the input. `--record`
 is a ScreenCast session whose PipeWire stream GStreamer reads into a
 Matroska file, the descriptor taken over the bus after the `NEGOTIATE_UNIX_FD`
-a client must ask for -- `screencast.py`'s job, in C.
+a client must ask for -- and the same session `screencast`
+(`tools/drive/screencast.c`) starts on its own, its grant and token of its
+own.
 
 ## The hold, in C
 
@@ -591,10 +593,10 @@ has each as a command. `FNL_DRIVE_NATIVE` names the machines as
 and one named without any takes the file's. With that unset they are the
 lines of `~/.local/state/fenestal/native-hosts`, so a bare round drives the
 laptop. A laptop that is on its live key instead is
-brought to Windows and back by `power.py boot <name> windows|stick`, which
+brought to Windows and back by `power boot <name> windows|stick`, which
 sets the firmware's next boot for one boot only (efibootmgr from the key,
 `bcdedit {fwbootmgr} bootsequence` from Windows) and waits for the system
-asked for; `power.py wake <name>` is Wake-on-LAN, to the ports `power.py
+asked for; `power wake <name>` is Wake-on-LAN, to the ports `power
 learn` found. All three wake from off into the stick: schenker in 66 s,
 the thinkpad in 54 (its *Startup -> Network Boot* is the stick, not PXE,
 which a wake would boot first), aspire in 43 (on its own port, with Wake
@@ -602,7 +604,7 @@ on LAN on in its BIOS; a USB adapter is unpowered when it is off). A
 machine listed in `cold-hosts` (schenker) goes into Windows and macOS
 from off instead: next boot set from the key, powered off, woken. A
 restart from the key into Windows left its panel dark twice in a day,
-and a start from off did not (`power.py`'s comment). A round types into that
+and a start from off did not (`power.c`'s comment). A round types into that
 desktop and overwrites its
 clipboard, and a laptop is a machine somebody may be sitting at, so it is
 asked first: Windows says when the last input was and not whose, so each
@@ -611,7 +613,7 @@ later than that inside two minutes (`FNL_DRIVE_NATIVE_BUSY`) is a hand, and
 a skipped environment. A laptop just booted reads busy for its first two
 minutes, the logon's input; with nobody at it nothing else does (schenker
 polled 12.6 minutes under Windows and 65 under macOS, 2026-10-31, without
-one reset), so `power.py boot` waits the window out before it returns and
+one reset), so `power boot` waits the window out before it returns and
 the check needs no exception. The picture is the screen's own device
 context, every monitor together, so it is what Windows composed. A key the
 agent holds would never repeat — the repeat is the keyboard's or its
@@ -811,7 +813,7 @@ picture is the wallpaper. The agent asks for both before a round and the round
 is skipped, saying which, when either is missing. `mac_driver.py --status
 <name>` says which are there, and `--setup <name>` raises Accessibility's dialog
 on the Mac and writes the machine down; the machines are `FNL_DRIVE_MAC`'s or
-the lines of `~/.local/state/fenestal/mac-hosts`, and `power.py boot schenker
+the lines of `~/.local/state/fenestal/mac-hosts`, and `power boot schenker
 macos` takes schenker there.
 
 Input is posted `CGEvent`s at the HID tap, which macOS delivers as a
@@ -823,7 +825,7 @@ back: matched here through the profile it is written with, the testbed's
 field, sRGB 14, read 10, under every rendering intent. The busy check is
 the laptop's, against the HID idle clock: input in the last two minutes
 that came after the agent's own last (`FNL_DRIVE_MAC_BUSY`) is a hand, and
-`power.py boot` waits that window out before it returns, as it does for
+`power boot` waits that window out before it returns, as it does for
 Windows -- there until IOHIDSystem's own idle clock (`HIDIdleTime`, the
 one the agent reads) has passed it from the desktop's login on, which
 Remote Login's answer precedes by 25 s on schenker (2026-11-04). The
