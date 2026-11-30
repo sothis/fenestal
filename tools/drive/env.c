@@ -1173,7 +1173,7 @@ static bool bare_start(Env *e, const char *variant)
 	}
 	char why[256];
 	if (bare_busy(dest, why, sizeof why)) {
-		snprintf(e->skip, sizeof e->skip, "%s", why);
+		snprintf(e->skip, sizeof e->skip, "%.255s", why);
 		return false;
 	}
 	/* A window a former round left is not this round's. Linux's comm is
@@ -1446,7 +1446,7 @@ static bool agent_start(Env *e, const char *variant)
 		e->agent = agent_mac(host, source, why, sizeof why);
 	}
 	if (!e->agent) {
-		snprintf(e->skip, sizeof e->skip, "%s", why);
+		snprintf(e->skip, sizeof e->skip, "%.255s", why);
 		return false;
 	}
 	if (!bare_stage_dest(host, variant, e->there, sizeof e->there)) {

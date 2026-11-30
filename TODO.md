@@ -328,11 +328,15 @@ without.
   shell running it and never restarts anything (ask the server's pid);
   and a program wedged in Mesa's WSI queue takes the TERM and keeps the
   staged file busy, so the cleanup ends with KILL.
-- **D. What stays whatever A to C say.** `selftest.py`, `signals.py`,
-  `soak.py`, `ledger.py`; `status.py` only while the instruments that write
-  through `ledger.py` are Python's -- its table is C's now (`status.c`:
-  `build/linux/release/status`, the same output line for line over the same
-  ledger, `--stale` and the filters included, 2026-11-30); `input_hold.py`
+- **D. What stays whatever A to C say.** `ledger.py` and `status.py` only
+  while the instruments that write through them are Python's -- the soak's
+  line is `ledger.c`'s now (the one writer round.c shares) and the table is
+  `status.c`'s, the same output line for line, `--stale` and the filters
+  included; and the selftest, the signal round and the soak are C's:
+  `selftest.c` (twelve probes, reported as selftest.py's are), `signals.c`
+  (INT, TERM and HUP at random moments, the second into a teardown) and
+  `soak.c` (the resident set sampled and the line in the ledger), the last
+  two on one of this desktop's environments (2026-11-30). `input_hold.py`
   only while a Python round is what holds the desk's devices.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by

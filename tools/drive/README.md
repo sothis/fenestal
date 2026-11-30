@@ -243,6 +243,27 @@ any of them. Its output is status.py's line for line, over the same ledger:
 the Python instrument stays beside it until the rounds that write through
 `ledger.py` are C's too.
 
+## The selftest, and the instruments, in C
+
+`build/linux/release/selftest` is selftest.py in C: each Debug tree's
+testbed started with `FNL_SELFTEST=<bug>` on both of this desktop's
+backends, its stderr read for the report the checker exists to give -- asan,
+ubsan and the assertion in the asan tree; tsan and the assertion in the tsan
+tree; the assertion in the gc tree -- and `NOT REPORTED` counted. A tree
+that is not built is a skipped row, and a signal ends the probe program
+with the test.
+
+`signals [<target>] [--variant tsan] [--runs 40] [--seed 1]` sends INT,
+TERM or HUP at random moments -- mostly while frames run, one run in four
+before the window is up, a second signal into a teardown now and then --
+and passes a run whose program ends with status 0 or by that signal and
+whose log holds no report. `soak [<target>] [--variant release]
+[--minutes 60] [--warmup 2] [--rate 15]` runs `fenestal-dev pace` for the
+time asked and samples the resident set every ten seconds; after the
+warm-up it may not still grow (under a checker's quarantine it is printed
+and not judged), and what it leaves is a line in the ledger. Both take one
+of this desktop's own environments and send no input.
+
 ## The round
 
 ```sh

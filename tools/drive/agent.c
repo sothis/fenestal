@@ -188,7 +188,7 @@ bool agent_ssh(Agent *a, const char *cmd, Str *out, int *rc)
 {
 	char q[4000], run[4600];
 	shell_quote(q, sizeof q, cmd);
-	snprintf(run, sizeof run, "ssh -o BatchMode=yes -S '%.500s' %.200s %s",
+	snprintf(run, sizeof run, "ssh -o BatchMode=yes -S '%.500s' %.200s %.3800s",
 			 a->ctl, a->host, q);
 	return sh_run(run, out, rc);
 }

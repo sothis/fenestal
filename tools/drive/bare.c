@@ -968,7 +968,7 @@ static bool x_running(System sys, const char *root)
 static bool x_start(System sys, const char *root, const char *xorg,
 					const char *there)
 {
-	char q[700], cq[800], conf[800], script[2600];
+	char q[700], cq[800], conf[800], script[4200];
 	shq(q, sizeof q, there);
 	snprintf(conf, sizeof conf, "%s/xorg.conf.d", there);
 	shq(cq, sizeof cq, conf);
@@ -1202,7 +1202,7 @@ bool bare_up(const char *name)
 		}
 		if (!up) {
 			Str log = { 0 };
-			char j[512];
+			char j[1000];
 			if (sys == SYS_FREEBSD) {
 				char q[700];
 				shq(q, sizeof q, there);
@@ -1273,7 +1273,7 @@ bool bare_down(const char *name)
 	if (system_of(dest) == SYS_FREEBSD) {
 		char q[700];
 		shq(q, sizeof q, there);
-		char script[1600];
+		char script[2200];
 		/* The pid daemon(8) wrote, then the server itself where it has
 		 * gone; sway and its seatd-launch supervisor end the same way,
 		 * sway first, since seatd-launch ends the seatd it made when its
@@ -1522,7 +1522,7 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 		}
 		fputs(text, f);
 		fclose(f);
-		char qdir[620], wscript[900];
+		char qdir[620], wscript[1400];
 		shq(qdir, sizeof qdir, there);
 		snprintf(wscript, sizeof wscript, "mkdir -p %s && cat > %s", qdir,
 				 qconf);
@@ -1573,7 +1573,7 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 	}
 	/* The servers give the display up first: Xorg by the pid daemon(8)
 	 * wrote, and any sway. */
-	char stop[1600];
+	char stop[2600];
 	snprintf(stop, sizeof stop,
 			 "p=$(cat %s/xorg.pid 2>/dev/null); [ -n \"$p\" ] && kill $p; "
 			 "pkill -x Xorg 2>/dev/null; true",
@@ -1611,7 +1611,7 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 	 * daemon(8) detaches it and writes the pids --down kills. The
 	 * supervisor's pidfile is its own: it holds the child pidfile's lock
 	 * until the child is reaped. */
-	char start[2600];
+	char start[4200];
 	snprintf(start, sizeof start,
 			 "env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR=%s /usr/sbin/daemon "
 			 "-f -p %s/sway.pid -P %s/sway-super.pid -o %s/sway.log "

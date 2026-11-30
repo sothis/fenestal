@@ -71,6 +71,7 @@
 #include "mcp_client.h"
 #include "bare.h"
 #include "agent.h"
+#include "ledger.h"
 
 #define DIE(...)                                                              \
 	do {                                                                      \
@@ -1409,54 +1410,37 @@ static int round_second(char *const envp[], const char *log_path)
 
 /* ---- the ledger ---------------------------------------------------------- */
 
-/* ledger.py's layer(): whether the environment this round ran in asked for
- * the validation layer -- the library's way or the loader's -- and not
- * whether the tree is a checker one. */
-static bool ledger_layer(void)
-{
-	const char *v = getenv("FNL_VK_VALIDATION");
-	if (v && !strcmp(v, "1"))
-		return true;
-	static const char *const KEYS[] = { "VK_LOADER_LAYERS_ENABLE",
-										"VK_INSTANCE_LAYERS" };
-	for (size_t i = 0; i < sizeof KEYS / sizeof KEYS[0]; i++) {
-		const char *e = getenv(KEYS[i]);
-		if (e && strstr(e, "validation"))
-			return true;
-	}
-	return false;
-}
-
 /* The failed checks, as ledger.py records them: a JSON array of their names,
  * which is what status.py prints beside a round's count. */
-static void fails_json(FILE *f)
+static void fails_json(Str *s)
 {
-	fputc('[', f);
+	str_addc(s, '[');
 	const char *p     = g_fails.p ? g_fails.p : "";
 	bool        first = true;
 	while (*p) {
 		const char  *nl = strchr(p, '\n');
 		const size_t n  = nl ? (size_t)(nl - p) : strlen(p);
 		if (n) {
-			fputs(first ? "\"" : ", \"", f);
+			if (!first)
+				str_adds(s, ", ");
+			str_addc(s, '"');
 			for (size_t i = 0; i < n; i++) {
 				const unsigned char c = (unsigned char)p[i];
 				if (c == '"' || c == '\\')
-					fputc('\\', f);
-				fputc(c, f);
+					str_addc(s, '\\');
+				str_addc(s, (char)c);
 			}
-			fputc('"', f);
+			str_addc(s, '"');
 			first = false;
 		}
 		p = nl ? nl + 1 : p + n;
 	}
-	fputc(']', f);
+	str_addc(s, ']');
 }
 
 /* One line like tools/drive/ledger.py's, which status.py reads back: what was
- * run where, by which instrument, against which commit. Written by this
- * program because the round it records is this program's -- the ledger is a
- * file of lines, and a second writer is a second formatter of them.
+ * run where, by which instrument, against which commit. The line's common
+ * part is ledger.c's, so the soak's line is the same formatter's.
  *
  * `skip`, where it is not NULL, is the reason a round did not start: the line
  * then carries `skipped` and no checks, which is how status.py reports a
@@ -1464,135 +1448,19 @@ static void fails_json(FILE *f)
 static void ledger_record(const char *env, const char *variant, double secs,
 						  const char *skip)
 {
-	const char *off = getenv("FNL_DRIVE_LEDGER");
-	if (off && !*off)
-		return;
-	char        path[512];
-	const char *state = getenv("XDG_STATE_HOME");
-	if (off) {
-		snprintf(path, sizeof path, "%s", off);
-	} else {
-		const char *home = getenv("HOME");
-		if (state && *state)
-			snprintf(path, sizeof path, "%.200s/fenestal/ledger.jsonl",
-					 state);
-		else if (home)
-			snprintf(path, sizeof path, "%.200s/.local/state/fenestal/"
-										"ledger.jsonl", home);
-		else
-			return;
-	}
-	char dir[512];
-	snprintf(dir, sizeof dir, "%.400s", path);
-	char *slash = strrchr(dir, '/');
-	if (slash) {
-		*slash = '\0';
-		char mk[600];
-		snprintf(mk, sizeof mk, "mkdir -p %.400s 2>/dev/null", dir);
-		Str  o = { 0 };
-		int  st = -1;
-		sh_run(mk, &o, &st);
-		str_free(&o);
-	}
-	/* The commit, and whether the tree had changes: asked of git in the tree
-	 * this program was built in, as the Python asks it -- untracked files do
-	 * not make a tree dirty there, and must not here -- and left out where
-	 * git cannot say. */
-	char commit[64] = "unknown";
-	bool dirty      = false;
-	{
-		char self[900], root[1024], cmd[1300];
-		root[0] = '\0';
-		if (self_dir(self, sizeof self))
-			snprintf(root, sizeof root, "%s/../../..", self);
-		Str  o = { 0 };
-		int  st = -1;
-		if (root[0]) {
-			/* popen() is the shell's on POSIX and cmd's on Windows: the
-			 * quote that keeps a path whole is not the same one. */
-#if defined(_WIN32)
-			snprintf(cmd, sizeof cmd,
-					 "git -C \"%s\" rev-parse --short HEAD 2>nul", root);
-#else
-			snprintf(cmd, sizeof cmd,
-					 "git -C '%s' rev-parse --short HEAD 2>/dev/null", root);
-#endif
-			(void)sh_run(cmd, &o, &st);
-		}
-		/* The cwd's where this program is not under a tree, as before. */
-		if (!o.p)
-			(void)sh_run("git rev-parse --short HEAD 2>/dev/null", &o, &st);
-		if (o.p) {
-			size_t n = o.n;
-			while (n && (o.p[n - 1] == '\n' || o.p[n - 1] == '\r'))
-				o.p[--n] = '\0';
-			if (n)
-				snprintf(commit, sizeof commit, "%s", o.p);
-		}
-		str_free(&o);
-		Str d = { 0 };
-		if (root[0]) {
-#if defined(_WIN32)
-			snprintf(cmd, sizeof cmd,
-					 "git -C \"%s\" status --porcelain --untracked-files=no "
-					 "2>nul",
-					 root);
-#else
-			snprintf(cmd, sizeof cmd,
-					 "git -C '%s' status --porcelain --untracked-files=no "
-					 "2>/dev/null",
-					 root);
-#endif
-			if (sh_run(cmd, &d, &st) && d.p)
-				dirty = d.n > 0;
-		} else if (sh_run("git status --porcelain --untracked-files=no "
-						  "2>/dev/null",
-						  &d, &st) && d.p) {
-			dirty = d.n > 0;
-		}
-		str_free(&d);
-	}
-	char when[32];
-	time_t t = time(NULL);
-	struct tm tmv;
-#if defined(_WIN32)
-	gmtime_s(&tmv, &t);
-#else
-	gmtime_r(&t, &tmv);
-#endif
-	strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%SZ", &tmv);
-
-	/* "a+": the last byte is read, the new lines appended. */
-	FILE *f = fopen(path, "a+");
-	if (!f)
-		return;
-	/* A line a killed run left half written would swallow this one: ended
-	 * first, as ledger.py does, so only the torn line is lost. */
-	if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0) {
-		if (fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n')
-			fputc('\n', f);
-	}
-	const bool layer = ledger_layer();
+	Str extra = { 0 };
 	if (skip) {
-		fprintf(f,
-				"{\"commit\": \"%s\", \"dirty\": %s, \"env\": \"%s\", "
-				"\"instrument\": \"round\", \"layer\": %s, \"skipped\": "
-				"\"%s\", \"variant\": \"%s\", \"when\": \"%s\"}\n",
-				commit, dirty ? "true" : "false", env,
-				layer ? "true" : "false", skip, variant, when);
+		str_addf(&extra, "\"skipped\": \"%s\"", skip);
 	} else {
-		fprintf(f,
-				"{\"checks\": %d, \"commit\": \"%s\", \"dirty\": %s, "
-				"\"env\": \"%s\", \"failed\": %d, \"fails\": ",
-				g_checks, commit, dirty ? "true" : "false", env, g_failed);
-		fails_json(f);
-		fprintf(f,
-				", \"instrument\": \"round\", \"layer\": %s, \"seconds\": "
-				"%.1f, \"variant\": \"%s\", \"when\": \"%s\"}\n",
-				layer ? "true" : "false", secs, variant, when);
+		str_addf(&extra, "\"checks\": %d, \"failed\": %d, \"fails\": ",
+				 g_checks, g_failed);
+		fails_json(&extra);
+		str_addf(&extra, ", \"seconds\": %.1f", secs);
 	}
-	fclose(f);
+	(void)ledger_append("round", env, variant, extra.p ? extra.p : NULL);
+	str_free(&extra);
 }
+
 
 
 /* The program this round started on another machine, ended: a round that

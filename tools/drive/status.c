@@ -979,7 +979,7 @@ int main(int argc, char **argv)
 				else
 					snprintf(age, sizeof age, "%d behind", n);
 				snprintf(said, sizeof said,
-						 "  %-8s %-20s %-24s %-9s %-10s %.10s", rows[k].inst,
+						 "  %-8.8s %-20.20s %-24.24s %-9.9s %-10.10s %.10s", rows[k].inst,
 						 rows[k].how, res, com, age, l->when);
 				snprintf(out[nout++], sizeof out[0], "%s", said);
 				for (int j = 0; j < l->nfails && nout < 64; j++) {

@@ -2351,7 +2351,7 @@ target_compile_options(fenestal_dev PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 # --ssh and --command are POSIX's (a remote machine is reached by ssh); a
 # Windows round drives its own.
 add_executable(round tools/drive/round.c tools/drive/mcp_client.c
-                     tools/drive/bare.c)
+                     tools/drive/bare.c tools/drive/ledger.c)
 if(NOT WIN32)
     # The agent on a Windows laptop, over ssh (tools/drive/agent.c): POSIX's,
     # as ssh is; a Windows round drives its own window.
@@ -2419,6 +2419,28 @@ else()
         target_compile_options(status PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools status)
+        # selftest: each checker tree's committed bug asked of it and looked
+        # for (tools/drive/selftest.c) -- the testbed of every Debug tree,
+        # with FNL_SELFTEST, on both of this desktop's backends.
+        add_executable(selftest tools/drive/selftest.c
+                       tools/drive/mcp_client.c)
+        target_compile_options(selftest PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools selftest)
+        # signals and soak: the termination at a random moment, many times,
+        # and the long run watched for growth (tools/drive/signals.c,
+        # soak.c), on one of this desktop's own environments; soak leaves a
+        # line in the ledger (tools/drive/ledger.c, the one writer).
+        foreach(_t signals soak)
+            add_executable(${_t} tools/drive/${_t}.c tools/drive/env.c
+                           tools/drive/hands.c tools/drive/x11q.c
+                           tools/drive/bare.c tools/drive/agent.c
+                           tools/drive/mcp_client.c tools/drive/ledger.c)
+            target_link_libraries(${_t} PRIVATE PkgConfig::XCB m)
+            target_compile_options(${_t} PRIVATE ${FNL_WARNINGS}
+                                   ${FNL_PREFIX_MAP})
+            list(APPEND _drive_tools ${_t})
+        endforeach()
     endif()
     # uinput-hands: the keyboard and the mouse a bare machine is driven
     # with, made there as root (tools/drive/uinput_hands.c). Staged by
