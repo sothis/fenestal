@@ -57,9 +57,10 @@ list; hardware the lab does not have is recorded in `DESIGN.md` *Compatibility*,
   push to `main` and on a pull request -- every Linux-buildable tree on
   the Ubuntu runner, by the cross compiles `./build.sh` runs here, and
   macOS on a Mac runner, against its Xcode's SDK, since Apple's SDK
-  reaches no other machine -- and runs ruff; a push builds no checker
-  tree and opens no window, and the scheduled or hand-asked run builds
-  the checker and clang trees and runs none of them.
+  reaches no other machine -- and runs ruff; a push to a branch builds no
+  checker tree and opens no window, and the scheduled or hand-asked run,
+  and a `v*` tag, build the checker and clang trees and run none of
+  them. A tag publishes the release only once those have passed.
   This tree's own work takes no PR flow — do not propose one;
   pull requests are how others send changes (`CONTRIBUTING.md`).
 

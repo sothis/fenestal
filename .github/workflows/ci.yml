@@ -3,10 +3,11 @@
 #
 # The release tree of every target, on every push to main and every pull
 # request, and ruff over tools/. A push of a v* tag is a release: the same
-# trees, and a job that attaches what they made to a GitHub Release. The
-# weekly run, and one asked for by hand, builds the checker trees too --
-# clang, asan, tsan, analyzer and gc -- for Linux, ARM Linux and both
-# Windows trees, and gc for the Mac; a push builds the release trees alone.
+# trees, the checker trees too, and -- once they have passed -- a job that
+# attaches what the build made to a GitHub Release. The weekly run, and one
+# asked for by hand, builds the checker trees as well -- clang, asan, tsan,
+# analyzer and gc for Linux, ARM Linux and both Windows trees, and gc for
+# the Mac; a push to a branch builds the release trees alone.
 # They are compiled and never run. The run's artifacts are the commented
 # source zip and an archive of what each target made (.github/stage.sh). A
 # build that succeeds has run verifyfont, verifykeymap, the fuzz replay,
@@ -272,8 +273,10 @@ jobs:
                   archive: false
                   if-no-files-found: error
 
-    # The checker trees, which a push does not build: the weekly run and one
-    # asked for by hand do. They have a job and a container of their own:
+    # The checker trees, which a push to a branch does not build: the weekly
+    # run, one asked for by hand, and a v* tag do -- the tag's before the
+    # release job, which waits on this one. They have a job and a container
+    # of their own:
     # TSan's shadow cannot share the runner's ASLR layout, and it disables
     # ASLR itself with personality(), which the default seccomp profile
     # refuses -- so this job's container is the one unconfined, and no
@@ -286,7 +289,8 @@ jobs:
             ${{ !cancelled() &&
                 needs.linux.result == 'success' &&
                 (github.event_name == 'schedule' ||
-                 github.event_name == 'workflow_dispatch') }}
+                 github.event_name == 'workflow_dispatch' ||
+                 startsWith(github.ref, 'refs/tags/v')) }}
         runs-on: ubuntu-latest
         timeout-minutes: 150
         container:
@@ -526,7 +530,10 @@ jobs:
             # The Mac's checker tree, as the Linux job's: gc on both
             # processors, with the same inputs as the release tree.
             - name: macos gc
-              if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+              if: >-
+                  ${{ github.event_name == 'schedule' ||
+                      github.event_name == 'workflow_dispatch' ||
+                      startsWith(github.ref, 'refs/tags/v') }}
               run: |
                   inc="$PWD/mac/include"
                   echo "::group::macos gc"
@@ -547,14 +554,15 @@ jobs:
               run: pipx run --spec ruff==0.17.0 ruff check tools
 
     # A tag is a release. The jobs above build the tagged commit as they
-    # build a branch's; this one attaches what they made to a GitHub
-    # Release, which a reader downloads without signing in and which does
-    # not expire as a run's artifacts do. The assets are named for the tag,
-    # not the commit, and the notes are CHANGELOG.md's section for it. A
-    # tag with no section falls back to GitHub's generated notes.
+    # build a branch's, and its checker trees with it; once they have all
+    # passed, this one attaches what the build made to a GitHub Release,
+    # which a reader downloads without signing in and which does not expire
+    # as a run's artifacts do. The assets are named for the tag, not the
+    # commit, and the notes are CHANGELOG.md's section for it. A tag with no
+    # section falls back to GitHub's generated notes.
     release:
         name: publish
-        needs: [linux, macos, ruff]
+        needs: [linux, macos, ruff, checkers]
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         runs-on: ubuntu-latest
         timeout-minutes: 10
