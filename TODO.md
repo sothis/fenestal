@@ -215,12 +215,11 @@ wants a run on a machine, or is a choice.
 ### The testbed, its benchmark and the demos
 
 - **The benchmark grows its series inside the measured interval.**
-  `bench_series_add()` doubles from 1024 with `realloc()` in `on_record`
-  and `on_overlay`, and the per-frame ones reach megabytes: where the
-  block moves, a copy and its first-touch faults land in one measured
-  frame, an outlier in the interval's maximum and the 0.1 % low a few
-  times a run. Reserved before the measure, from the warm-up's rate. And
-  `bench_panel.c` cuts a value from the left by bytes.
+  `bench_series_add()` doubles from 1024 with `realloc()` in `on_record` and
+  `on_overlay`, and the per-frame ones reach megabytes: where the block moves, a
+  copy and its first-touch faults land in one measured frame, an outlier in the
+  interval's maximum and the 0.1 % low a few times a run. Reserved before the
+  measure, from the warm-up's rate.
 - **The demos' Direct3D 12 scenes pass 21 root constants** (84 bytes) for
   a block HLSL pads to 96 (`texture2`, `motion2`), where the testbed's is
   padded to 80 on purpose; whether the debug layer objects is not known.
@@ -230,10 +229,9 @@ wants a run on a machine, or is a choice.
 
 ### The build and its tools
 
-- **Tools: verifyfont does not ask whether the size's own face has the
-  glyph**, so a code point the sans face lacks bakes as its `.notdef` with
-  every check passing (none does today but U+FFFD, which is meant to); mkapidoc
-  takes a function's name inside a string literal for a call.
+- **verifyfont does not ask whether the size's own face has the glyph**, so a
+  code point the sans face lacks bakes as its `.notdef` with every check passing
+  (none does today but U+FFFD, which is meant to).
 - **A consumer's build builds the harness.** Below the top level only
   `fenestal_testbed`, `fenestal_dev`, `fenestal_mcp` and the snippets leave ALL:
   `round`, `pace`, `bench`, `status`, `power` and the rest of `tools/drive`, the
@@ -249,14 +247,13 @@ do not make yet.
 
 ### The MCP port
 
-- **The `state` tool's description says the pointer is where the port last put
-  it**, and it is the pump's, a device's motion included; `fuzz_json.c`'s keys
-  are not every member the port asks for, and neither `mods_parse()` nor the
-  batch splitter is under a harness. On Windows, whether a non-blocking
-  `connect()` to a socket file nobody listens on answers `WSAEWOULDBLOCK` is not
-  settled: if it does, `path_live()` takes a stale file for a program, and a
-  fixed `FNL_MCP=<path>` stays shut until the file is deleted. The check: kill a
-  program started with one, and start it again.
+- **The port's harnesses:** `fuzz_json.c`'s keys are not every member the port
+  asks for, and neither `mods_parse()` nor the batch splitter is under a
+  harness. On Windows, whether a non-blocking `connect()` to a socket file
+  nobody listens on answers `WSAEWOULDBLOCK` is not settled: if it does,
+  `path_live()` takes a stale file for a program, and a fixed `FNL_MCP=<path>`
+  stays shut until the file is deleted. The check: kill a program started with
+  one, and start it again.
 
 ### The rounds' checks and verdicts
 
@@ -361,31 +358,23 @@ do not make yet.
   laptop's bridge, triples what goes through `patience()` in every environment's
   round, this desk's with them.
 - **The harness's ssh has no bound, no `-n` and no shared connection**
-  (`ssh_capture()` in `bare.c`, `remote_gone()`, `remote_log()`): it wants
-  a 60 s timeout, a closed stdin and a control master. A
-  remote command that hangs hangs the harness; ssh reads the harness's own
-  stdin; and every poll of `bare_up()` and `bare_weston()` is a connection.
-  ssh's own 255 reads as "the program is gone", with the local log
-  truncated by then. `shq()` cuts at its caller's buffer, 8 KiB in
-  `ssh_capture()`, and `str_addf()` at 1 KiB, with nothing said, and `dest` and
+  (`ssh_capture()` in `bare.c`, `remote_gone()`, `remote_log()`): it wants a 60
+  s timeout, a closed stdin and a control master. A remote command that hangs
+  hangs the harness; ssh reads the harness's own stdin; and every poll of
+  `bare_up()` and `bare_weston()` is a connection. ssh's own 255 reads as "the
+  program is gone", with the local log truncated by then. `shq()` cuts at its
+  caller's buffer, 8 KiB in `ssh_capture()`, with nothing said, and `dest` and
   the account's name go unquoted into shells.
-- **`dict_find()` in `dbus.c` cannot step over an array value**
-  (`sig[8]` against `a(ua{sv})`, and no `'a'` case in
-  `dcur_skip_value()`): if ScreenCast's `streams` is written ahead of
-  `restore_token`, the token is never found and never saved. The order
-  this desktop's portal writes them in is not known.
 - **As root on a bare machine:** FreeBSD's Xorg pidfile is killed by
   number, and the file outlives a reboot (`pkill -L -F`, or the `pkill -x`
   beside it alone; sway's is checked to be a daemon(8) first); a debug file
   is moved across filesystems into `/usr/lib/debug`, and one cut off is taken
   for present from then on; and `bare_setup()` has no FreeBSD branch though
   that system's status says to run it.
-- **The portal tool, and `x11q.c`:** the token is written with the umask's mode
-  and not 0600 and exclusively, and no option forgets it;
-  `--record` is a second copy of `screencast.c`'s, started by `system()` whose
-  result says nothing and stopped by a `pkill -f` on a pattern another
-  recording matches; `x11q.c` reads a `WM_CLASS` with no NUL past its copy and
-  interns an atom per property read.
+- **The portal tool, and `x11q.c`:** no option forgets the token; `--record` is
+  a second copy of `screencast.c`'s, started by `system()` whose result says
+  nothing and stopped by a `pkill -f` on a pattern another recording matches;
+  and `x11q.c` interns an atom per property read.
 - **A round on another machine is pinned to no monitor.** `env.c` reads
   `FNL_DRIVE_OUTPUT`, this desktop's, alone; `FNL_DRIVE_BARE_OUTPUT` is read by
   `pace_sweep.c`'s ledger line and moves no window.
@@ -441,11 +430,10 @@ do not make yet.
   driver and the device only where a cell was measured, so a skipped
   `:nouveau` column is the bare environment's; and it reads
   `FNL_DRIVE_NATIVE_OUTPUT`, a name nothing else has.
-- **`bench_report.c` stops at 4096 records and 1024 series with nothing
-  said**, the newest dropped first (965 are kept after five weeks), holds
-  1.5 GB of rows for `--csv`, labels a tail's marks by position so an
-  unknown minimum shifts every name, and insertion-sorts every frame of
-  every chart.
+- **`bench_report.c` stops at 4096 records and 1024 series**, the newest dropped
+  first and said on stderr (965 are kept after five weeks), holds 1.5 GB of rows
+  for `--csv`, labels a tail's marks by position so an unknown minimum shifts
+  every name, and insertion-sorts every frame of every chart.
 - **The probes:** `wsidrag.c`'s resizer polls the connection the main
   thread disconnects and remakes for its escape, a crash exactly where the
   NVIDIA report's question is asked; `heldpresent.c` counts a frame the

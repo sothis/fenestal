@@ -149,7 +149,7 @@ bool dcur_array(DCur *c, DCur *sub);
 bool dcur_dict_entry(DCur *d, char *key, size_t kn, char *sig, size_t sn,
 					 DCur *val);
 /* Past a variant's value, from `val`: what `dcur_dict_entry()` needs for a
- * type nobody asked for. The portal's own types only. */
+ * type nobody asked for. */
 bool dcur_skip_value(DCur *c, const char *sig);
 
 /* The `key` of the `a{sv}` at `c`, as a string or object path, or as an

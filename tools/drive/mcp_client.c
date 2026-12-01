@@ -140,12 +140,21 @@ void str_addc(Str *s, char c)
 void str_addf(Str *s, const char *fmt, ...)
 {
 	char    buf[1024];
-	va_list ap;
+	va_list ap, again;
 	va_start(ap, fmt);
+	va_copy(again, ap);
 	const int n = vsnprintf(buf, sizeof buf, fmt, ap);
 	va_end(ap);
-	if (n > 0)
-		str_add(s, buf, (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1);
+	if (n > 0 && (size_t)n < sizeof buf) {
+		str_add(s, buf, (size_t)n);
+	} else if (n > 0) {
+		/* Longer than the buffer: formatted again at its own length, since
+		 * a command cut short is another command. */
+		str_need(s, (size_t)n);
+		vsnprintf(s->p + s->n, (size_t)n + 1, fmt, again);
+		s->n += (size_t)n;
+	}
+	va_end(again);
 }
 
 void str_free(Str *s)

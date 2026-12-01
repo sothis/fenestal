@@ -109,12 +109,14 @@ static bool prop(X11q *x, uint32_t win, const char *name, unsigned char **out,
 		free(r);
 		return false;
 	}
-	unsigned char *p = malloc((size_t)len);
+	/* A NUL past the end: a string property need not carry its own. */
+	unsigned char *p = malloc((size_t)len + 1);
 	if (!p) {
 		free(r);
 		return false;
 	}
 	memcpy(p, xcb_get_property_value(r), (size_t)len);
+	p[len] = '\0';
 	*out = p;
 	*n   = (unsigned)len;
 	free(r);

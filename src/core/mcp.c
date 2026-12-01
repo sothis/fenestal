@@ -2157,8 +2157,8 @@ static const struct {
 	{ "state", tool_state,
 	  "The window as the library sees it: backend, renderer, GPU, sizes in "
 	  "points and pixels, where the content sits in the window, scale, "
-	  "output, fullscreen and maximized, pointer capture and where this port "
-	  "last put the pointer, text entry, the keys held, the GPUs, outputs "
+	  "output, fullscreen and maximized, pointer capture and where the pointer "
+	  "is, text entry, the keys held, the GPUs, outputs "
 	  "and modes on offer, the title, the clipboard and the composition. "
 	  "fps and the frame costs are the last drawn frame's and stay so while "
 	  "the window rests: live=true keeps them measured, until the client "

@@ -385,7 +385,9 @@ static void draw_setup(BenchPanel *p, FnlApp *app, const Layout *l)
 		const int room = r->w / 2 - 8;
 		const char *shown = v;
 		while (*shown && fnl_text_width(shown, FNL_TEXT_BODY) > room)
-			shown++;
+			do
+				shown++;
+			while (((unsigned char)*shown & 0xc0) == 0x80);
 		text_at(app, r->x + r->w - 8 - fnl_text_width(shown, FNL_TEXT_BODY),
 				r->y + ty, p->config->set[id] ? COL_VALUE : COL_DESC, shown);
 	}

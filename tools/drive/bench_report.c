@@ -387,8 +387,14 @@ static BenchSchema *g_schema;
  * named on stderr where it is not. */
 static void load_one(const char *path)
 {
-	if (ndocs >= MAX_DOCS)
+	if (ndocs >= MAX_DOCS) {
+		static bool said;
+		if (!said)
+			fprintf(stderr, "%s: the records are over %d; it and those after "
+							"it are left out\n", path, MAX_DOCS);
+		said = true;
 		return;
+	}
 	Str text = { 0 };
 	if (!read_text(path, &text)) {
 		fprintf(stderr, "%s: cannot be read; left out\n", path);
@@ -600,6 +606,12 @@ static void group_series(void)
 			at                  = nseries++;
 			series_of[at].first = i;
 			series_of[at].n     = 0;
+		} else if (at < 0) {
+			static bool said;
+			if (!said)
+				fprintf(stderr, "%s: the series are over %d; it and those "
+								"after it are left out\n", s, MAX_SERIES);
+			said = true;
 		}
 		if (at >= 0)
 			series_of[at].n++;

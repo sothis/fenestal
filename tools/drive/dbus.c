@@ -962,40 +962,114 @@ bool dcur_dict_entry(DCur *d, char *key, size_t kn, char *sig, size_t sn,
 	return dcur_variant(d, sig, sn, val);
 }
 
-/* A value: `c` past it, for the dictionary's walk where nobody asked for
- * it. Only the types the portal's own `a{sv}` holds -- a string, an integer,
- * a boolean, a double, and a struct of two integers -- and false for one
- * that is an array or deeper. */
-bool dcur_skip_value(DCur *c, const char *sig)
+/* The alignment of the type `c` begins. */
+static size_t type_align(char c)
 {
-	switch (sig[0]) {
-	case 's':
-	case 'o': {
-		char tmp[1024];
-		return dcur_str(c, tmp, sizeof tmp);
+	switch (c) {
+	case 'n': case 'q':
+		return 2;
+	case 'i': case 'u': case 'b': case 'h': case 's': case 'o': case 'a':
+		return 4;
+	case 'x': case 't': case 'd': case '(': case '{':
+		return 8;
+	default:
+		return 1;
 	}
-	case 'u':
-	case 'i':
-	case 'b':
-	case 'h': {
-		uint32_t v;
-		return dcur_u32(c, &v);
+}
+
+/* The end of the one complete type at `sig`, or NULL where there is none. */
+static const char *type_end(const char *sig, int depth)
+{
+	if (depth > 32 || !*sig)
+		return NULL;
+	if (*sig == 'a')
+		return type_end(sig + 1, depth + 1);
+	if (*sig == '(' || *sig == '{') {
+		const char shut = *sig == '(' ? ')' : '}';
+		for (sig++; *sig != shut;)
+			if (!(sig = type_end(sig, depth + 1)))
+				return NULL;
+		return sig + 1;
 	}
-	case '(': {
-		int32_t a = 0, b = 0;
-		if (!dcur_align(c, 8) || !dcur_i32(c, &a))
-			return false;
-		if (sig[1] == 'i')
-			return dcur_i32(c, &b);
+	return strchr("ybnqiuxtdhsogv", *sig) ? sig + 1 : NULL;
+}
+
+static bool skip_type(DCur *c, const char *sig, int depth)
+{
+	if (depth > 32)
 		return false;
+	size_t fixed = 0;
+	switch (sig[0]) {
+	case 'y':
+		fixed = 1;
+		break;
+	case 'n': case 'q':
+		fixed = 2;
+		break;
+	case 'i': case 'u': case 'b': case 'h':
+		fixed = 4;
+		break;
+	case 'x': case 't': case 'd':
+		fixed = 8;
+		break;
+	case 's': case 'o': {
+		uint32_t len;
+		if (!dcur_u32(c, &len) || (size_t)(c->end - c->p) < (size_t)len + 1)
+			return false;
+		c->p += (size_t)len + 1;
+		return true;
 	}
-	case 'd': {
-		double v;
-		return dcur_double(c, &v);
+	case 'g': {
+		if (c->p == c->end)
+			return false;
+		const size_t len = (size_t)*c->p++;
+		if ((size_t)(c->end - c->p) < len + 1)
+			return false;
+		c->p += len + 1;
+		return true;
+	}
+	case 'v': {
+		char in[256];
+		if (!dcur_sig(c, in, sizeof in))
+			return false;
+		const char *e = type_end(in, 0);
+		return e && !*e && skip_type(c, in, depth + 1);
+	}
+	case 'a': {
+		/* The length counts from the first element, which is at its own
+		 * alignment, an empty array's too. */
+		uint32_t len;
+		if (!type_end(sig, 0) || !dcur_u32(c, &len) ||
+			!dcur_align(c, type_align(sig[1])) ||
+			(size_t)(c->end - c->p) < len)
+			return false;
+		c->p += len;
+		return true;
+	}
+	case '(': case '{': {
+		const char *e = type_end(sig, 0);
+		if (!e || !dcur_align(c, 8))
+			return false;
+		for (const char *m = sig + 1; m < e - 1; m = type_end(m, 0))
+			if (!skip_type(c, m, depth + 1))
+				return false;
+		return true;
 	}
 	default:
 		return false;
 	}
+	if (!dcur_align(c, fixed) || (size_t)(c->end - c->p) < fixed)
+		return false;
+	c->p += fixed;
+	return true;
+}
+
+/* A value of any type: `c` past it, for a dictionary's walk where nobody
+ * asked for it. */
+bool dcur_skip_value(DCur *c, const char *sig)
+{
+	const char *e = type_end(sig, 0);
+	return e && !*e && skip_type(c, sig, 0);
 }
 
 /* A string's bytes at `p`, which D-Bus writes as a length, the bytes and a
@@ -1024,7 +1098,7 @@ static bool dict_find(DCur *c, const char *key, char *out, size_t n,
 	if (!dcur_array(c, &d))
 		return false;
 	for (;;) {
-		char k[128], sig[8];
+		char k[128], sig[256];
 		DCur v;
 		if (d.p == d.end)
 			return false;

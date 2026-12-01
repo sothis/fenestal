@@ -811,8 +811,8 @@ static const char *const CALLERS[] = {
 	"tools/headercheck.c",
 };
 
-/* A source's text with its comments blanked and its literals kept: a slash-star
- * inside one is not a comment. */
+/* A source's text with its comments and its literals blanked: a slash-star
+ * inside a literal is not a comment, and a name inside one is not a call. */
 static char *code_of(const char *path)
 {
 	FILE *f = fopen(path, "rb");
@@ -854,7 +854,8 @@ static char *code_of(const char *path)
 					break;
 			}
 			if (j < n && p[j - 1] == c) {
-				buf_add(&out, p + i, j - i);
+				buf_addc(&out, c);
+				buf_addc(&out, c);
 				i = j;
 			} else {
 				buf_addc(&out, c);

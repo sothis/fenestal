@@ -32,6 +32,7 @@
  * its path, which is why no AddMatch is owed: the bus delivers it and this
  * reads the socket it is on.
  */
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -117,15 +118,22 @@ static void token_save(const char *file, const char *tok)
 	 * run, which is the thing this file exists to spare a person. */
 	char tmp[600];
 	snprintf(tmp, sizeof tmp, "%s.new", path);
-	FILE *f = fopen(tmp, "w");
+	/* 0600 and exclusively: the token is the admission to this desktop. One
+	 * left by a write that died is taken away first. */
+	(void)remove(tmp);
+	const int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	FILE     *f  = fd >= 0 ? fdopen(fd, "w") : NULL;
 	if (!f) {
+		if (fd >= 0)
+			close(fd);
 		fprintf(stderr, "portal: could not write %s\n", tmp);
 		return;
 	}
-	fprintf(f, "{\"restore_token\": \"%s\"}\n", tok);
-	fclose(f);
-	if (rename(tmp, path) != 0)
+	const bool wrote = fprintf(f, "{\"restore_token\": \"%s\"}\n", tok) > 0;
+	if (fclose(f) != 0 || !wrote || rename(tmp, path) != 0) {
+		fprintf(stderr, "portal: could not write %s\n", path);
 		remove(tmp);
+	}
 }
 
 /* A token unique to this process and a count: the portal keeps a Request at
