@@ -2629,6 +2629,22 @@ if(WIN32)
 endif()
 target_compile_options(fenestal_mcp PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 
+# ---- The checkout's own checks ----------------------------------------------
+# The layering and the tables no compiler compares (tools/check-layering.c,
+# tools/check-tables.c), built for the host that runs them: build.sh runs
+# them after a build that succeeds, from build/<tree>/<variant>/, where
+# three levels up is the tree's top. A cross tree builds no host tool, and
+# a Windows host falls back to the scripts.
+if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
+    foreach(_t layering tables)
+        add_executable(check_${_t} tools/check-${_t}.c)
+        set_target_properties(check_${_t} PROPERTIES OUTPUT_NAME
+                              check-${_t})
+        target_compile_options(check_${_t} PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+    endforeach()
+endif()
+
 # ---- The API reference's examples -----------------------------------------
 # examples/*.c, each a complete consumer of the installed headers,
 # built and linked in every tree and never run by the build: an example in

@@ -460,31 +460,42 @@ layering() {
     if [ "${FNL_NO_DIST:-}" = 1 ]; then
         return 0
     fi
-    if [ ! -f tools/check-layering.py ]; then
+    if [ ! -f tools/check-layering.py ] &&        [ ! -f tools/check-layering.c ]; then
         return 0
     fi
-    if ! command -v python3 >/dev/null 2>&1; then
-        echo "build.sh: no python3, so the layering went unchecked" >&2
+    # A checker built by one of the host's trees, else its script: the
+    # tools are built where they run, and a tree of another processor's
+    # binary cannot be run here.
+    checker() {
+        for b in build/*/release/"$1" build/*/gc/"$1" build/"$1"; do
+            if [ -x "$b" ]; then
+                "$b"
+                return $?
+            fi
+        done
+        if [ -f tools/"$1.py" ] && command -v python3 >/dev/null 2>&1; then
+            python3 tools/"$1.py"
+            return $?
+        fi
+        echo "build.sh: no $1 built and no python3: it went unchecked" >&2
         return 0
-    fi
-    python3 tools/check-layering.py
+    }
+    checker check-layering
     # The tables no compiler compares: keys, events, cursors, and the fields
     # of FnlDrawState against fnl_draw_state_eq(). Same terms as the layering.
-    if [ -f tools/check-tables.py ]; then
-        python3 tools/check-tables.py
-    fi
+    checker check-tables
     # The ABI dump against the headers (every public field and constant is
     # named there) and the version script against the API's names.
-    if [ -f tools/check-abidump.py ]; then
-        python3 tools/check-abidump.py
-    fi
-    if [ -f tools/check-version-map.py ]; then
-        python3 tools/check-version-map.py
-    fi
+    checker check-abidump
+    checker check-version-map
     # The API reference, build/api/index.html, made from the headers; it
     # fails on a function with no comment, no thread tag or no caller.
     if [ -f tools/mkapidoc.py ]; then
-        python3 tools/mkapidoc.py --quiet
+        if command -v python3 >/dev/null 2>&1; then
+            python3 tools/mkapidoc.py --quiet
+        else
+            echo "build.sh: no python3, so the API reference went unmade" >&2
+        fi
     fi
 }
 

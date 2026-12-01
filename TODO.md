@@ -408,8 +408,19 @@ without.
   GStreamer -- `--status` and the no-token refusal identical to
   screencast.py's). A recording cannot be checked on this desk yet: GNOME
   50's portal answers SelectSources `org.freedesktop.portal.Error.
-  InvalidArgument: Unavailable cursor mode 2`, portal.c's `--record` as well, so the composited capture wants asking after --
-  a defect to settle, not the port's.
+  InvalidArgument: Unavailable cursor mode 2`, portal.c's `--record` as
+  well, so the composited capture wants asking after -- a defect to
+  settle, not the port's.
+  Of the build's own Python, two checkers are C's: `tools/check-layering.c`
+  (the src/ layering by hand-matched identifiers, its table and its
+  failures byte for byte check-layering.py's) and `tools/check-tables.c`
+  (the keys, events, buttons, cursors and FnlDrawState fields, its summary
+  identical), both built by every host tree (not a cross one, and not a
+  Windows host, which keeps the scripts) and run by build.sh's `checker`,
+  which prefers a built tool to its script. Still Python's: check-abidump,
+  check-version-map (the declarator and readelf parsers), mkapidoc, mkdist,
+  mkkeysyms and the SDK/toolchain fetchers build.sh and CMake call at
+  configure time.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare
