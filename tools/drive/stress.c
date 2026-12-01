@@ -2267,7 +2267,7 @@ static void run_round(Env *e)
 		/* A Mac's program writes its log where it runs, and the checks
 		 * that read a line long after the start -- the faults' -- want
 		 * the copy here renewed while the round waits. */
-		if (e->bridge_set && e->remote_log[0]) {
+		if (e->remote_log[0]) {
 			struct pollfd pf = { pfd[0], POLLIN, 0 };
 			const int      pr = poll(&pf, 1, 200);
 			if (pr == 0) {

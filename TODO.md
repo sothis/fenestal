@@ -113,10 +113,13 @@ Each is written with its reproduction and wants the account that files it.
   `MT_DRAWABLES` at one and at three, and a presented-handler invitation in
   `present_settle()`'s place for acquiring ahead, each read by the bench's
   latch-to-screen row.
-- **The Pi's `tsan` round** fails on lavapipe's own race (the
-  `_mesa_hash_table_copy` one `tsan.supp` covers), which the ARM library has
-  no symbols for, so the existing key cannot match: a symbol source for it,
-  the distribution's debug info or a Mesa built for ARM with its own.
+- **The Pi's `tsan` round** has been known to fail on lavapipe's own race
+  (the `_mesa_hash_table_copy` one `tsan.supp` covers), which the ARM
+  library has no symbols for, so the existing key cannot match: a symbol
+  source for it, the distribution's debug info or a Mesa built for ARM with
+  its own. Run on 2026-12-01 (`x11-vulkan-bare@pi4`, tsan: 80 checks, none
+  failed, no ThreadSanitizer report), so the round is sound; the symbol
+  source is owed only if the race recurs.
 - **The copy path's 33 ms hiccup on schenker's eDP with the GTX 1050 Ti**:
   three or four runs in ten miss every vblank (p99 33.3 ms), the rest draw
   every frame in 16.7. Not the GPU clock, the ranking, a fixed hold, the
