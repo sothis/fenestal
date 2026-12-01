@@ -554,18 +554,10 @@ do not make yet.
   out.
 - **A ranking with a direct entry that has no figure** (2026-12-01, not run):
   the measured entries come first and the window goes to one.
-- **KMS: a move to a monitor that drops off the bus as it wakes comes back.**
-  `kms-vulkan-bare@black`'s second move to HDMI-A-1, some 18 s after the first
-  left that output dark, failed in three rounds of four (2026-12-01, f0c02a2):
-  the output is said to have left, RADV finds no plane and no modes for it, and
-  the window goes back with a warning ("would not show"). In the round that
-  passed the leave came 7 ms after the surface was made again; in the failed
-  ones it is logged before that. Fifteen moves after 5 to 90 s dark, with the
-  forced unplug of DP-1 and a GPU move between and without, all landed, some
-  with the connector reading disconnected beforehand. The window goes back as it
-  should, and a move asked for again works; the rebuild could wait the leave
-  out, as the rescan does (`KMS_AWAY_LIT_S`). Not told from the timing: what the
-  forced unplug adds.
+- **KMS: a move to a monitor that drops off the bus as it wakes** (2026-12-01):
+  waited out since (`output_dropped()`, DESIGN *KMS: no window server*) and not
+  run: `kms-vulkan-bare@black`, whose second move to HDMI-A-1 met it in three
+  rounds of four, and the fault site `kms-output-dropped` with two outputs.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on
   Vulkan (2026-12-01, not run): the history starts again (`frame_skip()`), and
   a swapchain made without the scaling chain leaves `present_scale` alone

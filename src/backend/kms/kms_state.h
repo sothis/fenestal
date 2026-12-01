@@ -201,6 +201,7 @@ struct BackendHostState {
 	 * -1 for none, and the window moves there when it is back. */
 	FnlAtomicU32 outputs_away;
 	double       away_until[KMS_MAX_OUTPUTS];
+	double       away_at[KMS_MAX_OUTPUTS]; /* when each last left, 0: never */
 	int          away_owed;
 	App         *away_owed_app;  /* the window that asked for it */
 	bool         away_said;
@@ -342,11 +343,15 @@ struct BackendState {
 	 * render thread writes the rest -- the last selection that showed, the
 	 * modes that would not, a bit each, and the outputs that would not --
 	 * and wakes the pump, which then goes back to the one that did
-	 * (sel_refused_seen()). One writer each. */
+	 * (sel_refused_seen()). One writer each, but for a mark the pump takes
+	 * back where the monitor had left (refused_clear()). */
 	FnlAtomicU32 sel_want;
 	FnlAtomicU32 sel_good;
 	FnlAtomicU32 modes_refused[KMS_MAX_OUTPUTS];
 	FnlAtomicU32 outputs_refused;
+	/* [main] How often the move asked for last has come back because its
+	 * monitor left as it was lit (KMS_DROP_TRIES). */
+	int          drop_tries;
 	/* [render] The output whose display the bridge holds (-1 for none yet),
 	 * the selection the display surface was last made for (-1), and the
 	 * presents there had been then: no present since, on two surfaces

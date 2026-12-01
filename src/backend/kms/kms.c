@@ -3459,19 +3459,30 @@ bool kms_display_hdr(App *a, unsigned *max_lum)
  * not show is marked by the render thread, which goes back to the last that
  * did and wakes the pump to say so. DESIGN *KMS: no window server*. */
 
-/* [render] One writer of each, so a load and a store are the update. */
+/* A bit set, or cleared, in a word the other thread does the other to: the
+ * render thread alone sets and the pump alone clears, so whichever finds the
+ * bit its way is the only one to change it, and an add of the bit carries
+ * nowhere. */
+static void refused_set(FnlAtomicU32 *m, int bit)
+{
+	if (!((fnl_atomic_load_u32(m) >> bit) & 1u))
+		(void)fnl_atomic_add_u32(m, 1u << bit);
+}
+
+static void refused_clear(FnlAtomicU32 *m, int bit)
+{
+	if ((fnl_atomic_load_u32(m) >> bit) & 1u)
+		(void)fnl_atomic_add_u32(m, 0u - (1u << bit));
+}
+
+/* [render] */
 void kms_sel_refused(App *a, int sel, bool whole)
 {
 	struct BackendState *p = a->backend_state;
-	if (whole) {
-		fnl_atomic_store_u32(&p->outputs_refused,
-							 fnl_atomic_load_u32(&p->outputs_refused) |
-								 1u << KMS_SEL_OUT(sel));
-	} else {
-		FnlAtomicU32 *m = &p->modes_refused[KMS_SEL_OUT(sel)];
-		fnl_atomic_store_u32(m,
-							 fnl_atomic_load_u32(m) | 1u << KMS_SEL_MODE(sel));
-	}
+	if (whole)
+		refused_set(&p->outputs_refused, KMS_SEL_OUT(sel));
+	else
+		refused_set(&p->modes_refused[KMS_SEL_OUT(sel)], KMS_SEL_MODE(sel));
 	loop_wake(&p->host->wake);
 }
 
@@ -3826,9 +3837,39 @@ static void sel_set(App *a, int sel)
 	pointer_moved(a);
 }
 
+static void outputs_rescan(App *a);
+static void output_pick(App *a, int o);
+
+/* How often a window goes back to an output whose monitor left as it was lit,
+ * for one move: a monitor that goes on leaving is one that will not show. */
+#define KMS_DROP_TRIES 2
+
+/* Whether the output at `o`, whose selection would not show, has a monitor that
+ * left the bus as it was lit -- a sleeping one does as it wakes, with no mode
+ * for the driver meanwhile -- rather than one that refuses the mode. Read
+ * afresh: the uevent may be behind the render thread's answer. */
+static bool output_dropped(App *a, int o)
+{
+	struct BackendHostState *hs = app_backend_host(a);
+	if (FNL_FAULT("kms-output-dropped"))
+		return true;
+	if (!((fnl_atomic_load_u32(&hs->outputs_away) >> o) & 1u))
+		outputs_rescan(a);
+	return ((fnl_atomic_load_u32(&hs->outputs_away) >> o) & 1u) ||
+		   (hs->away_at[o] > 0.0 &&
+			now_seconds() - hs->away_at[o] < KMS_AWAY_LIT_S &&
+			!((fnl_atomic_load_u32(&hs->outputs_gone) >> o) & 1u));
+}
+
 /* After a wake: the selection handed over would not show, and the render
  * thread has gone back to the last that did. Nothing is asked of it again;
- * the size is published to match what it already shows. */
+ * the size is published to match what it already shows.
+ *
+ * Where it was a move to another output whose monitor left as it was lit, what
+ * would not show is not the mode's fault: the marks are taken back, or the
+ * window would keep off that mode for its life, and the move is owed until the
+ * monitor is back (outputs_rescan()) -- or made again at once where it has
+ * come back already. */
 static void sel_refused_seen(App *a)
 {
 	struct BackendState *p = a->backend_state;
@@ -3837,20 +3878,49 @@ static void sel_refused_seen(App *a)
 	if (!kms_sel_is_refused(p, now))
 		return;
 	const int was = p->out_cur, was_w = p->mode_w, was_h = p->mode_h;
-	mode_adopt(p, (int)fnl_atomic_load_u32(&p->sel_good));
+	const int good = (int)fnl_atomic_load_u32(&p->sel_good);
+	const bool dropped = KMS_SEL_OUT(good) != was &&
+						 p->drop_tries < KMS_DROP_TRIES &&
+						 output_dropped(a, was);
+	/* The rescan may have moved the window itself. */
+	if (p->out_cur != was)
+		return;
+	mode_adopt(p, good);
 	fnl_atomic_store_u32(&p->sel_want, fnl_atomic_load_u32(&p->sel_good));
 	outputs_hold(hs, was, p->out_cur);
 	if (p->out_cur != was)
 		cursor_moved(a);
 	p->ptr_x = clampd(p->ptr_x, 0.0, p->mode_w - 1.0);
 	p->ptr_y = clampd(p->ptr_y, 0.0, p->mode_h - 1.0);
-	fnl_log(FNL_LOG_WARN,
-			"KMS: %s would not show %dx%d; back to %s at "
-			"%dx%d",
-			hs->outputs[was].name, was_w, was_h, hs->outputs[p->out_cur].name,
-			p->mode_w, p->mode_h);
+	if (dropped)
+		fnl_log(FNL_LOG_INFO,
+				"KMS: %s left as it was lit; the window waits for it on %s at "
+				"%dx%d",
+				hs->outputs[was].name, hs->outputs[p->out_cur].name, p->mode_w,
+				p->mode_h);
+	else
+		fnl_log(FNL_LOG_WARN,
+				"KMS: %s would not show %dx%d; back to %s at "
+				"%dx%d",
+				hs->outputs[was].name, was_w, was_h,
+				hs->outputs[p->out_cur].name, p->mode_w, p->mode_h);
 	publish_mode(a);
 	pointer_moved(a);
+	if (!dropped)
+		return;
+	/* After sel_want, which no longer names them: cleared first, the render
+	 * thread would go back to what it has just left. */
+	p->drop_tries++;
+	refused_clear(&p->outputs_refused, KMS_SEL_OUT(now));
+	refused_clear(&p->modes_refused[KMS_SEL_OUT(now)], KMS_SEL_MODE(now));
+	if (!((fnl_atomic_load_u32(&hs->outputs_away) >> was) & 1u)) {
+		if (!((fnl_atomic_load_u32(&hs->outputs_gone) >> was) & 1u))
+			output_pick(a, was);
+	} else if (hs->away_owed < 0) {
+		/* Not over another window's. */
+		hs->away_owed     = was;
+		hs->away_owed_app = a;
+	}
 }
 
 /* The mode of this size on the output the window is on, the refresh
@@ -3937,6 +4007,7 @@ static void kms_set_output(App *a, const char *name)
 		 * owed window's to lose, whichever window asked. */
 		p->host->away_owed     = -1;
 		p->host->away_owed_app = NULL;
+		p->drop_tries          = 0;
 		if ((fnl_atomic_load_u32(&p->host->outputs_away) >> o) & 1u) {
 			p->host->away_owed     = o;
 			p->host->away_owed_app = a;
@@ -4215,6 +4286,7 @@ static void outputs_rescan(App *a)
 		if (live >= 0 && !on) {
 			if (!((away >> live) & 1u)) {
 				away |= 1u << live;
+				hs->away_at[live] = now_seconds();
 				hs->away_until[live] =
 					now_seconds() +
 					(output_lit(a, live) ? KMS_AWAY_LIT_S : KMS_AWAY_S);

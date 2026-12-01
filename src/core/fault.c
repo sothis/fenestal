@@ -64,6 +64,7 @@ static const char *const SITES[] = {
 	"kms-no-display",       /* acquire_display: the copy path instead */
 	"kms-no-headless",      /* copy_surface: images of the renderer's own */
 	"kms-mode-refused",     /* a mode switched to will not show */
+	"kms-output-dropped",   /* output_dropped: the monitor left as it was lit */
 	"kms-swapchain-refused", /* create_swapchain: a display mode's refused */
 	"atlas-out-of-vram",    /* build_atlas: the atlas in system memory */
 	"stale-swapchain",      /* swap_stale_note: the window's size nudged */

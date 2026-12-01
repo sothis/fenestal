@@ -63,6 +63,9 @@ promised: from 1.0, only additions within a major release.
 - **A second window opens after a move to another GPU** of the same renderer.
   `fnl_window_create()` was refused from such a move on, for as long as the
   program ran: on Linux, every move.
+- **On KMS a move to a monitor that leaves the bus as it wakes is made once it
+  is back**, where the window went back with a warning and kept off that
+  monitor's mode from then on.
 - **On KMS a paste is what any window of the program copied last**, where it
   was what the window that asked for it had.
 - **The GPU list's entries with no figure come after every measured one**, and

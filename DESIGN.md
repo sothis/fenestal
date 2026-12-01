@@ -9732,10 +9732,19 @@ plain retry, since there is nothing to go back to. The render thread marks the
 mode, or the whole output, refused, makes the last selection that showed
 instead, and wakes the pump, which adopts that one, warns once and
 publishes it; a refused mode or output leaves its list and is not chosen
-again for the window's life. `FNL_FAULT=kms-mode-refused` forces it,
-and `kms-swapchain-refused` the swapchain's refusal: on schenker's HDMI
-output (2026-10-18, `asan`), a mode and then the panel, each refused
-twice and given up, the window back at 3840x2160 on HDMI.
+again for the window's life. Unless the monitor had left the bus as it was lit,
+which one waking from a dark output does, with no mode for the driver meanwhile:
+a move there that came back for that is no refusal (`output_dropped()`, which
+reads the connectors again), the mark is taken back, and the move is owed until
+the monitor is there (`outputs_rescan()`, as one asked for while it is away), or
+made again at once where it is back already -- twice a move asked for
+(`KMS_DROP_TRIES`), and then it is refused. Met on `black` (2026-12-01): a move
+back to HDMI-A-1 some 18 s after it went dark, three rounds of four, RADV
+listing no mode where the leave came ahead of the new surface.
+`FNL_FAULT=kms-mode-refused` forces a refusal, `kms-output-dropped` that the
+monitor left, and `kms-swapchain-refused` the swapchain's refusal: on schenker's
+HDMI output (2026-10-18, `asan`), a mode and then the panel, each refused twice
+and given up, the window back at 3840x2160 on HDMI.
 
 **Monitors come and go.** The kernel says a connector changed with a
 uevent, `HOTPLUG=1` from the card's DRM device, on the netlink group udev
@@ -12038,6 +12047,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | KMS with no device for the display | `FNL_FAULT=kms-no-display` | `KMS: FNL_FAULT: no device takes …; drawing offscreen and copying each frame onto …`, and the copy path on a device that has a display |
 | KMS's copy path with no headless surface | `FNL_FAULT=kms-no-display,kms-no-headless` | `KMS: no headless surface for the GPU that will draw; it draws into images of its own`, and the frames by the copy path from the renderer's own images, as NVIDIA's own driver has them without the fault. Run under the fault on both laptops (gc, nouveau): Intel's, NVK and llvmpipe, each move |
 | KMS with a mode or an output that will not show | `FNL_FAULT=kms-mode-refused`, and a mode or an output picked from the titlebar's lists | `KMS: … would not show WxH; back to … at WxH`, the lists' marks and the boxes back on what was, frames resume; on both paths |
+| KMS with an output whose monitor leaves as it is lit | `FNL_FAULT=kms-mode-refused,kms-output-dropped`, and an output picked from the titlebar's list | `KMS: … left as it was lit; the window waits for it on …` and the move made again, twice, then `would not show`; frames throughout |
 | KMS with a display mode whose swapchain the kernel refuses | `FNL_FAULT=kms-swapchain-refused`, and a mode or an output picked from the titlebar's lists | `the display refused a swapchain on its mode` twice, then `KMS: … would not show WxH; back to …`, frames resume; display path only |
 | X11's sync value released at the flush, not when Present shows the frame | `FNL_FAULT=x11-sync-at-swap`, `x11-vulkan` in a Debug tree, the border dragged | the drag as before the hold: `pace_sweep.c --border` falls, frames with tens of ms of `other` |
 | no refresh rate known on X11 | `FNL_FAULT=x11-refresh`, a Debug tree, `FNL_BACKEND=x11` | every monitor's rate 0, read as unknown: the frames paced by the measured period alone |
