@@ -553,9 +553,10 @@ do not make yet.
   and a notched wheel, on GNOME and weston -- whole notches in, whole notches
   out.
 - **The KMS exit, two windows' clipboard, and a ranking with a gap in it**
-  (2026-12-01, not run): a console round on black that closes on the display
-  path, its kernel log clean of `remove_fb`; a copy in one window pasted in
-  another, on KMS; and a ranking with a direct entry that has no figure.
+  (2026-12-01): a console round on black that closes on the display path, its
+  kernel log clean of `remove_fb` (run on schenker's i915, which has no such
+  warning: DESIGN); and not run anywhere, a copy in one window pasted in
+  another, on KMS, and a ranking with a direct entry that has no figure.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on
   Vulkan (2026-12-01, not run): the history starts again (`frame_skip()`), and
   a swapchain made without the scaling chain leaves `present_scale` alone

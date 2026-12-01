@@ -10104,7 +10104,12 @@ an unbound one does). At the last window's exit, where the open found a
 framebuffer and a mode on that CRTC, the console is set back in that frame's
 place (`crtc_restorable()`, *Opening a window*), ahead of the driver's removal,
 and asked for again at the window's close, which finds it done unless the driver
-has flipped a frame since (not yet run). The backend's own pair is held to
+has flipped a frame since. On schenker's eDP (i915, Mesa 26.3.1, kernel 7.3.5,
+2026-12-01), the atomic commits read by `drm.debug=0x10` through nine exits: the
+three before this set the panel's plane to no framebuffer and the console came
+back 83 to 116 ms after the last flip, and the six after it went from the last
+frame to the console's in 3 to 4 ms, with no flip of the driver's later. Not yet
+run on amdgpu, whose `WARNING` it is for. The backend's own pair is held to
 the same rule: a change of size makes the new pair first and frees the old once
 the new is on the plane (`scan_old`), and at the last window's close every CRTC
 the open found lit is set back to what it showed then (`crtcs_save()`,
