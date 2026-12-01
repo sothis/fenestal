@@ -121,6 +121,10 @@ static bool run_capture(char *const argv[], const char *input,
 		if (write(in, input, n) != (ssize_t)n) {
 			close(in);
 			unlink(tmp);
+			close(outp[0]);
+			close(outp[1]);
+			close(errp[0]);
+			close(errp[1]);
 			return false;
 		}
 		lseek(in, 0, SEEK_SET);
@@ -131,6 +135,10 @@ static bool run_capture(char *const argv[], const char *input,
 			close(in);
 			unlink(tmp);
 		}
+		close(outp[0]);
+		close(outp[1]);
+		close(errp[0]);
+		close(errp[1]);
 		return false;
 	}
 	if (pid == 0) {

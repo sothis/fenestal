@@ -1003,6 +1003,22 @@ static NSString *answer(NSArray<NSString *> *a)
 	 * is withheld and a picture is the wallpaper, and neither says so. */
 	if ([v isEqualToString:@"screen"])
 		return CGPreflightScreenCaptureAccess() ? @"ok 1" : @"ok 0";
+	/* What --setup raises: whichever grant is missing gets the system's
+	 * own dialog, which only a hand on the Mac can answer. The verdicts
+	 * are as they stand; a grant answered after this is read by the next
+	 * --status. */
+	if ([v isEqualToString:@"grant"]) {
+		int trusted = AXIsProcessTrusted() ? 1 : 0;
+		if (!trusted) {
+			AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)
+				 @{ (__bridge id)kAXTrustedCheckOptionPrompt : @YES });
+			trusted = AXIsProcessTrusted() ? 1 : 0;
+		}
+		int screen = CGPreflightScreenCaptureAccess() ? 1 : 0;
+		if (!screen)
+			screen = CGRequestScreenCaptureAccess() ? 1 : 0;
+		return [NSString stringWithFormat:@"ok %d %d", trusted, screen];
+	}
 	/* Whether the board is an ISO one, which the library asks the same way
 	 * (iso_board() in cocoa.m) and answers by swapping two key codes: so
 	 * the harness swaps them too, to type the key it means. */

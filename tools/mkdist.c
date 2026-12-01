@@ -78,7 +78,10 @@ static void root_of(const char *argv0)
 	snprintf(root, sizeof root, "%s", self);
 }
 
-static void die(const char *fmt, ...)
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
+static _Noreturn void die(const char *fmt, ...)
 {
 	va_list ap;
 	va_start(ap, fmt);
@@ -88,6 +91,9 @@ static void die(const char *fmt, ...)
 	exit(1);
 }
 
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
 static void say(const char *fmt, ...)
 {
 	va_list ap;
@@ -107,6 +113,11 @@ typedef struct {
 
 static void buf_add(Buf *b, const char *s, size_t n)
 {
+	/* No single append is more than half the address space's count: a
+	 * length that says it is one is one the caller could not have meant,
+	 * and the sum below would wrap before the buffer grew. */
+	if (n > SIZE_MAX / 2)
+		die("out of memory\n");
 	if (b->n + n + 1 > b->cap) {
 		size_t cap = b->cap ? b->cap : 4096;
 		while (cap < b->n + n + 1)
@@ -1080,8 +1091,7 @@ static char *licence_lines(const char *text, size_t n, size_t *outn)
 
 /* The two syntaxes the licence lines open with: a C block, or '# ' lines
  * after a shebang. */
-static char *licence_block(const char *orig, size_t on, bool c_syntax,
-						   size_t *outn)
+static char *licence_block(const char *orig, size_t on, bool c_syntax)
 {
 	size_t ln = 0;
 	char  *lines = licence_lines(orig, on, &ln);
@@ -1108,7 +1118,9 @@ static char *licence_block(const char *orig, size_t on, bool c_syntax,
 	if (c_syntax)
 		buf_adds(&block, " */\n");
 	free(lines);
-	*outn = block.n;
+	/* Returned NUL-terminated and measured by its caller: a length
+	 * written through a pointer is one -fanalyzer cannot carry from here
+	 * to the buf_add that takes it. */
 	if (!block.p)
 		block.p = strdup("");
 	return block.p;
@@ -1206,17 +1218,19 @@ static char *strip_file(const char *rel, const char *data, size_t dn,
 		free(out2);
 	}
 	/* The licence lines back on top, after a shebang. */
-	size_t ln = 0;
-	char  *block = licence_block(data, dn, st == ST_C, &ln);
+	char        *block = licence_block(data, dn, st == ST_C);
+	const size_t ln    = block ? strlen(block) : 0;
 	if (block) {
 		Buf rec = { 0 };
 		if (tn >= 2 && out[0] == '#' && out[1] == '!') {
-			const char *nl = memchr(out, '\n', tn);
-			if (nl) {
-				buf_add(&rec, out, (size_t)(nl - out) + 1);
+			size_t head = 0;
+			while (head < tn && out[head] != '\n')
+				head++;
+			if (head < tn) {
+				head++;         /* the shebang's own newline stays with it */
+				buf_add(&rec, out, head);
 				buf_add(&rec, block, ln);
-				buf_add(&rec, nl + 1,
-						tn - (size_t)(nl - out) - 1);
+				buf_add(&rec, out + head, tn - head);
 			} else {
 				buf_add(&rec, out, tn);
 				buf_addc(&rec, '\n');
@@ -1315,30 +1329,30 @@ static const char *const NEEDED[] = {
 };
 #define NEEDED_N (sizeof NEEDED / sizeof NEEDED[0])
 
-/* fnmatch's * and ? and [seq], which the top-level globs use. */
+/* fnmatch's * and ? and [seq], which the top-level globs use. A star's
+ * retry is carried in `star` and `mark` rather than by calling back in,
+ * which is the same match without a recursion. */
 static bool fnmatch_one(const char *p, const char *s)
 {
+	const char *star = NULL, *mark = NULL;
 	for (;;) {
+		bool ok;
 		if (*p == '*') {
 			while (*p == '*')
 				p++;
 			if (!*p)
 				return true;
-			for (const char *t = s;; t++) {
-				if (fnmatch_one(p, t))
-					return true;
-				if (!*t)
-					return false;
-			}
-		}
-		if (*p == '?') {
-			if (!*s)
-				return false;
-			p++;
-			s++;
+			star = p;
+			mark = s;
 			continue;
 		}
-		if (*p == '[') {
+		if (*p == '?') {
+			ok = *s != '\0';
+			if (ok) {
+				p++;
+				s++;
+			}
+		} else if (*p == '[') {
 			const char *q = p + 1;
 			bool        neg = false;
 			if (*q == '!') {
@@ -1366,23 +1380,29 @@ static bool fnmatch_one(const char *p, const char *s)
 					q++;
 				}
 			}
-			if (*q != ']')
-				return false;
-			if (hit == neg)
-				return false;
-			q++;
-			if (!*s)
-				return false;
-			p = q;
+			ok = *q == ']' && hit != neg && *s != '\0';
+			if (ok) {
+				p = q + 1;
+				s++;
+			}
+		} else if (*p == *s) {
+			if (!*p)
+				return true;
+			p++;
 			s++;
+			ok = true;
+		} else {
+			ok = false;
+		}
+		if (ok)
+			continue;
+		if (star && *mark) {
+			mark++;
+			p = star;
+			s = mark;
 			continue;
 		}
-		if (*p != *s)
-			return false;
-		if (!*p)
-			return true;
-		p++;
-		s++;
+		return false;
 	}
 }
 
@@ -1446,7 +1466,9 @@ static int ent_cmp(const void *a, const void *b)
 
 static void ents_sort(Ents *es)
 {
-	qsort(es->e, (size_t)es->n, sizeof es->e[0], ent_cmp);
+	/* qsort needs an array, and an empty set has none. */
+	if (es->n > 1)
+		qsort(es->e, (size_t)es->n, sizeof es->e[0], ent_cmp);
 	/* `sorted(set(...))`: one of each. */
 	int w = 0;
 	for (int i = 0; i < es->n; i++) {

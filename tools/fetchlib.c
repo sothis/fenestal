@@ -7,6 +7,17 @@
  */
 #include "fetchlib.h"
 
+#if defined(_WIN32)
+/* A Windows round drives its own window and reaches no other machine: the
+ * fetchers -- subprocesses, archives and POSIX paths -- are the build's
+ * tools alone, and only the one bare.c names is answered here. */
+bool fetch_download(const char *url, const char *path)
+{
+	(void)url;
+	(void)path;
+	return false;
+}
+#else
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -915,7 +926,12 @@ char *fetch_relpath(const char *base, const char *path)
 static bool copy_meta(const char *dst, const struct stat *st)
 {
 	chmod(dst, st->st_mode & 07777);
+	/* Darwin names a timestamp for its spec struct. */
+#if defined(__APPLE__)
+	struct timespec ts[2] = { st->st_atimespec, st->st_mtimespec };
+#else
 	struct timespec ts[2] = { st->st_atim, st->st_mtim };
+#endif
 	utimensat(AT_FDCWD, dst, ts, 0);
 	return true;
 }
@@ -993,3 +1009,4 @@ bool fetch_copytree(const char *src, const char *dst)
 	return fetch_copy(src, dst);
 }
 
+#endif /* !_WIN32 */

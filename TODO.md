@@ -97,13 +97,6 @@ Each is written with its reproduction and wants the account that files it.
   `controls`, stepped down to the floor, with the output box's first and
   last widths found; and the corner carried to the window's own left edge
   on an environment with a window manager, for `FLOOR_W`.
-- **A native Windows `abidump` for the Direct3D 12 baselines.** The sweep's
-  Windows trees are cross builds, which skip the layout dump, so
-  `tools/abi/fenestal-1-d3d12*.abi` is checked only by a native build's
-  `abidump`; CI's macOS job is native and checks the Metal sets, but no job
-  on a Windows host does. The laptop can, through its agent
-  (`round --stage` carries the tree). The same run reads the baseline's
-  first diff once, which `docs/api-1.0-plan.md` §7 asks for.
 - **Wayland's wheel rule** (`ptr_axis_discrete()`: a notch's count less the
   smooth parts already delivered, so a smooth-only wheel scrolls and a hi-res
   one is not counted twice): the testbed's `EV scroll` echo against a hi-res
@@ -395,10 +388,20 @@ without.
   spawned and left, the logs read over plain ssh a connection at a time
   across the sleep, `powercfg /requests` read for SYSTEM and DISPLAY, the
   window and the screens looked at after the wake). Both build clean in
-  every tree and their no-laptop and not-Windows paths are checked, but
-  NOTHING has been run on a laptop with them: schenker was up in Linux
-  while they were written. Owed: a Windows boot of schenker, a native-run
-  beside native_run.c's and a native-nap beside native_nap.c's. And
+  every tree and their no-laptop and not-Windows paths are checked; run
+  on schenker booted into Windows (2026-12-01): `native-run` carried a
+  cross-built `abidump.exe` over and relayed its dump (the Direct3D 12
+  baselines' proof, DESIGN *The ABI against a baseline*), and
+  `native-nap` suspended the laptop with a testbed drawing, saw it woken
+  by nap's own timer 45.0 s later, the frame lines continuing past the
+  wake -- under a `native-nap` built with ASan, which found a
+  heap-use-after-free in its log reading (the tail's lines pointed into a
+  buffer it had freed) and is fixed. Owed: its post-wake window check read
+  "the window is gone" while the log's frame lines went on to the moment
+  it ran -- the check starts a fresh agent, which ends and reruns the
+  task, and the spawned testbed may go with that task's tree, where the
+  Python-era runs on the first laptop found the window there. The check
+  wants the window asked of without restarting the task. And
   tools/drive's last two operational scripts are C's: `power` (`power.c`:
   where, boot, learn and wake -- efibootmgr's next boot from the key,
   `{fwbootmgr} bootsequence` from Windows, a plain restart out of macOS,
@@ -486,18 +489,21 @@ without.
   gone with the Python. The peer's uncommitted FreeBSD changes to those
   four scripts, superseded by the C harness, are kept as a patch under
   ~/.local/state/fenestal/retired-python/.
-  Owed, from that: a checker round on the Mac to prove the staged loader
-  and layer (and the "the layer was asked for and loaded" check the
-  Python start() made has no C twin yet); the Mac's `--status`/`--setup`
-  (which grants the agent holds, and raising Accessibility's dialog),
-  which were mac_driver.py's, are a hand in System Settings now. Python
+  A checker round on the Mac now proves the staged loader and layer: the
+  `macos-vulkan-native` `gc` round on schenker-mac, 2026-12-01, 80 checks
+  none failed, "the validation layer is in the program" among them, with
+  Khronos' loader and layer from `vulkan_macos --build` beside the program.
+  The Mac's `--status`/`--setup` are C's too (`agent.c`'s mac_grants):
+  `round --status schenker-mac` reads both grants, `--setup` raises the
+  dialogs for a missing one and writes the machine into mac-hosts. Python
   is run nowhere any more either: bare.c's debug-info pass is a staged C
   helper (tools/drive/buildids.c, `build-ids`, which reads the machines'
   manifests and ELF build ids and whether each one's info is there) and a
   host-side download through fetchlib into /usr/lib/debug; its check-mode
-  lines are the old script's byte for byte on this desktop, and the
-  staging and the run are exercised by `round --status json@localhost`.
-  Owed: the fetch half under `--setup` (needs root's mv on a machine). CI
+  lines are the old script's byte for byte on this desktop, the staging
+  and the run are exercised by `round --status json@localhost`, and the
+  fetch half by `round --setup pi4`, which found Arch's debuginfod serves
+  no Arch Linux ARM build (DESIGN *A driver's frames*). CI
   packs Windows bundles with `zip`, finds the Mac's SDK with sed over its
   SDKSettings.json, and installs no python3. mkdist's Python syntax check
   stays for a tree that has one again.

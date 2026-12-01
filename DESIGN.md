@@ -941,7 +941,13 @@ one: a cross build cannot run the dump):
   `tools/abi/types.c` pins every field's type and every function's prototype
   as `_Generic` assertions in the headers' C11 compile. The baseline is named
   for the major (`fenestal-<major>*`), and configure says so when there is
-  none.
+  none. A cross tree cannot run the dump, so the Windows layout's proof is a
+  dump built by the win64 tree's own compiler and run on the laptop: on
+  schenker, 2026-12-01, it differed from the native dump in the Direct3D 12
+  interop structs alone -- the ones the linux build has no renderer for --
+  and `check.cmake` passed it against `fenestal-1-d3d12-vulkan.abi`, the one
+  line it had more being `FNL_TITLEBAR_FPS`, a constant added since the
+  baseline and allowed as an addition.
 - **The export list.** The archive's globals and the DLL's exports are the
   `FNL_API` prototypes, read out of the headers; the shared object's symbols
   are versioned by the release that added them -- `FENESTAL_1_0` for 1.0's,
@@ -11422,7 +11428,12 @@ race.
 
 The same holds for the Vulkan layers, and `--setup` fetches theirs too:
 libgallium, the library every gallium driver is (iris, llvmpipe), and each
-explicit layer's library. The first KMS rounds under ThreadSanitizer on
+explicit layer's library. Arch's server holds x86-64 builds alone: the Pi 4
+(Arch Linux ARM) has none of its own drivers there, and `--setup pi4`
+(2026-12-01) read a 404 for every build id it asked -- libEGL_mesa,
+libgallium, libvulkan_broadcom, libvulkan_lvp and the validation layer --
+so its checkers' driver frames stay unnamed, as there is no ARM debuginfod
+for the distribution to fetch from. The first KMS rounds under ThreadSanitizer on
 schenker's GTX 1050 Ti on nouveau (Mesa 26.2.5, 2026-10-26) failed on a handful
 of reports, every frame between TSan's and our Vulkan entry point Mesa's, LLVM's
 or the validation layer's: NVK's descriptor table under its own lock, lavapipe's

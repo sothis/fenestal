@@ -75,8 +75,13 @@ static bool run_capture(char *const argv[], double timeout, Buf *out,
 		return false;
 	}
 	const pid_t pid = fork();
-	if (pid < 0)
+	if (pid < 0) {
+		close(outp[0]);
+		close(outp[1]);
+		close(errp[0]);
+		close(errp[1]);
 		return false;
+	}
 	if (pid == 0) {
 		int devnull = open("/dev/null", O_RDONLY);
 		if (devnull >= 0)

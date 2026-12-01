@@ -60,6 +60,9 @@ static void root_of(const char *argv0)
 
 /* Python's SystemExit message: printed whole, as it carries its own
  * "mkkeysyms: " prefix, and exit 1. */
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
 static void fatal(const char *fmt, ...)
 {
 	va_list ap;

@@ -163,6 +163,7 @@ typedef struct {
 	int  code;
 	DMsg msg;
 	bool had_body;
+	char error[288];
 } Answer;
 
 static bool request(Dbus *b, Answer *a, double timeout, const char *token,
@@ -184,6 +185,7 @@ static bool request(Dbus *b, Answer *a, double timeout, const char *token,
 	const uint32_t serial = dbus_last_serial(b);
 	a->code     = -1;
 	a->had_body = false;
+	a->error[0] = '\0';
 	memset(&a->msg, 0, sizeof a->msg);
 	/* Time since the start, not a wall-clock deadline: the message's own
 	 * timestamp is monotonic, and a clock set during the wait would make
@@ -205,9 +207,11 @@ static bool request(Dbus *b, Answer *a, double timeout, const char *token,
 			DCur c;
 			dcur_body(&c, &m);
 			(void)dcur_str(&c, detail, sizeof detail);
-			fprintf(stderr, "portal: %s refused: %s%s%s\n", member,
-					m.error ? m.error : "an error",
-					detail[0] ? ": " : "", detail);
+			snprintf(a->error, sizeof a->error, "%s%s%s",
+					 m.error ? m.error : "an error",
+					 detail[0] ? ": " : "", detail);
+			fprintf(stderr, "portal: %s refused: %s\n", member,
+					a->error);
 			a->code = 1;
 			dbus_msg_free(&m);
 			return true;
@@ -832,7 +836,8 @@ static int do_record(double seconds, const char *dest)
 	DBuf sc = { 0 };
 	dbuf_obj(&sc, sess);
 	size_t d = dbuf_dict_open(&sc);
-	const uint32_t source = 1, cursor = 2, persist = 2;
+	const uint32_t source = 1, persist = 2;
+	uint32_t       cursor = 2;
 	dbuf_dict_entry(&sc, "types", 'u', &source);
 	dbuf_dict_entry(&sc, "multiple", 'b', &(int){ 1 });
 	dbuf_dict_entry(&sc, "cursor_mode", 'u', &cursor);
@@ -842,9 +847,32 @@ static int do_record(double seconds, const char *dest)
 	token_make(tok, sizeof tok, "csel");
 	dbuf_dict_entry(&sc, "handle_token", 's', tok);
 	dbuf_dict_close(&sc, d);
-	if (!request(b, &a, 20.0, tok, PORTAL_BUS, IF_SC, "SelectSources",
-				 "oa{sv}", &sc) ||
-		a.code != 0) {
+	bool sel_ok = request(b, &a, 20.0, tok, PORTAL_BUS, IF_SC,
+						  "SelectSources", "oa{sv}", &sc);
+	bool retried = false;
+	if (sel_ok && a.code != 0 && strstr(a.error, "cursor mode")) {
+		/* An embedded cursor this portal does not offer: ask for no
+		 * cursor, which every version of it takes. */
+		dbus_msg_free(&a.msg);
+		dbuf_free(&sc);
+		retried = true;
+		cursor  = 1;
+		sc      = (DBuf){ 0 };
+		dbuf_obj(&sc, sess);
+		d = dbuf_dict_open(&sc);
+		dbuf_dict_entry(&sc, "types", 'u', &source);
+		dbuf_dict_entry(&sc, "multiple", 'b', &(int){ 1 });
+		dbuf_dict_entry(&sc, "cursor_mode", 'u', &cursor);
+		dbuf_dict_entry(&sc, "persist_mode", 'u', &persist);
+		if (have)
+			dbuf_dict_entry(&sc, "restore_token", 's', saved);
+		token_make(tok, sizeof tok, "csel");
+		dbuf_dict_entry(&sc, "handle_token", 's', tok);
+		dbuf_dict_close(&sc, d);
+		sel_ok = request(b, &a, 20.0, tok, PORTAL_BUS, IF_SC,
+						 "SelectSources", "oa{sv}", &sc);
+	}
+	if (!sel_ok || a.code != 0) {
 		dbus_msg_free(&a.msg);
 		dbuf_free(&sc);
 		dbus_close(b);
@@ -853,6 +881,9 @@ static int do_record(double seconds, const char *dest)
 	}
 	dbuf_free(&sc);
 	dbus_msg_free(&a.msg);
+	if (retried)
+		fprintf(stderr, "portal: this portal refuses an embedded "
+						"cursor; the picture has none\n");
 
 	/* Start: the session, an empty parent window, then the options. */
 	DBuf st = { 0 };

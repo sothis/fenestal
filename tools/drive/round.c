@@ -1007,6 +1007,16 @@ static int gpus_get(Port *p, Gpu *out, int max)
 	return n;
 }
 
+/* The renderer in use, as fnl_state's "renderer" names it ("Vulkan",
+ * "Metal"): what tells a move to another renderer's GPU from a move between
+ * one renderer's, where the two may list one device by the same name. */
+static bool renderer_is(const char *want)
+{
+	State s;
+	state_read(&s, state_json());
+	return !strcmp(s.renderer, want);
+}
+
 static bool gpu_is(const char *name)
 {
 	State s;
@@ -1080,6 +1090,16 @@ static void section_gpus(Port *p, const char *variant)
 		check("another GPU to move to", true, "one listed");
 		return;
 	}
+	/* The renderer the window opened on, and whether the two entries name
+	 * one device: the Mac's Vulkan and Metal list the same Intel GPU, and
+	 * a name asks for the first match. */
+	char opened[32] = "";
+	{
+		State st;
+		state_read(&st, state_json());
+		snprintf(opened, sizeof opened, "%s", st.renderer);
+	}
+	const bool twins = !strcmp(g[home].name, g[other].name);
 	Ctl c[CTL_MAX];
 	int cn = controls_get(p, c, CTL_MAX);
 	const Ctl *box = ctl_by_name(c, cn, "gpu");
@@ -1100,7 +1120,7 @@ static void section_gpus(Port *p, const char *variant)
 	const double end = now_s() + 60.0 * patience();
 	bool         moved = false;
 	while (now_s() < end && !moved) {
-		moved = gpu_is(g[other].name);
+		moved = twins ? !renderer_is(opened) : gpu_is(g[other].name);
 		if (!moved)
 			sleep_s(0.1);
 	}
@@ -1114,12 +1134,32 @@ static void section_gpus(Port *p, const char *variant)
 	 * before the move is another GPU after it, and the tool takes part of a
 	 * name anyway. */
 	char args[256];
-	snprintf(args, sizeof args, "{\"gpu\":\"%.200s\"}", g[home].name);
+	if (twins) {
+		/* Asked by its index: of the two rows that name one device, the
+		 * one not in use is the way back, and a name would take the
+		 * first of them. */
+		Gpu       now[16];
+		const int nn  = gpus_get(p, now, 16);
+		int       cur = -1, k = -1;
+		for (int i = 0; i < nn; i++)
+			if (now[i].current)
+				cur = i;
+		for (int i = 0; i < nn && cur >= 0 && k < 0; i++)
+			if (i != cur && !strcmp(now[i].name, g[home].name))
+				k = i;
+		if (k >= 0)
+			snprintf(args, sizeof args, "{\"gpu\":%d}", k);
+		else
+			snprintf(args, sizeof args, "{\"gpu\":\"%.200s\"}",
+					 g[home].name);
+	} else {
+		snprintf(args, sizeof args, "{\"gpu\":\"%.200s\"}", g[home].name);
+	}
 	ask(p, "window", "%s", args);
 	const double back_end = now_s() + 60.0 * patience();
 	bool         back     = false;
 	while (now_s() < back_end && !back) {
-		back = gpu_is(g[home].name);
+		back = twins ? renderer_is(opened) : gpu_is(g[home].name);
 		if (!back)
 			sleep_s(0.1);
 	}
@@ -2124,15 +2164,29 @@ int main(int argc, char **argv)
 	envp[ne] = NULL;
 
 	/* The bare machines' matrix: a status, or the program copied to a
-	 * machine, and nothing else this run. */
-	if (status_host)
+	 * machine, and nothing else this run. A Mac's status and setup are its
+	 * grants (agent.c): the same launcher for the machine a round is
+	 * refused without, and the dialogs only --setup raises. */
+	if (status_host) {
+#if !defined(_WIN32)
+		char dest[200];
+		if (mac_host_dest(status_host, dest, sizeof dest))
+			return mac_grants(status_host, false) ? 0 : 1;
+#endif
 		return bare_status(status_host) ? 0 : 1;
+	}
 	if (stage_host) {
 		char there[1200];
 		return bare_stage(stage_host, variant, there, sizeof there) ? 0 : 1;
 	}
-	if (setup_host)
+	if (setup_host) {
+#if !defined(_WIN32)
+		char dest[200];
+		if (mac_host_dest(setup_host, dest, sizeof dest))
+			return mac_grants(setup_host, true) ? 0 : 1;
+#endif
 		return bare_setup(setup_host) ? 0 : 1;
+	}
 	if (up_host)
 		return bare_up(up_host) ? 0 : 1;
 	if (down_host)

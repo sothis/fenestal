@@ -46,6 +46,7 @@
 #define IF_SESSION "org.freedesktop.portal.Session"
 #define TOKEN_FILE "screencast-token.json"
 #define SOURCE_MONITOR 1u
+#define CURSOR_HIDDEN 1u
 #define CURSOR_EMBEDDED 2u
 #define PERSIST_UNTIL_REVOKED 2u
 
@@ -457,39 +458,61 @@ static bool cast_start(Cast *c, Why *why)
 	DBuf sc = { 0 };
 	dbuf_obj(&sc, c->session);
 	size_t d = dbuf_dict_open(&sc);
-	const uint32_t source = SOURCE_MONITOR, cursor = CURSOR_EMBEDDED,
+	const uint32_t source = SOURCE_MONITOR,
 				   persist = PERSIST_UNTIL_REVOKED;
-	int multiple = 1;
-	dbuf_dict_entry(&sc, "types", 'u', &source);
-	dbuf_dict_entry(&sc, "multiple", 'b', &multiple);
-	dbuf_dict_entry(&sc, "cursor_mode", 'u', &cursor);
-	dbuf_dict_entry(&sc, "persist_mode", 'u', &persist);
-	if (had_saved)
-		dbuf_dict_entry(&sc, "restore_token", 's', saved);
-	token_make(tok, sizeof tok, "csel");
-	dbuf_dict_entry(&sc, "handle_token", 's', tok);
-	dbuf_dict_close(&sc, d);
-	if (!had_saved && c->prompt) {
-		printf("  [screencast] a dialog is about to appear -- choose every "
-			   "monitor and allow it; the choice is remembered\n");
-		fflush(stdout);
-	}
-	const bool sel = request(c->b, &a, wait, tok, IF_SC, "SelectSources",
-							 "oa{sv}", &sc);
-	dbuf_free(&sc);
-	if (!sel) {
-		cast_close(c);
-		why_set(why, false,
-				"the portal did not answer in %.0f s -- a consent "
-				"dialog is probably waiting", wait);
-		return false;
-	}
-	if (a.code != 0) {
+	int      multiple = 1;
+	uint32_t cursor   = CURSOR_EMBEDDED;
+	bool     retried  = false;
+	bool     sel      = false;
+	for (int attempt = 0; attempt < 2; attempt++) {
+		if (attempt == 1) {
+			/* An embedded cursor this portal does not offer: ask for
+			 * no cursor, which every version of it takes. */
+			cursor = CURSOR_HIDDEN;
+			sc     = (DBuf){ 0 };
+			dbuf_obj(&sc, c->session);
+			d = dbuf_dict_open(&sc);
+		}
+		dbuf_dict_entry(&sc, "types", 'u', &source);
+		dbuf_dict_entry(&sc, "multiple", 'b', &multiple);
+		dbuf_dict_entry(&sc, "cursor_mode", 'u', &cursor);
+		dbuf_dict_entry(&sc, "persist_mode", 'u', &persist);
+		if (had_saved)
+			dbuf_dict_entry(&sc, "restore_token", 's', saved);
+		token_make(tok, sizeof tok, attempt ? "csel1" : "csel0");
+		dbuf_dict_entry(&sc, "handle_token", 's', tok);
+		dbuf_dict_close(&sc, d);
+		if (attempt == 0 && !had_saved && c->prompt) {
+			printf("  [screencast] a dialog is about to appear -- "
+				   "choose every monitor and allow it; the choice is "
+				   "remembered\n");
+			fflush(stdout);
+		}
+		sel = request(c->b, &a, wait, tok, IF_SC, "SelectSources",
+					  "oa{sv}", &sc);
+		dbuf_free(&sc);
+		if (!sel) {
+			cast_close(c);
+			why_set(why, false,
+					"the portal did not answer in %.0f s -- a consent "
+					"dialog is probably waiting", wait);
+			return false;
+		}
+		if (a.code == 0)
+			break;
+		if (attempt == 0 && strstr(a.detail, "cursor mode")) {
+			dbus_msg_free(&a.msg);
+			retried = true;
+			continue;
+		}
 		refused_why(why, had_saved && !a.from_error, &a);
 		dbus_msg_free(&a.msg);
 		cast_close(c);
 		return false;
 	}
+	if (retried)
+		printf("  [screencast] cursor hidden: this portal refuses an "
+			   "embedded one\n");
 	dbus_msg_free(&a.msg);
 
 	/* Start: the session, an empty parent window, then the options. */

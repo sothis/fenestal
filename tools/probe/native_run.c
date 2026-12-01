@@ -142,7 +142,7 @@ int main(int argc, char **argv)
 		if (l > 0) {
 			self[l]     = '\0';
 			char *slash = strrchr(self, '/');
-			for (int k = 0; k < 3 && slash; k++) {
+			for (int k = 0; k < 4 && slash; k++) {
 				*slash = '\0';
 				slash  = strrchr(self, '/');
 			}

@@ -312,15 +312,37 @@ typedef struct {
 	int    ndeps;
 } Pkg;
 
-static Pkg *known;
-static int  nknown;
+/* A string of the index's, or none: the exit is the only answer an
+ * allocation failure has here, and a name that might be NULL is one the
+ * analyser has to follow through every lookup. */
+static char *xstrdup(const char *s)
+{
+	char *c = strdup(s);
+	if (!c) {
+		fprintf(stderr, "freebsd_sysroot: out of memory\n");
+		exit(1);
+	}
+	return c;
+}
+
+/* Each package on the heap, and the index's array pointing at it: a struct
+ * copied into a growing array is a copy the analyser cannot follow, and
+ * every string inside it then reads as leaked. */
+static Pkg **known;
+static int   nknown;
+
+static int find_pkg_at(const char *name)
+{
+	for (int i = 0; i < nknown; i++)
+		if (!strcmp(known[i]->name, name))
+			return i;
+	return -1;
+}
 
 static Pkg *find_pkg(const char *name)
 {
-	for (int i = 0; i < nknown; i++)
-		if (!strcmp(known[i].name, name))
-			return &known[i];
-	return NULL;
+	const int at = find_pkg_at(name);
+	return at < 0 ? NULL : known[at];
 }
 
 static void read_index(const char *archive)
@@ -351,32 +373,42 @@ static void read_index(const char *archive)
 			}
 			JVal *name = json_get(d, "name");
 			if (name && name->kind == JSTR && !find_pkg(name->str)) {
-				Pkg pk;
-				memset(&pk, 0, sizeof pk);
-				pk.name = strdup(name->str);
-				JVal *v;
-				if ((v = json_get(d, "path")) && v->kind == JSTR)
-					pk.path = strdup(v->str);
-				if ((v = json_get(d, "sum")) && v->kind == JSTR)
-					pk.sum = strdup(v->str);
-				if ((v = json_get(d, "version")) &&
-					v->kind == JSTR)
-					pk.version = strdup(v->str);
-				JVal *deps = json_get(d, "deps");
-				if (deps && deps->kind == JOBJ) {
-					pk.deps = malloc((size_t)deps->n *
-									 sizeof *pk.deps);
-					for (int i = 0; i < deps->n; i++)
-						pk.deps[i] = strdup(deps->keys[i]);
-					pk.ndeps = deps->n;
-				}
-				known  = realloc(known, ((size_t)nknown + 1) *
-											sizeof *known);
-				if (!known) {
+				Pkg *pk = calloc(1, sizeof *pk);
+				if (!pk) {
 					fprintf(stderr,
 							"freebsd_sysroot: out of memory\n");
 					exit(1);
 				}
+				pk->name = xstrdup(name->str);
+				JVal *v;
+				if ((v = json_get(d, "path")) && v->kind == JSTR)
+					pk->path = xstrdup(v->str);
+				if ((v = json_get(d, "sum")) && v->kind == JSTR)
+					pk->sum = xstrdup(v->str);
+				if ((v = json_get(d, "version")) &&
+					v->kind == JSTR)
+					pk->version = xstrdup(v->str);
+				JVal *deps = json_get(d, "deps");
+				if (deps && deps->kind == JOBJ) {
+					pk->deps = malloc((size_t)deps->n *
+									  sizeof *pk->deps);
+					if (!pk->deps) {
+						fprintf(stderr, "freebsd_sysroot: out "
+										"of memory\n");
+						exit(1);
+					}
+					for (int i = 0; i < deps->n; i++)
+						pk->deps[i] = xstrdup(deps->keys[i]);
+					pk->ndeps = deps->n;
+				}
+				Pkg **q = realloc(known, ((size_t)nknown + 1) *
+											sizeof *known);
+				if (!q) {
+					fprintf(stderr,
+							"freebsd_sysroot: out of memory\n");
+					exit(1);
+				}
+				known           = q;
 				known[nknown++] = pk;
 			}
 			json_free(d);
@@ -416,24 +448,24 @@ static void fetch(void)
 	{
 		char **stack = malloc(sizeof *stack * 4096);
 		int    sp = 0, scap = 4096;
-		for (size_t i = 0; i < sizeof PACKAGES / sizeof PACKAGES[0];
-			 i++)
-			stack[sp++] = strdup(PACKAGES[i]);
-		int *done = calloc((size_t)nknown, sizeof *done);
+		int   *done  = calloc((size_t)nknown, sizeof *done);
 		if (!stack || !done) {
 			fprintf(stderr, "freebsd_sysroot: out of memory\n");
 			exit(1);
 		}
+		for (size_t i = 0; i < sizeof PACKAGES / sizeof PACKAGES[0];
+			 i++)
+			stack[sp++] = xstrdup(PACKAGES[i]);
 		while (sp) {
 			char *n = stack[--sp];
-			Pkg  *pk = find_pkg(n);
-			if (!pk) {
+			const int at = find_pkg_at(n);
+			if (at < 0) {
 				fprintf(stderr,
 						"freebsd_sysroot: the repository has no %s\n",
 						n);
 				exit(1);
 			}
-			const int at = (int)(pk - known);
+			Pkg *pk = known[at];
 			if (done[at]) {
 				free(n);
 				continue;
@@ -457,13 +489,14 @@ static void fetch(void)
 						exit(1);
 					}
 				}
-				stack[sp++] = strdup(pk->deps[i]);
+				stack[sp++] = xstrdup(pk->deps[i]);
 			}
 		}
 		free(stack);
 		free(done);
 	}
-	qsort(seen, (size_t)nseen, sizeof *seen, pkg_cmp);
+	if (nseen > 1)
+		qsort(seen, (size_t)nseen, sizeof *seen, pkg_cmp);
 	for (int i = 0; i < nseen; i++) {
 		Pkg  *pk = seen[i];
 		char  url[8300], archive[8300];

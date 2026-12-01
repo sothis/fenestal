@@ -810,9 +810,10 @@ and every copy. What only a hand on the Mac can give is two grants to
 privacy database: Accessibility, without which a posted event is dropped without
 a word, and Screen Recording, without which a window's title is withheld and a
 picture is the wallpaper. The agent asks for both before a round and the round
-is skipped, saying which, when either is missing. `agent.c --status
-<name>` says which are there, and `--setup <name>` raises Accessibility's dialog
-on the Mac and writes the machine down; the machines are `FNL_DRIVE_MAC`'s or
+is skipped, saying which, when either is missing. `round --status <name>` says
+which are there, and `round --setup <name>` raises Accessibility's and Screen
+Recording's dialogs on the Mac and writes the machine down; the machines are
+`FNL_DRIVE_MAC`'s or
 the lines of `~/.local/state/fenestal/mac-hosts`, and `power boot schenker
 macos` takes schenker there.
 

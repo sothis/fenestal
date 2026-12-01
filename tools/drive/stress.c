@@ -20,6 +20,7 @@
  */
 #include <errno.h>
 #include <math.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -2261,7 +2262,35 @@ static void run_round(Env *e)
 	int  int_checks = 0, int_failed = 0;
 	char line[1024];
 	size_t len = 0;
+	double fetched = now_s();
 	for (;;) {
+		/* A Mac's program writes its log where it runs, and the checks
+		 * that read a line long after the start -- the faults' -- want
+		 * the copy here renewed while the round waits. */
+		if (e->bridge_set && e->remote_log[0]) {
+			struct pollfd pf = { pfd[0], POLLIN, 0 };
+			const int      pr = poll(&pf, 1, 200);
+			if (pr == 0) {
+				if (now_s() - fetched >= 1.0) {
+					char fetch[2500];
+					snprintf(fetch, sizeof fetch,
+							 "ssh -o BatchMode=yes %.400s 'cat "
+							 "%.240s' > '%.900s' 2>/dev/null",
+							 e->dest, e->remote_log, e->log_path);
+					if (system(fetch) != 0) {
+						/* The checks that read the log say what
+						 * is missing. */
+					}
+					fetched = now_s();
+				}
+				continue;
+			}
+			if (pr < 0) {
+				if (errno == EINTR)
+					continue;
+				break;
+			}
+		}
 		char buf[512];
 		const ssize_t k = read(pfd[0], buf, sizeof buf);
 		if (k <= 0)

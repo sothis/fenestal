@@ -201,6 +201,8 @@ typedef struct {
 	const char *path;
 	const char *name; /* NULL for a log said in full */
 	int         seen;
+	Str         text; /* the last read, which the caller's lines point
+						 into; freed by the next one */
 } Tail;
 
 static bool tail_read(Tail *t, char **lines, int max, int *nlines)
@@ -213,9 +215,10 @@ static bool tail_read(Tail *t, char **lines, int max, int *nlines)
 		*nlines = 0;
 		return false;
 	}
+	str_free(&t->text);
+	t->text = out;
 	char empty[1] = "";
-	*nlines       = lines_of(out.p ? out.p : empty, lines, max);
-	str_free(&out);
+	*nlines       = lines_of(t->text.p ? t->text.p : empty, lines, max);
 	return true;
 }
 
@@ -367,7 +370,7 @@ int main(int argc, char **argv)
 		if (l > 0) {
 			self[l]     = '\0';
 			char *slash = strrchr(self, '/');
-			for (int k = 0; k < 3 && slash; k++) {
+			for (int k = 0; k < 4 && slash; k++) {
 				*slash = '\0';
 				slash  = strrchr(self, '/');
 			}
@@ -467,8 +470,14 @@ int main(int argc, char **argv)
 		say("%s is drawing on %s; its log is %s", image, host, tb_log);
 	}
 
-	/* nap, left to itself: its seconds, then its hold, across the sleep. */
+	/* nap, left to itself: its seconds, then its hold, across the sleep.
+	 * An earlier run's nap holds the machine awake and its own image
+	 * open, which the copy below would not overwrite. */
 	char there[600];
+	{
+		char *stale[] = { (char *)"nap" };
+		(void)agent_kill(desk, stale, 1);
+	}
 	if (!agent_install(desk, nap_exe, there, sizeof there)) {
 		fprintf(stderr, "could not copy %s to %s\n", nap_exe, host);
 		agent_close(desk);
@@ -500,8 +509,8 @@ int main(int argc, char **argv)
 	bool         over_set = false;
 	bool         reached  = true;
 	bool         checked  = false;
-	Tail         nap_tail = { host, nap_log, NULL, 0 };
-	Tail         tb_tail  = { host, tb_log, "testbed", 0 };
+	Tail         nap_tail = { host, nap_log, NULL, 0, { 0 } };
+	Tail         tb_tail  = { host, tb_log, "testbed", 0, { 0 } };
 	while (mono() < end && (!over_set || mono() < over)) {
 		char *lines[1024];
 		int   n = 0;

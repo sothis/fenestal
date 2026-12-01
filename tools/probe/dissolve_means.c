@@ -58,8 +58,11 @@ static bool run_read(char *const argv[], double timeout, char **out,
 	if (pipe(outp) != 0)
 		return false;
 	const pid_t pid = fork();
-	if (pid < 0)
+	if (pid < 0) {
+		close(outp[0]);
+		close(outp[1]);
 		return false;
+	}
 	if (pid == 0) {
 		int devnull = open("/dev/null", O_RDONLY);
 		if (devnull >= 0)

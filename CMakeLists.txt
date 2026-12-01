@@ -1658,6 +1658,8 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
                    tools/fetchjson.c tools/drive/json.c)
     foreach(_t freebsd_sysroot vulkan_macos)
         target_include_directories(${_t} PRIVATE tools/drive)
+        # json.c's floor() is a call under clang where gcc folds it.
+        target_link_libraries(${_t} PRIVATE m)
     endforeach()
     foreach(_t dxc msvc_sdk macos_sdk moltenvk macos_universal
              freebsd_sysroot vulkan_macos)

@@ -786,6 +786,11 @@ static bool mac_agent_built(char *out, size_t n, char *why, size_t wn)
 	snprintf(root, sizeof root, "%.1000s/../../..", self);
 	snprintf(src, sizeof src, "%s/tools/drive/mac_agent.m", root);
 	snprintf(dst, sizeof dst, "%s/build/drive/%s", root, MAC_AGENT);
+	/* build/ is not there after a clean sweep, and the compiler will not
+	 * make it: the agent's one output directory is made here. */
+	char dir[1024];
+	snprintf(dir, sizeof dir, "%.1000s/build/drive", root);
+	pf_mkdir_p(dir);
 	struct stat st_src, st_dst;
 	if (stat(dst, &st_dst) == 0 && stat(src, &st_src) == 0 &&
 		st_dst.st_mtime >= st_src.st_mtime) {
@@ -835,7 +840,12 @@ static bool mac_agent_built(char *out, size_t n, char *why, size_t wn)
 	return true;
 }
 
-Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
+/* The Mac's agent, built here, copied over and answering `hello`: what any
+ * question of the machine needs, before the grants a round wants to find
+ * and the idle time it wants to be clear of -- and so what --status and
+ * --setup ask, where a round would have stopped at the first missing
+ * grant. */
+static Agent *mac_connect(const char *host, char *why, size_t n)
 {
 	Agent *a = calloc(1, sizeof *a);
 	if (!a)
@@ -870,7 +880,6 @@ Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
 		agent_close(a);
 		return NULL;
 	}
-	(void)source;
 	Str  o  = { 0 };
 	int  rc = -1;
 	char mk[400];
@@ -891,12 +900,28 @@ Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
 	}
 	str_free(&o);
 	int to[2], back[2];
-	if (pipe(to) != 0 || pipe(back) != 0) {
+	if (pipe(to) != 0) {
+		snprintf(why, n, "no pipes for the Mac agent");
+		agent_close(a);
+		return NULL;
+	}
+	if (pipe(back) != 0) {
+		close(to[0]);
+		close(to[1]);
 		snprintf(why, n, "no pipes for the Mac agent");
 		agent_close(a);
 		return NULL;
 	}
 	const pid_t child = fork();
+	if (child < 0) {
+		close(to[0]);
+		close(to[1]);
+		close(back[0]);
+		close(back[1]);
+		snprintf(why, n, "no process for the Mac agent");
+		agent_close(a);
+		return NULL;
+	}
 	if (child == 0) {
 		dup2(to[0], 0);
 		dup2(back[1], 1);
@@ -926,6 +951,16 @@ Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
 		agent_close(a);
 		return NULL;
 	}
+	return a;
+}
+
+Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
+{
+	(void)source;
+	Agent *a = mac_connect(host, why, n);
+	if (!a)
+		return NULL;
+	char said[256];
 	if (!agent_ask(a, said, sizeof said, "trusted") ||
 		strncmp(said + 3, "1", 1) != 0) {
 		snprintf(why, n,
@@ -966,6 +1001,150 @@ Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
 	if (agent_ask(a, said, sizeof said, "iso"))
 		a->iso = strncmp(said + 3, "1", 1) == 0;
 	return a;
+}
+
+/* ---- the Mac's grants ---------------------------------------------------- */
+
+static bool mac_hosts_path(char *out, size_t n)
+{
+	const char *state = getenv("XDG_STATE_HOME");
+	const char *home  = getenv("HOME");
+	if (state && *state)
+		snprintf(out, n, "%s/fenestal/mac-hosts", state);
+	else if (home && *home)
+		snprintf(out, n, "%s/.local/state/fenestal/mac-hosts", home);
+	else
+		return false;
+	return true;
+}
+
+bool mac_host_dest(const char *name, char *dest, size_t n)
+{
+	const char *val = getenv("FNL_DRIVE_MAC");
+	char        text[4096] = "";
+	if (!val || !*val) {
+		char path[600];
+		if (!mac_hosts_path(path, sizeof path))
+			return false;
+		FILE *f = fopen(path, "r");
+		if (!f)
+			return false;
+		const size_t got = fread(text, 1, sizeof text - 1, f);
+		text[got]        = '\0';
+		fclose(f);
+		val = text;
+	}
+	char *copy = strdup(val);
+	if (!copy)
+		return false;
+	char *save = NULL;
+	bool  ok   = false;
+	for (char *ent = strtok_r(copy, ",\n", &save); ent;
+		 ent = strtok_r(NULL, ",\n", &save)) {
+		char *w = ent;
+		while (*w == ' ' || *w == '\t')
+			w++;
+		const size_t l = strcspn(w, " \t\r\n");
+		if (l && l == strlen(name) && !strncmp(w, name, l)) {
+			/* The Mac's host file names the machine alone: ssh is given
+			 * the name, which ~/.ssh/config maps to an address. */
+			snprintf(dest, n, "%.*s", (int)l, w);
+			ok = true;
+			break;
+		}
+	}
+	free(copy);
+	return ok;
+}
+
+static bool mac_hosts_has(const char *name)
+{
+	char path[600];
+	if (!mac_hosts_path(path, sizeof path))
+		return false;
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return false;
+	char line[512];
+	bool ok = false;
+	while (!ok && fgets(line, sizeof line, f)) {
+		char *p = line;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (!*p || *p == '#' || *p == '\n' || *p == '\r')
+			continue;
+		const size_t l = strcspn(p, " \t\r\n#");
+		ok = l && l == strlen(name) && !strncmp(p, name, l);
+	}
+	fclose(f);
+	return ok;
+}
+
+static bool mac_hosts_write(const char *name)
+{
+	char path[600];
+	if (!mac_hosts_path(path, sizeof path))
+		return false;
+	FILE *f = fopen(path, "a");
+	if (!f)
+		return false;
+	const bool ok = fprintf(f, "%s\n", name) > 0;
+	return fclose(f) == 0 && ok;
+}
+
+/* `round --status <mac>` and `--setup <mac>`: the two grants a round is
+ * refused without, and, setting up, the dialogs that raise them and the
+ * machine written into the mac-hosts file. The grants themselves are
+ * switched on by a hand on the Mac, so setup says when they wait on one. */
+bool mac_grants(const char *name, bool setup)
+{
+	char dest[200];
+	if (!mac_host_dest(name, dest, sizeof dest)) {
+		fprintf(stderr, "round: %s is not a Mac -- name it in "
+						"FNL_DRIVE_MAC or mac-hosts\n",
+				name);
+		return false;
+	}
+	char  why[700];
+	Agent *a = mac_connect(dest, why, sizeof why);
+	if (!a) {
+		fprintf(stderr, "round: %s\n", why);
+		return false;
+	}
+	char       said[256];
+	const bool asked   = agent_ask(a, said, sizeof said, "trusted");
+	bool       trusted = asked && strncmp(said + 3, "1", 1) == 0;
+	const bool s_asked = agent_ask(a, said, sizeof said, "screen");
+	bool       screen  = s_asked && strncmp(said + 3, "1", 1) == 0;
+	printf("%s: Accessibility %s, Screen Recording %s\n", name,
+		   trusted ? "granted" : "missing",
+		   screen ? "granted" : "missing");
+	if (!trusted || !screen) {
+		printf("  both are granted to /usr/libexec/sshd-keygen-wrapper, "
+			   "by hand in System Settings' Privacy\n");
+		if (setup) {
+			int s0 = 0, s1 = 0;
+			if (agent_ask(a, said, sizeof said, "grant") &&
+				sscanf(said, "ok %d %d", &s0, &s1) == 2)
+				printf("  %s: the dialogs are up -- answer them on "
+					   "the Mac, then --status says when\n",
+					   name);
+			else
+				fprintf(stderr, "round: %s raised no dialogs\n",
+						name);
+		}
+	}
+	if (setup) {
+		if (mac_hosts_has(name))
+			printf("%s: already in the mac-hosts file\n", name);
+		else if (mac_hosts_write(name))
+			printf("%s: written into mac-hosts\n", name);
+		else
+			fprintf(stderr,
+					"round: %s is not written into mac-hosts\n", name);
+	}
+	agent_close(a);
+	return asked && s_asked;
 }
 
 /* ---- the pointer, the buttons and the keys ------------------------------- */
@@ -1203,12 +1382,17 @@ char *agent_clip_get(Agent *a)
 bool agent_find(Agent *a, const char *image, const char *title,
 				double seconds, long *pid)
 {
-	const double end = now_s() + seconds;
-	*pid             = 0;
+	const double end   = now_s() + seconds;
+	const bool   debug = getenv("FNL_DRIVE_AGENT_DEBUG") != NULL;
+	*pid               = 0;
 	for (;;) {
 		char said[128];
-		if (agent_ask(a, said, sizeof said, "find %s %s", image, title))
+		if (agent_ask(a, said, sizeof said, "find %s %s", image, title)) {
+			if (debug)
+				fprintf(stderr, "agent: find %s %s -> %s\n", image,
+						title, said);
 			*pid = strtol(said + 3, NULL, 10);
+		}
 		if (*pid > 0 || now_s() >= end)
 			return *pid > 0;
 		nap(0.1);

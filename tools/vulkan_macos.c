@@ -103,6 +103,9 @@ static bool ready(void)
 	return true;
 }
 
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
 static void die(const char *fmt, ...)
 {
 	va_list ap;
@@ -232,7 +235,7 @@ static void cmake_one(const char *name, const char *const *defs, int ndefs,
 	char srcd[8300], bld[8300];
 	snprintf(srcd, sizeof srcd, "%s/%s", src, name);
 	snprintf(bld, sizeof bld, "%s/%s", build_dir, name);
-	char *argv[64];
+	const char *argv[64];
 	int   k = 0;
 	argv[k++] = "cmake";
 	argv[k++] = "-S";
@@ -253,7 +256,7 @@ static void cmake_one(const char *name, const char *const *defs, int ndefs,
 	snprintf(d, sizeof d, "-DCMAKE_PREFIX_PATH=%s", prefix);
 	argv[k++] = d;
 	for (int i = 0; i < ndefs; i++)
-		argv[k++] = (char *)defs[i];
+		argv[k++] = defs[i];
 	argv[k] = NULL;
 	if (fetch_run((const char *const *)argv) != 0)
 		die("vulkan_macos: cmake %s failed", name);
@@ -272,7 +275,7 @@ static void cmake_one(const char *name, const char *const *defs, int ndefs,
 		argv[k++] = jobs;
 		if (ntargets) {
 			argv[k++] = "--target";
-			argv[k++] = (char *)targets[i];
+			argv[k++] = targets[i];
 		}
 		argv[k] = NULL;
 		if (fetch_run((const char *const *)argv) != 0)

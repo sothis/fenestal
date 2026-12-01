@@ -44,7 +44,10 @@ static void root_of(const char *argv0)
 	snprintf(root, sizeof root, "%s", self);
 }
 
-static void die(const char *fmt, ...)
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
+static _Noreturn void die(const char *fmt, ...)
 {
 	va_list ap;
 	va_start(ap, fmt);
@@ -193,30 +196,34 @@ static int name_cmp(const void *a, const void *b)
 	return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+/* The directory's names, one slot each and sorted. Counted first and
+ * filled in one go: an array that grows loses every name it held as far as
+ * -fanalyzer can see, and the tree does not change under the tool. */
 static int listdir(const char *dir, char ***names)
 {
 	DIR *d = opendir(dir);
 	if (!d)
 		return 0;
-	int   n = 0, cap = 32;
-	char **v = malloc((size_t)cap * sizeof *v);
-	if (!v)
-		die("macos_universal: out of memory");
+	int            n = 0;
 	struct dirent *e;
-	while ((e = readdir(d)) != NULL) {
-		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-			continue;
-		if (n == cap) {
-			cap *= 2;
-			char **q = realloc(v, (size_t)cap * sizeof *v);
-			if (!q)
-				die("macos_universal: out of memory");
-			v = q;
-		}
-		v[n++] = strdup(e->d_name);
+	while ((e = readdir(d)) != NULL)
+		if (strcmp(e->d_name, ".") && strcmp(e->d_name, ".."))
+			n++;
+	rewinddir(d);
+	char **v = malloc(((size_t)n + 1) * sizeof *v);
+	if (!v) {
+		closedir(d);
+		die("macos_universal: out of memory");
 	}
+	int at = 0;
+	while (at < n && (e = readdir(d)) != NULL)
+		if (strcmp(e->d_name, ".") && strcmp(e->d_name, ".."))
+			v[at++] = strdup(e->d_name);
 	closedir(d);
-	qsort(v, (size_t)n, sizeof *v, name_cmp);
+	if (at != n)
+		die("macos_universal: %s changed while it was listed", dir);
+	if (n > 1)
+		qsort(v, (size_t)n, sizeof *v, name_cmp);
 	*names = v;
 	return n;
 }
@@ -445,6 +452,9 @@ int main(int argc, char **argv)
 		die("macos_universal: no tree at %s", adir);
 
 	fetch_rm_rf(odir);
+	/* The joined tree's own directory, and build/ above it after a clean
+	 * sweep: the copy makes neither. */
+	fetch_mkdir_p(odir);
 	if (!fetch_copytree(xdir, odir))
 		die("macos_universal: cannot copy %s", xdir);
 

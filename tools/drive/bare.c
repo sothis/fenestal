@@ -728,6 +728,9 @@ static bool buildids_run(const char *dest, Str *out, int timeout_s)
 }
 
 /* One line of the harness's, indented under a status or not. */
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
 static void debugline(bool indent, const char *fmt, ...)
 {
 	char    buf[1024];
@@ -792,13 +795,14 @@ static void run_debuginfo(const char *dest, const char *server,
 						 (long)getpid(), seq++);
 				bool ok = false;
 				if (fetch_download(url, tmp)) {
-					char there[256], mv[1200];
+					char there[256], mv[2300];
 					snprintf(there, sizeof there,
 							 "/tmp/fnl-debug-%ld-%ld", (long)getpid(),
 							 seq);
 					snprintf(mv, sizeof mv,
 							 "scp -q -o BatchMode=yes "
-							 "-o ConnectTimeout=5 '%s' '%.500s:%s' && "
+							 "-o ConnectTimeout=5 '%.200s' "
+							 "'%.500s:%s' && "
 							 "ssh -o BatchMode=yes -o ConnectTimeout=5 "
 							 "%.500s 'd=/usr/lib/debug/.build-id/%.2s; "
 							 "mkdir -p $d && mv -f %s "
@@ -2421,10 +2425,12 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 	char molten[1400];
 	snprintf(molten, sizeof molten, "%s/libMoltenVK.dylib", dir);
 	for (int i = 0; i < (mac ? 4 : 3); i++) {
+		/* MoltenVK is the Mac's third file; a Windows round's is
+		 * fenestal-dev's. */
 		const char *f_name = i == 0   ? exe
 							 : i == 1 ? mcp
-							 : i == 2 ? molten
-									  : dev;
+							 : mac && i == 2 ? molten
+											: dev;
 		FILE *f = fopen(f_name, "rb");
 		if (!f) {
 			fprintf(stderr, "stage: no %s -- ./build.sh %s %s\n", f_name, tree,
@@ -2475,10 +2481,10 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 	} else if (mac) {
 		char rm[3000];
 		snprintf(rm, sizeof rm,
-				 "rm -f %.1000s/libvulkan.1.dylib "
-				 "%.1000s/libVkLayer_khronos_validation.dylib "
-				 "%.1000s/VkLayer_khronos_validation.json "
-				 "%.1000s/MoltenVK_icd.json %.1000s/Vulkan-LICENSE.txt",
+				 "rm -f %.500s/libvulkan.1.dylib "
+				 "%.500s/libVkLayer_khronos_validation.dylib "
+				 "%.500s/VkLayer_khronos_validation.json "
+				 "%.500s/MoltenVK_icd.json %.500s/Vulkan-LICENSE.txt",
 				 dst, dst, dst, dst, dst);
 		ssh_capture(dest, rm, &o, &rc);
 		str_free(&o);

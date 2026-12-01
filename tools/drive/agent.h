@@ -86,6 +86,15 @@ bool agent_bridge(Agent *a, const char *mcp_path, const char *sock, char *out,
  * first line: the machine a probe runs on when none is named. */
 bool agent_first(char *host, size_t n);
 
+/* Whether `name` names a Mac -- FNL_DRIVE_MAC's entries, or the mac-hosts
+ * file's lines -- and the name ssh is given for it. */
+bool mac_host_dest(const char *name, char *dest, size_t n);
+
+/* The Mac's two grants as its agent sees them, printed; setting up, the
+ * system's dialogs raised for whichever is missing and the machine written
+ * into the mac-hosts file. False where it could not be reached. */
+bool mac_grants(const char *name, bool setup);
+
 /* `local` copied into the Windows laptop's drive directory; its path there,
  * backslashed as the agent wants it. */
 bool agent_install(Agent *a, const char *local, char *there, size_t n);

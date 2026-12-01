@@ -63,6 +63,9 @@ static void root_of(const char *argv0)
 	snprintf(root, sizeof root, "%s", self);
 }
 
+#if defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
 static void die(const char *fmt, ...)
 {
 	va_list ap;

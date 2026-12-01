@@ -490,14 +490,17 @@ static void hold_spawn(Env *e, char *const argv[], const char *where)
 {
 	e->hold_pid = 0;
 	e->hold_in = e->hold_out = -1;
-	int to[2] = { -1, -1 }, back[2] = { -1, -1 };
-	if (pipe(to) != 0 || pipe(back) != 0) {
-		for (int i = 0; i < 2; i++) {
-			if (to[i] >= 0)
-				close(to[i]);
-			if (back[i] >= 0)
-				close(back[i]);
-		}
+	int to[2], back[2];
+	/* Each pipe's two ends are its own to close: a pipe() that fails
+	 * leaves neither, and asking an array element whether it is open is
+	 * a test the analyser cannot settle. */
+	if (pipe(to) != 0) {
+		printf("  input not held on %s: no pipe\n", where);
+		return;
+	}
+	if (pipe(back) != 0) {
+		close(to[0]);
+		close(to[1]);
 		printf("  input not held on %s: no pipe\n", where);
 		return;
 	}
