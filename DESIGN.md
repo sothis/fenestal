@@ -10108,8 +10108,10 @@ has flipped a frame since. On schenker's eDP (i915, Mesa 26.3.1, kernel 7.3.5,
 2026-12-01), the atomic commits read by `drm.debug=0x10` through nine exits: the
 three before this set the panel's plane to no framebuffer and the console came
 back 83 to 116 ms after the last flip, and the six after it went from the last
-frame to the console's in 3 to 4 ms, with no flip of the driver's later. Not yet
-run on amdgpu, whose `WARNING` it is for. The backend's own pair is held to
+frame to the console's in 3 to 4 ms, with no flip of the driver's later. On
+`black` the same day (amdgpu, RADV, two monitors lit, kernel 7.0.0-44) each of
+three exits before logged `atomic remove_fb failed with -22` and the `WARNING`,
+and none of three after. The backend's own pair is held to
 the same rule: a change of size makes the new pair first and frees the old once
 the new is on the plane (`scan_old`), and at the last window's close every CRTC
 the open found lit is set back to what it showed then (`crtcs_save()`,

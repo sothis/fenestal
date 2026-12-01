@@ -552,19 +552,19 @@ do not make yet.
   one is not counted twice): the testbed's `EV scroll` echo against a hi-res
   and a notched wheel, on GNOME and weston -- whole notches in, whole notches
   out.
-- **The KMS exit, two windows' clipboard, and a ranking with a gap in it**
-  (2026-12-01): a console round on black that closes on the display path, its
-  kernel log clean of `remove_fb` (run on schenker's i915, which has no such
-  warning: DESIGN); and not run anywhere, a copy in one window pasted in
-  another, on KMS, and a ranking with a direct entry that has no figure.
+- **A ranking with a direct entry that has no figure** (2026-12-01, not run):
+  the measured entries come first and the window goes to one.
+- **`kms-vulkan-bare@black` fails three checks** (2026-12-01): "the output list
+  moves the window", to HDMI-A-1, and "a picture in the overlay draws" and its
+  remake, 0.0 % of the row white; c074345 fails the same three, the library's
+  own round there passes its 27, and schenker passes all. Not looked into.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on
   Vulkan (2026-12-01, not run): the history starts again (`frame_skip()`), and
   a swapchain made without the scaling chain leaves `present_scale` alone
   (`scale_check()`).
-- **A second window after a GPU move** (2026-12-01, not run): on Linux, where a
-  move stays on Vulkan, a window opened once the move's `FNL_EVENT_GPU` has
-  come, after a move that landed and after one that came back
-  (`device_recover()`'s way back).
+- **A second window after a GPU move that came back** (2026-12-01): run on black
+  after a move that landed, RADV to llvmpipe and back, the window opening each
+  time; not after a move whose way back `device_recover()` took.
 - **The opening size, and the MSVC tree's runtime** (2026-12-01, neither built
   nor run): a program that gives no size, opened on Wayland under GNOME, KWin
   and weston at 100, 150 and 200% and on Win32 at 150 and 200%, wants a content
