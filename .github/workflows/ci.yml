@@ -98,13 +98,14 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  # apt gives up on a silent connection and never on one that
-                  # trickles, and a job stood in this step for ten minutes on
-                  # 2026-12-01: the downloads are bounded and tried again, and
-                  # nothing is unpacked under the clock.
+                  # apt gives up on a silent connection and never on a slow
+                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
+                  # 253 kB/s): a download is cut off and taken up again on a new
+                  # connection, three tries together long enough for that rate.
+                  # Nothing is unpacked under the clock.
                   net() {
                       for _ in 1 2 3; do
-                          timeout -k 10 180 apt-get "$@" && return 0
+                          timeout -k 10 300 apt-get "$@" && return 0
                       done
                       return 1
                   }
@@ -180,13 +181,14 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  # apt gives up on a silent connection and never on one that
-                  # trickles, and a job stood in this step for ten minutes on
-                  # 2026-12-01: the downloads are bounded and tried again, and
-                  # nothing is unpacked under the clock.
+                  # apt gives up on a silent connection and never on a slow
+                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
+                  # 253 kB/s): a download is cut off and taken up again on a new
+                  # connection, three tries together long enough for that rate.
+                  # Nothing is unpacked under the clock.
                   net() {
                       for _ in 1 2 3; do
-                          timeout -k 10 180 apt-get "$@" && return 0
+                          timeout -k 10 300 apt-get "$@" && return 0
                       done
                       return 1
                   }
@@ -239,13 +241,14 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  # apt gives up on a silent connection and never on one that
-                  # trickles, and a job stood in this step for ten minutes on
-                  # 2026-12-01: the downloads are bounded and tried again, and
-                  # nothing is unpacked under the clock.
+                  # apt gives up on a silent connection and never on a slow
+                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
+                  # 253 kB/s): a download is cut off and taken up again on a new
+                  # connection, three tries together long enough for that rate.
+                  # Nothing is unpacked under the clock.
                   net() {
                       for _ in 1 2 3; do
-                          timeout -k 10 180 apt-get "$@" && return 0
+                          timeout -k 10 300 apt-get "$@" && return 0
                       done
                       return 1
                   }
@@ -319,13 +322,14 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  # apt gives up on a silent connection and never on one that
-                  # trickles, and a job stood in this step for ten minutes on
-                  # 2026-12-01: the downloads are bounded and tried again, and
-                  # nothing is unpacked under the clock.
+                  # apt gives up on a silent connection and never on a slow
+                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
+                  # 253 kB/s): a download is cut off and taken up again on a new
+                  # connection, three tries together long enough for that rate.
+                  # Nothing is unpacked under the clock.
                   net() {
                       for _ in 1 2 3; do
-                          timeout -k 10 180 apt-get "$@" && return 0
+                          timeout -k 10 300 apt-get "$@" && return 0
                       done
                       return 1
                   }
@@ -400,13 +404,14 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  # apt gives up on a silent connection and never on one that
-                  # trickles, and a job stood in this step for ten minutes on
-                  # 2026-12-01: the downloads are bounded and tried again, and
-                  # nothing is unpacked under the clock.
+                  # apt gives up on a silent connection and never on a slow
+                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
+                  # 253 kB/s): a download is cut off and taken up again on a new
+                  # connection, three tries together long enough for that rate.
+                  # Nothing is unpacked under the clock.
                   net() {
                       for _ in 1 2 3; do
-                          timeout -k 10 180 apt-get "$@" && return 0
+                          timeout -k 10 300 apt-get "$@" && return 0
                       done
                       return 1
                   }
@@ -500,13 +505,14 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  # apt gives up on a silent connection and never on one that
-                  # trickles, and a job stood in this step for ten minutes on
-                  # 2026-12-01: the downloads are bounded and tried again, and
-                  # nothing is unpacked under the clock.
+                  # apt gives up on a silent connection and never on a slow
+                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
+                  # 253 kB/s): a download is cut off and taken up again on a new
+                  # connection, three tries together long enough for that rate.
+                  # Nothing is unpacked under the clock.
                   net() {
                       for _ in 1 2 3; do
-                          timeout -k 10 180 apt-get "$@" && return 0
+                          timeout -k 10 300 apt-get "$@" && return 0
                       done
                       return 1
                   }
@@ -587,13 +593,14 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  # apt gives up on a silent connection and never on one that
-                  # trickles, and a job stood in this step for ten minutes on
-                  # 2026-12-01: the downloads are bounded and tried again, and
-                  # nothing is unpacked under the clock.
+                  # apt gives up on a silent connection and never on a slow
+                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
+                  # 253 kB/s): a download is cut off and taken up again on a new
+                  # connection, three tries together long enough for that rate.
+                  # Nothing is unpacked under the clock.
                   net() {
                       for _ in 1 2 3; do
-                          timeout -k 10 180 apt-get "$@" && return 0
+                          timeout -k 10 300 apt-get "$@" && return 0
                       done
                       return 1
                   }
@@ -687,13 +694,14 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  # apt gives up on a silent connection and never on one that
-                  # trickles, and a job stood in this step for ten minutes on
-                  # 2026-12-01: the downloads are bounded and tried again, and
-                  # nothing is unpacked under the clock.
+                  # apt gives up on a silent connection and never on a slow
+                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
+                  # 253 kB/s): a download is cut off and taken up again on a new
+                  # connection, three tries together long enough for that rate.
+                  # Nothing is unpacked under the clock.
                   net() {
                       for _ in 1 2 3; do
-                          timeout -k 10 180 apt-get "$@" && return 0
+                          timeout -k 10 300 apt-get "$@" && return 0
                       done
                       return 1
                   }
