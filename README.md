@@ -82,7 +82,7 @@ MSVC), and:
 | binutils' PE `ld` and `objcopy` | the clang UCRT tree only: llvm-mingw links with lld, which has no relocatable link; Linux's `binutils-mingw-w64`, or MSYS2's `binutils` |
 | MSVC 19.27+ | the MSVC tree on Windows, with the Windows SDK and Ninja (`./build.sh win64-msvc`): `cl.exe` natively, or `clang-cl` and `lld` from Linux |
 | the MSVC CRT and the Windows SDK | the MSVC tree on Linux: fetched once by `tools/msvc_sdk.c` (through xwin, pinned), and the debug CRT is not in it |
-| `clang-21`, `lld-21` and Apple's SDK | macOS only, cross: the SDK copied once from a Mac by `tools/macos_sdk.py` |
+| `clang-21`, `lld-21` and Apple's SDK | macOS only, cross: the SDK copied once from a Mac by `tools/macos_sdk.c` |
 | `gcc-aarch64-linux-gnu`, `g++-aarch64-linux-gnu` | ARM Linux only, cross (the Raspberry Pi 4); Ubuntu's, with their own glibc |
 | a FreeBSD sysroot | FreeBSD only, cross: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c`; on FreeBSD itself, its own base system |
 

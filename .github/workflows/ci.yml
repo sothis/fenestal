@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Janos Sonntag
 #
 # The release tree of every target, on every push to main and every pull
-# request, and ruff over tools/. A push of a v* tag is a release: the same
+# request. A push of a v* tag is a release: the same
 # trees, the checker trees too, and -- once they have passed -- a job that
 # attaches what the build made to a GitHub Release. The weekly run, and one
 # asked for by hand, builds the checker trees as well -- clang, asan, tsan,
@@ -821,17 +821,6 @@ jobs:
                       "-DFNL_LLVM_OPT=$(brew --prefix llvm@21)/bin/opt"
                   echo "::endgroup::"
 
-    ruff:
-        runs-on: ubuntu-latest
-        timeout-minutes: 10
-        steps:
-            # v7.0.1
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-            # The version the tree is held clean against; a newer one's new
-            # rules are a change of their own.
-            - name: ruff check tools
-              run: pipx run --spec ruff==0.17.0 ruff check tools
-
     # A tag is a release. The jobs above build the tagged commit as they
     # build a branch's, and its checker trees with it; once they have all
     # passed, this one attaches what the build made to a GitHub Release,
@@ -843,7 +832,7 @@ jobs:
     release:
         name: publish
         needs:
-            [linux, linux-arm64, win64, win64-msvc, freebsd, macos, ruff,
+            [linux, linux-arm64, win64, win64-msvc, freebsd, macos,
              checkers]
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         runs-on: ubuntu-latest
@@ -923,7 +912,7 @@ jobs:
         # run and lists it as skipped.
         needs:
             [fetch, bake, linux, linux-arm64, win64, win64-msvc, freebsd,
-             checkers, macos, ruff, release]
+             checkers, macos, release]
         # A real failure is handed over too; the retry workflow tells it apart
         # and leaves the run alone. A cancelled job is the shortage's own
         # signature, and `cancelled()` reads true for a run whose job was

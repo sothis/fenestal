@@ -57,7 +57,7 @@ list; hardware the lab does not have is recorded in `DESIGN.md` *Compatibility*,
   push to `main` and on a pull request -- every Linux-buildable tree on
   the Ubuntu runner, by the cross compiles `./build.sh` runs here, and
   macOS on a Mac runner, against its Xcode's SDK, since Apple's SDK
-  reaches no other machine -- and runs ruff; each target is a job of its
+  reaches no other machine; each target is a job of its
   own, fed by two that build no target, the fetched toolchains and the
   baked font. A push to a branch builds no checker tree and opens no
   window; the scheduled or hand-asked run, and a `v*` tag, build the
@@ -107,7 +107,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   and nothing links the loader. It takes
   release, asan, tsan and gc, and a checker round there runs on the Pi's
   own sanitizer runtimes, never Ubuntu's cross ones (`_runtimes()` in
-  `bare_driver.py` says why); the sweep builds it where that compiler is
+  `bare.c` says why); the sweep builds it where that compiler is
   installed and says it skipped it where not. The cross compiler's own
   sanitizer runtimes are packages of their own (`libasan`, `libubsan`,
   `libtsan` for aarch64): a host with the compiler alone skips the ARM
@@ -278,7 +278,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   XWayland, so `xwininfo -root -tree` finds it and `import -window <id>`
   captures it. `tools/drive/stress.c` is the round, and it drives every
   environment rather than one: three builds, and every way of running
-  them (`ALL` in `environment.py`), each below; every one names its
+  them (`ALL` in `env.c`), each below; every one names its
   renderer to the program by `FNL_RENDERER`, and every Linux one its
   backend by `FNL_BACKEND`.
   Unlike the native Wayland window this one can be captured directly,
@@ -289,7 +289,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   (`tools/dxc.c`, pinned, which `build.sh` names as `FNL_DXC`).
 - **And on a Windows laptop with a GPU of its own, over ssh.**
   `win64-vulkan-native` is a Windows desktop asked by an agent
-  (`tools/drive/native_driver.py`): the same agent, which there also sends
+  (`tools/drive/agent.c`): the same agent, which there also sends
   the input (`SendInput`) and starts the program, because a laptop has
   no other way to be driven. One ssh connection carries the
   files and forwards the laptop's loopback home, and a scheduled task
@@ -304,7 +304,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   first: a laptop a hand was on in the last two minutes
   (`FNL_DRIVE_NATIVE_BUSY`), or one that is off, locked or logged out, is a
   skipped environment.
-  `native_driver.py --status <name>` says how a machine is set up and
+  `agent.c --status <name>` says how a machine is set up and
   `--setup <name>` does what can be done from here;
   `tools/drive/native-windows.md` is the rest. `VK_*` in the environment
   reaches the program there, so the validation layer goes in front of a
@@ -323,17 +323,16 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   each renderer, on schenker
   booted into macOS (`power boot schenker macos`), driven as the laptop
   is by an
-  agent of their own (`tools/drive/mac_driver.py`, `mac_agent.m`, built
+  agent of their own (`tools/drive/agent.c`, `mac_agent.m`, built
   here by the cross toolchain and copied over each round). ssh is the
   whole way in: a program started from an ssh session reaches the window
   server, so the agent is the last command of one session and the program
   of another, whose stderr is the echo. Input is posted `CGEvent`s and the
   picture is `screencapture`, matched to sRGB on the Mac, by ColorSync.
   Both want grants to `/usr/libexec/sshd-keygen-wrapper` that only a hand
-  on the Mac can give -- Accessibility and Screen Recording -- and a round
-  that finds either missing is a skipped environment; `mac_driver.py --status
-  <name>` says which are there, and `--setup <name>` raises Accessibility's
-  dialog there and writes the machine down.
+  on the Mac can give -- Accessibility and Screen Recording, in System
+  Settings' Privacy -- and a round that finds either missing is a skipped
+  environment naming which.
   The machines are `FNL_DRIVE_MAC`'s or `~/.local/state/fenestal/mac-hosts`
   lines; input within two minutes that was not the agent's
   (`FNL_DRIVE_MAC_BUSY`) is a hand and a skipped environment, and
@@ -344,9 +343,9 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   copied over ssh to another
   machine's Xorg, with no window manager or desktop there, which is where
   `x11.c`'s unmanaged paths run, and no environment on this desktop
-  reaches them (`tools/drive/bare_driver.py`).
+  reaches them (`tools/drive/bare.c`).
   Xorg is started there as root (`:9`, VT 7, unit `fenestal-xorg`) and left
-  up; its socket is forwarded here, so `x11_driver.py` asks it questions
+  up; its socket is forwarded here, so `x11q.c` asks it questions
   and XTEST drives it. That is the one XTEST in the tree, and it is allowed
   because it goes to that server and never to `$DISPLAY`. The machines are
   `FNL_DRIVE_BARE`'s or `~/.local/state/fenestal/bare-hosts` lines (`name
@@ -416,7 +415,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   page-flipped), and its picture is the scanned-out framebuffer
   (`kms_grab`, run there by root, `tools/drive/kms_grab.c`). Only one of
   Xorg and weston runs at a time; asking for either stops the other, and the KMS
-  round stops both. Their input is uinput (`uinput_hands.py`, run there as
+  round stops both. Their input is uinput (`uinput_hands.c`, run there as
   root), devices the kernel offers like any others -- the Wayland and bare
   display's XTEST, allowed for the same reason: it reaches that machine
   and nothing of this one. `--weston <name>` starts weston by hand;
@@ -440,11 +439,11 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   click, and until they do no X client gets pointer input. Every environment
   on this desktop is driven through the portal session instead, which holds
   a saved token:
-  `tools/drive/environment.py` (`b.tap`, `b.click`, `b.drag`, `b.key_down`) or
+  `tools/drive/env.c` (`b.tap`, `b.click`, `b.drag`, `b.key_down`) or
   `wayland_driver.Portal` directly. `import -window` can return a stale frame;
   believe the event echo over a capture.
 - **The harness types into the desktop, so it asks first.** A portal key goes
-  to whatever the compositor has focused. `environment.py` checks before
+  to whatever the compositor has focused. `env.c` checks before
   every key (`keyboard_is_ours()`: the X server's focus and `_NET_ACTIVE_WINDOW`
   together on X11, the echoed focus events on Wayland) and raises
   `InputRefused` if it cannot show the key is going to the window under test.
@@ -452,7 +451,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   also overwrite the clipboard, and switch GNOME's keyboard layout to
   German with dead keys for a few keys and back (`desk_dead_layout()`),
   restored at exit as well.
-- **A round holds the machine's own input** (`tools/drive/input_hold.py`):
+- **A round holds the machine's own input** (`tools/drive/input_hold.c`):
   its keyboards, mice and touchpads, from the program's start to the
   round's end however it ends -- grabbed as root by evdev on this desktop
   (by the key `root-key` in the state directory names) and the bare
@@ -492,7 +491,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   exits 3, `--pass NAME=VALUE` hands the program a word (a checker's
   `LD_PRELOAD`) and not the round a sanitizer, and `--status <machine>` and `--stage <machine> [--variant v]`
   are a bare machine's facts and the tree's program copied to it
-  (`tools/drive/bare.c`, bare_driver.py's account in C). `stress`
+  (`tools/drive/bare.c`, bare.c's account in C). `stress`
   (`tools/drive/stress.c`) is that round over every environment, the window
   server's half in C and round over the same window's port; Linux's two
   desktops and the three bare machines run it, the bare ones with
@@ -508,7 +507,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 - The native Wayland window **cannot** be captured: GNOME refuses the screenshot
   API to non-sandboxed callers. Driving it goes through the RemoteDesktop and
   Screenshot portals — see tools/drive/README.md *Driving a window*. That needs
-  a one-time consent: `python3 tools/drive/wayland_driver.py --consent`, and
+  a one-time consent: `build/linux/release/portal --consent`, and
   `--status` to see whether it is held. The token lives in
   `~/.local/state/fenestal/` and survives `rm -rf build`; without it every
   desktop environment of `stress.c` is skipped with the reason rather than
@@ -542,7 +541,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   for; `/capture` takes a frame and reads pixel values off it correctly.
 - **What was run where is `tools/drive/status.c`.** Every round and sweep
   appends a line to `~/.local/state/fenestal/ledger.jsonl`
-  (`tools/drive/ledger.py`): commit, environment, variant, layer, GPU,
+  (`tools/drive/ledger.c`): commit, environment, variant, layer, GPU,
   result. `status.c` prints the latest of each with how many commits old it
   is, and `never` where an environment is owed one. Read it before quoting
   a figure as current; a new instrument records through `ledger.record()`.
@@ -581,14 +580,9 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 `.clang-format` encodes what follows, but the tree predates it and was not
 formatted with it — treat it as a reference and a check on new code, not as
 something to run over the tree. `.claude/hooks/style-check.sh` checks the
-mechanical part on uncommitted lines only: C, shader and CMake sources, and the
-scripts under `tools/` with `build.sh` and `run_all.sh`. The Python under
-`tools/` is held to `ruff check tools` (`ruff.toml` says what is left out and
-why), clean, and to `mypy`, whose four findings in `environment.py` -- class
-attributes defaulting to an empty `()`, `[]`, `{}` or `frozenset()` that
-subclasses override -- are the baseline (beside the missing stubs for PIL, Xlib,
-dbus, gi and numpy); ruff and mypy are user-installed (`pipx`).
-`clang-format` and `clang-tidy` are installed (21.1.8) and each has been run
+mechanical part on uncommitted lines only: C, shader and CMake sources, the
+shell scripts, and the scripts under `tools/`. There is no Python in the
+tree. `clang-format` and `clang-tidy` are installed (21.1.8) and each has been run
 once, check-only, and neither run is clean: `clang-format` would rewrite some
 3,900 lines of deliberate alignment, and `clang-tidy` prints 66 findings over
 the three trees, each read at its site and none a defect. Each file's header

@@ -1301,8 +1301,6 @@ static const char *const NEEDED[] = {
 	"tsan-lavapipe.supp",
 	"lsan.supp",
 	"valgrind.supp",
-	"pyrightconfig.json",
-	"ruff.toml",
 	"include/",
 	"src/",
 	"examples/",

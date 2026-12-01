@@ -817,7 +817,7 @@ static int do_record(double seconds, const char *dest)
 		dbuf_free(&call);
 		dbus_close(b);
 		fprintf(stderr, "portal: no ScreenCast session%s\n",
-				have ? "" : " -- `screencast.py --consent` takes the grant");
+				have ? "" : " -- `screencast --consent` takes the grant");
 		return 1;
 	}
 	dbuf_free(&call);

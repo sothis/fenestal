@@ -2313,6 +2313,39 @@ static const char *tree_for(System sys, const char *arch, unsigned *machine)
  * and no suppressions: those are the checkers' and the bare machines'.
  * `there` is the path the program took, as the round's --remote-dir and the
  * agent's own start want it. */
+/* The five files a checker round puts beside a Mac's program: Khronos'
+ * loader and validation layer, and MoltenVK's manifest for the loader. */
+static const char *const MAC_LOADER_FILES[] = {
+	"libvulkan.1.dylib",
+	"libVkLayer_khronos_validation.dylib",
+	"VkLayer_khronos_validation.json",
+	"MoltenVK_icd.json",
+	"Vulkan-LICENSE.txt",
+};
+
+bool bare_mac_loader_dir(char *out, size_t n)
+{
+	const char *state = getenv("XDG_STATE_HOME");
+	const char *home  = getenv("HOME");
+	if (state && *state)
+		snprintf(out, n, "%s/fenestal/vulkan-macos/1.4.363.0/out", state);
+	else if (home && *home)
+		snprintf(out, n,
+				 "%s/.local/state/fenestal/vulkan-macos/1.4.363.0/out",
+				 home);
+	else
+		return false;
+	char p[1400];
+	struct stat st;
+	for (size_t i = 0; i < sizeof MAC_LOADER_FILES / sizeof MAC_LOADER_FILES[0];
+		 i++) {
+		snprintf(p, sizeof p, "%.1024s/%s", out, MAC_LOADER_FILES[i]);
+		if (stat(p, &st) != 0)
+			return false;
+	}
+	return true;
+}
+
 static bool stage_other(const char *dest, System sys, const char *variant,
 						char *there, size_t n)
 {
@@ -2353,7 +2386,7 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 		snprintf(dst, sizeof dst, "fenestal/drive/%s", variant);
 	else
 		snprintf(dst, sizeof dst, "C:/fenestal/drive");
-	char mk[1600], o_s[7000];
+	char mk[1600], o_s[8000];
 	Str  o  = { 0 };
 	int  rc = -1;
 	if (mac)
@@ -2364,23 +2397,54 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 				 "\"C:\\\\fenestal\\\\drive\"");
 	ssh_capture(dest, mk, &o, &rc);
 	str_free(&o);
+
+	/* The files: the program, the bridge and fenestal-dev; MoltenVK on the
+	 * Mac; and for a checker round, Khronos' loader and validation layer
+	 * beside them, which the library opens before MoltenVK. A release
+	 * round has none, and an earlier round's are taken away first. */
+	const char *srcs[10];
+	char        loader_paths[5][1400];
+	int         nsrc = 0;
+	srcs[nsrc++] = exe;
+	srcs[nsrc++] = mcp;
 	if (mac)
-		snprintf(o_s, sizeof o_s,
-				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
-				 "'%.1200s' '%.1200s' '%.1200s' '%.500s:%.1000s/'",
-				 exe, mcp, molten, dev, dest, dst);
-	else
-		snprintf(o_s, sizeof o_s,
-				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
-				 "'%.1200s' '%.1200s' '%.500s:%.1100s/'",
-				 exe, mcp, dev, dest, dst);
-	const bool sent = sh_run(o_s, &o, &rc) && rc == 0;
-	if (!sent) {
-		fprintf(stderr, "stage: %s: copying %s failed\n", dest, exe);
+		srcs[nsrc++] = molten;
+	srcs[nsrc++] = dev;
+	char ldir[1024];
+	const bool loader =
+		mac && strcmp(variant, "release") != 0 &&
+		bare_mac_loader_dir(ldir, sizeof ldir);
+	if (loader) {
+		for (int i = 0; i < 5; i++) {
+			snprintf(loader_paths[i], sizeof loader_paths[i], "%s/%s",
+					 ldir, MAC_LOADER_FILES[i]);
+			srcs[nsrc++] = loader_paths[i];
+		}
+	} else if (mac) {
+		char rm[3000];
+		snprintf(rm, sizeof rm,
+				 "rm -f %.1000s/libvulkan.1.dylib "
+				 "%.1000s/libVkLayer_khronos_validation.dylib "
+				 "%.1000s/VkLayer_khronos_validation.json "
+				 "%.1000s/MoltenVK_icd.json %.1000s/Vulkan-LICENSE.txt",
+				 dst, dst, dst, dst, dst);
+		ssh_capture(dest, rm, &o, &rc);
 		str_free(&o);
-		return false;
 	}
-	str_free(&o);
+	bool sent = true;
+	for (int i = 0; i < nsrc && sent; i++) {
+		snprintf(o_s, sizeof o_s,
+				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1300s' "
+				 "'%.500s:%.1200s/'",
+				 srcs[i], dest, dst);
+		sent = sh_run(o_s, &o, &rc) && rc == 0;
+		if (!sent)
+			fprintf(stderr, "stage: %s: copying %s failed\n", dest,
+					srcs[i]);
+		str_free(&o);
+	}
+	if (!sent)
+		return false;
 	if (mac)
 		snprintf(there, n, "%s/fenestal-testbed", dst);
 	else

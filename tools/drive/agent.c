@@ -274,7 +274,7 @@ Agent *agent_windows(const char *host, const char *script, char *why, size_t n)
 			free(out);
 			if (other[0])
 				snprintf(why, n,
-						 "%s is up in %s, not Windows -- tools/drive/power.py "
+						 "%s is up in %s, not Windows -- build/linux/release/power "
 						 "boot %s windows",
 						 host, other, host);
 			else
@@ -792,28 +792,32 @@ static bool mac_agent_built(char *out, size_t n, char *why, size_t wn)
 		snprintf(out, n, "%s", dst);
 		return true;
 	}
-	/* The SDK's path is macos_sdk.py's to say, and it is a tool this
-	 * project runs, not a program the round drives. */
-	char sdk_cmd[1200], sdk[1024] = "";
-	snprintf(sdk_cmd, sizeof sdk_cmd, "cd %.900s && python3 tools/macos_sdk.py "
-									  "--path 2>/dev/null",
-			 root);
-	FILE *p = popen(sdk_cmd, "r");
-	if (p) {
-		if (!fgets(sdk, sizeof sdk, p))
+	/* The SDK the macos tree is built against, under the state directory
+	 * tools/macos_sdk.c keeps it in: the same place its --path names. */
+	char sdk[1024] = "";
+	{
+		const char *state = getenv("XDG_STATE_HOME");
+		const char *home  = getenv("HOME");
+		if (state && *state)
+			snprintf(sdk, sizeof sdk,
+					 "%s/fenestal/macos-sdk/MacOSX26.5.sdk", state);
+		else if (home && *home)
+			snprintf(sdk, sizeof sdk,
+					 "%s/.local/state/fenestal/macos-sdk/MacOSX26.5.sdk",
+					 home);
+		char json[1100];
+		struct stat st_json;
+		snprintf(json, sizeof json, "%s/SDKSettings.json", sdk);
+		if (!sdk[0] || stat(json, &st_json) != 0)
 			sdk[0] = '\0';
-		pclose(p);
 	}
-	size_t sl = strlen(sdk);
-	while (sl && (sdk[sl - 1] == '\n' || sdk[sl - 1] == '\r'))
-		sdk[--sl] = '\0';
 	const char *clang = getenv("FNL_CLANG");
 	if (!clang || !*clang)
 		clang = "clang-21";
 	if (!sdk[0]) {
 		snprintf(why, wn,
-				 "no macOS SDK to build the agent with -- python3 "
-				 "tools/macos_sdk.py --fetch");
+				 "no macOS SDK to build the agent with -- a built "
+				 "macos_sdk --fetch (./build.sh linux)");
 		return false;
 	}
 	char build[4000];
@@ -856,7 +860,7 @@ Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
 		}
 		snprintf(why, n,
 				 "no ssh to %s%s%s -- is it booted into macOS? "
-				 "tools/drive/power.py boot <name> macos",
+				 "build/linux/release/power boot <name> macos",
 				 host, said[0] ? ": " : "", said);
 		agent_close(a);
 		return NULL;
@@ -926,7 +930,7 @@ Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
 		strncmp(said + 3, "1", 1) != 0) {
 		snprintf(why, n,
 				 "%s has not granted Accessibility to what an ssh session "
-				 "is -- tools/drive/mac_driver.py --setup %s asks for it",
+				 "is -- System Settings' Privacy asks for it, by hand on %s",
 				 host, host);
 		agent_close(a);
 		return NULL;

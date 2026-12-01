@@ -233,8 +233,8 @@ int main(int argc, char **argv)
 	if (want_path) {
 		if (!ready()) {
 			fprintf(stderr,
-					"macos_sdk: no macOS SDK %s here; python3 "
-					"tools/macos_sdk.py --fetch\n",
+					"macos_sdk: no macOS SDK %s here; macos_sdk "
+					"--fetch\n",
 					VERSION);
 			return 1;
 		}

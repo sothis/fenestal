@@ -17,7 +17,7 @@ The X11 backend (`FNL_BACKEND=x11` on the `linux` tree) is the
 exception and is worth reaching for when the
 question is about *layout* rather than about colour: it is a real X11 window on
 XWayland, so `import -window <id>` captures it directly and
-`tools/drive/x11_driver.py`'s `capture()` is one call. That path holds
+`tools/drive/x11q.c`'s `capture()` is one call. That path holds
 sRGB-encoded bytes like any PNG a grabber writes, so point 2 below does not
 apply to it — and it goes through the compositor's copy rather than the
 swapchain's, so point 2 is the reason to keep using the layer for anything

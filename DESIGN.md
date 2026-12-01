@@ -391,7 +391,7 @@ here: 141 exports, every one `fnl_*`, in both variants.
 
 ```sh
 ./build.sh linux                  # the host tree first, release first
-python3 tools/macos_sdk.py --fetch   # once: Apple's SDK, from a Mac
+build/linux/release/macos_sdk --fetch   # once: Apple's SDK, from a Mac
 ./build.sh macos                  # both processors, joined: Metal and Vulkan
 ```
 
@@ -582,7 +582,7 @@ Two things differ from the native FreeBSD build:
   resolves that one path against the sysroot.
 
 Nothing built here runs here: a tree is copied to a FreeBSD machine
-(`tools/drive/bare_driver.py` drives one) rather than launched, and
+(`tools/drive/bare.c` drives one) rather than launched, and
 `CMAKE_SKIP_BUILD_RPATH` keeps this machine's directories out of every
 program's `RUNPATH`.
 
@@ -657,7 +657,7 @@ three programs on KMS and Vulkan, on V3D 4.2 (Mesa 26.2.5): the backend
 opened HDMI-A-1 on `card1` (vc4; `card0` is v3d, which drives no output)
 at 59.993 Hz, and `fenestal-pace --draw` presented every frame at
 16.67 ms, 60 fps, for its eight seconds -- vc4 flips and paces with no
-sink. `kms_grab.py` read the testbed's frame back whole (linear,
+sink. `kms_grab.c` read the testbed's frame back whole (linear,
 modifier 0) once it passed over v3d's node, which refuses GETRESOURCES.
 The testbed's starburst costs V3D 20.25 ms of GPU time at that size, so
 an animated testbed there will not hold 60 at 1080p; `fenestal-pace`'s
@@ -665,7 +665,7 @@ frame lines put its `draw` at about 6 ms. Their `period 0.00` and `miss
 0/0` are the instrument's absence, not a measurement: it runs only where
 frames are invited, as on X11 and Win32 it reads the same.
 
-**Driven.** The Pi is a bare machine (`bare_driver.py --setup pi4`), and
+**Driven.** The Pi is a bare machine (`bare.c --setup pi4`), and
 the harness sends each machine the tree its `uname -m` takes
 (`bare_driver.TREES`): `linux-arm64` on ARM, where the Windows environments
 are skipped. `install()` refuses a program built for another processor and
@@ -697,7 +697,7 @@ What they found was Mesa's, one of each:
   at each mode row, matched by the function's name once RADV is kept
   loaded too (`radeon` in `bare_driver.DISTROS`, where an AMD GPU is).
   Seen on the Pi once V3DV was kept loaded (`ALSO_PINNED` in
-  `bare_driver.py`).
+  `bare.c`).
 - **TSan**: the display WSI's swapchain mutex and condition variable
   destroyed against its own present thread, which `tsan-lavapipe.supp`'s
   two keys already cover on a machine with lavapipe, the Pi among them.
@@ -1905,13 +1905,13 @@ tools/check-layering.c  the layering check
 tools/drive/          the harnesses that drive a built window with synthetic
                       input; artifacts land in build/drive/
 tools/drive/stress.c    the correctness round, in every environment
-tools/drive/environment.py  what a round may ask of a window, per
+tools/drive/env.c  what a round may ask of a window, per
                             environment
-tools/drive/testbed.py   the process under test and the events it echoes
-tools/drive/wayland_driver.py  the RemoteDesktop portal session and the
+tools/drive/harness.c   the process under test and the events it echoes
+tools/drive/portal.c  the RemoteDesktop portal session and the
                                aiming: the one way in, for every
                                environment on this desktop
-tools/drive/x11_driver.py      what an X server can be asked about a window;
+tools/drive/x11q.c      what an X server can be asked about a window;
                                it drives nothing
 tools/drive/options_wayland.sh  the Wayland build under the checkers, across
                                 the command-line options
@@ -4394,7 +4394,7 @@ changes (it is the promise, and it is quoted above). `FNL_EVENT_*` needs no new
 value, but the echo line (`echo.c`) carries no window, and the harness finds a
 window by title and `_NET_WM_PID` — one process with two windows already makes
 `find_window()`'s own warning true, that a round would drive the wrong one and
-report a full set of plausible failures. `kms_grab.py` reads "the first active
+report a full set of plausible failures. `kms_grab.c` reads "the first active
 CRTC with a framebuffer" when not told an output, and would have to be told one
 per window. `pace_sweep.c` and `bench_sweep.c` measure a program, one window at a time,
 and stay that way. The ABI baseline gains the new functions and
@@ -6105,7 +6105,7 @@ for every event the machine has queued. It says how long each step took
 nouveau beside it, the GPU kept off it by `driver_override`, so that the
 next move onto nouveau binds and does not load; after answering, never in
 the move's way. The harness sends it over root ssh
-(`kms-vulkan-bare@machine:nouveau`, `bare_driver.py --driver`); `--setup`
+(`kms-vulkan-bare@machine:nouveau`, `bare.c --driver`); `--setup`
 installs it as `/usr/local/sbin/fenestal-gpu-driver` with the socket's
 three units, the group, and a sudoers rule for the account. The list the
 library offers moves from is sysfs's, which anyone may read, and runs
@@ -6345,7 +6345,7 @@ GPU with no display (`gm107_gr_init_bios_2`; freedesktop bug 111392 on
 the same GM107 laptops, harmless, no fix), never while the GPU idles, and
 none of them a probe of ours: nouveau's card there has no connector to
 probe. No knob skips the script -- `config=disp=0` was tried, and the
-reader is the graphics engine's -- so `bare_driver.py --setup` quiets
+reader is the graphics engine's -- so `bare.c --setup` quiets
 nouveau's bus subdev on a machine with an NVIDIA GPU
 (`/etc/modprobe.d/fenestal-nouveau.conf`, `debug=bus=fatal`), every line
 of whose it has to say there is this one; measured on aspire, the bind
@@ -7010,7 +7010,7 @@ ms with the output not handed over, nouveau bound in 219 ms, NVK landed
 in 539 ms, and the event 2.0 s after the request -- two dissolves of a
 second, the cross's and the landing's -- with 78 frames drawn meanwhile;
 back to Intel's display in 1.1 s with 63 frames. The display itself,
-sampled there as root some ten times a second (`kms_grab.py` under
+sampled there as root some ten times a second (`kms_grab.c` under
 `tools/probe/screen_means.c`): red through the take-back of Intel's
 display and the cross -- which is Intel's GPU again, so that dissolve is
 red to red -- then red to blue in eleven steps over 0.96 s as NVK landed,
@@ -7104,7 +7104,7 @@ framebuffer-only, which is nothing the measurement can tell apart.
 argument asking for the way back that far into the first move's lift; schenker,
 Intel's HD 630 to NVK on the GTX 1050 Ti and back, a 1 s dissolve,
 `FNL_GPU_RANK=off` so that no calibration moves the window meanwhile). On its
-console (the scan-out sampled by `kms_grab.py`), the way back asked 0.51 s into
+console (the scan-out sampled by `kms_grab.c`), the way back asked 0.51 s into
 the lift: the last sample before it (177, 47, 172), the first after the readback
 (190, 45, 156), then back to red over 1.0 s, the bar live throughout, no black.
 On its bare Xorg (`import` through the forwarded socket, five a second) and on
@@ -7511,7 +7511,7 @@ only its own calls on the render thread dispatch, and `WAYLAND_DEBUG`
 prints an event when it is dispatched -- so at the frame the key woke,
 after the GPU's resume, and not when weston presented. Both failures and
 the trace are that; the sweep goes home in steps that each land on an
-output, and traces a late hit back along its row (`wayland_driver.py`,
+output, and traces a late hit back along its row (`portal.c`,
 `_corner()`, `find_window()`). A window lost on weston that is not this
 is `heldpresent`'s first (`tools/probe/heldpresent.sh`).
 
@@ -8606,7 +8606,7 @@ branches for a missing one have never run: `create_window()` refuses a
 compositor without `wl_compositor` or `xdg_wm_base` and treats every other
 global as optional, `wl_seat` too (no seat, no input). weston is where they
 run — `wayland-vulkan-bare`, on the bare machine's VT with no panel or shell
-client around it (`tools/drive/bare_driver.py`). The backend says once, at
+client around it (`tools/drive/bare.c`). The backend says once, at
 open, which optional globals were not bound, and is silent where every one
 was. weston 14.0.2 on the thinkpad leaves four:
 
@@ -9884,7 +9884,7 @@ types and Shift for every other; and that is read for a group key alone.
 `ISO_Group_Shift` and `Mode_switch`, which latch only while held, are not
 acted on. The round's KMS environments start the program with the
 console's layout, `us` and `grp:alt_shift_toggle` (`group_layout()` in
-`environment.py`), and check that the Y key types `y` after Alt+Shift and
+`env.c`), and check that the Y key types `y` after Alt+Shift and
 the console's own letter after the next: passed on the Pi (`de`, V3D) and
 the thinkpad (`de`, lavapipe) at the first run, and on `black` (`de`,
 RADV and radeonsi) in four console rounds.
@@ -9955,7 +9955,7 @@ the scanned-out frame after the move back, the arrow's 69 white and 50
 black pixels where the echo put it.
 
 The round looks at it (`drawn-pointer`, a capability KMS alone declares):
-`kms_grab.py` sets the atomic client capability, which is what shows a
+`kms_grab.c` sets the atomic client capability, which is what shows a
 plane's `CRTC_X` and `CRTC_Y`, finds the cursor plane on the CRTC by its
 `type`, reads the framebuffer the plane shows, and blends it over the
 primary plane's picture. Pictured with the pointer at
@@ -9980,7 +9980,7 @@ are Mesa's shared tables, not support. So the line at open is
 
 and the testbed draws its moving scene at 30 fps at 1366x734 under FIFO,
 read off its own counter in a picture of the panel. The picture is the
-framebuffer the CRTC is scanning out, read by root (`kms_grab.py`), which
+framebuffer the CRTC is scanning out, read by root (`kms_grab.c`), which
 is what the round takes as `composited`: 39 checks (40 with the
 pointer's, above), none failed, five not applicable, the titlebar seen on
 the screen itself, gone in fullscreen and back; `asan`, `tsan` and `gc`
@@ -9990,7 +9990,7 @@ the readback's barriers checked too.
 Where the CPU may not map the framebuffer, the GPU reads it. amdgpu
 refuses both `MAP_DUMB` and the mmap of the PRIME-exported dma-buf
 (`EPERM`) for an image made in VRAM with no CPU access -- RADV's scanout
-images on KMS, and mutter's -- so `kms_grab.py` then exports the image,
+images on KMS, and mutter's -- so `kms_grab.c` then exports the image,
 imports it with its format, modifier and every plane, and draws it into
 an 8-bit framebuffer of its own to read back (`gpu_read()`), through
 ctypes and Mesa's libraries alone, since NVIDIA's would be asked about an
@@ -10118,7 +10118,7 @@ device takes the display: `anv` acquires eDP-1, no copy path, and the
 round is 42 checks with `--capture`, none failed. NVK answers the
 display queries with `VK_ERROR_OUT_OF_HOST_MEMORY` (vulkaninfo stops
 there), and the library goes on to the next device. Two things in the
-grab came with it: the panel is not card0, so `kms_grab.py` tries each
+grab came with it: the panel is not card0, so `kms_grab.c` tries each
 card; and `anv` scans out Y-tiled images (modifier 0x100000000000002),
 which it now reads tile by tile, X tiling too, through GETFB2 (the old
 GETFB refuses a framebuffer made with modifiers); a compressed layout --
@@ -10167,7 +10167,7 @@ that is the driver's to choose, not the library's, and it is owed to
 Mesa. None of this is NVK's, whose frames under Xorg read
 clean off the scanout in twelve grabs.
 
-**The stray rows were the grab's.** `kms_grab.py` decoded the
+**The stray rows were the grab's.** `kms_grab.c` decoded the
 framebuffer straight out of its mapping, slice by slice, for 3.6 s, and
 the image it reads goes back into the swapchain and is drawn again many
 times over: what it put together was rows of frames a whole cycle apart.
@@ -10190,7 +10190,7 @@ per-pixel median of the run's grabs. Mesa main (git 335d5698,
 2026-10-17, `anv` alone in `/opt/mesa-git` on schenker's stick, chosen by
 `VK_DRIVER_FILES`) gave the same 8 of 8 as 26.2.4 by the full grab,
 which is the same finding: the rows in the help panel were the grab's
-race, and the measures made it rarer. `kms_grab.py` now
+race, and the measures made it rarer. `kms_grab.c` now
 copies the mapping out whole first, about 30 ms, and decodes the copy:
 the same eight grabs with the scene moving have no stray row and no
 broken bar, and the KMS round with `--capture` is 42 checks, none
@@ -10236,7 +10236,7 @@ grabs read was a frame committed and not yet shown; with the library's
 wait the commit comes after the GPU, so there was nothing to catch.
 Nothing here is owed to Mesa, and neither the fence wait nor the third
 image is needed for what reaches the panel. A grab of the CRTC's
-framebuffer (`kms_grab.py`) is a grab of the last commit, which on a
+framebuffer (`kms_grab.c`) is a grab of the last commit, which on a
 display plane is the frame on screen only once its fence has signalled.
 
 So both are gone again (2026-10-18). `pace_sweep.c` on the display path,
@@ -10327,7 +10327,7 @@ places, `fenestal-pace --draw`:
 | weston, `FNL_GPU=nvidia` | nothing logged | 60 fps |
 
 No device lost on either GPU. The testbed on KMS, its scene moving (F2
-through `uinput_hands.py`), likewise on both: alive after, its frames
+through `uinput_hands.c`), likewise on both: alive after, its frames
 on eDP-1 whole and still moving. The display path loses its surface in
 the resume and the swapchain rebuild takes it back; the copy
 path, presenting to a headless surface, has nothing to lose.
@@ -11072,7 +11072,7 @@ ssh, which the Screen Recording permission for
 `/usr/libexec/sshd-keygen-wrapper` allows, granted by hand), both programs drew
 what they draw elsewhere under Metal: the testbed's bar, controls, panels and
 pattern, and minimal's textured cubes, depth-tested, at 57 frames a second. The
-Mac is schenker, booted from a USB stick into macOS 26 (`power.py boot schenker
+Mac is schenker, booted from a USB stick into macOS 26 (`power.c boot schenker
 macos`), its HD 630 the device and its GTX 1050 Ti hidden, so a frame there is a
 real GPU's and not a rasteriser's.
 
@@ -11413,7 +11413,7 @@ GPU addresses back to its heap under the device's lock, a `simple_mtx`,
 which is a bare futex TSan does not see. `tsan.supp` keys on that function,
 Mesa's own list of free ranges and no memory of ours. libbacktrace, which
 names frames for GCC's sanitizers, finds the info in
-`/usr/lib/debug/.build-id/`, where `bare_driver.py --setup` puts it for
+`/usr/lib/debug/.build-id/`, where `bare.c --setup` puts it for
 every installed driver; `--status` names a driver still without it. Where
 it is missing the frame stays unnamed and the report fails the round, as
 before. With the entry, eleven Xorg rounds under ThreadSanitizer on NVK, none
@@ -11454,7 +11454,7 @@ nothing, GCC's runtime never asking an external symbolizer while
 libbacktrace is there; and `race:` matches the two accesses' stacks
 alone, never where a thread or a block was made. So a bare machine's
 `tsan` round preloads the open drivers behind TSan's runtime
-(`TSAN_PRELOADED` in `bare_driver.py`: `libvulkan_*`, `libgallium*`;
+(`TSAN_PRELOADED` in `bare.c`: `libvulkan_*`, `libgallium*`;
 not the validation layer, which exports the loader's own
 entry points and preloaded takes the loader's place). Named so, the keys
 already there match, and NVK's pipeline cache is added, which the
@@ -11488,7 +11488,7 @@ the library. Under AddressSanitizer, on schenker's GTX 1050 Ti
 connection `vkCreateInstance` opens, and one or two of Present's special
 events polled in `vkQueuePresentKHR`. The latter are allocated inside
 libxcb, where malloc's fast unwinder stops, so the stack reaches the
-driver only with `fast_unwind_on_malloc=0`. `bare_driver.py` keeps the
+driver only with `fast_unwind_on_malloc=0`. `bare.c` keeps the
 ICD loaded, as it keeps lavapipe, and asks for the slow unwinder where
 it does; `lsan.supp` keys on the driver's libraries, and
 never on libxcb, which our X11 backend allocates through. With it the Xorg
@@ -11745,7 +11745,7 @@ would put it never passed through the compositor, its focus or its keymap
 -- `key` makes no character, which is the layout's and the backend's, and a
 titlebar drag asks the window server for a move with no real press behind
 it, which it may refuse -- and the picture is the frame as drawn, not as
-composited, and has no cursor plane in it (`tools/drive/kms_grab.py` is the
+composited, and has no cursor plane in it (`tools/drive/kms_grab.c` is the
 scanout, run as root there). Only the KMS backend keeps a pointer of its own
 that the port can move (`FnlBackendVtbl::pointer_warp`): there the cursor
 follows. Under a window server the pointer is a person's, and the program is
@@ -11826,7 +11826,7 @@ no local socket to connect. A hand is `uinput-hands`, a keyboard and a mouse
 made of uinput and run there as root -- made *before* the program, because a
 bare display reads its keyboard at open and one made after it is the warning
 and no input (the Pi's KMS backend found that). The X server is reached the
-way `bare_driver.py` reached it: its socket forwarded to a loopback port,
+way `bare.c` reached it: its socket forwarded to a loopback port,
 the remote cookie rewritten for that port, because the cookie's display
 number and the address family are both part of the lookup. On the Pi that
 is 31 checks for KMS, 54 for X11 with no manager and 41 for weston. Two
@@ -11895,7 +11895,7 @@ SCM_RIGHTS for a descriptor). It makes the xdg desktop portal's
 `org.freedesktop.portal.RemoteDesktop` session -- CreateSession,
 SelectDevices, Start -- and injects through it, so a key and a motion go
 through the compositor, and takes the frame the compositor drew from
-Screenshot. That is what `wayland_driver.py`'s injection and the
+Screenshot. That is what `portal.c`'s injection and the
 `composited` check get, in C, with the restore tokens Python kept so a
 desktop already granted is not asked twice. ScreenCast is `--record`: its
 PipeWire stream, whose descriptor `OpenPipeWireRemote` hands back over the

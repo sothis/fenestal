@@ -165,15 +165,15 @@ without.
   read and written, SCM_RIGHTS after the `NEGOTIATE_UNIX_FD` a peer must ask
   for). `portal --move/--key/--button` inject through the compositor,
   `--screenshot` takes the composited picture and `--record` a ScreenCast
-  video through GStreamer -- what `wayland_driver.py`'s injection and the
+  video through GStreamer -- what `portal.c`'s injection and the
   `composited` check want, in C; `tools/drive/screencast.c` is
   `screencast.c`'s own tool, the grant and the token its own. Owed: X11
   keeps
-  `x11_driver.py`'s XTEST for its own side, or the unmanaged Xorg round gets
+  `x11q.c`'s XTEST for its own side, or the unmanaged Xorg round gets
   a portal client of its own; macOS keeps the server's side, so
-  `native_driver.py` and `mac_driver.py` stay.
+  `agent.c` and `agent.c` stay.
 - **B. `round.c` learns the matrix.** `--ssh`/`--command` reach one window on
-  one machine; what `environment.py` and its drivers add is every
+  one machine; what `env.c` and its drivers add is every
   `@machine:device`, the output a round runs on, the target monitor, the
   busy/off/locked and `Unavailable` skips, `--status`/`--setup`, the staging
   and the ledger line `status.c` reads. Done in C: `round` is built on
@@ -187,7 +187,7 @@ without.
   nouveau quieted and the kernel's messages off the VT in front,
   `tools/gpu-driver.sh` installed behind its socket and the sudoers rule
   beside it, the Vulkan drivers' debug info fetched by build id, and the
-  machine written into the host file -- all of them bare_driver.py's account
+  machine written into the host file -- all of them bare.c's account
   in C (tools/drive/bare.c), with schenker's and the Pi's `--setup` run
   (2026-11-28: the config files byte for byte what Python wrote, the Pi's
   debug info fetched). pace and bench build on Windows too. The bare
@@ -196,7 +196,7 @@ without.
   transient unit on the VT, every output arranged, weston as a login
   session on the same VT with its own configuration, the GPU moved between
   kernel drivers by the installed helper, the VT given back). What
-  is still `environment.py`'s and the drivers': the agents' verbs of input
+  is still `env.c`'s and the drivers': the agents' verbs of input
   and capture, for what the port cannot be from outside -- where a harness
   has no portal. The two desktops' rounds are C's: the Mac's by ssh alone
   (ssh starts the program and the port drives it: `macos-metal-native`, 28
@@ -205,7 +205,7 @@ without.
   stderr down a relayed port, the port through the bridge over one held
   ssh -- `win64-vulkan-native` and `win64-d3d12-native`, 34 checks each,
   2026-11-29). `--stage` sends either machine its own tree's files. With A and B, `stress.c`,
-  `environment.py`, the drivers, `pace_sweep.c`, `bench_sweep.c` and `mcp_check.c`
+  `env.c`, the drivers, `pace_sweep.c`, `bench_sweep.c` and `mcp_check.c`
   are a launcher.
 
   The stress round itself is C's now for both desktops
@@ -222,7 +222,7 @@ without.
   are C's too, driven there by `uinput-hands` (`tools/drive/uinput_hands.c`)
   as root and reached by `round --connect` over the bridge: on the Pi
   `kms-vulkan-bare` passes 31 checks, `x11-vulkan-bare` 54 (the X server
-  forwarded through ssh, bare_driver.py's way) and `wayland-vulkan-bare` 41.
+  forwarded through ssh, bare.c's way) and `wayland-vulkan-bare` 41.
   Two findings came with them: a bare X server's `comm` is fifteen
   characters, so `pkill -x fenestal-testbed` left the old program holding
   the staged file; and weston 15 with no shell named runs **kiosk**, which
@@ -315,7 +315,7 @@ without.
   KMS scanout off a FreeBSD machine's capabilities (no sysfs, no Linux
   DRM ioctls), takes the Wayland round's picture with `grim`, and hands
   the program its line's own environment (`MESA_*`, `LP_*`, `VK_*`), as
-  bare_driver.py's forwarding did.
+  bare.c's forwarding did.
   On fpbox: `x11-vulkan-bare` 69 checks, none failed; `kms-vulkan-bare`
   47, none failed (the library reads FreeBSD's xkeyboard-config, and
   `FNL_KMS_LAYOUT`'s de(nodeadkeys),us switches with Alt+Shift);
@@ -330,7 +330,7 @@ without.
   shell running it and never restarts anything (ask the server's pid);
   and a program wedged in Mesa's WSI queue takes the TERM and keeps the
   staged file busy, so the cleanup ends with KILL.
-- **D. What stays whatever A to C say.** `ledger.py` and `status.c` only
+- **D. What stays whatever A to C say.** `ledger.c` and `status.c` only
   while the instruments that write through them are Python's -- the soak's
   line is `ledger.c`'s now (the one writer round.c shares) and the table is
   `status.c`'s, the same output line for line, `--stale` and the filters
@@ -363,7 +363,7 @@ without.
   `--hands` is C's too: the same reading of the log for the measuring
   markers, the pointer moving round the window through each measure, for
   the latency rows -- everywhere but this desk, as bench_sweep.c says.
-  `input_hold.py` stays only while a Python round is what holds the desk's
+  `input_hold.c` stays only while a Python round is what holds the desk's
   devices.
   Under `tools/probe` the three scripts that only read what a program or a
   machine says are C's: `xkbdiff.c` -> `xkbdiff` (keymapdump's reading
@@ -388,7 +388,7 @@ without.
   and a ledger line each). And the two that run on a laptop are C's:
   `native-run` (`native_run.c`, over agent.c's install, `runall` relay,
   find and close: a program copied over, run on the desktop with its two
-  streams relayed to stderr -- native_relay.py's own reading of the
+  streams relayed to stderr -- agent.c's own reading of the
   0x1e-marked exit line and its messages, without a Python process -- and
   closed at its seconds rather than killed) and `native-nap`
   (`native_nap.c`: the RTCWAKE setting asked, nap and the optional testbed
@@ -403,7 +403,7 @@ without.
   where, boot, learn and wake -- efibootmgr's next boot from the key,
   `{fwbootmgr} bootsequence` from Windows, a plain restart out of macOS,
   the magic packet and the waits for a logon's input to age; `where` and
-  `learn` checked against power.py's, the boot and wake paths never run)
+  `learn` checked against power.c's, the boot and wake paths never run)
   and `screencast` (`screencast.c`: the ScreenCast portal, its token and
   GStreamer -- `--status` and the no-token refusal identical to
   screencast.c's). A recording cannot be checked on this desk yet: GNOME
@@ -473,15 +473,29 @@ without.
   its two manifests and licence are Python's byte for byte. Owed: the
   fetch paths that download (everything here is cached), and
   `macos_sdk --fetch` over ssh.
-  The scripts are retired (2026-12-01): the thirty whose twins existed
-  are gone, and build.sh, CMake, the toolchain files and CI call the
-  built tools only -- no Python fallback anywhere in a build. The
-  sixteen that remain are the parallel session's FreeBSD files and their
-  import closure (testbed, ledger, the per-backend drivers,
-  native_driver/native_relay, kms_grab, power), plus macos_sdk.py and
-  vulkan_macos.py, which environment.py imports by path; they go when
-  that session lands. `ruff check tools` is over what is left.
-  (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
+  The scripts are retired (2026-12-01), all of them: the last sixteen --
+  the parallel session's FreeBSD files and their import closure, and
+  macos_sdk/vulkan_macos -- went with the FreeBSD work taken over, so
+  tools/ holds no Python at all. Their three remaining uses in C were
+  ported first: agent.c reads the pinned SDK off the state directory
+  instead of running macos_sdk; bare.c's staging copies a checker round's
+  Khronos loader and validation layer (vulkan_macos --build's out/) beside
+  a Mac's program and takes a release round's away, and env.c puts the
+  round under them with MTL_DEBUG_LAYER; and portal.c's consent message
+  names itself. `ruff.toml` and `pyrightconfig.json` and CI's ruff job are
+  gone with the Python. The peer's uncommitted FreeBSD changes to those
+  four scripts, superseded by the C harness, are kept as a patch under
+  ~/.local/state/fenestal/retired-python/.
+  Owed, from that: a checker round on the Mac to prove the staged loader
+  and layer (and the "the layer was asked for and loaded" check the
+  Python start() made has no C twin yet); the Mac's `--status`/`--setup`
+  (which grants the agent holds, and raising Accessibility's dialog),
+  which were mac_driver.py's, are a hand in System Settings now. Python
+  is still run by two things that are not scripts: bare.c's debug-info
+  helper on a machine (its python3 is in the machines' package lists),
+  and CI's .github/stage.sh packing a bundle with `python3 -m zipfile`;
+  mkdist's Python syntax check stays for a tree that has one again.
+  (`kms_grab.c`, `uinput_hands.c` and `input_hold.c` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare
   machine -- and ended with it, the chord's exit 3 stopping the sweep. This

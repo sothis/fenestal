@@ -152,14 +152,14 @@ adapted, and it is. The question is recorded as open, not settled.
   programs, with its licence as `MoltenVK-LICENSE.txt`. The library opens it
   at run time; nothing links it.
 - **The Vulkan loader and Khronos' validation layer for macOS** (Apache-2.0).
-  `tools/vulkan_macos.py` builds them from pinned sources; the harness puts
+  `tools/vulkan_macos.c` builds them from pinned sources; the harness puts
   them beside a program for a checker round on the Mac, with their licence
   as `Vulkan-LICENSE.txt`, and never into a tree.
 
 ## 2.3 Never in a copy
 
 - **Apple's macOS SDK**, which the macOS trees are compiled against, is
-  copied from a Mac by `tools/macos_sdk.py` into
+  copied from a Mac by `tools/macos_sdk.c` into
   `~/.local/state/fenestal/` and is never packed or redistributed.
 
 Neither source archive (`build/fenestal.zip`, `fenestal-commented.zip`)

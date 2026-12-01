@@ -98,12 +98,12 @@ that no longer holds says what does.
   offered (vulkan/device.c:263-267); `VK_EXT_memory_budget` is a device
   extension the library does not enable, but physical-device queries are
   spec-legal without enabling.
-- Records: ledger JSONL (`tools/drive/ledger.py` `record(instrument, env,
+- Records: ledger JSONL (`tools/drive/ledger.c` `record(instrument, env,
   variant, **what)`), `status.c`; `pace_sweep.c` scrapes fps from log text and
   samples CPU from /proc; `docs/benchmarks.md` is hand-written; the harness
-  reads **stderr only**, stdout is drained to nowhere (testbed.py:160-172);
-  the remote drivers fetch only screenshots by scp (native_driver.py:485,
-  mac_driver.py:420), the VM has no scp path, but every driver relays
+  reads **stderr only**, stdout is drained to nowhere (harness.c:160-172);
+  the remote drivers fetch only screenshots by scp (agent.c:485,
+  agent.c:420), the VM has no scp path, but every driver relays
   stderr. No JSON writer in C; no plotting under tools/; Python in tools/
   must pass ruff (80 col) and mypy.
 - ABI: `tools/abi/check.cmake` byte-compares `.abi` (layouts, enum values;

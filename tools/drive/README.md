@@ -81,11 +81,11 @@ Winsock `AF_UNIX` port -- the round `mcp_round.py` was, which this replaces.
 the first prints what one has and still owes a round -- the facts, the missing
 packages, which of Xorg and weston is up, the group and device a round
 needs, the debug info a checker would name frames from -- as
-`bare_driver.py --status` does; the second does what it is owed, as root over
+`bare.c --status` does; the second does what it is owed, as root over
 ssh (the packages, the account's groups and uinput, nouveau quieted and the
 kernel's messages off the VT in front, `tools/gpu-driver.sh` installed behind
 its socket, the drivers' debug info fetched by build id, the machine written
-into the host file), as `bare_driver.py --setup` does; `--up` starts the
+into the host file), as `bare.c --setup` does; `--up` starts the
 machine's Xorg (the cookie in its `fenestal-drive/xauth`, the server a
 transient unit on VT 7, every output arranged left to right) and says the
 `DISPLAY` and `XAUTHORITY` a program there wants, `--weston` starts weston
@@ -145,7 +145,7 @@ forces a hotplug from root where the harness can.
 ## The scanout, in C
 
 `build/linux/<arch>/<variant>/kms_grab [--output <connector>]`, run there as
-root by the stress round (staged beside the programs), is `kms_grab.py` in
+root by the stress round (staged beside the programs), is `kms_grab.c` in
 C: what a bare display is scanning out, as a PPM on stdout. The CRTC
 driving the output -- or the first lit one -- its framebuffer mapped through
 `MAP_DUMB` (the fake offset used before `GEM_CLOSE`, or i915 refuses the
@@ -159,7 +159,7 @@ the KMS pictures the *screen* and `drawn-pointer` possible: the arrow's
 ## FreeBSD, in C
 
 `bare.c` stages the `freebsd` tree's programs (`uname -s` with `uname -m`,
-as `bare_driver.py`'s TREES) and runs the rounds there: Xorg through
+as `bare.c`'s TREES) and runs the rounds there: Xorg through
 `daemon(8)` with a pidfile (there is no systemd and no logind), the console's
 `rc.conf` keymap turned into XKB names (`de.noacc` is `de` with
 `nodeadkeys`), the VT given back with `vidcontrol`, and sway in place of
@@ -195,7 +195,7 @@ view cannot do, maximize and unmaximize.
 of a window (tools/drive/portal.c over dbus.c, a bus client of this tree's
 own): the xdg desktop portal's RemoteDesktop session takes input through the
 compositor, and Screenshot takes the frame as the compositor drew it. It is
-what `wayland_driver.py`'s injection and the `composited` check want, with no
+what `portal.c`'s injection and the `composited` check want, with no
 python3-dbus and no GObject; the grants are the same restore tokens in the
 state directory, so a desktop already granted is not asked twice. `--serve`
 holds one session open and reads `move <dx> <dy>`, `key <evdev> <0|1>` and
@@ -212,7 +212,7 @@ own.
 
 `build/<tree>/<variant>/input-hold serve <seconds>`, run as root by ssh --
 on this desk with the state directory's `root-key`, on a bare machine
-staged beside the hands -- is `input_hold.py`'s serve in C: the machine's
+staged beside the hands -- is `input_hold.c`'s serve in C: the machine's
 own keyboards, mice and touchpads grabbed (`EVIOCGRAB`) for the round's
 length, so a hand on the same machine cannot land in the middle of it.
 Linux classifies the devices through sysfs, whose `device` link leads to
@@ -243,7 +243,7 @@ blocks of their own. `--stale` leaves out the rows younger than that many
 commits, and the positional filters keep the environments whose names hold
 any of them. Its output is status.c's line for line, over the same ledger:
 the Python instrument stays beside it until the rounds that write through
-`ledger.py` are C's too.
+`ledger.c` are C's too.
 
 ## The selftest, and the instruments, in C
 
@@ -369,11 +369,11 @@ there that no list expects, a `VUID` among them.
 
 **A round holds the machine's own input.** For its length the keyboards,
 mice and touchpads of the machine it drives are held away from the desktop
-(`input_hold.py`): grabbed by root over ssh on this desk and the bare
+(`input_hold.c`): grabbed by root over ssh on this desk and the bare
 machines -- here as `root@localhost`, with the key `FNL_DRIVE_ROOT_KEY`
 names, or else the path in `~/.local/state/fenestal/root-key`, or else
 whatever ssh's own configuration gives (`root_key_args()` in
-`environment.py`) -- and dropped by the agent's hooks on a Windows laptop
+`env.c`) -- and dropped by the agent's hooks on a Windows laptop
 and its event tap on the Mac, which let the harness's own input through. A
 hand there would otherwise land in the middle of a drag. Ctrl+Alt+Escape
 (Control+Option+Escape on the Mac) gives it back, and the sweep stops after
@@ -395,7 +395,7 @@ having decided the difference — a per-environment round is how a gap in one of
 them hides. Written once, the differences are declared rather than incidental: a
 check says what it *needs* — `server-rect`, `wm-props`, `grab-ring`,
 `unminimize`, `composited` and the others — and the environment says what it
-has, in its `CAN` set in `tools/drive/environment.py`, which is the whole list.
+has, in its `CAN` set in `tools/drive/env.c`, which is the whole list.
 Nothing in the round tests an environment by name.
 
 Those differences are facts about the window server rather than about this
@@ -410,7 +410,7 @@ Wayland, X11 and KMS, so an environment is a tree and a backend --
 `x11-vulkan` is `linux` told `FNL_BACKEND=x11`, `kms-vulkan-bare` is
 `linux` told `kms` -- and the variable goes to the
 program here and over the bare machine's ssh alike (`BACKEND` in
-`environment.py`). Never the library's own choice: this desktop offers
+`env.c`). Never the library's own choice: this desktop offers
 both window servers, and a round of one under the other's name would pass
 for it. So the round's first check is that the program's log says it
 opened the backend it was named (`backend: X11, named by FNL_BACKEND`).
@@ -426,7 +426,7 @@ renderer of its system in each program -- `win64` Direct3D 12 and Vulkan,
 library takes the first renderer of its system's order and steps down on
 a failure, so a round of one renderer under another's name would pass for
 it. Every environment is told its renderer (`RENDERER` in
-`environment.py`): over the bare machine's ssh, by the laptop's agent and by the Mac's ssh, as `VK_*` and
+`env.c`): over the bare machine's ssh, by the laptop's agent and by the Mac's ssh, as `VK_*` and
 `FNL_GPU` reach each. The variable is never inherited from the harness's
 own environment, here or forwarded to a machine. The round's next check,
 after the backend's, is that the program's log says it drew with what it
@@ -437,7 +437,7 @@ the *device*, a different question.
 as one line — the commit, the environment (its name and its machine), the
 variant, whether the validation layer was in front, the GPU the program said
 it was on, the checks and the failures — and a `pace_sweep.c` sweep leaves one for
-each column (`tools/drive/ledger.py`). The file is
+each column (`tools/drive/ledger.c`). The file is
 `~/.local/state/fenestal/ledger.jsonl`, beside the portal's token and for the
 same reason: it has to outlive `rm -rf build`, and it is this desk's account
 of its own machines and so not tracked. `build/linux/release/status` reads
@@ -521,10 +521,10 @@ tables are two sweeps agreeing.
 ## Driving a window
 
 `tools/drive/` has **one way in** to this desktop: the RemoteDesktop portal,
-for both of its backends. `wayland_driver.py` is the portal session and the
+for both of its backends. `portal.c` is the portal session and the
 aiming;
-`x11_driver.py` is what an X server can be *asked* about a window, and drives
-nothing. `environment.py` is what a round may ask of a window whichever server
+`x11q.c` is what an X server can be *asked* about a window, and drives
+nothing. `env.c` is what a round may ask of a window whichever server
 is holding it. `stress.c` is
 the round itself, one over every environment, and `options_wayland.sh` sweeps
 the command line under the checkers.
@@ -547,7 +547,7 @@ environments by reading the pointer and the window rectangle back from the
 server, which needs nothing from the application; and by the application's own
 echo everywhere else. One
 `fake_input`, in this directory or in a throwaway script, is one dialog.
-The one XTEST in the tree is `bare_driver.py`'s, and it is sent to a plain
+The one XTEST in the tree is `bare.c`'s, and it is sent to a plain
 Xorg on another machine, over a socket that module forwarded itself: no
 portal there, and never `$DISPLAY`.
 
@@ -566,16 +566,16 @@ environment says which program that is (`clipboard_put()`, `clipboard_get()`).
 
 **And on a laptop, which is the one with a GPU.** `win64-vulkan-native` is a
 Windows machine reached over ssh: the agent starts the program and sends the
-input. `Win32Native` in `environment.py` inherits what `WindowsAgent` does
-with an answer, `windows_driver.Desk` is the asking, and `native_driver.py` is
+input. `Win32Native` in `env.c` inherits what `WindowsAgent` does
+with an answer, `windows_driver.Desk` is the asking, and `agent.c` is
 the way in. Input is the agent's `SendInput` -- scancodes, absolute moves over
 the virtual desktop, and relative ones for a captured pointer -- which enters
 above the device drivers: Windows marks the events injected and then delivers
 them as it would a hand's, but nothing below that is exercised. The program is
 the agent's child, started on the desktop because the agent is on it; a
 program started from an ssh session has no desktop to open a window on. Its
-stderr comes back to `native_relay.py`, which is the process under test as
-far as `testbed.py` can tell.
+stderr comes back to `agent.c`, which is the process under test as
+far as `harness.c` can tell.
 
 ssh is the way there and the way home. One connection is held for the round;
 every copy and command is multiplexed over it, and it forwards two of the
@@ -626,7 +626,7 @@ at 125%. The round is 66 checks with `--capture` and 63 without, none failed,
 with the move between monitors skipped for want of a second. It was the first
 round anywhere at a scale other than 100%, and what it turned up was the
 harness's: the echo's `area` is pixels and the round had been aiming and
-comparing with it as points, which at 100% are the same number. `testbed.py`
+comparing with it as points, which at 100% are the same number. `harness.c`
 now carries both. It is also the first screen smaller than the round: the
 default window at 125% is 1600x943 of the panel's 1080 rows, so the resize
 drag first moves the window back towards the monitor's origin and is cut to
@@ -639,7 +639,7 @@ with other windows on the desk beside it — so that check now looks again
 before it fails. The hand check was put to a pointer moved on the laptop by
 something other than the agent, and the round was skipped five seconds later.
 
-The rest of what the other targets have, it has. `native_driver.py
+The rest of what the other targets have, it has. `agent.c
 --status <name>` says how a machine is set up and `--setup <name>` does what
 can be done over ssh — the task, Defender's exclusion, no sleep on mains,
 the name written down. A round opens with what its figures are read
@@ -721,7 +721,7 @@ harness were the first laptop's and not Windows':
 
 - what ssh brings back is in the console's code page, and a German
   message with an umlaut in it stopped the round as a decoding error. A
-  byte that does not decode is now replaced (`native_driver.py`);
+  byte that does not decode is now replaced (`agent.c`);
 - "a minimized window costs no CPU" wanted a visible window with vsync off
   to cost over 20% of a core, so that the drop is from something. On the
   HD 530 it costs 16 to 18: the processor waits on a device the frame
@@ -797,9 +797,9 @@ alternated on the HD 630.
 
 **And on a Mac.** `macos-metal-native` and `macos-vulkan-native` are the one
 `macos` tree, told each of its two renderers, on schenker booted from its macOS
-stick, and `CocoaNative` in `environment.py` is the laptop's environment once
+stick, and `CocoaNative` in `env.c` is the laptop's environment once
 more: `windows_driver.Desk`'s questions, answered by an agent of the Mac's own
-(`mac_agent.m`, which `mac_driver.py` compiles here with the cross toolchain and
+(`mac_agent.m`, which `agent.c` compiles here with the cross toolchain and
 copies over each round). Getting in is simpler than on Windows. A program
 started from an ssh session as the logged-in user reaches the window server, so
 there is no scheduled task and no forwarded port: the agent is the last command
@@ -810,7 +810,7 @@ and every copy. What only a hand on the Mac can give is two grants to
 privacy database: Accessibility, without which a posted event is dropped without
 a word, and Screen Recording, without which a window's title is withheld and a
 picture is the wallpaper. The agent asks for both before a round and the round
-is skipped, saying which, when either is missing. `mac_driver.py --status
+is skipped, saying which, when either is missing. `agent.c --status
 <name>` says which are there, and `--setup <name>` raises Accessibility's dialog
 on the Mac and writes the machine down; the machines are `FNL_DRIVE_MAC`'s or
 the lines of `~/.local/state/fenestal/mac-hosts`, and `power boot schenker
@@ -907,11 +907,11 @@ been answered, and the paths behind `_NET_SUPPORTING_WM_CHECK` being unset
 server's focus with nobody to give it -- are reached by no environment on
 this desktop. `x11-vulkan-bare` runs them: the `linux` tree's
 binary, told to open X11, on another Linux machine's Xorg, with no window
-manager, desktop or compositor there (`bare_driver.py`). Xorg is started as
+manager, desktop or compositor there (`bare.c`). Xorg is started as
 root on `:9`, on VT 7, as the transient unit `fenestal-xorg`, and left up
 between rounds; the program runs as the machine's own account over one held
 ssh connection, which also forwards the server's socket to a loopback port
-here. So the questions are `x11_driver.py`'s, put from this machine to that
+here. So the questions are `x11q.c`'s, put from this machine to that
 server, and the input is XTEST on the same connection, absolute motion only,
 since XTEST's relative motion is accelerated and the portal's is not.
 
@@ -922,7 +922,7 @@ The machines are `FNL_DRIVE_BARE`'s or the lines of
 that machine's: every program a round or `bare-run` starts there is given
 it unless this desk's environment names the variable too (`thinkpad user@thinkpad LP_NUM_THREADS=2`, the
 setting that keeps that machine from resetting).
-`bare_driver.py --setup <name> [user@address]` installs what a minimal
+`bare.c --setup <name> [user@address]` installs what a minimal
 Debian or Arch with Xorg lacks -- the Vulkan loader and Mesa's drivers,
 `vulkan-tools`, the validation layers, `xclip` -- and writes the name down;
 `--status`, `--up` and `--down` are the rest; `--down` gives the panel's
@@ -997,9 +997,9 @@ time, has no panel, no lock, no animation and an unaccelerated pointer,
 the console's layout, and a repaint window of 10 ms, since at weston's 7
 the thinkpad's Ironlake misses every vblank. Only one of Xorg and weston
 runs at a time: asking for either stops the other, and a KMS round stops both.
-`bare_driver.py --weston <name>` starts weston by hand.
+`bare.c --weston <name>` starts weston by hand.
 
-Both are driven by uinput: `uinput_hands.py`, copied there and run by
+Both are driven by uinput: `uinput_hands.c`, copied there and run by
 root, makes a keyboard and a mouse the kernel offers like any others, so
 weston reads them through libinput and the KMS backend through evdev
 itself. That is XTEST's place on this machine taken by the kernel's own
@@ -1062,7 +1062,7 @@ Kernel drivers written after a machine's address in `bare-hosts`
 `FNL_DRIVE_BARE_DRIVER`, are a KMS round each,
 `kms-vulkan-bare@schenker:nouveau`: the servers stopped, the NVIDIA GPU
 moved to that driver with no reboot by `tools/gpu-driver.sh` as root
-(`bare_driver.py --driver <name> <driver>` by hand), and the program told
+(`bare.c --driver <name> <driver>` by hand), and the program told
 `FNL_GPU_DRIVER=switch`, so that the round's hands move it to the other
 driver and back from the titlebar's GPU box. KMS's alone: under Xorg or
 weston the GPU may be the server's, and those rounds run on the driver the
@@ -1071,7 +1071,7 @@ machine booted (DESIGN *Another kernel driver, with the window open*).
 **The portal types into the desktop, not into a window**, and the harness
 asks before every key. A key goes to whatever the compositor holds focused,
 and a window can lose the focus half a second after opening, with a round's
-next keystrokes going to another program. So `environment.py` checks first — the
+next keystrokes going to another program. So `env.c` checks first — the
 X server's input focus *and* the manager's `_NET_ACTIVE_WINDOW` on X11, the
 application's own echoed focus events on Wayland — and a key that
 cannot be shown to be going to the window under test is not sent: the round
@@ -1152,9 +1152,9 @@ prints and the ledger's `log` field names. `pace_sweep.c`'s logs are its own,
 **The restore token does not live there**:
 
 ```sh
-python3 tools/drive/wayland_driver.py --consent   # once per machine
-python3 tools/drive/wayland_driver.py --status    # held, and where
-python3 tools/drive/wayland_driver.py --forget    # ask again next time
+build/linux/release/portal --consent   # once per machine
+build/linux/release/portal --status    # held, and where
+build/linux/release/portal --forget    # ask again next time
 ```
 
 It goes in `$XDG_STATE_HOME/fenestal/portal-token.json`, defaulting to

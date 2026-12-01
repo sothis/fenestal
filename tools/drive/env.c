@@ -1634,8 +1634,22 @@ static bool agent_start(Env *e, const char *variant)
 			str_addf(&cmd, "%s ", e->penv);
 		if (e->device && *e->device)
 			str_addf(&cmd, "FNL_GPU=%.60s ", e->device);
-		if (checker)
-			str_adds(&cmd, "FNL_VK_VALIDATION=1 ");
+		/* A checker round on the Mac runs under Khronos' loader and
+		 * layer, which the staging put beside the program, and under
+		 * Metal's API validation. Without the loader built here there is
+		 * no layer to ask for: MoltenVK opened directly has none, and an
+		 * instance that asks is refused. */
+		if (checker) {
+			char ldir[1024];
+			if (bare_mac_loader_dir(ldir, sizeof ldir))
+				str_adds(&cmd,
+						 "FNL_VK_VALIDATION=1 MTL_DEBUG_LAYER=1 "
+						 "MTL_DEBUG_LAYER_ERROR_MODE=nslog "
+						 "VK_DRIVER_FILES=MoltenVK_icd.json "
+						 "VK_ADD_LAYER_PATH=. ");
+			else
+				str_adds(&cmd, "FNL_VK_VALIDATION=0 ");
+		}
 		str_addf(&cmd, "nohup ./%s %s < /dev/null > %.200s 2>&1 & echo $!",
 				 program_of(e), pargs_of(e), e->remote_log);
 		Str out = { 0 };

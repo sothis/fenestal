@@ -76,6 +76,12 @@ bool bare_stage(const char *name, const char *variant, char *there,
 bool bare_stage_dest(const char *dest, const char *variant, char *there,
 					 size_t n);
 
+/* Khronos' loader and validation layer for a Mac (tools/vulkan_macos.c's
+ * --build), where they sit: true with `out` the directory holding the
+ * five files a checker round puts beside the program, false when none is
+ * built. */
+bool bare_mac_loader_dir(char *out, size_t n);
+
 /* The machine's X server started, if it is not (`--up`): the cookie made in
  * its DRIVE_DIR, Xorg as a transient unit on the round's VT, and every output
  * arranged, as bare_driver.py's x_up() does. False where it would not start,

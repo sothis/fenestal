@@ -5,7 +5,7 @@
 # An NVIDIA GPU moved between nouveau and NVIDIA's own module while the
 # machine runs, with no reboot (DESIGN *Another kernel driver, with the
 # window open*). Installed as /usr/local/sbin/fenestal-gpu-driver by
-# `bare_driver.py --setup`, which puts systemd's socket in front of it --
+# `bare.c --setup`, which puts systemd's socket in front of it --
 # /run/fenestal-gpu-driver.sock, for the group fenestal-gpu -- and a
 # sudoers rule beside it; called by the library's KMS backend
 # (FNL_GPU_DRIVER) through the socket, or through sudo where there is

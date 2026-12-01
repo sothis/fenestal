@@ -72,8 +72,8 @@ desktop (the agent's `run`), what only that desktop knows (the agent), and
 keys and pointer (the agent's `SendInput`).
 
 So it is one path, the agent (`windows_agent.ps1`), and
-`win64-vulkan-native` in `environment.py`. `windows_driver.Desk` is what it
-asks; `native_driver.py` is the laptop's way in. tools/drive/README.md *Driving a window* has how it works
+`win64-vulkan-native` in `env.c`. `windows_driver.Desk` is what it
+asks; `agent.c` is the laptop's way in. tools/drive/README.md *Driving a window* has how it works
 and why.
 
 ### Setting the laptop up, once
@@ -82,15 +82,15 @@ The first three are the laptop's user's to do. The rest is one command
 once ssh answers, and what it found is the next:
 
 ```sh
-python3 tools/drive/native_driver.py --setup schenker
-python3 tools/drive/native_driver.py --status schenker
+build/linux/release/agent --setup schenker
+build/linux/release/agent --status schenker
 ```
 
 Steps 4 and 5 below are what `--setup` does, for doing by hand. A round
 leaves nothing on the machine but the files in `C:\fenestal\drive` and
 its own data on the clipboard, written over what was there. While it runs
 it has the desktop: it holds the laptop's own keyboard, mouse and touchpad
-(`input_hold.py`: the agent's hooks drop what is not its own,
+(`input_hold.c`: the agent's hooks drop what is not its own,
 Ctrl+Alt+Escape gives them back, Ctrl+Alt+Delete always reaches Windows'
 own screen (Task Manager, sign out), and the hold ends after 30 minutes
 regardless; `FNL_DRIVE_HOLD=0` holds nothing),
@@ -219,7 +219,7 @@ its notifications off a machine that is meant to be quiet.
 injected and delivers them as it would real ones, raw input included, but a
 touchpad's driver, a precision touchpad's gestures and a real keyboard's
 quirks are never exercised. It cannot reach an elevated window, which the
-testbed is not. The foreground rule is the same as everywhere: `environment.py`
+testbed is not. The foreground rule is the same as everywhere: `env.c`
 asks the agent which window has the keyboard before every key and refuses
 otherwise.
 
