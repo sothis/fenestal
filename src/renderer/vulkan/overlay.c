@@ -400,8 +400,9 @@ static bool image_upload(App *a, FnlImage *img, VkImageObj **out)
 	if (VKR(vkBindImageMemory(VK(a)->device, o->image, o->mem, 0)) < 0)
 		goto fail;
 
-	/* The staging pair through the same helper the arenas use, freed before
-	 * this returns: the upload is once an image, not once a frame. */
+	/* The staging pair through the same helper the arenas use, kept until
+	 * the queue is past the copy (upload_keep()): the upload is once an
+	 * image, not once a frame. */
 	VkBuffer stage      = VK_NULL_HANDLE;
 	VkDeviceMemory smem = VK_NULL_HANDLE;
 	void *smap          = NULL;

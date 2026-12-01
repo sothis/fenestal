@@ -659,15 +659,23 @@ VkRenderPass make_render_pass(App *a, const PassDesc *d)
 				 : 0u;
 	const VkAccessFlags depth_write =
 		d->depth ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0u;
+	/* A pass with none of the three lines above -- HDR's encode, which
+	 * neither clears nor is sampled and has no depth -- still names a
+	 * stage: a zero mask is invalid without synchronization2, and colour
+	 * output is where the submit waits the acquire's semaphore, so the
+	 * swapchain image's transition is ordered behind the acquire as the
+	 * SDR window pass's is by its clear. */
+	VkPipelineStageFlags src_stages =
+		(d->sampled ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0u) |
+		(d->clear ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0u) |
+		depth_stages;
+	if (!src_stages)
+		src_stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 	VkSubpassDependency deps[2] = {
 		{
 			.srcSubpass = VK_SUBPASS_EXTERNAL,
 			.dstSubpass = 0,
-			.srcStageMask =
-				(d->sampled ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0u) |
-				(d->clear ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-						  : 0u) |
-				depth_stages,
+			.srcStageMask = src_stages,
 			.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
 							depth_stages,
 			.srcAccessMask =

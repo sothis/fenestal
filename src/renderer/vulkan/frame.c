@@ -835,6 +835,11 @@ static bool frame_record(App *a, uint32_t img, const FnlDrawState *ds,
 		if (a->timing)
 			a->fc_wait += *t_rec - t_ready;
 	}
+	/* Not current until it is recorded again: a re-record the slot or the
+	 * history forced starts with the generation already matching, and one
+	 * that failed would leave an invalid buffer the next frame takes for
+	 * good. */
+	VK(a)->img_cmd_gen[img] = 0;
 	if (!record_command_buffer(a, VK(a)->img_cmd[img], img, ds))
 		return false;
 	/* The recording alone; everything from here to the present is
@@ -1156,16 +1161,19 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 				.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
 				.flags = VK_FENCE_CREATE_SIGNALED_BIT,
 			};
+			/* One that cannot be made leaves the slot empty and this
+			 * present without a fence: the frame is submitted, and
+			 * leaving here would keep its image acquired and its
+			 * window-server requests uncommitted. */
 			VkFence nf = VK_NULL_HANDLE;
 			if (vkCreateFence(VK(a)->device, &rfci, NULL, &nf) !=
-				VK_SUCCESS) {
-				*f = VK_NULL_HANDLE;
-				return; /* presented without a fence this time */
-			}
+				VK_SUCCESS)
+				nf = VK_NULL_HANDLE;
 			*f                                = nf;
 			VK(a)->present_fence_stale[frame] = false;
 		}
-		if (vkWaitForFences(VK(a)->device, 1, f, VK_TRUE, UINT64_MAX) ==
+		if (*f != VK_NULL_HANDLE &&
+			vkWaitForFences(VK(a)->device, 1, f, VK_TRUE, UINT64_MAX) ==
 			VK_SUCCESS) {
 			(void)vkResetFences(VK(a)->device, 1, f);
 			pf.pFences = f;

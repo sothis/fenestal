@@ -90,6 +90,19 @@ FnlResult fnl_vk_result(const char *expr, const char *file, int line,
 					vk_result_str(r), (int)r);
 }
 
+/* A version without its patch, which Vulkan ignores in the one an
+ * application asks for: a scene that passes its headers' whole version is
+ * not refused by a loader or a device a patch behind. */
+#define VK_VERSION_NO_PATCH(v) ((uint32_t)(v) & ~0xfffu)
+
+/* A list's filling call: VK_INCOMPLETE is a success code -- the list grew
+ * between the count and the fill, and the entries there was room for were
+ * written -- which fnl_vk_result() would report as the call failing. */
+static VkResult vk_listed(VkResult r)
+{
+	return r == VK_INCOMPLETE ? VK_SUCCESS : r;
+}
+
 /* For Vulkan's enumerate-then-fill queries. A zero request is rounded up, so
  * NULL always means failure and never "you asked for nothing". */
 static void *xmalloc(size_t n)
@@ -408,7 +421,8 @@ static FnlResult make_instance_locked(App *a, struct VkHost *g)
 	if (!api_version)
 		api_version = loader_version < latest_version ? loader_version
 													  : latest_version;
-	else if (api_version > loader_version) {
+	else if (VK_VERSION_NO_PATCH(api_version) >
+			 VK_VERSION_NO_PATCH(loader_version)) {
 		free(warmed.props);
 		return fnl_fail(FNL_ERR_UNSUPPORTED,
 						"the scene's Vulkan setup asks for version %u.%u, "
@@ -534,10 +548,18 @@ static FnlResult make_instance_locked(App *a, struct VkHost *g)
 		exts[n++] = want;
 	}
 	free(offered.props);
-	g->surface_maint =
-		exts_have(exts, n, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) &&
-		(exts_have(exts, n, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME) ||
-		 exts_have(exts, n, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME));
+	/* By name, KHR and EXT apart: the device's swapchain maintenance
+	 * extension requires the instance's surface one of the same name, so
+	 * create_device() pairs them. */
+	const bool caps2_on =
+		exts_have(exts, n, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+	g->surface_maint_khr =
+		caps2_on &&
+		exts_have(exts, n, VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+	g->surface_maint_ext =
+		caps2_on &&
+		exts_have(exts, n, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+	g->surface_maint = g->surface_maint_khr || g->surface_maint_ext;
 	VkInstanceCreateInfo ci = {
 		.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
 		.pNext = cross ? (const void *)&direct_list : setup.instance_pnext,
@@ -670,6 +692,8 @@ static FnlResult create_instance(App *a)
 		VK(a)->bridge         = h->bridge;
 		VK(a)->backend_ext_on = h->backend_ext_on;
 		VK(a)->surface_maint  = h->surface_maint;
+		VK(a)->surface_maint_khr = h->surface_maint_khr;
+		VK(a)->surface_maint_ext = h->surface_maint_ext;
 		VK(a)->get_features2  = h->get_features2;
 		VK(a)->get_memory2    = h->get_memory2;
 		VK(a)->surface_caps2  = h->surface_caps2;
@@ -794,9 +818,11 @@ static FnlResult pick_device(App *a)
 	VkPhysicalDevice *devs = xmalloc(n * sizeof(*devs));
 	if (!devs)
 		return out_of_memory("the physical device list");
-	/* Not VK_TRY: `devs` is owned from here, and the second enumerate can fail
-	 * on its own (a device removed between the two calls). */
-	FnlResult rc = VKR(vkEnumeratePhysicalDevices(VK(a)->instance, &n, devs));
+	/* Not VK_TRY: `devs` is owned from here, and the second enumerate can
+	 * fail on its own. A device added between the two calls is not that
+	 * (vk_listed()); one removed is a shorter list. */
+	FnlResult rc =
+		VKR(vk_listed(vkEnumeratePhysicalDevices(VK(a)->instance, &n, devs)));
 	if (rc < 0) {
 		free(devs);
 		return rc;
@@ -1071,8 +1097,8 @@ static bool device_has_extension(App *a, const char *name)
 		VkExtensionProperties *props = xmalloc(n * sizeof *props);
 		if (!props)
 			return false;
-		if (vkEnumerateDeviceExtensionProperties(VK(a)->phys, NULL, &n,
-												 props) != VK_SUCCESS) {
+		if (vk_listed(vkEnumerateDeviceExtensionProperties(
+				VK(a)->phys, NULL, &n, props)) != VK_SUCCESS) {
 			free(props);
 			return false;
 		}
@@ -1159,7 +1185,8 @@ static FnlResult create_device(App *a, VkDevice borrow)
 	 * with, as for an extension. */
 	VkPhysicalDeviceProperties pprops;
 	vkGetPhysicalDeviceProperties(VK(a)->phys, &pprops);
-	if (setup.api_version && setup.api_version > pprops.apiVersion)
+	if (setup.api_version && VK_VERSION_NO_PATCH(setup.api_version) >
+								 VK_VERSION_NO_PATCH(pprops.apiVersion))
 		return fnl_fail(FNL_ERR_UNSUPPORTED,
 						"the scene's Vulkan setup asks for version %u.%u, "
 						"this device has %u.%u",
@@ -1290,11 +1317,19 @@ static FnlResult create_device(App *a, VkDevice borrow)
 	};
 	if (VK(a)->get_features2 && n_exts < 20 &&
 		!FNL_FAULT("no-present-fence")) {
+		/* Only beside the instance's surface maintenance extension of
+		 * the same name, which each requires: a device made with one and
+		 * an instance without is not a valid device, whatever the driver
+		 * then does with the fence. The bridge that names the instance's
+		 * (X11's, where the fence was needed) gets the fence; the others
+		 * keep the countdown and the queue idle. */
 		const char *maint_name = NULL;
-		if (device_has_extension(a,
+		if (VK(a)->surface_maint_khr &&
+			device_has_extension(a,
 								 VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
 			maint_name = VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
-		else if (device_has_extension(
+		else if (VK(a)->surface_maint_ext &&
+				 device_has_extension(
 					 a, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
 			maint_name = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
 		if (maint_name &&
@@ -1447,8 +1482,8 @@ static FnlResult choose_present_modes(App *a)
 	if (!modes)
 		return out_of_memory("the present mode list");
 	/* Owned from here, so no VK_TRY. */
-	FnlResult rc = VKR(vkGetPhysicalDeviceSurfacePresentModesKHR(
-		VK(a)->phys, VK(a)->vk_surface, &n, modes));
+	FnlResult rc = VKR(vk_listed(vkGetPhysicalDeviceSurfacePresentModesKHR(
+		VK(a)->phys, VK(a)->vk_surface, &n, modes)));
 	if (rc < 0) {
 		free(modes);
 		return rc;
@@ -1605,8 +1640,8 @@ static FnlResult query_surface_info(App *a)
 	if (!formats)
 		return out_of_memory("the surface format list");
 	/* Owned from here, so no VK_TRY. */
-	FnlResult fr = VKR(vkGetPhysicalDeviceSurfaceFormatsKHR(
-		VK(a)->phys, VK(a)->vk_surface, &fn, formats));
+	FnlResult fr = VKR(vk_listed(vkGetPhysicalDeviceSurfaceFormatsKHR(
+		VK(a)->phys, VK(a)->vk_surface, &fn, formats)));
 	if (fr < 0) {
 		free(formats);
 		return fr;
@@ -1932,6 +1967,13 @@ static void destroy_device_objects(App *a, bool save_cache)
 	reap_stop(a);
 	free_all_retired(a);
 	vk_uploads_drain(a); /* their command buffers go back to the pool below */
+	/* Ahead of the slots' fences: the live swapchain retires with its last
+	 * present's, as one retired mid-run does (swapchain_hand_over()), and
+	 * waits it before the handle goes. Destroyed first, that fence would go
+	 * while the presentation engine may still be about to signal it, and
+	 * the swapchain with nothing waited -- the idle above is the queue's
+	 * word, not the engine's (vk_state.h, present_fence). */
+	destroy_swapchain(a);
 	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 		vkDestroySemaphore(VK(a)->device, VK(a)->img_available[i], NULL);
 		vkDestroyFence(VK(a)->device, VK(a)->in_flight[i], NULL);
@@ -1940,12 +1982,9 @@ static void destroy_device_objects(App *a, bool save_cache)
 		VK(a)->in_flight[i]        = VK_NULL_HANDLE;
 		VK(a)->present_fence_of[i] = VK_NULL_HANDLE;
 	}
-	/* The fences these named go with the device; sc_present_fence only
-	 * ever borrows one of them. */
 	VK(a)->sc_present_fence      = VK_NULL_HANDLE;
 	VK(a)->sc_present_fence_slot = -1;
 
-	destroy_swapchain(a);
 	destroy_instance_buffers(a, OVERLAY_MAX_IMAGES, VK(a)->readback,
 							 &VK(a)->readback_mem, VK(a)->readback_map);
 	VK(a)->readback_bytes = 0;

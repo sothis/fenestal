@@ -55,6 +55,9 @@ struct VkHost {
 	const struct VkBridge *bridge;
 	uint32_t    backend_ext_on;
 	bool        surface_maint;
+	/* Which of the surface maintenance names is on, KHR and EXT: the
+	 * device's half is enabled only beside the one it is named for. */
+	bool        surface_maint_khr, surface_maint_ext;
 	/* VK_EXT_swapchain_colorspace, an instance extension: the colour
 	 * spaces beyond sRGB's, which a surface lists only where it is on. */
 	bool        colorspace;
@@ -319,6 +322,7 @@ struct RendererState {
 	 * Set from the names that were enabled, so this file's device code
 	 * does not learn which window server it presents to. */
 	bool                  surface_maint;
+	bool                  surface_maint_khr, surface_maint_ext;
 	/* The GPU list pick_device() drew up, published as it is made
 	 * (create_device_objects()): a client sees the GPU in use and the
 	 * list's current change together. */
