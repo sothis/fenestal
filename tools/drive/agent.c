@@ -193,9 +193,23 @@ bool agent_ssh(Agent *a, const char *cmd, Str *out, int *rc)
 	return sh_run(run, out, rc);
 }
 
+static Agent *agent_windows_conn(const char *host, const char *script,
+								 bool keep, char *why, size_t n);
+
 bool agent_windows_p(Agent *a)
 {
 	return a && a->windows;
+}
+
+Agent *agent_windows(const char *host, const char *script, char *why, size_t n)
+{
+	return agent_windows_conn(host, script, false, why, n);
+}
+
+Agent *agent_windows_keep(const char *host, const char *script, char *why,
+						  size_t n)
+{
+	return agent_windows_conn(host, script, true, why, n);
 }
 
 /* ---- the Windows agent --------------------------------------------------- */
@@ -241,7 +255,13 @@ static bool ssh_master(Agent *a, const char *forward)
 	return up;
 }
 
-Agent *agent_windows(const char *host, const char *script, char *why, size_t n)
+/* `keep` reads what the task's processes are doing without ending it
+ * first: a task still counted as running is waited out instead of ended,
+ * because `schtasks /end` is the one step that can take a spawned
+ * program with the task's tree, and a post-suspend check must not risk
+ * the window it is there to ask about. */
+static Agent *agent_windows_conn(const char *host, const char *script,
+								 bool keep, char *why, size_t n)
 {
 	/* Asked before anything is set up: a laptop that boots more than one
 	 * system may be up in another under the same name. */
@@ -297,6 +317,7 @@ Agent *agent_windows(const char *host, const char *script, char *why, size_t n)
 	pf_mkdir(a->dir);
 	snprintf(a->ctl, sizeof a->ctl, "%s/ssh", a->dir);
 
+	const bool dbg = getenv("FNL_DRIVE_AGENT_DEBUG") != NULL;
 	a->listen_a = listen_loop(&a->port_a);
 	a->listen_r = listen_loop(&a->port_r);
 	if (a->listen_a < 0 || a->listen_r < 0) {
@@ -308,6 +329,8 @@ Agent *agent_windows(const char *host, const char *script, char *why, size_t n)
 	snprintf(fwd, sizeof fwd,
 			 "-R 127.0.0.1:%u:127.0.0.1:%u -R 127.0.0.1:%u:127.0.0.1:%u",
 			 a->port_a, a->port_a, a->port_r, a->port_r);
+	if (dbg)
+		fprintf(stderr, "agent: %s: master with the forwards\n", host);
 	if (!ssh_master(a, fwd)) {
 		char said[400] = "";
 		char err[700];
@@ -389,17 +412,46 @@ Agent *agent_windows(const char *host, const char *script, char *why, size_t n)
 	}
 	remove(tmp);
 	str_free(&o);
+	if (dbg)
+		fprintf(stderr, "agent: %s: copied %d\n", host, (int)sent);
 	if (!sent) {
 		snprintf(why, n, "the agent was not copied to %s", host);
 		agent_close(a);
 		return NULL;
 	}
-	agent_ssh(a, "schtasks /end /tn " AGENT_TASK, &o, &rc);
-	str_free(&o);
-	o = (Str){ 0 };
+	if (!keep) {
+		agent_ssh(a, "schtasks /end /tn " AGENT_TASK, &o, &rc);
+		str_free(&o);
+		o = (Str){ 0 };
+	} else {
+		bool ready = false;
+		for (int tries = 0; tries < 40 && !ready; tries++) {
+			Str q  = { 0 };
+			int qr = -1;
+			ready =
+				agent_ssh(a, "schtasks /query /tn " AGENT_TASK " /fo list",
+						  &q, &qr) &&
+				qr == 0 && q.p && !strstr(q.p, "Running");
+			str_free(&q);
+			if (!ready)
+				nap(0.25);
+		}
+		if (!ready) {
+			snprintf(why, n,
+					 "the task %s is still running on %s, and ending it "
+					 "would take the window with it",
+					 AGENT_TASK, host);
+			agent_close(a);
+			return NULL;
+		}
+	}
+	if (dbg)
+		fprintf(stderr, "agent: %s: running the task\n", host);
 	const bool ran =
 		agent_ssh(a, "schtasks /run /tn " AGENT_TASK, &o, &rc) && rc == 0;
 	str_free(&o);
+	if (dbg)
+		fprintf(stderr, "agent: %s: task ran %d\n", host, (int)ran);
 	if (!ran) {
 		snprintf(why, n, "the task %s would not run on %s", AGENT_TASK,
 				 host);
@@ -746,9 +798,12 @@ bool agent_spawn(Agent *a, const char *exe, const char *args, const char *log,
 	b64_line(exe, e_b, sizeof e_b);
 	b64_line(args ? args : "", a_b, sizeof a_b);
 	b64_line(log, l_b, sizeof l_b);
+	const bool debug = getenv("FNL_DRIVE_AGENT_DEBUG") != NULL;
 	if (!agent_ask(a, a->said, sizeof a->said, "spawn %s %s %s", e_b,
 				   a_b[0] ? a_b : "-", l_b))
 		return false;
+	if (debug)
+		fprintf(stderr, "agent: spawn %s -> %s\n", exe, a->said);
 	*pid = -1;
 	return sscanf(a->said, "ok %ld", pid) == 1 && *pid > 0;
 }

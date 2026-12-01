@@ -274,7 +274,7 @@ static void look(const char *host, const char *image, const char *root)
 	setenv("FNL_DRIVE_NATIVE_BUSY", "0", 1);
 	char script[1200], why[400] = "";
 	snprintf(script, sizeof script, "%s/tools/drive/windows_agent.ps1", root);
-	Agent *a = agent_windows(host, script, why, sizeof why);
+	Agent *a = agent_windows_keep(host, script, why, sizeof why);
 	if (!a) {
 		say("the agent is not reached: %s", why);
 		return;

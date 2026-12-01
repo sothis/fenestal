@@ -396,12 +396,18 @@ without.
   by nap's own timer 45.0 s later, the frame lines continuing past the
   wake -- under a `native-nap` built with ASan, which found a
   heap-use-after-free in its log reading (the tail's lines pointed into a
-  buffer it had freed) and is fixed. Owed: its post-wake window check read
-  "the window is gone" while the log's frame lines went on to the moment
-  it ran -- the check starts a fresh agent, which ends and reruns the
-  task, and the spawned testbed may go with that task's tree, where the
-  Python-era runs on the first laptop found the window there. The check
-  wants the window asked of without restarting the task. And
+  buffer it had freed) and is fixed. Owed: its post-wake window check reads
+  "the window is gone" where the log's own frame lines say the testbed drew
+  on to that moment. Measured on schenker (2026-12-01): with the check
+  skipped the testbed survives, still running minutes later; with it, the
+  process is alive as the check starts and gone by the fresh agent's
+  "hello"; `schtasks /end` of the task, `schtasks /run`, an ssh master with
+  the same forwards and the scp by hand each leave it alive. So the loss is
+  in the fresh agent's start and not in ending the task -- `agent.c` grew
+  `agent_windows_keep`, which waits a running task out instead of ending
+  it, and the loss remains. The window wants asking of from a channel
+  that starts no second agent (the testbed's own MCP port, or the log
+  alone), or the start's cause found. And
   tools/drive's last two operational scripts are C's: `power` (`power.c`:
   where, boot, learn and wake -- efibootmgr's next boot from the key,
   `{fwbootmgr} bootsequence` from Windows, a plain restart out of macOS,
