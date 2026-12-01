@@ -100,6 +100,10 @@ promised: from 1.0, only additions within a major release.
   it offers one, and not in its first, which may be an HDR one.
 - **X11: a paste over the size limit no longer leaves an owner sending it in
   pieces waiting**, the property it was read from being deleted.
+- **The event echo writes a decimal point in every locale.** A program that
+  called `setlocale()` under a comma one echoed lines no reader parsed.
+- **The MCP port refuses a request `id` that is no JSON value**, which it had
+  given back as it came, in an answer that was then not JSON either.
 
 ## 1.0.0
 

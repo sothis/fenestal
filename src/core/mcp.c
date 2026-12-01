@@ -2426,6 +2426,53 @@ static void tools_call(Mcp *m, Sb *o, const char *params)
 	rpc_error(o, -32602, "no tool by that name");
 }
 
+/* Whether the string or number spelt from `p` to `end` is one JSON has:
+ * json_skip() takes any run of letters and digits, and any escape, and an id is
+ * given back as it came. */
+static bool id_is_json(const char *p, const char *end)
+{
+	if (*p == '"') {
+		for (p++; p < end - 1; p++) {
+			if ((unsigned char)*p < 0x20)
+				return false;
+			if (*p != '\\')
+				continue;
+			p++;
+			if (*p == 'u') {
+				for (int i = 0; i < 4; i++)
+					if (++p >= end - 1 || !isxdigit((unsigned char)*p))
+						return false;
+			} else if (p >= end - 1 || !strchr("\"\\/bfnrt", *p)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if (p < end && *p == '-')
+		p++;
+	const char *d = p;
+	while (p < end && *p >= '0' && *p <= '9')
+		p++;
+	if (p == d || (*d == '0' && p - d > 1))
+		return false;
+	if (p < end && *p == '.') {
+		for (d = ++p; p < end && *p >= '0' && *p <= '9';)
+			p++;
+		if (p == d)
+			return false;
+	}
+	if (p < end && (*p == 'e' || *p == 'E')) {
+		p++;
+		if (p < end && (*p == '+' || *p == '-'))
+			p++;
+		for (d = p; p < end && *p >= '0' && *p <= '9';)
+			p++;
+		if (p == d)
+			return false;
+	}
+	return p == end;
+}
+
 /* One request, notification or response, in `req` -- NUL-terminated, an
  * element of a batch or the whole line -- answered into `o`. False where
  * nothing is owed. */
@@ -2450,7 +2497,8 @@ static bool respond(Mcp *m, const char *req, Sb *o)
 		while (id_end > id && (id_end[-1] == ' ' || id_end[-1] == '\t' ||
 							   id_end[-1] == '\r' || id_end[-1] == '\n'))
 			id_end--;
-	const size_t id_n = id_end ? (size_t)(id_end - id) : 0;
+	const size_t id_n =
+		id_end && id_is_json(id, id_end) ? (size_t)(id_end - id) : 0;
 
 	/* What a client sends back to a request: the port sends none. */
 	if (!json_get(req, "method") &&

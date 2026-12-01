@@ -24,6 +24,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -75,6 +76,42 @@ static bool layer(void)
 	return false;
 }
 
+/* The directory and those above it, by the system and not a shell, which a
+ * space or a quote in the name would mislead. One that is there is no error, and
+ * one that could not be made is the open's to say. */
+static void make_dirs(char *dir)
+{
+	for (char *p = dir + 1;; p++) {
+		if (*p != '/' && *p != '\0')
+			continue;
+		const char was = *p;
+		*p = '\0';
+#if defined(_WIN32)
+		CreateDirectoryA(dir, NULL);
+#else
+		(void)mkdir(dir, 0777);
+#endif
+		if (!was)
+			return;
+		*p = was;
+	}
+}
+
+/* `s` as a JSON string. */
+static void put_json(FILE *f, const char *s)
+{
+	fputc('"', f);
+	for (; *s; s++) {
+		if (*s == '"' || *s == '\\')
+			fprintf(f, "\\%c", *s);
+		else if ((unsigned char)*s < 0x20)
+			fprintf(f, "\\u%04x", (unsigned)(unsigned char)*s);
+		else
+			fputc(*s, f);
+	}
+	fputc('"', f);
+}
+
 bool ledger_append(const char *instrument, const char *env, const char *variant,
 				   const char *extra)
 {
@@ -101,12 +138,7 @@ bool ledger_append(const char *instrument, const char *env, const char *variant,
 	char *slash = strrchr(dir, '/');
 	if (slash) {
 		*slash = '\0';
-		char mk[600];
-		snprintf(mk, sizeof mk, "mkdir -p %.400s 2>/dev/null", dir);
-		Str  o = { 0 };
-		int  st = -1;
-		sh_run(mk, &o, &st);
-		str_free(&o);
+		make_dirs(dir);
 	}
 	/* The commit, and whether the tree had changes: asked of git in the
 	 * tree this program was built in -- untracked files do not make a tree
@@ -182,17 +214,25 @@ bool ledger_append(const char *instrument, const char *env, const char *variant,
 	/* A line a killed run left half written would swallow this one: ended
 	 * first, so only the torn line is lost. */
 	if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0) {
-		if (fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n')
+		const bool torn = fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n';
+		/* C wants a seek between a read and a write, and the Windows CRT
+		 * refuses the write without one. */
+		fseek(f, 0, SEEK_END);
+		if (torn)
 			fputc('\n', f);
 	}
-	fprintf(f,
-			"{\"commit\": \"%s\", \"dirty\": %s, \"env\": \"%s\", "
-			"\"instrument\": \"%s\", \"layer\": %s",
-			commit, dirty ? "true" : "false", env, instrument,
-			layer() ? "true" : "false");
+	fputs("{\"commit\": ", f);
+	put_json(f, commit);
+	fprintf(f, ", \"dirty\": %s, \"env\": ", dirty ? "true" : "false");
+	put_json(f, env);
+	fputs(", \"instrument\": ", f);
+	put_json(f, instrument);
+	fprintf(f, ", \"layer\": %s", layer() ? "true" : "false");
 	if (extra && *extra)
 		fprintf(f, ", %s", extra);
-	fprintf(f, ", \"variant\": \"%s\", \"when\": \"%s\"}\n", variant, when);
+	fputs(", \"variant\": ", f);
+	put_json(f, variant);
+	fprintf(f, ", \"when\": \"%s\"}\n", when);
 	fclose(f);
 	return true;
 }

@@ -205,8 +205,6 @@ wants a run on a machine, or is a choice.
   figure a round reads; `FNL_GPU_RANK=calibrate` does not aim again at a
   display already measured; and `app_rank_tick()` and `ctl_draw()` take
   `App::lock` three and four times a turn with nothing owed.
-- **Core: the echo prints `%.1f` by the locale**, so a program that called
-  `setlocale()` under a comma one prints lines the harness does not parse.
 - **X11: the present ordinals start again at 1 with each swapchain**, and
   `x11_present_event()` matches by number alone, so a late completion of the
   retired chain's first frame can be taken for the new one's: the sync value
@@ -251,16 +249,14 @@ do not make yet.
 
 ### The MCP port
 
-- **A request's `id` that is no JSON value is echoed as it came** (`1x` passes
-  `json_skip()`), so the answer is not JSON either; the `state` tool's
-  description says the pointer is where the port last put it, and it is the
-  pump's, a device's motion included; `fuzz_json.c`'s keys are not every member
-  the port asks for, and neither `mods_parse()` nor the batch splitter is under
-  a harness. On Windows, whether a non-blocking `connect()` to a socket file
-  nobody listens on answers `WSAEWOULDBLOCK` is not settled: if it does,
-  `path_live()` takes a stale file for a program, and a fixed `FNL_MCP=<path>`
-  stays shut until the file is deleted. The check: kill a program started with
-  one, and start it again.
+- **The `state` tool's description says the pointer is where the port last put
+  it**, and it is the pump's, a device's motion included; `fuzz_json.c`'s keys
+  are not every member the port asks for, and neither `mods_parse()` nor the
+  batch splitter is under a harness. On Windows, whether a non-blocking
+  `connect()` to a socket file nobody listens on answers `WSAEWOULDBLOCK` is not
+  settled: if it does, `path_live()` takes a stale file for a program, and a
+  fixed `FNL_MCP=<path>` stays shut until the file is deleted. The check: kill a
+  program started with one, and start it again.
 
 ### The rounds' checks and verdicts
 
@@ -319,23 +315,12 @@ do not make yet.
   `--validation on`; owed is stopping a release round whose
   environment named the layer and whose program has not loaded it (the
   Windows agent's `module` is the question there).
-- **`rpc()` never compares the reply's id** (`mcp_client.c`, and
-  `mcp_check.c`'s `rpc_call()`): after one timeout the late answer is the
-  next call's, and each check after it is judged on the question before;
-  and `mcp_client.c` throws away what follows the first newline of a
-  chunk.
-- **Verdicts that cannot be wrong:** `round.c`'s "F2 is the library's: the
-  scene's clock runs" is `check(..., true, "")`, whatever F2 did; `soak.c` drops
-  the program's exit status, so one that crashed with no sanitizer line after
-  the warm-up is "held"; `signals.c` prints a run killed by another signal as
-  status 0; `lifecycle.c` takes -1 from a `/proc` that is not there as within
-  bounds; and `status.c`'s `jskip()` cannot step over a non-empty object.
-- **The ledger's line:** `layer` is the harness's own environment's (`layer()`
-  in `ledger.c`), so a checker round, whose layer the harness puts in the
+- **A verdict that cannot be wrong:** `round.c`'s "F2 is the library's: the
+  scene's clock runs" is `check(..., true, "")`, whatever F2 did.
+- **The ledger's `layer` is the harness's own environment's** (`layer()` in
+  `ledger.c`), so a checker round, whose layer the harness puts in the
   program's, is recorded as without it and `status` shows no `+validation`
-  (every checker round of 2026-12-01); the strings are written unescaped, the
-  directory made by an unquoted `mkdir -p`, and the line written after a read on
-  an `a+` stream with no seek between (the Windows CRT refuses that).
+  (every checker round of 2026-12-01).
 - **A checker round on this desk runs without its drivers kept loaded.**
   `bare_checker_env()` is a bare machine's: `start_local()` preloads no
   lavapipe under asan and hands tsan `tsan.supp` without
@@ -343,9 +328,6 @@ do not make yet.
   sends `FNL_VK_VALIDATION=0` and no `MTL_DEBUG_LAYER`, then fails the check
   for the layer where it should be skipped; nothing checks that Metal's layer
   came up, and its `failed assertion` lines match no report looked for.
-- **`lifecycle.c` never pins MLAA.** The mode is `i % 4` and the pin `i & 1`,
-  so FSAA and TAAU alone come pinned: the scaled MLAA image's build and
-  teardown are not covered, and `FNL_FAULT=scene-mlaa` cannot fire under it.
 - **A pace cell and a benchmark cell report a run that failed.** `pace_sweep.c`
   never looks at the program's exit status, and `bench_sweep.c` judges the
   record's own `status` alone: a checker cell whose program printed its drive

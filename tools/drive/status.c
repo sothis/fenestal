@@ -163,14 +163,17 @@ static bool jskip(const char **p)
 				*p = s + 1;
 				return true;
 			}
-			if (*s == '"') {
-				char nothing[8];
-				const char *q = s;
-				if (!jstr(&q, nothing, sizeof nothing))
-					return false;
-				s = q;
-			} else if (!jskip(&s)) {
+			if (!jskip(&s))
 				return false;
+			if (open == '{') {
+				while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
+					s++;
+				if (*s++ != ':')
+					return false;
+				while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
+					s++;
+				if (!jskip(&s))
+					return false;
 			}
 			while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
 				s++;

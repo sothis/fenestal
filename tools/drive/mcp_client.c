@@ -258,11 +258,30 @@ bool rpc(Port *p, const char *method, const char *params, Str *reply)
 	}
 	str_free(&q);
 
-	p->buf.n = 0;
+	/* The line that answers this call. A call that gave up leaves its answer
+	 * to come, and an id below this one's is that; what follows a newline is
+	 * kept, since a chunk may hold the end of one line and the next. */
 	bool got = false;
 	const double end = now_s() + (double)g_timeout_s *
 									  (p->next_id > 1 ? 3.0 : 1.0);
-	while (now_s() < end && !got) {
+	while (!got) {
+		char *nl = p->buf.p && p->buf.n ? memchr(p->buf.p, '\n', p->buf.n)
+										: NULL;
+		if (nl) {
+			const size_t len = (size_t)(nl - p->buf.p);
+			*nl = '\0';
+			const char *id = strstr(p->buf.p, "\"id\":");
+			const long  n  = id ? strtol(id + 5, NULL, 10) : 0;
+			got = !(n > 0 && n < p->next_id);
+			if (got && reply)
+				str_add(reply, p->buf.p, len);
+			p->buf.n -= len + 1;
+			memmove(p->buf.p, nl + 1, p->buf.n);
+			p->buf.p[p->buf.n] = '\0';
+			continue;
+		}
+		if (now_s() >= end)
+			break;
 		struct pollfd pfd = { p->rfd, POLLIN, 0 };
 		const int     left = (int)((end - now_s()) * 1000.0) + 1;
 		const int     pr   = io_poll(&pfd, 1, left);
@@ -284,19 +303,9 @@ bool rpc(Port *p, const char *method, const char *params, Str *reply)
 #endif
 			return false;
 		}
-		for (long i = 0; i < n; i++) {
-			if (chunk[i] == '\n') {
-				got = true;
-				break;
-			}
-			str_addc(&p->buf, chunk[i]);
-		}
+		str_add(&p->buf, chunk, (size_t)n);
 	}
-	if (!got)
-		return false;
-	if (reply)
-		str_add(reply, p->buf.p ? p->buf.p : "", p->buf.n);
-	return true;
+	return got;
 }
 
 /* `"key":"value"` in a JSON object, unescaped into `out`. The scan is the

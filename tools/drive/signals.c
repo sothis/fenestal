@@ -208,8 +208,11 @@ static const char *one(const char *exe, int sig, double delay, double second,
 			(WIFSIGNALED(status) && WTERMSIG(status) == sig);
 		if (!ok) {
 			static char said[32];
-			snprintf(said, sizeof said, "status %d",
-					 WIFEXITED(status) ? WEXITSTATUS(status) : 0);
+			if (WIFSIGNALED(status))
+				snprintf(said, sizeof said, "signal %d", WTERMSIG(status));
+			else
+				snprintf(said, sizeof said, "status %d",
+						 WEXITSTATUS(status));
 			why = said;
 		}
 	}

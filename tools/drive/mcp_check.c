@@ -228,17 +228,25 @@ static JVal *rpc_call(Conn *c, const char *method,
 		off += (size_t)w;
 	}
 	str_free(&q);
-	Str  line = { 0 };
-	char errbuf[512] = "";
-	if (!read_line(c, &line)) {
+	/* An id below this one's answers a call that gave up waiting. */
+	for (;;) {
+		Str  line = { 0 };
+		char errbuf[512] = "";
+		if (!read_line(c, &line)) {
+			str_free(&line);
+			return NULL;
+		}
+		JVal *reply = json_parse(line.p ? line.p : "", errbuf, sizeof errbuf);
 		str_free(&line);
-		return NULL;
+		if (!reply) {
+			fprintf(stderr, "mcp-check: not JSON (%s)\n", errbuf);
+			return NULL;
+		}
+		const JVal *id = json_get(reply, "id");
+		if (!id || id->kind != JNUM || (long)id->num >= c->next_id)
+			return reply;
+		json_free(reply);
 	}
-	JVal *reply = json_parse(line.p ? line.p : "", errbuf, sizeof errbuf);
-	str_free(&line);
-	if (!reply)
-		fprintf(stderr, "mcp-check: not JSON (%s)\n", errbuf);
-	return reply;
 }
 
 /* The tools/call's answer: its texts joined, its image's bytes, and whether

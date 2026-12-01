@@ -199,6 +199,29 @@ static const char *button_name(FnlButton b)
 
 /* The window's state is appended to every line: a harness that has just
  * pressed F11 would otherwise be asking at a different moment. */
+#define DEC_MAX 48
+
+/* `v` to `places` decimals with a point, whatever a program that called
+ * setlocale() made of the decimal sign: the reader of these lines parses a
+ * point. */
+static const char *dec(char *b, double v, int places)
+{
+	if (!isfinite(v))
+		v = 0.0;
+	char s[DEC_MAX];
+	snprintf(s, sizeof s, "%.*f", places, fmin(fmax(v, -1e12), 1e12));
+	size_t n = 0;
+	for (const char *p = s; *p; p++) {
+		if (*p == '-' || (*p >= '0' && *p <= '9'))
+			b[n++] = *p;
+		else if (n && b[n - 1] != '.') /* the sign may be several bytes */
+			b[n++] = '.';
+	}
+	b[n] = '\0';
+	return b;
+}
+#define DEC(v, places) dec((char[DEC_MAX]){ 0 }, (double)(v), places)
+
 static void echo(const App *app, const char *fmt, ...) FNL_PRINTF(2, 3);
 static void one_line(char *s);
 static void echo(const App *app, const char *fmt, ...)
@@ -282,29 +305,33 @@ void echo_event(const App *app, const FnlEvent *ev)
 		 * harness driving a double-click reads the second press as "double",
 		 * and a line beginning "(click" would be an event nobody names. */
 		if (ev->button.pressed && ev->button.clicks > 1)
-			echo(app, "button %s press %.1f %.1f (click %d)",
-				 button_name(ev->button.button), ev->button.x, ev->button.y,
-				 ev->button.clicks);
+			echo(app, "button %s press %s %s (click %d)",
+				 button_name(ev->button.button), DEC(ev->button.x, 1),
+				 DEC(ev->button.y, 1), ev->button.clicks);
 		else
-			echo(app, "button %s %s %.1f %.1f", button_name(ev->button.button),
-				 ev->button.pressed ? "press" : "release", ev->button.x,
-				 ev->button.y);
+			echo(app, "button %s %s %s %s", button_name(ev->button.button),
+				 ev->button.pressed ? "press" : "release",
+				 DEC(ev->button.x, 1), DEC(ev->button.y, 1));
 		break;
 	case FNL_EVENT_MOTION:
-		echo(app, "motion %.1f %.1f", ev->motion.x, ev->motion.y);
+		echo(app, "motion %s %s", DEC(ev->motion.x, 1), DEC(ev->motion.y, 1));
 		break;
 	case FNL_EVENT_RELATIVE:
-		echo(app, "relative %.1f %.1f", ev->relative.dx, ev->relative.dy);
+		echo(app, "relative %s %s", DEC(ev->relative.dx, 1),
+			 DEC(ev->relative.dy, 1));
 		break;
 	case FNL_EVENT_SCROLL:
-		echo(app, "scroll %.2f %.2f at %.1f %.1f", ev->scroll.dx, ev->scroll.dy,
-			 ev->scroll.x, ev->scroll.y);
+		echo(app, "scroll %s %s at %s %s", DEC(ev->scroll.dx, 2),
+			 DEC(ev->scroll.dy, 2), DEC(ev->scroll.x, 1),
+			 DEC(ev->scroll.y, 1));
 		break;
 	case FNL_EVENT_ENTER:
-		echo(app, "enter %.1f %.1f", ev->presence.x, ev->presence.y);
+		echo(app, "enter %s %s", DEC(ev->presence.x, 1),
+			 DEC(ev->presence.y, 1));
 		break;
 	case FNL_EVENT_LEAVE:
-		echo(app, "leave %.1f %.1f", ev->presence.x, ev->presence.y);
+		echo(app, "leave %s %s", DEC(ev->presence.x, 1),
+			 DEC(ev->presence.y, 1));
 		break;
 	case FNL_EVENT_FOCUS: echo(app, "focus %d", (int)ev->focus.focused); break;
 	case FNL_EVENT_CLOSE: echo(app, "close"); break;
@@ -342,9 +369,9 @@ void echo_event(const App *app, const FnlEvent *ev)
 		echo(app, "claim-focus %d", ev->claim_focus.claim);
 		break;
 	case FNL_EVENT_COLOR:
-		echo(app, "colour %s %.3f %.3f",
+		echo(app, "colour %s %s %s",
 			 app_color_key(ev->color.color.space),
-			 (double)ev->color.color.sdr_scale, (double)ev->color.color.peak);
+			 DEC(ev->color.color.sdr_scale, 3), DEC(ev->color.color.peak, 3));
 		break;
 	case FNL_EVENT_COMPOSE: {
 		char buf[128];

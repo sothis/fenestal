@@ -251,10 +251,14 @@ int main(int argc, char **argv)
 	 * how far it has grown on the baseline taken after the warm-up. */
 	const double start = mono();
 	long         base = 0, end_kib = 0;
+	int          status = 0;
+	bool         ended = false, stopped = false;
 	while (mono() - start < seconds) {
 		nap(10.0);
-		if (waitpid(pid, NULL, WNOHANG) == pid)
+		if (waitpid(pid, &status, WNOHANG) == pid) {
+			ended = true;
 			break;
+		}
 		const long kib = rss_kib(pid);
 		if (kib <= 0)
 			break;
@@ -271,13 +275,14 @@ int main(int argc, char **argv)
 	}
 	/* The program ends its own run at the seconds asked; one still going
 	 * is ended here. */
-	int status = 0;
-	if (waitpid(pid, &status, WNOHANG) == 0) {
+	if (!ended && waitpid(pid, &status, WNOHANG) == 0) {
+		stopped = true;
 		kill(pid, SIGTERM);
 		const double end = mono() + 60.0;
-		while (mono() < end && waitpid(pid, &status, WNOHANG) == 0)
+		pid_t        w;
+		while ((w = waitpid(pid, &status, WNOHANG)) == 0 && mono() < end)
 			nap(0.05);
-		if (waitpid(pid, &status, WNOHANG) == 0) {
+		if (w == 0) {
 			kill(pid, SIGKILL);
 			waitpid(pid, &status, 0);
 		}
@@ -321,6 +326,18 @@ int main(int argc, char **argv)
 		fails[i] = failbuf[i];
 		nfails++;
 	}
+	/* One ended by the signal sent here to stop it is not one that failed. */
+	if (WIFSIGNALED(status) && !(stopped && WTERMSIG(status) == SIGTERM)) {
+		snprintf(failbuf[nfails], sizeof failbuf[0],
+				 "the program died of signal %d", WTERMSIG(status));
+		fails[nfails] = failbuf[nfails];
+		nfails++;
+	} else if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+		snprintf(failbuf[nfails], sizeof failbuf[0],
+				 "the program exited with status %d", WEXITSTATUS(status));
+		fails[nfails] = failbuf[nfails];
+		nfails++;
+	}
 	for (size_t i = 0; i < sizeof REPORTS / sizeof REPORTS[0] && nfails < 8;
 		 i++)
 		if (strstr(log, REPORTS[i])) {
@@ -340,7 +357,7 @@ int main(int argc, char **argv)
 	printf(" ====\n");
 
 	Str extra = { 0 };
-	str_addf(&extra, "\"checks\": 2, \"failed\": %d, \"fails\": ", nfails);
+	str_addf(&extra, "\"checks\": 3, \"failed\": %d, \"fails\": ", nfails);
 	fails_json(&extra, fails, nfails);
 	str_addf(&extra, ", \"minutes\": %.1f, ", minutes);
 	if (base)

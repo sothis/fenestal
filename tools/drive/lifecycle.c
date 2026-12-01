@@ -523,12 +523,14 @@ int lifecycle_main(int argc, char **argv)
 	bool nvidia = false;
 	for (int i = 0; i < cycles; i++) {
 		/* Each lifetime a different antialiasing mode, every other one at a
-		 * pinned scene size: the offscreen targets' build and teardown are
+		 * pinned scene size, and the other half pinned the next time round, so
+		 * that every mode comes both ways: the offscreen targets' build and teardown are
 		 * part of what a lifetime must give back -- and TAAU's resolve and its
 		 * history are two more images the device holds. */
 		static const FnlAntialias AA[4] = { FNL_AA_NONE, FNL_AA_MSAA,
 											FNL_AA_MLAA, FNL_AA_TAAU };
-		Run r        = { false, 0, 8, false, false, AA[i % 4], (i & 1) != 0 };
+		Run r        = { false, 0, 8, false, false, AA[i % 4],
+						 ((i ^ (i >> 2)) & 1) != 0 };
 		FnlResult rc = one_lifetime(&r);
 		if (rc < 0 || r.frames < 3) {
 			printf("lifetime %d: %s, %d frames\n", i + 1, fnl_result_str(rc),
@@ -548,7 +550,8 @@ int lifecycle_main(int argc, char **argv)
 	char line[96];
 	snprintf(line, sizeof line, "%d lifetimes, %s %ld -> %ld", cycles,
 			 HELD_NAMES[0], first.a, last.a);
-	check(last.a <= first.a, line);
+	/* -1 is a figure that could not be read, which holds nothing. */
+	check(first.a >= 0 && last.a >= 0 && last.a <= first.a, line);
 #if !defined(_WIN32)
 	if (last.a > first.a)
 		fds_report();
@@ -567,7 +570,7 @@ int lifecycle_main(int argc, char **argv)
 	snprintf(line, sizeof line, "%d lifetimes, %s %ld -> %ld%s", cycles,
 			 HELD_NAMES[1], first.b, last.b,
 			 allowed ? " (NVIDIA: one a device)" : "");
-	check(last.b <= first.b + allowed, line);
+	check(first.b >= 0 && last.b >= 0 && last.b <= first.b + allowed, line);
 #if defined(_WIN32)
 	snprintf(line, sizeof line, "%d lifetimes, %s %ld -> %ld", cycles,
 			 HELD_NAMES[2], first.c, last.c);
