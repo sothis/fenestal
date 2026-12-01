@@ -983,8 +983,11 @@ machines in the lab reach, and has never been seen on the real thing:
   the lid, battery saver, a panel above 60 Hz or with variable refresh, the
   Direct3D 12 debug layer's opinion of the TAAU resolve, and a real input
   method.
-- **FreeBSD** on a machine: KMS under `vt(4)`, the hotplug that is rescanned
-  rather than heard, devfs access, and the sanitizers there.
+- **FreeBSD** past fpbox's three `release` rounds -- Xorg, sway and KMS
+  under `vt(4)`, the cross tree copied over (*Driven from inside*): the
+  sanitizers there, which only a native tree has, and the hotplug that is
+  rescanned rather than heard, a forced one being sysfs's and so no round's
+  to make.
 - **KMS** with a tablet or touchscreen, a CRTC with no cursor plane, a forced
   connector status that sends a uevent, two cards, a GPU plugged in or out, an
   AMD GPU's driver moves, and a machine whose display card is the NVIDIA one.
@@ -4200,10 +4203,12 @@ output whole. So:
   second swapchain share it, so a host of more than one window draws by the
   copy path (the frames into the backend's own buffers, which it flips), and a
   window already showing lets its display go (`surface_kms.c`). One window
-  keeps the display path it had, and a host that goes back to one window --
-  the second taken away -- takes it again: `kms_pump()` clears the flag once
-  the count is one and nothing is opening, and the remaining window's surface
-  is made again.
+  keeps the display path it had. A host that goes back to one window -- the
+  second taken away -- does not take the display again: `kms_pump()` clears
+  the flag once the count is one and nothing is opening and the remaining
+  window's surface is made again, but a surface presenting by copy keeps
+  the way its frames reach the output (`create_surface()`), so the survivor
+  stays on the copy path (*KMS's copy path is one-way*, below).
 
 **Many monitors, and they come and go.** The outputs are the card's, as many
 as it lists (32 slots, one per monitor ever seen), and each is a window's. A

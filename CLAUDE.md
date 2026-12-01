@@ -231,9 +231,12 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `/dev/input` on a deadline, and the NVIDIA/nouveau move is Linux's
   alone. **Native it takes `release`, `asan`, `tsan` and `gc`; cross,
   `release` and `gc`**, the sysroot having no sanitizer runtime. CI builds
-  the cross tree on Linux, as here; the harness has no FreeBSD environment
-  yet -- a machine the lab does not have, so DESIGN *Compatibility* records it
-  rather than TODO. DESIGN *Cross-compiling for FreeBSD*.
+  the cross tree on Linux, as here, and the harness drives that tree on
+  fpbox as a bare machine -- `x11-vulkan-bare`, `kms-vulkan-bare` and
+  `wayland-vulkan-bare`, on sway there, FreeBSD having no weston (`bare.c`,
+  DESIGN *Driven from inside*). Only `release` has been run there: the
+  sanitizers want a native tree, and DESIGN *Compatibility* records them
+  as never run. DESIGN *Cross-compiling for FreeBSD*.
 - **`clang` is the release build compiled by clang** (`clang-21`, or
   `FNL_CLANG`), optimised, with `-Wthread-safety` and `-Werror`
   (`FNL_WERROR`). It is what makes warning-clean under clang a check.
