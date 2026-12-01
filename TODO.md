@@ -426,8 +426,25 @@ without.
   `checker` prefers a built tool to its script, and the shared object's
   POST_BUILD check runs the C tool where the tree has one, the script
   otherwise. `./build.sh linux` passes with no Python in its checks.
-  Still Python's: mkapidoc, mkdist, mkkeysyms and the SDK/toolchain
-  fetchers build.sh and CMake call at configure time.
+  So is the API reference: `tools/mkapidoc.c` parses the headers --
+  sections, doc comments, thread tags, the Shows: lists, the four text
+  passes and the page -- and its `--check` says the same 146 functions;
+  the page is mkapidoc's byte for byte, but for tools/mkapidoc.c's name
+  where the script's was, on the tree and on a mutated header. Its
+  sections, its 53-item maximum and the found-name ordering are pinned:
+  the first C draft linked only outside backticks and split paragraphs
+  without the newline, both caught by the byte diff.
+  And the packer: `tools/mkdist.c` follows the five scanners, the
+  licence restore, the index/worktree candidate sets and the allowlist,
+  and writes the same zip -- entries, epoch stamp, index modes, and
+  zlib's deflate at zipfile's level (a bare ZipInfo's, the default) fed
+  as zipfile feeds it -- byte for byte in every mode (index, --worktree,
+  each with and without --keep-comments) on this tree and on a scratch
+  git tree of broken files (unterminated comment, Python syntax error,
+  heredoc, unbalanced CMake, non-UTF-8), stderr included. It needs zlib's
+  headers, so a host without them keeps the script (build.sh's `packer`).
+  Still Python's: mkkeysyms and the SDK/toolchain fetchers build.sh and
+  CMake call at configure time.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare

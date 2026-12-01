@@ -1605,11 +1605,13 @@ embed_shader(mlaa.frag mlaa_frag_spv)
 embed_shader(taau.frag taau_frag_spv)
 
 # ---- The checkout's own checks ----------------------------------------------
-# The layering and the tables no compiler compares (tools/check-layering.c,
-# tools/check-tables.c), built for the host that runs them: build.sh runs
-# them after a build that succeeds, from build/<tree>/<variant>/, where
-# three levels up is the tree's top. A cross tree builds no host tool, and
-# a Windows host falls back to the scripts.
+# The layering, the tables, the API reference and the source zips no
+# compiler compares (tools/check-layering.c, tools/check-tables.c,
+# tools/check-abidump.c, tools/check-version-map.c, tools/mkapidoc.c,
+# tools/mkdist.c), built for the host that runs them: build.sh runs them
+# after a build that succeeds, from build/<tree>/<variant>/, where three
+# levels up is the tree's top. A cross tree builds no host tool, and a
+# Windows host falls back to the scripts.
 if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
     foreach(_t layering tables abidump)
         add_executable(check_${_t} tools/check-${_t}.c)
@@ -1625,10 +1627,23 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
                           check-version-map)
     target_compile_options(check_version_map PRIVATE ${FNL_WARNINGS}
                            ${FNL_PREFIX_MAP})
+    add_executable(mkapidoc tools/mkapidoc.c)
+    target_compile_options(mkapidoc PRIVATE ${FNL_WARNINGS}
+                           ${FNL_PREFIX_MAP})
+    # The packs are zlib's deflate, fed as zipfile feeds it; a host without
+    # the headers keeps the script's.
+    find_package(ZLIB QUIET)
+    if(ZLIB_FOUND)
+        add_executable(mkdist tools/mkdist.c)
+        target_link_libraries(mkdist PRIVATE ZLIB::ZLIB)
+        target_compile_options(mkdist PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+    endif()
+endif()
 
 # ---- The library ----------------------------------------------------------
 # Layered: src/core names no window server and no graphics API, and
-# tools/check-layering.py is the check that it does not.
+# tools/check-layering.c is the check that it does not.
 #
 # keymap.c is what the Linux backends share for text entry: both window
 # servers hand over keysyms and leave the layout to the client, and the bare
@@ -2661,12 +2676,11 @@ if(WIN32)
 endif()
 target_compile_options(fenestal_mcp PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 
-endif()
 
 # ---- The API reference's examples -----------------------------------------
 # examples/*.c, each a complete consumer of the installed headers,
 # built and linked in every tree and never run by the build: an example in
-# the reference (tools/mkapidoc.py) that stops compiling fails here first.
+# the reference (tools/mkapidoc.c) that stops compiling fails here first.
 file(GLOB FNL_SNIPPETS CONFIGURE_DEPENDS
      ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c
      ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.m)

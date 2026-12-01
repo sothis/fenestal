@@ -1943,7 +1943,7 @@ tools/probe/keymapdump.c  the keymap for a layout, from the files or from a
 tools/probe/native_nap.py  runs it on the laptop's desktop and watches the
                            machine go and come back
 tools/drive/pace.py   runs it in every environment and tabulates the three
-tools/mkdist.py       the source distribution: the build, docs/ and tools/
+tools/mkdist.c        the source distribution: the build, docs/ and tools/
                       whole and the top-level .md, comments stripped, and
                       fenestal-commented.zip, the same with them;
                       --worktree (`./build.sh dist`) packs the working

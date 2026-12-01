@@ -43,13 +43,15 @@
 #
 # Every tree lands under build/<target>/<variant>, and a successful build
 # is followed by checks of the source -- the layering
-# (tools/check-layering.py), the tables (tools/check-tables.py), the ABI
-# dump against the headers (tools/check-abidump.py), the version script
-# (tools/check-version-map.py) and the API
-# reference (tools/mkapidoc.py), any of which fails it -- and leaves
+# (tools/check-layering.c), the tables (tools/check-tables.c), the ABI
+# dump against the headers (tools/check-abidump.c), the version script
+# (tools/check-version-map.c) and the API reference (tools/mkapidoc.c),
+# each a host tree's tool with its script for a host that builds none, any
+# of which fails it -- and leaves
 # build/fenestal.zip and build/fenestal-commented.zip beside them
-# (tools/mkdist.py). There is no run step and no clean mode: `rm -rf build`
-# is something to type deliberately.
+# (tools/mkdist.c, or its script where a host has no zlib headers). There
+# is no run step and no clean mode: `rm -rf build` is something to type
+# deliberately.
 #
 # Arguments are assembled with `set -- ... "$@"` and never by concatenation:
 # a -D whose value contains a space (the sanitizer flags do) would be split by
@@ -467,17 +469,19 @@ layering() {
     # tools are built where they run, and a tree of another processor's
     # binary cannot be run here.
     checker() {
-        for b in build/*/release/"$1" build/*/gc/"$1" build/"$1"; do
+        tool="$1"
+        shift
+        for b in build/*/release/"$tool" build/*/gc/"$tool" build/"$tool"; do
             if [ -x "$b" ]; then
-                "$b"
+                "$b" "$@"
                 return $?
             fi
         done
-        if [ -f tools/"$1.py" ] && command -v python3 >/dev/null 2>&1; then
-            python3 tools/"$1.py"
+        if [ -f tools/"$tool.py" ] && command -v python3 >/dev/null 2>&1; then
+            python3 tools/"$tool.py" "$@"
             return $?
         fi
-        echo "build.sh: no $1 built and no python3: it went unchecked" >&2
+        echo "build.sh: no $tool built and no python3: it went unchecked" >&2
         return 0
     }
     checker check-layering
@@ -490,13 +494,7 @@ layering() {
     checker check-version-map
     # The API reference, build/api/index.html, made from the headers; it
     # fails on a function with no comment, no thread tag or no caller.
-    if [ -f tools/mkapidoc.py ]; then
-        if command -v python3 >/dev/null 2>&1; then
-            python3 tools/mkapidoc.py --quiet
-        else
-            echo "build.sh: no python3, so the API reference went unmade" >&2
-        fi
-    fi
+    checker mkapidoc --quiet
 }
 
 # ---- the source zip --------------------------------------------------------
@@ -507,9 +505,28 @@ layering() {
 # Three ways out. A tree unpacked from the zip is not the top of a git
 # checkout -- it may sit inside one, under build/ -- and the packer's
 # candidates are `git ls-files`, so for that tree silence is right. A
-# machine without python3 gets one line and a build that still succeeded. A
-# *failure* from mkdist fails the script: the manifest has gone stale against
-# the tree.
+# machine without a built packer or python3 gets one line and a build that
+# still succeeded. A *failure* from mkdist fails the script: the manifest
+# has gone stale against the tree.
+have_packer() {
+    for b in build/*/release/mkdist build/*/gc/mkdist build/mkdist; do
+        [ -x "$b" ] && return 0
+    done
+    command -v python3 >/dev/null 2>&1
+}
+
+# The packer a host tree built, else the script: where a host has no zlib
+# headers or no python3, this is the script or nothing.
+packer() {
+    for b in build/*/release/mkdist build/*/gc/mkdist build/mkdist; do
+        if [ -x "$b" ]; then
+            "$b" "$@"
+            return $?
+        fi
+    done
+    python3 tools/mkdist.py "$@"
+}
+
 dist() {
     if [ "${FNL_NO_DIST:-}" = 1 ]; then
         return 0
@@ -521,18 +538,19 @@ dist() {
        [ -n "$(git rev-parse --show-prefix 2>/dev/null)" ]; then
         return 0
     fi
-    if ! command -v python3 >/dev/null 2>&1; then
-        echo "build.sh: no python3, so no build/fenestal.zip" >&2
+    if ! have_packer; then
+        echo "build.sh: no mkdist built and no python3, so no" \
+             "build/fenestal.zip" >&2
         return 0
     fi
-    python3 tools/mkdist.py
-    python3 tools/mkdist.py --keep-comments -o build/fenestal-commented.zip
+    packer || exit $?
+    packer --keep-comments -o build/fenestal-commented.zip || exit $?
 }
 
 # ---- dist: the source zips alone -------------------------------------------
 # Both archives and no build, packed from the working tree as it stands:
 # untracked files in, deleted ones out, each file's mode its own
-# (mkdist.py --worktree), so a dirty checkout packs as it is on disk. Asked
+# (mkdist --worktree), so a dirty checkout packs as it is on disk. Asked
 # for, so where a build's pack is silent this one fails and says why.
 if [ "${1:-}" = dist ]; then
     if [ $# -gt 1 ]; then
@@ -547,9 +565,13 @@ if [ "${1:-}" = dist ]; then
              "this is not the top of one" >&2
         exit 1
     fi
-    python3 tools/mkdist.py --worktree
-    python3 tools/mkdist.py --worktree --keep-comments \
-        -o build/fenestal-commented.zip
+    if ! have_packer; then
+        echo "build.sh: no mkdist built and no python3, so no dist zips" >&2
+        exit 1
+    fi
+    packer --worktree || exit $?
+    packer --worktree --keep-comments -o build/fenestal-commented.zip ||
+        exit $?
     exit 0
 fi
 

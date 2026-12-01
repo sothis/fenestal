@@ -247,21 +247,24 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   and the `clang` variant passes it.
   `analyzer` chooses no build type, so it is the one checker tree that is
   optimised.
-- **A build that succeeds packs `build/fenestal.zip`** (`tools/mkdist.py`,
-  from `build.sh` and not from CMake), comments stripped, and
+- **A build that succeeds packs `build/fenestal.zip`** (`tools/mkdist.c`,
+  run by `build.sh` and not by CMake; its script where a host has no zlib
+  headers), comments stripped, and
   `build/fenestal-commented.zip`, the same files with them; a pack that
   fails fails the build. Those take the git index's files, read from
   disk; `./build.sh dist` packs both alone, with no build, from the
   working tree as it stands -- untracked files in, deleted ones out,
-  modes from disk (`mkdist.py --worktree`).
+  modes from disk (`mkdist --worktree`).
   Its manifest is an allowlist (`NEEDED` there): `docs/`, `tools/` and
   the top-level `*.md` go in whole, and
   any other new top-level file is out until it gets a row.
-- **A build that succeeds is followed by `tools/check-layering.py`**, once
+- **A build that succeeds is followed by `tools/check-layering.c`**, once
   for a sweep, and a violation fails `build.sh` with the trees built. So is
-  `tools/check-tables.py`: every `FnlKey` in the three key tables and
+  `tools/check-tables.c`: every `FnlKey` in the three key tables and
   `KEY_NAMES`, every event, button and cursor named or mapped, and every
-  `FnlDrawState` field compared in `fnl_draw_state_eq()`.
+  `FnlDrawState` field compared in `fnl_draw_state_eq()`. Each is a host
+  tree's tool, built where it runs; the script it replaces is what
+  `build.sh` falls back to where a host built none.
 - `./run_all.sh` starts the release testbed twice at once with the same
   arguments -- the Linux tree on Wayland and X11 -- and builds nothing.
 - Clean means `rm -rf build`. `build/` is one gitignore entry for every tree,
@@ -626,7 +629,7 @@ finding not on it is new.
   BY 4.0 by directory and carries no tag. A file holding material this
   project did not write adds an `SPDX-FileComment` naming whose it is
   (`keysym_table.h`, from `mkkeysyms.py`), and the material gets a section
-  in `THIRD_PARTY_NOTICES.md`. `mkdist.py` puts the licence lines back
+  in `THIRD_PARTY_NOTICES.md`. `mkdist` puts the licence lines back
   into every file it strips.
 - The tree is **warning-clean** under the shared set in `CMakeLists.txt`
   (`-Wall -Wextra -Wshadow -Wstrict-prototypes -Wdouble-promotion -Wformat=2`
@@ -690,7 +693,7 @@ finding not on it is new.
   MSVC is supported for the Windows tree, with one relaxation: no objcopy
   means the static archive keeps its internals global (DESIGN *Building
   Windows with MSVC*).
-- **The API reference is generated** (`tools/mkapidoc.py`, run by `build.sh`
+- **The API reference is generated** (`tools/mkapidoc.c`, run by `build.sh`
   into `build/api/index.html`) from the headers, with `examples/*.c` as its
   examples. A new `FNL_API` function wants a comment directly above it, a thread
   tag, and a caller in a program the build makes -- an example, the testbed,
@@ -896,7 +899,7 @@ src/renderer/metal/    /  except the bridges (surface_*.c), the one place
                           that must see both halves (Metal's are .m)
 ```
 
-`tools/check-layering.py` turns that into a check rather than a claim --
+`tools/check-layering.c` turns that into a check rather than a claim --
 `build.sh` runs it after every build that succeeds -- and it counts two
 ambiguous prefixes in columns of their own rather than resolving them: `VK_`
 is Vulkan's constants and Win32's virtual keys, and `WM_` is Win32's messages
