@@ -132,7 +132,7 @@ jobs:
                      tools/fetchlib.c
                   cc -O2 -o build/host/freebsd_sysroot \
                      tools/freebsd_sysroot.c tools/fetchlib.c \
-                     tools/fetchjson.c tools/drive/json.c -Itools/drive
+                     tools/fetchjson.c tools/drive/json.c -Itools/drive -lm
                   build/host/dxc --path >/dev/null || build/host/dxc --fetch
                   build/host/msvc_sdk --path >/dev/null ||
                       build/host/msvc_sdk --fetch

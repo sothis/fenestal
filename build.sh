@@ -162,7 +162,6 @@ have_freebsd_x() {
 # .pc files. --path's fetch is the Mac SDK's: a machine without one gets
 # it, and one with no way to get it says so instead of building.
 find_freebsd_sysroot() {
-    have_fetchtool freebsd_sysroot || return 1
     fetchtool freebsd_sysroot --path 2>/dev/null || return 1
 }
 
@@ -173,7 +172,6 @@ have_msvc() {
 # The MSVC CRT and the Windows SDK, splatted once by tools/msvc_sdk.c:
 # what clang-cl needs of Visual Studio on a machine that has none.
 find_msvc_sdk() {
-    have_fetchtool msvc_sdk || return 1
     fetchtool msvc_sdk --path 2>/dev/null || return 1
 }
 
@@ -495,22 +493,49 @@ layering() {
 # from one of the host's trees, as the checkers and the packer are found. A
 # configure-time question (--path) and a fetch (--fetch, --into) both go
 # through them.
+# The sources a fetch tool is made of: its own file over fetchlib, and the
+# two JSON readers, which are tools/drive's. A table and not a pattern
+# because a target job on CI, or a host that has not built a linux tree,
+# makes the one it needs with cc alone.
+fetchtool_sources() {
+    case $1 in
+    dxc | msvc_sdk | macos_sdk | moltenvk | macos_universal)
+        echo "tools/$1.c tools/fetchlib.c" ;;
+    freebsd_sysroot | vulkan_macos)
+        # json.c's floor() is a call under clang where gcc folds it.
+        echo "tools/$1.c tools/fetchlib.c tools/fetchjson.c tools/drive/json.c" \
+             "-Itools/drive -lm" ;;
+    *) return 1 ;;
+    esac
+}
+
 fetchtool() {
     ft_name="$1"
     shift
     for b in build/*/release/"$ft_name" build/*/gc/"$ft_name" \
-             build/"$ft_name"; do
+             build/"$ft_name" build/host/"$ft_name"; do
         if [ -x "$b" ]; then
             "$b" "$@"
             return $?
         fi
     done
-    echo "build.sh: no $ft_name built: ./build.sh linux makes one" >&2
-    return 127
+    # None built: made here, as the gather job makes it, where a C compiler
+    # is -- the other way to a fetch tool is a script, and there is none.
+    ft_src=$(fetchtool_sources "$ft_name") || {
+        echo "build.sh: no $ft_name built: ./build.sh linux makes one" >&2
+        return 127; }
+    command -v cc >/dev/null 2>&1 || {
+        echo "build.sh: no $ft_name built, and no cc to make one" >&2
+        return 127; }
+    mkdir -p build/host
+    # shellcheck disable=SC2086
+    cc -O2 -o build/host/"$ft_name" $ft_src || return 127
+    build/host/"$ft_name" "$@"
 }
 
 have_fetchtool() {
-    for b in build/*/release/"$1" build/*/gc/"$1" build/"$1"; do
+    for b in build/*/release/"$1" build/*/gc/"$1" build/"$1" \
+             build/host/"$1"; do
         [ -x "$b" ] && return 0
     done
     return 1
