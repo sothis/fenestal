@@ -87,8 +87,6 @@
 	X(xcb_get_property_reply)                   \
 	X(xcb_get_property_value)                   \
 	X(xcb_get_property_value_length)            \
-	X(xcb_get_selection_owner)                  \
-	X(xcb_get_selection_owner_reply)            \
 	X(xcb_grab_pointer)                         \
 	X(xcb_grab_pointer_reply)                   \
 	X(xcb_image_text_8)                         \
@@ -194,9 +192,6 @@ X11_XCB_FUNCS(X11_XCB_DECLARE)
 #define xcb_get_property_value                   (*fnl_xcb_get_property_value)
 #define xcb_get_property_value_length \
 	(*fnl_xcb_get_property_value_length)
-#define xcb_get_selection_owner                  (*fnl_xcb_get_selection_owner)
-#define xcb_get_selection_owner_reply \
-	(*fnl_xcb_get_selection_owner_reply)
 #define xcb_grab_pointer                         (*fnl_xcb_grab_pointer)
 #define xcb_grab_pointer_reply                   (*fnl_xcb_grab_pointer_reply)
 #define xcb_image_text_8                         (*fnl_xcb_image_text_8)

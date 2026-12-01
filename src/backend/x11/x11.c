@@ -881,6 +881,11 @@ static void size_apply(struct BackendState *p, uint16_t mask, int x, int y,
 	if (mask & (XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT))
 		p->given_at = now_seconds();
 	p->held = false;
+	/* Here and not at the present that woke the pump: the first present
+	 * after a size is held may still be at the extent before the one
+	 * given, and a flag it spent would leave the frame that is at it to
+	 * wake nobody, and the size to wait out the hold. */
+	fnl_atomic_store_bool(&p->held_wake, false);
 }
 
 /* Give the window this geometry now, or hold it. `mask` is ConfigureWindow's,
@@ -898,6 +903,19 @@ static void size_give(struct BackendState *p, uint16_t mask, int x, int y,
 					  (p->held || (resizes && !size_shown(p))) &&
 					  now_seconds() - p->given_at < SIZE_HOLD_S;
 	if (!wait) {
+		/* A geometry still held -- its hold run out, the pump not yet
+		 * round to release it -- goes with this one: applied alone, a
+		 * size would drop the position held with the last. The size is
+		 * the held one already, where this request names none. */
+		if (p->held) {
+			if (!(mask & XCB_CONFIG_WINDOW_X) &&
+				(p->held_mask & XCB_CONFIG_WINDOW_X))
+				x = p->held_x;
+			if (!(mask & XCB_CONFIG_WINDOW_Y) &&
+				(p->held_mask & XCB_CONFIG_WINDOW_Y))
+				y = p->held_y;
+			mask = (uint16_t)(mask | p->held_mask);
+		}
 		size_apply(p, mask, x, y, w, h);
 		return;
 	}
@@ -2209,6 +2227,15 @@ static void dispatch(App *a, const xcb_generic_event_t *ev)
 	case XCB_UNMAP_NOTIFY:
 		on_unmap(a, (const xcb_unmap_notify_event_t *)ev);
 		break;
+	case XCB_EXPOSE:
+		/* A server nobody composites keeps no window's contents: what was
+		 * covered comes back as the background, and a loop at rest would
+		 * leave it so until something else moved. The last of a run asks
+		 * for the frame; under a compositor these come with a map or a
+		 * size alone, which draw anyway. */
+		if (((const xcb_expose_event_t *)ev)->count == 0)
+			fnl_invalidate(a);
+		break;
 	case XCB_DESTROY_NOTIFY:
 		/* Ours and not the frame's, or the window would close every time a
 		 * manager reparented it back. */
@@ -2355,7 +2382,7 @@ static void wait_fds(App *a, int timeout_ms)
 		else {
 			for (App *w = h->windows; w; w = w->next) {
 				struct BackendState *p = w->backend_state;
-				if (p && xcb_get_file_descriptor(p->conn) == evs[i].fd) {
+				if (p && p->conn_watched && p->conn_fd == evs[i].fd) {
 					dispatch_read(w);
 					break;
 				}
@@ -2364,10 +2391,6 @@ static void wait_fds(App *a, int timeout_ms)
 	}
 }
 
-/* One turn. This is also where every request made on the pump's thread is
- * flushed -- before the wait, and at the end -- so a handler under dispatch()
- * and a vtable entry spent by app_drain_requests() queue theirs and leave it.
- * recentre_pointer() is the one that cannot wait, and says why. */
 static int sync_await_ms(struct BackendState *p);
 static void sync_await_expire(struct BackendState *p);
 
@@ -2795,10 +2818,10 @@ static void x11_flush(App *a)
 		p->flush_presents = a->presents;
 		fnl_atomic_store_u32(&p->shown_w, (uint32_t)a->extent.w);
 		fnl_atomic_store_u32(&p->shown_h, (uint32_t)a->extent.h);
-		if (fnl_atomic_load_bool(&p->held_wake)) {
-			fnl_atomic_store_bool(&p->held_wake, false);
+		/* Every present while a size is held, until the pump lets it go
+		 * (size_apply()). */
+		if (fnl_atomic_load_bool(&p->held_wake))
 			loop_wake(&p->host->wake);
-		}
 	}
 }
 
@@ -3000,7 +3023,8 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 			XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE |
 			XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_ENTER_WINDOW |
 			XCB_EVENT_MASK_LEAVE_WINDOW | XCB_EVENT_MASK_STRUCTURE_NOTIFY |
-			XCB_EVENT_MASK_FOCUS_CHANGE | XCB_EVENT_MASK_PROPERTY_CHANGE,
+			XCB_EVENT_MASK_FOCUS_CHANGE | XCB_EVENT_MASK_PROPERTY_CHANGE |
+			XCB_EVENT_MASK_EXPOSURE,
 	};
 	/* The position at the same scale as the size above: want_s120() is the
 	 * frame's, still 120 here -- the backend's scale is published after this
@@ -3203,7 +3227,10 @@ static FnlResult x11_window_open(App *a)
 	/* The host's presentation connection, made with the first window. */
 	FNL_TRY(create_gfx_connection(p->host));
 	p->gfx = p->host->gfx;
-	FNL_TRY(poll_watch(&p->host->loop, xcb_get_file_descriptor(p->conn)));
+	const int conn_fd = xcb_get_file_descriptor(p->conn);
+	FNL_TRY(poll_watch(&p->host->loop, conn_fd));
+	p->conn_fd      = conn_fd;
+	p->conn_watched = true;
 	wait_for_map(a);
 	/* The wait's other way out: the server went, or kills this client,
 	 * before the map. That is no display, which fnl_init() steps past to the
@@ -3249,9 +3276,12 @@ static void x11_window_close(App *a)
 		xcb_flush(p->conn);
 	}
 	/* Out of the set first: epoll drops a closed descriptor by itself,
-	 * poll() would report it invalid for ever. */
-	if (p->conn)
-		loop_del(&p->host->loop, xcb_get_file_descriptor(p->conn));
+	 * poll() would report it invalid for ever. By the descriptor as it was
+	 * added: a connection in error answers -1 for its own. */
+	if (p->conn_watched) {
+		loop_del(&p->host->loop, p->conn_fd);
+		p->conn_watched = false;
+	}
 	/* Frees the connection whether or not it is in error, and copes with a
 	 * NULL -- which is what a failed xcb_connect leaves. */
 	xcb_disconnect(p->conn);

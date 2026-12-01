@@ -179,6 +179,11 @@ struct BackendState {
 	 * `window` it did not create. DESIGN *Frame pacing and the off-screen
 	 * skip* has the measurement. */
 	xcb_connection_t *conn;
+	/* conn's descriptor as the host's loop was given it, while it is in
+	 * the set: asked of libxcb again, a connection in error answers -1,
+	 * and a poll() list would keep the one it has for ever. */
+	int  conn_fd;
+	bool conn_watched;
 	xcb_connection_t *gfx;
 	const xcb_screen_t *screen;
 	int screen_num;
@@ -360,7 +365,7 @@ struct BackendState {
 	 * or SIZE_HOLD_S has gone by -- the request's mask, and its values.
 	 * Main thread. shown_w and shown_h are the extent of the frame last
 	 * presented, from the render thread's flush, which wakes the pump
-	 * after one where held_wake asks it to; flush_presents is that
+	 * after each while held_wake asks it to; flush_presents is that
 	 * thread's own. Compared with the pixels given, to within the point
 	 * round trip's pixel (size_shown()). */
 	int given_w, given_h;
