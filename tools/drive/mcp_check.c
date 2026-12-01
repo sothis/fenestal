@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The MCP port's check, against a program running with FNL_MCP set:
- * mcp_check.py in C.
+ * The MCP port's check, against a program running with FNL_MCP set.
  *
  *     mcp-check <name> --socket /run/user/1000/f.sock
  *     mcp-check <name> --command "ssh host fenestal-mcp"
@@ -491,7 +490,7 @@ static bool state_now(Conn *c, State *s)
 	return true;
 }
 
-/* A PNG's size, its IHDR read: what PIL gives the Python. */
+/* A PNG's size, its IHDR read. */
 static bool png_size(const Str *png, int *w, int *h)
 {
 	const unsigned char *p = (const unsigned char *)png->p;

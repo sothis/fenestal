@@ -4,11 +4,9 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * A fenestal-bench/1 record checked against the schema: see benchcheck.h.
- * The schema's keywords are the ones check.py reads, in the same order, so
- * a record that fits there fits here; the `pattern`s are searched by the
- * reader below, which knows the forms the schema uses (anchors, classes,
- * repeats counted and greedy, groups with alternatives) and says so where
- * it meets one it does not.
+ * The `pattern`s are searched by the reader below, which knows the forms the
+ * schema uses (anchors, classes, repeats counted and greedy, groups with
+ * alternatives) and says so where it meets one it does not.
  */
 #include <ctype.h>
 #include <math.h>
@@ -336,8 +334,8 @@ static bool m_items(const RSeq *s, int i, const char *t, int len, int k,
 	return false;
 }
 
-/* Whether `pattern` is found in `text` -- Python's re.search -- or -1
- * where the pattern is not one this reader knows. */
+/* Whether `pattern` is found anywhere in `text`, or -1 where the pattern is
+ * not one this reader knows. */
 static int re_matches(const char *pattern, const char *text)
 {
 	RParse r = { pattern, false, 0, 0 };
@@ -375,8 +373,8 @@ static void str_cut(Str *s, size_t n)
 		s->p[n] = '\0';
 }
 
-/* Whether two values are equal, as Python's == has it: numbers by value,
- * booleans only for booleans. */
+/* Whether two values are equal: numbers by value, booleans only for
+ * booleans. */
 static bool jequal(const JVal *a, const JVal *b)
 {
 	if (!a || !b)
@@ -406,18 +404,18 @@ static bool jequal(const JVal *a, const JVal *b)
 	return false;
 }
 
-/* A value as Python's repr would say it, for a message: strings in single
- * quotes, numbers as they read, and a composite elided, which a message
- * says only of a value that was not the scalar the schema wanted. */
+/* A value for a message: strings in single quotes, the other scalars as
+ * JSON spells them, and a composite elided, which a message says only of a
+ * value that was not the scalar the schema wanted. */
 static void repr(Str *s, const JVal *v)
 {
 	if (!v) {
-		str_adds(s, "None");
+		str_adds(s, "null");
 		return;
 	}
 	switch (v->kind) {
-	case JNULL: str_adds(s, "None"); break;
-	case JBOOL: str_adds(s, v->b ? "True" : "False"); break;
+	case JNULL: str_adds(s, "null"); break;
+	case JBOOL: str_adds(s, v->b ? "true" : "false"); break;
 	case JNUM:
 		if (v->is_int && fabs(v->num) < 9e15)
 			str_addf(s, "%lld", (long long)v->num);
@@ -438,16 +436,16 @@ static void repr(Str *s, const JVal *v)
 	}
 }
 
-/* A string's own text, as Python's str() has it for the enum's join. */
+/* The same with a string unquoted, for the enum's list. */
 static void strs(Str *s, const JVal *v)
 {
 	if (!v) {
-		str_adds(s, "None");
+		str_adds(s, "null");
 		return;
 	}
 	switch (v->kind) {
-	case JNULL: str_adds(s, "None"); break;
-	case JBOOL: str_adds(s, v->b ? "True" : "False"); break;
+	case JNULL: str_adds(s, "null"); break;
+	case JBOOL: str_adds(s, v->b ? "true" : "false"); break;
 	case JNUM:
 		if (v->is_int && fabs(v->num) < 9e15)
 			str_addf(s, "%lld", (long long)v->num);
@@ -499,21 +497,6 @@ static bool type_ok(const char *kind, const JVal *v)
 	if (!strcmp(kind, "number"))
 		return v && v->kind == JNUM;
 	return false;
-}
-
-static const char *py_type(const JVal *v)
-{
-	if (!v)
-		return "NoneType";
-	switch (v->kind) {
-	case JNULL: return "NoneType";
-	case JBOOL: return "bool";
-	case JNUM: return v->is_int ? "int" : "float";
-	case JSTR: return "str";
-	case JARR: return "list";
-	case JOBJ: return "dict";
-	}
-	return "?";
 }
 
 static void check(Ctx *c, const JVal *schema, const JVal *v, const char *where);
@@ -628,7 +611,7 @@ static void check(Ctx *c, const JVal *schema, const JVal *v, const char *where)
 			for (int i = 0; i < ktype->n && !ok; i++)
 				ok = type_ok(json_at(ktype, i)->str, v);
 		if (!ok) {
-			str_addf(c->out, "%s: is %s, not ", where, py_type(v));
+			str_addf(c->out, "%s: is %s, not ", where, json_kind_name(v));
 			if (ktype->kind == JSTR)
 				str_adds(c->out, ktype->str);
 			else

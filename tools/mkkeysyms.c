@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Bake X11's keysym names into src/backend/keysym_table.h -- mkkeysyms.py
- * in C.
+ * Bake X11's keysym names into src/backend/keysym_table.h.
  *
  *     build/<tree>/<variant>/mkkeysyms [--force] [/path/to/keysymdef.h]
  *
@@ -30,8 +29,8 @@
  * with U+0008, U+0009 and U+000D, and none of them is text.
  *
  * What a dead key and a letter make is Unicode's canonical composition, and
- * the table of it below was read out of Python's unicodedata over these
- * marks and the letters below U+2000 when this tool was written: a Unicode
+ * the table of it below was read out of the Unicode Character Database over
+ * these marks and the letters below U+2000 at the tool's making: a Unicode
  * version's recomposition moves a few times a decade, as keysymdef does
  * not, so it is a table here and not an algorithm.
  */
@@ -58,8 +57,8 @@ static void root_of(const char *argv0)
 	snprintf(root, sizeof root, "%s", self);
 }
 
-/* Python's SystemExit message: printed whole, as it carries its own
- * "mkkeysyms: " prefix, and exit 1. */
+/* The message printed whole, as it carries its own "mkkeysyms: " prefix,
+ * and exit 1. */
 #if defined(__GNUC__)
 __attribute__((format(printf, 1, 2)))
 #endif
@@ -325,7 +324,7 @@ static const struct {
 #define DEAD_N (sizeof DEAD / sizeof DEAD[0])
 
 /* Unicode's canonical compositions for those marks: (mark, base, made),
- * read out of Python's unicodedata at the tool's making. */
+ * read out of the Unicode Character Database at the tool's making. */
 static const struct {
 	uint16_t mark, base, made;
 } COMPOSE[] = {

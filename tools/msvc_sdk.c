@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The MSVC CRT and the Windows SDK the win64-msvc tree cross-compiles on
- * Linux against -- msvc_sdk.py in C.
+ * Linux against.
  *
  *     msvc_sdk --fetch     # download, check, splat
  *     msvc_sdk --path      # the root, fetched first if need be

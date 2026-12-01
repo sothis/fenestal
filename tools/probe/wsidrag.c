@@ -69,11 +69,11 @@
  *              at the last one has been presented, or 250 ms on:
  *              Win32's size_await() for a window with no manager
  *
- * Built here, run on the bare machine by tools/probe/bare_run.py:
+ * Built here, run on the bare machine by tools/probe/bare_run.c:
  *
  *   gcc -O2 -Wall -Wextra -pthread -o build/wsidrag tools/probe/wsidrag.c \
  *       -lvulkan -lxcb
- *   tools/probe/bare_run.py build/wsidrag 300 --env FNL_GPU=nvidia 20 */
+ *   build/linux/release/bare-run build/wsidrag 300 --env FNL_GPU=nvidia 20 */
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
 #include <pthread.h>

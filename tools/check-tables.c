@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The tables that have to agree and that no compiler compares, read as
- * text -- check-tables.py in C:
+ * text:
  *
  *   - every FnlKey has a row in evdev_keys.h (Wayland, X11, KMS), in
  *     win32.c's SC_PLAIN or SC_EXTENDED, in cocoa.m's MAC_KEYS, and a name
@@ -407,7 +407,7 @@ int main(int argc, char **argv)
 									  "FNL_KEY_VOLUME_UP", "FNL_KEY_MUTE" };
 
 	/* (where, its names -- two where the table is two --, the aside's
-	 * names) in the script's order. */
+	 * names). */
 	typedef struct {
 		const char        *where;
 		const NameSet     *have;

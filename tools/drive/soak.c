@@ -3,8 +3,8 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * A long run, for what no round is long enough to show: soak.py in C.
- * Memory that grows a little with every resize. fenestal-dev pace asks for
+ * A long run, for what no round is long enough to show:
+ * memory that grows a little with every resize. fenestal-dev pace asks for
  * sizes from a thread of its own for the whole run, and the resident set is
  * sampled throughout; after a warm-up -- a driver allocates as it goes, and
  * a pipeline cache fills -- it must stop growing.
@@ -187,9 +187,9 @@ int main(int argc, char **argv)
 	}
 
 	const double seconds = minutes * 60.0;
-	/* The environment's own, as environment.py's environ(): this desk's
-	 * less the two a round forces, plus FNL_BACKEND where the environment
-	 * has a choice, FNL_RENDERER, and the checkers' suppressions. */
+	/* The environment's own: this desk's less the two a round forces, plus
+	 * FNL_BACKEND where the environment has a choice, FNL_RENDERER, and the
+	 * checkers' suppressions. */
 	static char backend[64], renderer[64], tsan[1200], lsan[1200];
 	snprintf(backend, sizeof backend, "FNL_BACKEND=%s", e->backend);
 	snprintf(renderer, sizeof renderer, "FNL_RENDERER=%s", e->renderer);

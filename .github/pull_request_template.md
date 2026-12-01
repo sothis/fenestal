@@ -15,7 +15,6 @@ tree (CONTRIBUTING.md *Before You Open a Pull Request*). Tick what you ran.
 - [ ] `./build.sh linux asan` and `./build.sh linux tsan`
 - [ ] `./build.sh linux analyzer`
 - [ ] `./build.sh win64`, if Windows code or a shared file changed
-- [ ] `ruff check tools`, if the Python changed
 
 **Desktops it ran on**, for a change in how a window behaves:
 

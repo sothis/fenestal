@@ -3,10 +3,9 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The matrix, in C: environment.py's environments for the places this
- * machine can reach, and the ways in that are C's now. Linux's two desktops
- * and the bare machines' servers are here; a laptop's Windows and the Mac
- * wait on their agents' C clients, and say so as a skip.
+ * The matrix: the environments for the places this machine can reach, and
+ * the ways in -- Linux's two desktops, the bare machines' servers, and a
+ * laptop's Windows and the Mac through their agents.
  */
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -294,7 +293,7 @@ int env_select(const char *spec, Env **out, int max)
 			continue;
 		}
 		/* A place on another machine: the host file's entries, and a
-		 * skipped round when it has none, as environment.py's each(). */
+		 * skipped round when it has none. */
 		const bool bare = is_bare(CATALOG[c].kind);
 		const bool win = CATALOG[c].kind == EK_WIN64_VULKAN ||
 						 CATALOG[c].kind == EK_WIN64_D3D12;
@@ -520,7 +519,7 @@ static void port_drop(Port *p)
 
 /* ---- the machine's own input, held away from it --------------------------
  *
- * input_hold.py's hold, in C: a round types and clicks into a desktop, and
+ * A round types and clicks into a desktop, and
  * a hand on the same machine -- a key, a nudge of the mouse, a palm on the
  * touchpad -- lands in the middle of it. The device grabs are the helper's
  * (tools/drive/input-hold, run as root by ssh); this is who starts it,
@@ -533,7 +532,7 @@ static bool hold_wanted(void)
 	return !(v && (!strcmp(v, "0") || !*v));
 }
 
-/* The key this desk's root ssh takes, as environment.py's root_key_args():
+/* The key this desk's root ssh takes:
  * FNL_DRIVE_ROOT_KEY, or the path the state directory's root-key names
  * beside the machines' lists. False leaves ssh to the agent's own key. */
 static bool root_key(char *out, size_t n)
@@ -567,7 +566,7 @@ static bool root_key(char *out, size_t n)
 		line[--l] = '\0';
 	if (!line[0])
 		return false;
-	/* A leading ~ is the account's home, as the Python's expanduser(). */
+	/* A leading ~ is the account's home. */
 	if (line[0] == '~' && line[1] == '/' && home)
 		snprintf(out, n, "%.200s/%.290s", home, line + 2);
 	else
@@ -911,8 +910,7 @@ static bool state_json_of(Env *e, Str *out)
 }
 
 /* The scale the library draws at, and XWayland's own: portal points per
- * window point is the first over the second, as environment.py's
- * _driver_gain(). */
+ * window point is the first over the second. */
 static double xwayland_scale(void)
 {
 	static double cached;
@@ -1084,8 +1082,8 @@ static bool start_local(Env *e, const char *variant)
 	mkdir(dir, S_IRWXU);
 	snprintf(e->log_path, sizeof e->log_path, "%.600s/%.200s-%.24s.log",
 			 dir, e->name, variant);
-	/* The machine's own devices held before the program starts, as
-	 * input_hold.py holds them: a program that grabs keyboards itself --
+	/* The machine's own devices held before the program starts: a program
+	 * that grabs keyboards itself --
 	 * the KMS backend does, to keep keys off the console -- then finds the
 	 * machine's own held and has the round's hands alone. */
 	hold_begin_local(e);
@@ -1141,8 +1139,7 @@ static bool start_local(Env *e, const char *variant)
 	}
 	str_free(&st);
 	/* A window a manager placed across two monitors is read and pictured
-	 * at a place that means nothing: a round one monitor, as
-	 * environment.py's pin_to_target(). */
+	 * at a place that means nothing: a round one monitor. */
 	if (e->x11 && e->win) {
 		Mon      t;
 		int      x = 0, y = 0;
@@ -1180,8 +1177,8 @@ static bool sh_ok(const char *dest, const char *script)
 	return ran && rc == 0;
 }
 
-/* A console login there that is not the round's own: bare_driver.Bare.busy()
- * by its essentials -- a tty login's idle time under the limit is a hand on
+/* A console login there that is not the round's own:
+ * a tty login's idle time under the limit is a hand on
  * the machine, and a skipped round. */
 static bool bare_busy(const char *dest, char *why, size_t n)
 {
@@ -1249,7 +1246,7 @@ static bool bare_runtime(const char *dest, char *out, size_t n)
 	return l > 0;
 }
 
-/* The bare machine's X server, reached the way bare_driver.py reaches it: a
+/* The bare machine's X server, reached over ssh: a
  * loopback port forwarded to its Unix socket, and a local cookie naming that
  * port -- the same display number the server's own cookie has, which is
  * what both libxcb and xauth then look up. */
@@ -1358,8 +1355,8 @@ static bool x11_forward(Env *e, const char *dest)
 }
 
 /* What a checker's program is started with on a bare machine beside its
- * suppressions, as bare_driver.Bare.run_argv() had it, asked of the machine
- * in one script since the paths are its own:
+ * suppressions, asked of the machine in one script since the paths are its
+ * own:
  *
  *   the sanitizer's runtime first in LD_PRELOAD, which AddressSanitizer
  *   insists on -- the copy sent, or the machine's by soname;
@@ -2662,7 +2659,7 @@ bool env_scene_row(Env *e, int top, unsigned char **row, unsigned *n,
 	const int yy = top + (int)(h - (unsigned)top) / 2;
 	/* The window's own drawable: XWayland refuses GetImage on the root, so
 	 * the composited screen is the portal's to take and this is the frame
-	 * the client drew, as x11_driver.scene_row() reads it. */
+	 * the client drew. */
 	return x11q_row(e->x11, e->win, (unsigned)yy, row, n, stride);
 }
 
@@ -3164,7 +3161,7 @@ bool env_move_to(Env *e, double wx, double wy)
 /* Whether the window under test has the keyboard: the X server's focus and
  * the manager's together, or the library's own `active` on Wayland. Nothing
  * is typed unless it is, so a round cannot type into a window that is not
- * the one it drives -- environment.py's keyboard_is_ours(). */
+ * the one it drives. */
 static bool ours(Env *e)
 {
 	if (e->x11 && e->win)

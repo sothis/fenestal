@@ -25,8 +25,8 @@
 # build that went wrong.
 #
 # tar for Linux, because the shared library is a file and two symlinks to
-# it and the programs want their execute bit, neither of which python's
-# zipfile keeps; zip for Windows, whose programs want neither, and for
+# it and the programs want their execute bit, and tar keeps both as they
+# are; zip for Windows, whose programs want neither, and for
 # macOS, made by ditto, which keeps both, as a Mac's downloads are. macos
 # is the universal tree, both processors' slices joined by build.sh, packed
 # on a Mac.
@@ -94,7 +94,7 @@ done
 # Apple's processors require of all code. That is no Developer ID's
 # signature, so a bundle downloaded by a browser is still quarantined, and
 # Gatekeeper asks before it opens. Zipped by ditto, which keeps the dylib's
-# symlinks, where python's zipfile would not.
+# symlinks.
 if [ "$TARGET" = macos ]; then
     X=build/macos/release
     for tool in codesign ditto; do

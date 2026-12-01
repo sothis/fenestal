@@ -34,7 +34,7 @@ project did not author and cannot license.
 
 1. Source Code
    All source code files (including but not limited to C, Objective-C, GLSL,
-   Python, shell, PowerShell, CMake and other build-system files) are
+   shell, PowerShell, CMake and other build-system files) are
    licensed under the MIT License shown above. That is everything under
    include/, src/, shaders/, testbed/, tools/ and cmake/, and the build files
    at the top of the tree. The API reference generated from the public

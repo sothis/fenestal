@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Suspend the laptop, have it wake itself, and watch it come back --
- * native_nap.py in C.
+ * Suspend the laptop, have it wake itself, and watch it come back.
  *
  *     native-nap [--testbed [<exe>] [--gpu <name>]] <nap.exe> <seconds>
  *                [<hold>]

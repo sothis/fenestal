@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * Which system a laptop boots, a reboot into it, and waking one that is
- * off -- power.py in C.
+ * off.
  *
  *     power where schenker      # stick, windows, macos
  *     power boot schenker windows

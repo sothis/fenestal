@@ -10,7 +10,7 @@
  * It is run over ssh as the logged-in user, and a process started that way
  * reaches the window server, so there is no scheduled task as on Windows and
  * no socket: the ssh session's stdin and stdout are the line, and the harness
- * holds it for the round (mac_driver.py). Cross-compiled on the harness's
+ * holds it for the round (agent.c). Cross-compiled on the harness's
  * machine as the library is, and copied over each round with the program.
  *
  * Two of macOS's permissions stand between this and the desktop, and both
@@ -365,7 +365,7 @@ static void post(CGEventRef e)
  * while a round types and points. Control+Option+Escape gives them back
  * (held 2). The tap goes with the process, so an agent that ends lets go;
  * one macOS disables for being slow is enabled again, and one that is
- * never released ends after HOLD_LIMIT_S regardless, as input_hold.py's
+ * never released ends after HOLD_LIMIT_S regardless, as input_hold.c's
  * does. Accessibility, which the round already needs, is what lets it drop
  * events. */
 

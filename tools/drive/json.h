@@ -3,14 +3,13 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * A JSON document in memory: what tools/bench/check.py gets from Python's
- * json module, and what the benchmark records and their schema need -- the
- * values a schema speaks of (objects, arrays, strings, numbers, booleans,
- * null), nested as deep as the document is, read by key.
+ * A JSON document in memory, which is what the benchmark records and their
+ * schema need: the values a schema speaks of (objects, arrays, strings,
+ * numbers, booleans, null), nested as deep as the document is, read by key.
  *
  * Strict where the grammar is: an unclosed string, a number that is not
  * one, a trailing byte after the value, all fail with the offset. A
- * duplicate key takes the last value, as Python's dict does.
+ * duplicate key takes the last value.
  */
 #ifndef FNL_DRIVE_JSON_H
 #define FNL_DRIVE_JSON_H
@@ -49,8 +48,7 @@ JVal *json_get(const JVal *obj, const char *key);
 /* An element of `arr`, or NULL. */
 JVal *json_at(const JVal *arr, int i);
 
-/* "object", "array", "string", "boolean", "null", "integer" or "float",
- * in Python's names (JSON's bool and Python's dict named as they are). */
+/* "object", "array", "string", "boolean", "null", "integer" or "float". */
 const char *json_kind_name(const JVal *v);
 
 /* A member put: the last of its key takes this value, or a new member is
@@ -60,8 +58,7 @@ bool json_set_bool(JVal *obj, const char *key, bool val);
 bool json_set_null(JVal *obj, const char *key);
 bool json_set_num(JVal *obj, const char *key, double val);
 
-/* The document written back, `indent` spaces a level (Python's
- * json.dump(..., indent=k) as the record files are written). */
+/* The document written back, `indent` spaces a level. */
 void json_write(const JVal *v, int indent, Str *out);
 
 #endif /* FNL_DRIVE_JSON_H */

@@ -3,13 +3,12 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * A picture, read for the checks that ask what a window shows:
- * white_fraction() and content_black_pct() from environment.py, and the row
- * a still frame is told by. Every picture a round takes is a PNG -- the
- * port's, the Screenshot portal's, an agent's -- and the machine has
- * ImageMagick for the first two already (x11_driver.capture() runs `import`);
- * the PPM it is read through is what kms_grab.py writes of a scanout, so one
- * reader serves both.
+ * A picture, read for the checks that ask what a window shows: the white
+ * share, the black share, and the row a still frame is told by. Every
+ * picture a round takes is a PNG -- the port's, the Screenshot portal's, an
+ * agent's -- and the machine has ImageMagick already (a capture runs
+ * `import`); the PPM it is read through is what kms_grab.c writes of a
+ * scanout, so one reader serves both.
  *
  * A subprocess and not a decoder: no zlib on a tool's link line, and the
  * same escape hatch the tree names for everything that would be a library.

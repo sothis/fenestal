@@ -7,9 +7,8 @@
  * said since the last look, read out of the log here or fetched from the
  * machine as a tail (env_log_from()), so that a sweep can see the program
  * speak while it runs -- the border row's --frame-times lines, and the
- * bench's measuring markers. testbed.py reads the program's stderr on a
- * thread for the same reason; here the wait that would otherwise sleep
- * does the reading.
+ * bench's measuring markers. The wait that would otherwise sleep does the
+ * reading.
  */
 #ifndef FNL_DRIVE_LOGTAIL_H
 #define FNL_DRIVE_LOGTAIL_H

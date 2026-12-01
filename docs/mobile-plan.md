@@ -63,11 +63,11 @@ both additive-only, so the 1.0 promise holds unchanged.
   `TERM_WINDOW`/`INIT_WINDOW` pair.
 - **Driving from inside exists.** The MCP port (`src/core/mcp.c`) is
   input into the program, and `tools/drive/round.c --command` and
-  `mcp_check.py --command` drive a program through a bridge. A mobile
+  `mcp_check.c --command` drive a program through a bridge. A mobile
   round is mostly a driver that gets the bridge in place.
 - **The build pattern exists.** One build per OS, cross trees borrowing
   `build/linux/release`'s bake, a pinned SDK fetcher
-  (`tools/macos_sdk.py`), `build.sh` targets -- each has a precedent.
+  (`tools/macos_sdk.c`), `build.sh` targets -- each has a precedent.
 
 ## 2. What is missing
 
@@ -157,7 +157,7 @@ typedef struct {
 No snapshot getter: each change is one event, as motion and scroll
 already are. `input_age` carries the device stamp where there is one
 (both platforms stamp monotonic time). Add the echo lines
-(`src/core/echo.c`) and the `tools/check-tables.py` row (every event
+(`src/core/echo.c`) and the `tools/check-tables.c` row (every event
 named). No new function is needed; were one added, `tools/headercheck.c`'s
 `CALLERS` rule would want a caller, and the testbed drawing points is the
 natural one.
@@ -192,7 +192,7 @@ Add a table each: Android's `AKEYCODE_*` to `FnlKey` (a new
 `src/backend/android/android_keys.h`, beside `evdev_keys.h`) and iOS's
 `UIKey`/`UIPress` mapping inside `src/backend/ios/ios.m`. The invariant
 "a key is a row in four places" becomes six, and `KEY_NAMES`
-(`src/core/echo.c`) and `tools/check-tables.py` are extended to say so.
+(`src/core/echo.c`) and `tools/check-tables.c` are extended to say so.
 Android's volume keys map to the existing
 `FNL_KEY_VOLUME_*`/`FNL_KEY_MUTE`.
 
@@ -247,7 +247,7 @@ tables: all reused as they stand.
   `CMAKE_ANDROID_ARCH_ABI` from `FNL_ANDROID_ABI` (arm64-v8a, and x86_64
   for the emulator), `CMAKE_ANDROID_API` from a cache variable (D2),
   `CMAKE_ANDROID_STL none` -- the library is C and needs no STL.
-- `tools/android_ndk.py`, modelled on `tools/macos_sdk.py --fetch`: finds
+- `tools/android_ndk.c`, modelled on `tools/macos_sdk.c --fetch`: finds
   or fetches one pinned NDK, or names the one `ANDROID_NDK_HOME` gives.
 - `build.sh android [release|asan]`: the cross tree borrows
   `build/linux/release`'s bake as the Windows and macOS trees do
@@ -350,7 +350,7 @@ a peer process over a socket, and binder is synchronous.
 
 ### M16. Build
 
-- `tools/ios_sdk.py --fetch`, modelled on `tools/macos_sdk.py`: copy
+- `tools/ios_sdk.c --fetch`, modelled on `tools/macos_sdk.c`: copy
   `iPhoneOS.sdk` and `iPhoneSimulator.sdk` once from the Mac, pinned by
   SHA-256, into `~/.local/state/fenestal/ios-sdk/`.
 - `cmake/ios.cmake` and `cmake/ios-simulator.cmake`: clang targeting
@@ -431,7 +431,7 @@ linked) is out of scope (D8).
   `App`/`app.h`.
 - M3's touch state (held contacts, for the cancel-on-suspend path), in
   `App`.
-- `tools/check-layering.py`: the new backends' families (`ANativeWindow`,
+- `tools/check-layering.c`: the new backends' families (`ANativeWindow`,
   UIKit) classified, and the core still naming neither.
 - `tools/headercheck.c`: a caller for any new function (none is proposed
   -- the touch payload rides `FnlEvent`).
@@ -446,13 +446,13 @@ linked) is out of scope (D8).
   "the bar is never none" gains "where the backend has a bar"; the "a key
   is a row in four places" sentence becomes six;
 - `CHANGELOG.md` per release, the ABI baseline and `fenestal.map` nodes,
-  and `tools/mkdist.py`'s `NEEDED` row for `platform/`.
+  and `tools/mkdist.c`'s `NEEDED` row for `platform/`.
 
 ## 7. Build, packaging and CI
 
 - `build.sh` targets `android` and `ios`, skipped with one line where
-  their toolchains are absent; `tools/check-layering.py` and
-  `check-tables.py` run after them as after every build.
+  their toolchains are absent; `tools/check-layering.c` and
+  `check-tables.c` run after them as after every build.
 - Android: the Gradle module is the consumer; the library's CMake builds
   from it, or from `build.sh` for the harness's copies.
 - iOS: the app shell is the consumer; the archive is joined by the app's
@@ -467,7 +467,7 @@ Additive jobs only:
 - `ios`: a macOS runner with Xcode, release build, no run;
 - no checker trees in CI, which is what the schedule does here.
 
-The API reference (`tools/mkapidoc.py`) and the ABI checks run wherever
+The API reference (`tools/mkapidoc.c`) and the ABI checks run wherever
 the native tree does; a cross iOS tree cannot run the ABI dump, as the
 macOS cross tree cannot (`tools/abi/check.cmake` says so).
 
@@ -475,22 +475,22 @@ macOS cross tree cannot (`tools/abi/check.cmake` says so).
 
 ### M24. The drivers and the environments
 
-- `tools/drive/android_driver.py` (`adb`): start the app, pump input
+- `tools/drive/android_driver.c` (`adb`): start the app, pump input
   (`input tap/swipe`, `input keyevent`, and text through `input text` or
   the IME), capture (`screencap`), read the MCP bridge through
-  `adb forward localabstract:`; ledger through `ledger.record()`.
-- `tools/drive/ios_driver.py` (`xcrun simctl`): install, launch,
+  `adb forward localabstract:`; ledger through `ledger.c`.
+- `tools/drive/ios_driver.c` (`xcrun simctl`): install, launch,
   screenshot (`simctl io screenshot`), and the MCP bridge through the app
   container's socket or `FNL_MCP=@name` where reachable; a device round
   adds `devicectl` and signing.
-- `tools/drive/environment.py`'s `ALL` gains
+- `tools/drive/env.c`'s `CATALOG` gains
   `android-vulkan-emu@<avd>`, `android-vulkan-device@<serial>`,
-  `ios-metal-sim@<sim>` and `ios-metal-device@<udid>`; `status.py` then
+  `ios-metal-sim@<sim>` and `ios-metal-device@<udid>`; `status.c` then
   prints them as `never` until their first ledger line.
-- Rounds: `stress.py`'s checks declare what they need (`server-rect`,
+- Rounds: `stress.c`'s checks declare what they need (`server-rect`,
   `wm-props`, `grab-ring`, `unminimize`, `composited`); mobile declares
   none of them and the checks skip by need, not by name. `round.c
-  --command` is the C round through the driver, and `mcp_check.py` the
+  --command` is the C round through the driver, and `mcp_check.c` the
   port's own.
 
 ### M25. The checkers, and the first benchmarks
@@ -501,7 +501,7 @@ macOS cross tree cannot (`tools/abi/check.cmake` says so).
   loaded" check either has a sideloaded layer on the emulator or the
   round is skipped with the reason. iOS has no checker tree; its ASan is
   Xcode's, for a hand-run.
-- Benchmarks: `pace.py` gets a column per environment once a round can
+- Benchmarks: `pace_sweep.c` gets a column per environment once a round can
   run; the first figures are a performance measurement of the overlay
   and the text atlas on a tiled GPU (see risks).
 
@@ -585,7 +585,7 @@ once: after it, the platforms are code behind an existing seam.
 - **Toolchain and signing.** No NDK in the lab by default, no Xcode for
   iOS here except the Mac's, no Apple certificate. CI covers the builds;
   the runs are a hand's, and the plan says which.
-- **The harness's assumptions.** `keyboard_is_ours()`, the portal and the
+- **The harness's assumptions.** `guard()` in `env.c`, the portal and the
   X11 focus checks are desktop-shaped; a mobile driver replaces them
   with the platform's own focus and the MCP port, and the checks that
   assume a window server are skipped by need.
@@ -604,15 +604,15 @@ android_keys.h, android_jni.c}`, `src/backend/ios/{ios.m, ios_state.h}`,
 `src/renderer/vulkan/surface_android.c`,
 `src/renderer/metal/surface_ios.m`, `platform/android/` (Gradle, Java,
 manifest), `platform/ios/` (bundle, plist, entry), `testbed/android_main.c`,
-`testbed/ios_main.m`, `tools/android_ndk.py`, `tools/ios_sdk.py`,
-`tools/drive/android_driver.py`, `tools/drive/ios_driver.py`, and this
+`testbed/ios_main.m`, `tools/android_ndk.c`, `tools/ios_sdk.c`,
+`tools/drive/android_driver.c`, `tools/drive/ios_driver.c`, and this
 file.
 
 Changed: `include/fenestal/fenestal.h` (M1, M3, M4, M5, M7 and the prose),
 `src/core/{backend.h, app.h, app.c, decor.c, draw.c, controls.c, echo.c,
 events.c, frame.c, mcp.c}`, `src/renderer/vulkan/swapchain.c` (M11 only),
 `testbed/main.c`, `CMakeLists.txt`, `build.sh`,
-`tools/{abidump.c, check-tables.py, check-layering.py, mkdist.py,
+`tools/{abidump.c, check-tables.c, check-layering.c, mkdist.c,
 headercheck.c}`, `tools/abi/fenestal-1.abi`, `fenestal.map`,
 `.github/workflows/ci.yml`, `README.md`, `DESIGN.md`, `TODO.md`,
 `CHANGELOG.md`, `CLAUDE.md`'s link-list and key-row sentences.

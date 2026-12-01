@@ -401,7 +401,7 @@ No API decision is needed for this phase; it should land first.
    anonymous union) and compare them with `abidump.c`'s `S`/`F`/`E` calls.
    Fail on any public field or constant that is not dumped, or any dump
    line that names something not in the headers. Run it from `build.sh`
-   beside `check-layering.py` and `check-tables.py` (A14).
+   beside `check-layering` and `check-tables` (A14).
 3. **Add `tools/abi/types.c`** -- one `_Static_assert(_Generic(...))` per
    public function (exact prototype) and per public struct field (exact
    type), including the nested event payloads and the interop structs.
@@ -490,7 +490,7 @@ function is pinned, and a check that fails if it happens again.
     `app_publish_outputs()` when the list changes, seed
     `ev_last_out_list_gen`, diff it in `events_post_state()` and post the
     event. Add the echo case in `src/core/echo.c` (`outputs %d`) so
-    `check-tables.py` passes; handle it in `examples/events.c` and
+    `check-tables` passes; handle it in `examples/events.c` and
     `testbed/bench.c` if its switch is exhaustive.
 15. **Position at creation** (B4) -- append `bool positioned` to
     `FnlWindowDesc` at offset 72; append `int x_pt, y_pt; bool positioned;`

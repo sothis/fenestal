@@ -18,7 +18,7 @@
  * against. The figures are the window's own over the measured stretch: what
  * it presented a second, and the share of one core it took.
  *
- * Where Python's pace.py sweeps the whole matrix -- every environment, this
+ * Where pace_sweep.c sweeps the whole matrix -- every environment, this
  * desk's and the laptops' -- this measures the one it is run in, which is
  * the cell. tools/drive/round.c is the round beside it.
  */

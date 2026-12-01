@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Join the two macOS slices into the tree of universal binaries --
- * macos_universal.py in C.
+ * Join the two macOS slices into the tree of universal binaries.
  *
  *     macos_universal [--variant release] [--out DIR]
  *

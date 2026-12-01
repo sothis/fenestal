@@ -14,7 +14,7 @@
  * program is in, where a Mac application keeps its libraries. A loader
  * beside it comes first in either place: a tree has none, and one is put
  * there for a checker round, to bring the validation layer
- * (tools/vulkan_macos.py), MoltenVK then its driver by its manifest.
+ * (tools/vulkan_macos.c), MoltenVK then its driver by its manifest.
  *
  * The name with its soname's version first, as the runtime package
  * installs it; a bare libvulkan.so is the development package's link, kept

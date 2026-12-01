@@ -75,14 +75,14 @@ race:radv_bind_dynamic_state
 # read or written inside it. It matches only where the driver's debug info is
 # installed -- the distributions strip the function's name, and without it
 # the frame is <null> and the report fails the round as before.
-# tools/drive/bare_driver.py --setup fetches it (DEBUGINFO_WHY).
+# `round --setup <machine>` fetches it (tools/drive/bare.c).
 race:util_vma_heap_free
 
 # ---- lavapipe and NVK: the drivers' own hand-overs --------------------------
 # Checked against the KMS tsan rounds on schenker's GTX 1050 Ti on nouveau
 # (Mesa 26.2.x, LLVM 23.1.3, Arch, 2026-10-26 to 31), the frames named from
 # the debug info by build id (the bare machines' rounds preload the drivers
-# under TSan, bare_driver's TSAN_PRELOADED: GCC's symbolizer names no library
+# under TSan: GCC's symbolizer names no library
 # loaded after its first frame): Vulkan by lavapipe and by NVK. On every
 # stack below each frame between TSan's and the Vulkan entry point of ours is
 # Mesa's or LLVM's, and every block is the driver's own.

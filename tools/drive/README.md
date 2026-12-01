@@ -31,8 +31,8 @@ from inside*; TODO *The MCP port* has what is owed.
 [--] [--bench-<key>=<value> ...]` runs the testbed's benchmark mode with
 `--bench-emit`, so the record arrives on stderr between its two marker
 lines, writes each record where `tools/drive/bench_report.c` reads them (the
-state directory's `bench/`, checked by `tools/drive/benchcheck.c` as the Python
-does), and keeps the program's log beside it. One environment a run, with
+state directory's `bench/`),
+and keeps the program's log beside it. One environment a run, with
 whatever `--bench-*` options are passed after `--`.
 
 ## Pacing, read through the port
@@ -43,7 +43,7 @@ did: `state` for the frames it presented a second, `process` for the share
 of one core it took. One cell of `pace_sweep.c`'s matrix, in the environment it
 is run in, with no `/proc` of another program.
 
-## A round through the port, in C
+## A round through the port
 
 `build/linux/<variant>/round [--variant v] [--backend x11|wayland]
 [--env <name>] [--output <monitor>] [--skip <reason>]
@@ -71,7 +71,7 @@ program started from a service session has no window), its stderr comes
 back down a relayed port to the round's log, and the port is driven through
 the bridge over one held ssh. Built in every tree, the Windows one
 included, where it starts its own `.exe` (CreateProcess) and joins its
-Winsock `AF_UNIX` port -- the round `mcp_round.py` was, which this replaces.
+Winsock `AF_UNIX` port.
 
 `round --status <machine>`, `round --setup <machine>`, `round --up
 <machine>`, `round --weston <machine>`,
@@ -101,10 +101,10 @@ and proves it links there with the machine's own `ldd`. A bare machine is
 named by `FNL_DRIVE_BARE` or the `bare-hosts` file (`name user@address`).
 DESIGN *Driven from inside*.
 
-## The stress round, in C
+## The stress round
 
 `build/linux/<variant>/stress [--variant v] [--capture] [--list] [<env>...]`
-is the round over every environment, in C. It starts the program itself, asks
+is the round over every environment. It starts the program itself, asks
 the window server's half through `env.c` (the X server through `x11q`, a hand
 through `portal --serve`, pictures through `shot`), and hands the library's
 own checks to `round --socket --keep-alive` against the same window: round's
@@ -125,8 +125,7 @@ ssh connection. With the layout checks, `win64-vulkan-native` passes 69
 pointer is moved by absolute CGEvents -- a relative nudge carries only a
 captured pointer's deltas -- so a drag there is a warp a step at a time.
 The port serves one client, so the stress round lets go of it before round
-connects. Every Linux environment and both laptops' are the C round's now;
-there is no Python left in a round.
+connects.
 
 A bare machine's weston names `shell=desktop` in its ini: weston 15 with no
 shell named runs kiosk, which maximises every window and ignores
@@ -142,11 +141,11 @@ laptops' `dead-layout` is the agents' `layoutload`/`layoutask` seam. The
 `display-modes` section picks from the titlebar's mode and output lists and
 forces a hotplug from root where the harness can.
 
-## The scanout, in C
+## The scanout
 
 `build/linux/<arch>/<variant>/kms_grab [--output <connector>]`, run there as
-root by the stress round (staged beside the programs), is `kms_grab.c` in
-C: what a bare display is scanning out, as a PPM on stdout. The CRTC
+root by the stress round (staged beside the programs), is `kms_grab.c`:
+what a bare display is scanning out, as a PPM on stdout. The CRTC
 driving the output -- or the first lit one -- its framebuffer mapped through
 `MAP_DUMB` (the fake offset used before `GEM_CLOSE`, or i915 refuses the
 mmap), read out of its layout (linear, or Intel's X and Y tiling) or, where
@@ -156,7 +155,7 @@ and the cursor plane on that CRTC blended in by its ARGB. It is what makes
 the KMS pictures the *screen* and `drawn-pointer` possible: the arrow's
 119 pixels found where the echo puts the pointer, none where it does not.
 
-## FreeBSD, in C
+## FreeBSD
 
 `bare.c` stages the `freebsd` tree's programs (`uname -s` with `uname -m`,
 as `bare.c`'s TREES) and runs the rounds there: Xorg through
@@ -172,7 +171,7 @@ and the KMS scanout off a FreeBSD machine's capabilities -- no sysfs for a
 forced unplug, and no Linux DRM ioctls for the picture -- hands the
 program its line's own environment (`MESA_*`, `LP_*`, `VK_*`), and
 `--status` prints its facts off `sysctl`, `pciconf`, `kldstat` and
-`drm_info`. `round --status <name>` is the C account of a machine.
+`drm_info`. `round --status <name>` is the account of a machine.
 
 Two hazards there cost a kernel panic to learn, on fpbox (2026-11-30).
 Xorg must carry the machine's config directory and pin the modesetting
@@ -187,7 +186,7 @@ on fpbox: `x11-vulkan-bare` 69 checks, none failed; `kms-vulkan-bare` 47,
 none failed; `wayland-vulkan-bare` on sway 50, with the two a floating
 view cannot do, maximize and unmaximize.
 
-## The portal, in C
+## The portal
 
 `build/linux/<variant>/portal [--probe | --status | --consent | --serve |
 --move <dx> <dy> | --key <evdev> <0|1> | --button <code> <0|1> |
@@ -196,7 +195,7 @@ of a window (tools/drive/portal.c over dbus.c, a bus client of this tree's
 own): the xdg desktop portal's RemoteDesktop session takes input through the
 compositor, and Screenshot takes the frame as the compositor drew it. It is
 what `portal.c`'s injection and the `composited` check want, with no
-python3-dbus and no GObject; the grants are the same restore tokens in the
+D-Bus library; the grants are restore tokens in the
 state directory, so a desktop already granted is not asked twice. `--serve`
 holds one session open and reads `move <dx> <dy>`, `key <evdev> <0|1>` and
 `button <code> <0|1>` a line from stdin, answering `ok` or `err ...`: a round
@@ -208,11 +207,11 @@ a client must ask for -- and the same session `screencast`
 (`tools/drive/screencast.c`) starts on its own, its grant and token of its
 own.
 
-## The hold, in C
+## The hold
 
 `build/<tree>/<variant>/input-hold serve <seconds>`, run as root by ssh --
 on this desk with the state directory's `root-key`, on a bare machine
-staged beside the hands -- is `input_hold.c`'s serve in C: the machine's
+staged beside the hands -- is `input_hold.c`'s serve: the machine's
 own keyboards, mice and touchpads grabbed (`EVIOCGRAB`) for the round's
 length, so a hand on the same machine cannot land in the middle of it.
 Linux classifies the devices through sysfs, whose `device` link leads to
@@ -223,15 +222,15 @@ compositor, a bare machine's enters through uinput -- and a key or button
 still down is waited for before the grab, since it would swallow the
 release. The grab goes with the process: its stdin's end is the release,
 and so is the time limit or Ctrl+Alt+Escape, which exits 3 -- the sweep
-stops after that round, as the Python's `by_hand` does. `FNL_DRIVE_HOLD=0`
+stops after that round. `FNL_DRIVE_HOLD=0`
 holds nothing. The laptops' and the Mac's are the agents' own hooks and
 event tap (`hold`, `held`, `release`).
 
-## Status, in C
+## Status
 
-`build/linux/release/status [--stale <n>] [<filter>...]` is `status.c` in C:
-what was last run where, read from the rounds' ledger. The rounds already
-write their own lines in C (`round.c` for a round or a skip, `benchc.c` for
+`build/linux/release/status [--stale <n>] [<filter>...]` is `status.c`:
+what was last run where, read from the rounds' ledger. The rounds
+write their own lines (`round.c` for a round or a skip, `benchc.c` for
 a benchmark), one JSON object a run; this reads them back as a block for
 each environment and device, and under it the latest run of each kind --
 the instrument, the variant, whether the validation layer was in front --
@@ -241,13 +240,11 @@ matrix the stress round uses, so a row nobody has run is printed as `never`;
 the devices each machine was written with, and its kernel drivers, are
 blocks of their own. `--stale` leaves out the rows younger than that many
 commits, and the positional filters keep the environments whose names hold
-any of them. Its output is status.c's line for line, over the same ledger:
-the Python instrument stays beside it until the rounds that write through
-`ledger.c` are C's too.
+any of them.
 
-## The selftest, and the instruments, in C
+## The selftest, and the instruments
 
-`build/linux/release/selftest` is selftest.c in C: each Debug tree's
+`build/linux/release/selftest` is selftest.c: each Debug tree's
 testbed started with `FNL_SELFTEST=<bug>` on both of this desktop's
 backends, its stderr read for the report the checker exists to give -- asan,
 ubsan and the assertion in the asan tree; tsan and the assertion in the tsan
@@ -266,14 +263,14 @@ warm-up it may not still grow (under a checker's quarantine it is printed
 and not judged), and what it leaves is a line in the ledger. Both take one
 of this desktop's own environments and send no input.
 
-## The pacing sweep, in C
+## The pacing sweep
 
 `build/linux/release/pace-sweep [<target>...] [--variant <v>]
 [--rates <a,b,...>] [--seconds <s>] [--settle <s>] [--window <s>] [--draw]
-[--border] [--no-vsync] [--no-late-latch]` is pace_sweep.c in C: every environment a round
-would drive, told each rate of sizes to ask for, in one table -- the presents
-a second while the program drove, from the count it prints when it stops,
-and the share of one core over the window inside the drive. A cell is
+[--border] [--no-vsync] [--no-late-latch]` is pace_sweep.c: every environment
+a round would drive, told each rate of sizes to ask for, in one table -- the
+presents a second while the program drove, from the count it prints when it
+stops, and the share of one core over the window inside the drive. A cell is
 fenestal-dev's `pace` mode started where a round starts its program
 (`env.c`): the tree's own on this desk, staged and taken to a bare machine,
 or started through a laptop's agent, with the column's backend, renderer and
@@ -283,13 +280,13 @@ sweep with no `--rates`, or one given `--border`, has the `border` row as
 well: the testbed started as a round starts it and left to rest, then its
 bottom-right corner held and carried in and out for `--seconds`, the rate
 the `--frame-times` lines count under the press over the time they span
-and the CPU over the whole gesture -- pace_sweep.c's `measure_border()`,
-`env_scrub()` and `logtail.c` in C.
+and the CPU over the whole gesture -- pace_sweep.c's `border_cell()`,
+`env_scrub()` and `logtail.c`.
 
-## The benchmark sweep and its check, in C
+## The benchmark sweep and its check
 
 `build/linux/release/bench-sweep <target>... [--variant <v>] [--out <dir>]
-[--sizes <WxH[,WxH...]>] [--] [--bench-<key>=<value> ...]` is bench_sweep.c in C:
+[--sizes <WxH[,WxH...]>] [--] [--bench-<key>=<value> ...]` is bench_sweep.c:
 fenestal-testbed's own benchmark mode started in each environment a round
 would drive, as a round starts its program (`env.c`), told
 `--bench-run --bench-quit --bench-emit` and whatever follows `--`. The
@@ -302,21 +299,18 @@ over the window through each measure, for the record's latency rows: the
 program's own `bench: measuring,` and `bench: measured` lines, read off the
 log as it is written (`logtail.c`), say when, and the pointer is put over
 the window's middle at each measure's start on a bare X server and a
-laptop. Everywhere but this desk, whose portal reaches whatever is focused
--- bench_sweep.c's rule, and its words.
+laptop. Everywhere but this desk, whose portal reaches whatever is focused.
 
-`build/linux/release/bench-check <record.json>...` is tools/drive/benchcheck.c
-in C: a fenestal-bench/1 record against `tools/bench/schema.json`, read as
-data by the JSON Schema keywords benchcheck.c reads, with the schema's
-`pattern`s searched by a reader of its own. Its verdict and its lines are
-benchcheck.c's, over the whole record corpus and over a file of deliberately
-broken records; a pattern it does not know is a problem said, not one
-ignored.
+`build/linux/release/bench-check <record.json>...` is
+tools/drive/benchcheck.c: a fenestal-bench/1 record against
+`tools/bench/schema.json`, read as data by the JSON Schema keywords it
+knows, with the schema's `pattern`s searched by a reader of its own; a
+pattern it does not know is a problem said, not one ignored.
 
-## The bench report, in C
+## The bench report
 
 `build/linux/release/bench-report [<record or directory>...]` is
-`tools/drive/bench_report.c` in C. Markdown by default, a row a series -- the mean
+`tools/drive/bench_report.c`. Markdown by default, a row a series -- the mean
 of its complete runs with the standard deviation beside it, invalid and
 aborted runs counted and left out -- with the presented size, the image a
 second and what a frame cost; `--csv` a line a run with every metric a
@@ -327,13 +321,12 @@ standard errors; `--html` the table or the comparison as one self-contained
 page whose charts are inline SVG (the interval's distribution on the tail
 axis, frame by frame, the run's series, the library's phases). Every record
 is checked first, as `bench-check` checks it, and one that fails is named
-and left out. Its output is bench_report.c's line for line -- Markdown, CSV, the
-comparison, the fit and the page.
+and left out.
 
-## The port's check, in C
+## The port's check
 
 `build/linux/release/mcp-check <name> --socket <path>` (or
-`--command "ssh host fenestal-mcp"`) is mcp_check.c in C: the port checked
+`--command "ssh host fenestal-mcp"`) is mcp_check.c: the port checked
 against a program started with `FNL_MCP` set and `--text-input`. It drives
 it as an agent would -- state, a key and a modifier, text a character an
 event, the titlebar's controls found by `controls` and clicked (the
@@ -343,8 +336,7 @@ ring, a cropped capture, the pointer's motion and buttons, a drag, the
 title, fullscreen, an `events until`, and a move to another GPU where the
 machine has one -- and says PASS or FAIL a check, `--no-gpu` and
 `--no-fullscreen` leaving out what the machine has no second of. The
-capture's size is its PNG's IHDR, not PIL's. Its verdicts are mcp_check's
-over the same program, check for check, and a line goes to the ledger as
+capture's size is its PNG's IHDR. A line goes to the ledger as
 `mcp` with the environment's name.
 
 ## The round
@@ -566,8 +558,7 @@ environment says which program that is (`clipboard_put()`, `clipboard_get()`).
 
 **And on a laptop, which is the one with a GPU.** `win64-vulkan-native` is a
 Windows machine reached over ssh: the agent starts the program and sends the
-input. `Win32Native` in `env.c` inherits what `WindowsAgent` does
-with an answer, `windows_driver.Desk` is the asking, and `agent.c` is
+input. `env.c` is what is done with an answer, and `agent.c` the asking and
 the way in. Input is the agent's `SendInput` -- scancodes, absolute moves over
 the virtual desktop, and relative ones for a captured pointer -- which enters
 above the device drivers: Windows marks the events injected and then delivers
@@ -797,8 +788,8 @@ alternated on the HD 630.
 
 **And on a Mac.** `macos-metal-native` and `macos-vulkan-native` are the one
 `macos` tree, told each of its two renderers, on schenker booted from its macOS
-stick, and `CocoaNative` in `env.c` is the laptop's environment once
-more: `windows_driver.Desk`'s questions, answered by an agent of the Mac's own
+stick, which to `env.c` are the laptop's environment once
+more: the same questions, answered by an agent of the Mac's own
 (`mac_agent.m`, which `agent.c` compiles here with the cross toolchain and
 copies over each round). Getting in is simpler than on Windows. A program
 started from an ssh session as the logged-in user reaches the window server, so
@@ -949,7 +940,7 @@ machine's X server taking any more (DESIGN *X11*).
 The checker rounds run there too, with this desktop's sanitizer runtimes
 shipped beside the binary: the instrumentation is gcc 15's, Debian's runtime
 gcc 14's. The ARM tree's are the Pi's own, since the runtimes beside
-Ubuntu's cross compiler are another gcc's (`_runtimes()` says why). Under
+Ubuntu's cross compiler are another gcc's. Under
 ASan the driver is preloaded, since an unloaded lavapipe leaves its globals'
 allocations reported as leaks from an unknown module; under TSan
 `tsan-lavapipe.supp` goes with `tsan.supp`, for two races inside lavapipe's
@@ -970,7 +961,7 @@ and with `--driver` the NVIDIA GPU moved to that kernel driver first.
 **A second monitor there is arranged, not left to Xorg.** With no desktop,
 nobody decides where a monitor goes: Xorg lights what is connected when it
 starts and leaves one plugged in later dark. So each time a round asks for
-the server, `Bare.arrange()` sets the layout in one `xrandr`: the
+the server, `x_arrange()` in `bare.c` sets the layout in one `xrandr`: the
 primary (the panel) at the origin, every other connected output right of
 the one before, every disconnected output off. The environment declares
 `multi-output` -- with one output the section skips itself -- and
@@ -1031,15 +1022,15 @@ checker names their frames.
 entry `fenestal-console` (`grub-reboot fenestal-console`, then
 `systemctl reboot -i`) comes up with no display manager; `~/.ssh/config`
 names it `black` as the account and as root, so
-`FNL_DRIVE_BARE="black user@black" FNL_DRIVE_BARE_BUSY=0 python3
-tools/drive/stress.c kms-vulkan-bare@black` runs a KMS round on it --
+`FNL_DRIVE_BARE="black user@black" FNL_DRIVE_BARE_BUSY=0
+build/linux/release/stress kms-vulkan-bare@black` runs a KMS round on it --
 `BUSY=0` because the hand that started the round is logged in on tty1,
 and `modprobe uinput` first, which is not persistent there. The DRM node
 is the seat's by logind's ACL. It is not in `bare-hosts`: a bare sweep
 from a GNOME session would try to take the display GNOME holds.
 
 weston has every connected output on, laid out by weston itself and read
-back off its scene graph (`Bare.weston_layout()`), so one weston serves
+back off its scene graph, so one weston serves
 whichever output a round is on (`FNL_DRIVE_BARE_OUTPUT`, else the panel):
 the pointer is put on that output before the program starts, and weston
 opens the window where the pointer is. The pointer pushed into the
@@ -1076,7 +1067,7 @@ next keystrokes going to another program. So `env.c` checks first — the
 X server's input focus *and* the manager's `_NET_ACTIVE_WINDOW` on X11, the
 application's own echoed focus events on Wayland — and a key that
 cannot be shown to be going to the window under test is not sent: the round
-stops with `InputRefused` instead of typing a paste and an Enter into
+says so instead of typing a paste and an Enter into
 somebody's chat. The rounds also use the real clipboard and leave their own
 text on it.
 
@@ -1204,7 +1195,7 @@ the 1 of a round that found something. A round that could not run has not found
 a bug, and reporting it as one is how a suite stops being read.
 
 **`No such interface “org.freedesktop.portal.RemoteDesktop”` out of
-`Portal.start()` is a stale portal frontend, not a missing portal.**
+`portal` is a stale portal frontend, not a missing portal.**
 `xdg-desktop-portal` chooses its backend once, at its own startup, from
 `$XDG_CURRENT_DESKTOP`, and can outlive the session that started it; one still
 carrying another desktop's value loads a backend that implements no

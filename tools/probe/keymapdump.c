@@ -7,7 +7,7 @@
  * from xkeyboard-config's files through keymap_rules.c, which is how the
  * backend reads it, or from a compiled keymap's text on stdin, which is
  * what `xkbcli compile-keymap` writes (or `setxkbmap -print | xkbcomp -xkb
- * - -`). tools/probe/xkbdiff.py runs both over every layout and variant
+ * - -`). tools/probe/xkbdiff.c runs both over every layout and variant
  * the data lists and prints each key the two disagree on: the measure of
  * the reader against the tool (DESIGN *KMS: no window server*).
  *
@@ -23,7 +23,7 @@
  * keysym: "<code> <group> <level> 0x<keysym> 0x<typed>", the code an X
  * keycode and `typed` what the level types through keymap.c -- the code
  * point, or the keysym itself for a dead key and for ISO_Level3_Shift,
- * which the backend acts on, and 0 for one that types nothing. xkbdiff.py
+ * which the backend acts on, and 0 for one that types nothing. xkbdiff.c
  * compares that column: a modifier spelled two ways is no difference.
  * Exit status 1 when no keymap came of it, the reason on stderr.
  */

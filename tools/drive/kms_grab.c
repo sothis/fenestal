@@ -3,10 +3,10 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * What a bare machine's display is scanning out, as a PPM on stdout:
- * kms_grab.py in C, run there as root by the stress round -- never on this
- * desktop. With no compositor there is nobody else to ask for a picture, so
- * this asks the kernel: the CRTC driving the connector `--output` names
+ * What a bare machine's display is scanning out, as a PPM on stdout, run
+ * there as root by the stress round -- never on this desktop. With no
+ * compositor there is nobody else to ask for a picture, so this asks the
+ * kernel: the CRTC driving the connector `--output` names
  * (eDP-1, HDMI-A-1: the kernel's names, as the KMS backend logs them), or
  * else the first active CRTC with a framebuffer on it, on whichever card has
  * one, that framebuffer mapped and read out of its layout (linear, or
@@ -16,8 +16,8 @@
  *
  * The ioctls by hand, with the structs as <drm/drm_mode.h> lays them: the
  * machine has no libdrm and this is built here. A framebuffer the CPU may
- * not map -- amdgpu's in VRAM, RADV's scanout images -- is a skip with the
- * reason, not a picture: Python's EGL read-back is not here yet.
+ * not map -- amdgpu's in VRAM, RADV's scanout images -- is exported and
+ * imported into Mesa's EGL, opened by dlopen, and read back by the GPU.
  */
 #include <errno.h>
 #include <dlfcn.h>

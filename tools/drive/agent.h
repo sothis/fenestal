@@ -132,7 +132,7 @@ bool agent_install(Agent *a, const char *local, char *there, size_t n);
 /* The program started with the agent's `runall`: both of its streams
  * relayed, the relay -- the child `relay` names -- copying them to `to_fd`
  * as they come and leaving with the program's exit code. `pid` is the
- * program's there. native_relay.py's work, without a Python process. */
+ * program's there. */
 bool agent_run_all(Agent *a, const char *exe, const char *args,
 				   const char *const env[], int nenv, ProcId *relay,
 				   long *pid, int to_fd);

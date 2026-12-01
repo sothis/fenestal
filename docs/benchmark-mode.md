@@ -104,8 +104,7 @@ that no longer holds says what does.
   reads **stderr only**, stdout is drained to nowhere (harness.c:160-172);
   the remote drivers fetch only screenshots by scp (agent.c:485,
   agent.c:420), the VM has no scp path, but every driver relays
-  stderr. No JSON writer in C; no plotting under tools/; Python in tools/
-  must pass ruff (80 col) and mypy.
+  stderr. No JSON writer in C; no plotting under tools/.
 - ABI: `tools/abi/check.cmake` byte-compares `.abi` (layouts, enum values;
   from `tools/abidump.c` `S()`/`F()` lines) and `.syms` (exports; three
   files: `fenestal-1.syms`, `-metal.syms` and the set-named ones). A new `FNL_API` needs
@@ -329,7 +328,7 @@ references into the tree as it is today. Roughly 700-900 lines. Sections:
     affinity, VRAM, driver identity, re-init, replay (native laptops via
     `native_run.c`, Mac, the Pi for ARM /proc and affinity; 20 repeats on
     X11). 4 bench_sweep.c/bench_report.c/benchcheck.c, ring,
-    refresh (ruff + mypy clean; three files + ledger lines; the generated
+    refresh (three files + ledger lines; the generated
     table becomes a section of benchmarks.md). 5 present stamps (KMS on a
     bare machine first, then Wayland).
 14. **Risks and open questions**, each with its recommendation: Win32 GUI

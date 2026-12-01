@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Does the src/ split actually hold? check-layering.py in C.
+ * Does the src/ split actually hold?
  *
  * The claimed shape: core/ knows no backend and no renderer, backend/<b>/
  * knows exactly one windowing system -- or, for kms, the kernel's display
@@ -94,9 +94,9 @@ static char *read_file(const char *path)
 }
 
 /* Comments out, string and character literals kept whole, the #include and
- * #import lines removed: check-layering.py's strip(). A literal is copied
- * as it is because several say what a shader file is called and the slash-star a
- * pair of them makes would open a comment. */
+ * #import lines removed. A literal is copied as it is because several say
+ * what a shader file is called and the slash-star a pair of them makes
+ * would open a comment. */
 static char *strip(const char *text)
 {
 	const size_t n   = strlen(text);
@@ -388,7 +388,7 @@ static void count_into(int row, const char *dir, const char *file,
 			p++;
 		}
 	}
-	/* One line a file and api, as the script prints them. */
+	/* One line a file and api. */
 	for (int a = 0; a < NAPI; a++) {
 		if (!file_counts[a] || a == ALLOWED[row].allowed ||
 			excused(dir, a, file) || nfail >= 512)

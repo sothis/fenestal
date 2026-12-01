@@ -23,7 +23,7 @@
  *   x86_64-w64-mingw32-gcc -O2 -I$R/vulkan-include -o gdi.exe gdi.c \
  *       $R/libvulkan-1.a -luser32 -lgdi32
  *
- * Run on the desktop (tools/probe/native_run.py). GDI_DEVICE=<n> picks the
+ * Run on the desktop (tools/probe/native_run.c). GDI_DEVICE=<n> picks the
  * device, GDI_RECREATE=<n> recreates the swapchain that often within one
  * lifetime. What it found on the first laptop: on the GTX 1050 Ti each
  * lifetime past the swapchain stage keeps one GDI object and fifty

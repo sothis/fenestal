@@ -3,8 +3,8 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * A pacing sweep, in C: pace.py's matrix -- every environment that will run
- * here, told each rate of sizes to ask for, tabulated in one table.
+ * A pacing sweep: every environment that will run here, told each rate of
+ * sizes to ask for, tabulated in one table.
  *
  *     pace-sweep                          # every environment, release
  *     pace-sweep x11-vulkan               # just that one
@@ -27,8 +27,8 @@
  * a round starts it, left to rest, and its bottom-right corner held and
  * carried in and out for `seconds` -- the rate the --frame-times lines
  * count under the press, the CPU over the whole gesture. A sweep with
- * --rates measures it only when asked (--border); a bare sweep has it as
- * pace.py's does, and only with late latching and vsync as they are.
+ * --rates measures it only when asked (--border); a bare sweep has it, and
+ * only with late latching and vsync as they are.
  */
 #include <math.h>
 #include <signal.h>
@@ -83,9 +83,9 @@ static bool g_draw;
 static bool g_no_vsync;
 static bool g_late_latch = true;
 
-/* A kill or a closed terminal stops the sweep, as it stops the Python one:
- * the program up on the desk or the machine is stopped before the exit,
- * and the columns not measured write no ledger line (pace.py's handler). */
+/* A kill or a closed terminal stops the sweep: the program up on the desk
+ * or the machine is stopped before the exit, and the columns not measured
+ * write no ledger line. */
 static volatile sig_atomic_t g_sig;
 
 static void on_signal(int n)
@@ -152,7 +152,7 @@ static void place_of(const Env *e, char *out, size_t n)
 		snprintf(out, n, "%s@%s", e->name, e->machine);
 }
 
-/* The column's title, as pace.py's: a laptop's from its `@`, the renderer
+/* The column's title: a laptop's from its `@`, the renderer
  * ahead of it where it is not Vulkan's; a bare machine's named by the
  * server the round runs there. */
 static void title_of(const Env *e, const char *place, char *out, size_t n)
@@ -175,7 +175,7 @@ static void title_of(const Env *e, const char *place, char *out, size_t n)
 	snprintf(out, n, "%s%s", pre, at);
 }
 
-/* The GPU a program's own log says it is on, or "": ledger.py's device(),
+/* The GPU a program's own log says it is on, or "": the log
  * read up to the first move to another GPU or the listing after the first
  * frame, whose lines are no longer the starting renderer's inventory. */
 static void device_of(const char *log, char *out, size_t n)
@@ -261,7 +261,7 @@ static double drive_rate(const char *log)
 }
 
 /* Whether `why` is a run that started and then failed, as against a place
- * this desk cannot measure: pace.py's RUN_FAILED. */
+ * this desk cannot measure. */
 static bool failed_after_start(const char *why)
 {
 	static const char *const STARTED[] = {
@@ -386,7 +386,7 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 #define BORDER_REST    3.0
 
 /* Frames drawn and the seconds they span, from the --frame-times lines that
- * arrived after `t0`: pace.py's frames_between(). A line's stamp is the
+ * arrived after `t0`. A line's stamp is the
  * read that saw it, so the span ends at the last line read before the
  * release. */
 typedef struct {
@@ -395,8 +395,7 @@ typedef struct {
 } Frames;
 
 /* The frames a --frame-times line says its window drew. A line of neither
- * shape -- "gpu idle n/m", a rest -- counts as nothing, as testbed.py's two
- * patterns read it. */
+ * shape -- "gpu idle n/m", a rest -- counts as nothing. */
 static int frames_said(const char *ln)
 {
 	if (!strncmp(ln, "frame at rest: ", 15)) {
@@ -427,7 +426,7 @@ static int frames_said(const char *ln)
 	return 0;
 }
 
-/* The lines testbed.py keeps as a frame line: the rest's, and a timed one's
+/* The lines kept as a frame line: the rest's, and a timed one's
  * that says its rate. Only these count, and only the last of them ends the
  * span. */
 static bool frame_line_p(const char *ln)
@@ -472,7 +471,7 @@ static bool border_tick(void *ctx)
  * and left to rest, then a hand on its bottom-right corner for `seconds`.
  * The rate is the frames the --frame-times lines counted under the press
  * over the time they span; the CPU is over the whole gesture, the aim and
- * the release with it. pace.py's measure_border(). */
+ * the release with it. */
 static bool border_cell(Col *c, const char *variant, double seconds,
 						double *fps_out, double *cpu_out)
 {
@@ -527,8 +526,8 @@ static bool border_cell(Col *c, const char *variant, double seconds,
 		env_stop(e);
 		return false;
 	}
-	/* The lines the release was followed by count: pace.py takes t1 after
-	 * the gesture has ended. */
+	/* The lines the release was followed by count: the span ends after the
+	 * gesture has. */
 	(void)border_tick(&bp);
 	const char  *pr  = mcp_call(p, "process", "{}");
 	const double cpu = json_num_at(pr, "cpu_pm", -1) / 10.0;
@@ -557,7 +556,7 @@ static bool border_cell(Col *c, const char *variant, double seconds,
 
 /* ---- the table ---------------------------------------------------------- */
 
-/* The cells a column measured as ledger.py records them:
+/* The cells a column measured as the ledger has them:
  * {"0": [fps, cpu], "draw": [...], "border": [fps, cpu]}. */
 static void cells_json(const Col *c, Str *s)
 {
@@ -580,9 +579,9 @@ static void cells_json(const Col *c, Str *s)
 	str_addc(s, '}');
 }
 
-/* Whether a target word names this place, chosen as pace.py's are: the
- * whole place, the environment's name before its @, or a place whose
- * machine or device it names (startswith(t + ":")). */
+/* Whether a target word names this place: the whole place, the
+ * environment's name before its @, or a place whose machine or device it
+ * names (the word and a ":" begin it). */
 static bool target_is(const char *place, const char *t)
 {
 	if (!strcmp(t, place))
@@ -756,8 +755,8 @@ int main(int argc, char **argv)
 	}
 
 	/* The border row: a sweep given --border or no --rates has it, and only
-	 * with late latching and vsync as they are, as pace.py's. A column that
-	 * already stopped is not asked for it. */
+	 * with late latching and vsync as they are. A column that already
+	 * stopped is not asked for it. */
 	if (!g_sig && (border || !rates_w) && g_late_latch && !g_no_vsync) {
 		char brow[MAX_COL][64];
 		for (int i = 0; i < ncols; i++) {
@@ -838,7 +837,7 @@ int main(int argc, char **argv)
 	/* A column whose program started and then failed -- exited, hung, said
 	 * no rate -- is not a skip, and the sweep must not exit 0 for it: a
 	 * crash and a machine that is not there are not the same answer. The
-	 * border row's failure counts as the column's, as pace.py's does. */
+	 * border row's failure counts as the column's. */
 	bool stopped = false;
 	for (int i = 0; i < ncols; i++) {
 		Col *c = &cols[i];

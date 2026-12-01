@@ -4,8 +4,8 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The ledger, written: one JSON object a run, kept beside the portal's
- * token -- ledger.py's record(), in C. A round prints its totals and they
- * are gone with the terminal; the ledger is what stays: what was run
+ * token. A round prints its totals and they are gone with the terminal; the
+ * ledger is what stays: what was run
  * where, against which commit, and how many commits ago (status.c reads it
  * back). One writer, so a second instrument is not a second formatter of
  * the same line.
@@ -109,9 +109,8 @@ bool ledger_append(const char *instrument, const char *env, const char *variant,
 		str_free(&o);
 	}
 	/* The commit, and whether the tree had changes: asked of git in the
-	 * tree this program was built in, as the Python asks it -- untracked
-	 * files do not make a tree dirty there, and must not here -- and left
-	 * out where git cannot say. */
+	 * tree this program was built in -- untracked files do not make a tree
+	 * dirty -- and left out where git cannot say. */
 	char commit[64] = "unknown";
 	bool dirty      = false;
 	{
@@ -181,7 +180,7 @@ bool ledger_append(const char *instrument, const char *env, const char *variant,
 	if (!f)
 		return false;
 	/* A line a killed run left half written would swallow this one: ended
-	 * first, as ledger.py does, so only the torn line is lost. */
+	 * first, so only the torn line is lost. */
 	if (fseek(f, 0, SEEK_END) == 0 && ftell(f) > 0) {
 		if (fseek(f, -1, SEEK_END) == 0 && fgetc(f) != '\n')
 			fputc('\n', f);

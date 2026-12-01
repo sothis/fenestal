@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * stress: the round over every environment, in C.
+ * stress: the round over every environment.
  *
  * The outside half -- the window server's answers, the compositor's
  * picture, a hand that goes through it -- is here (env.[ch]); the library's
@@ -43,7 +43,7 @@
 static const char *g_variant = "release";
 static bool        g_capture;
 /* A hand took the input back with the chord: the sweep stops after the
- * round it happened in, as input_hold.py's by_hand does. */
+ * round it happened in. */
 static bool        g_by_hand;
 static const char *g_round_exe;
 static char        g_dir[1024];
@@ -146,7 +146,7 @@ static bool transition(Env *e, const char *key)
 }
 
 /* The share of the middle row that is white, of the frame the library drew:
- * the same row x11_driver.scene_row() reads, in the capture's pixels (the
+ * the same row env_scene_row() reads, in the capture's pixels (the
  * grab ring's margin, then window point times scale). */
 static double shot_white(Env *e, int top)
 {
@@ -170,7 +170,7 @@ static double shot_white(Env *e, int top)
 
 /* The bar is authored at 0.16 linear, which is 41 in sRGB, and 31 when the
  * window is not focused; the run has to be as wide as this window, or
- * another window's dark strip answers. stress.py's check_bar(). */
+ * another window's dark strip answers. */
 static bool bar_at(const Pic *pic, int want, int *row)
 {
 	for (int shade = 41; shade >= 31; shade -= 10)
@@ -398,8 +398,7 @@ static bool drag_at(Env *e, double x0, double y0, double x1, double y1,
 }
 
 /* The titlebar's caption, left of the controls' run: a press on the run is
- * theirs and drags nothing. environment.py's caption_x(), whose figures are
- * the library's own layout. */
+ * theirs and drags nothing. The figures are the library's own layout. */
 static double caption_x(double w)
 {
 	const double FLOOR_W = 686, BAR_MARGIN = 10, BAR_GRAB = 6;
@@ -541,7 +540,7 @@ static void section_drag(Env *e)
 		env_rect(e, &wxr, &wyr, &ww, &hh);
 		/* Room for the corner to move into: on a display the window fills,
 		 * it has nowhere to go, so the window is taken in first -- the
-		 * port's size knob, as stress.py's make_room(). */
+		 * port's size knob. */
 		State        sized = st_of(e);
 		const double ow    = sized.window_w, oh = sized.window_h;
 		bool         took  = false;
@@ -639,8 +638,7 @@ static void section_minimize(Env *e)
 	check("the minimize button minimizes", env_minimized(e), "hidden");
 	/* A hidden window that has stopped drawing costs almost nothing; the
 	 * frame rate is a presentation count and a minimized window on X11 may
-	 * still be handed frames, so CPU is what says it stopped, as
-	 * stress.py's AT_REST does. */
+	 * still be handed frames, so CPU is what says it stopped. */
 	nap(2.0);
 	double end2 = mono() + 5.0 * patience();
 	int    cpu  = cpu_pm(e);
@@ -720,8 +718,7 @@ static const char *show_cps(const unsigned *cs, int n, char *buf, size_t cap)
 }
 
 /* The first two lines that are a key or a text event: the key arrives before
- * what it typed, which stress.py's "and the key arrives before what it
- * typed" reads off the same echo. */
+ * what it typed. */
 static bool key_then_text(Env *e, long mark)
 {
 	const char *s  = env_since(e, mark);
@@ -804,7 +801,7 @@ static void chord(Env *e, const char *mod, const char *key)
 	env_quiet(e, PAUSE * patience(), 3.0 * patience());
 }
 
-/* ---- the German layouts, as stress.py's LAYOUT_TYPES says them ----------- */
+/* ---- the German layouts -------------------------------------------------- */
 
 typedef struct {
 	const char *m1, *k1; /* the first stroke's modifier, if any, and key */
@@ -902,7 +899,7 @@ static const char *case_name(const KCase *c, char *buf, size_t n)
 	return buf;
 }
 
-/* stress.py's layout_types(): every key of the table for the layout the
+/* Every key of the table for the layout the
  * window types through, under text entry -- AltGr and the 102nd key's
  * included, and the dead keys composed by the library's table. A dead key
  * left held by a failure is let go with Escape, which takes an accent

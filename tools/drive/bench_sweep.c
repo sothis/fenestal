@@ -3,9 +3,9 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The benchmark sweep, in C: bench.py's matrix -- fenestal-testbed's own
- * benchmark mode run in each environment the harness drives, its records
- * brought home, checked and kept.
+ * The benchmark sweep: fenestal-testbed's own benchmark mode run in each
+ * environment the harness drives, its records brought home, checked and
+ * kept.
  *
  *     bench-sweep <target>... [--variant <v>] [--out <dir>]
  *                 [--sizes WxH[,WxH...]] [--] [--bench-<key>=<value> ...]
@@ -17,8 +17,7 @@
  * way home every environment has. Each is checked against
  * tools/bench/schema.json (benchcheck.c), written to the state directory's
  * `bench/` (or --out) with the run's commit added, and a line goes to the
- * ledger, so status shows the latest. tools/bench/report.py makes the
- * tables.
+ * ledger, so status shows the latest. bench_report.c makes the tables.
  *
  * With --sizes each environment runs once per area, a record each: the
  * window asked for it in points and, on KMS, as a display mode.
@@ -27,7 +26,7 @@
  * through each measure the program announces, for the record's latency
  * rows: the program's own lines say when a measure begins and ends, read
  * as it is written (logtail.c). Everywhere but this desk, whose portal
- * reaches whatever is focused -- bench.py's rule, and its words.
+ * reaches whatever is focused.
  */
 #include <ctype.h>
 #include <math.h>
@@ -68,9 +67,9 @@ static int   nplaces;
 static char root[1024];
 static bool g_hands;
 
-/* A kill or a closed terminal stops the sweep, as it stops the Python one:
- * the program up on the desk or the machine is stopped before the exit,
- * and the run it was in writes no ledger line (bench.py's handler). */
+/* A kill or a closed terminal stops the sweep: the program up on the desk
+ * or the machine is stopped before the exit, and the run it was in writes
+ * no ledger line. */
 static volatile sig_atomic_t g_sig;
 
 static void on_signal(int n)
@@ -115,8 +114,7 @@ static void place_of(const Env *e, char *out, size_t n)
 }
 
 /* Long enough for every run the arguments ask for, with room for the
- * windows to open and a GPU ranking to be measured first: bench.py's
- * timeout_for(). */
+ * windows to open and a GPU ranking to be measured first. */
 static int timeout_for(char *const passed[], int np)
 {
 	int per     = 4 + 2 + 20 + 0;
@@ -176,7 +174,7 @@ static int records_of(const char *log, Str recs[], int max)
 }
 
 /* The name a record is kept under: when it was taken, where, and what it
- * was called (bench.py's keep()). */
+ * was called. */
 static void record_path(const JVal *doc, const char *place, const char *out_dir,
 						char *path, size_t n)
 {
@@ -186,7 +184,7 @@ static void record_path(const JVal *doc, const char *place, const char *out_dir,
 	const JVal *host = json_get(json_get(doc, "machine"), "host");
 	char stamp[32] = "00000000T000000Z", hostname[128] = "unknown", place_c[160];
 	if (when && when->kind == JSTR) {
-		/* The digits of the moment, then the Z of UTC: bench.py's name. */
+		/* The digits of the moment, then the Z of UTC. */
 		size_t o = 0;
 		for (const char *p = when->str; *p && o < 15; p++)
 			if (*p != '-' && *p != ':')
@@ -229,7 +227,7 @@ static bool num_at(const JVal *doc, const char *a, const char *b,
 	return true;
 }
 
-/* The record's line as bench.py sums it. */
+/* The record summed in a line. */
 static void summary(const JVal *doc, char *out, size_t n)
 {
 	const JVal *run    = json_get(doc, "run");
@@ -263,7 +261,7 @@ static void mkdirs(const char *dir)
 /* The bench's two lines around each measure (bench.c's drive()). */
 #define MEASURING "bench: measuring, "
 #define MEASURED  "bench: measured"
-/* bench.py's pointer motion: a circle this many pixels across, round once
+/* The pointer's motion: a circle this many pixels across, round once
  * a second, a step every HAND_STEP -- 100 Hz, a mouse's slowest report. */
 #define HAND_RADIUS 40.0
 #define HAND_STEP   0.01
@@ -278,7 +276,7 @@ typedef struct {
 
 /* The pointer put over the window's middle at each measure's start, where
  * the harness must find it: a bare X server's, a laptop's and the Mac's.
- * weston and KMS put it there already (bench.py's x11_aim()). */
+ * weston and KMS put it there already. */
 static void hands_aim(BenchHands *h)
 {
 	Env *e = h->e;
@@ -344,8 +342,7 @@ static bool run_place(const Place *p, const char *variant,
 	Env *e = p->e;
 	*failed = false;
 	/* No hands here: the portal's go to whatever the desktop has focused,
-	 * which a run that only measures does not check (bench.py's
-	 * run_local()). */
+	 * which a run that only measures does not check. */
 	if (g_hands && (e->kind == EK_WAYLAND || e->kind == EK_X11)) {
 		snprintf(why, wn, "--hands drives this desk's windows not at all");
 		return false;
@@ -417,9 +414,9 @@ static bool run_place(const Place *p, const char *variant,
 	return true;
 }
 
-/* Whether a target word names this place, chosen as pace.py's are: the
+/* Whether a target word names this place, chosen as pace_sweep.c's are: the
  * whole place, the environment's name before its @, or a place whose
- * machine or device it names (startswith(t + ":")). */
+ * machine or device it names (the word and a ":" begin it). */
 static bool target_is(const char *place, const char *t)
 {
 	if (!strcmp(t, place))
@@ -572,8 +569,8 @@ int main(int argc, char **argv)
 			Str  log = { 0 };
 			char why[300] = "";
 			bool failed   = false;
-			/* bench.py's clock for the line the place prints when it is
-			 * done: the run and the keeping of its records. */
+			/* The clock for the line the place prints when it is done:
+			 * the run and the keeping of its records. */
 			const double began = mono();
 			if (!run_place(pl, variant, passed, np, size, &log, why,
 						   sizeof why, &failed)) {

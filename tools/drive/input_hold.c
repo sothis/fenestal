@@ -4,8 +4,8 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The machine's own keyboard, mouse and touchpad held away from it while a
- * round drives it: input_hold.py's serve, in C, run as root by ssh on this
- * desk and on a bare machine. A hand on the same machine -- a key, a nudge
+ * round drives it, run as root by ssh on this desk and on a bare machine. A
+ * hand on the same machine -- a key, a nudge
  * of the mouse, a palm on the touchpad -- otherwise lands in the middle of
  * a round: a focus that moves, a drag that ends early, a check that fails
  * for the hand's reason and not the library's.

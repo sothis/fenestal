@@ -34,7 +34,7 @@ case "$rel" in
     testbed/*.c|testbed/*.h|testbed/*.m|testbed/shaders/*) ;;
     demos/*.c|demos/*.h|demos/*.m|demos/*/shaders/*) ;;
     cmake/*.cmake|tools/*.cmake|demos/*/CMakeLists.txt) ;;
-    tools/*.py|tools/*.sh|tools/*.ps1|build.sh|run_all.sh) ;;
+    tools/*.sh|tools/*.ps1|build.sh|run_all.sh) ;;
     *) exit 0 ;;
 esac
 
@@ -55,7 +55,7 @@ fi
 [ -n "$added" ] || exit 0
 
 # C, Objective-C, GLSL and the linker script indent with tabs; CMake, shell,
-# PowerShell and Python with spaces, as bovnar does and as Python must.
+# and PowerShell with spaces, as bovnar does.
 case "$rel" in
     *.c|*.h|*.m|*.vert|*.frag|*.map|shaders/*|*/shaders/*) tabs=1 ;;
     *) tabs=0 ;;

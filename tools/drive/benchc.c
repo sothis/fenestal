@@ -14,8 +14,8 @@
  * each record where the reports look for them and puts a line in the ledger.
  * Arguments after `--` go to the program as they are.
  *
- * Where bench.py drives every environment in turn, this is the one it is run
- * in: the cell, as pace and round are their own.
+ * Where bench_sweep.c drives every environment in turn, this is the one it is
+ * run in: the cell, as pace and round are their own.
  */
 #include "platform.h"
 
@@ -28,7 +28,7 @@
 #define END   "==== fenestal-bench/1 end "
 
 /* The record files' directory: FNL_BENCH_OUT, --out, or the state
- * directory's bench/, as bench.py keeps them. */
+ * directory's bench/. */
 static void out_dir(char *path, size_t n, const char *given)
 {
 	if (given) {

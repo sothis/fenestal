@@ -162,10 +162,10 @@ experimental in the header: no panel has shown it yet.
   - `fenestal.map` names every function in `FENESTAL_1_0`; the ABI baselines
     are `tools/abi/fenestal-1*`.
   - The ABI dump now names every public field, constant and event payload
-    (it had missed three `FnlInitDesc` fields), `tools/check-abidump.py`
+    (it had missed three `FnlInitDesc` fields), `tools/check-abidump`
     fails the build when it misses one again, `tools/abi/types.c` pins field
     types and prototypes, `tools/abi/check.cmake` allows only additions from
-    1.0, and `tools/check-version-map.py` checks `fenestal.map` and the shared
+    1.0, and `tools/check-version-map` checks `fenestal.map` and the shared
     object's symbol versions.
 - **One macOS target.** `./build.sh macos` builds both processors' slices
   into `build/macos-x86_64` and `build/macos-arm64` and joins them with
@@ -286,9 +286,9 @@ experimental in the header: no panel has shown it yet.
   trees for a system this one is not; neither needs that system to be
   compiled. `./build.sh win64-msvc` takes clang-cl, `lld-link`, `llvm-lib`,
   `llvm-rc` and `llvm-mt` against the MSVC CRT and the Windows SDK, which
-  `tools/msvc_sdk.py --fetch` splats once through xwin; `./build.sh
+  `tools/msvc_sdk --fetch` splats once through xwin; `./build.sh
   freebsd` takes clang-21 and `ld.lld` against a FreeBSD sysroot that
-  `tools/freebsd_sysroot.py --fetch` unpacks once from the 15.1 release.
+  `tools/freebsd_sysroot --fetch` unpacks once from the 15.1 release.
   Cross-compiled, the FreeBSD tree takes `release` and `gc`, its sysroot
   having no sanitizer runtime.
 
@@ -399,8 +399,8 @@ experimental in the header: no panel has shown it yet.
 
 - **Build and tools:** a lent font bake must have passed verifyfont as it
   stands now; dxc is fetched only for a renderer set that has Direct3D 12;
-  `check-layering.py` walks every source directory and fails on one no
-  ALLOWED entry names; CI's release waits for ruff; a mingw tree without
+  `check-layering` walks every source directory and fails on one no
+  ALLOWED entry names; CI's release waits for the linter; a mingw tree without
   objdump says the Universal CRT check is not made; and CLAUDE.md's claim
   about a Mac's sweep now says what build.sh does.
 
@@ -1030,7 +1030,7 @@ experimental in the header: no panel has shown it yet.
   its shaders and a `CMakeLists.txt` of its own, built in every tree on
   the static and the shared library. They were the `fenestal-demo`
   repository, now retired. `fenestal-minimal` and `examples/minimal/` are
-  gone, and `tools/drive/minimal.py` is folded into the stress round. The
+  gone, and its round is folded into the stress round. The
   testbed is `testbed/`, and the API reference's snippets are
   `examples/*.c`. The testbed drains the event queue in `on_record` as
   well as `on_overlay`, as a program whose input moves its scene does.
@@ -1134,7 +1134,7 @@ experimental in the header: no panel has shown it yet.
 - `./build.sh dist` packs `build/fenestal.zip` and
   `build/fenestal-commented.zip` alone, with no build, from the working
   tree as it stands: untracked files in, deleted ones out, each file's
-  mode its own (`tools/mkdist.py --worktree`).
+  mode its own (`mkdist --worktree`).
 - `FNL_VK_VALIDATION=1` turns on Khronos' validation layer in the
   library's Vulkan instance alone, where the loader's
   `VK_LOADER_LAYERS_ENABLE` puts it in every instance of the process,
@@ -1713,7 +1713,7 @@ experimental in the header: no panel has shown it yet.
   pause for a second or two, with a line. A driver's name (`nouveau`,
   `nvidia`) also binds it before the first frame. The move is
   `tools/gpu-driver.sh`'s, as root, asked through the socket
-  `tools/drive/bare_driver.py --setup` puts in front of it for the group
+  the harness's `--setup` puts in front of it for the group
   `fenestal-gpu`, where a move outlives the program and one killed halfway
   is bound again by the service, or through sudo where there is none;
   `FNL_GPU_DRIVER_SOCKET` names another socket. No move is offered for

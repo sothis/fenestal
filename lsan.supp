@@ -7,14 +7,14 @@
 #   FNL_BACKEND=x11 LSAN_OPTIONS=suppressions=$PWD/lsan.supp \
 #       ./build/linux/asan/fenestal-testbed
 #
-# stress.py sets the variable for an asan round, and bare_driver.py ships the
+# stress.c sets the variable for an asan round, and bare.c ships the
 # file with the program. An entry matches a leak if any frame of its
 # allocation's stack is in the named module, so an entry is only as good as
 # the stack: malloc's fast unwinder stops at the first library built without
 # frame pointers, which for a leak inside libxcb is libxcb itself. A driver
 # that leaks through such a library is therefore suppressed only where the
 # round also asks for the slow unwinder (fast_unwind_on_malloc=0), and
-# bare_driver.py does exactly where it pins that driver. Never key an entry
+# the harness does exactly where it pins that driver. Never key an entry
 # on libxcb, libX11 or libwayland-client: the backends allocate through
 # them, and an entry there hides a reply this project forgot to free.
 #
@@ -39,9 +39,9 @@ leak:libnvidia-glcore.so
 #
 # And the same D-Bus connection where NVIDIA's Vulkan driver is not kept
 # loaded: a round that moves the GPU between kernel drivers, which unloads
-# it (bare_driver.py's LAVAPIPE_WHY). Its frames are then an unknown
+# it. Its frames are then an unknown
 # module's and neither entry above can match, so the key is libdbus, which
-# bare_driver.py keeps loaded there for it. Checked against the
+# the harness keeps loaded there for it. Checked against the
 # kms-vulkan-bare asan round on schenker's GTX 1050 Ti that starts on
 # nouveau (580.196.07, Arch's libdbus 1.16.2 named by its debuginfod):
 # vkEnumerateInstanceExtensionProperties -> (the driver, unnamed) ->
@@ -72,12 +72,12 @@ leak:libdbus-1.so
 # (wsi_common_display.c:2470) under wsi_display_surface_get_formats. Checked
 # against the kms-vulkan-bare asan round on this desktop's console (Mesa
 # 26.0.8, Ubuntu's RADV with its debug info installed, the driver kept
-# loaded by bare_driver.py): this key, 2 leaks, 144 bytes, and nothing else.
+# loaded by the harness): this key, 2 leaks, 144 bytes, and nothing else.
 leak:wsi_display_setup_crtc
 #
 # And by the module on the Pi, whose V3DV has none: Arch Linux ARM serves no
 # debug info, so its frames are offsets into libvulkan_broadcom.so (kept
-# loaded by bare_driver.py) and the module is the narrowest key. Checked
+# loaded by the harness) and the module is the narrowest key. Checked
 # against the kms-vulkan-bare asan round there: 156 bytes at each of the
 # two mode rows, and nothing else.
 leak:libvulkan_broadcom.so
@@ -90,7 +90,7 @@ leak:libvulkan_broadcom.so
 # installed here, so its frames are offsets and the module is the
 # narrowest key: +0x503ba1 and +0x1ded7f in calloc, above the loader's
 # vkCreateDevice. The report said `<unknown module>` until the driver was
-# preloaded (asan_pins() in stress.py, for a symbolizer whose module list
+# preloaded (for a symbolizer whose module list
 # is read before the loader opens it); a /proc/<pid>/maps snapshot of the
 # same run is what named it first. Our frames are the caller's alone --
 # create_device() through recover_from_loss() -- and each device is

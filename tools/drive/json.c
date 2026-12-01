@@ -149,7 +149,7 @@ static bool push(JVal *v, char *key, JVal *item)
 	return true;
 }
 
-/* A member: the last of a repeated key wins, as Python's dict has it. */
+/* A member: the last of a repeated key wins. */
 static bool push_member(JVal *obj, char *key, JVal *item)
 {
 	for (int i = 0; i < obj->n; i++)

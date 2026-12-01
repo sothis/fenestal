@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Tables from fenestal-bench/1 records: tools/bench/report.py in C.
+ * Tables from fenestal-bench/1 records.
  *
  *     bench-report [<record or directory>...]
  *     bench-report --csv [...]
@@ -128,7 +128,7 @@ static double per_mp(const Rec *r, const char *name, bool *has)
 	return *has ? cost / area : 0.0;
 }
 
-/* The shortest text that reads back as `v`, as Python's repr has it. */
+/* The shortest text that reads back as `v`. */
 static void num_text(double v, char *out, size_t n)
 {
 	if (v == floor(v) && fabs(v) < 9e15)
@@ -144,16 +144,16 @@ static void num_text(double v, char *out, size_t n)
 	}
 }
 
-/* A scalar as Python's str() says it. */
-static void py_str(Str *s, const JVal *v)
+/* A scalar as JSON spells it, a string without its quotes. */
+static void scalar_str(Str *s, const JVal *v)
 {
 	if (!v) {
-		str_adds(s, "None");
+		str_adds(s, "null");
 		return;
 	}
 	switch (v->kind) {
-	case JNULL: str_adds(s, "None"); break;
-	case JBOOL: str_adds(s, v->b ? "True" : "False"); break;
+	case JNULL: str_adds(s, "null"); break;
+	case JBOOL: str_adds(s, v->b ? "true" : "false"); break;
 	case JNUM: {
 		char t[64];
 		num_text(v->num, t, sizeof t);
@@ -245,22 +245,22 @@ static void conditions(const Rec *r, char *out, size_t n)
 				str_adds(&word, "vsync off");
 		} else if (!strcmp(k, "redraw")) {
 			if (!str_eq(v, "every-frame"))
-				py_str(&word, v);
+				scalar_str(&word, v);
 		} else if (!strcmp(k, "scene-motion")) {
 			if (truthy(v))
 				str_adds(&word, "moving");
 		} else if (!strcmp(k, "load-threads")) {
 			if (truthy(v)) {
 				str_adds(&word, "load ");
-				py_str(&word, v);
+				scalar_str(&word, v);
 			}
 		} else if (!strcmp(k, "antialias")) {
 			if (!str_eq(v, "default"))
-				py_str(&word, v);
+				scalar_str(&word, v);
 		} else if (!strcmp(k, "late-latch")) {
 			if (!str_eq(v, "auto")) {
 				str_adds(&word, "latch ");
-				py_str(&word, v);
+				scalar_str(&word, v);
 			}
 		} else if (!strcmp(k, "fullscreen")) {
 			if (truthy(v))
@@ -268,22 +268,22 @@ static void conditions(const Rec *r, char *out, size_t n)
 		} else if (!strcmp(k, "load-affinity")) {
 			if (truthy(v)) {
 				str_adds(&word, "load on ");
-				py_str(&word, v);
+				scalar_str(&word, v);
 			}
 		} else if (!strcmp(k, "load-priority")) {
 			if (truthy(v)) {
 				str_adds(&word, "load nice ");
-				py_str(&word, v);
+				scalar_str(&word, v);
 			}
 		} else if (!strcmp(k, "process-affinity")) {
 			if (truthy(v)) {
 				str_adds(&word, "program on ");
-				py_str(&word, v);
+				scalar_str(&word, v);
 			}
 		} else if (!strcmp(k, "priority")) {
 			if (truthy(v)) {
 				str_adds(&word, "nice ");
-				py_str(&word, v);
+				scalar_str(&word, v);
 			}
 		}
 		if (word.n) {
@@ -332,7 +332,7 @@ static const char *run_id(const Rec *r)
 }
 
 /* The records by the moment they began, and two of one moment where they
- * were: a stable sort, as Python's is. */
+ * were: a stable sort. */
 static void sort_by_started(void)
 {
 	for (int i = 1; i < ndocs; i++) {
@@ -480,8 +480,8 @@ typedef struct {
 	bool   has;
 } Num;
 
-/* mean_sd(): the mean over the known values, their sample deviation (None
- * for fewer than two) and how many there were. */
+/* mean_sd(): the mean over the known values, their sample deviation (not
+ * had for fewer than two) and how many there were. */
 static void mean_sd(const Num *vals, int n, double *m, double *sd, int *k,
 					bool *has_m, bool *has_sd)
 {
@@ -742,7 +742,7 @@ static void row_put(Row *r, const char *name, const char *value)
 	}
 }
 
-/* A scalar as a CSV cell: Python's str(), and nothing for None. */
+/* A scalar as a CSV cell, and nothing for null. */
 static void scalar_text(const JVal *v, char *out, size_t n)
 {
 	if (!v || v->kind == JNULL) {
@@ -750,7 +750,7 @@ static void scalar_text(const JVal *v, char *out, size_t n)
 		return;
 	}
 	Str s = { 0 };
-	py_str(&s, v);
+	scalar_str(&s, v);
 	snprintf(out, n, "%.300s", s.p ? s.p : "");
 	str_free(&s);
 }
@@ -870,7 +870,7 @@ static void write_csv(void)
 			if (!seen && nn < 512)
 				names[nn++] = rows[i].cols[k].name;
 		}
-	/* Python's csv module ends a row CRLF, and so does this. */
+	/* A CSV row ends CRLF (RFC 4180). */
 	for (int j = 0; j < nn; j++) {
 		csv_field(names[j]);
 		if (j + 1 < nn)
@@ -1010,9 +1010,8 @@ static void compare(Rec *const ra[], int na, Rec *const rb[], int nb)
 
 /* ---- --fit -------------------------------------------------------------- */
 
-/* A least-squares line y = a + b x: (a, b, se_a, se_b), the errors None
- * with fewer than three points; None entirely with fewer than two distinct
- * x. */
+/* A least-squares line y = a + b x: (a, b, se_a, se_b), no errors with
+ * fewer than three points; false with fewer than two distinct x. */
 static bool fit(double xs[], double ys[], int n, double *a, double *b,
 				double *sea, double *seb, bool *has_se)
 {
@@ -1099,7 +1098,7 @@ static void group_key(const Rec *r, char *out, size_t n)
 		str_addc(&s, '=');
 		const JVal *v = json_get(opts, keys[i]);
 		Str         kv = { 0 };
-		py_str(&kv, v);
+		scalar_str(&kv, v);
 		str_adds(&s, kv.p ? kv.p : "");
 		str_free(&kv);
 	}
@@ -1234,8 +1233,7 @@ static void fits_markdown(void)
 		if (!i || strcmp(single[i], single[i - 1]))
 			memcpy(single[ndistinct++], single[i], sizeof single[0]);
 	if (ndistinct) {
-		/* A blank line between the table and the note, as the Python's
-		 * list of lines has one. */
+		/* A blank line between the table and the note. */
 		putchar('\n');
 		Str line = { 0 };
 		str_adds(&line, "one size, not fitted: ");
@@ -1272,10 +1270,8 @@ static void fits_markdown(void)
 /* ---- the page ----------------------------------------------------------- */
 
 /*
- * The charts, as report.py draws them: one frame in the SVG's own units, the
- * tail axis -log10(1 - p) so the last per cent has a width of its own, and
- * a line a run -- the draws, the marks and the text formatted as Python
- * formats them, so a page made here is the page made there.
+ * The charts: one frame in the SVG's own units, the tail axis -log10(1 - p)
+ * so the last per cent has a width of its own, and a line a run.
  */
 #define CW 360
 #define CH 214
@@ -1335,8 +1331,7 @@ static void tokens_add(Str *s, const char *const *vals)
 static void css_add(Str *out)
 {
 	/* The template's words with the light's tokens and the dark's: %s in
-	 * its three places, %% read as one -- what Python's % formatting
-	 * makes of it. */
+	 * its three places, %% read as one. */
 	static const char *const CSS =
 		"\n:root { color-scheme: light; %s }\n"
 		"@media (prefers-color-scheme: dark) {\n"
@@ -1637,8 +1632,7 @@ typedef struct {
 	int         nmarks;
 } Line;
 
-/* One element of a page, a newline from the one before: Python's lists of
- * strings, joined. */
+/* One element of a page, a newline from the one before. */
 static void line_add(Str *s, const char *text)
 {
 	if (s->n)

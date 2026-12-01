@@ -5,7 +5,7 @@
  *
  * Run a tree's own checks on a bare machine: verifykeymap and the fuzz
  * harnesses, which a native build runs as it builds and a cross build
- * cannot. bare_checks.py in C.
+ * cannot.
  *
  *     bare-checks [build/<target>/<variant>] [machine]
  *

@@ -299,7 +299,7 @@ or is a choice. None has been run.
   counted apart. And stress writes no ledger line of its own, so `status`
   shows the nested round's counts for an environment whose drags or
   clipboard failed, and nothing for one skipped.
-- **Checks the retired `stress.py` made and `stress.c` does not:** the long
+- **Checks `stress.c` owes:** the long
   paste (640 KB; `agent_clip_put()` cuts at about 1195 bytes and
   `agent_say()` reads 4096), the wheel, the size floor, the grab-ring
   drags, the frame filling the window after a resize, the move to another
@@ -324,8 +324,8 @@ or is a choice. None has been run.
   the machine; and `g_timeout_s = 15`, set for a laptop's bridge, triples
   every pause of every round through `patience()`.
 - **The harness's ssh has no bound, no `-n` and no shared connection**
-  (`ssh_capture()` in `bare.c`, `remote_gone()`, `remote_log()`): the
-  Python's had a 60 s timeout, a closed stdin and a control master. A
+  (`ssh_capture()` in `bare.c`, `remote_gone()`, `remote_log()`): it wants
+  a 60 s timeout, a closed stdin and a control master. A
   remote command that hangs hangs the harness; ssh reads the harness's own
   stdin; and every poll of `bare_up()` and `bare_weston()` is a connection.
   ssh's own 255 reads as "the program is gone", with the local log
@@ -345,8 +345,8 @@ or is a choice. None has been run.
   number, and the files outlive a reboot (FreeBSD's `pkill -L -F`, or the
   `pkill -x` beside them alone); a debug file is moved across filesystems
   into `/usr/lib/debug`, and one cut off is taken for present from then
-  on; `bare_setup()` has no FreeBSD branch though that system's status
-  says to run it; and Arch's package list still asks for `python`.
+  on; and `bare_setup()` has no FreeBSD branch though that system's status
+  says to run it.
 - **Verdicts that cannot be wrong:** `soak.c` drops the program's exit
   status, so one that crashed with no sanitizer line after the warm-up is
   "held"; `signals.c` prints a run killed by another signal as status 0;
@@ -355,8 +355,8 @@ or is a choice. None has been run.
   the ledger's strings are written unescaped, its directory made by an
   unquoted `mkdir -p`, and its line written after a read on an `a+`
   stream with no seek between (the Windows CRT refuses that).
-- **The portal tool:** the token is written with the umask's mode where
-  the Python wrote 0600 and exclusively; `--forget`, which the README has,
+- **The portal tool:** the token is written with the umask's mode and not
+  0600 and exclusively; `--forget`, which the README has,
   is no option; `--record` is a second copy of `screencast.c`'s, started
   by `system()` whose result says nothing and stopped by a `pkill -f` on a
   pattern another recording matches; `x11q.c` reads a `WM_CLASS` with no
@@ -365,8 +365,8 @@ or is a choice. None has been run.
   `pace_sweep.c` never looks at the program's exit status, and
   `bench_sweep.c` judges the record's own `status` alone: a checker cell
   whose program printed its drive count and then exited on a leak or a
-  race is tabulated, written to the ledger, and the sweep exits 0 (the
-  retired `pace.py` returned "exit N"). `alive_prog()` keeps the status in
+  race is tabulated, written to the ledger, and the sweep exits 0.
+  `alive_prog()` keeps the status in
   `Prog` now, and `env_end()` hands it to stress; owed are the sweeps
   reading it, and for a machine an `exit $?` on the remote log, where
   `env_end()` has none.
@@ -473,8 +473,7 @@ or is a choice. None has been run.
 
 DESIGN *Driven from inside* is the record of the port -- the MCP server in
 the program, `round`, `stress` and the instruments around them, each
-environment's counts and what each machine taught. The Python under
-`tools/` is retired (2026-12-01), so nothing here waits on it. What the
+environment's counts and what each machine taught. What the
 port left is this, beside the harness's items under *From the read of
 2026-12-01*:
 
@@ -492,8 +491,8 @@ port left is this, beside the harness's items under *From the read of
 - **A release round that asked for the layer by its environment is not
   stopped where the layer is not in the program.** "The validation layer
   is in the program" is checked for a checker variant and under
-  `--validation on`; the Python drivers also stopped a release round whose
-  environment named the layer and whose program had not loaded it (the
+  `--validation on`; owed is stopping a release round whose
+  environment named the layer and whose program has not loaded it (the
   Windows agent's `module` is the question there).
 - **The first start after a Windows boot is lost.** schenker's first
   testbed after a boot opens its window 24 to 29 s after its start, with

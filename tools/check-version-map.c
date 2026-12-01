@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * fenestal.map against the headers, and against the shared object it made
- * -- check-version-map.py in C.
+ * fenestal.map against the headers, and against the shared object it made.
  *
  *     build/<tree>/<variant>/check-version-map
  *     build/<tree>/<variant>/check-version-map --so libfenestal.so.1.0.0
@@ -190,7 +189,7 @@ typedef struct {
 } Node;
 
 /* The map's nodes in file order: `(\w+)\s*\{(.*?)\}\s*(?:\w+\s*)?;` with
- * the body's `global:` list tokenised as the script does it. */
+ * the body's `global:` list tokenised. */
 static int parse_nodes(const char *text, Node *nodes, int max)
 {
 	int         n = 0;
@@ -316,7 +315,7 @@ static void global_names(const char *path, char (*out)[96], int *nout,
 			}
 }
 
-/* The owner map, in insertion order, as Python's dict holds it. */
+/* Which node owns a name, in insertion order. */
 typedef struct {
 	char name[96];
 	int  node; /* index into nodes */

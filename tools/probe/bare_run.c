@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * Run one Linux program on the bare X server's machine and print what it
- * says -- bare_run.py in C.
+ * says.
  *
  *     bare-run <exe> <seconds> [--kms | --weston]
  *              [--driver nouveau|nvidia] [--env NAME=VALUE]... [args...]

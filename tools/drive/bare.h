@@ -5,11 +5,9 @@
  *
  * The bare machines' matrix for `round`: which a round can drive, what one
  * has and still owes (`--status`), and the tree's program copied to it
- * (`--stage`). bare_driver.py is the account this follows -- the host file,
- * the two distributions' package names and paths, the facts and status the
- * scripts print -- with the parts a round needs and not the server
- * management (Xorg, weston, the GPU's driver move), which stays Python's
- * until C's checks need it.
+ * (`--stage`); the host file, the distributions' package names and paths,
+ * the facts and status the scripts print, and the server management (Xorg,
+ * weston, the GPU's driver move).
  *
  * POSIX only: ssh, scp and a shell are how a machine is reached, and a
  * Windows round drives its own window.
@@ -41,9 +39,8 @@ bool bare_root_sh(const char *dest, const char *script, char **out, int *rc);
 void bare_console_keyboard(const char *dest, char layout[64],
 						   char variant[64], char options[64]);
 
-/* `root@<address>` for the machine `dest` reaches, as bare_driver.py's
- * as_root(): the account's word replaced by root's, or root at the same
- * place. */
+/* `root@<address>` for the machine `dest` reaches: the account's word
+ * replaced by root's, or root at the same place. */
 void bare_root(const char *dest, char *out, size_t n);
 
 /* The account's home there, trimmed. */
@@ -58,8 +55,8 @@ bool bare_line_env(const char *name, char *out, size_t n);
  * ends with ("a round drives it without being told"). */
 bool bare_listed(const char *name);
 
-/* What the machine has and what it still owes a round, printed as
- * bare_driver.py --status prints it. False where it cannot be reached. */
+/* What the machine has and what it still owes a round, printed
+ * (`--status`). False where it cannot be reached. */
 bool bare_status(const char *name);
 
 /* The tree's program copied to the machine, into its fenestal-drive/
@@ -84,8 +81,7 @@ bool bare_mac_loader_dir(char *out, size_t n);
 
 /* The machine's X server started, if it is not (`--up`): the cookie made in
  * its DRIVE_DIR, Xorg as a transient unit on the round's VT, and every output
- * arranged, as bare_driver.py's x_up() does. False where it would not start,
- * with what the unit said. */
+ * arranged. False where it would not start, with what the unit said. */
 bool bare_up(const char *name);
 /* Whether the machine runs FreeBSD: its /dev/uinput, its Xorg and its
  * compositor are the system's own, and the round's checks that lean on
@@ -101,8 +97,8 @@ bool bare_wayland_env(const char *dest, const char *there, char *run,
 
 /* weston started on the round's VT as a login session of the account's
  * (`--weston`), its ini written into the machine's DRIVE_DIR and the VT
- * taken and saved, as bare_driver.py's weston_up(). False where it would not
- * start, with what the unit said. */
+ * taken and saved. False where it would not start, with what the unit
+ * said. */
 bool bare_weston(const char *name);
 
 /* tools/gpu-driver.sh on the machine as root (`--driver <machine>
@@ -112,7 +108,7 @@ bool bare_weston(const char *name);
 bool bare_driver_move(const char *name, const char *driver);
 
 /* The servers stopped and the VT the first bring-up found given back
- * (`--down`), as bare_driver.py's --down. */
+ * (`--down`). */
 bool bare_down(const char *name);
 
 /* ---- the probe tools' side (POSIX only) ---------------------------------- */
@@ -126,8 +122,7 @@ bool bare_first(char *name, size_t n);
 bool bare_arch(const char *dest, char *out, size_t n);
 
 /* The tree a machine takes in place of `tree`'s -- its processor's -- or
- * `tree` itself where no tree is built for it (bare_driver.TREES, as
- * box.tree() answers). */
+ * `tree` itself where no tree is built for it. */
 void bare_tree_name(const char *name, const char *tree, char *out, size_t n);
 
 /* A program copied to the machine's fenestal-drive/<label>-<variant>/,
@@ -148,7 +143,7 @@ int bare_run_stream(const char *name, const char *command, const char *prog,
 					double seconds);
 
 /* What the machine is owed before a round can drive it, done there as root
- * and as bare_driver.py --setup does it: the packages, the account's groups
+ * (`--setup`): the packages, the account's groups
  * and uinput, nouveau quieted and the kernel's messages off the VT in front,
  * tools/gpu-driver.sh installed behind its socket, the Vulkan drivers' debug
  * info fetched by build id, and the machine written into the host file. False

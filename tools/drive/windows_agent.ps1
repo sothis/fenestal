@@ -11,10 +11,10 @@
 # The other way round is a firewall rule, and somebody with administrator
 # rights to click it.
 #
-# Two halves. The first is x11_driver.py's -- the rectangle, the focus, the
-# monitor, the pointer -- and the clipboard's other program, since xclip is
-# on the wrong desktop. The second is native_driver.py's: the input is
-# SendInput and the program is this one's child.
+# Two halves. The first is what x11q.c asks of an X server -- the rectangle,
+# the focus, the monitor, the pointer -- and the clipboard's other program,
+# since xclip is on the wrong desktop. The second is the hands': the input
+# is SendInput and the program is this one's child.
 #
 # C# and not PowerShell below, because every answer is a user32 call. Kept to
 # what the compiler in the box takes, which is C# 5.
@@ -817,7 +817,7 @@ public static class FnlAgent
         if (k != IntPtr.Zero && m != IntPtr.Zero && !holdCancel) {
             ctrlDown = altDown = false;
             holdState = 1;
-            // Never held past input_hold.py's LIMIT, released or not.
+            // Never held past input_hold.c's LIMIT, released or not.
             uint me = holderId;
             using (new System.Threading.Timer(
                        _ => PostThreadMessageW(me, 0x12, IntPtr.Zero,

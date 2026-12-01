@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "fenestal-bench/1",
   "title": "fenestal-bench/1: one run of fenestal-testbed's benchmark mode",
-  "description": "Normative: tools/bench/check.py enforces it. Additive: a renamed key is a new key, a reader ignores keys it does not know, so additionalProperties is never false, and a key added after the first records (conditions, library_frames, shown_frames, platform.driver, platform.scene_motion, platform.refresh_hz, run.commit, run.dirty) is never required. Unknown or not applicable is null, never 0. DESIGN *Benchmarking*.",
+  "description": "Normative: tools/drive/benchcheck.c enforces it. Additive: a renamed key is a new key, a reader ignores keys it does not know, so additionalProperties is never false, and a key added after the first records (conditions, library_frames, shown_frames, platform.driver, platform.scene_motion, platform.refresh_hz, run.commit, run.dirty) is never required. Unknown or not applicable is null, never 0. DESIGN *Benchmarking*.",
   "type": "object",
   "required": ["schema", "run", "machine", "platform", "options",
                "metrics", "series", "frames", "library_log"],

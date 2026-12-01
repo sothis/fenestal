@@ -472,7 +472,7 @@ arguments: on Wayland and X11.
 
 | Component | Licence |
 |---|---|
-| Source code (C, Objective-C, GLSL, Python, shell, CMake) | [MIT](LICENSE) |
+| Source code (C, Objective-C, GLSL, shell, CMake) | [MIT](LICENSE) |
 | Documentation (`docs/`, and the Markdown that documents) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | The programs to copy (`demos/`) and the API reference's snippets (`examples/`) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | The fonts, the Wayland protocols, the keysym table and the rest of [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) Part 1 | their authors' -- see that file |

@@ -3,19 +3,18 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * What was last run where, and how long ago: the ledger, read back --
- * status.py in C. The rounds write a line each (round.c and benchc.c here,
- * the Python instruments beside them while they last), and this is the
- * table those lines make: a block for each environment and device, and
- * under it the latest run of each kind, the commit it ran at and how many
- * commits the tree has moved since. A row nobody has run is printed as
- * `never`, which is the point of the table.
+ * What was last run where, and how long ago: the ledger, read back. Each
+ * instrument writes a line a run (ledger.c), and this is the table those
+ * lines make: a block for each environment and device, and under it the
+ * latest run of each kind, the commit it ran at and how many commits the
+ * tree has moved since. A row nobody has run is printed as `never`, which
+ * is the point of the table.
  *
  *     status                 # everything
  *     status native          # environments with that in
  *     status --stale 5       # only what is that far behind
  *
- * Reads only. The lines are one JSON object each (tools/drive/ledger.py
+ * Reads only. The lines are one JSON object each (tools/drive/ledger.c
  * says what is in one), written to $XDG_STATE_HOME/fenestal/ledger.jsonl
  * unless FNL_DRIVE_LEDGER names another file.
  */
@@ -38,9 +37,10 @@
 
 /* The suffix an environment's `@machine:<suffix>` name may carry that is a
  * kernel driver and not a GPU: a KMS round's, which the ledger keeps in
- * `driver` (ledger.py's GPU_DRIVERS). */
+ * `driver`. */
 static const char *const GPU_DRIVERS[] = { "nouveau", "nvidia" };
-/* The environments pace.py has a column for: a sweep round is owed there. */
+/* The environments pace_sweep.c has a column for: a sweep round is owed
+ * there. */
 static const char *const PACED[] = {
 	"win64-vulkan-native", "win64-d3d12-native", "macos-metal-native",
 	"macos-vulkan-native", "x11-vulkan-bare",  "wayland-vulkan-bare",
@@ -433,7 +433,7 @@ static void ledger_path_set(void)
 }
 
 /* One round's name without the device it asked for, or the kernel driver it
- * bound: each is a field of its own (ledger.py's place()). */
+ * bound: each is a field of its own. */
 static void place(const char *name, char *out, size_t n)
 {
 	const char *colon = strchr(name, ':');
@@ -482,7 +482,7 @@ static Block *block_of(const char *env)
 	return b;
 }
 
-/* What a row is: one way of running one instrument (status.py's kind()). */
+/* What a row is: one way of running one instrument. */
 static void kind_of(const Line *l, char *inst, size_t in, char *how, size_t hn)
 {
 	snprintf(inst, in, "%s", l->instrument);
@@ -543,9 +543,9 @@ static bool local_kind(EnvKind k)
 }
 
 /* The environments a bare round would drive today, and what each is owed: a
- * round and, where pace.py has a column, a sweep, on every device a laptop
- * has been written with and every kernel driver a bare machine names
- * (status.py's environments()). */
+ * round and, where pace_sweep.c has a column, a sweep, on every device a
+ * laptop has been written with and every kernel driver a bare machine
+ * names. */
 static void owed_read(void)
 {
 	Env *envs[128];
@@ -580,8 +580,7 @@ static void owed_read(void)
 		char drv[64] = "", dev[128] = "";
 		if (e->kind == EK_KMS_BARE) {
 			/* A KMS round on a driver draws on the GPU the driver was
-			 * moved for, unless FNL_GPU names one
-			 * (environment.py's _OnBare.each()). */
+			 * moved for, unless FNL_GPU names one. */
 			const char *g = getenv("FNL_GPU");
 			snprintf(drv, sizeof drv, "%s", e->device);
 			if (!g || !*g)

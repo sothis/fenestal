@@ -21,9 +21,8 @@
  * through the compositor rather than into the program. GNOME answers both
  * through the xdg desktop portal (org.freedesktop.portal.RemoteDesktop for
  * input, ScreenCast and Screenshot for pictures) on the session bus, through
- * a client of this tree's own (dbus.c). That is what this is: the account
- * tools/drive/wayland_driver.py and screencast.py keep, in C, so the harness
- * needs neither python3-dbus nor GObject for what a round asks a desktop.
+ * a client of this tree's own (dbus.c). That is what this is, so the harness
+ * needs no D-Bus library for what a round asks a desktop.
  *
  * The portal answers a call through an object of its own
  * (org.freedesktop.portal.Request): the call names a handle token, the
@@ -758,7 +757,7 @@ static int do_consent(void)
 /* ---- a recording ---------------------------------------------------- */
 
 /* The ScreenCast portal and GStreamer reading its PipeWire stream into a
- * file: what tools/drive/screencast.py is, in C. A session of its own with a
+ * file. A session of its own with a
  * grant of its own (screencast-token.json beside the input's), every monitor
  * the dialog was given a stream of its own, and `--record` the first.
  *

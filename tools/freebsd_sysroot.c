@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The FreeBSD sysroot the freebsd tree is cross-compiled against --
- * freebsd_sysroot.py in C.
+ * The FreeBSD sysroot the freebsd tree is cross-compiled against.
  *
  *     freebsd_sysroot --fetch    # download and unpack
  *     freebsd_sysroot --path     # where it is, for build.sh

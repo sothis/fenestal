@@ -22,7 +22,7 @@
  * held on for <hold> seconds as well (600 unless given, 0 for none), for a
  * plan whose timeouts are short. Both want a desktop: started over ssh, in
  * the services session, the move goes nowhere and the display request is
- * accepted and ignored. tools/probe/native_nap.py starts it on the laptop's
+ * accepted and ignored. tools/probe/native_nap.c starts it on the laptop's
  * desktop and reads its log back.
  *
  *     x86_64-w64-mingw32-gcc -O2 -o nap.exe nap.c -lpowrprof -luser32 */

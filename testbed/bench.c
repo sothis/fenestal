@@ -811,7 +811,7 @@ static void drive(void)
 		const bool had = testbed_proc_times(&u0, &s0);
 		const double t0 = bench_now();
 		/* The two edges on stderr, for a harness whose hands work the
-		 * window while it measures (tools/drive/bench.py --hands), each
+		 * window while it measures (bench_sweep.c's --hands), each
 		 * flushed: Windows' C runtime buffers a stderr that is a pipe, and
 		 * the line then came home after the measure it announced. */
 		fprintf(stderr, "bench: measuring, %d s\n",

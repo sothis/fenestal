@@ -3,13 +3,13 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The public headers against tools/abidump.c, read as text --
- * check-abidump.py in C: every struct's size and every field, every enum
- * constant and every numeric FNL_ macro the headers declare must be named
- * by an S(), F() or E() line there, and every such line must name something
- * the headers declare. abidump's lists are written out by hand, and a field
- * placed in what was tail padding changes no sizeof, so a field it misses
- * is a field outside the ABI baseline and a green build.
+ * The public headers against tools/abidump.c, read as text: every struct's
+ * size and every field, every enum constant and every numeric FNL_ macro
+ * the headers declare must be named by an S(), F() or E() line there, and
+ * every such line must name something the headers declare. abidump's lists
+ * are written out by hand, and a field placed in what was tail padding
+ * changes no sizeof, so a field it misses is a field outside the ABI
+ * baseline and a green build.
  *
  *     build/<tree>/<variant>/check-abidump
  *
@@ -366,7 +366,7 @@ static char *flatten_unions(const char *body)
 }
 
 /* One header, parsed: its typedefs (structs and enums) and its numeric
- * macros, merging into the tables as the script's dicts do. */
+ * macros, merged into the tables, a name said twice being one row. */
 static void parse_header(const char *text)
 {
 	const char *p = text;
@@ -386,8 +386,8 @@ static void parse_header(const char *text)
 			p += 7;
 			continue;
 		}
-		/* The enum's comment in the script's pattern: `enum` then \s*
-		 * then \w* -- "enumeration" would be the tag "eration". */
+		/* An enum's tag is `enum` then \s* then \w* -- "enumeration" would
+		 * be the tag "eration". */
 		while (*q && space(*q))
 			q++;
 		while (word_char(*q))
@@ -472,7 +472,7 @@ static void parse_header(const char *text)
 			}
 			free(flat);
 		}
-		p = q + 1; /* the script's finditer resumes after the '{' */
+		p = q + 1; /* on from after the '{' */
 	}
 	/* ^#\s*define\s+(FNL_\w+)\s+(\S.*)$ with a value that is a number or
 	 * an expression's '('. */

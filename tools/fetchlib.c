@@ -853,9 +853,8 @@ static char *dest_common(const char *root, const char *name,
 						 bool strip_dots, bool *ok)
 {
 	*ok = false;
-	/* Python's name.lstrip("./"): every leading '.' and '/' off. An
-	 * archive read by tar's own extractor instead loses a leading '/'
-	 * alone. */
+	/* With strip_dots every leading '.' and '/' off; without, a leading
+	 * '/' alone, as tar's own extractor has it. */
 	const char *p = name;
 	while (*p == '/' || (strip_dots && *p == '.'))
 		p++;

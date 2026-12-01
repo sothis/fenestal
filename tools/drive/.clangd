@@ -1,15 +1,16 @@
-# The Mac agent, compiled by clang against Apple's SDK by mac_driver.py -- which
+# The Mac agent, compiled by clang against Apple's SDK by agent.c -- which
 # a Linux clangd has to be told about, or it cannot find AppKit/AppKit.h and
 # reports the whole file as broken. The path is what
-# `python3 tools/macos_sdk.py --path` answers; build_agent() in mac_driver.py is
-# the authority, and this is so the editor agrees with it. Verified with clang
-# itself, no -x needed (.m is Objective-C to clang already, and clangd refuses
-# -x in a config):
+# `build/linux/release/macos_sdk --path` answers; mac_agent_built() in agent.c
+# is the authority, and this is so the editor agrees with it. Verified with
+# clang itself, no -x needed (.m is Objective-C to clang already, and clangd
+# refuses -x in a config):
 #
 #   clang -fsyntax-only --target=x86_64-apple-macos13 \
-#         -isysroot "$(python3 tools/macos_sdk.py --path)" \
-#         -F "$(python3 tools/macos_sdk.py --path)/System/Library/Frameworks" \
+#         -isysroot "$SDK" -F "$SDK/System/Library/Frameworks" \
 #         -D__APPLE__ -fobjc-arc -Wall -Wextra tools/drive/mac_agent.m
+#
+# with SDK=$(build/linux/release/macos_sdk --path).
 #
 # The library's own Objective-C has the same problem and its own copies of this
 # (src/backend/cocoa/.clangd, src/renderer/metal/.clangd); the file includes no

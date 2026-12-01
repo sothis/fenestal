@@ -72,8 +72,8 @@ desktop (the agent's `run`), what only that desktop knows (the agent), and
 keys and pointer (the agent's `SendInput`).
 
 So it is one path, the agent (`windows_agent.ps1`), and
-`win64-vulkan-native` in `env.c`. `windows_driver.Desk` is what it
-asks; `agent.c` is the laptop's way in. tools/drive/README.md *Driving a window* has how it works
+`win64-vulkan-native` in `env.c`. `agent.c` is what it asks by and the
+laptop's way in. tools/drive/README.md *Driving a window* has how it works
 and why.
 
 ### Setting the laptop up, once

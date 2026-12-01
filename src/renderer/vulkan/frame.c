@@ -935,11 +935,11 @@ static void google_take(App *a)
  * Waited for on the render thread, the wait held the loop: it came back
  * some 4 ms after the refresh, the frame after it was spaced a period from
  * the rebuild before it, and a drag on X11 drew one refresh in five fewer
- * -- 45 to 48 fps in six rounds of pace.py's border row. So a thread of
- * the renderer's own waits, and releases the ack itself, and the loop goes
- * on at its rate: 59 and 60. The manager still sends the next size only
- * once the frame at the last one is shown, which is the guarantee, and
- * what sets how fast the window follows a drag. */
+ * -- 45 to 48 fps in six rounds of the pacing sweep's border row. So a
+ * thread of the renderer's own waits, and releases the ack itself, and the
+ * loop goes on at its rate: 59 and 60. The manager still sends the next
+ * size only once the frame at the last one is shown, which is the
+ * guarantee, and what sets how fast the window follows a drag. */
 
 static void *shown_main(void *arg)
 {

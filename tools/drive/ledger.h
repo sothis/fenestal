@@ -4,8 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The ledger, written: one JSON line a run, which status.c reads back as
- * what was last run where and how many commits ago (ledger.py's record(),
- * in C). See ledger.c.
+ * what was last run where and how many commits ago. See ledger.c.
  */
 #ifndef FNL_DRIVE_LEDGER_H
 #define FNL_DRIVE_LEDGER_H

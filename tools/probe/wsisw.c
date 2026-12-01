@@ -18,7 +18,7 @@
  *                  /proc/sysvipc/shm counted every 25. Each rebuild should
  *                  leave none; the server keeps them attached instead.
  *
- * Built here, run on the thinkpad by tools/probe/bare_run.py:
+ * Built here, run on the thinkpad by tools/probe/bare_run.c:
  *
  *   gcc -O2 -Wall -Wextra -o build/wsisw tools/probe/wsisw.c \
  *       -lvulkan -lxcb */

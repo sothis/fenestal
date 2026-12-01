@@ -8,7 +8,7 @@
  * the brightest column of the walking bar, and whether the frame is black.
  * A dissolve reads as red giving way to blue over the transition's length
  * with the bar still walking; a cut as one step; a gap as black or missing
- * frames. dissolve.py in C.
+ * frames.
  *
  *     FNL_BACKEND=x11 ./dissolve 2 1000 &
  *     dissolve-means [seconds]
@@ -129,7 +129,7 @@ static bool run_read(char *const argv[], double timeout, char **out,
 }
 
 /* The id of the first window whose line in xwininfo's tree carries `name`
- * quoted, as dissolve.py's window_id() finds it; 0 where there is none. */
+ * quoted; 0 where there is none. */
 static unsigned long window_id(const char *name)
 {
 	char  *cmd[] = { (char *)"xwininfo", (char *)"-root", (char *)"-tree",
@@ -185,8 +185,7 @@ static bool capture(unsigned long id, const char *path)
 	return ok;
 }
 
-/* PIL's grey of a pixel: ITU-R 601-2 with the half added, as convert("L")
- * rounds it. */
+/* A pixel's grey: ITU-R 601-2 luma, rounded to nearest. */
 static int grey(const unsigned char *q)
 {
 	return (299 * q[0] + 587 * q[1] + 114 * q[2] + 500) / 1000;

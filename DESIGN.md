@@ -667,9 +667,8 @@ frames are invited, as on X11 and Win32 it reads the same.
 
 **Driven.** The Pi is a bare machine (`bare.c --setup pi4`), and
 the harness sends each machine the tree its `uname -m` takes
-(`bare_driver.TREES`): `linux-arm64` on ARM, where the Windows environments
-are skipped. `install()` refuses a program built for another processor and
-names the tree. The first
+(`tree_for()` in `bare.c`): `linux-arm64` on ARM, where the Windows
+environments are skipped. The first
 `kms-vulkan-bare@pi4` round, release, with `--capture`: 63 checks, none
 failed, 7 not applicable, in 73 s -- the German layout's dead keys, the
 mode rows, the moves to llvmpipe under Vulkan and back to
@@ -695,9 +694,8 @@ What they found was Mesa's, one of each:
   V3DV and on aspire's anv alike. The laptops' rounds never meet it, their
   panels offering one mode; this desktop's console does, RADV's 72 bytes
   at each mode row, matched by the function's name once RADV is kept
-  loaded too (`radeon` in `bare_driver.DISTROS`, where an AMD GPU is).
-  Seen on the Pi once V3DV was kept loaded (`ALSO_PINNED` in
-  `bare.c`).
+  loaded too (where an AMD GPU is).
+  Seen on the Pi once V3DV was kept loaded.
 - **TSan**: the display WSI's swapchain mutex and condition variable
   destroyed against its own present thread, which `tsan-lavapipe.supp`'s
   two keys already cover on a machine with lavapipe, the Pi among them.
@@ -4578,7 +4576,7 @@ they were at 29 and 34. Lowering the sixty for every estimator is the
 alternative and was not tried: it guards the late-latch delay as well. On
 the build with it: the bare round, Wayland 53, X11 74, the two guests and
 the first laptop 66 each and the second 63;
-`minimal.py`, 19 each; AddressSanitizer and ThreadSanitizer on
+the minimal example's round, 19 each; AddressSanitizer and ThreadSanitizer on
 the two native targets, 53 and 74; and a sweep in which the two local
 environments read 59 to 62 in every cell and the laptops what they did. None
 failed.
@@ -6255,7 +6253,7 @@ stood in the way, and both cost every program, not only a move:
   (`app_gpu_driver_unseen()`), since every later one would miss the same
   way. A round on a kernel driver there puts the files back for itself,
   and every other round puts the GPU on the boot's driver and the files
-  aside again (`Bare.as_booted()`), whatever the round before it left.
+  aside again, whatever the round before it left.
 
   NVIDIA's module makes none of its nodes, and `nvidia-modprobe` takes
   one branch a call -- with `-u`, `-c 0` names a minor of UVM's -- so the
@@ -7247,8 +7245,8 @@ before or after the old swapchain goes is closer than a sample.
 The round reads the frame itself, so a frozen one does not pass for a
 live one: after each GPU move, where the environment reads pixels, one
 full-resolution row across the scene is read twice half a second apart
-(`scene_row()`, `LIVE_APART`), and the two must differ while the scene
-moves -- the bar is narrower than `content_black_pct()`'s step.
+(`env_picture_changed()`), and the two must differ while the scene
+moves -- the bar is narrower than `env_black_pct()`'s step.
 
 ### Composite alpha, and what pre-multiplied costs the blend state
 
@@ -9476,7 +9474,7 @@ saw none -- since every connector of that card is hotplug-capable, DRM
 leaves output polling off there, and a forced status is queued as a
 delayed event nothing sends; the window never moved, and a round's
 unplug checks read a window that had not left. So the round listens for
-the force's uevent (`Bare.force_output_heard()`) and skips the four checks
+the force's uevent (`env_force_output_heard()`) and skips the four checks
 with that reason where none comes: three console rounds on `black` on
 2026-10-24 skipped them so, and the thinkpad's i915 sends one for an `on`
 and a `detect` of a connector with nothing on it.
@@ -10587,8 +10585,8 @@ sixty row 26, 34, 30 and 54. What is left under 60 is the driver's create,
 one a frame. The two local environments read 59 to 62 in every cell, as
 before. On that build: the bare round with captures, Wayland 56, X11 74,
 the two guests 69 each, the two laptops 66 each, and the laptops again on
-their Intel devices, 66 each; `minimal.py`, 19 each; AddressSanitizer and
-ThreadSanitizer on the two
+their Intel devices, 66 each; the minimal example's round, 19 each;
+AddressSanitizer and ThreadSanitizer on the two
 native targets, 53 and 74; validation with sync and best-practices on both
 laptops on each device, 63 four times with the layer loaded — which on the
 Intel devices is the layer's thread checks watching the reaper. None
@@ -10737,7 +10735,7 @@ as well. `FNL_DRIVE_WIN_OUTPUT=DISPLAY2` runs a Windows round, or a
 pacing sweep, with the window on that monitor of that machine from the
 start, and there the round is 69 again on each device, validation with
 sync and best-practices 66 on each with the layer loaded, and
-`minimal.py` 19. The sweep on it, frames and CPU of a core:
+the minimal example's round 19. The sweep on it, frames and CPU of a core:
 
 | sizes a second | HD 630 | GTX 1050 Ti |
 |---|---|---|
@@ -10796,7 +10794,7 @@ its window takes it in by the border first (`ROOM` in `stress.c`), 1280x638
 to 980x418 here, and that is a check of its own. 67 on each device, none
 failed; and on the build with it the bare round is what it was everywhere
 else, Wayland 53, X11 74, the guests 66 each and the second laptop 63, with
-`minimal.py` 19 each. The sweep, on
+the minimal example's round 19 each. The sweep, on
 the same panel:
 
 | sizes a second | HD 630 | GTX 1050 Ti |
@@ -11329,8 +11327,8 @@ times as wide does not and the window manager clamps it.
 
 There is no test target and no `install()`. Correctness is checked by the
 checker variants; by what every build runs -- `verifyfont`, `verifykeymap`,
-the fuzz harnesses, the ABI and header checks, `check-layering.py` and
-`check-tables.py`; and by `tools/drive/stress.c`, which drives a real window
+the fuzz harnesses, the ABI and header checks, `check-layering.c` and
+`check-tables.c`; and by `tools/drive/stress.c`, which drives a real window
 with synthetic input in every environment that will run here. It needs a
 desktop, which is part of why there is no test target. `tools/drive/pace_sweep.c`
 is the performance half of the same idea.
@@ -11479,7 +11477,7 @@ nothing, GCC's runtime never asking an external symbolizer while
 libbacktrace is there; and `race:` matches the two accesses' stacks
 alone, never where a thread or a block was made. So a bare machine's
 `tsan` round preloads the open drivers behind TSan's runtime
-(`TSAN_PRELOADED` in `bare.c`: `libvulkan_*`, `libgallium*`;
+(`bare_checker_env()` in `env.c`: `libvulkan_*`, `libgallium*`;
 not the validation layer, which exports the loader's own
 entry points and preloaded takes the loader's place). Named so, the keys
 already there match, and NVK's pipeline cache is added, which the
@@ -11533,7 +11531,7 @@ offsets into Ubuntu's mesa-vulkan-drivers 26.0.8 libvulkan_nouveau.so
 (BuildId c1f467b9eaf3), which has no debug info here, and read as an
 unknown module until the driver was preloaded: the symbolizer's module
 list is read before the loader opens it. The desktop's `asan` round
-preloads it beside lavapipe (`asan_pins()` in `stress.c`), and
+preloads it beside lavapipe, and
 `lsan.supp` keys on the module; a `/proc/<pid>/maps` snapshot of the run
 named it first.
 
@@ -11584,7 +11582,7 @@ deleted, thirteen rebuilt in 162 s without a gcc warning — with
 `stress.c --capture` on the two native targets is 56
 checks on Wayland and 74 on X11 under `asan`, under `tsan` and under the
 validation layer with sync and best-practices on, none failed and none of
-the three with a line in any log. `minimal.py` took `--capture` too, for
+the three with a line in any log. The minimal example's round took it too, for
 one picture — the library's bar on the second consumer's window, as the
 compositor shows it — and is 20 checks wherever a composited picture can be
 had and 19 on X11: at release everywhere, the guests included, and on the
@@ -11921,10 +11919,10 @@ SCM_RIGHTS for a descriptor). It makes the xdg desktop portal's
 SelectDevices, Start -- and injects through it, so a key and a motion go
 through the compositor, and takes the frame the compositor drew from
 Screenshot. That is what `portal.c`'s injection and the
-`composited` check get, in C, with the restore tokens Python kept so a
+`composited` check get, with restore tokens kept so a
 desktop already granted is not asked twice. ScreenCast is `--record`: its
 PipeWire stream, whose descriptor `OpenPipeWireRemote` hands back over the
-bus, read by GStreamer into a Matroska file -- `screencast.c`'s job, in C.
+bus, read by GStreamer into a Matroska file -- `screencast.c`'s job too.
 
 The wire format cost the most: an array's byte length is measured from its
 first element and not from the length word; an empty `a{sv}` still carries

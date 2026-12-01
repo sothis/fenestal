@@ -106,7 +106,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   (`cmake/linux-aarch64.cmake`); the runtimes' headers are the host's,
   and nothing links the loader. It takes
   release, asan, tsan and gc, and a checker round there runs on the Pi's
-  own sanitizer runtimes, never Ubuntu's cross ones (`_runtimes()` in
+  own sanitizer runtimes, never Ubuntu's cross ones (`bare_send()` in
   `bare.c` says why); the sweep builds it where that compiler is
   installed and says it skipped it where not. The cross compiler's own
   sanitizer runtimes are packages of their own (`libasan`, `libubsan`,
@@ -297,8 +297,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   no other way to be driven. One ssh connection carries the
   files and forwards the laptop's loopback home, and a scheduled task
   (`fenestal-agent`) puts the agent on the desktop. What both machines ask
-  of the agent is `windows_driver.Desk`; add a question there, not to one
-  driver. The machines are `FNL_DRIVE_NATIVE`'s, named as `~/.ssh/config`
+  of the agent goes through `agent.c`; add a question there, not to one
+  agent. The machines are `FNL_DRIVE_NATIVE`'s, named as `~/.ssh/config`
   names them, or else the lines of `~/.local/state/fenestal/native-hosts`,
   so a bare round drives the laptop. A machine's
   GPUs go after its name there (`schenker intel nvidia`) and are a round
@@ -365,8 +365,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   weston the boot entry chooses the driver (DESIGN *Another kernel
   driver, with the window open*). The keys' nouveau entry puts NVIDIA's
   Vulkan and layer files aside at boot; a round on a driver puts them
-  back for itself (`nvidia_userspace()`), and every other round first has
-  the GPU and the files as the boot does (`Bare.as_booted()`).
+  back for itself, and every other round first has
+  the GPU and the files as the boot does.
   A bare round drives it as it drives the laptops, every
   variant, the checkers' runtimes shipped with the program; one with a
   console login there active in the last two minutes
@@ -384,12 +384,12 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   builds that probe and runs it so), the GPU moved to a kernel driver
   first with `--driver`. Its
   outputs are laid out by the harness, the panel first and the rest to
-  its right (`arrange()`), and `FNL_DRIVE_BARE_OUTPUT=HDMI1` runs a
+  its right (`x_arrange()`), and `FNL_DRIVE_BARE_OUTPUT=HDMI1` runs a
   round on one. This desktop booted into `fenestal-console` is one more,
   `FNL_DRIVE_BARE="black user@black" FNL_DRIVE_BARE_BUSY=0` for a round
   (tools/drive/README.md), and never in `bare-hosts`.
   A machine booted from its stick (an Arch ISO for each host that touches
-  nothing installed) is driven the same way: `bare_driver.DISTROS` tells
+  nothing installed) is driven the same way: `DISTROS` in `bare.c` tells
   Arch from Debian by `/etc/os-release` -- the package manager, Xorg's and
   lavapipe's paths -- and nothing else names either. The images the bare
   machines boot -- the lab hosts' persistent sticks and the Pi's SD card;
@@ -398,7 +398,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   and no part of this tree; its builds never run under this tree's
   `build/`. Where it and this tree's checkout are is `CLAUDE.local.md`'s.
   The Raspberry Pi 4 (`pi4`, Arch Linux ARM, in `bare-hosts`) is one more:
-  `bare_driver.TREES` sends a machine the tree its `uname -m` takes,
+  `tree_for()` in `bare.c` sends a machine the tree its `uname -m` takes,
   `linux-arm64` there, and an environment with no tree for it is skipped
   with the reason. With no
   monitor, its HDMI-A-1 is forced on by the kernel's line.
@@ -438,22 +438,23 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   each, `weston@thinkpad` and `kms@thinkpad`, beside `bare@thinkpad`.
 - **Never use XTEST here — not in the harness, not in a throwaway script.**
   XWayland runs with `-enable-ei-portal`, so each process's first
-  `xtest.fake_input` raises a RemoteDesktop consent dialog the user has to
+  XTEST input raises a RemoteDesktop consent dialog the user has to
   click, and until they do no X client gets pointer input. Every environment
   on this desktop is driven through the portal session instead, which holds
-  a saved token:
-  `tools/drive/env.c` (`b.tap`, `b.click`, `b.drag`, `b.key_down`) or
-  `wayland_driver.Portal` directly. `import -window` can return a stale frame;
-  believe the event echo over a capture.
+  a saved token: `tools/drive/env.c` (`env_tap()`, `env_click_at()`,
+  `env_drag()`, `env_key()`), over `hands.c` and `portal --serve`.
+  `import -window` can return a stale frame; believe the event echo over a
+  capture.
 - **The harness types into the desktop, so it asks first.** A portal key goes
   to whatever the compositor has focused. `env.c` checks before
-  every key (`keyboard_is_ours()`: the X server's focus and `_NET_ACTIVE_WINDOW`
-  together on X11, the echoed focus events on Wayland) and raises
-  `InputRefused` if it cannot show the key is going to the window under test.
-  Do not send keys through `b.portal` directly; that bypasses it. The rounds
-  also overwrite the clipboard, and switch GNOME's keyboard layout to
-  German with dead keys for a few keys and back (`desk_dead_layout()`),
-  restored at exit as well.
+  every key (`guard()` and `ours()`: the X server's focus and
+  `_NET_ACTIVE_WINDOW` together on X11, the library's own `active` on
+  Wayland) and sends none, with a line, if it cannot show the key is going
+  to the window under test. Do not send keys through `hands.c` directly;
+  that bypasses it. The rounds also overwrite the clipboard, and switch
+  GNOME's keyboard layout to German with dead keys for a few keys and back
+  (`gsettings_set()` and `desk_restore()` in `stress.c`), restored at exit
+  as well.
 - **A round holds the machine's own input** (`tools/drive/input_hold.c`):
   its keyboards, mice and touchpads, from the program's start to the
   round's end however it ends -- grabbed as root by evdev on this desktop
@@ -464,10 +465,9 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   through. Ctrl+Alt+Escape (Control+Option+Escape on a Mac) gives it back
   and stops the sweep after the round; the grab ends with the harness, and
   after 30 minutes regardless. `FNL_DRIVE_HOLD=0` holds nothing.
-- **The harness waits on evidence, and only asks for the focus.** `b.tap()`
-  and `b.key_down()` wait for the key in the echo and resend once after
-  silence; pass `confirm=False` only for a key the application is never
-  shown. `x11_driver.focus()` sends `_NET_ACTIVE_WINDOW` and nothing else: a
+- **The harness waits on evidence, and only asks for the focus.** A check
+  reads the key it sent in the echo (`env_mark()`, `env_since()`).
+  `x11q_focus()` sends `_NET_ACTIVE_WINDOW` and nothing else: a
   `SetInputFocus` beside it makes the X server say "focused" about a window
   the compositor sends no key to, which is what the lost keys were.
 - **And from inside, by MCP** (`src/core/mcp.c`): `FNL_MCP=1` (or a socket
@@ -547,7 +547,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   (`tools/drive/ledger.c`): commit, environment, variant, layer, GPU,
   result. `status.c` prints the latest of each with how many commits old it
   is, and `never` where an environment is owed one. Read it before quoting
-  a figure as current; a new instrument records through `ledger.record()`.
+  a figure as current; a new instrument records through `ledger.c`.
   `FNL_DRIVE_LEDGER` names another file, and set to nothing writes none.
 - **Performance is `tools/drive/pace_sweep.c`.** It runs `fenestal-dev pace` — a
   caller that asks for its own sizes from a thread of its own, built into
@@ -595,8 +595,8 @@ finding not on it is new.
 - **Tabs indent C, Objective-C, GLSL and the linker script**, a tab four
   columns wide (`.editorconfig`), one tab a level; continuation lines take
   tabs for every four columns and spaces for the rest, so a line looks as it
-  did at any width of four. CMake, shell, PowerShell, Python and YAML indent
-  with four spaces and carry no tab, as bovnar's do and Python's must.
+  did at any width of four. CMake, shell, PowerShell and YAML indent
+  with four spaces and carry no tab, as bovnar's do.
   Wrap at 80 columns, a tab counted as four, in prose as well as in code.
 - Allman braces for function *definitions*; K&R everywhere inside. Single
   statement bodies commonly go unbraced.

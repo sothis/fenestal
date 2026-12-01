@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Each checker made to see the one bug it exists for: selftest.py in C.
+ * Each checker made to see the one bug it exists for.
  * Silence from a checker is worth something only if it was switched on, and
  * a tree can lose its instrumentation to a cache, a flag that stopped being
  * passed or a runtime that is no longer loaded without anything failing. So
@@ -52,8 +52,7 @@ static void on_signal(int sig)
 	_exit(128 + sig);
 }
 
-/* Whether `hay` holds `needle`, case aside, as the Python's re.I search
- * does. */
+/* Whether `hay` holds `needle`, case aside. */
 static bool ci_contains(const char *hay, const char *needle)
 {
 	const size_t n = strlen(needle);
@@ -82,7 +81,7 @@ static const char *expect_of(const char *test)
 }
 
 /* The program run with FNL_SELFTEST=`test` on `backend`: its whole stderr
- * read and searched, its end waited for with the Python's bounds -- six
+ * read and searched, its end waited for within bounds -- six
  * seconds, then a TERM and ten more, then a KILL. True where the bug was
  * reported, false where it was not; `built` says whether the tree is
  * there at all. */
@@ -142,7 +141,7 @@ static bool run(const char *backend, const char *variant, const char *test,
 	bool ended  = false;
 	bool termed = false;
 	int  status = 0;
-	/* The Python's bounds: six seconds, then a TERM and ten more, then a
+	/* The bounds: six seconds, then a TERM and ten more, then a
 	 * KILL. The log is read as it comes, or a full pipe would hold the
 	 * program up. */
 	struct timespec ts;

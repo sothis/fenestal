@@ -3,9 +3,9 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * A keyboard and a mouse that are not there, on a bare machine:
- * uinput_hands.py in C, run there as root by the stress round. Two uinput
- * devices, which the kernel then offers like any others -- weston reads
+ * A keyboard and a mouse that are not there, on a bare machine, run there
+ * as root by the stress round. Two uinput devices, which the kernel then
+ * offers like any others -- weston reads
  * them through libinput and the KMS backend through evdev itself -- so what
  * is driven is the whole path a hand takes.
  *

@@ -3,11 +3,10 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * What an X server can be asked about a window, for the C harness:
- * x11_driver.py's questions, in C. Nothing here drives a window -- input is
- * the portal's on this desk and uinput's on a bare machine -- and the one
- * request it makes of a manager, x11q_focus(), is _NET_ACTIVE_WINDOW and
- * never SetInputFocus, for x11_driver.focus()'s reason.
+ * What an X server can be asked about a window, for the harness. Nothing
+ * here drives a window -- input is the portal's on this desk and uinput's on
+ * a bare machine -- and the one request it makes of a manager, x11q_focus(),
+ * is _NET_ACTIVE_WINDOW and never SetInputFocus (x11q.c says why).
  *
  * Core xcb and nothing beside it, linked by the tool and by no consumer of
  * the library: the library opens xcb at run time and this does not.

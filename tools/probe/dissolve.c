@@ -9,10 +9,10 @@
  * FNL_EVENT_GPU has come and SETTLE more have passed, then the program
  * quits. The presentable area is one colour on the GPU the window opened
  * on and another on any other -- red there, blue elsewhere -- with a bar
- * that walks across it, so a capture of the window (tools/probe/dissolve.py)
- * shows the one colour give way to the other over the transition's length,
- * the bar live on both sides, and no frame black or missing in between.
- * Each event's time from the request is printed on stderr.
+ * that walks across it, so a capture of the window (dissolve_means.c beside
+ * this) shows the one colour give way to the other over the transition's
+ * length, the bar live on both sides, and no frame black or missing in
+ * between. Each event's time from the request is printed on stderr.
  *
  *   cc -std=gnu11 -O2 -Iinclude tools/probe/dissolve.c \
  *      build/linux/release/libfenestal.a -lm -lpthread -ldl -o dissolve
@@ -26,8 +26,7 @@
  *   x86_64-w64-mingw32-gcc -std=gnu11 -O2 -D_WIN32_WINNT=0x0A00 -DFNL_STATIC \
  *      -Iinclude tools/probe/dissolve.c build/win64/release/libfenestal.a \
  *      -ld3d12 -ldxgi -ldxguid -luser32 -lgdi32 -static -o dissolve.exe
- *   tools/probe/native_run.py dissolve.exe 40 --env FNL_GPU=intel NVIDIA
- *   tools/probe/guest_run.py dissolve.exe 60 WARP
+ *   build/linux/release/native-run dissolve.exe 40 --env FNL_GPU=intel NVIDIA
  *
  * `to` is the entry's number in the list, from 1, or any part of its name
  * ("llvmpipe", "on nouveau"), looked up when the move is asked for, by
@@ -728,6 +727,6 @@ int main(int argc, char **argv)
 	fnl_shutdown(app);
 	/* A run that ended before both moves came back -- the window closed, or
 	 * fnl_run() stopped for another reason -- is no success: step 2 is every
-	 * success path's end (the docstring's). */
+	 * success path's end. */
 	return rc < 0 || p.failed || p.step < 2 ? 1 : 0;
 }

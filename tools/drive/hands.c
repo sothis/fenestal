@@ -25,9 +25,8 @@ struct Hands {
 	pid_t pid;
 };
 
-/* evdev's keys, as wayland_driver.KEY has them -- the same numbers
- * src/backend/evdev_keys.h gives the three Linux backends, and the names
- * src/core/echo.c prints. */
+/* evdev's keys: the numbers src/backend/evdev_keys.h gives the three Linux
+ * backends, and the names src/core/echo.c prints. */
 static const struct {
 	const char *name;
 	int         code;

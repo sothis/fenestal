@@ -3,9 +3,9 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * A fenestal-bench/1 record checked against tools/bench/schema.json: what
- * tools/bench/check.py does, in C, for the benchmark sweep -- a record that
- * does not fit is not kept, and a report reads only records that fit.
+ * A fenestal-bench/1 record checked against tools/bench/schema.json, for the
+ * benchmark sweep: a record that does not fit is not kept, and a report
+ * reads only records that fit.
  *
  * The schema is read as data and checked by the JSON Schema keywords it
  * uses (type, const, enum, required, properties, additionalProperties,

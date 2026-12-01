@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * MoltenVK, Vulkan on Metal, beside the programs of a macos tree --
- * moltenvk.py in C.
+ * MoltenVK, Vulkan on Metal, beside the programs of a macos tree.
  *
  *     moltenvk --fetch          # download, check, unpack
  *     moltenvk --into <tree>    # and put it in a tree

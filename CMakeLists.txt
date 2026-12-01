@@ -1639,8 +1639,8 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
     add_executable(mkkeysyms tools/mkkeysyms.c)
     target_compile_options(mkkeysyms PRIVATE ${FNL_WARNINGS}
                            ${FNL_PREFIX_MAP})
-    # The packs are zlib's deflate, fed as zipfile feeds it; a host without
-    # the headers keeps the script's.
+    # The packs are zlib's deflate; a host without the headers builds no
+    # mkdist and packs nothing, and build.sh says so.
     find_package(ZLIB QUIET)
     if(ZLIB_FOUND)
         add_executable(mkdist tools/mkdist.c)
@@ -2390,7 +2390,7 @@ endif()
 # ---- The development instruments -------------------------------------------
 # fenestal-dev, one program with a mode each (tools/drive/dev.c):
 #
-#   pace       tools/drive/pace.c, run by tools/drive/pace.py: a window
+#   pace       tools/drive/pace.c, run by tools/drive/pace_sweep.c: a window
 #              resized from a thread of its own, its frames counted
 #   lifecycle  tools/drive/lifecycle.c: the public API called wrongly on
 #              purpose, then opened and closed many times in one process
@@ -2418,7 +2418,7 @@ target_compile_options(fenestal_dev PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 # round.c). It links nothing of the library and speaks the port's socket, so
 # it is the harness that needs no window server, no portal and no consent.
 # Built in every tree: on Windows it starts the .exe itself (CreateProcess)
-# and joins its AF_UNIX port through Winsock -- the round mcp_round.py was.
+# and joins its AF_UNIX port through Winsock.
 # --ssh and --command are POSIX's (a remote machine is reached by ssh); a
 # Windows round drives its own.
 add_executable(round tools/drive/round.c tools/drive/mcp_client.c
@@ -2430,10 +2430,10 @@ if(NOT WIN32)
     target_sources(round PRIVATE tools/drive/agent.c)
 endif()
 # pace: one cell of the pacing measurement, read through the port
-# (tools/drive/pacers.c) -- where pace.py sweeps the whole matrix.
+# (tools/drive/pacers.c) -- where pace-sweep sweeps the whole matrix.
 add_executable(pace tools/drive/pacers.c tools/drive/mcp_client.c)
 # bench: one environment's benchmark run, its records brought home
-# (tools/drive/benchc.c) -- where bench.py drives every environment.
+# (tools/drive/benchc.c) -- where bench-sweep drives every environment.
 add_executable(bench tools/drive/benchc.c tools/drive/mcp_client.c)
 set(_drive_tools round pace bench)
 if(WIN32)
@@ -2464,7 +2464,7 @@ else()
     # POSIX's, so it is not built on Windows.
     add_executable(portal tools/drive/portal.c tools/drive/dbus.c)
     list(APPEND _drive_tools portal)
-    # stress: the round over every environment, in C (tools/drive/stress.c):
+    # stress: the round over every environment (tools/drive/stress.c):
     # the outside half here and the library's checks from `round` over the
     # same window's port. Linux's host only -- its hands are the portal's,
     # its X server's answers are core xcb's, and its pictures go through
@@ -2481,9 +2481,9 @@ else()
         target_compile_options(stress PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools stress)
         # status: what was last run where, from the rounds' ledger
-        # (tools/drive/status.c) -- status.py in C. It reads the same lines
-        # round.c and benchc.c write, and lists the environments a round
-        # would drive today, so it shares the stress round's matrix.
+        # (tools/drive/status.c). It reads the lines round.c and benchc.c
+        # write, and lists the environments a round would drive today, so
+        # it shares the stress round's matrix.
         add_executable(status tools/drive/status.c tools/drive/env.c
                        tools/drive/hands.c tools/drive/x11q.c
                        tools/drive/bare.c tools/drive/agent.c
@@ -2518,8 +2518,8 @@ else()
         endforeach()
         # pace-sweep: the pacing matrix, every environment the round would
         # drive, each rate measured by the program itself (tools/drive/
-        # pace_sweep.c) -- pace.py in C, its table in one place and a line
-        # a column in the ledger.
+        # pace_sweep.c), its table in one place and a line a column in the
+        # ledger.
         add_executable(pace_sweep tools/drive/pace_sweep.c tools/drive/env.c
                        tools/drive/hands.c tools/drive/x11q.c
                        tools/drive/bare.c tools/drive/agent.c
@@ -2533,7 +2533,7 @@ else()
         list(APPEND _drive_tools pace_sweep)
         # bench-check: a fenestal-bench/1 record against tools/bench/
         # schema.json (tools/drive/benchcheck_main.c, benchcheck.c and
-        # json.c) -- check.py in C, for the benchmark sweep and by hand.
+        # json.c), for the benchmark sweep and by hand.
         add_executable(benchcheck tools/drive/benchcheck_main.c
                        tools/drive/benchcheck.c tools/drive/json.c
                        tools/drive/mcp_client.c)
@@ -2545,7 +2545,7 @@ else()
         # bench-sweep: the benchmark matrix -- the testbed's own mode run in
         # each environment a round would drive, its records brought home,
         # checked (benchcheck.c) and kept, a line each in the ledger
-        # (tools/drive/bench_sweep.c) -- bench.py in C.
+        # (tools/drive/bench_sweep.c).
         add_executable(bench_sweep tools/drive/bench_sweep.c
                        tools/drive/env.c tools/drive/hands.c
                        tools/drive/x11q.c tools/drive/bare.c
@@ -2558,9 +2558,9 @@ else()
         target_compile_options(bench_sweep PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools bench_sweep)
-        # bench-report: the tables, the comparison, the fit and the page --
-        # tools/bench/report.py in C (tools/drive/bench_report.c), reading
-        # the records the sweep and bench.py keep.
+        # bench-report: the tables, the comparison, the fit and the page
+        # (tools/drive/bench_report.c), reading the records the sweep and
+        # bench keep.
         add_executable(bench_report tools/drive/bench_report.c
                        tools/drive/benchcheck.c tools/drive/json.c
                        tools/drive/mcp_client.c)
@@ -2570,8 +2570,7 @@ else()
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools bench_report)
         # mcp-check: the port's own check, against a running program
-        # (tools/drive/mcp_check.c) -- mcp_check.py in C, over a socket or a
-        # command's pipes.
+        # (tools/drive/mcp_check.c), over a socket or a command's pipes.
         add_executable(mcp_check tools/drive/mcp_check.c
                        tools/drive/json.c tools/drive/mcp_client.c
                        tools/drive/ledger.c)
@@ -2593,8 +2592,7 @@ else()
                               screen-means)
         # bare-run and bare-checks: one program run on a bare machine and
         # read as it runs, and the tree's generated checks run there
-        # (bare.c's staging and ssh), the part of bare_driver.py the probes
-        # used.
+        # (bare.c's staging and ssh).
         add_executable(bare_run tools/probe/bare_run.c tools/drive/bare.c
                        tools/fetchlib.c
                        tools/drive/mcp_client.c)
@@ -2608,11 +2606,11 @@ else()
         add_executable(native_run tools/probe/native_run.c
                        tools/drive/agent.c tools/drive/mcp_client.c)
         # power: which system a laptop boots, a reboot into it, and waking
-        # one that is off (tools/drive/power.c, power.py in C).
+        # one that is off (tools/drive/power.c).
         add_executable(power tools/drive/power.c tools/drive/mcp_client.c)
         # screencast: the ScreenCast portal and GStreamer, a recording of
-        # the desktop (tools/drive/screencast.c, screencast.py in C), over
-        # dbus.c as the input portal's tool is.
+        # the desktop (tools/drive/screencast.c), over dbus.c as the input
+        # portal's tool is.
         if(TARGET PkgConfig::XCB)
             add_executable(screencast tools/drive/screencast.c
                            tools/drive/dbus.c tools/drive/mcp_client.c)
@@ -2678,7 +2676,7 @@ else()
         # build ids and whether each one's debug info is there, read by the
         # machine itself (tools/drive/buildids.c) -- the harness prints
         # what a checker lacks and fetches the rest from a debuginfod
-        # server with fetchlib, so no Python runs there.
+        # server with fetchlib.
         add_executable(build_ids tools/drive/buildids.c)
         set_target_properties(build_ids PROPERTIES OUTPUT_NAME build-ids)
         target_compile_options(build_ids PRIVATE ${FNL_WARNINGS}

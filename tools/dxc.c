@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Microsoft's DirectX shader compiler, for the win64 tree -- dxc.py in C.
+ * Microsoft's DirectX shader compiler, for the win64 tree.
  *
  *     dxc --fetch     # download, check, unpack
  *     dxc --path      # the dxc to run, fetched first if need be
@@ -17,8 +17,8 @@
  * and kept under ~/.local/state/fenestal, which survives `rm -rf build`.
  * The build runs it as a tool and links nothing of it.
  *
- * The Windows asset is the script's on Windows alone: this tool is a host
- * tree's, and a Windows host keeps the script for the zip it unpacks.
+ * The Linux asset alone: this is a tool of a Linux host's tree, and fetchlib
+ * downloads nothing on Windows, where a build names its own dxc by FNL_DXC.
  */
 #include "fetchlib.h"
 

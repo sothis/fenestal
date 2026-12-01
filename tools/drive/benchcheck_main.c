@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Check fenestal-bench/1 records against tools/bench/schema.json:
- * tools/bench/check.py in C.
+ * Check fenestal-bench/1 records against tools/bench/schema.json.
  *
  *     bench-check <record.json>...
  *

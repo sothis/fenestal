@@ -5,11 +5,9 @@
  *
  * round: a round through the MCP port, in one program.
  *
- * The Python under tools/drive started a program and drove it through a
- * window server's portal, an agent, or XTEST, and read the library's state
- * back off its stderr. The port (src/core/mcp.c) answers all of that from
- * inside the program, so a round needs one thing: a process and a socket.
- * This is that one thing.
+ * The port (src/core/mcp.c) takes input and answers for the library's state
+ * from inside the program, so a round needs no portal, no agent and no
+ * reading of stderr: a process and a socket. This is that one thing.
  *
  *   round [options] [<program> [<args>...]]
  *
@@ -32,8 +30,8 @@
  *
  * What it cannot say is what the window server does with the window -- a
  * drag on the border, the manager's minimize, a paste from another program,
- * the composited picture. Those stay in tools/drive/stress.py until the
- * portal is here too; this is the library's side of the seam.
+ * the composited picture. Those are tools/drive/stress.c's; this is the
+ * library's side of the seam.
  *
  * Exit status: 0 when every check passed, 1 when one failed, 2 when the round
  * could not run at all.
@@ -589,7 +587,7 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 	}
 }
 
-/* The sanitizers' reports, as signals.py's REPORTS: TSan's race is a
+/* The sanitizers' reports, as signals.c's REPORTS: TSan's race is a
  * WARNING, UBSan's a runtime error, and neither makes the program exit
  * non-zero by itself, so the exit status alone would pass them. */
 static const char *sanitizer_report(const char *log)
@@ -878,9 +876,8 @@ static void section_capture(Port *p)
 
 /* ---- the log, by the level the sink was handed --------------------------- */
 
-/* A warning one of the round's environments prints when the round goes right:
- * each is that environment's EXPECTED_LOG in tools/drive/environment.py, and a
- * round here must not call it a defect. */
+/* A warning one of the round's environments prints when the round goes
+ * right, which a round must not call a defect. */
 static bool warn_expected(const char *t)
 {
 	static const char *const OK[] = {
@@ -1462,8 +1459,8 @@ static int round_second(char *const envp[], const char *log_path)
 
 /* ---- the ledger ---------------------------------------------------------- */
 
-/* The failed checks, as ledger.py records them: a JSON array of their names,
- * which is what status.py prints beside a round's count. */
+/* The failed checks as the ledger has them: a JSON array of their names,
+ * which is what status.c prints beside a round's count. */
 static void fails_json(Str *s)
 {
 	str_addc(s, '[');
@@ -1490,12 +1487,12 @@ static void fails_json(Str *s)
 	str_addc(s, ']');
 }
 
-/* One line like tools/drive/ledger.py's, which status.py reads back: what was
- * run where, by which instrument, against which commit. The line's common
- * part is ledger.c's, so the soak's line is the same formatter's.
+/* The line status.c reads back: what was run where, by which instrument,
+ * against which commit. The line's common part is ledger.c's, so the soak's
+ * line is the same formatter's.
  *
  * `skip`, where it is not NULL, is the reason a round did not start: the line
- * then carries `skipped` and no checks, which is how status.py reports a
+ * then carries `skipped` and no checks, which is how status.c reports a
  * machine that was off or busy rather than one that failed. */
 static void ledger_record(const char *env, const char *variant, double secs,
 						  const char *skip)
@@ -1979,11 +1976,11 @@ int main(int argc, char **argv)
 	const char *renderer = "vulkan";
 	const char *program  = NULL;
 	/* The environment's name in the ledger: the round's own by default, and
-	 * a launcher (environment.py) hands the one that names a machine and a
-	 * GPU, `win64-vulkan-native@schenker:intel`, so status.py reads it. */
+	 * a launcher (stress.c) hands the one that names a machine and a GPU,
+	 * `win64-vulkan-native@schenker:intel`, so status.c reads it. */
 	const char *env_name = NULL;
 	/* A round that cannot start -- a machine off or busy -- writes a
-	 * skipped line and exits 3, as environment.py's does. */
+	 * skipped line and exits 3. */
 	const char *skip = NULL;
 	/* `--status <machine>` and `--stage <machine>` are the bare machines'
 	 * matrix: what one has and still owes a round, and the tree's program

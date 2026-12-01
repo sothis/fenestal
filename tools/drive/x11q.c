@@ -3,10 +3,9 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * x11_driver.py's questions, in C: what the X server says about a window.
- * Nothing drives a window here; the one request is _NET_ACTIVE_WINDOW, and
- * SetInputFocus is never sent beside it -- x11_driver.focus(): the X server's
- * answer would then be about a window no key reaches.
+ * What the X server says about a window. Nothing drives a window here; the
+ * one request is _NET_ACTIVE_WINDOW, and SetInputFocus is never sent beside
+ * it: the X server's answer would then be about a window no key reaches.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -202,7 +201,7 @@ bool x11q_geom(X11q *x, uint32_t win, int *x0, int *y0, unsigned *w,
 }
 
 /* Every window at or below `win` matching, in the tree's order; a match is
- * not searched into. x11_driver._collect(). */
+ * not searched into. */
 static int collect(X11q *x, uint32_t win, const char *needle, long pid,
 				   uint32_t *out, int max, int n)
 {

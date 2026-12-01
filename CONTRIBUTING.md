@@ -158,7 +158,7 @@ and one-time consents, and is not needed to contribute: the checks below are.
 
 CI (`.github/workflows/ci.yml`) builds each target's release tree on
 every pull request -- Linux, Windows with mingw and with MSVC, FreeBSD,
-ARM Linux and macOS -- and runs ruff; the checker trees are yours to run:
+ARM Linux and macOS; the checker trees are yours to run:
 
 ```sh
 ./build.sh linux                  # warnings, ABI, tables, layering, fuzz replay
@@ -167,7 +167,6 @@ ARM Linux and macOS -- and runs ruff; the checker trees are yours to run:
 ./build.sh linux tsan             # ThreadSanitizer, under tsan.supp
 ./build.sh linux analyzer         # gcc's -fanalyzer
 ./build.sh win64                  # if you touched Windows or a shared file
-ruff check tools                  # if you touched the Python
 ```
 
 A build that succeeds has already run most of what there is to run: the
@@ -208,7 +207,7 @@ style* has the full list. In summary:
 - **Tabs for indentation** in C, Objective-C and GLSL, four columns wide
   (`.editorconfig` says so to editors and to GitHub): one tab a level, and a
   continuation line tabs for every four columns and spaces for the rest. CMake,
-  shell and Python indent with four spaces. Allman braces for function
+  and shell indent with four spaces. Allman braces for function
   definitions and K&R inside them, 80 columns in code and in prose, a tab
   counted as four.
 - `/* ... */` comments only, never `//`. **Comments explain why, not what**:
@@ -227,7 +226,6 @@ style* has the full list. In summary:
   line naming whose it is and pointing at `THIRD_PARTY_NOTICES.md`, because a
   licence scanner reads the tag and not the notices; `keysym_table.h` is the
   pattern.
-- The Python under `tools/` is held to `ruff check tools`, clean.
 
 `.clang-format` encodes the style, but the tree predates it: use it as a check
 on new lines, not over a file.
@@ -269,7 +267,7 @@ inbound matching outbound, in the words of the usual formula:
 
 | What you touch | The terms your contribution is under |
 |---|---|
-| Source code -- C, Objective-C, GLSL, Python, shell, CMake, build files | [MIT](LICENSE) |
+| Source code -- C, Objective-C, GLSL, shell, CMake, build files | [MIT](LICENSE) |
 | Documentation -- `docs/`, and Markdown that serves as documentation | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `demos/` and `examples/` | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 

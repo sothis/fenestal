@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Pack the sources this tree needs in order to build, and nothing else --
- * mkdist.py in C.
+ * Pack the sources this tree needs in order to build, and nothing else.
  *
  *     build/<tree>/<variant>/mkdist            -> build/fenestal.zip
  *     build/<tree>/<variant>/mkdist --dry-run  -> the manifest, and what it
@@ -30,7 +29,7 @@
  *
  * Comments are stripped, by a scanner per language and never by a regex:
  * this tree writes comment delimiters inside string literals, and `#` is a
- * comment in only some of the places the five languages here use it. Every
+ * comment in only some of the places the four languages here use it. Every
  * stripper's output is then checked -- only_deletions(), idempotence, and
  * the language's own parser where there is one -- and a file that fails
  * goes in verbatim: a comment left in is cosmetic, a mangled source is not.
@@ -40,10 +39,7 @@
  * Entries are sorted, stamped with the zip epoch and given the git index's
  * mode -- with --worktree, 644 or 755 by the file's own execute bit -- so
  * two archives of one tree are byte-identical. The deflate stream is zlib's
- * as zipfile feeds it -- the data at Z_NO_FLUSH, then a flush, at the
- * default level, which is the one a bare ZipInfo gets -- so the archive
- * matches the script's to the byte where the host's zlib is the one Python
- * links.
+ * at the default level, the data at Z_NO_FLUSH and then a flush.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -150,12 +146,6 @@ static void buf_free(Buf *b)
 	b->n = b->cap = 0;
 }
 
-static bool word_char(char c)
-{
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-		   (c >= '0' && c <= '9') || c == '_';
-}
-
 static bool ws(char c)
 {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' ||
@@ -193,7 +183,7 @@ static char *xread(const char *path, size_t *outn)
 	return p;
 }
 
-/* The UTF-8 Python's decode('utf-8') accepts. */
+/* Well-formed UTF-8: nothing overlong, no surrogate, none past U+10FFFF. */
 static bool utf8_ok(const unsigned char *s, size_t n)
 {
 	size_t i = 0;
@@ -545,124 +535,6 @@ static bool strip_c(const char *s, size_t n, Buf *out, char *err, size_t en)
 	return true;
 }
 
-/* ---- Python -------------------------------------------------------------- */
-
-static bool ident_start(char c)
-{
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-}
-
-static bool py_prefix(const char *w, size_t n)
-{
-	static const char *const P[] = { "r", "u",  "b",  "f", "rb",
-									 "br", "fr", "rf" };
-	for (size_t k = 0; k < sizeof P / sizeof P[0]; k++) {
-		if (strlen(P[k]) != n)
-			continue;
-		size_t j = 0;
-		while (j < n) {
-			char c = w[j];
-			if (c >= 'A' && c <= 'Z')
-				c = (char)(c - 'A' + 'a');
-			if (c != P[k][j])
-				break;
-			j++;
-		}
-		if (j == n)
-			return true;
-	}
-	return false;
-}
-
-/* One past the string opening at s[i]; an unterminated one is an error. */
-static long py_string_end(const char *s, size_t n, size_t i,
-						  char *err, size_t en)
-{
-	const bool triple = i + 2 < n && s[i] == s[i + 1] &&
-						s[i] == s[i + 2] &&
-						(s[i] == '"' || s[i] == '\'');
-	const size_t len = triple ? 3 : 1;
-	size_t       j   = i + len;
-	while (j < n) {
-		if (s[j] == '\\') {
-			j += 2;
-		} else if (j + len <= n && !strncmp(s + j, s + i, len)) {
-			return (long)(j + len);
-		} else if (s[j] == '\n' && len == 1) {
-			snprintf(err, en, "unterminated string literal");
-			return -1;
-		} else {
-			j++;
-		}
-	}
-	snprintf(err, en, "unterminated string literal");
-	return -1;
-}
-
-/* `coding[:=]\s*[-\w.]+`, searched in a comment. */
-static bool coding_cookie(const char *c, size_t n)
-{
-	for (size_t i = 0; i + 6 <= n; i++) {
-		if (strncmp(c + i, "coding", 6))
-			continue;
-		if (i + 6 >= n || (c[i + 6] != ':' && c[i + 6] != '='))
-			continue;
-		size_t k = i + 7;
-		while (k < n && ws(c[k]))
-			k++;
-		size_t d = k;
-		while (k < n && (word_char(c[k]) || c[k] == '-' || c[k] == '.'))
-			k++;
-		if (k > d)
-			return true;
-	}
-	return false;
-}
-
-static bool strip_py(const char *s, size_t n, Buf *out, char *err, size_t en)
-{
-	size_t i = 0;
-	while (i < n) {
-		const char c = s[i];
-		if (c == '#') {
-			const char *nl = memchr(s + i, '\n', n - i);
-			const size_t end = nl ? (size_t)(nl - s) : n;
-			bool keep = false;
-			if (i == 0 && end - i >= 2 && s[1] == '!')
-				keep = true;
-			else if (coding_cookie(s + i, end - i) &&
-					 count_nl(s, 0, i) <= 1)
-				keep = true;
-			if (keep)
-				buf_add(out, s + i, end - i);
-			i = end;
-		} else if (c == '"' || c == '\'') {
-			const long end = py_string_end(s, n, i, err, en);
-			if (end < 0)
-				return false;
-			buf_add(out, s + i, (size_t)end - i);
-			i = (size_t)end;
-		} else if (ident_start(c)) {
-			size_t e = i + 1;
-			while (e < n && word_char(s[e]))
-				e++;
-			if (py_prefix(s + i, e - i) && e < n &&
-				(s[e] == '"' || s[e] == '\'')) {
-				const long end = py_string_end(s, n, e, err, en);
-				if (end < 0)
-					return false;
-				e = (size_t)end;
-			}
-			buf_add(out, s + i, e - i);
-			i = e;
-		} else {
-			buf_addc(out, c);
-			i++;
-		}
-	}
-	return true;
-}
-
 /* ---- CMake --------------------------------------------------------------- */
 
 /* `\[(=*)\[` at position i. */
@@ -914,7 +786,7 @@ static bool check_sh(const char *text, size_t n, char *err, size_t en)
 		return false;
 	}
 	if (rc != 0) {
-		/* Python's str(e).strip() of the shell's own complaint. */
+		/* The shell's own complaint, its edges' whitespace trimmed. */
 		size_t a = 0, e = er.n;
 		while (a < e && ws(er.p[a]))
 			a++;
@@ -954,7 +826,6 @@ static bool strip_hash(const char *s, size_t n, Buf *out)
 typedef enum {
 	ST_NONE,
 	ST_C,
-	ST_PY,
 	ST_CMAKE,
 	ST_SH,
 	ST_HASH,
@@ -974,8 +845,6 @@ static Stripper stripper_for(const char *path)
 	for (size_t k = 0; k < sizeof C_SUFFIXES / sizeof C_SUFFIXES[0]; k++)
 		if (ends_with(path, C_SUFFIXES[k]))
 			return ST_C;
-	if (ends_with(path, ".py"))
-		return ST_PY;
 	const char *base = strrchr(path, '/');
 	base             = base ? base + 1 : path;
 	if (ends_with(path, ".cmake") || !strcmp(base, "CMakeLists.txt"))
@@ -1157,7 +1026,6 @@ static char *strip_file(const char *rel, const char *data, size_t dn,
 	bool  ok       = false;
 	switch (st) {
 	case ST_C: ok = strip_c(data, dn, &raw, err, sizeof err); break;
-	case ST_PY: ok = strip_py(data, dn, &raw, err, sizeof err); break;
 	case ST_CMAKE: ok = strip_cmake(data, dn, &raw, err, sizeof err); break;
 	case ST_SH: ok = strip_sh(data, dn, &raw, err, sizeof err); break;
 	case ST_HASH: ok = strip_hash(data, dn, &raw); break;
@@ -1186,9 +1054,6 @@ static char *strip_file(const char *rel, const char *data, size_t dn,
 		switch (st) {
 		case ST_C:
 			ok2 = strip_c(out, tn, &raw2, err, sizeof err);
-			break;
-		case ST_PY:
-			ok2 = strip_py(out, tn, &raw2, err, sizeof err);
 			break;
 		case ST_CMAKE:
 			ok2 = strip_cmake(out, tn, &raw2, err, sizeof err);
@@ -1251,44 +1116,6 @@ static char *strip_file(const char *rel, const char *data, size_t dn,
 	switch (st) {
 	case ST_CMAKE: ok3 = check_cmake(out, tn, err2, sizeof err2); break;
 	case ST_SH: ok3 = check_sh(out, tn, err2, sizeof err2); break;
-	case ST_PY: {
-		const char *argv[] = {
-			"python3", "-c",
-			"import sys\n"
-			"try:\n"
-			" d = sys.stdin.buffer.read().decode('utf-8')\n"
-			" compile(d, sys.argv[1], 'exec')\n"
-			"except Exception as e:\n"
-			" sys.stdout.write(str(e))\n"
-			" sys.exit(1)\n",
-			rel, NULL
-		};
-		Buf o = { 0 }, e = { 0 };
-		int                                    exec_errno = 0;
-		const int rc = run_capture(argv, NULL, out, tn, &o, &e,
-								   &exec_errno);
-		if (exec_errno) {
-			snprintf(err2, sizeof err2,
-					 "no python3 to check with: %s",
-					 strerror(exec_errno));
-			ok3 = false;
-		} else if (rc != 0) {
-			/* The exception's own text, which is what the script prints:
-			 * compile()'s message carries the file and line. */
-			const Buf *msg = o.n ? &o : &e;
-			size_t     a = 0, en2 = msg->n;
-			while (a < en2 && ws(msg->p[a]))
-				a++;
-			while (en2 > a && ws(msg->p[en2 - 1]))
-				en2--;
-			snprintf(err2, sizeof err2, "%.*s", (int)(en2 - a),
-					 msg->p + a);
-			ok3 = false;
-		}
-		buf_free(&o);
-		buf_free(&e);
-		break;
-	}
 	default: break;
 	}
 	if (!ok3) {
@@ -1795,10 +1622,9 @@ static void zip_write(const char *out_path, Ents *chosen, bool keep_comments,
 		if (counted)
 			packed += outn;
 
-		/* zlib's raw deflate, fed as zipfile feeds it: the whole data at
-		 * Z_NO_FLUSH, then flush, not one Z_FINISH call -- the two streams
-		 * differ -- and at the default level, since a ZipInfo's
-		 * compress_level is unset and zipfile falls back to it. */
+		/* zlib's raw deflate at the default level: the whole data at
+		 * Z_NO_FLUSH, then flush, not one Z_FINISH call. The two streams
+		 * differ, so a change here changes every archive's bytes. */
 		z_stream zs;
 		memset(&zs, 0, sizeof zs);
 		if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8,

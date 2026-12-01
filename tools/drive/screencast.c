@@ -4,8 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The desktop as the compositor shows it, recorded: a ScreenCast portal
- * session and GStreamer reading its PipeWire stream into a file --
- * screencast.py in C.
+ * session and GStreamer reading its PipeWire stream into a file.
  *
  *     screencast --consent       # the dialog, once
  *     screencast --status        # whether a token is held
@@ -405,8 +404,8 @@ static void refused_why(Why *why, bool refused, const Answer *a)
 }
 
 /* The session made, its sources selected and started, the grant's token
- * remembered: screencast.py's Screencast.start(). `recursing` is the retry
- * after a saved token was refused and a dialog may be put up. */
+ * remembered. `recursing` is the retry after a saved token was refused and
+ * a dialog may be put up. */
 static bool cast_start(Cast *c, Why *why)
 {
 	char saved[256] = "";
@@ -719,7 +718,7 @@ static char *read_log(const char *path)
 	size_t got = fread(text, 1, 65535, f);
 	fclose(f);
 	text[got] = '\0';
-	/* Stripped, as Python's str.strip(). */
+	/* Its edges' white space off. */
 	size_t at = 0;
 	while (text[at] == ' ' || text[at] == '\t' || text[at] == '\n' ||
 		   text[at] == '\r')

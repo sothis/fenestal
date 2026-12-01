@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Terminating signals at random moments, many times: signals.py in C,
+ * Terminating signals at random moments, many times:
  * during startup, while frames run, and once teardown has begun. The
  * handler fenestal installs (FnlInitDesc::install_signal_handlers) turns a
  * signal into the ordinary shutdown, and teardown waits out a handler still
@@ -47,9 +47,9 @@ static char root[1024];
 
 /* ---- the program's environment ----------------------------------------- */
 
-/* The environment's own, as environment.py's environ(): this desk's less
- * the two a round forces, plus FNL_BACKEND where the environment has a
- * choice, FNL_RENDERER, and the checkers' suppressions. */
+/* The environment's own: this desk's less the two a round forces, plus
+ * FNL_BACKEND where the environment has a choice, FNL_RENDERER, and the
+ * checkers' suppressions. */
 static char *const *envp_of(const Env *e, char **out, int max)
 {
 	static char backend[64], renderer[64], tsan[1200], lsan[1200];
@@ -195,8 +195,8 @@ static const char *one(const char *exe, int sig, double delay, double second,
 		str_adds(log_out, log.p ? log.p : "");
 	const char *why = NULL;
 	const char *text = log.p ? log.p : "";
-	/* Hung first, as the Python's timeout is: a program that would not
-	 * end may well have a report in the log too. */
+	/* Hung first: a program that would not end may well have a report in
+	 * the log too. */
 	if (!ended)
 		why = "hung";
 	for (size_t i = 0; i < sizeof REPORTS / sizeof REPORTS[0]; i++)
@@ -307,7 +307,7 @@ int main(int argc, char **argv)
 		fflush(stdout);
 		if (why) {
 			failed++;
-			/* The log's last thirty lines, as the Python prints them. */
+			/* The log's last thirty lines. */
 			const char *text = log.p ? log.p : "";
 			const size_t len = strlen(text);
 			int          lines = 0;

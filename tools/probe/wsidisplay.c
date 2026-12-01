@@ -17,7 +17,7 @@
  * presented, so no master is needed: run it with no window server up.
  *
  * Built here, for this desktop's processor or the Pi's, and run on a bare
- * machine by tools/probe/bare_run.py --kms:
+ * machine by tools/probe/bare_run.c --kms:
  *
  *   gcc -std=c11 -g -O1 -fsanitize=address -Wall -Wextra \
  *       -o build/wsidisplay tools/probe/wsidisplay.c -lvulkan

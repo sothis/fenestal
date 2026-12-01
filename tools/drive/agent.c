@@ -4,8 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The two agents, one line protocol. agent.h says what this is: the Windows
- * setup is round's, moved here so the stress round could have it too; the
- * Mac's follows mac_driver.py.
+ * setup is round's, here so the stress round has it too.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -763,8 +762,8 @@ bool agent_run_all(Agent *a, const char *exe, const char *args,
 		const char ack = 6;
 		if (fd < 0 || write(fd, &ack, 1) != 1)
 			_exit(125);
-		/* native_relay.py's reading: the bytes up to an 0x1e are the
-		 * program's, and the line after it is its exit code. */
+		/* The bytes up to an 0x1e are the program's, and the line after it
+		 * is its exit code. */
 		char  buf[4096];
 		bool  ended = false;
 		Str   tail  = { 0 };
@@ -875,9 +874,8 @@ bool agent_close_window(Agent *a)
 
 /* ---- the Mac agent ------------------------------------------------------- */
 
-/* The agent, built here where it is older than its source: the same line
- * mac_driver.py builds it with, by the toolchain the macOS tree's cross
- * compile uses. */
+/* The agent, built here where it is older than its source, by the toolchain
+ * the macOS tree's cross compile uses. */
 static bool mac_agent_built(char *out, size_t n, char *why, size_t wn)
 {
 	char self[1024], root[1024], src[1200], dst[1200];
@@ -1581,8 +1579,8 @@ static const struct {
 };
 
 /* The Mac's virtual key codes, joined to evdev's through the library's two
- * tables, read from the sources as mac_driver.py reads them: one place a
- * key is written down, and the harness follows it. */
+ * tables, read from the sources: one place a key is written down, and the
+ * harness follows it. */
 typedef struct {
 	char name[24];
 	int  ev;

@@ -3,13 +3,12 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The matrix a stress round sweeps: environment.py's ALL, in C -- one place
- * a window can be driven, what may be asked of it there, and the ways in.
- * A check asks `env_has(e, CAP_...)`; it never names an environment.
+ * The matrix a stress round sweeps: each place a window can be driven, what
+ * may be asked of it there, and the ways in. A check asks
+ * `env_has(e, CAP_...)`; it never names an environment.
  *
- * Linux's two desktops and the bare machines are here; the laptop's Windows
- * and the Mac are the agent clients still owed, and a round of either is a
- * skipped environment with the reason until they are.
+ * Linux's two desktops, the bare machines, and the laptop's Windows and the
+ * Mac through their agents.
  */
 #ifndef FNL_DRIVE_ENV_H
 #define FNL_DRIVE_ENV_H
@@ -23,7 +22,7 @@
 #include "mcp_client.h"
 #include "x11q.h"
 
-/* What a round may ask of a window here, as environment.py's CAN sets. */
+/* What a round may ask of a window here. */
 enum {
 	CAP_SERVER_RECT = 1u << 0, /* where the window is, and its monitor */
 	CAP_WM_PROPS    = 1u << 1, /* frame extents, reparenting, WM_CLASS */
@@ -128,9 +127,9 @@ typedef struct Env {
 	bool   freebsd; /* the machine's system, where it is a bare one's */
 } Env;
 
-/* Every place this machine can drive, selected by `spec` as environment.py
- * selects: an environment's name, and as much of `@machine:device` after it
- * as narrows it; NULL for all. Returns how many, or -1 on an unknown name
+/* Every place this machine can drive, selected by `spec`: an environment's
+ * name, and as much of `@machine:device` after it as narrows it; NULL for
+ * all. Returns how many, or -1 on an unknown name
  * (with the reason on stderr). */
 int env_select(const char *spec, Env **out, int max);
 
@@ -155,7 +154,7 @@ void        env_stop(Env *e);
 void        env_port_close(Env *e);
 bool        env_alive(const Env *e);
 /* Whether a hand took the machine's input back with the chord during the
- * round, which stops the sweep after it (input_hold.py's `by_hand`). */
+ * round, which stops the sweep after it. */
 bool        env_held_by_hand(const Env *e);
 Port       *env_port(Env *e);
 const char *env_name(const Env *e);
@@ -263,14 +262,14 @@ bool env_scroll(Env *e, int axis, int steps);
 bool env_quiet(Env *e, double pause, double timeout);
 bool env_settle(Env *e, const char *event, int timeout_ms);
 
-/* The echo, as testbed.py's ring has it: every line read is kept, and a mark
- * is an offset into that log. A quiet wait still reads (the port's events
- * tool drains), so a check after one sees what arrived during it. */
+/* The echo: every line read is kept, and a mark is an offset into that log.
+ * A quiet wait still reads (the port's events tool drains), so a check after
+ * one sees what arrived during it. */
 const char *env_events(Env *e, int wait_ms, const char *until);
 long        env_mark(Env *e);
 const char *env_since(Env *e, long mark);
 
-/* The clipboard's other program: xclip here, as environment.py has it. */
+/* The clipboard's other program: xclip here. */
 bool  env_clipboard_ready(Env *e);
 bool  env_clipboard_put(Env *e, const char *text);
 char *env_clipboard_get(Env *e);

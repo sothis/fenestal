@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * Every layout and variant rules/evdev.lst names, read two ways, and each
- * key the two readings disagree on -- xkbdiff.py in C.
+ * key the two readings disagree on.
  *
  *     xkbdiff [--dump ./keymapdump] [--root /usr/share/X11/xkb]
  *             [--verbose] [layout[(variant)] ...]
@@ -219,7 +219,7 @@ typedef struct {
 } Pair;
 
 /* (layout, variant) for every layout the list names, and every variant of
- * one: xkbdiff.py's pairs(). */
+ * one. */
 static Pair *pairs(const char *lst, int *out)
 {
 	FILE *f = fopen(lst, "r");
@@ -324,8 +324,7 @@ static void table_read(Table *t, const char *text)
 	}
 }
 
-/* `text` with its line ends and edges' whitespace trimmed, as Python's
- * str.strip() trims the summary of a message. */
+/* `text` with its line ends and edges' whitespace trimmed. */
 static void one_line(char *out, size_t n, const Buf *b)
 {
 	size_t at = 0, end = b->p ? b->n : 0;

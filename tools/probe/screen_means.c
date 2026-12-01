@@ -8,7 +8,7 @@
  * read it, each capture one line -- the time, the mean red, green and blue
  * of the frame and the brightest column of its middle band -- for a look at
  * what the screen shows across a move (DESIGN *The veil*). A black frame
- * says so. screen_means.py in C.
+ * says so.
  *
  *     screen-means <seconds> [--grab <path>] [kms_grab's own words...]
  *
@@ -158,8 +158,7 @@ static bool run_capture(char *const argv[], double timeout, Buf *out,
 
 /* The picture at the PPM's own bytes: the means of every eighth pixel of
  * every eighth row, and the brightest column of the middle band in steps of
- * eight -- screen_means.py's two readings. False where the file is not a
- * P6 of w*h pixels. */
+ * eight. False where the file is not a P6 of w*h pixels. */
 static bool ppm_means(const Buf *s, double *red, double *green, double *blue,
 					  int *bar)
 {

@@ -180,7 +180,7 @@ bool bare_driver_move(const char *name, const char *driver)
 /* What differs between the two distributions a machine may run: the
  * package names, how one asks whether a package is there and its version,
  * how one installs what is missing, the paths, and where --setup fetches
- * debug info (bare_driver.py's DISTROS, the part a status and a stage ask). */
+ * debug info. */
 typedef struct {
 	const char *key;
 	const char *has;
@@ -220,14 +220,13 @@ static const Distro DISTROS[] = {
 	  { "xorg-server", "weston", "mesa" },
 	  "xorg-server xorg-xauth xorg-xrandr xorg-setxkbmap xorg-xkbcomp "
 	  "vulkan-icd-loader vulkan-swrast vulkan-tools vulkan-validation-layers "
-	  "xclip weston xkeyboard-config python",
+	  "xclip weston xkeyboard-config",
 	  "pacman -Sy --needed --noconfirm",
 	  "/usr/lib/Xorg",
 	  "https://debuginfod.archlinux.org" },
 };
 
-/* The places a round's server and its helpers are, as bare_driver.py has
- * them. */
+/* The places a round's server and its helpers are. */
 #define DISPLAY_NO 9
 #define VT 7
 #define WAYLAND_SOCKET "wayland-fenestal"
@@ -239,7 +238,7 @@ static const Distro DISTROS[] = {
 #define WESTON_UNIT "fenestal-weston"
 #define VT_SAVED "vt-saved"
 
-/* The console's keyboard, XKB* names to values, as bare_driver.py reads it:
+/* The console's keyboard, XKB* names to values:
  * Debian's /etc/default/keyboard, else systemd's /etc/vconsole.conf, which
  * is Arch's. What weston.ini and Xorg's keymap are given. */
 typedef struct {
@@ -643,7 +642,7 @@ bool bare_listed(const char *name)
 
 /* ---- the status --------------------------------------------------------- */
 
-/* bare_driver.py's FACTS, with ver(), the distro's version command as the
+/* The facts, with ver(), the distro's version command as the
  * function's body, and the three packages it asks after. */
 #define FACTS \
 	"ver() { %s; }\n" \
@@ -666,7 +665,7 @@ bool bare_listed(const char *name)
 	" -1)\n" \
 	"echo \"${t:+$((t / 1000)) C, }up since $(uptime -s)\"\n" \
 
-/* bare_driver.py's STATUS, every check it makes of what a round needs. */
+/* The status: every check made of what a round needs. */
 #define STATUS \
 	"has() { %s; }\n" \
 	"for p in %s; do\n" \
@@ -711,8 +710,7 @@ bool bare_listed(const char *name)
 
 
 
-/* Print `text` one indented line a line, skipping blank ones, as
- * bare_driver.py prints a script's answer. */
+/* Print `text` one indented line a line, skipping blank ones. */
 static void print_indented(const char *text)
 {
 	for (const char *p = text; *p;) {
@@ -904,7 +902,7 @@ bool bare_status(const char *name)
 	const Distro *d = distro_of(os.p ? os.p : "");
 	str_free(&os);
 	if (system_of(dest) == SYS_FREEBSD) {
-		/* FreeBSD's facts, what bare_driver.py reads off sysctl, pciconf
+		/* FreeBSD's facts, read off sysctl, pciconf
 		 * and kldstat where Linux has lscpu and sysfs, and its status:
 		 * no units, no /run/user and sway in place of weston. */
 		char script[4200];
@@ -1003,8 +1001,7 @@ static bool there_of(const char *dest, char *there, size_t n)
 	return true;
 }
 
-/* The same machine as root: the destination with its user swapped, as
- * bare_driver.py's as_root() has it. */
+/* The same machine as root: the destination with its user swapped. */
 static void root_of(const char *dest, char *root, size_t n)
 {
 	const char *at = strrchr(dest, '@');
@@ -1095,8 +1092,8 @@ static bool x_cookie(const char *dest, const char *there)
 	return added;
 }
 
-/* The server up: the unit active and its socket there, as bare_driver.py
- * asks -- the unit as well as the socket, since a server that crashed
+/* The server up: the unit active and its socket there
+ * -- the unit as well as the socket, since a server that crashed
  * leaves its socket behind. FreeBSD has no unit, and the server daemon(8)
  * started is the second proof. */
 static bool x_running(System sys, const char *root)
@@ -1120,7 +1117,7 @@ static bool x_running(System sys, const char *root)
 	return up;
 }
 
-/* Xorg started as a transient unit, as bare_driver.py starts it: no
+/* Xorg started as a transient unit: no
  * listening socket on TCP, no reset on the last client, the cookie's
  * authority file, and neither blanking nor DPMS, whose screen a paused
  * round would read as its own pixels. */
@@ -1335,7 +1332,7 @@ bool bare_up(const char *name)
 		}
 	}
 	if (!was) {
-		/* One server at a time, as bare_driver.py starts them: the
+		/* One server at a time: the
 		 * compositors that would hold the display are stopped first. */
 		/* One at a time: systemctl refuses the whole transaction when
 		 * any unit it names is not loaded, and stops none of them. */
@@ -1381,8 +1378,8 @@ bool bare_up(const char *name)
 	/* The console's layout on the server's keyboard: Xorg starts with US,
 	 * and every key the round types would be read by that legend instead
 	 * of the console's -- keymap.c's table is given de, and the X server
-	 * has to agree. bare_driver.py's xtest_layout(), less the XTEST
-	 * device, which this round does not type through. */
+	 * has to agree. The XTEST device is left alone, since this round does
+	 * not type through it. */
 	{
 		Keyboard kb;
 		keyboard_read(dest, &kb);
@@ -1468,8 +1465,8 @@ bool bare_down(const char *name)
 	int r = -1;
 	ssh_capture(root, script, &o, &r);
 	str_free(&o);
-	/* The VT that was in front given back, as bare_driver.py's vt_back():
-	 * a round's VT is a console nothing has written to. */
+	/* The VT that was in front given back: a round's VT is a console
+	 * nothing has written to. */
 	char q[700];
 	shq(q, sizeof q, there);
 	snprintf(script, sizeof script,
@@ -1742,7 +1739,7 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 	o = (Str){ 0 };
 	ssh_capture(root, stop, &o, &r);
 	str_free(&o);
-	/* The VT taken and saved, as bare_driver.py's _vt_take(): vidcontrol
+	/* The VT taken and saved: vidcontrol
 	 * wants a console's descriptor, and the number it reports is what -s
 	 * takes back. */
 	snprintf(stop, sizeof stop,
@@ -1979,7 +1976,7 @@ bool bare_weston(const char *name)
 			return false;
 		}
 		str_free(&o);
-		/* The VT taken and saved, as bare_driver.py's _vt_take(): a start
+		/* The VT taken and saved: a start
 		 * that failed must neither save nor switch. */
 		char vt[1000], qvt[1100], vtc[2400];
 		snprintf(vt, sizeof vt, "%s/%s", there, VT_SAVED);
@@ -2087,7 +2084,7 @@ bool bare_driver_move(const char *name, const char *driver)
 	/* The helper's line with its prefix exchanged for this tool's. */
 	printf("kernel driver: %s\n",
 		   at ? at + strlen("fenestal-gpu-driver: ") : said);
-	/* NVIDIA's userspace back, as nvidia_userspace(True) does: the stash
+	/* NVIDIA's userspace back: the stash
 	 * emptied into place, whether the boot's unit is there or not. */
 	{
 		char body[1200];
@@ -2112,7 +2109,7 @@ bool bare_driver_move(const char *name, const char *driver)
 
 /* ---- setup -------------------------------------------------------------- */
 
-/* bare_driver.py's INSTALL: only what the machine has not got is asked for,
+/* The packages: only what the machine has not got is asked for,
  * which on a live key is nothing. */
 #define INSTALL \
 	"has() { %s; }\n" \
@@ -2156,7 +2153,7 @@ bool bare_driver_move(const char *name, const char *driver)
 	"# nouveau's bus subdev reports MMIO faults; on a GM107 the graphics\n" \
 	"# engine's init runs a VBIOS script that reads 0x619444 three times at\n" \
 	"# every resume (gm107_gr_init_bios_2; freedesktop bug 111392, harmless,\n" \
-	"# no fix). fenestal: tools/drive/bare_driver.py --setup.\n" \
+	"# no fix). fenestal: round --setup.\n" \
 	"options nouveau debug=bus=fatal\n" \
 	"EOF\n" \
 	"fi\n" \
@@ -2174,7 +2171,7 @@ bool bare_driver_move(const char *name, const char *driver)
 	"every\n" \
 	"# message still lands on the VT in front. Opening it allocates it, " \
 	"and the\n" \
-	"# allocation outlives this shell (bare_driver.py, 2026-11-24).\n" \
+	"# allocation outlives this shell (2026-11-24).\n" \
 	"ExecStartPre=/bin/sh -c 'exec 3<>/dev/tty12'\n" \
 	"ExecStart=$logcons 12\n" \
 	"\n" \
@@ -2300,7 +2297,7 @@ bool bare_setup(const char *name)
 		str_free(&out);
 		return false;
 	}
-	/* The last line, as Python prints it: "every package is there", or the
+	/* The last line: "every package is there", or the
 	 * package manager's own ending. */
 	{
 		const char *last = "", *p = out.p ? out.p : "";
@@ -2398,9 +2395,8 @@ static unsigned elf_machine(const char *path)
 }
 
 /* The tree a processor's Linux programs come from, and ELF's e_machine for
- * it: TREES in bare_driver.py. */
-/* The tree whose programs run on a machine of `sys` and `arch` (bare_driver's
- * TREES): FreeBSD's amd64 and arm64 are the same processors as Linux's
+ * it. The tree whose programs run on a machine of `sys` and `arch`:
+ * FreeBSD's amd64 and arm64 are the same processors as Linux's
  * x86_64 and aarch64, and only the amd64 tree is built. */
 static const char *tree_for(System sys, const char *arch, unsigned *machine)
 {
@@ -2739,7 +2735,7 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	 * compiler's, and the machine's distribution ships another's. A program
 	 * of another processor gets no runtime sent -- the copies beside this
 	 * host's cross compiler are not the machine's either, and ldd there
-	 * says when the machine has not got one (bare_driver.install()). */
+	 * says when the machine has not got one. */
 	char supp[2][1200];
 	int  ns = 0;
 	snprintf(supp[ns++], sizeof supp[0], "%.1000s/lsan.supp", root);
@@ -2883,7 +2879,7 @@ bool bare_arch(const char *dest, char *out, size_t n)
 
 /* TREES: the Linux tree's programs come from linux-arm64 on ARM and
  * freebsd's from the freebsd tree, and a tree the table does not name goes
- * as it is (bare_driver's box.tree(), less its refusal). */
+ * as it is. */
 void bare_tree_name(const char *name, const char *tree, char *out, size_t n)
 {
 	snprintf(out, n, "%s", tree);
@@ -2991,7 +2987,7 @@ bool bare_send(const char *name, const char *local, const char *label,
 			 strrchr(local, '/') ? strrchr(local, '/') + 1 : local);
 
 	/* The checkers' runtime, this desktop's own copy where the machine is
-	 * this processor's (bare_driver.install()): the instrumentation and the
+	 * this processor's: the instrumentation and the
 	 * runtime are one compiler's, and a program of another processor is
 	 * run by the machine's own. */
 	if (!strcmp(variant, "asan") || !strcmp(variant, "tsan")) {

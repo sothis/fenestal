@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Run one Windows program on the laptop's desktop and print what it says --
- * native_run.py in C.
+ * Run one Windows program on the laptop's desktop and print what it says.
  *
  *     native-run <exe> <seconds> [--env NAME=VALUE]... [args...]
  *
@@ -17,8 +16,8 @@
  * to: on Windows both streams are buffered when they are pipes, four
  * kilobytes at a time, and only what is flushed is sent. So a program with
  * a window is closed at the end and not killed, and what it had still to
- * say arrives then. The exit code is the script's: 0 once the run has been
- * had, whatever the program did.
+ * say arrives then. The exit code is 0 once the run has been had, whatever
+ * the program did.
  */
 #include <errno.h>
 #include <stdbool.h>

@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The Vulkan loader and Khronos' validation layer, built here for x86-64
- * macOS, for a checker round on the Mac -- vulkan_macos.py in C.
+ * macOS, for a checker round on the Mac.
  *
  *     vulkan_macos --build       # fetch, check, build
  *     vulkan_macos --status      # where it is, or that it is not
@@ -45,7 +45,7 @@ static void root_of(const char *argv0)
 #define SDK_TAG "vulkan-sdk-1.4.363.0"
 #define GH "https://github.com/KhronosGroup/%s/archive/%s.tar.gz"
 
-/* name, ref, SHA-256 of GitHub's archive, in the script's order. */
+/* name, ref, SHA-256 of GitHub's archive. */
 static const struct {
 	const char *name, *ref, *sha;
 } SOURCES[] = {

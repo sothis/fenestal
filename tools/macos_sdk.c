@@ -3,8 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The macOS SDK the macos tree is cross-compiled against -- macos_sdk.py
- * in C.
+ * The macOS SDK the macos tree is cross-compiled against.
  *
  *     macos_sdk --fetch [HOST]   # copy it from a Mac, by ssh
  *     macos_sdk --path           # where it is, for build.sh
@@ -178,7 +177,7 @@ static void fetch(const char *host)
 		fprintf(stderr,
 				"macos_sdk: the copy says it is %s, not the pinned "
 				"%s\n",
-				v[0] ? v : "None", VERSION);
+				v[0] ? v : "nothing", VERSION);
 		exit(1);
 	}
 	fetch_rm_rf(sdk);

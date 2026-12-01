@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The API reference, made from the public headers (HEADERS) and nothing
- * else, so that what it says is what the header says -- mkapidoc.py in C.
+ * else, so that what it says is what the header says.
  *
  *     build/<tree>/<variant>/mkapidoc           -> build/api/index.html
  *     build/<tree>/<variant>/mkapidoc --quiet   -> and one line where all
@@ -174,7 +174,7 @@ static bool word_char(char c)
 		   (c >= '0' && c <= '9') || c == '_';
 }
 
-/* Python's \s, newlines included. */
+/* White space, newlines included. */
 static bool ws(char c)
 {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' ||
@@ -998,7 +998,7 @@ static bool is_doc_name(const char *s, size_t n)
 	return false;
 }
 
-/* The markings of one paragraph, as four passes in the script's order: the
+/* The markings of one paragraph, as four passes in this order: the
  * escaped text's `code` first, then **strong**, then *em*, then a link for
  * each documented fnl_/Fnl name. Each pass is leftmost, non-overlapping,
  * and scans the text the one before it left. */

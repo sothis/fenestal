@@ -6,7 +6,7 @@
  * A bare machine's Vulkan drivers, layers and glvnd EGL vendors, their
  * ELF build ids, and whether each one's debug info is where a checker
  * looks for it: the half of the harness's debug-info pass that reads the
- * machine, staged and run there rather than shipped as a Python heredoc.
+ * machine, staged and run there.
  *
  *     build-ids <file>     # the same, for one library, by hand
  *
@@ -19,7 +19,7 @@
  *
  * `have` and `miss` say whether /usr/lib/debug/.build-id/xx/rest.debug is
  * there; the harness prints what a checker lacks and fetches what is
- * missing from a debuginfod server, which needs no Python on the machine.
+ * missing from a debuginfod server.
  */
 #include <dirent.h>
 #include <glob.h>
