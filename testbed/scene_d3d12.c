@@ -38,7 +38,7 @@
 /* As in scene_vulkan.c: 36 lit wedges, two triangles each. */
 #define STAR_VERTICES (36 * 2 * 3)
 
-/* What the shaders' `Push` block holds, fed as sixteen root constants: the
+/* What the shaders' `Push` block holds, fed as twenty root constants: the
  * same bytes as scene_vulkan.c's push constant, and pinned the same way. */
 typedef struct {
 	float    size[2];

@@ -823,8 +823,9 @@ void testbed_overlay_draw(FnlApp *app, const FnlFrame *f)
 /* From the event drain in main.c. The library has already acted on whatever
  * it binds; this adds the testbed's own. */
 /* The scene's motion, echoed when it changes: F2 is the library's binding,
- * so the testbed never sees the key itself, and a harness driving to a still
- * window has nothing else to tell it the state. -1 until the first event. */
+ * which has acted by the time the key's event comes, so the state is read
+ * back and not toggled, and a harness driving to a still window has nothing
+ * else to tell it the state. -1 until the first event. */
 static _Atomic int g_motion_echo = -1;
 
 void testbed_overlay_event(FnlApp *app, const FnlEvent *ev)
@@ -852,8 +853,8 @@ void testbed_overlay_event(FnlApp *app, const FnlEvent *ev)
 		if (ev->key.pressed && !ev->key.repeat && ev->key.key == FNL_KEY_F3)
 			fnl_set_text_input(app, !fnl_is_text_input(app));
 		/* F8: the scene's motion vector, in steps of MOTION_STEP, and back
-		 * again with Shift. F2 is the library's and never reaches here, so
-		 * the vector and the scene's clock are two presses, as they are two
+		 * again with Shift. F2 is the library's and nothing here acts on it,
+		 * so the vector and the scene's clock are two presses, as they are two
 		 * calls -- and a vector under a clock that is off is a reprojection
 		 * the resolve does not read, which is why the status line names both
 		 * while TAAU is in force. */

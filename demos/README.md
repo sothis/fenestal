@@ -23,10 +23,13 @@ with, and `examples/` holds the API reference's snippets.
 Every demo is built twice: `<name>` is linked against the static library,
 and `<name>-dyn` against the shared one, which it loads from its own folder.
 
-Keys, all of them the library's own:
+Keys, the library's own but for the three `motion` and `motion2` add:
 
 | Input | Action |
 |---|---|
+| `F2` | start or stop the scene's clock; in `motion` and `motion2`, the camera's drift with it |
+| `F3` | `motion`, `motion2`: temporal antialiasing on or off |
+| `F4` | `motion`, `motion2`: the scene at half the window's size, or its own |
 | `F5` | show or hide the metrics panel: frame rate, frame cost, input latency, and the process's CPU, RAM, VRAM and GPU share |
 | `F11` | fullscreen |
 | Left click in the scene | capture the pointer; `F9` releases it |

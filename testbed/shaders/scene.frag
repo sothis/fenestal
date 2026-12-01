@@ -147,14 +147,16 @@ vec3 other_scene(vec2 p, vec2 size, float t)
 
 		/* The demo's colours, a face each, lit in the cube's own frame as
 		 * the demo lights them: the light turns with the box. */
-		vec3 face = nrm.x > 0.5  ? vec3(0.92, 0.33, 0.28)
-				  : nrm.x < -0.5 ? vec3(0.20, 0.72, 0.80)
-				  : nrm.y > 0.5  ? vec3(0.40, 0.80, 0.35)
-				  : nrm.y < -0.5 ? vec3(0.78, 0.36, 0.72)
-				  : nrm.z > 0.5  ? vec3(0.28, 0.47, 0.90)
-								 : vec3(0.95, 0.80, 0.30);
+		/* Each linearised where it is a constant, which the compiler
+		 * folds: lin() of the one chosen is three pow() a pixel. */
+		vec3 face = nrm.x > 0.5  ? lin(vec3(0.92, 0.33, 0.28))
+				  : nrm.x < -0.5 ? lin(vec3(0.20, 0.72, 0.80))
+				  : nrm.y > 0.5  ? lin(vec3(0.40, 0.80, 0.35))
+				  : nrm.y < -0.5 ? lin(vec3(0.78, 0.36, 0.72))
+				  : nrm.z > 0.5  ? lin(vec3(0.28, 0.47, 0.90))
+								 : lin(vec3(0.95, 0.80, 0.30));
 		float diff = max(dot(nrm, normalize(vec3(0.4, 0.6, 0.7))), 0.0);
-		c = lin(face) * (0.18 + 0.82 * diff);
+		c = face * (0.18 + 0.82 * diff);
 	}
 	return c;
 }

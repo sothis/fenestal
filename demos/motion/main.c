@@ -28,7 +28,8 @@
  * frame, never chosen by hand, so it cannot describe a move the picture did
  * not make, and the projection carries FnlFrame::jitter_x as a temporal
  * gather needs. F2 is the library's own binding for the scene's clock, so
- * this reads it back with fnl_scene_motion() rather than ever seeing the key.
+ * this reads it back with fnl_scene_motion() when the key's event comes: the
+ * binding has acted by then, so the state is read and not toggled.
  */
 
 #include "motion.h"
@@ -333,6 +334,10 @@ int main(void)
 				fnl_last_error());
 		return EXIT_FAILURE;
 	}
+	/* The scene's clock runs from the first frame unless told otherwise,
+	 * and the camera here starts still: stopped, so that the two are one
+	 * state from the start and the first F2 is the one that drifts. */
+	fnl_set_scene_motion(app, false);
 
 	FnlCallbacks cb;
 	memset(&cb, 0, sizeof cb);

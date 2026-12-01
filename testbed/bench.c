@@ -217,6 +217,15 @@ static struct {
 
 	/* The log, while a run's window is open. */
 	bool   logging;
+
+	/* The phase as the frame's on_record read it, and which frame that
+	 * was: on_overlay takes the same reading, so a phase the driving
+	 * thread stores between the two callbacks does not give a frame a
+	 * record row and no overlay row, or the other way about, and leave
+	 * every row after it a frame out. Render thread's. */
+	int      frame_ph;
+	uint64_t frame_ph_index;
+	bool     frame_ph_set;
 } R;
 
 static void add_reason(char *list, size_t n, const char *why)
@@ -251,6 +260,10 @@ static void bench_log(void *ud, FnlLogLevel lvl, const char *msg)
 	(void)lvl;
 	char line[2048];
 	const int n = snprintf(line, sizeof line, "%s\n", msg);
+	/* One cut short keeps its newline: without it the next line is glued
+	 * to this one, on stderr and in the record's log alike. */
+	if (n > 0 && (size_t)n >= sizeof line)
+		line[sizeof line - 2] = '\n';
 	if (n > 0)
 		fwrite(line, 1, (size_t)n < sizeof line ? (size_t)n : sizeof line - 1,
 			   stderr);
@@ -549,7 +562,10 @@ static void run_record(void *ud, FnlApp *app, const FnlFrame *f)
 		}
 	}
 	R.scene->on_record(ud, app, f);
-	if (atomic_load(&R.phase) == PH_MEASURE)
+	R.frame_ph       = atomic_load(&R.phase);
+	R.frame_ph_index = f->index;
+	R.frame_ph_set   = true;
+	if (R.frame_ph == PH_MEASURE)
 		bench_series_add(&R.r->record_ms, (bench_now() - t0) * 1e3);
 }
 
@@ -672,7 +688,10 @@ static void run_overlay(void *ud, FnlApp *app, const FnlFrame *f)
 {
 	(void)ud;
 	const double now = bench_now();
-	const int ph = atomic_load(&R.phase);
+	/* The frame's on_record's reading where it made one (R.frame_ph). */
+	const int ph = R.frame_ph_set && R.frame_ph_index == f->index
+					   ? R.frame_ph
+					   : atomic_load(&R.phase);
 	BenchResult *r = R.r;
 
 	FnlEvent ev;
