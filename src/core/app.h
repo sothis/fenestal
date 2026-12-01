@@ -1252,10 +1252,11 @@ struct Host {
 	 * spent then would rebuild the device under the window being built.
 	 * Main thread writes, every render thread reads. */
 	FnlAtomicU32 opening;
-	/* A move to another renderer is landing: decided by the render thread
-	 * (gpu_switch_owed()) and not yet published or reverted by
-	 * renderer_swap(). A window created in the interval would read the
-	 * renderer the host is leaving, so fnl_window_create() is refused until
+	/* A move to another GPU is landing: decided by the render thread
+	 * (gpu_switch_owed()) and not yet published or reverted, by
+	 * renderer_swap() or, where the renderer stays, device_recover(). A
+	 * window created in the interval would read the renderer or the device
+	 * the host is leaving, so fnl_window_create() is refused until
 	 * it clears -- the move's FNL_EVENT_GPU is the caller's cue. */
 	FnlAtomicU32 renderer_moving;
 

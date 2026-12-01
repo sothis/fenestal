@@ -60,6 +60,9 @@ promised: from 1.0, only additions within a major release.
   scene's animation clock runs from the first frame: `F2` stops and starts
   it, where before it started stopped. A window that wants a still one says
   so with `fnl_set_scene_motion(app, false)`.
+- **A second window opens after a move to another GPU** of the same renderer.
+  `fnl_window_create()` was refused from such a move on, for as long as the
+  program ran: on Linux, every move.
 - **On Windows and Wayland a window given no size opens 1280x720 pixels**, as
   on X11 and the Mac, where it opened that many points: at 150% a default
   window is two thirds as wide as it was. On every backend a default window

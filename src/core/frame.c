@@ -828,6 +828,18 @@ void app_snapshot_decline(App *a)
 	a->snap_owed = false;
 }
 
+/* A move that has landed, or given up, so a window may be created again
+ * (Host::renderer_moving). renderer_swap() says so for a move it makes; one
+ * between two GPUs of a renderer is a recovery of that renderer, and ends
+ * here. Not while a move to another kernel driver is drawn across, which a
+ * loss may be answered in the middle of: its landing is still to come. */
+static void gpu_move_over(App *a)
+{
+	if (a->gpu_switching && !a->mover_started && !a->gpu_cross_landing)
+		fnl_atomic_store_u32(&a->host->renderer_moving, 0);
+	a->gpu_switching = a->gpu_switch_back = false;
+}
+
 /* The caller's objects were built against the device that just went. Told
  * here rather than in each renderer's recover(), so none can forget; the drain
  * is for surface loss, where the queue may still be busy. Once per loss, not
@@ -867,7 +879,7 @@ static void device_recover(App *a)
 	}
 
 	if (!RENDERER(a)->lost(a)) {
-		a->gpu_switching = a->gpu_switch_back = false;
+		gpu_move_over(a);
 		app_frame_cost_reset(a);
 		if (!BACKEND(a)->invites)
 			late_slack_forget(a);
@@ -924,7 +936,7 @@ static void device_recover(App *a)
 		a->gpu_switch_back = true;
 		a->surface_lost    = true;
 	} else if (a->gpu_switching) {
-		a->gpu_switching = a->gpu_switch_back = false;
+		gpu_move_over(a);
 	}
 }
 
@@ -1058,9 +1070,9 @@ static void gpu_switch_owed(App *a)
 
 	/* From here the move is made: a window created while it lands would be
 	 * built on the renderer being left (fnl_window_create()'s guard), and
-	 * renderer_swap() clears it as it publishes or reverts. Stored before
-	 * the openers are counted again, as the driver move's is, so the two
-	 * sees are sequenced. */
+	 * renderer_swap() clears it as it publishes or reverts, gpu_move_over()
+	 * where the renderer stays. Stored before the openers are counted again,
+	 * as the driver move's is, so the two sees are sequenced. */
 	fnl_atomic_store_u32(&a->host->renderer_moving, 1);
 	if (fnl_atomic_load_u32(&a->host->opening) > 0) {
 		fnl_atomic_store_u32(&a->host->renderer_moving, 0);

@@ -41,14 +41,6 @@ wants a run on a machine, or is a choice.
 
 ### The library
 
-- **After a move between two GPUs of one renderer, `fnl_window_create()` is
-  refused for the host's life.** `gpu_switch_owed()` (frame.c) sets
-  `host->renderer_moving` for every move, and only `renderer_swap()` clears
-  it; a move within one renderer has no `renderer_next` and is a plain
-  `recover()`, so nothing does, and each window after it fails with "a move
-  to another GPU is landing". On Linux, where Vulkan is the one renderer,
-  that is every ordinary move. Clear it where `device_recover()` lands, and
-  where it gives up; a round that moves the GPU and then opens a window.
 - **Small costs, seen and not measured:** Win32's `seed_held_keys()` asks about
   some 94 keys per focus gain; Cocoa runs `update_scale()` twice for one
   backing change and `screens_named()` is O(n^2) per forced publish; KMS lists
@@ -287,9 +279,9 @@ wants a run on a machine, or is a choice.
   `FNL_MAX_FPS` (`fnl_window_create()` reads them too), `fnl_renderer()` (a
   move changes it) and `fnl_input_latency_ms()`; `app.h` at the
   `pace_at`/`late_settle` block, `late_base`, the 1.9 MB, `VeilPhase`,
-  `SCALE120_MIN` and `renderer_moving`; `backend.h`'s header and `host_open()`;
+  and `SCALE120_MIN`; `backend.h`'s header and `host_open()`;
   `renderer.h`'s cover (33 MB each) and `gpu_memory`; `frame.c` at its head,
-  at 398, 2370 and 2463; `rank.c`'s `check_missing()`; a paragraph twice in
+  at 398, 2383 and 2476; `rank.c`'s `check_missing()`; a paragraph twice in
   `drivers.c`; `controls.c`'s head; `mcp.c` 24, 412, 1074 and 1863;
   `taau.frag`'s reciprocal and its history copy; `kms_atomic.h`'s `kms_ptr()`;
   `kms_state.h` 171, 255 and 442; `kms.c` 1000, 3478 and 3872; `surface_kms.c`
@@ -621,6 +613,10 @@ do not make yet.
   one is not counted twice): the testbed's `EV scroll` echo against a hi-res
   and a notched wheel, on GNOME and weston -- whole notches in, whole notches
   out.
+- **A second window after a GPU move** (2026-12-01, not run): on Linux, where a
+  move stays on Vulkan, a window opened once the move's `FNL_EVENT_GPU` has
+  come, after a move that landed and after one that came back
+  (`device_recover()`'s way back).
 - **The opening size, and the MSVC tree's runtime** (2026-12-01, neither built
   nor run): a program that gives no size, opened on Wayland under GNOME, KWin
   and weston at 100, 150 and 200% and on Win32 at 150 and 200%, wants a content
