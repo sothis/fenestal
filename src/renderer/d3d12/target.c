@@ -306,13 +306,18 @@ FnlResult d3d_window_images(App *a)
 				return rr;
 			}
 		}
-		/* After a remake the buffers are the room's already. */
-		const bool at_room = born || flags_moved || missing;
+		/* After a remake the buffers are the room's already -- where the
+		 * room it sized itself by is this one: it asks again after the
+		 * drain, and the room moves with the clock (app_buffer_at_rest()).
+		 * The flags are the ones the swapchain was made with, which a
+		 * remake read for itself and a ResizeBuffers may not change. */
+		const bool at_room = born || ((flags_moved || missing) &&
+									  b.w == g->sc_w && b.h == g->sc_h);
 		const HRESULT hr = at_room
 							   ? S_OK
 							   : IDXGISwapChain3_ResizeBuffers(
 									 g->swapchain, D3D_BUFFERS, (UINT)b.w,
-									 (UINT)b.h, g->back_format, flags);
+									 (UINT)b.h, g->back_format, g->sc_flags);
 		if (FAILED(hr)) {
 			if (d3d_hr_lost(a, hr))
 				return fnl_fail(FNL_ERR_DEVICE_LOST, "the device was lost "
@@ -323,7 +328,11 @@ FnlResult d3d_window_images(App *a)
 				a->device_lost = true;
 			return d3d_fail(FNL_ERR_SYSTEM, "ResizeBuffers", hr);
 		}
-		g->sc_flags = flags;
+		/* sc_flags stands as the bridge recorded it. `flags` is this
+		 * look's reading of vsync and a remake made its own after the
+		 * drain: written back here, a toggle that landed between the two
+		 * would have the swapchain remembered with a tearing flag it was
+		 * not made with, and every present at interval 0 refused. */
 		/* All of them or none: a rebuild that stopped halfway would leave
 		 * back[0] and the new size in place, the next one would see
 		 * nothing to do, and a frame would clear a depth that is not

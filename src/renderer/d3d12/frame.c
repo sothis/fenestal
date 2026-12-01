@@ -1015,6 +1015,8 @@ bool d3d_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	/* Every success but the occluded one queues the frame and so releases
 	 * the object in its turn. */
 	const bool shown = SUCCEEDED(hr) && !g->occluded;
+	if (SUCCEEDED(hr))
+		g->present_failed = 0;
 	if (shown) {
 		if (a->counting)
 			shown_stamp(a, a->presents, t_present);
@@ -1035,9 +1037,20 @@ bool d3d_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	BACKEND(a)->flush(a);
 
 	if (!shown) {
-		if (FAILED(hr) && !d3d_hr_lost(a, hr))
+		if (FAILED(hr) && !d3d_hr_lost(a, hr)) {
 			fnl_log(FNL_LOG_WARN, "Present failed (0x%08lx)",
 					(unsigned long)hr);
+			/* A present refused on a live device is refused again the
+			 * next frame: after a few in a row the device is rebuilt, as
+			 * for a list that would not close, rather than a window that
+			 * shows nothing and logs a line a frame for the rest of its
+			 * life. */
+			if (++g->present_failed >= D3D_PRESENT_FAILS) {
+				g->present_failed = 0;
+				(void)d3d_wait_idle(a);
+				a->device_lost = true;
+			}
+		}
 		app_frame_take_back(a);
 	}
 	d3d_drain_messages(a);

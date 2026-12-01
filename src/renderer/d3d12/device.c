@@ -126,10 +126,10 @@ static void adapter_name(const DXGI_ADAPTER_DESC1 *d, char *out, size_t n)
  * integrated one. Only names them: whether one makes a device is what the
  * caller's own walk finds out, since a device made here for the question is
  * a second build of what the walk builds (120 ms on an NVIDIA GPU). */
-static int preference_order(struct RendererState *g, LUID *out, int max)
+static int preference_order(IDXGIFactory4 *f, LUID *out, int max)
 {
 	IDXGIFactory6 *f6 = NULL;
-	if (FAILED(IDXGIFactory4_QueryInterface(g->factory, &IID_IDXGIFactory6,
+	if (FAILED(IDXGIFactory4_QueryInterface(f, &IID_IDXGIFactory6,
 											(void **)&f6)))
 		return 0;
 	int n = 0;
@@ -149,6 +149,22 @@ static int preference_order(struct RendererState *g, LUID *out, int max)
 	}
 	IDXGIFactory6_Release(f6);
 	return n;
+}
+
+/* GpuEntry::pick_rank, the pick's own order for a ranked tie: hardware by
+ * DXGI's performance ranking, hardware DXGI cannot rank, then software --
+ * what choose_adapter() takes. One function, so the list a renderer that is
+ * not drawing gives (d3d_list_gpus()) ranks as the pick's does. */
+static int adapter_pick_rank(const LUID *order, int ranked, const LUID *id,
+							 bool soft)
+{
+	if (soft)
+		return 1;
+	for (int k = 0; k < ranked; k++)
+		if (order[k].LowPart == id->LowPart &&
+			order[k].HighPart == id->HighPart)
+			return 2 + (ranked - k);
+	return 2;
 }
 
 /* Whether `ad` makes a feature level 11_0 device: 0 for no device, 2 for one
@@ -171,6 +187,8 @@ static int d3d_list_gpus(App *a, GpuEntry *out, int max)
 	IDXGIFactory4 *f = NULL;
 	if (FAILED(CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void **)&f)))
 		return 0;
+	LUID order[GPU_LIST_MAX];
+	const int ranked = preference_order(f, order, GPU_LIST_MAX);
 	int n = 0;
 	for (UINT i = 0; n < max; i++) {
 		IDXGIAdapter1 *ad = NULL;
@@ -186,11 +204,17 @@ static int d3d_list_gpus(App *a, GpuEntry *out, int max)
 			continue;
 		}
 		if (adapter_probe(ad) == 2) {
+			const bool soft = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
 			adapter_name(&d, out[n].name, sizeof out[n].name);
-			out[n].kind     = d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE
-								  ? FNL_GPU_KIND_SOFTWARE
-								  : FNL_GPU_KIND_UNKNOWN;
+			out[n].kind     = soft ? FNL_GPU_KIND_SOFTWARE
+								   : FNL_GPU_KIND_UNKNOWN;
 			out[n].renderer = FNL_RENDERER_D3D12;
+			/* As the pick's entries have them: the ranking sorts on
+			 * `direct` ahead of a measured rate, and one left unset would
+			 * put every adapter here behind every other renderer's. */
+			out[n].direct    = true; /* its swapchain is the window's */
+			out[n].pick_rank =
+				adapter_pick_rank(order, ranked, &d.AdapterLuid, soft);
 			n++;
 		}
 		IDXGIAdapter1_Release(ad);
@@ -212,7 +236,7 @@ static FnlResult choose_adapter(App *a)
 	struct RendererState *g = D3D(a);
 	IDXGIAdapter1 *pick = NULL, *first_hw = NULL, *first_sw = NULL;
 	LUID order[GPU_LIST_MAX];
-	const int ranked = preference_order(g, order, GPU_LIST_MAX);
+	const int ranked = preference_order(g->factory, order, GPU_LIST_MAX);
 	int hw_rank      = INT_MAX;
 	int n            = 0;
 	/* The same list, for fnl_gpu_count() and the titlebar: entry i is
@@ -263,18 +287,9 @@ static FnlResult choose_adapter(App *a)
 				rank = k;
 				break;
 			}
-		/* The pick's own order, for a ranked tie (GpuEntry::pick_rank):
-		 * hardware by DXGI's performance ranking, hardware DXGI cannot
-		 * rank, then software -- what the pick below takes. */
-		if (n <= GPU_LIST_MAX) {
-			GpuEntry *e = &list[n - 1];
-			if (soft)
-				e->pick_rank = 1;
-			else if (rank != INT_MAX)
-				e->pick_rank = 2 + (ranked - rank);
-			else
-				e->pick_rank = 2;
-		}
+		if (n <= GPU_LIST_MAX)
+			list[n - 1].pick_rank =
+				adapter_pick_rank(order, ranked, &d.AdapterLuid, soft);
 		if (!soft && (!first_hw || rank < hw_rank)) {
 			D3D_RELEASE(first_hw);
 			IDXGIAdapter1_AddRef(ad);

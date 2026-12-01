@@ -34,6 +34,11 @@
  * at least, and the third keeps the queue from waiting on the display. */
 #define D3D_BUFFERS 3
 
+/* Presents refused in a row, with the device alive, before it is rebuilt:
+ * more than one, since a mode change can refuse a frame and take the next;
+ * few, since each is a frame the window does not show. Not measured. */
+#define D3D_PRESENT_FAILS 8
+
 /* The fixed descriptor slots. Render targets: the back buffers, then the
  * scene's three images; depth: the window's, then the scene's two; shader
  * resources, in the one shader-visible heap: the atlas, the scene, MLAA's
@@ -181,6 +186,9 @@ struct RendererState {
 	 * under sync interval 0 (frame.c) -- each a count the object may be
 	 * ahead by; taken back without blocking at the next wait. */
 	int frame_owed;
+	/* Presents in a row that failed with the device alive; at
+	 * D3D_PRESENT_FAILS the device is rebuilt (frame.c). */
+	int present_failed;
 	UINT sc_flags;
 	ID3D12Resource *back[D3D_BUFFERS];
 	/* The buffers' size: App::extent, or larger, the window showing their
