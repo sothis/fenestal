@@ -411,16 +411,23 @@ without.
   InvalidArgument: Unavailable cursor mode 2`, portal.c's `--record` as
   well, so the composited capture wants asking after -- a defect to
   settle, not the port's.
-  Of the build's own Python, two checkers are C's: `tools/check-layering.c`
-  (the src/ layering by hand-matched identifiers, its table and its
-  failures byte for byte check-layering.py's) and `tools/check-tables.c`
-  (the keys, events, buttons, cursors and FnlDrawState fields, its summary
-  identical), both built by every host tree (not a cross one, and not a
-  Windows host, which keeps the scripts) and run by build.sh's `checker`,
-  which prefers a built tool to its script. Still Python's: check-abidump,
-  check-version-map (the declarator and readelf parsers), mkapidoc, mkdist,
-  mkkeysyms and the SDK/toolchain fetchers build.sh and CMake call at
-  configure time.
+  Of the build's own Python, the four checkers are C's:
+  `tools/check-layering.c` (the src/ layering by hand-matched identifiers,
+  its table and failures byte for byte check-layering.py's),
+  `tools/check-tables.c` (the keys, events, buttons, cursors and
+  FnlDrawState fields, its summary identical), `tools/check-abidump.c`
+  (the headers' typedefs and macros against abidump.c's S/F/E lines: the
+  declarator reader, the FnlEvent union's dotted fields and the two
+  sorted diffs, identical on the tree and on a mutated one) and
+  `tools/check-version-map.c` (fenestal.map against the headers and, with
+  --so, readelf's dyn-syms against the map's nodes -- identical in both
+  modes and on a mutated map). All are built by every host tree (not a
+  cross one, and not a Windows host, which keeps the scripts); build.sh's
+  `checker` prefers a built tool to its script, and the shared object's
+  POST_BUILD check runs the C tool where the tree has one, the script
+  otherwise. `./build.sh linux` passes with no Python in its checks.
+  Still Python's: mkapidoc, mkdist, mkkeysyms and the SDK/toolchain
+  fetchers build.sh and CMake call at configure time.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare

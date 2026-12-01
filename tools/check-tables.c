@@ -197,8 +197,11 @@ static void enum_members(const char *header, const char *name, NameSet *out)
 		const size_t l = strlen(out->names[i]);
 		if (l >= 6 && !strcmp(out->names[i] + l - 6, "_COUNT"))
 			continue;
-		if (w != i)
-			snprintf(out->names[w], 64, "%s", out->names[i]);
+		if (w != i) {
+			char tmp[64];
+			snprintf(tmp, sizeof tmp, "%s", out->names[i]);
+			snprintf(out->names[w], 64, "%s", tmp);
+		}
 		w++;
 	}
 	out->n = w;
@@ -353,6 +356,7 @@ static bool compares(const char *text, const char *prefix, const char *field)
 static char  problems[512][512];
 static int   nproblems;
 
+__attribute__((format(printf, 1, 2)))
 static void problem(const char *fmt, ...)
 {
 	va_list ap;
@@ -380,8 +384,11 @@ int main(int argc, char **argv)
 		for (int i = 0; i < keys.n; i++) {
 			if (!strcmp(keys.names[i], "FNL_KEY_UNKNOWN"))
 				continue;
-			if (w != i)
-				snprintf(keys.names[w], 64, "%s", keys.names[i]);
+			if (w != i) {
+				char tmp[64];
+				snprintf(tmp, sizeof tmp, "%s", keys.names[i]);
+				snprintf(keys.names[w], 64, "%s", tmp);
+			}
 			w++;
 		}
 		keys.n = w;

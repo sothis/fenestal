@@ -1604,6 +1604,28 @@ embed_shader(mlaa.frag mlaa_frag_spv)
 # FNL_AA_TAAU (FnlRendererVtbl::temporal_upscale says which).
 embed_shader(taau.frag taau_frag_spv)
 
+# ---- The checkout's own checks ----------------------------------------------
+# The layering and the tables no compiler compares (tools/check-layering.c,
+# tools/check-tables.c), built for the host that runs them: build.sh runs
+# them after a build that succeeds, from build/<tree>/<variant>/, where
+# three levels up is the tree's top. A cross tree builds no host tool, and
+# a Windows host falls back to the scripts.
+if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
+    foreach(_t layering tables abidump)
+        add_executable(check_${_t} tools/check-${_t}.c)
+        set_target_properties(check_${_t} PROPERTIES OUTPUT_NAME
+                              check-${_t})
+        target_compile_options(check_${_t} PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+    endforeach()
+    # The name has a dash in both halves, where the others take an
+    # underscore in the target's.
+    add_executable(check_version_map tools/check-version-map.c)
+    set_target_properties(check_version_map PROPERTIES OUTPUT_NAME
+                          check-version-map)
+    target_compile_options(check_version_map PRIVATE ${FNL_WARNINGS}
+                           ${FNL_PREFIX_MAP})
+
 # ---- The library ----------------------------------------------------------
 # Layered: src/core names no window server and no graphics API, and
 # tools/check-layering.py is the check that it does not.
@@ -2096,21 +2118,31 @@ if(NOT MSVC)
         set_target_properties(fenestal_shared PROPERTIES
             LINK_DEPENDS ${FNL_GEN_DIR}/fenestal.map)
         # The linker applied it: every fnl_* the object exports carries the
-        # node the map puts it in (tools/check-version-map.py). ELF only, and
-        # where python3 and readelf are; a tree without them says so once.
-        find_program(_fnl_python NAMES python3 python)
-        find_program(_fnl_readelf NAMES readelf llvm-readelf)
-        if(NOT WIN32 AND NOT APPLE AND _fnl_python AND _fnl_readelf)
+        # node the map puts it in (tools/check-version-map.c, or its script
+        # where a cross or Windows host built neither). ELF only.
+        if(NOT WIN32 AND NOT APPLE AND TARGET check_version_map)
+            add_dependencies(fenestal_shared check_version_map)
             add_custom_command(TARGET fenestal_shared POST_BUILD
-                COMMAND ${_fnl_python}
-                        ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-version-map.py
+                COMMAND $<TARGET_FILE:check_version_map>
                         --so $<TARGET_FILE:fenestal_shared>
                         ${FNL_GEN_DIR}/fenestal.map
                 COMMENT "Checking the shared object's symbol versions"
                 VERBATIM)
         elseif(NOT WIN32 AND NOT APPLE)
-            message(STATUS "No python3 or readelf: the symbol versions of the "
-                           "shared object go unchecked")
+            find_program(_fnl_python NAMES python3 python)
+            find_program(_fnl_readelf NAMES readelf llvm-readelf)
+            if(_fnl_python AND _fnl_readelf)
+                add_custom_command(TARGET fenestal_shared POST_BUILD
+                    COMMAND ${_fnl_python}
+                            ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-version-map.py
+                            --so $<TARGET_FILE:fenestal_shared>
+                            ${FNL_GEN_DIR}/fenestal.map
+                    COMMENT "Checking the shared object's symbol versions"
+                    VERBATIM)
+            else()
+                message(STATUS "No check-version-map and no python3: the "
+                               "symbol versions go unchecked")
+            endif()
         endif()
     endif()
 endif()
@@ -2629,20 +2661,6 @@ if(WIN32)
 endif()
 target_compile_options(fenestal_mcp PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 
-# ---- The checkout's own checks ----------------------------------------------
-# The layering and the tables no compiler compares (tools/check-layering.c,
-# tools/check-tables.c), built for the host that runs them: build.sh runs
-# them after a build that succeeds, from build/<tree>/<variant>/, where
-# three levels up is the tree's top. A cross tree builds no host tool, and
-# a Windows host falls back to the scripts.
-if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
-    foreach(_t layering tables)
-        add_executable(check_${_t} tools/check-${_t}.c)
-        set_target_properties(check_${_t} PROPERTIES OUTPUT_NAME
-                              check-${_t})
-        target_compile_options(check_${_t} PRIVATE ${FNL_WARNINGS}
-                               ${FNL_PREFIX_MAP})
-    endforeach()
 endif()
 
 # ---- The API reference's examples -----------------------------------------
