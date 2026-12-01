@@ -554,11 +554,6 @@ do not make yet.
   out.
 - **A ranking with a direct entry that has no figure** (2026-12-01, not run):
   the measured entries come first and the window goes to one.
-- **KMS: `kms-vulkan-bare@black` with the drop handled** (2026-12-01, at
-  268f994): three rounds of three met the monitor's drop, and the move waited,
-  landed on HDMI-A-1 and held; each failed on one line, "surface lost --
-  rebuilding", said of the surface tried, which is said as a fact since
-  (`RendererState::surface_tried`). A round with that is owed.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on
   Vulkan (2026-12-01, not run): the history starts again (`frame_skip()`), and
   a swapchain made without the scaling chain leaves `present_scale` alone
