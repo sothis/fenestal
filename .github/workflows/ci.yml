@@ -87,35 +87,34 @@ jobs:
         steps:
             - name: Install packages
               run: |
-                  # The container's sources name archive.ubuntu.com, which
-                  # was unreachable from the hosted runners and from here on
-                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
-                  # images use, and carries every suite the image asks for.
-                  M=//azure.archive.ubuntu.com
-                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
-                         -e "s|//security.ubuntu.com|$M|g" \
-                         /etc/apt/sources.list \
-                         /etc/apt/sources.list.d/*.list \
-                         /etc/apt/sources.list.d/*.sources \
-                         2>/dev/null || true
-                  # apt gives up on a silent connection and never on a slow
-                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
-                  # 253 kB/s): a download is cut off and taken up again on a new
-                  # connection, three tries together long enough for that rate.
-                  # Nothing is unpacked under the clock.
-                  net() {
-                      for _ in 1 2 3; do
-                          timeout -k 10 300 apt-get "$@" && return 0
-                      done
-                      return 1
-                  }
-                  net update -q
                   # libc6-dev: the image's gcc alone leaves the C
                   # library's headers out, and the tools this job builds
                   # are the first thing to notice.
                   set -- \
                       git ca-certificates gcc libc6-dev xz-utils zstd curl
-                  net install -qy --download-only "$@"
+                  # Azure's mirror, which the hosted images use, and Ubuntu's
+                  # own by turns: a runner can be slow to one of them for as
+                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
+                  # not reachable from any on 2026-11-30. Two minutes each,
+                  # then each with no limit but the job's; what is down stays
+                  # down, without the image's hook that empties the cache at
+                  # each update, and nothing is unpacked under the clock.
+                  rm -f /etc/apt/apt.conf.d/docker-clean
+                  for t in 120:azure.archive 120:archive \
+                           0:azure.archive 0:archive; do
+                      h="${t#*:}.ubuntu.com"
+                      sed -E -i \
+                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
+                          -e "s=//security\.ubuntu\.com=//$h=g" \
+                          /etc/apt/sources.list \
+                          /etc/apt/sources.list.d/*.list \
+                          /etc/apt/sources.list.d/*.sources \
+                          2>/dev/null || true
+                      timeout -k 10 "${t%%:*}" apt-get update -q \
+                          -o APT::Update::Error-Mode=any || continue
+                      timeout -k 10 "${t%%:*}" apt-get install -qy \
+                          --download-only "$@" && break
+                  done
                   apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -170,35 +169,34 @@ jobs:
         steps:
             - name: Install packages
               run: |
-                  # The container's sources name archive.ubuntu.com, which
-                  # was unreachable from the hosted runners and from here on
-                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
-                  # images use, and carries every suite the image asks for.
-                  M=//azure.archive.ubuntu.com
-                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
-                         -e "s|//security.ubuntu.com|$M|g" \
-                         /etc/apt/sources.list \
-                         /etc/apt/sources.list.d/*.list \
-                         /etc/apt/sources.list.d/*.sources \
-                         2>/dev/null || true
-                  # apt gives up on a silent connection and never on a slow
-                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
-                  # 253 kB/s): a download is cut off and taken up again on a new
-                  # connection, three tries together long enough for that rate.
-                  # Nothing is unpacked under the clock.
-                  net() {
-                      for _ in 1 2 3; do
-                          timeout -k 10 300 apt-get "$@" && return 0
-                      done
-                      return 1
-                  }
-                  net update -q
                   set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data
-                  net install -qy --download-only "$@"
+                  # Azure's mirror, which the hosted images use, and Ubuntu's
+                  # own by turns: a runner can be slow to one of them for as
+                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
+                  # not reachable from any on 2026-11-30. Two minutes each,
+                  # then each with no limit but the job's; what is down stays
+                  # down, without the image's hook that empties the cache at
+                  # each update, and nothing is unpacked under the clock.
+                  rm -f /etc/apt/apt.conf.d/docker-clean
+                  for t in 120:azure.archive 120:archive \
+                           0:azure.archive 0:archive; do
+                      h="${t#*:}.ubuntu.com"
+                      sed -E -i \
+                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
+                          -e "s=//security\.ubuntu\.com=//$h=g" \
+                          /etc/apt/sources.list \
+                          /etc/apt/sources.list.d/*.list \
+                          /etc/apt/sources.list.d/*.sources \
+                          2>/dev/null || true
+                      timeout -k 10 "${t%%:*}" apt-get update -q \
+                          -o APT::Update::Error-Mode=any || continue
+                      timeout -k 10 "${t%%:*}" apt-get install -qy \
+                          --download-only "$@" && break
+                  done
                   apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -230,36 +228,35 @@ jobs:
             # tree is a tarball, and build.sh skips the pack silently.
             - name: Install packages
               run: |
-                  # The container's sources name archive.ubuntu.com, which
-                  # was unreachable from the hosted runners and from here on
-                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
-                  # images use, and carries every suite the image asks for.
-                  M=//azure.archive.ubuntu.com
-                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
-                         -e "s|//security.ubuntu.com|$M|g" \
-                         /etc/apt/sources.list \
-                         /etc/apt/sources.list.d/*.list \
-                         /etc/apt/sources.list.d/*.sources \
-                         2>/dev/null || true
-                  # apt gives up on a silent connection and never on a slow
-                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
-                  # 253 kB/s): a download is cut off and taken up again on a new
-                  # connection, three tries together long enough for that rate.
-                  # Nothing is unpacked under the clock.
-                  net() {
-                      for _ in 1 2 3; do
-                          timeout -k 10 300 apt-get "$@" && return 0
-                      done
-                      return 1
-                  }
-                  net update -q
                   set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       xz-utils
-                  net install -qy --download-only "$@"
+                  # Azure's mirror, which the hosted images use, and Ubuntu's
+                  # own by turns: a runner can be slow to one of them for as
+                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
+                  # not reachable from any on 2026-11-30. Two minutes each,
+                  # then each with no limit but the job's; what is down stays
+                  # down, without the image's hook that empties the cache at
+                  # each update, and nothing is unpacked under the clock.
+                  rm -f /etc/apt/apt.conf.d/docker-clean
+                  for t in 120:azure.archive 120:archive \
+                           0:azure.archive 0:archive; do
+                      h="${t#*:}.ubuntu.com"
+                      sed -E -i \
+                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
+                          -e "s=//security\.ubuntu\.com=//$h=g" \
+                          /etc/apt/sources.list \
+                          /etc/apt/sources.list.d/*.list \
+                          /etc/apt/sources.list.d/*.sources \
+                          2>/dev/null || true
+                      timeout -k 10 "${t%%:*}" apt-get update -q \
+                          -o APT::Update::Error-Mode=any || continue
+                      timeout -k 10 "${t%%:*}" apt-get install -qy \
+                          --download-only "$@" && break
+                  done
                   apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -311,36 +308,35 @@ jobs:
         steps:
             - name: Install packages
               run: |
-                  # The container's sources name archive.ubuntu.com, which
-                  # was unreachable from the hosted runners and from here on
-                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
-                  # images use, and carries every suite the image asks for.
-                  M=//azure.archive.ubuntu.com
-                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
-                         -e "s|//security.ubuntu.com|$M|g" \
-                         /etc/apt/sources.list \
-                         /etc/apt/sources.list.d/*.list \
-                         /etc/apt/sources.list.d/*.sources \
-                         2>/dev/null || true
-                  # apt gives up on a silent connection and never on a slow
-                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
-                  # 253 kB/s): a download is cut off and taken up again on a new
-                  # connection, three tries together long enough for that rate.
-                  # Nothing is unpacked under the clock.
-                  net() {
-                      for _ in 1 2 3; do
-                          timeout -k 10 300 apt-get "$@" && return 0
-                      done
-                      return 1
-                  }
-                  net update -q
                   set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils
-                  net install -qy --download-only "$@"
+                  # Azure's mirror, which the hosted images use, and Ubuntu's
+                  # own by turns: a runner can be slow to one of them for as
+                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
+                  # not reachable from any on 2026-11-30. Two minutes each,
+                  # then each with no limit but the job's; what is down stays
+                  # down, without the image's hook that empties the cache at
+                  # each update, and nothing is unpacked under the clock.
+                  rm -f /etc/apt/apt.conf.d/docker-clean
+                  for t in 120:azure.archive 120:archive \
+                           0:azure.archive 0:archive; do
+                      h="${t#*:}.ubuntu.com"
+                      sed -E -i \
+                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
+                          -e "s=//security\.ubuntu\.com=//$h=g" \
+                          /etc/apt/sources.list \
+                          /etc/apt/sources.list.d/*.list \
+                          /etc/apt/sources.list.d/*.sources \
+                          2>/dev/null || true
+                      timeout -k 10 "${t%%:*}" apt-get update -q \
+                          -o APT::Update::Error-Mode=any || continue
+                      timeout -k 10 "${t%%:*}" apt-get install -qy \
+                          --download-only "$@" && break
+                  done
                   apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -393,36 +389,35 @@ jobs:
         steps:
             - name: Install packages
               run: |
-                  # The container's sources name archive.ubuntu.com, which
-                  # was unreachable from the hosted runners and from here on
-                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
-                  # images use, and carries every suite the image asks for.
-                  M=//azure.archive.ubuntu.com
-                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
-                         -e "s|//security.ubuntu.com|$M|g" \
-                         /etc/apt/sources.list \
-                         /etc/apt/sources.list.d/*.list \
-                         /etc/apt/sources.list.d/*.sources \
-                         2>/dev/null || true
-                  # apt gives up on a silent connection and never on a slow
-                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
-                  # 253 kB/s): a download is cut off and taken up again on a new
-                  # connection, three tries together long enough for that rate.
-                  # Nothing is unpacked under the clock.
-                  net() {
-                      for _ in 1 2 3; do
-                          timeout -k 10 300 apt-get "$@" && return 0
-                      done
-                      return 1
-                  }
-                  net update -q
                   set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       xz-utils zstd curl zip binutils-mingw-w64-x86-64
-                  net install -qy --download-only "$@"
+                  # Azure's mirror, which the hosted images use, and Ubuntu's
+                  # own by turns: a runner can be slow to one of them for as
+                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
+                  # not reachable from any on 2026-11-30. Two minutes each,
+                  # then each with no limit but the job's; what is down stays
+                  # down, without the image's hook that empties the cache at
+                  # each update, and nothing is unpacked under the clock.
+                  rm -f /etc/apt/apt.conf.d/docker-clean
+                  for t in 120:azure.archive 120:archive \
+                           0:azure.archive 0:archive; do
+                      h="${t#*:}.ubuntu.com"
+                      sed -E -i \
+                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
+                          -e "s=//security\.ubuntu\.com=//$h=g" \
+                          /etc/apt/sources.list \
+                          /etc/apt/sources.list.d/*.list \
+                          /etc/apt/sources.list.d/*.sources \
+                          2>/dev/null || true
+                      timeout -k 10 "${t%%:*}" apt-get update -q \
+                          -o APT::Update::Error-Mode=any || continue
+                      timeout -k 10 "${t%%:*}" apt-get install -qy \
+                          --download-only "$@" && break
+                  done
                   apt-get install -qy "$@"
             # mingw-w64's Ubuntu packaging is built for msvcrt, and the tree
             # links the Universal CRT. llvm-mingw's UCRT release is the cross
@@ -494,36 +489,35 @@ jobs:
         steps:
             - name: Install packages
               run: |
-                  # The container's sources name archive.ubuntu.com, which
-                  # was unreachable from the hosted runners and from here on
-                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
-                  # images use, and carries every suite the image asks for.
-                  M=//azure.archive.ubuntu.com
-                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
-                         -e "s|//security.ubuntu.com|$M|g" \
-                         /etc/apt/sources.list \
-                         /etc/apt/sources.list.d/*.list \
-                         /etc/apt/sources.list.d/*.sources \
-                         2>/dev/null || true
-                  # apt gives up on a silent connection and never on a slow
-                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
-                  # 253 kB/s): a download is cut off and taken up again on a new
-                  # connection, three tries together long enough for that rate.
-                  # Nothing is unpacked under the clock.
-                  net() {
-                      for _ in 1 2 3; do
-                          timeout -k 10 300 apt-get "$@" && return 0
-                      done
-                      return 1
-                  }
-                  net update -q
                   set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       clang-21 lld-21 llvm-21 zstd zip
-                  net install -qy --download-only "$@"
+                  # Azure's mirror, which the hosted images use, and Ubuntu's
+                  # own by turns: a runner can be slow to one of them for as
+                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
+                  # not reachable from any on 2026-11-30. Two minutes each,
+                  # then each with no limit but the job's; what is down stays
+                  # down, without the image's hook that empties the cache at
+                  # each update, and nothing is unpacked under the clock.
+                  rm -f /etc/apt/apt.conf.d/docker-clean
+                  for t in 120:azure.archive 120:archive \
+                           0:azure.archive 0:archive; do
+                      h="${t#*:}.ubuntu.com"
+                      sed -E -i \
+                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
+                          -e "s=//security\.ubuntu\.com=//$h=g" \
+                          /etc/apt/sources.list \
+                          /etc/apt/sources.list.d/*.list \
+                          /etc/apt/sources.list.d/*.sources \
+                          2>/dev/null || true
+                      timeout -k 10 "${t%%:*}" apt-get update -q \
+                          -o APT::Update::Error-Mode=any || continue
+                      timeout -k 10 "${t%%:*}" apt-get install -qy \
+                          --download-only "$@" && break
+                  done
                   apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -582,36 +576,35 @@ jobs:
         steps:
             - name: Install packages
               run: |
-                  # The container's sources name archive.ubuntu.com, which
-                  # was unreachable from the hosted runners and from here on
-                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
-                  # images use, and carries every suite the image asks for.
-                  M=//azure.archive.ubuntu.com
-                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
-                         -e "s|//security.ubuntu.com|$M|g" \
-                         /etc/apt/sources.list \
-                         /etc/apt/sources.list.d/*.list \
-                         /etc/apt/sources.list.d/*.sources \
-                         2>/dev/null || true
-                  # apt gives up on a silent connection and never on a slow
-                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
-                  # 253 kB/s): a download is cut off and taken up again on a new
-                  # connection, three tries together long enough for that rate.
-                  # Nothing is unpacked under the clock.
-                  net() {
-                      for _ in 1 2 3; do
-                          timeout -k 10 300 apt-get "$@" && return 0
-                      done
-                      return 1
-                  }
-                  net update -q
                   set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       clang-21 lld-21 llvm-21 xz-utils zstd
-                  net install -qy --download-only "$@"
+                  # Azure's mirror, which the hosted images use, and Ubuntu's
+                  # own by turns: a runner can be slow to one of them for as
+                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
+                  # not reachable from any on 2026-11-30. Two minutes each,
+                  # then each with no limit but the job's; what is down stays
+                  # down, without the image's hook that empties the cache at
+                  # each update, and nothing is unpacked under the clock.
+                  rm -f /etc/apt/apt.conf.d/docker-clean
+                  for t in 120:azure.archive 120:archive \
+                           0:azure.archive 0:archive; do
+                      h="${t#*:}.ubuntu.com"
+                      sed -E -i \
+                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
+                          -e "s=//security\.ubuntu\.com=//$h=g" \
+                          /etc/apt/sources.list \
+                          /etc/apt/sources.list.d/*.list \
+                          /etc/apt/sources.list.d/*.sources \
+                          2>/dev/null || true
+                      timeout -k 10 "${t%%:*}" apt-get update -q \
+                          -o APT::Update::Error-Mode=any || continue
+                      timeout -k 10 "${t%%:*}" apt-get install -qy \
+                          --download-only "$@" && break
+                  done
                   apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -683,29 +676,6 @@ jobs:
         steps:
             - name: Install packages
               run: |
-                  # The container's sources name archive.ubuntu.com, which
-                  # was unreachable from the hosted runners and from here on
-                  # 2026-11-30; Azure's mirror is what the hosted Ubuntu
-                  # images use, and carries every suite the image asks for.
-                  M=//azure.archive.ubuntu.com
-                  sed -i -e "s|//archive.ubuntu.com|$M|g" \
-                         -e "s|//security.ubuntu.com|$M|g" \
-                         /etc/apt/sources.list \
-                         /etc/apt/sources.list.d/*.list \
-                         /etc/apt/sources.list.d/*.sources \
-                         2>/dev/null || true
-                  # apt gives up on a silent connection and never on a slow
-                  # one, which cost a job 13 minutes on 2026-12-01 (200 MB at
-                  # 253 kB/s): a download is cut off and taken up again on a new
-                  # connection, three tries together long enough for that rate.
-                  # Nothing is unpacked under the clock.
-                  net() {
-                      for _ in 1 2 3; do
-                          timeout -k 10 300 apt-get "$@" && return 0
-                      done
-                      return 1
-                  }
-                  net update -q
                   set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
@@ -714,7 +684,29 @@ jobs:
                       xz-utils zstd clang-21 curl binutils-mingw-w64-x86-64 \
                       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
                       lld-21 llvm-21
-                  net install -qy --download-only "$@"
+                  # Azure's mirror, which the hosted images use, and Ubuntu's
+                  # own by turns: a runner can be slow to one of them for as
+                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
+                  # not reachable from any on 2026-11-30. Two minutes each,
+                  # then each with no limit but the job's; what is down stays
+                  # down, without the image's hook that empties the cache at
+                  # each update, and nothing is unpacked under the clock.
+                  rm -f /etc/apt/apt.conf.d/docker-clean
+                  for t in 120:azure.archive 120:archive \
+                           0:azure.archive 0:archive; do
+                      h="${t#*:}.ubuntu.com"
+                      sed -E -i \
+                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
+                          -e "s=//security\.ubuntu\.com=//$h=g" \
+                          /etc/apt/sources.list \
+                          /etc/apt/sources.list.d/*.list \
+                          /etc/apt/sources.list.d/*.sources \
+                          2>/dev/null || true
+                      timeout -k 10 "${t%%:*}" apt-get update -q \
+                          -o APT::Update::Error-Mode=any || continue
+                      timeout -k 10 "${t%%:*}" apt-get install -qy \
+                          --download-only "$@" && break
+                  done
                   apt-get install -qy "$@"
             # The win64 checker trees need the same UCRT compiler the win64
             # job builds the release tree with; see that job's step.
