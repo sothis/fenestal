@@ -158,25 +158,23 @@ have_freebsd_x() {
 }
 
 # The sysroot the FreeBSD tree links against from a Linux host, fetched
-# once by tools/freebsd_sysroot.py -- base.txz and the ports' headers and
+# once by tools/freebsd_sysroot.c -- base.txz and the ports' headers and
 # .pc files. --path's fetch is the Mac SDK's: a machine without one gets
 # it, and one with no way to get it says so instead of building.
 find_freebsd_sysroot() {
-    command -v python3 >/dev/null 2>&1 || return 1
-    [ -f tools/freebsd_sysroot.py ] || return 1
-    python3 tools/freebsd_sysroot.py --path 2>/dev/null || return 1
+    have_fetchtool freebsd_sysroot || return 1
+    fetchtool freebsd_sysroot --path 2>/dev/null || return 1
 }
 
 have_msvc() {
     command -v cl >/dev/null 2>&1 || command -v cl.exe >/dev/null 2>&1
 }
 
-# The MSVC CRT and the Windows SDK, splatted once by tools/msvc_sdk.py:
+# The MSVC CRT and the Windows SDK, splatted once by tools/msvc_sdk.c:
 # what clang-cl needs of Visual Studio on a machine that has none.
 find_msvc_sdk() {
-    command -v python3 >/dev/null 2>&1 || return 1
-    [ -f tools/msvc_sdk.py ] || return 1
-    python3 tools/msvc_sdk.py --path 2>/dev/null || return 1
+    have_fetchtool msvc_sdk || return 1
+    fetchtool msvc_sdk --path 2>/dev/null || return 1
 }
 
 # Whether the MSVC tree can be built at all here: by cl on Windows, and
@@ -349,15 +347,14 @@ have_llvm_tool() {
 }
 
 # Whether the macOS tree can be built here: Apple's SDK, copied once from a
-# Mac by tools/macos_sdk.py, and the tools its toolchain files name -- the
+# Mac by tools/macos_sdk.c, and the tools its toolchain files name -- the
 # compiler and the C++ driver it derives, the six LLVM tools it probes, and
 # ld64.lld, which its -fuse-ld=lld has clang drive for a Mach-O target. The
 # configure refuses with a line naming what is missing; the sweep asks the
 # same things first, so a host without them skips it with a line
 # instead of failing after the ones before it built.
 have_macos() {
-    command -v python3 >/dev/null 2>&1 || return 1
-    python3 tools/macos_sdk.py --path >/dev/null 2>&1 || return 1
+    fetchtool macos_sdk --path >/dev/null 2>&1 || return 1
     _c="${FNL_CLANG:-clang-21}"
     command -v "$_c" >/dev/null 2>&1 || return 1
     # The C++ driver, as the toolchain's regex derives it: clang-N ->
@@ -495,6 +492,31 @@ layering() {
     # The API reference, build/api/index.html, made from the headers; it
     # fails on a function with no comment, no thread tag or no caller.
     checker mkapidoc --quiet
+}
+
+# ---- the fetch tools --------------------------------------------------------
+# dxc, the MSVC SDK, the FreeBSD and macOS SDKs and MoltenVK: a built tool
+# from one of the host's trees first, else the script, as the checkers and
+# the packer are found. A configure-time question (--path) and a fetch
+# (--fetch, --into) both go through them.
+fetchtool() {
+    ft_name="$1"
+    shift
+    for b in build/*/release/"$ft_name" build/*/gc/"$ft_name" \
+             build/"$ft_name"; do
+        if [ -x "$b" ]; then
+            "$b" "$@"
+            return $?
+        fi
+    done
+    python3 tools/"$ft_name.py" "$@"
+}
+
+have_fetchtool() {
+    for b in build/*/release/"$1" build/*/gc/"$1" build/"$1"; do
+        [ -x "$b" ] && return 0
+    done
+    command -v python3 >/dev/null 2>&1 && [ -f tools/"$1.py" ]
 }
 
 # ---- the source zip --------------------------------------------------------
@@ -788,7 +810,7 @@ fi
 
 # The macOS tree is one directory of universal binaries: the two
 # one-architecture slices are built into build/macos-x86_64 and
-# build/macos-arm64, and tools/macos_universal.py joins their libraries and
+# build/macos-arm64, and tools/macos_universal.c joins their libraries and
 # programs with lipo into build/macos. One slice is one architecture, since
 # the archive is made from one module of bitcode (DESIGN *Cross-compiling
 # for macOS*), so the slices are configures of their own. The flags after
@@ -816,7 +838,7 @@ if [ "$TARGET" = macos ] && [ -z "${FNL_MACOS_SLICE:-}" ]; then
     printf '\n==> macos %s arm64 slice\n' "$VARIANT"
     FNL_NO_DIST=1 FNL_MACOS_SLICE=arm64 "$SELF" macos "$VARIANT" "$@"
     printf '\n==> macos %s joined\n' "$VARIANT"
-    FNL_LIPO=$LIPO python3 tools/macos_universal.py \
+    FNL_LIPO=$LIPO fetchtool macos_universal \
         --variant "$VARIANT" \
         --x86 "build/macos-x86_64/$VARIANT" \
         --arm "build/macos-arm64/$VARIANT" --out "$DIR"
@@ -946,7 +968,7 @@ win64)
             UCRT=$(cygpath -w "$UCRT")
         fi
         if want_d3d12 "$@"; then
-            DXC=${FNL_DXC:-$(python3 tools/dxc.py --path)}
+            DXC=${FNL_DXC:-$(fetchtool dxc --path)}
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
         if ucrt_is_clang; then
@@ -977,10 +999,10 @@ win64)
         ensure_bake
         HOST_GEN="$BAKE_GEN"
         # Direct3D 12's shaders are DXIL, which Microsoft's dxc compiles
-        # and signs; tools/dxc.py fetches the pinned release once, for a
+        # and signs; tools/dxc.c fetches the pinned release once, for a
         # set that has the renderer.
         if want_d3d12 "$@"; then
-            DXC=${FNL_DXC:-$(python3 tools/dxc.py --path)}
+            DXC=${FNL_DXC:-$(fetchtool dxc --path)}
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
         if ucrt_is_clang; then
@@ -1006,7 +1028,7 @@ win64-msvc)
             exit 1
         fi
         if want_d3d12 "$@"; then
-            DXC=${FNL_DXC:-$(python3 tools/dxc.py --path)}
+            DXC=${FNL_DXC:-$(fetchtool dxc --path)}
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
         set -- -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
@@ -1028,7 +1050,7 @@ win64-msvc)
         ensure_bake
         HOST_GEN="$BAKE_GEN"
         if want_d3d12 "$@"; then
-            DXC=${FNL_DXC:-$(python3 tools/dxc.py --path)}
+            DXC=${FNL_DXC:-$(fetchtool dxc --path)}
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
         set -- -DCMAKE_TOOLCHAIN_FILE=cmake/windows-msvc-x86_64.cmake \
@@ -1079,12 +1101,12 @@ freebsd)
     fi ;;
 macos)
     # The same bake as the Windows trees, for the same reason, and Apple's
-    # SDK, copied once from a Mac (tools/macos_sdk.py). One toolchain file
+    # SDK, copied once from a Mac (tools/macos_sdk.c). One toolchain file
     # for each processor, the arm64 one the x86-64 one included; the slice
     # the re-entry named says which, x86-64 when none did.
     ensure_bake
     HOST_GEN="$BAKE_GEN"
-    SDK=$(python3 tools/macos_sdk.py --path)
+    SDK=$(fetchtool macos_sdk --path)
     TOOLCHAIN=cmake/macos-x86_64.cmake
     if [ "${FNL_MACOS_SLICE:-x86_64}" = arm64 ]; then
         TOOLCHAIN=cmake/macos-arm64.cmake
@@ -1156,10 +1178,10 @@ JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || JOBS=
 [ -n "$JOBS" ] || JOBS=2
 cmake --build "$DIR" -j "$JOBS"
 # MoltenVK beside the macOS programs, which is what Vulkan is on a Mac
-# (tools/moltenvk.py). A fetch that fails fails the build, as a pack that
+# (tools/moltenvk.c). A fetch that fails fails the build, as a pack that
 # fails does.
 if [ "$TARGET" = macos ]; then
-    python3 tools/moltenvk.py --into "$DIR"
+    fetchtool moltenvk --into "$DIR"
 fi
 layering
 dist

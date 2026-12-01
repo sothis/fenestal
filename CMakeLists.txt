@@ -356,7 +356,7 @@ endmacro()
 #
 # Cross-compiling there is no Vulkan to find: on Windows the loader ships as
 # vulkan-1.dll with the driver, on a Mac Vulkan is MoltenVK, shipped beside
-# the program (tools/moltenvk.py), on ARM Linux the loader is the Pi's own,
+# the program (tools/moltenvk.c), on ARM Linux the loader is the Pi's own,
 # and no sysroot has a library to link it by. Both halves are made here.
 #
 #   the headers  are the host's, symlinked into a staging directory. A plain
@@ -495,7 +495,7 @@ elseif(CMAKE_CROSSCOMPILING)
             INTERFACE_INCLUDE_DIRECTORIES ${_vkstage})
     else()
         # Mach-O's names carry a leading underscore. MoltenVK is linked
-        # directly, with no loader between (tools/moltenvk.py says why), and
+        # directly, with no loader between (tools/moltenvk.c says why), and
         # found beside the program (@rpath, set to the program's own
         # directory), where build.sh puts it, or in an app bundle's
         # Frameworks, where an application's dylibs go.
@@ -731,15 +731,16 @@ set(FNL_MSL_FLAGS --msl --msl-version 20100 --flip-vert-y
     --msl-decoration-binding CACHE INTERNAL
     "spirv-cross's flags for a shader the Metal renderer's conventions take")
 # Direct3D 12 loads DXIL, compiled from the translation by Microsoft's dxc
-# for Linux, whose validator signs it (tools/dxc.py fetches it, pinned, and
+# for Linux, whose validator signs it (tools/dxc.c fetches it, pinned, and
 # build.sh names it here). A tool the build runs, like glslangValidator, and
 # never linked. DESIGN *One shader source*.
 if(d3d12 IN_LIST FNL_RENDERERS)
-    set(FNL_DXC "" CACHE FILEPATH "Microsoft's dxc: tools/dxc.py --path")
+    set(FNL_DXC "" CACHE FILEPATH "Microsoft's dxc: dxc --path")
     if(NOT FNL_DXC OR NOT EXISTS ${FNL_DXC})
         message(FATAL_ERROR "the Direct3D 12 renderer draws with DXIL that "
                             "dxc compiles, and FNL_DXC names no dxc: "
-                            "-DFNL_DXC=$(python3 tools/dxc.py --path)")
+                            "-DFNL_DXC=$(build/*/release/dxc --path, or "
+                            "python3 tools/dxc.py --path)")
     endif()
     file(MAKE_DIRECTORY ${FNL_GEN_DIR}/dxil)
 endif()
@@ -1643,6 +1644,26 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
         target_compile_options(mkdist PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
     endif()
+    # The fetch tools: the pinned downloads and archives of the cross
+    # trees, built where they run, with each one's script for a host that
+    # builds none. The two JSON readers are tools/drive's.
+    add_executable(dxc tools/dxc.c tools/fetchlib.c)
+    add_executable(msvc_sdk tools/msvc_sdk.c tools/fetchlib.c)
+    add_executable(macos_sdk tools/macos_sdk.c tools/fetchlib.c)
+    add_executable(moltenvk tools/moltenvk.c tools/fetchlib.c)
+    add_executable(macos_universal tools/macos_universal.c tools/fetchlib.c)
+    add_executable(freebsd_sysroot tools/freebsd_sysroot.c tools/fetchlib.c
+                   tools/fetchjson.c tools/drive/json.c)
+    add_executable(vulkan_macos tools/vulkan_macos.c tools/fetchlib.c
+                   tools/fetchjson.c tools/drive/json.c)
+    foreach(_t freebsd_sysroot vulkan_macos)
+        target_include_directories(${_t} PRIVATE tools/drive)
+    endforeach()
+    foreach(_t dxc msvc_sdk macos_sdk moltenvk macos_universal
+             freebsd_sysroot vulkan_macos)
+        target_compile_options(${_t} PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+    endforeach()
 endif()
 
 # ---- The library ----------------------------------------------------------

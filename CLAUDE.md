@@ -180,7 +180,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   cl.exe natively on Windows with Ninja and the Visual Studio environment
   set, and from Linux by **clang-cl**, `lld-link`, `llvm-lib`, `llvm-rc`
   and `llvm-mt`, against the CRT and the Windows SDK that
-  `tools/msvc_sdk.py --fetch` splats once through xwin
+  `tools/msvc_sdk.c --fetch` splats once through xwin
   (`~/.local/state/fenestal/msvc-sdk/`, pinned by SHA-256). It takes
   `release` and `gc`. MSVC has no assembler for the `.incbin` stubs
   (C arrays instead), no relocatable link and no objcopy, so
@@ -199,7 +199,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   and the macOS tree two, each building both slices. A sweep builds the
   ones its host has.
 - **The macOS tree is cross-compiled here**, by clang-21 and `ld64.lld`
-  (`lld-21`) against Apple's SDK, which `tools/macos_sdk.py --fetch` copies once
+  (`lld-21`) against Apple's SDK, which `tools/macos_sdk.c --fetch` copies once
   from the Mac (schenker's stick, `ssh schenker-mac`) into
   `~/.local/state/fenestal/macos-sdk/`; it takes the shared bake as the
   Windows tree does and takes `release` and `gc`, the Debug tree there
@@ -207,20 +207,20 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   and `src/renderer/metal/` are **Objective-C under ARC**; the archive's one
   object is made from the library's bitcode (`llvm-link`, `opt`'s internalize),
   since `ld64.lld` has no `-r`. MoltenVK goes beside the programs
-  (`tools/moltenvk.py`), where the library opens it and hands it to the
+  (`tools/moltenvk.c`), where the library opens it and hands it to the
   examples' Vulkan scenes. DESIGN *Cross-compiling for macOS*, *macOS*.
   **One target builds both processors' slices** -- `build/macos-x86_64` and
   `build/macos-arm64`, one architecture each since the archive is one module
   of bitcode, the arm64 toolchain file the x86-64 one included with
   `FNL_MACOS_ARCH` set -- and joins every library and program with `lipo`
-  into `build/macos/<variant>` (`tools/macos_universal.py`). That joined tree
+  into `build/macos/<variant>` (`tools/macos_universal.c`). That joined tree
   is the one the harness drives on the one Intel Mac here, whose x86-64 slice
   it runs, and CI packs it as app bundles (`.github/stage.sh`).
 - **FreeBSD is native on that system and cross-compiled from this one**,
   with the base system's clang either way -- natively, and here by
   clang-21 told the target by its triple plus `ld.lld`
   (`cmake/freebsd-x86_64.cmake`) against a sysroot
-  `tools/freebsd_sysroot.py --fetch` unpacks once from the 15.1 release's
+  `tools/freebsd_sysroot.c --fetch` unpacks once from the 15.1 release's
   `base.txz` and its own package repository, both pinned by SHA-256
   (`~/.local/state/fenestal/freebsd-sysroot/`). It has Wayland, X11 and
   KMS and Vulkan. libdrm's headers are made to the `drm/`
@@ -286,7 +286,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   The Win32 environments have a Direct3D 12 twin, the same `win64` tree
   told `FNL_RENDERER=d3d12`: `win64-vulkan-native` and
   `win64-d3d12-native`. Its shaders are DXIL from Microsoft's `dxc`
-  (`tools/dxc.py`, pinned, which `build.sh` names as `FNL_DXC`).
+  (`tools/dxc.c`, pinned, which `build.sh` names as `FNL_DXC`).
 - **And on a Windows laptop with a GPU of its own, over ssh.**
   `win64-vulkan-native` is a Windows desktop asked by an agent
   (`tools/drive/native_driver.py`): the same agent, which there also sends

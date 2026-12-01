@@ -64,8 +64,8 @@ Requires CMake ≥ 3.18, a C11 compiler, and:
 | `libdrm` (FreeBSD) | the KMS backend's DRM headers; FreeBSD names them under `libdrm/`, and the build makes the `drm/` spelling Linux's sources use |
 | a UCRT mingw-w64 | the Windows cross build: MSYS2's UCRT64 or llvm-mingw's UCRT release. Ubuntu's is msvcrt's and is refused, as is a configure that names one |
 | MSVC 19.27+, the Windows SDK and Ninja | the MSVC tree on Windows (`win64-msvc`), built natively by cl.exe |
-| `clang-21`, `lld-21`, `llvm-rc`/`llvm-mt` and the MSVC CRT and Windows SDK | the same tree cross-compiled here by clang-cl, the SDK splatted once by `tools/msvc_sdk.py` (*Cross-compiling the MSVC tree*) |
-| a FreeBSD sysroot | the FreeBSD tree cross-compiled here: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.py` (*Cross-compiling for FreeBSD*); on FreeBSD itself, its own base system |
+| `clang-21`, `lld-21`, `llvm-rc`/`llvm-mt` and the MSVC CRT and Windows SDK | the same tree cross-compiled here by clang-cl, the SDK splatted once by `tools/msvc_sdk.c` (*Cross-compiling the MSVC tree*) |
+| a FreeBSD sysroot | the FreeBSD tree cross-compiled here: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c` (*Cross-compiling for FreeBSD*); on FreeBSD itself, its own base system |
 
 ```sh
 ./build.sh                        # every tree this host can build
@@ -352,8 +352,8 @@ compiler as the clang trees' in Microsoft's front end, and `lld-link`,
 `llvm-lib`, `llvm-rc` and `llvm-mt` answer for link.exe, lib.exe, rc.exe
 and mt.exe; what is Microsoft's alone is the CRT and the Windows SDK, which
 are not redistributable in any other form than their own installer's.
-`tools/msvc_sdk.py` reads Microsoft's manifest through xwin -- pinned by its
-archive's SHA-256, as `tools/dxc.py` pins dxc -- and splats the two under
+`tools/msvc_sdk.c` reads Microsoft's manifest through xwin -- pinned by its
+archive's SHA-256, as `tools/dxc.c` pins dxc -- and splats the two under
 `~/.local/state/fenestal/msvc-sdk/splat`, in the layout cl.exe installs
 them in: `crt/` and `sdk/`, each with its `include/` and `lib/x64/`. The
 debug CRT is not redistributable and so is not in it: this tree links the
@@ -401,7 +401,7 @@ trees use, and the linker LLVM's Mach-O one, `ld64.lld`
 (`cmake/macos-x86_64.cmake`); nothing of Apple's toolchain is used but its
 SDK -- the headers and the `.tbd` text stubs of the system's libraries and
 frameworks, no code -- which only a Mac's Command Line Tools install, so
-`tools/macos_sdk.py` copies one, pinned by its version, from the machine the
+`tools/macos_sdk.c` copies one, pinned by its version, from the machine the
 programs run on and keeps it under `~/.local/state/fenestal`. Building on
 the Mac instead was the alternative: it would put a sweep at the mercy of
 which system schenker happens to be booted into, and leave `glslangValidator`,
@@ -419,7 +419,7 @@ here, with no such Mac at hand. One slice is one architecture, because the
 archive is made from one module of bitcode, so `./build.sh macos` builds
 both -- into `build/macos-x86_64/<variant>` and
 `build/macos-arm64/<variant>` -- and joins every library and program with
-`lipo` into `build/macos/<variant>` (`tools/macos_universal.py`): the
+`lipo` into `build/macos/<variant>` (`tools/macos_universal.c`): the
 archive's one object is joined and the archive remade where lipo cannot
 fatten an archive directly, and MoltenVK, already universal, is copied.
 `build/macos` is the tree the harness drives on the one Intel Mac here,
@@ -454,7 +454,7 @@ Three things differ from the Windows cross build:
   as an extension; the stub silences the extension warning for itself only.
 - **Vulkan.** A Mac has none of its own. The library opens MoltenVK from
   beside the program (`@executable_path`), where `build.sh` puts the pinned
-  release (`tools/moltenvk.py`), and hands its `vkGetInstanceProcAddr` to
+  release (`tools/moltenvk.c`), and hands its `vkGetInstanceProcAddr` to
   the examples' Vulkan scenes (`FnlVulkanGpu`); a caller that links it
   instead has a `.tbd` of `libMoltenVK.dylib` synthesised from the sources'
   `vk*` names as the Windows import library is, found at `@rpath`, the
@@ -479,7 +479,7 @@ place of the toolchain file's `_INIT` flags, which are what choose lld
 
 A checker round there has Khronos' loader and validation layer in front
 of MoltenVK. Nobody ships them for an Intel Mac, so
-`tools/vulkan_macos.py --build` builds both here, by the macos tree's
+`tools/vulkan_macos.c --build` builds both here, by the macos tree's
 toolchain, from one Vulkan SDK release's sources pinned by their SHA-256
 (1.4.363.0), into the state directory, where they survive `rm -rf
 build`; the layer cross-builds whole (2026-11-01).
@@ -550,7 +550,7 @@ what it makes. The compiler is `clang-21` told the target by its triple
 objcopy LLVM's, as the native tree's is: base's elftoolchain one takes no
 `--keep-global-symbols`. What neither a Linux machine nor a distribution
 has is the base system the tree links against and the ports whose headers
-and `.pc` files it reads, so `tools/freebsd_sysroot.py` fetches both once
+and `.pc` files it reads, so `tools/freebsd_sysroot.c` fetches both once
 from the release's own distribution servers -- `base.txz` for 15.1, and the
 packages `wayland`, `libxcb`, `libdrm`, and
 `vulkan-headers` with every dependency -- pinned by SHA-256 all the way
@@ -749,7 +749,7 @@ shader cache. An offline `.metallib` was the alternative, and only full
 Xcode has Metal's offline compiler -- a 12 GB install behind an Apple ID, on
 the Mac, for a build that is otherwise this machine's. HLSL is translated
 for shader model 6.0 (`FNL_HLSL_MODEL`) and compiled to DXIL by
-Microsoft's `dxc` for Linux (`tools/dxc.py`, one release pinned by
+Microsoft's `dxc` for Linux (`tools/dxc.c`, one release pinned by
 SHA-256, fetched once; `build.sh` names it with `FNL_DXC`), into
 `generated/dxil/<stem>.<stage>.h` as a byte array. Direct3D
 12 loads only DXIL a validator has signed, outside developer mode, and the
@@ -1963,7 +1963,7 @@ cmake/linux-aarch64.cmake     the ARM Linux cross toolchain
 tools/bin2c.c                 a blob as a C array, for MSVC's stubs
 tools/check-crt.cmake         the import-table check that the mingw tree
                               imports the UCRT and not msvcrt.dll
-tools/macos_universal.py      joins the two macOS slices with lipo
+tools/macos_universal.c      joins the two macOS slices with lipo
 CMakeLists.txt the build of one tree
 build.sh       the build as one command: every tree, or one target and variant
 run_all.sh     the release testbed twice at once, with the same options:

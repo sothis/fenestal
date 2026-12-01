@@ -412,7 +412,9 @@ static void wr(const JVal *v, int indent, int level, Str *out)
 		str_adds(out, "null");
 		return;
 	}
-	char pad[64], inner[96];
+	/* 256 levels at four spaces each: deeper documents are not written
+	 * by this tree, and a short pad is one column's lie. */
+	char pad[1024], inner[1024];
 	pad_of(pad, sizeof pad, indent, level);
 	pad_of(inner, sizeof inner, indent, level + 1);
 	switch (v->kind) {
