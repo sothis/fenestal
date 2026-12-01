@@ -1819,9 +1819,10 @@ sum. Warm open 230 to 129 ms, shutdown 166 to 100 ms; the cold open 275 to 157.
 swapchain's destroy put a frame of the backend's own on the output
 (`kms_scanout_take()`), so that the plane would not be left showing a
 framebuffer about to be removed -- and `kms_window_close()` restored the
-console's own CRTC a few milliseconds later, over it. At a window's teardown
-that take-back is now skipped where the console's saved CRTC is a framebuffer
-and a mode of its own (`crtc_restorable()`), which is 32 ms of dumb buffers,
+console's own CRTC a few milliseconds later, over it. At the last window's
+teardown, where the console's saved CRTC is a framebuffer and a mode of its own
+(`crtc_restorable()`), the console is now what the output is given there
+(`crtcs_restore()`), and the frame is not made, which is 32 ms of dumb buffers,
 their clearing and a blocking commit; a dark output keeps it. What is left of
 the exit is the driver's: `vkDestroySwapchainKHR` 33 ms on Mesa's display WSI,
 `vkDestroySurfaceKHR` 12, the console's restore one vblank (17), and the
@@ -4129,7 +4130,8 @@ it — for as long as the offer stands.
   CR passes either way, as the other backends pass the owner's text, which
   there is LF by convention and is not rewritten.
 - **Cocoa** is the general `NSPasteboard`, synchronous likewise, and **KMS** has
-  no other program to share with: a paste is the string that window offered.
+  no other program to share with: a paste is the string a window of this one
+  offered last.
 
 Driven against another program -- `xclip`, or the agent on the laptops and the
 Mac -- in both directions, in every environment that has one. A 640 kB paste,
@@ -6908,9 +6910,10 @@ Xorg and weston (1950, 1625);
 thinkpad, on LVDS-1 at 1366x768, lavapipe alone on KMS, Xorg and weston.
 
 With a ranking the list is sorted by the figures for the window's display
-in `gpu_merge()` (`app_rank_sort()`), the copied entries after every direct
-one, measured or not, and in each of the two the measured first and the rest
-in the list's own order after them, one renderer's in its pick's; each row of
+in `gpu_merge()` (`app_rank_sort()`), the measured entries first, the copied
+of them after every direct one, and the rest after them all in the same two and
+the list's own order, one renderer's in its pick's -- an entry with no figure,
+one that would not draw among them, is nothing to put the window on; each row of
 the GPU box says its figure; a move to another display sorts it again, and
 puts the window on that display's first entry -- where FNL_GPU_RANK is unset, or
 a calibration has just ended there: under `keep`, which is for a run
@@ -10097,10 +10100,11 @@ that CRTC -- only a mode equal to the one set makes the set a plane update and
 not a mode set, and the driver's pick of the selection's size may differ from
 the backend's in its timings. Taken so, the connector stays bound to its CRTC,
 which is the state Mesa's next swapchain handles (`kms_output_off()` says what
-an unbound one does). The exit is the exception: where the open found a
-framebuffer and a mode on that CRTC the output is not taken
-(`crtc_restorable()`, *Opening a window*), and the driver removes a framebuffer
-still shown before the console is set back. The backend's own pair is held to
+an unbound one does). At the last window's exit, where the open found a
+framebuffer and a mode on that CRTC, the console is set back in that frame's
+place (`crtc_restorable()`, *Opening a window*), ahead of the driver's removal,
+and asked for again at the window's close, which finds it done unless the driver
+has flipped a frame since (not yet run). The backend's own pair is held to
 the same rule: a change of size makes the new pair first and frees the old once
 the new is on the plane (`scan_old`), and at the last window's close every CRTC
 the open found lit is set back to what it showed then (`crtcs_save()`,
@@ -10350,8 +10354,9 @@ failed. The round takes it from the difference (`section_drawn()`): against a
 picture with the pointer at neither spot, the box of the one it is at has 40
 pixels changed or more and the other's fewer than 12.
 
-**The clipboard is the window's own**: there is no other program to share
-one with, so a paste answers with what the window last copied.
+**The clipboard is the program's own**: there is no other to share one with,
+so a paste answers with what a window of it last copied, until that window
+closes (`clip_owner`).
 
 **On the thinkpad it is the copy.** Its Ironlake graphics no Vulkan
 driver covers, and lavapipe (Mesa 25.0.7) answers `vkGetDrmDisplayEXT`

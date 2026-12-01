@@ -2650,9 +2650,10 @@ static void x11_frame_request(App *a)
 	if (!p->present_opcode)
 		return;
 	/* A swapchain made again numbers its presents from 1, and the frames still
-	 * queued belong to the one it replaced: Mesa drops the presents in its
-	 * queue with the swapchain it retires, so no completion is coming for any
-	 * of them, and keeping them would collide with the new chain's numbers --
+	 * queued belong to the one it replaced. Mesa drops the presents it had not
+	 * sent with the swapchain it retires, and no completion comes for those;
+	 * one it had sent may still complete, and which were is not known here.
+	 * Keeping them would collide with the new chain's numbers --
 	 * the new chain's first present would take the old chain's first entry,
 	 * leaving its own queued for ever and the frame that answers a size never
 	 * answered. Discarded here, before the new chain's first number is taken;

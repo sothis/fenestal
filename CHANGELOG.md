@@ -63,6 +63,12 @@ promised: from 1.0, only additions within a major release.
 - **A second window opens after a move to another GPU** of the same renderer.
   `fnl_window_create()` was refused from such a move on, for as long as the
   program ran: on Linux, every move.
+- **On KMS a paste is what any window of the program copied last**, where it
+  was what the window that asked for it had.
+- **The GPU list's entries with no figure come after every measured one**, and
+  a window that names its renderer opens on that renderer's best entry.
+- **The notice of the fonts' authors no longer says what an earlier copy of it
+  said.**
 - **`FNL_EVENT_IMAGE_LOST` is no longer lost to a full event queue**: one
   dropped in a gap comes after `FNL_EVENT_LOST`, as a clipboard's answer does.
 - **TAAU on Vulkan starts its accumulation again after a turn that drew

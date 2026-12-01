@@ -2606,7 +2606,7 @@ FNL_API void fnl_set_text_rect_pt(FnlApp *app, int x, int y, int w,
  * fnl_clipboard_set() puts a copy of the string on the desktop's clipboard.
  * False only for no window, no memory or a NULL string. On a bare display
  * (KMS) there is no other program to share one with, and a paste is what
- * this window copied last.
+ * a window of this program copied last.
  *
  * Reading is a request and an answer, because on Wayland and X11 the text
  * is in another program and has to be asked for:

@@ -592,6 +592,20 @@ static void crtcs_restore(struct BackendState *p)
 	for (int i = 0; i < hs->saved_count; i++) {
 		const KmsCrtcSaved *s    = &hs->saved[i];
 		const bool shown         = s->fb_id && s->mode_valid;
+		/* Back already: the display path gives the console back ahead of its
+		 * swapchain (kms_scanout_take()), and this is asked again at the
+		 * window's close, for a frame the driver flipped after that. The
+		 * second time alone: a CRTC the open found may show the console and
+		 * be off (kms_output_off()), which the first sets on. */
+		struct drm_mode_crtc now = { .crtc_id = s->crtc_id };
+		if (shown && p->console_given &&
+			drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_GETCRTC, &now) == 0 &&
+			now.mode_valid && now.fb_id == s->fb_id &&
+			memcmp(&now.mode, &s->mode, sizeof s->mode) == 0) {
+			if (s->crtc_id == lit)
+				lit = 0;
+			continue;
+		}
 		if (hs->atomic) {
 			/* Atomic where the card has it: the console's mode and frame on
 			 * its CRTC, or the CRTC off. A failure falls through to the
@@ -3673,7 +3687,20 @@ static void scan_fill(struct BackendState *p, int back,
 	fnl_mutex_unlock(&a->lock);
 }
 
-/* [render] The output taken back before the driver's swapchain on it goes
+/* Whether `a`'s close gives the console back: the last window's, and only one
+ * that joined the host -- a CRTC restored while another window still shows on
+ * the card would take that window's output with it. */
+static bool gives_console_back(const App *a)
+{
+	bool joined = false;
+	for (const App *w = a->host->windows; w && !joined; w = w->next)
+		joined = w == a;
+	return joined && app_backend_host((App *)a) &&
+		   fnl_atomic_load_u32(&a->host->window_count) == 1;
+}
+
+/* [render, or main at teardown] The output taken back before the driver's
+ * swapchain on it goes
  * (VkBridge::scanout_take): a frame of the backend's own -- the last one
  * the move read back, else black (scan_fill()) -- on the CRTC the driver
  * set and at the mode it set, so that the swapchain's framebuffers are on
@@ -3699,19 +3726,22 @@ void kms_scanout_take(App *a)
 		fnl_mutex_unlock(&p->host->crtc_lock);
 		return;
 	}
-	/* At the window's teardown this is spent for nothing: kms_window_close()
-	 * restores the console's own CRTC a moment later, and the frame taken
-	 * here would be on the screen for those milliseconds only -- 32 ms of
-	 * dumb buffers, their clearing and a blocking commit, measured. Kept
-	 * where the console had no framebuffer of its own at open (a dark
-	 * output), since the plane must then be left showing something of ours
-	 * rather than a framebuffer this program is about to remove. */
-	if (a->tearing_down && crtc_restorable(p, on.crtc_id)) {
+	flip_wait(a, FLIP_WAIT_MS);
+	flip_give_up(a);
+	/* At the last window's teardown the console's own frame and mode are what
+	 * the output gets, here rather than at kms_window_close(): either way the
+	 * driver's framebuffer is on no plane when its swapchain goes, and a frame
+	 * of the backend's own would be 32 ms of dumb buffers, their clearing and
+	 * a blocking commit for a picture nobody sees. Not where the console had
+	 * no framebuffer at open (a dark output), which wants one of ours. */
+	if (a->tearing_down && crtc_restorable(p, on.crtc_id) &&
+		gives_console_back(a)) {
+		crtcs_restore(p);
+		p->console_given = true;
+		events_drain(a);
 		fnl_mutex_unlock(&p->host->crtc_lock);
 		return;
 	}
-	flip_wait(a, FLIP_WAIT_MS);
-	flip_give_up(a);
 	scan_retire(p, &on.mode, false);
 	const uint32_t fourcc = scan_fourcc(a);
 	if (!p->scan.map[0] && (!scan_make(p, &p->scan, &on.mode, 0, fourcc) ||
@@ -4539,6 +4569,8 @@ static void kms_window_close(App *a)
 	}
 	if (fnl_atomic_load_ptr(&p->host->display_owner) == a)
 		fnl_atomic_store_ptr(&p->host->display_owner, NULL);
+	if (p->host->clip_owner == a)
+		p->host->clip_owner = NULL;
 	/* A move to another output asked for by this window goes with it: the
 	 * rescan would otherwise give its address to a later window. */
 	if (p->host->away_owed_app == a) {
@@ -4555,11 +4587,7 @@ static void kms_window_close(App *a)
 		fnl_mutex_lock(&p->host->crtc_lock);
 		flip_wait(a, FLIP_WAIT_MS);
 		flip_give_up(a);
-		/* Only the last window gives the console back, and only one that
-		 * joined the host: a CRTC restored while another window still shows
-		 * on the card would take that window's output with it. */
-		if (joined && app_backend_host(a) &&
-			fnl_atomic_load_u32(&a->host->window_count) == 1)
+		if (gives_console_back(a))
 			crtcs_restore(p);
 		scan_release(p, &p->scan_old);
 		scan_release(p, &p->scan);
@@ -4907,16 +4935,20 @@ static void kms_release(App *a)
 	app_reticle_publish(a);
 }
 
-/* There is no other program to share a clipboard with, so it is this
- * window's own: a paste is what was copied here last, or no text. */
+/* There is no other program to share a clipboard with, so it is this one's: a
+ * paste is what a window of it copied last, or no text, and a window that
+ * closes takes what it copied with it, as a Wayland client's does. */
 static void kms_clipboard_set(App *a)
 {
-	(void)a;
+	app_backend_host(a)->clip_owner = a;
 }
 
 static void kms_clipboard_request(App *a)
 {
-	app_clipboard_deliver(a, a->clip_out, a->clip_out ? a->clip_out_len : 0);
+	const App *from = app_backend_host(a)->clip_owner;
+	const bool text = from && from->clip_out;
+	app_clipboard_deliver(a, text ? from->clip_out : NULL,
+						  text ? from->clip_out_len : 0);
 }
 
 static void kms_apply_size_bounds(App *a)

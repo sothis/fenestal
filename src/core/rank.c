@@ -537,7 +537,8 @@ static bool makeable(const App *a, const char *id, bool offered,
 	return true;
 }
 
-/* The k-th best entry known that this run can make, from 1, on the
+/* The k-th best entry known that this run can make -- of the named renderer's
+ * alone, where one is named -- from 1, on the
  * display the window opened on as order_figure() orders them, into `out`;
  * false where there are fewer with a figure. */
 static bool ranked_id(App *a, const char *display, int k, char *out,
@@ -553,6 +554,10 @@ static bool ranked_id(App *a, const char *display, int k, char *out,
 		for (int j = 0; j < n && !dup; j++)
 			dup = strcmp(seen[j], a->rank[i].id) == 0;
 		if (dup || !makeable(a, a->rank[i].id, offered, &g))
+			continue;
+		const size_t key = strcspn(a->rank[i].id, "|");
+		if (a->renderer_named != FNL_RENDERER_DEFAULT &&
+			renderer_of_key(a->rank[i].id, key) != a->renderer_named)
 			continue;
 		const double f = order_figure(a, display, a->rank[i].id);
 		if (!(f > 0.0))
@@ -708,7 +713,10 @@ void app_gpu_entry_id(const App *a, const GpuEntry *e, char *out, size_t size)
 				 app_gpu_short(cut, sizeof cut, e->name));
 }
 
-/* Whether `before` belongs after `e` in the ranked list. A GPU whose frames
+/* Whether `before` belongs after `e` in the ranked list. An entry with no
+ * figure -- never measured, or one that would not draw -- goes after every one
+ * that has one: the window is put on the first entry, and there is none to put
+ * it on ahead of what is known. Of the measured, a GPU whose frames
  * reach the window without a copy goes ahead of one whose frames are copied
  * onto the output, however fast the second measures: on KMS a GPU that cannot
  * take the window's display draws offscreen and hands every frame to another
@@ -721,6 +729,8 @@ void app_gpu_entry_id(const App *a, const GpuEntry *e, char *out, size_t size)
  * a calibration comes back to it. */
 static bool rank_after(const GpuEntry *before, const GpuEntry *e)
 {
+	if ((before->fps > 0.0f) != (e->fps > 0.0f))
+		return !(before->fps > 0.0f);
 	if (before->direct != e->direct)
 		return !before->direct;
 	if (before->fps != e->fps)

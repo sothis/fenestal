@@ -1299,6 +1299,18 @@ FnlResult renderer_check_choice(const FnlInitDesc *d)
 	return renderer_candidates(d, cand, &n, &named);
 }
 
+/* The renderer named, where one is, ahead of the choice that refuses: the
+ * ranking reads it to open on that renderer's entries alone. */
+static void renderer_named_set(App *a, const FnlInitDesc *d)
+{
+	const FnlRendererVtbl *cand[RENDERER_COUNT];
+	size_t n;
+	const char *named;
+	a->renderer_named = FNL_RENDERER_DEFAULT;
+	if (renderer_candidates(d, cand, &n, &named) == FNL_OK && named)
+		a->renderer_named = cand[0]->api;
+}
+
 /* The size the backend configured, adopted before anything is built
  * that depends on it. */
 static void adopt_size(App *a)
@@ -3517,6 +3529,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	 * renderer then finds on it. */
 	app_gpu_drivers_start(a);
 	/* Before the pick, which a ranking may take an index from. */
+	renderer_named_set(a, &d);
 	app_rank_start(a);
 
 	rc = renderer_choose_and_build(a, &d);
@@ -3844,7 +3857,10 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	BACKEND(a)->update_scale(a);
 	/* The host's ranking, read and opened on (rank.c's app_rank_start():
 	 * rank_read_only makes it RANK_KEEP). Before the build, which takes the
-	 * GPU from what open_on() named. */
+	 * GPU from what open_on() named. The host's renderer is the one it may
+	 * name a GPU of. */
+	a->renderer_named =
+		((const FnlRendererVtbl *)fnl_atomic_load_ptr(&h->renderer))->api;
 	app_rank_start(a);
 	const FnlInitDesc no_desc = { 0 };
 	if ((rc = renderer_choose_and_build(a, &no_desc)) < 0)

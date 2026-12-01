@@ -240,18 +240,9 @@ wants a run on a machine, or is a choice.
 - **X11: the present ordinals start again at 1 with each swapchain**, and
   `x11_present_event()` matches by number alone, so a late completion of the
   retired chain's first frame can be taken for the new one's: the sync value
-  or the display hold goes a present early. Not seen; two comments there say
-  opposite things about it.
-- **KMS: the exit on the display path removes a framebuffer still shown.**
-  `destroy_swapchain()` runs before `kms_window_close()`'s `crtcs_restore()`,
-  and the scan-out is not taken first where `crtc_restorable()`; amdgpu
-  answered that with a `remove_fb` WARNING before. The CRTCs restored ahead of
-  the renderer, or a console round on black that shows the log clean.
-- **The GPU list, small:** an unmeasured direct entry sorts above a measured
-  copied one, and the ranking's move then goes nowhere; a start with a renderer
-  named does not narrow `ranked_id()` to it, which costs a move.
-- **Small:** a KMS window's paste does not see another window's copy, where
-  Wayland's does.
+  or the display hold goes a present early. Not seen: which of the retired
+  chain's presents were sent is not known, and a completion names no chain.
+  `FNL_X11_PRESENT_LOG=1` through a resize drag would show one.
 
 ### The testbed, its benchmark and the demos
 
@@ -281,10 +272,7 @@ wants a run on a machine, or is a choice.
   mkdist's manifest, then `./build.sh linux gc`, runs the stale release binary
   and passes; a pin moved in `dxc.c` hands CMake the old compiler; and
   `./build.sh linux asan` on a clean checkout says no checker was built. The
-  tree's own first, and none older than its source. And `have_msvc_x` and
-  `have_freebsd_x` ask `--path`, which fetches: a bare sweep on a machine
-  without the SDK or the sysroot downloads both with the output thrown
-  away, where CLAUDE.md says it skips them with a line (`--status` asks).
+  tree's own first, and none older than its source.
 - **A Windows host cannot fetch dxc, and is not told so.** `dxc.c` is a Linux
   host's tool and says a Windows build names its own by `FNL_DXC`; `build.sh`
   asks `fetchtool dxc` there all the same, which compiles `dxc.c` against a
@@ -314,11 +302,6 @@ wants a run on a machine, or is a choice.
   `round`, `pace`, `bench`, `status`, `power` and the rest of `tools/drive`, the
   source checks, the fetch tools and the probes are built by a consumer's
   `make`, and their target names are the consumer's to collide with.
-- **A bare sweep stops, rather than skips, on a missing tool of a target it
-  took for buildable**: `clang-21` or `llvm-objcopy` for FreeBSD, binutils' PE
-  `ld` and `objcopy` beside llvm-mingw, and LLVM's `lld-link`, `llvm-lib`,
-  `llvm-rc` and `llvm-mt` for win64-msvc, none of which `have_freebsd_x`,
-  `have_ucrt` or `have_msvc_x` asks for.
 
 ## The MCP port and the harness in C
 
@@ -569,6 +552,14 @@ do not make yet.
   one is not counted twice): the testbed's `EV scroll` echo against a hi-res
   and a notched wheel, on GNOME and weston -- whole notches in, whole notches
   out.
+- **The KMS exit, two windows' clipboard, and a ranking with a gap in it**
+  (2026-12-01, not run): a console round on black that closes on the display
+  path, its kernel log clean of `remove_fb`; a copy in one window pasted in
+  another, on KMS; and a ranking with a direct entry that has no figure.
+- **TAAU across an acquire that returns nothing, and an X11 resize drag** on
+  Vulkan (2026-12-01, not run): the history starts again (`frame_skip()`), and
+  a swapchain made without the scaling chain leaves `present_scale` alone
+  (`scale_check()`).
 - **A second window after a GPU move** (2026-12-01, not run): on Linux, where a
   move stays on Vulkan, a window opened once the move's `FNL_EVENT_GPU` has
   come, after a move that landed and after one that came back

@@ -229,6 +229,9 @@ struct BackendHostState {
 	App    *focus;
 	double  gx, gy;
 
+	/* [main] The window whose App::clip_out a paste is, or NULL. */
+	App    *clip_owner;
+
 	/* The window the Vulkan display path has taken an output for, or NULL:
 	 * the direct-scanout display is one window's at a time, since a second
 	 * acquire of a display on the one descriptor is Mesa's to get wrong (it
@@ -439,6 +442,9 @@ struct BackendState {
 	KmsScan      scan_parked[KMS_PARKED];
 	int          scan_front;
 	bool         scan_set_owed, flip_pending, scan_failed;
+	/* The console was given back already, ahead of the swapchain
+	 * (kms_scanout_take()). */
+	bool         console_given;
 	/* When scan_failed last gave up, and whether the refusal was already
 	 * said: a retry after KMS_SCAN_RETRY_S is made silently, and the line is
 	 * said again only once a frame has reached the output since. */

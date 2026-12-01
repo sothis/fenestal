@@ -166,10 +166,15 @@ have_freebsd() {
 }
 
 # Whether this host can build the FreeBSD tree at all: on the system
-# itself, or from Linux with a sysroot.
+# itself, or from Linux with a sysroot and the tools its toolchain file
+# names. `--status` and not `--path`, which fetches: a sweep downloads
+# nothing for a target it would otherwise skip.
 have_freebsd_x() {
     have_freebsd && return 0
-    find_freebsd_sysroot >/dev/null 2>&1
+    command -v "${FNL_CLANG:-clang-21}" >/dev/null 2>&1 || return 1
+    have_tool ld.lld ld.lld-21 || return 1
+    find_llvm_objcopy >/dev/null 2>&1 || return 1
+    fetchtool freebsd_sysroot --status >/dev/null 2>&1
 }
 
 # The sysroot the FreeBSD tree links against from a Linux host, fetched
@@ -191,11 +196,21 @@ find_msvc_sdk() {
 }
 
 # Whether the MSVC tree can be built at all here: by cl on Windows, and
-# from Linux by clang-cl, which wants a clang and that SDK.
+# from Linux by clang-cl, by the name the toolchain file derives from clang's,
+# with the LLVM tools it names and that SDK, there already (--status).
 have_msvc_x() {
     have_msvc && return 0
-    find_clang >/dev/null 2>&1 || return 1
-    find_msvc_sdk >/dev/null 2>&1
+    _c="${FNL_CLANG:-clang-21}"
+    case $_c in
+    *clang-[0-9]*) _cl="${_c%clang-*}clang-cl-${_c##*clang-}" ;;
+    *clang) _cl="${_c%clang}clang-cl" ;;
+    *) return 1 ;;
+    esac
+    command -v "$_cl" >/dev/null 2>&1 || return 1
+    for _t in lld-link llvm-lib llvm-rc llvm-mt llvm-dlltool; do
+        have_tool "$_t-21" "$_t" || return 1
+    done
+    fetchtool msvc_sdk --status >/dev/null 2>&1
 }
 
 # The mingw tree links the Universal CRT, not msvcrt.dll: a compiler built
@@ -256,6 +271,12 @@ say_mingw_prefix() {
 
 have_ucrt() {
     find_ucrt_gcc >/dev/null 2>&1
+}
+
+# And what llvm-mingw's clang wants beside it (need_mingw_binutils).
+have_ucrt_tools() {
+    ucrt_is_clang || return 0
+    find_mingw_ld >/dev/null 2>&1 && find_mingw_objcopy >/dev/null 2>&1
 }
 
 # Whether the configure will have Direct3D 12 in its renderers: Windows' set
@@ -695,18 +716,24 @@ if [ -n "$SWEEP" ]; then
             have_ucrt || {
                 printf '\n==> win64 skipped: no UCRT mingw-w64'
                 printf ' compiler (FNL_MINGW_PREFIX)\n'
+                continue; }
+            have_ucrt_tools || {
+                printf '\n==> win64 skipped: no PE ld and objcopy of'
+                printf ' binutils beside llvm-mingw\n'
                 continue; } ;;
         win64-msvc)
             have_msvc_x || {
-                printf '\n==> win64-msvc skipped: no cl, and no MSVC SDK'
-                printf ' for clang-cl (tools/msvc_sdk.c --fetch)\n'
+                printf '\n==> win64-msvc skipped: no cl, and no clang-cl'
+                printf ' with its LLVM tools and the MSVC SDK'
+                printf ' (tools/msvc_sdk.c --fetch)\n'
                 continue; } ;;
         freebsd)
             # Native where it is the host, and cross-compiled from a Linux
             # one, which is what the sysroot and clang are for.
             have_freebsd || have_freebsd_x || {
-                printf '\n==> freebsd skipped: not a FreeBSD host and no'
-                printf ' sysroot (tools/freebsd_sysroot.c --fetch)\n'
+                printf '\n==> freebsd skipped: not a FreeBSD host, and no'
+                printf ' clang, lld, llvm-objcopy and sysroot'
+                printf ' (tools/freebsd_sysroot.c --fetch)\n'
                 continue; } ;;
         macos)
             have_macos || {
