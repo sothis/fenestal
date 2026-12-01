@@ -215,9 +215,9 @@ bool keymap_rules_resolve(const char *rules, size_t len, const KeymapNames *n,
 						  char *keycodes, size_t keycodes_size,
 						  char *symbols, size_t symbols_size);
 
-/* Where the data is: XKB_CONFIG_ROOT, else /usr/share/X11/xkb, else
- * /usr/share/xkeyboard-config-2, the first with a symbols directory; NULL
- * with none. */
+/* Where the data is: XKB_CONFIG_ROOT as given, else the first of
+ * /usr/share/X11/xkb, /usr/share/xkeyboard-config-2 and the same two under
+ * /usr/local (FreeBSD's ports) with a symbols directory; NULL with none. */
 const char *keymap_data_root(void);
 
 /* The keymap for those names from the files under `root`, or under

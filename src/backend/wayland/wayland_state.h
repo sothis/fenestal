@@ -65,6 +65,7 @@ typedef struct {
 	uint32_t global; /* its name in the registry */
 	int scale;
 	int mode_w, mode_h;       /* current mode, in physical pixels */
+	bool turned;              /* a quarter turn: the room is h by w */
 	unsigned int refresh_mhz; /* and its rate; 0 where not said */
 	char name[64];            /* connector, e.g. HDMI-1 */
 	char model[64];           /* make and model from wl_output.geometry */

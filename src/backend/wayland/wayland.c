@@ -137,18 +137,19 @@ static void refresh_size_bounds(App *a)
 			int os      = p->preferred_scale120 > 0 ? p->preferred_scale120
 						  : cur->scale > 0          ? cur->scale * 120
 													: 120;
-			a->out_w_pt = cur->mode_w * 120 / os;
-			a->out_h_pt = cur->mode_h * 120 / os;
+			/* The mode is the panel's, before the output's transform:
+			 * a monitor turned a quarter has its room the other way up.
+			 * The mode published for the ranking stays the panel's. */
+			const int mw = cur->turned ? cur->mode_h : cur->mode_w;
+			const int mh = cur->turned ? cur->mode_w : cur->mode_h;
+			a->out_w_pt  = mw * 120 / os;
+			a->out_h_pt  = mh * 120 / os;
 		}
 	}
 	/* Here and not from a pointer event: none of what moves these is one. */
 	app_publish_output(a, NULL, a->out_w_pt, a->out_h_pt);
 }
 
-/* Follow the highest-scale output the surface is on, so a window straddling
- * two stays sharp on either. On none at all -- minimized, another workspace
- * -- the last choice stands, which saves two swapchain rebuilds on the way
- * back. */
 /* Whether this surface has entered that output and not left it. */
 static bool wl_on_output(const struct BackendState *p, struct wl_output *o)
 {
@@ -177,6 +178,10 @@ static void wl_output_drop(struct BackendState *p, struct wl_output *o)
 	}
 }
 
+/* Follow the highest-scale output the surface is on, so a window straddling
+ * two stays sharp on either. On none at all -- minimized, another workspace
+ * -- the last choice stands, which saves two swapchain rebuilds on the way
+ * back. */
 static void pick_current_output(App *a)
 {
 	/* Nothing to publish until the window exists: an output's events arrive
@@ -363,8 +368,10 @@ static void output_geometry(void *data, struct wl_output *o, int32_t x,
 	(void)pw;
 	(void)ph;
 	(void)sub;
-	(void)transform;
 	WlOutput *oi = output_info_for(hs_of(data), o);
+	/* The odd transforms are the quarter turns, flipped or not. */
+	if (oi)
+		oi->turned = (transform & 1) != 0;
 	if (oi && (make || model))
 		snprintf(oi->model, sizeof oi->model, "%s%s%s", make ? make : "",
 				 make && model ? " " : "", model ? model : "");
@@ -1084,11 +1091,6 @@ static void pointer_update(App *a)
 	cursor_update(a, z, edge);
 }
 
-/* Decide the shape again where the pointer already is. Only over the window
- * the pointer is in: the cursor is one seat's, and a window asking for another
- * shape while the pointer is elsewhere would wear it over the one it is in.
- * Elsewhere no enter serial is in force to send it under, and ptr_enter()
- * decides afresh. */
 /* The MCP port asks (FNL_MCP_WARP=1) for the pointer to be put at a point of
  * the window: a request the compositor may honour -- when the pointer is in
  * the window, under the enter's serial, and the point is in the surface --
@@ -1110,6 +1112,11 @@ static void wl_pointer_warp(App *a, double x_pt, double y_pt)
 	wl_display_flush(hs->display);
 }
 
+/* Decide the shape again where the pointer already is. Only over the window
+ * the pointer is in: the cursor is one seat's, and a window asking for another
+ * shape while the pointer is elsewhere would wear it over the one it is in.
+ * Elsewhere no enter serial is in force to send it under, and ptr_enter()
+ * decides afresh. */
 static void wl_cursor_changed(App *a)
 {
 	struct BackendHostState *hs = app_backend_host(a);
@@ -1755,7 +1762,10 @@ static void clip_write(int fd, const char *s, size_t n)
 		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			const int ms     = loop_wait_ms(deadline, -1.0);
 			struct pollfd pf = { .fd = fd, .events = POLLOUT };
-			if (ms > 0 && poll(&pf, 1, ms) > 0)
+			/* A signal is no more the end of the copy here than in
+			 * the write: the deadline still bounds it. */
+			const int got = ms > 0 ? poll(&pf, 1, ms) : 0;
+			if (got > 0 || (got < 0 && errno == EINTR))
 				continue;
 		}
 		break;
@@ -3091,9 +3101,12 @@ static void wl_pump(App *a, int timeout_ms)
 	/* prepare_read refuses while the queue holds events, and dispatch_pending
 	 * stops draining once the display has latched an error: return without
 	 * arming a read, and let the caller's error check end the loop. */
-	while (wl_display_prepare_read(d) != 0)
+	bool dispatched = false;
+	while (wl_display_prepare_read(d) != 0) {
 		if (wl_display_dispatch_pending(d) < 0)
 			return;
+		dispatched = true;
+	}
 	display_watch_out(hs, wl_display_flush(d) < 0 && errno == EAGAIN);
 
 	/* For ever, unless a paste's owner owes its next piece, a held key is
@@ -3104,6 +3117,13 @@ static void wl_pump(App *a, int timeout_ms)
 		hs->clip_fd >= 0 ? hs->clip.deadline : -1.0, repeat_at);
 	if (timeout_ms >= 0 && (wait_ms < 0 || timeout_ms < wait_ms))
 		wait_ms = timeout_ms;
+	/* Events another thread's read left in this queue -- the driver's
+	 * window-system code reads the socket on the render thread -- were
+	 * dispatched above, and the turn is theirs: it looks at the socket
+	 * and returns, where a wait would hold a close among them, which
+	 * wakes nobody from this thread, for whatever arrives next. */
+	if (dispatched)
+		wait_ms = 0;
 	LoopEvent evs[4];
 	int n = loop_wait(&hs->loop, evs, 4, wait_ms);
 
@@ -3747,7 +3767,6 @@ const FnlBackendVtbl fnl_backend_wayland = {
 	.invites = true,
 	/* xdg_toplevel.set_fullscreen names an output; nothing else does. */
 	.outputs_fullscreen_only = true,
-	/* Not split yet: one open() makes the display and its window together. */
 	/* The process's: the one wl_display and its globals, the seat and its
 	 * devices, the event loop; a window is a surface and its xdg objects on
 	 * them. */

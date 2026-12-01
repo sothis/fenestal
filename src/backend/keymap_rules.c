@@ -740,9 +740,10 @@ bool keymap_load_names(Keymap *km, const KeymapNames *n, const char *root,
 		root = keymap_data_root();
 	if (!root) {
 		snprintf(detail, detail_len, "no xkeyboard-config data: "
-				 "XKB_CONFIG_ROOT is unset and neither /usr/share/X11/xkb "
-				 "nor /usr/share/xkeyboard-config-2 has a symbols directory "
-				 "(Debian's xkb-data, Arch's xkeyboard-config)");
+				 "XKB_CONFIG_ROOT is unset and neither X11/xkb nor "
+				 "xkeyboard-config-2 under /usr/share or /usr/local/share "
+				 "has a symbols directory (Debian's xkb-data, Arch's "
+				 "xkeyboard-config)");
 		return false;
 	}
 
