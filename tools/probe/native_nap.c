@@ -267,8 +267,12 @@ static bool held_sections(const char *host, int *found)
 	return true;
 }
 
-/* After the wake: whether the window is there, and the screens. */
-static void look(const char *host, const char *image, const char *root)
+/* After the wake: whether the window is there, and the screens. The log
+ * is read beside it: a fresh agent's start has been seen to cost the very
+ * window it is asked about, and the frame lines are what the testbed
+ * itself says it was doing. */
+static void look(const char *host, const char *image, const char *root,
+				 const char *tb_log)
 {
 	/* The last input there is nap's, not a hand's. */
 	setenv("FNL_DRIVE_NATIVE_BUSY", "0", 1);
@@ -282,6 +286,20 @@ static void look(const char *host, const char *image, const char *root)
 	long pid = 0;
 	const bool there = agent_find(a, image, "Fenestal", 5.0, &pid);
 	say("the window is %s", there ? "there" : "gone");
+	if (!there && tb_log && *tb_log) {
+		char cmd[1400];
+		snprintf(cmd, sizeof cmd, "type \"%s\"", tb_log);
+		Str out = { 0 };
+		if (ssh_text(host, cmd, &out)) {
+			char  *lines[1024];
+			char   empty[1] = "";
+			const int n =
+				lines_of(out.p ? out.p : empty, lines, 1024);
+			if (n > 0)
+				say("  and its log ends: %s", lines[n - 1]);
+		}
+		str_free(&out);
+	}
 	/* The scales, as the agent writes them: every monitor together. */
 	char remote[600], local_bmp[1200], local_png[1200], dir[1100];
 	snprintf(remote, sizeof remote, "C:\\fenestal\\drive\\nap-testbed.bmp");
@@ -460,7 +478,10 @@ int main(int argc, char **argv)
 			return 1;
 		}
 		long wpid = 0;
-		if (!agent_find(desk, image, "Fenestal", 20.0, &wpid)) {
+		/* A minute: a freshly copied binary's first launch waits on the
+		 * machine's own scan of it, which after a boot has been seen to
+		 * take 20 s more than the copy. */
+		if (!agent_find(desk, image, "Fenestal", 60.0, &wpid)) {
 			char *kill_names[] = { image };
 			(void)agent_kill(desk, kill_names, 1);
 			fprintf(stderr, "%s opened no window on %s\n", image, host);
@@ -598,11 +619,11 @@ int main(int argc, char **argv)
 	}
 	if (over_set) {
 		if (testbed)
-			look(host, image, root);
+			look(host, image, root, tb_log);
 		return 0;
 	}
 	say("nap said nothing to end on in %.0f s", seconds + hold + 300.0);
 	if (testbed)
-		look(host, image, root);
+		look(host, image, root, tb_log);
 	return 1;
 }

@@ -405,9 +405,14 @@ without.
   the same forwards and the scp by hand each leave it alive. So the loss is
   in the fresh agent's start and not in ending the task -- `agent.c` grew
   `agent_windows_keep`, which waits a running task out instead of ending
-  it, and the loss remains. The window wants asking of from a channel
-  that starts no second agent (the testbed's own MCP port, or the log
-  alone), or the start's cause found. And
+  it, and the loss remains. Marked from inside the agent (2026-12-01), the
+  testbed is alive one second before the new agent's script enters `Run`
+  and gone by the next poll, before the agent has read its first line;
+  starting the same task by hand leaves it alive. `look()` now says the
+  testbed's own last line beside the find, so the frame rate at that
+  moment is on record. The window wants asking of from a channel that
+  starts no second agent (the testbed's own MCP port, or the log alone),
+  or the start's cause found. And
   tools/drive's last two operational scripts are C's: `power` (`power.c`:
   where, boot, learn and wake -- efibootmgr's next boot from the key,
   `{fwbootmgr} bootsequence` from Windows, a plain restart out of macOS,
