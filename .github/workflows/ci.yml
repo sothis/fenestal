@@ -98,12 +98,24 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  apt-get update -q
+                  # apt gives up on a silent connection and never on one that
+                  # trickles, and a job stood in this step for ten minutes on
+                  # 2026-12-01: the downloads are bounded and tried again, and
+                  # nothing is unpacked under the clock.
+                  net() {
+                      for _ in 1 2 3; do
+                          timeout -k 10 180 apt-get "$@" && return 0
+                      done
+                      return 1
+                  }
+                  net update -q
                   # libc6-dev: the image's gcc alone leaves the C
                   # library's headers out, and the tools this job builds
                   # are the first thing to notice.
-                  apt-get install -qy \
+                  set -- \
                       git ca-certificates gcc libc6-dev xz-utils zstd curl
+                  net install -qy --download-only "$@"
+                  apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: The fetches' pins
@@ -168,12 +180,24 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  apt-get update -q
-                  apt-get install -qy \
+                  # apt gives up on a silent connection and never on one that
+                  # trickles, and a job stood in this step for ten minutes on
+                  # 2026-12-01: the downloads are bounded and tried again, and
+                  # nothing is unpacked under the clock.
+                  net() {
+                      for _ in 1 2 3; do
+                          timeout -k 10 180 apt-get "$@" && return 0
+                      done
+                      return 1
+                  }
+                  net update -q
+                  set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data
+                  net install -qy --download-only "$@"
+                  apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: The bake
@@ -215,13 +239,25 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  apt-get update -q
-                  apt-get install -qy \
+                  # apt gives up on a silent connection and never on one that
+                  # trickles, and a job stood in this step for ten minutes on
+                  # 2026-12-01: the downloads are bounded and tried again, and
+                  # nothing is unpacked under the clock.
+                  net() {
+                      for _ in 1 2 3; do
+                          timeout -k 10 180 apt-get "$@" && return 0
+                      done
+                      return 1
+                  }
+                  net update -q
+                  set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       xz-utils
+                  net install -qy --download-only "$@"
+                  apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             # The checkout is the runner's user's and the container runs as
@@ -283,13 +319,25 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  apt-get update -q
-                  apt-get install -qy \
+                  # apt gives up on a silent connection and never on one that
+                  # trickles, and a job stood in this step for ten minutes on
+                  # 2026-12-01: the downloads are bounded and tried again, and
+                  # nothing is unpacked under the clock.
+                  net() {
+                      for _ in 1 2 3; do
+                          timeout -k 10 180 apt-get "$@" && return 0
+                      done
+                      return 1
+                  }
+                  net update -q
+                  set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils
+                  net install -qy --download-only "$@"
+                  apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: Take the bake
@@ -352,13 +400,25 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  apt-get update -q
-                  apt-get install -qy \
+                  # apt gives up on a silent connection and never on one that
+                  # trickles, and a job stood in this step for ten minutes on
+                  # 2026-12-01: the downloads are bounded and tried again, and
+                  # nothing is unpacked under the clock.
+                  net() {
+                      for _ in 1 2 3; do
+                          timeout -k 10 180 apt-get "$@" && return 0
+                      done
+                      return 1
+                  }
+                  net update -q
+                  set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       xz-utils zstd curl zip binutils-mingw-w64-x86-64
+                  net install -qy --download-only "$@"
+                  apt-get install -qy "$@"
             # mingw-w64's Ubuntu packaging is built for msvcrt, and the tree
             # links the Universal CRT. llvm-mingw's UCRT release is the cross
             # compiler the win64 tree takes; build.sh refuses any other.
@@ -440,13 +500,25 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  apt-get update -q
-                  apt-get install -qy \
+                  # apt gives up on a silent connection and never on one that
+                  # trickles, and a job stood in this step for ten minutes on
+                  # 2026-12-01: the downloads are bounded and tried again, and
+                  # nothing is unpacked under the clock.
+                  net() {
+                      for _ in 1 2 3; do
+                          timeout -k 10 180 apt-get "$@" && return 0
+                      done
+                      return 1
+                  }
+                  net update -q
+                  set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       clang-21 lld-21 llvm-21 zstd zip
+                  net install -qy --download-only "$@"
+                  apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: Take the fetched toolchains
@@ -515,13 +587,25 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  apt-get update -q
-                  apt-get install -qy \
+                  # apt gives up on a silent connection and never on one that
+                  # trickles, and a job stood in this step for ten minutes on
+                  # 2026-12-01: the downloads are bounded and tried again, and
+                  # nothing is unpacked under the clock.
+                  net() {
+                      for _ in 1 2 3; do
+                          timeout -k 10 180 apt-get "$@" && return 0
+                      done
+                      return 1
+                  }
+                  net update -q
+                  set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       clang-21 lld-21 llvm-21 xz-utils zstd
+                  net install -qy --download-only "$@"
+                  apt-get install -qy "$@"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: Take the fetched toolchains
@@ -603,8 +687,18 @@ jobs:
                          /etc/apt/sources.list.d/*.list \
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
-                  apt-get update -q
-                  apt-get install -qy \
+                  # apt gives up on a silent connection and never on one that
+                  # trickles, and a job stood in this step for ten minutes on
+                  # 2026-12-01: the downloads are bounded and tried again, and
+                  # nothing is unpacked under the clock.
+                  net() {
+                      for _ in 1 2 3; do
+                          timeout -k 10 180 apt-get "$@" && return 0
+                      done
+                      return 1
+                  }
+                  net update -q
+                  set -- \
                       git ca-certificates cmake make gcc g++ pkgconf \
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
@@ -612,6 +706,8 @@ jobs:
                       xz-utils zstd clang-21 curl binutils-mingw-w64-x86-64 \
                       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
                       lld-21 llvm-21
+                  net install -qy --download-only "$@"
+                  apt-get install -qy "$@"
             # The win64 checker trees need the same UCRT compiler the win64
             # job builds the release tree with; see that job's step.
             - name: Install llvm-mingw's UCRT toolchain
