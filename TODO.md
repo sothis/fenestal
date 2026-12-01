@@ -498,13 +498,21 @@ without.
   `macos-vulkan-native` `gc` round on schenker-mac, 2026-12-01, 80 checks
   none failed, "the validation layer is in the program" among them, with
   Khronos' loader and layer from `vulkan_macos --build` beside the program.
-  The Windows laptops' `--status`/`--setup` are not: native_driver.py's
-  went with it (`af0946f`; the facts, the scheduled task, Defender's
-  exclusion, no sleep on mains, the native-hosts line), and `round
-  --setup <laptop>` takes the name for a bare machine's. Owed: both in
-  agent.c as the Mac's are, `round` telling a laptop by native-hosts or
-  by its `ver`, and native-windows.md's and tools/drive/README.md's
-  commands, which name an `agent` program that no tree builds.
+  The Windows laptops' `--status`/`--setup` are C's (`agent.c`'s
+  laptop_setup(); `round` asks the machine's `ver`, since one name is a
+  bare machine and a laptop): on schenker's Windows, 2026-12-01, the status
+  is native_driver.py's byte for byte, a setup of a machine set up changes
+  no power setting, task or host line, and one that registers the task
+  writes the XML the hand-registered task has -- under the session's
+  identity, where the script's USERDOMAIN is WORKGROUP over ssh and
+  registered nothing, unsaid. Owed of that driver: a Windows round's
+  opening facts (tools/drive/README.md says a round prints them; no C
+  round does), and FNL_DRIVE_NATIVE's two readings env.c's hosts_read()
+  has not got -- a machine named without devices taking the ones
+  native-hosts has for it, and `schenker:intel`. schenker's first testbed
+  after a boot opens its window 24 to 29 s after its start with
+  C:\fenestal excluded from Defender, so a scan of it there is not the
+  cause native_nap.c's comment supposes.
   The Mac's `--status`/`--setup` are C's (`agent.c`'s mac_grants):
   `round --status schenker-mac` reads both grants, `--setup` raises the
   dialogs for a missing one and writes the machine into mac-hosts. Python

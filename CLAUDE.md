@@ -304,7 +304,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   first: a laptop a hand was on in the last two minutes
   (`FNL_DRIVE_NATIVE_BUSY`), or one that is off, locked or logged out, is a
   skipped environment.
-  `agent.c --status <name>` says how a machine is set up and
+  `round --status <name>` says how a machine is set up and
   `--setup <name>` does what can be done from here;
   `tools/drive/native-windows.md` is the rest. `VK_*` in the environment
   reaches the program there, so the validation layer goes in front of a

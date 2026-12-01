@@ -139,37 +139,6 @@ static bool ssh_text(const char *host, const char *command, Str *out)
 	return rc != 255;
 }
 
-/* PowerShell's encoded script line: UTF-16LE, base64 -- nothing left for
- * cmd.exe to quote. */
-static void ps_encoded(const char *script, char *out, size_t n)
-{
-	static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-							"abcdefghijklmnopqrstuvwxyz0123456789+/";
-	char   utf[8192];
-	size_t at = 0;
-	/* PowerShell's own quieting first, as native_driver.powershell()
-	 * sends it. */
-	const char *parts[2] = { "$ProgressPreference='SilentlyContinue';",
-							 script };
-	for (int k = 0; k < 2; k++)
-		for (const char *p = parts[k]; *p && at + 2 < sizeof utf; p++) {
-			utf[at++] = *p;
-			utf[at++] = '\0';
-		}
-	size_t o = 0;
-	for (size_t i = 0; i < at && o + 5 < n; i += 3) {
-		const unsigned a = (unsigned char)utf[i];
-		const unsigned b = i + 1 < at ? (unsigned char)utf[i + 1] : 0;
-		const unsigned c = i + 2 < at ? (unsigned char)utf[i + 2] : 0;
-		const unsigned v = a << 16 | b << 8 | c;
-		out[o++]         = T[(v >> 18) & 63];
-		out[o++]         = T[(v >> 12) & 63];
-		out[o++]         = i + 1 < at ? T[(v >> 6) & 63] : '=';
-		out[o++]         = i + 2 < at ? T[v & 63] : '=';
-	}
-	out[o] = '\0';
-}
-
 /* The lines of `text`, cut where '\n' is and stripped of their ends' white
  * space, in place: `lines` points into it. Returns how many. */
 static int lines_of(char *text, char **lines, int max)
@@ -411,7 +380,7 @@ int main(int argc, char **argv)
 	char host[200];
 	if (!agent_first(host, sizeof host)) {
 		fprintf(stderr, "no laptop is named: FNL_DRIVE_NATIVE, or "
-						"a line in native-hosts\n");
+						"round --setup <name>\n");
 		return 1;
 	}
 	char image[300] = "";
@@ -426,14 +395,12 @@ int main(int argc, char **argv)
 	}
 	/* The waking is a timer the machine's power settings allow, or it
 	 * stays asleep until a hand wakes it. */
-	char enc[12000];
-	ps_encoded(WAKE, enc, sizeof enc);
-	char pscmd[13000];
-	snprintf(pscmd, sizeof pscmd,
-			 "powershell -NoProfile -EncodedCommand %s", enc);
-	Str  wake = { 0 };
-	int  wrc  = -1;
-	(void)agent_ssh(desk, pscmd, &wake, &wrc);
+	Str  pscmd = { 0 };
+	Str  wake  = { 0 };
+	int  wrc   = -1;
+	if (ps_command(WAKE, &pscmd))
+		(void)agent_ssh(desk, pscmd.p, &wake, &wrc);
+	str_free(&pscmd);
 	char src[64] = "?", index[32] = "0";
 	{
 		char *lines[32];

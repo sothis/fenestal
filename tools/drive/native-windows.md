@@ -82,8 +82,8 @@ The first three are the laptop's user's to do. The rest is one command
 once ssh answers, and what it found is the next:
 
 ```sh
-build/linux/release/agent --setup schenker
-build/linux/release/agent --status schenker
+build/linux/release/round --setup schenker
+build/linux/release/round --status schenker
 ```
 
 Steps 4 and 5 below are what `--setup` does, for doing by hand. A round

@@ -639,7 +639,7 @@ with other windows on the desk beside it — so that check now looks again
 before it fails. The hand check was put to a pointer moved on the laptop by
 something other than the agent, and the round was skipped five seconds later.
 
-The rest of what the other targets have, it has. `agent.c
+The rest of what the other targets have, it has. `round
 --status <name>` says how a machine is set up and `--setup <name>` does what
 can be done over ssh — the task, Defender's exclusion, no sleep on mains,
 the name written down. A round opens with what its figures are read

@@ -2166,12 +2166,15 @@ int main(int argc, char **argv)
 	/* The bare machines' matrix: a status, or the program copied to a
 	 * machine, and nothing else this run. A Mac's status and setup are its
 	 * grants (agent.c): the same launcher for the machine a round is
-	 * refused without, and the dialogs only --setup raises. */
+	 * refused without, and the dialogs only --setup raises; a Windows
+	 * laptop's are its scheduled task and what is around it. */
 	if (status_host) {
 #if !defined(_WIN32)
 		char dest[200];
 		if (mac_host_dest(status_host, dest, sizeof dest))
 			return mac_grants(status_host, false) ? 0 : 1;
+		if (laptop_is(status_host, bare_listed(status_host)))
+			return laptop_setup(status_host, false) ? 0 : 1;
 #endif
 		return bare_status(status_host) ? 0 : 1;
 	}
@@ -2184,6 +2187,8 @@ int main(int argc, char **argv)
 		char dest[200];
 		if (mac_host_dest(setup_host, dest, sizeof dest))
 			return mac_grants(setup_host, true) ? 0 : 1;
+		if (laptop_is(setup_host, bare_listed(setup_host)))
+			return laptop_setup(setup_host, true) ? 0 : 1;
 #endif
 		return bare_setup(setup_host) ? 0 : 1;
 	}

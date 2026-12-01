@@ -29,6 +29,7 @@
 #define AGENT_TASK "fenestal-agent"
 #define AGENT_PS "windows_agent.ps1"
 #define AGENT_DRIVE "C:\\fenestal\\drive"
+#define AGENT_CMD "agent.cmd"
 #define POWERSHELL                                                          \
 	"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
 #define MAC_DRIVE "fenestal/drive"
@@ -196,6 +197,46 @@ bool agent_ssh(Agent *a, const char *cmd, Str *out, int *rc)
 static Agent *agent_windows_conn(const char *host, const char *script,
 								 bool keep, char *why, size_t n);
 
+/* Whether Windows answers there, `why` saying what does instead. A laptop
+ * that boots more than one system may be up in another under the same name,
+ * and there every cmd.exe line is a shell's syntax error. */
+static bool laptop_in_windows(const char *host, char *why, size_t n)
+{
+	char q[500], cmd[700];
+	shell_quote(q, sizeof q, host);
+	snprintf(cmd, sizeof cmd,
+			 "ssh -n -o BatchMode=yes -o ConnectTimeout=5 %s ver 2>/dev/null",
+			 q);
+	Str        o  = { 0 };
+	int        rc = -1;
+	const bool up = sh_run(cmd, &o, &rc) && rc == 0 && o.p &&
+					strstr(o.p, "Windows") != NULL;
+	str_free(&o);
+	if (up)
+		return true;
+	char other[64] = "";
+	snprintf(cmd, sizeof cmd,
+			 "ssh -n -o BatchMode=yes -o ConnectTimeout=5 %s uname -s "
+			 "2>/dev/null",
+			 q);
+	Str u = { 0 };
+	if (sh_run(cmd, &u, &rc) && rc == 0 && u.p) {
+		size_t l = strlen(u.p);
+		while (l && (u.p[l - 1] == '\n' || u.p[l - 1] == '\r'))
+			l--;
+		snprintf(other, sizeof other, "%.*s", (int)l, u.p);
+	}
+	str_free(&u);
+	if (other[0])
+		snprintf(why, n,
+				 "%s is up in %s, not Windows -- build/linux/release/power "
+				 "boot %s windows",
+				 host, other, host);
+	else
+		snprintf(why, n, "%s is not reachable", host);
+	return false;
+}
+
 bool agent_windows_p(Agent *a)
 {
 	return a && a->windows;
@@ -262,47 +303,8 @@ static bool ssh_master(Agent *a, const char *forward)
 static Agent *agent_windows_conn(const char *host, const char *script,
 								 bool keep, char *why, size_t n)
 {
-	/* Asked before anything is set up: a laptop that boots more than one
-	 * system may be up in another under the same name. */
-	{
-		char cmd[700], *out = NULL;
-		int  rc = -1;
-		Str  o  = { 0 };
-		snprintf(cmd, sizeof cmd,
-				 "ssh -o BatchMode=yes -o ConnectTimeout=5 %.500s ver "
-				 "2>/dev/null",
-				 host);
-		const bool ran = sh_run(cmd, &o, &rc) && rc == 0 && o.p &&
-						 strstr(o.p, "Windows");
-		if (!ran) {
-			Str  u = { 0 };
-			char other[64] = "";
-			snprintf(cmd, sizeof cmd,
-					 "ssh -o BatchMode=yes -o ConnectTimeout=5 %.500s "
-					 "uname -s 2>/dev/null",
-					 host);
-			int ur = -1;
-			if (sh_run(cmd, &u, &ur) && ur == 0 && u.p) {
-				size_t l = strlen(u.p);
-				while (l && (u.p[l - 1] == '\n' || u.p[l - 1] == '\r'))
-					l--;
-				snprintf(other, sizeof other, "%.*s", (int)l, u.p);
-			}
-			str_free(&u);
-			str_free(&o);
-			free(out);
-			if (other[0])
-				snprintf(why, n,
-						 "%s is up in %s, not Windows -- build/linux/release/power "
-						 "boot %s windows",
-						 host, other, host);
-			else
-				snprintf(why, n, "%s is not reachable", host);
-			return NULL;
-		}
-		str_free(&o);
-		free(out);
-	}
+	if (!laptop_in_windows(host, why, n))
+		return NULL;
 	Agent *a = calloc(1, sizeof *a);
 	if (!a)
 		return NULL;
@@ -403,7 +405,7 @@ static Agent *agent_windows_conn(const char *host, const char *script,
 	if (sent) {
 		snprintf(script_s, sizeof script_s,
 				 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.700s' "
-				 "'%.500s:" AGENT_DRIVE "/agent.cmd'",
+				 "'%.500s:" AGENT_DRIVE "/" AGENT_CMD "'",
 				 a->ctl, tmp, host);
 		str_free(&o);
 		o    = (Str){ 0 };
@@ -602,6 +604,19 @@ bool agent_run(Agent *a, const char *exe, const char *args,
 
 /* ---- the probes' side ---------------------------------------------------- */
 
+static bool native_hosts_path(char *out, size_t n)
+{
+	const char *state = getenv("XDG_STATE_HOME");
+	const char *home  = getenv("HOME");
+	if (state && *state)
+		snprintf(out, n, "%s/fenestal/native-hosts", state);
+	else if (home && *home)
+		snprintf(out, n, "%s/.local/state/fenestal/native-hosts", home);
+	else
+		return false;
+	return true;
+}
+
 /* FNL_DRIVE_NATIVE's entries are comma between, a machine's devices after
  * its name; the file's are a line each, an address as a second word. */
 bool agent_first(char *host, size_t n)
@@ -618,14 +633,7 @@ bool agent_first(char *host, size_t n)
 		}
 	}
 	char file[600];
-	const char *state = getenv("XDG_STATE_HOME");
-	const char *home  = getenv("HOME");
-	if (state && *state)
-		snprintf(file, sizeof file, "%s/fenestal/native-hosts", state);
-	else if (home && *home)
-		snprintf(file, sizeof file, "%s/.local/state/fenestal/native-hosts",
-				 home);
-	else
+	if (!native_hosts_path(file, sizeof file))
 		return false;
 	FILE *f = fopen(file, "r");
 	if (!f)
@@ -1201,6 +1209,295 @@ bool mac_grants(const char *name, bool setup)
 	}
 	agent_close(a);
 	return asked && s_asked;
+}
+
+/* ---- a Windows laptop's status and setup --------------------------------- */
+
+bool ps_command(const char *script, Str *out)
+{
+	/* PowerShell's progress bar is written to the stream ssh brings back. */
+	static const char QUIET[] = "$ProgressPreference='SilentlyContinue';";
+	char              utf[12000], enc[16004];
+	size_t            at = 0;
+	const char *const parts[2] = { QUIET, script };
+	for (int k = 0; k < 2; k++)
+		for (const char *p = parts[k]; *p; p++) {
+			if (at + 2 > sizeof utf)
+				return false;
+			utf[at++] = *p;
+			utf[at++] = '\0';
+		}
+	b64_enc(utf, at, enc, sizeof enc);
+	out->n = 0;
+	str_adds(out, "powershell -NoProfile -EncodedCommand ");
+	str_adds(out, enc);
+	/* cmd.exe's own line, which is what sshd there hands it to. */
+	return out->n < 8191;
+}
+
+/* A PowerShell script run there, over a connection of its own, its output
+ * printed a line at a time. False where it could not
+ * be run; what a script could not do is its own lines' to say. */
+static bool laptop_script(const char *host, const char *script)
+{
+	char q[500];
+	shell_quote(q, sizeof q, host);
+	Str        ps  = { 0 }, run = { 0 }, o = { 0 };
+	int        rc  = -1;
+	bool       ok  = ps_command(script, &ps);
+	if (ok) {
+		str_adds(&run, "ssh -n -o BatchMode=yes -o ConnectTimeout=5 "
+					   "-o ServerAliveInterval=15 ");
+		str_adds(&run, q);
+		/* Its alphabet is base64's: nothing for a shell to read. */
+		str_adds(&run, " '");
+		str_adds(&run, ps.p);
+		str_adds(&run, "' 2>/dev/null");
+		ok = sh_run(run.p, &o, &rc) && rc == 0;
+	}
+	char *save = NULL;
+	for (char *ln = o.p ? strtok_r(o.p, "\n", &save) : NULL; ln;
+		 ln       = strtok_r(NULL, "\n", &save)) {
+		size_t l = strlen(ln);
+		while (l && (ln[l - 1] == '\r' || ln[l - 1] == ' '))
+			ln[--l] = '\0';
+		if (l)
+			printf("  %s\n", ln);
+	}
+	fflush(stdout);
+	str_free(&ps);
+	str_free(&run);
+	str_free(&o);
+	return ok;
+}
+
+/* What a figure from the machine is read against, a line each: the system,
+ * every GPU with its driver, the panel's mode, and what it is running on. */
+static const char LAPTOP_FACTS[] =
+	"$v = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT"
+	"\\CurrentVersion'\n"
+	"'Windows ' + $v.DisplayVersion + ' build ' + $v.CurrentBuild + '.' + "
+	"$v.UBR\n"
+	"Get-CimInstance Win32_VideoController | ForEach-Object {\n"
+	"  $m = ''\n"
+	"  if ($_.CurrentHorizontalResolution) {\n"
+	"    $m = ', {0}x{1} at {2} Hz' -f $_.CurrentHorizontalResolution,\n"
+	"      $_.CurrentVerticalResolution, $_.CurrentRefreshRate\n"
+	"  }\n"
+	"  '{0}, driver {1}{2}' -f $_.Name, $_.DriverVersion, $m\n"
+	"}\n"
+	"$b = Get-CimInstance Win32_Battery\n"
+	"$on = 'mains'\n"
+	"if ($b -and $b.BatteryStatus -eq 1) { $on = 'battery' }\n"
+	"$plan = (powercfg /getactivescheme) -replace '.*\\((.*)\\).*', '$1'\n"
+	"'on ' + $on + ', power plan ' + $plan\n";
+
+/* Each answers "name: yes" or "name: no ...", so that --status reads as a
+ * list and --setup's reader knows what is left to do. */
+static const char LAPTOP_STATUS[] =
+	"function Say($name, $ok, $more) {\n"
+	"  if ($ok) { $name + ': yes' } else { $name + ': no' + $more }\n"
+	"}\n"
+	"$u = [bool](query user 2>$null | Select-String 'console')\n"
+	"Say 'somebody is logged in at the console' $u ''\n"
+	"$w = Get-ItemProperty ('HKLM:\\SOFTWARE\\Microsoft\\Windows NT' +\n"
+	"  '\\CurrentVersion\\Winlogon')\n"
+	"Say 'and is logged in again after a restart' "
+	"($w.AutoAdminLogon -eq '1') "
+	"' -- netplwiz, or Sysinternals Autologon'\n"
+	"$t = Get-ScheduledTask -TaskName '" AGENT_TASK "' "
+	"-ErrorAction SilentlyContinue\n"
+	"Say 'the task that starts the agent' ([bool]$t) "
+	"' -- --setup registers it'\n"
+	"$x = (Get-MpPreference).ExclusionPath -contains 'C:\\fenestal'\n"
+	"Say 'Defender leaves C:\\fenestal alone' $x "
+	"' -- --setup excludes it'\n"
+	"$p = (Get-NetConnectionProfile | Select-Object -First 1)"
+	".NetworkCategory\n"
+	"Say 'the network is private' ($p -ne 'Public') ''\n"
+	"$l = Get-ItemProperty 'HKLM:\\SOFTWARE\\Khronos\\Vulkan"
+	"\\ExplicitLayers' -ErrorAction SilentlyContinue\n"
+	"$l = $l -and ($l.PSObject.Properties.Name -match "
+	"'khronos_validation')\n"
+	"Say 'the Vulkan validation layer' ([bool]$l) "
+	"' -- the Vulkan SDK brings it'\n"
+	"$r = Test-Path 'C:\\Windows\\System32\\vcruntime140.dll'\n"
+	"Say 'and the Visual C++ runtime it will not load without' $r "
+	"' -- https://aka.ms/vs/17/release/vc_redist.x64.exe'\n";
+
+/* Registered for whoever ssh logs in as, to run only while they are logged
+ * on: interactive, so the agent is on the desktop and no password is kept;
+ * limited, so it is no more privileged than what it drives; and allowed on
+ * battery, where Task Scheduler otherwise neither starts a task nor lets
+ * one live. The account is the session's identity and not USERDOMAIN, which
+ * under sshd is WORKGROUP and names no account. A step is said once it is
+ * seen to have been taken, since PowerShell carries on past one refused. */
+static const char LAPTOP_SETUP[] =
+	"New-Item -ItemType Directory -Force '" AGENT_DRIVE "' | Out-Null\n"
+	"$n = '" AGENT_TASK "'\n"
+	"if (-not (Get-ScheduledTask -TaskName $n "
+	"-ErrorAction SilentlyContinue)) {\n"
+	"  $a = New-ScheduledTaskAction -Execute '" AGENT_DRIVE "\\" AGENT_CMD
+	"'\n"
+	"  $u = [Security.Principal.WindowsIdentity]::GetCurrent().Name\n"
+	"  $p = New-ScheduledTaskPrincipal -LogonType Interactive "
+	"-RunLevel Limited -UserId $u\n"
+	"  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries "
+	"-DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)\n"
+	"  Register-ScheduledTask -TaskName $n -Action $a -Principal $p "
+	"-Settings $s | Out-Null\n"
+	"  if (Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue)\n"
+	"    { 'registered the task ' + $n }\n"
+	"  else { 'could not register the task ' + $n }\n"
+	"}\n"
+	"$d = 'C:\\fenestal'\n"
+	"if (-not ((Get-MpPreference).ExclusionPath -contains $d)) {\n"
+	"  Add-MpPreference -ExclusionPath $d\n"
+	"  if ((Get-MpPreference).ExclusionPath -contains $d)\n"
+	"    { 'excluded ' + $d + ' from Defender' }\n"
+	"  else { 'could not exclude ' + $d + ' from Defender' }\n"
+	"}\n"
+	"$bad = 0\n"
+	"powercfg /change monitor-timeout-ac 0; $bad += $LASTEXITCODE\n"
+	"powercfg /change standby-timeout-ac 0; $bad += $LASTEXITCODE\n"
+	"powercfg /change hibernate-timeout-ac 0; $bad += $LASTEXITCODE\n"
+	"powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0\n"
+	"$bad += $LASTEXITCODE\n"
+	"powercfg /setactive SCHEME_CURRENT; $bad += $LASTEXITCODE\n"
+	"if ($bad) { 'could not set every power setting' }\n"
+	"else { 'on mains: no sleep, no display-off, and the lid does nothing' }\n"
+	"exit 0\n";
+
+/* Whether `text` -- the variable's entries, or the file's lines -- has the
+ * machine, and the devices after its name, ", " between: read as env.c's
+ * hosts_read() reads them, so that what is said here is what a round does. */
+static bool native_entry(const char *text, const char *name, char *devs,
+						 size_t n)
+{
+	char *copy = strdup(text);
+	if (!copy)
+		return false;
+	bool  found = false;
+	char *save  = NULL;
+	devs[0]     = '\0';
+	for (char *ent = strtok_r(copy, ",\n", &save); ent;
+		 ent       = strtok_r(NULL, ",\n", &save)) {
+		ent[strcspn(ent, "#")] = '\0';
+		char *in               = NULL;
+		char *w                = strtok_r(ent, " \t\r", &in);
+		if (!w || strcmp(w, name))
+			continue;
+		found = true;
+		while ((w = strtok_r(NULL, " \t\r", &in))) {
+			const size_t l = strlen(devs);
+			if (l + strlen(w) + 3 < n)
+				snprintf(devs + l, n - l, "%s%s", l ? ", " : "", w);
+		}
+	}
+	free(copy);
+	return found;
+}
+
+static bool native_filed(const char *name, char *devs, size_t n)
+{
+	char path[600], text[8192];
+	devs[0] = '\0';
+	if (!native_hosts_path(path, sizeof path))
+		return false;
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return false;
+	const size_t got = fread(text, 1, sizeof text - 1, f);
+	text[got]        = '\0';
+	fclose(f);
+	return native_entry(text, name, devs, n);
+}
+
+/* Whether a round drives the machine without being told, and on which of
+ * its devices: the variable's list where it is set, or else the file's. */
+static bool native_listed(const char *name, char *devs, size_t n)
+{
+	const char *env = getenv("FNL_DRIVE_NATIVE");
+	if (!env || !*env)
+		return native_filed(name, devs, n);
+	return native_entry(env, name, devs, n);
+}
+
+bool laptop_is(const char *name, bool bare)
+{
+	char why[700], devs[200];
+	if (laptop_in_windows(name, why, sizeof why))
+		return true;
+	return !bare && native_listed(name, devs, sizeof devs);
+}
+
+bool laptop_setup(const char *name, bool setup)
+{
+	char q[500], cmd[700], why[700];
+	shell_quote(q, sizeof q, name);
+	if (!laptop_in_windows(name, why, sizeof why)) {
+		fprintf(stderr,
+				"round: %s -- native-windows.md has the ssh server and the "
+				"key\n",
+				why);
+		return false;
+	}
+	snprintf(cmd, sizeof cmd,
+			 "ssh -n -o BatchMode=yes -o ConnectTimeout=5 %s whoami "
+			 "2>/dev/null",
+			 q);
+	Str o  = { 0 };
+	int rc = -1;
+	(void)sh_run(cmd, &o, &rc);
+	if (o.p)
+		o.p[strcspn(o.p, "\r\n")] = '\0';
+	printf("%s, as %s\n", name, o.p ? o.p : "?");
+	str_free(&o);
+
+	bool ok = true;
+	char devs[200], path[600];
+	if (setup) {
+		if (!laptop_script(name, LAPTOP_SETUP)) {
+			fprintf(stderr, "round: the setup did not run on %s\n", name);
+			return false;
+		}
+		/* The file's own, or FNL_DRIVE_NATIVE set here would have a host
+		 * written twice, or not at all. */
+		if (!native_filed(name, devs, sizeof devs)) {
+			FILE *f = native_hosts_path(path, sizeof path)
+						  ? fopen(path, "a")
+						  : NULL;
+			bool wrote = f && fprintf(f, "%s\n", name) > 0;
+			if (f && fclose(f) != 0)
+				wrote = false;
+			if (wrote) {
+				printf("  wrote %s into %s\n", name, path);
+			} else {
+				fprintf(stderr,
+						"round: %s is not written into native-hosts\n",
+						name);
+				ok = false;
+			}
+		}
+	}
+	if (!laptop_script(name, LAPTOP_FACTS) ||
+		!laptop_script(name, LAPTOP_STATUS)) {
+		fprintf(stderr, "round: %s did not say how it is set up\n", name);
+		ok = false;
+	}
+	if (!native_listed(name, devs, sizeof devs))
+		printf("  a round drives it without being told: no -- --setup "
+			   "writes it into native-hosts\n");
+	else if (devs[0])
+		printf("  a round drives it without being told: yes\n"
+			   "  and once on each of: %s\n",
+			   devs);
+	else
+		printf("  a round drives it without being told: yes\n"
+			   "  and once on each of: no device by name -- write them "
+			   "after its name in native-hosts, as FNL_GPU would name "
+			   "them\n");
+	return ok;
 }
 
 /* ---- the pointer, the buttons and the keys ------------------------------- */

@@ -103,6 +103,23 @@ bool mac_host_dest(const char *name, char *dest, size_t n);
  * into the mac-hosts file. False where it could not be reached. */
 bool mac_grants(const char *name, bool setup);
 
+/* Whether `name` is a laptop to ask about as one: Windows answers there, or
+ * native-hosts (or FNL_DRIVE_NATIVE) alone names it and nothing answers as
+ * Windows, `bare` being whether it is a bare machine's name too. Asked of
+ * the machine, since one laptop is both under one name. */
+bool laptop_is(const char *name, bool bare);
+
+/* What the laptop is and what it still owes a round, printed; setting up,
+ * first what can be done over ssh -- the agent's scheduled task, Defender's
+ * exclusion, no sleep on mains, the machine written into native-hosts.
+ * False where it could not be reached or a part did not run. */
+bool laptop_setup(const char *name, bool setup);
+
+/* The cmd.exe line that runs a PowerShell script, encoded (UTF-16LE,
+ * base64) so that nothing in it is cmd.exe's to quote. False where it is
+ * longer than cmd.exe takes. */
+bool ps_command(const char *script, Str *out);
+
 /* `local` copied into the Windows laptop's drive directory; its path there,
  * backslashed as the agent wants it. */
 bool agent_install(Agent *a, const char *local, char *there, size_t n);
