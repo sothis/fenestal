@@ -554,10 +554,10 @@ do not make yet.
   out.
 - **A ranking with a direct entry that has no figure** (2026-12-01, not run):
   the measured entries come first and the window goes to one.
-- **`kms-vulkan-bare@black` fails three checks** (2026-12-01): "the output list
-  moves the window", to HDMI-A-1, and "a picture in the overlay draws" and its
-  remake, 0.0 % of the row white; c074345 fails the same three, the library's
-  own round there passes its 27, and schenker passes all. Not looked into.
+- **`kms-vulkan-bare@black` again** (2026-12-01): its three failed checks were
+  the harness's -- the output list tried one row of two, and the picture was
+  read on the border of two rows of its squares. Both are changed and wait for
+  a round there; the second reads 6.5 % of the row white in that round's frame.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on
   Vulkan (2026-12-01, not run): the history starts again (`frame_skip()`), and
   a swapchain made without the scaling chain leaves `present_scale` alone

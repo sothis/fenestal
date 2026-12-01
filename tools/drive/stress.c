@@ -146,10 +146,13 @@ static bool transition(Env *e, const char *key)
 	return got;
 }
 
-/* The share of the middle row that is white, of the frame the library drew:
- * the same row env_scene_row() reads, in the capture's pixels (the
- * grab ring's margin, then window point times scale). */
-static double shot_white(Env *e, int top)
+/* The share of a row that is white, of the frame the library drew, in the
+ * capture's pixels (the grab ring's margin, then window point times scale).
+ * The row is the middle of a row of the testbed's picture's squares, an eighth
+ * of the picture under the content's middle: the picture is a quarter of the
+ * content high, four squares to a side, and its own middle is the border of two
+ * rows of them, where the filter leaves no pixel white. */
+static double shot_white(Env *e)
 {
 	State s = st_of(e);
 	char  path[1200];
@@ -160,8 +163,9 @@ static double shot_white(Env *e, int top)
 	if (!pic_load(path, &pic))
 		return -1.0;
 	const double sc = s.scale120 / 120.0;
-	const int    y  = (int)(s.margin +
-						 (double)(top + (int)(s.window_h - top) / 2) * sc);
+	const int    y  = (int)(s.margin + (s.content_y + s.content_h / 2.0 +
+									   s.content_h / 32.0) *
+									  sc);
 	const double share = pic_white_share(&pic, y);
 	pic_free(&pic);
 	return share;
@@ -1947,8 +1951,9 @@ static void section_modes(Env *e)
 		return;
 	}
 	/* The rows are the card's order, which the line does not give: the row
-	 * that is not the one the window is on is found by trying. */
-	int      rows = 1;
+	 * that is not the one the window is on is found by trying. One row an
+	 * output, the window's own among them, which `others` leaves out. */
+	int      rows = 2;
 	for (const char *p = others; *p; p++)
 		if (*p == ',')
 			rows++;
@@ -2062,13 +2067,13 @@ static void section_picture(Env *e)
 	/* The frame the library read back, which every environment can give:
 	 * the picture is the one overlay primitive whose state outlives its
 	 * own draw. */
-	const double drawn = shot_white(e, 40);
+	const double drawn = shot_white(e);
 	env_tap(e, "I");
 	env_quiet(e, PAUSE, 2.0);
-	const double gone = shot_white(e, 40);
+	const double gone = shot_white(e);
 	env_tap(e, "I");
 	env_quiet(e, PAUSE, 2.0);
-	const double again = shot_white(e, 40);
+	const double again = shot_white(e);
 	char info[96];
 	snprintf(info, sizeof info, "%.1f%% / %.1f%% / %.1f%% of the row white",
 			 drawn * 100.0, gone * 100.0, again * 100.0);
