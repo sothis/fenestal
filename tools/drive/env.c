@@ -351,6 +351,34 @@ int env_select(const char *spec, Env **out, int max)
 const char *env_name(const Env *e) { return e->name; }
 const char *env_machine(const Env *e) { return e->machine; }
 const char *env_skip(const Env *e) { return e->skip; }
+bool env_start_failed(const Env *e) { return e->start_failed; }
+
+/* 0 auto, 1 on, 2 off. */
+static int g_validation;
+
+bool env_validation(const char *mode)
+{
+	if (!strcmp(mode, "auto"))
+		g_validation = 0;
+	else if (!strcmp(mode, "on"))
+		g_validation = 1;
+	else if (!strcmp(mode, "off"))
+		g_validation = 2;
+	else
+		return false;
+	return true;
+}
+
+/* Whether this variant's program has the layer in front: a checker round is
+ * a claim about correctness, and the layer is the half of it the sanitizers
+ * cannot see, so it is in front of every one unless declined. */
+static bool validates(const char *variant)
+{
+	if (g_validation)
+		return g_validation == 1;
+	return !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
+		   !strcmp(variant, "gc");
+}
 unsigned    env_caps(const Env *e) { return e->caps; }
 bool        env_has(const Env *e, unsigned cap) { return (e->caps & cap) != 0; }
 bool        env_local(const Env *e) { return !e->machine; }
@@ -431,12 +459,31 @@ static bool state_json_of(Env *e, Str *out);
 
 static bool target_monitor(Env *e, Mon *out);
 
+/* A status as a round reads one: the exit code, or 128 and the signal. */
+static int status_rc(int status)
+{
+	if (WIFEXITED(status))
+		return WEXITSTATUS(status);
+	return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+}
+
 static bool alive_prog(const Prog *pr)
 {
 	if (pr->pid <= 0)
 		return false;
+	if (pr->ended)
+		return false;
 	int status = 0;
 	const pid_t r = waitpid(pr->pid, &status, WNOHANG);
+	/* The status is kept where it was reaped: asked for here and thrown
+	 * away, a program that exited on a sanitizer's report could never be
+	 * told from one that ended as it was asked to (env_end()). The record
+	 * is the environment's own, const only to the question. */
+	if (r == pr->pid) {
+		Prog *w  = (Prog *)pr;
+		w->ended = true;
+		w->rc    = status_rc(status);
+	}
 	/* Already reaped -- by an earlier check of this same question -- is
 	 * not alive either. */
 	return r != pr->pid && !(r < 0 && errno == ECHILD);
@@ -444,7 +491,7 @@ static bool alive_prog(const Prog *pr)
 
 static void kill_prog(Prog *pr)
 {
-	if (pr->pid <= 0)
+	if (pr->pid <= 0 || pr->ended)
 		return;
 	int status = 0;
 	if (waitpid(pr->pid, &status, WNOHANG) != pr->pid) {
@@ -975,6 +1022,8 @@ static bool start_local(Env *e, const char *variant)
 	static char env_echo[]    = "FNL_ECHO_EVENTS=1";
 	static char env_rank[]    = "FNL_GPU_RANK=off";
 	static char env_val[]     = "FNL_VK_VALIDATION=1";
+	static char env_vsync[]   = "VK_LAYER_VALIDATE_SYNC=1";
+	static char env_vbest[]   = "VK_LAYER_VALIDATE_BEST_PRACTICES=1";
 	static char env_backend[128], env_renderer[128], env_tsan[1100],
 		env_lsan[1100];
 	snprintf(env_backend, sizeof env_backend, "FNL_BACKEND=%.60s",
@@ -1007,10 +1056,16 @@ static bool start_local(Env *e, const char *variant)
 	if (*e->backend)
 		envp[ne++] = env_backend;
 	envp[ne++] = env_renderer;
-	const bool checker = !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
-						 !strcmp(variant, "gc");
-	if (checker)
+	/* The library's instance alone (FNL_VK_VALIDATION), with the layer's
+	 * sync and best-practices checks -- unless this desk's environment
+	 * already says what they are, which the copy above brought. */
+	if (validates(variant)) {
 		envp[ne++] = env_val;
+		if (!getenv("VK_LAYER_VALIDATE_SYNC"))
+			envp[ne++] = env_vsync;
+		if (!getenv("VK_LAYER_VALIDATE_BEST_PRACTICES"))
+			envp[ne++] = env_vbest;
+	}
 	if (!strcmp(variant, "tsan"))
 		envp[ne++] = env_tsan;
 	if (!strcmp(variant, "asan"))
@@ -1416,8 +1471,6 @@ static bool bare_start(Env *e, const char *variant)
 		snprintf(pre, sizeof pre, "XDG_RUNTIME_DIR=%.700s WAYLAND_DISPLAY=%.200s ",
 				 run, disp);
 	}
-	const bool checker = !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
-						 !strcmp(variant, "gc");
 	snprintf(e->remote_log, sizeof e->remote_log,
 			 "/tmp/fenestal-stress-%.80s-%s.log", e->name, variant);
 	/* Where the log is fetched to, and where round reads it: the same
@@ -1470,8 +1523,9 @@ static bool bare_start(Env *e, const char *variant)
 	/* Each checker's own suppressions under its own variable, as
 	 * start_local() gives them: LSan's file under TSAN_OPTIONS is read by
 	 * nothing. */
-	if (checker)
-		str_adds(&cmd, "FNL_VK_VALIDATION=1 ");
+	if (validates(variant))
+		str_adds(&cmd, "FNL_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1 "
+					   "VK_LAYER_VALIDATE_BEST_PRACTICES=1 ");
 	if (!strcmp(variant, "tsan"))
 		str_addf(&cmd, "TSAN_OPTIONS=suppressions='%s/tsan.supp' ", dir);
 	else if (!strcmp(variant, "asan"))
@@ -1655,12 +1709,10 @@ static bool agent_start(Env *e, const char *variant)
 		snprintf(e->log_path, sizeof e->log_path, "%.900s/%.200s-%.24s.log",
 				 dlog, e->name, variant);
 	}
-	const bool checker = !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
-						 !strcmp(variant, "gc");
 	static char er[128], eg[128];
 	/* The desk's, six of its own, sixteen of the sweep's and the end. A
 	 * name given twice is the later's, so the desk's come first. */
-	const char *envs[FORWARD_MAX + 24];
+	const char *envs[FORWARD_MAX + 28];
 	int         ne = forwarded(win ? FORWARD_WIN : FORWARD_MAC, envs,
 							   FORWARD_MAX);
 	const int   nf = ne;
@@ -1673,8 +1725,11 @@ static bool agent_start(Env *e, const char *variant)
 		snprintf(eg, sizeof eg, "FNL_GPU=%.60s", e->device);
 		envs[ne++] = eg;
 	}
-	if (checker)
+	if (validates(variant)) {
 		envs[ne++] = "FNL_VK_VALIDATION=1";
+		envs[ne++] = "VK_LAYER_VALIDATE_SYNC=1";
+		envs[ne++] = "VK_LAYER_VALIDATE_BEST_PRACTICES=1";
+	}
 	envs[ne] = NULL;
 	/* The staged program a sweep asked for is beside the testbed, whose
 	 * path e->there is: the same directory, the program's own name. */
@@ -1768,11 +1823,13 @@ static bool agent_start(Env *e, const char *variant)
 		 * Metal's API validation. Without the loader built here there is
 		 * no layer to ask for: MoltenVK opened directly has none, and an
 		 * instance that asks is refused. */
-		if (checker) {
+		if (validates(variant)) {
 			char ldir[1024];
 			if (bare_mac_loader_dir(ldir, sizeof ldir))
 				str_adds(&cmd,
-						 "FNL_VK_VALIDATION=1 MTL_DEBUG_LAYER=1 "
+						 "FNL_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1 "
+						 "VK_LAYER_VALIDATE_BEST_PRACTICES=1 "
+						 "MTL_DEBUG_LAYER=1 "
 						 "MTL_DEBUG_LAYER_ERROR_MODE=nslog "
 						 "VK_DRIVER_FILES=MoltenVK_icd.json "
 						 "VK_ADD_LAYER_PATH=. ");
@@ -1887,12 +1944,8 @@ static bool agent_start(Env *e, const char *variant)
 	return true;
 }
 
-bool env_start(Env *e, const char *variant)
+static bool start_any(Env *e, const char *variant)
 {
-	e->started = false;
-	e->skip[0] = '\0';
-	snprintf(e->variant, sizeof e->variant, "%s", variant);
-	e->slow = !strcmp(variant, "asan") || !strcmp(variant, "tsan");
 	if (!e->machine && is_local(e->kind))
 		return start_local(e, variant);
 	if (!e->machine) {
@@ -1908,6 +1961,99 @@ bool env_start(Env *e, const char *variant)
 	if (is_bare(e->kind))
 		return bare_start(e, variant);
 	return agent_start(e, variant);
+}
+
+/* What a start says when the program was launched and did not come up, by
+ * how each begins: the program's own failing, where every other reason is
+ * the place's -- no tree, no machine, no grant, a hand at it. One list,
+ * read where the start ends, so that a new reason is a skip until it is
+ * put here. */
+static const char *const START_FAILED[] = {
+	"no port for the program",
+	"the port answered no initialize",
+	"no window appeared",
+	"the program did not start",
+	"the agent did not start the program",
+	"the program opened no port",
+	"the window did not take the keyboard",
+};
+
+bool env_start(Env *e, const char *variant)
+{
+	e->started      = false;
+	e->start_failed = false;
+	e->skip[0]      = '\0';
+	snprintf(e->variant, sizeof e->variant, "%s", variant);
+	e->slow = !strcmp(variant, "asan") || !strcmp(variant, "tsan");
+	if (start_any(e, variant))
+		return true;
+	for (size_t i = 0; i < sizeof START_FAILED / sizeof START_FAILED[0]; i++)
+		if (!strncmp(e->skip, START_FAILED[i], strlen(START_FAILED[i])))
+			e->start_failed = true;
+	return false;
+}
+
+int env_end(Env *e, double bound_s, int *rc)
+{
+	*rc = -1;
+	const bool mac = e->kind == EK_MACOS_METAL || e->kind == EK_MACOS_VULKAN;
+	if (e->agent && !mac)
+		return -1;
+	const double end = mono() + bound_s;
+	if (e->agent) {
+		if (e->remote_pid <= 0)
+			return -1;
+		char cmd[96];
+		snprintf(cmd, sizeof cmd, "kill %ld 2>/dev/null", e->remote_pid);
+		Str o  = { 0 };
+		int st = -1;
+		agent_ssh(e->agent, cmd, &o, &st);
+		str_free(&o);
+		snprintf(cmd, sizeof cmd, "kill -0 %ld 2>/dev/null", e->remote_pid);
+		while (mono() < end) {
+			Str q  = { 0 };
+			int qs = -1;
+			const bool asked = agent_ssh(e->agent, cmd, &q, &qs);
+			str_free(&q);
+			/* Gone is the question answered, with "no such process". */
+			if (asked && qs != 0 && qs != 255) {
+				e->remote_pid = 0;
+				return 1;
+			}
+			nap(0.3);
+		}
+		return 0;
+	}
+	if (e->remote) {
+		if (e->remote_pid <= 0)
+			return -1;
+		char cmd[64];
+		snprintf(cmd, sizeof cmd, "kill %ld 2>/dev/null", e->remote_pid);
+		char *out = NULL;
+		int   st  = -1;
+		bare_sh(e->dest, cmd, &out, &st);
+		free(out);
+		while (mono() < end) {
+			if (remote_gone(e->dest, e->remote_pid)) {
+				e->remote_pid = 0;
+				return 1;
+			}
+			nap(0.3);
+		}
+		return 0;
+	}
+	Prog *pr = &e->prog;
+	if (pr->pid <= 0)
+		return -1;
+	if (!pr->ended) {
+		kill(pr->pid, SIGTERM);
+		while (mono() < end && alive_prog(pr))
+			nap(0.05);
+	}
+	if (!pr->ended)
+		return 0;
+	*rc = pr->rc;
+	return 1;
 }
 
 /* ---- the window server's answers ---------------------------------------- */

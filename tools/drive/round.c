@@ -240,6 +240,7 @@ static const char *g_socket;
 static const char *g_connect; /* a command whose stdio is the port's */
 static const char *g_log_path;
 static bool        g_keep_alive;
+static int         g_validation = -1; /* -1 the variant's, 0 off, 1 on */
 
 /* The NAME=VALUE words a launcher gave for the program alone (--pass): a
  * checker's LD_PRELOAD and options are the program's, and a launcher that set
@@ -566,8 +567,9 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 		  st.window_w > 100 && st.window_h > 100 && st.content_w > 100,
 		  "size read");
 	check("the window draws", until(drawn_is, NULL, 5.0), "");
-	if (!strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
-		!strcmp(variant, "gc"))
+	const bool checker = !strcmp(variant, "asan") ||
+						 !strcmp(variant, "tsan") || !strcmp(variant, "gc");
+	if (g_validation < 0 ? checker : g_validation == 1)
 		check("the validation layer is in the program", st.validation, "");
 
 	/* The output a launcher pinned this round to, before any check reads a
@@ -907,6 +909,13 @@ static bool warn_expected(const char *t)
 	for (size_t i = 0; i < sizeof OK / sizeof OK[0]; i++)
 		if (!strncmp(t, OK[i], strlen(OK[i])))
 			return true;
+	/* The machine's own keyboard, which the round holds (input_hold.c)
+	 * before the program starts: the KMS backend grabs keyboards itself,
+	 * finds that one held and has the round's uinput keyboard alone, which
+	 * is what the hold is for. The node's name is in the middle. */
+	if (!strncmp(t, "KMS: event", 10) &&
+		strstr(t, " is held by another program"))
+		return true;
 	/* A fault the program's own environment armed (FNL_FAULT in a launcher's
 	 * environment, before the round began): the library saying it did as it
 	 * was asked, which is no warning of the round's. The section that forces
@@ -2022,6 +2031,13 @@ int main(int argc, char **argv)
 			g_log_path = argv[++i];
 		else if (!strcmp(a, "--keep-alive"))
 			g_keep_alive = true;
+		else if (!strcmp(a, "--validation") && i + 1 < argc) {
+			/* Whether the layer is expected in the program: a checker
+			 * variant's unless declined, and a release one's where it was
+			 * asked for (stress's word, which started the program). */
+			const char *v = argv[++i];
+			g_validation  = !strcmp(v, "on") ? 1 : !strcmp(v, "off") ? 0 : -1;
+		}
 		else if (!strcmp(a, "--quiet"))
 			g_quiet = true;
 		else if (!strcmp(a, "--env") && i + 1 < argc)

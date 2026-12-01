@@ -259,24 +259,27 @@ or is a choice. None has been run.
   checkers' problem lists are written past their fixed sizes; and
   `.github/stage.sh` skips a library that is missing where it fails for a
   program.
-- **The C stress round cannot fail on what the Python's failed on.** Four
-  things, each a port's omission, and until they are back a clean sweep
-  says less than `stress.py`'s did:
-  - a start that failed is a skip (`stress.c`'s `one()`, `round.c`'s tail):
-    a checker tree that dies in `fnl_init()` prints "0 checks, 0 failed" and
-    exits 0, where the Python failed "the program started" and kept skip for
-    what was unavailable, with 77 when nothing ran (README still says 77);
-  - round runs `--keep-alive` under stress, so the leaving section's "no
-    sanitizer report in the log" and the exit status are never looked at: a
-    TSan warning, a UBSan runtime error or an LSan report at exit in a
-    `--variant` round is no failure. After `run_round()`: Escape, wait for
-    the exit, its status, and `sanitizer_report()` over the log;
-  - no handler for INT, TERM or HUP: a round killed leaves GNOME's layout on
-    `de`, keycode 97 remapped, the program up, the ssh forwards, and the
-    input held. A flag `one()` reads between sections, then `env_stop()`;
-  - `--validation` is not parsed, and nothing sets
-    `VK_LAYER_VALIDATE_SYNC` or `VK_LAYER_VALIDATE_BEST_PRACTICES` any more,
-    so a checker round is core validation alone.
+- **A checker round on a bare machine fails on its driver's reports.**
+  The stress round reads the program's exit and its whole log again
+  (`section_leaving()`, 2026-12-01), and what the Python kept quiet for a
+  bare machine is not ported: `Bare.run_argv()`'s `LD_PRELOAD` of the
+  drivers a round meets late -- unloaded at exit, their frames are an
+  unknown module's and `lsan.supp`'s module keys cannot match -- its
+  `GALLIUM_THREAD=0` and `fast_unwind_on_malloc=0`, and `tsan.supp` joined
+  with `tsan-lavapipe.supp`. On the Pi: `kms-vulkan-bare` under asan
+  reports Mesa's display WSI formats (the leak `lsan.supp` has under
+  `libvulkan_broadcom.so`), and all three under tsan a race in V3DV's
+  device destroy (`tsan-lavapipe.supp`'s). This desk's asan and tsan
+  rounds are clean in both. Until it is ported, a bare checker round's
+  one failure is that check.
+- **Seen in the rounds of 2026-12-01 and not run down:** the Mac's agent
+  did not greet a round started straight after another's end (the second
+  try did); the first start after a Windows boot answers no initialize
+  and the next two cannot stage, as before, and now as failures; and this
+  desk's `wayland-vulkan` under tsan failed "as wide as the output, 1920
+  of 3840 pt" once, with the window on the second monitor -- the desk's
+  drag and its fullscreen size fail there too while the portal's pointer
+  moves nothing (above).
 - **The stress round's "not applicable" is a counted pass**
   (`check(name, true, reason)`), and three of them pass on a real failure:
   the keymap that would not take a spare key, the layout that would not

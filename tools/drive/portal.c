@@ -427,6 +427,14 @@ static bool notify(RD *rd, const char *member, const char *sig,
 	const bool ok = dbus_call_with(rd->b, PORTAL_BUS, PORTAL_PATH, IF_RD,
 								   member, sig, &call);
 	dbuf_free(&call);
+	/* What refused it, said once a call: "err refused" alone leaves a
+	 * round's failed hand with nothing to go on. */
+	if (!ok) {
+		char why[200] = "";
+		if (!dbus_error_name(rd->b, why, sizeof why) || !why[0])
+			snprintf(why, sizeof why, "no answer");
+		fprintf(stderr, "portal: %s refused: %s\n", member, why);
+	}
 	return ok;
 }
 

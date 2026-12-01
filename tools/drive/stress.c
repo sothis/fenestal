@@ -47,6 +47,48 @@ static bool        g_capture;
 static bool        g_by_hand;
 static const char *g_round_exe;
 static char        g_dir[1024];
+/* --validation's word, handed on to the library's round, or NULL. */
+static const char *g_validation;
+/* Environments whose program was started, or was launched and failed: the
+ * rounds there were. None at all is neither a pass nor a finding. */
+static int         g_rounds;
+
+/* A terminating signal: the round in hand stops between two sections, its
+ * program is ended and the desk put back, and the sweep ends with 128 and
+ * the signal. Without it a kill leaves the layout, the remap, the program,
+ * the forwards and the held input as they stood -- no atexit runs. The
+ * library's round, a child, is sent the same. */
+static volatile sig_atomic_t g_sig;
+static volatile sig_atomic_t g_round_pid;
+
+static void on_signal(int sig)
+{
+	g_sig = sig;
+	if (g_round_pid > 0)
+		kill((pid_t)g_round_pid, sig);
+}
+
+/* The first line of a program's log that is a checker's report or the
+ * validation layer's, or NULL: what `log is clean` failed on. TSan's race
+ * is a WARNING and UBSan's a runtime error, and neither changes the exit
+ * status by itself. The table LeakSanitizer prints of the suppressions it
+ * used names no sanitizer and is no report. */
+static const char *log_complaint(const char *log)
+{
+	static const char *const REPORTS[] = {
+		"ERROR: AddressSanitizer", "WARNING: ThreadSanitizer",
+		"runtime error:",          "assertion failed",
+		"LeakSanitizer",           "VUID-",
+		"Validation Error",
+	};
+	const char *first = NULL;
+	for (size_t i = 0; i < sizeof REPORTS / sizeof REPORTS[0]; i++) {
+		const char *at = strstr(log, REPORTS[i]);
+		if (at && (!first || at < first))
+			first = at;
+	}
+	return first;
+}
 
 static double mono(void)
 {
@@ -2185,7 +2227,7 @@ static void run_round(Env *e)
 	} else {
 		snprintf(label, sizeof label, "%s", e->name);
 	}
-	char *argv[18];
+	char *argv[24];
 	int   n = 0;
 	argv[n++] = (char *)g_round_exe;
 	char mcmd[2300] = "";
@@ -2243,6 +2285,10 @@ static void run_round(Env *e)
 	argv[n++] = *e->backend ? (char *)e->backend : (char *)"none";
 	argv[n++] = (char *)"--env";
 	argv[n++] = label;
+	if (g_validation) {
+		argv[n++] = (char *)"--validation";
+		argv[n++] = (char *)g_validation;
+	}
 	argv[n]   = NULL;
 	int pfd[2];
 	if (pipe(pfd) != 0) {
@@ -2259,6 +2305,7 @@ static void run_round(Env *e)
 		_exit(127);
 	}
 	close(pfd[1]);
+	g_round_pid = pid;
 	int  int_checks = 0, int_failed = 0;
 	char line[1024];
 	size_t len = 0;
@@ -2312,11 +2359,80 @@ static void run_round(Env *e)
 	}
 	close(pfd[0]);
 	int status = 0;
-	waitpid(pid, &status, 0);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+	}
+	g_round_pid = 0;
 	const int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 	g_checks += int_checks;
 	g_failed += int_failed;
 	check("the library's round passed", rc == 0, rc == 0 ? "" : "failed");
+}
+
+/* ---- the way out --------------------------------------------------------- */
+
+/* The last `n` lines of the program's log that are not the event echo's:
+ * what a program that did not come up said. */
+static void log_tail_print(Env *e, int n)
+{
+	Str log = { 0 };
+	if (!env_log(e, &log) || !log.p) {
+		str_free(&log);
+		return;
+	}
+	const char *lines[64];
+	int         have = 0;
+	if (n > 64)
+		n = 64;
+	for (char *p = log.p; *p;) {
+		char *nl = strchr(p, '\n');
+		if (nl)
+			*nl = '\0';
+		if (*p && strncmp(p, "EV ", 3) != 0) {
+			if (have == n) {
+				memmove(lines, lines + 1, (size_t)(n - 1) * sizeof lines[0]);
+				have--;
+			}
+			lines[have++] = p;
+		}
+		if (!nl)
+			break;
+		p = nl + 1;
+	}
+	for (int i = 0; i < have; i++)
+		printf("      %s\n", lines[i]);
+	str_free(&log);
+}
+
+/* After the library's round, which left the program running: it is asked to
+ * end, and what it wrote is read whole. The exit is the checkers' half --
+ * AddressSanitizer and LeakSanitizer end a program non-zero -- and the log
+ * the rest: a race, a runtime error and the layer's word change no status. */
+static void section_leaving(Env *e)
+{
+	section("leaving");
+	int       rc    = -1;
+	const double bound = 20.0 * g_patience;
+	const int went  = env_end(e, bound, &rc);
+	char      info[64] = "";
+	if (went == 0)
+		snprintf(info, sizeof info, "still there after %.0f s", bound);
+	else if (went == 1 && rc > 0)
+		snprintf(info, sizeof info, "exit %d", rc);
+	/* A place with no way to ask is not asked: its program ends with its
+	 * agent. One whose status is not this process's to read is judged on
+	 * having gone. */
+	if (went >= 0)
+		check("the program ends when it is asked to", went == 1 && rc <= 0,
+			  info);
+	Str log = { 0 };
+	const bool read = env_log(e, &log) && log.p;
+	const char *bad = read ? log_complaint(log.p) : NULL;
+	char        said[200] = "";
+	if (bad)
+		snprintf(said, sizeof said, "%.*s", (int)strcspn(bad, "\n"), bad);
+	check("no checker's or layer's report in the log", read && !bad,
+		  read ? said : "no log to read");
+	str_free(&log);
 }
 
 /* ---- one environment ---------------------------------------------------- */
@@ -2333,28 +2449,45 @@ static int one(Env *e)
 	if (!g_quiet)
 		printf("\n======== %s ========\n", label);
 	if (!env_start(e, g_variant)) {
+		/* A program that was launched and did not come up -- it ended in
+		 * fnl_init(), or its window never appeared -- is a failed round,
+		 * said with what the program said; a place that cannot run here
+		 * is a skip. */
+		if (env_start_failed(e)) {
+			g_rounds++;
+			check("the program started", false, env_skip(e));
+			log_tail_print(e, 12);
+			printf("%-58s 1 checks, 1 failed\n", label);
+			fflush(stdout);
+			env_stop(e);
+			return 1;
+		}
 		printf("%-58s skip %s\n", label, env_skip(e));
 		fflush(stdout);
 		env_stop(e);
 		return 0;
 	}
+	g_rounds++;
 	g_port     = env_port(e);
 	g_patience = e->slow ? 3 : 1;
 	const int checks0 = g_checks, failed0 = g_failed;
-	section_opening(e);
-	section_geometry(e);
-	section_fullscreen(e);
-	section_drag(e);
-	section_minimize(e);
-	section_text(e);
-	section_modes(e);
-	section_clipboard(e);
-	section_picture(e);
-	section_drawn(e);
+	/* Between two sections is where a terminating signal is honoured:
+	 * the section in hand ends, and the rest are not begun. */
+	static void (*const SECTIONS[])(Env *) = {
+		section_opening,  section_geometry, section_fullscreen,
+		section_drag,     section_minimize, section_text,
+		section_modes,    section_clipboard, section_picture,
+		section_drawn,
+	};
+	for (size_t i = 0; i < sizeof SECTIONS / sizeof SECTIONS[0] && !g_sig; i++)
+		SECTIONS[i](e);
 	/* The port serves one client at a time: the library's round is the
 	 * next, and this one has asked all it will. */
 	env_port_close(e);
-	run_round(e);
+	if (!g_sig)
+		run_round(e);
+	if (!g_sig)
+		section_leaving(e);
 	const int c = g_checks - checks0, f = g_failed - failed0;
 	printf("%-58s %d checks, %d failed\n", label, c, f);
 	fflush(stdout);
@@ -2402,6 +2535,13 @@ int main(int argc, char **argv)
 			g_quiet = true;
 		else if (!strcmp(argv[i], "--round") && i + 1 < argc)
 			g_round_exe = argv[++i];
+		else if (!strcmp(argv[i], "--validation") && i + 1 < argc) {
+			g_validation = argv[++i];
+			if (!env_validation(g_validation)) {
+				fprintf(stderr, "stress: --validation is auto, on or off\n");
+				return 2;
+			}
+		}
 		else if (!strcmp(argv[i], "--list")) {
 			Env *all[32];
 			const int n = env_select(NULL, all, 32);
@@ -2428,11 +2568,22 @@ int main(int argc, char **argv)
 	if (system(mk) != 0) {
 		/* Not fatal: the pictures and the log say why they are missing. */
 	}
+	/* Not restarted: a read that a signal interrupts returns, and the
+	 * loop it is in looks at the flag. */
+	{
+		struct sigaction sa;
+		memset(&sa, 0, sizeof sa);
+		sa.sa_handler = on_signal;
+		sigemptyset(&sa.sa_mask);
+		sigaction(SIGINT, &sa, NULL);
+		sigaction(SIGTERM, &sa, NULL);
+		sigaction(SIGHUP, &sa, NULL);
+	}
 	int failed = 0, ran = 0;
 	if (nonly == 0) {
 		Env *all[32];
 		const int n = env_select(NULL, all, 32);
-		for (int k = 0; k < n; k++) {
+		for (int k = 0; k < n && !g_sig; k++) {
 			const int f = one(all[k]);
 			failed += f;
 			ran++;
@@ -2440,12 +2591,12 @@ int main(int argc, char **argv)
 				break;
 		}
 	} else {
-		for (int k = 0; k < nonly; k++) {
+		for (int k = 0; k < nonly && !g_sig; k++) {
 			Env *sel[16];
 			const int n = env_select(only[k], sel, 16);
 			if (n < 0)
 				return 2;
-			for (int j = 0; j < n; j++) {
+			for (int j = 0; j < n && !g_sig; j++) {
 				failed += one(sel[j]);
 				ran++;
 				if (g_by_hand)
@@ -2457,5 +2608,15 @@ int main(int argc, char **argv)
 	}
 	printf("\n%d environments, %d checks, %d failed\n", ran, g_checks,
 		   g_failed);
+	/* Ended by a signal: every environment was stopped as one() left it,
+	 * and the desk is put back by the exit. */
+	if (g_sig) {
+		printf("stopped by signal %d\n", (int)g_sig);
+		return 128 + (int)g_sig;
+	}
+	/* Nothing ran at all, which is neither a pass nor a finding: 77 is
+	 * what automake and meson read as skipped. */
+	if (!g_rounds)
+		return 77;
 	return failed ? 1 : 0;
 }

@@ -89,6 +89,9 @@ typedef struct Env {
 
 	/* A started round. */
 	bool   started;
+	/* The start that failed was the program's own: it was launched and
+	 * did not come up, which is a failed round and no skip. */
+	bool   start_failed;
 	char   variant[32];
 	char   exe[1200];
 	char   log_path[1200];
@@ -132,6 +135,22 @@ typedef struct Env {
 int env_select(const char *spec, Env **out, int max);
 
 bool        env_start(Env *e, const char *variant);
+/* After an env_start() that answered false: whether the program was
+ * launched and did not come up -- no port, no window, no keyboard -- which
+ * a round counts as a failure. False is a place that cannot run here: no
+ * tree, no machine, no grant, somebody at it. */
+bool        env_start_failed(const Env *e);
+/* Whether the Vulkan validation layer goes in front of the program, with
+ * its sync and best-practices checks: "auto" (a checker variant's, the
+ * default), "on" or "off". False for another word. */
+bool        env_validation(const char *mode);
+/* The program asked to end as a terminating signal ends it -- the library
+ * turns one into the ordinary shutdown, which is where a leak is reported
+ * -- and waited for up to `bound_s`. 1 where it went, with `*rc` its exit
+ * status or -1 where this process is not its parent; 0 where it was still
+ * there at the bound; -1 where the place gives no way to ask (a Windows
+ * agent ends its program when it is told to quit). */
+int         env_end(Env *e, double bound_s, int *rc);
 void        env_stop(Env *e);
 void        env_port_close(Env *e);
 bool        env_alive(const Env *e);
