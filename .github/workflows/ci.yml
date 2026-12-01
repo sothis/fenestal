@@ -99,8 +99,11 @@ jobs:
                          /etc/apt/sources.list.d/*.sources \
                          2>/dev/null || true
                   apt-get update -q
+                  # libc6-dev: the image's gcc alone leaves the C
+                  # library's headers out, and the tools this job builds
+                  # are the first thing to notice.
                   apt-get install -qy \
-                      git ca-certificates gcc xz-utils zstd curl
+                      git ca-certificates gcc libc6-dev xz-utils zstd curl
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: The fetches' pins

@@ -56,9 +56,26 @@ static void root_of(const char *argv0)
 	if (!realpath(argv0, self))
 		snprintf(self, sizeof self, "%s", argv0);
 	char *slash = strrchr(self, '/');
-	for (int k = 0; k < 4 && slash; k++) {
+	if (slash)
 		*slash = '\0';
-		slash  = strrchr(self, '/');
+	else
+		snprintf(self, sizeof self, ".");
+	/* The tree is the first directory above the executable that holds the
+	 * public header. A build tree's build/<target>/<variant> is three
+	 * levels up and CI's build/host one, so the header settles it and not
+	 * a count of the cuts. */
+	for (;;) {
+		char probe[ROOT_MAX + 600];
+		snprintf(probe, sizeof probe, "%s/%s", self, HEADERS[0]);
+		FILE *f = fopen(probe, "rb");
+		if (f) {
+			fclose(f);
+			break;
+		}
+		slash = strrchr(self, '/');
+		if (!slash || slash == self)
+			break;
+		*slash = '\0';
 	}
 	snprintf(root, sizeof root, "%s", self);
 }
