@@ -70,7 +70,8 @@ list; hardware the lab does not have is recorded in `DESIGN.md` *Compatibility*,
 ## Build
 
 ```sh
-./build.sh                        # every tree this host can build
+./build.sh                        # every target, release, and linux clang
+./build.sh all                    # those and every checker tree
 ./build.sh linux                  # that target, release: Wayland, X11 and
                                   # KMS, drawn with Vulkan
 ./build.sh win64                  # that target: Win32 on the UCRT, drawn
@@ -112,8 +113,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   installed and says it skipped it where not. The cross compiler's own
   sanitizer runtimes are packages of their own (`libasan`, `libubsan`,
   `libtsan` for aarch64): a host with the compiler alone skips the ARM
-  `asan` and `tsan` trees with one line and still builds its release and
-  `gc`, and a tree asked for by name says so and exits. It takes the
+  `asan` and `tsan` trees with one line and `all` still builds its release
+  and `gc`, and a tree asked for by name says so and exits. It takes the
   shared bake as the other cross trees do. It builds
   `verifykeymap` and the fuzz harnesses for ARM and runs none:
   `tools/probe/bare_checks.c` runs them on the Pi, from the commands the
@@ -141,17 +142,24 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   every round, as it names the backend. The old per-renderer target names
   are refused with the new one. `FNL_GPU` in a program's environment is
   the *device*.
-- A bare `./build.sh` sweeps every valid target/variant pair this host can
-  build: on Linux `linux`, `linux-arm64` (where its compiler is), `win64`
-  (where a UCRT compiler is), `win64-msvc` (where clang-cl and the MSVC SDK
-  are), `macos` and `freebsd` (against the sysroot); on FreeBSD `freebsd`;
-  on Windows `win64` and `win64-msvc`; on a Mac the macOS tree, where a
-  bake has been placed for it to take (CI hands one over; a bare Mac
-  checkout builds none and says so). `release` comes first within each,
-  the checker trees taking its baked font; a cross tree takes — or makes
-  once — the shared bake under `build/bake`, so no target waits on
-  another's build — and a tree whose compiler or runtime is missing is
-  skipped with one line. It stops at the first failure.
+- A bare `./build.sh` sweeps every target this host can build, **release
+  trees and the `linux` `clang` tree alone** (eight builds here, macOS's two
+  slices as two): on Linux `linux`, `linux-arm64` (where its compiler is),
+  `win64` (where a UCRT compiler is), `win64-msvc` (where clang-cl and the
+  MSVC SDK are), `macos` and `freebsd` (against the sysroot); on FreeBSD
+  `freebsd`; on Windows `win64` and `win64-msvc`; on a Mac the macOS tree,
+  where a bake has been placed for it to take (CI hands one over; a bare Mac
+  checkout builds none and says so). **`./build.sh all` adds every checker
+  tree** (eighteen builds here), `release` first within each target, the
+  checker trees taking its baked font; a cross tree takes — or makes once —
+  the shared bake under `build/bake`, so no target waits on another's build
+  — and a tree whose compiler or runtime is missing is skipped with one
+  line. A sweep stops at the first failure.
+- **A `tsan` tree is linked as a `gc` tree** (`--gc-sections`), so `all`
+  builds no `gc` tree beside one: `linux`, `linux-arm64` with its runtimes
+  and native `freebsd` build `gc` only when asked by name -- the
+  uninstrumented Debug program memcheck and a `gc` round want. DESIGN
+  *Building*.
 - **A cross target takes a bake; no other target's build comes first.**
   `tools/mkfont` links FreeType and runs *during* the build, so a cross
   build would compile it for Windows and then fail to run it. The `bake`
@@ -200,8 +208,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   builds the cross one on Linux, as here; no cl.exe is exercised there.
 - Counts: `linux` six variants, `linux-arm64` four where its compiler is,
   `win64` three, `win64-msvc` two, `freebsd` four natively and two cross,
-  and the macOS tree two, each building both slices. A sweep builds the
-  ones its host has.
+  and the macOS tree two, each building both slices. `./build.sh all`
+  builds the ones its host has, but for `gc` beside `tsan`.
 - **The macOS tree is cross-compiled here**, by clang-21 and `ld64.lld`
   (`lld-21`) against Apple's SDK, which `tools/macos_sdk.c --fetch` copies once
   from the Mac (schenker's stick, `ssh schenker-mac`) into

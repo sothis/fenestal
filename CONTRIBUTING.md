@@ -142,7 +142,9 @@ SDK for macOS.
 ./build.sh win64-msvc             # Windows: cl.exe there, or clang-cl cross
                                   # here against the fetched SDK
 ./build.sh freebsd                # FreeBSD, native
-./build.sh                        # every target this host can build
+./build.sh                        # every target this host can build, release
+                                  # and the linux clang tree
+./build.sh all                    # those and every checker tree
 ```
 
 Every tree lands under `build/<target>/<variant>`, and clean is

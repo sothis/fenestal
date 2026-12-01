@@ -5,10 +5,11 @@
 # request. A push of a v* tag is a release: the same
 # trees, the checker trees too, and -- once they have passed -- a job that
 # attaches what the build made to a GitHub Release. The weekly run, and one
-# asked for by hand, builds the checker trees as well -- clang, asan, tsan,
-# analyzer and gc for Linux, ARM Linux and both Windows trees, and gc for
-# the Mac; a push to a branch builds the release trees alone. They are
-# compiled and never run. The run's artifacts are the commented source zip
+# asked for by hand, builds the checker trees as well -- clang, asan, tsan
+# and analyzer for Linux, asan and tsan for ARM Linux, analyzer and gc for
+# mingw, and gc for the MSVC tree, FreeBSD and the Mac; a push to a branch
+# builds the release trees alone. They are compiled and never run. The
+# run's artifacts are the commented source zip
 # and an archive of what each target made (.github/stage.sh). A build that
 # succeeds has run verifyfont, verifykeymap, the fuzz replay, the ABI
 # comparison, the layering, the tables and the API reference's caller check,
@@ -745,8 +746,9 @@ jobs:
                   touch build/bake/generated/font_atlas.bin
                   sleep 1
                   touch build/bake/generated/font_verified.stamp
-            # Every variant the target takes. Each is a build with its
-            # in-build checks, and none is run -- there is no desktop here.
+            # The trees `./build.sh all` adds to the release ones. Each is
+            # a build with its in-build checks, and none is run -- there is
+            # no desktop here.
             # The source checks and the zips are the checkout's, and the
             # Linux job has run them: no tree here packs them again.
             - name: Checker trees
@@ -754,12 +756,14 @@ jobs:
                   FNL_NO_DIST: 1
               run: |
                   git config --global --add safe.directory "$GITHUB_WORKSPACE"
-                  for v in clang asan tsan analyzer gc; do
+                  # No gc tree where there is a tsan one, which links as
+                  # it does.
+                  for v in clang asan tsan analyzer; do
                       echo "::group::linux $v"
                       ./build.sh linux $v
                       echo "::endgroup::"
                   done
-                  for v in asan tsan gc; do
+                  for v in asan tsan; do
                       echo "::group::linux-arm64 $v"
                       ./build.sh linux-arm64 $v
                       echo "::endgroup::"

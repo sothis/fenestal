@@ -4,7 +4,9 @@
 #
 # The build, as one command.
 #
-#   ./build.sh                        every tree this host can build
+#   ./build.sh                        every target this host can build,
+#                                     release, and the linux clang tree
+#   ./build.sh all                    those and every checker tree
 #   ./build.sh linux                  that target, release: Wayland, X11
 #                                     and KMS, drawn with Vulkan
 #   ./build.sh win64                  that target, release: Win32 with
@@ -100,6 +102,17 @@ refused() {
         linux-arm64:*) return 0 ;;
     esac
     return 1
+}
+
+# Whether a full sweep builds this target's tsan tree: every Linux one, the
+# ARM one where its runtimes are, FreeBSD's where it is the host.
+builds_tsan() {
+    case $1 in
+        linux) return 0 ;;
+        linux-arm64) have_arm64_sanitizer ;;
+        freebsd) have_freebsd ;;
+        *) return 1 ;;
+    esac
 }
 
 # Whether Ubuntu's aarch64 cross gcc is here, for the ARM Linux tree: g++
@@ -642,12 +655,26 @@ fi
 # clang tree take its baked font. A cross tree takes -- or makes -- the
 # shared one under build/bake, so no target waits on another's full build.
 #
+# Bare, it builds each target's release tree and the clang tree, as a push's
+# CI builds the release ones: nearly every other tree is a checker, worth its
+# build when it is going to be run or a release is near, and `all` is those.
+#
 # One re-entry per tree and not a loop around the body: each tree assembles
 # its own configure line with `set --`, and POSIX sh has one argument list.
 #
 # It stops at the first failure. Nearly all of the code is shared, so going
 # on would print the same error once for every tree after it.
+SWEEP=
 if [ $# -eq 0 ]; then
+    SWEEP="release clang"
+elif [ "$1" = all ]; then
+    if [ $# -gt 1 ]; then
+        echo "build.sh: all takes no further arguments" >&2
+        exit 1
+    fi
+    SWEEP="release clang asan tsan analyzer gc"
+fi
+if [ -n "$SWEEP" ]; then
     case "$(uname -s)" in
     FreeBSD)
         targets="freebsd" ;;
@@ -699,7 +726,7 @@ if [ $# -eq 0 ]; then
                 printf '\n==> macos skipped: no lipo\n'
                 continue; } ;;
         esac
-        for variant in release clang asan tsan analyzer gc; do
+        for variant in $SWEEP; do
             refused "$target" "$variant" && continue
             # A cross tree links the sysroot's libraries and has none of
             # the runtimes a checker needs, and the analyser's findings are
@@ -724,6 +751,13 @@ if [ $# -eq 0 ]; then
                ucrt_is_clang; then
                 printf '\n==> win64 analyzer skipped: the UCRT compiler'
                 printf ' is clang\n'
+                continue
+            fi
+            # The tsan tree links as the gc one does, so where it is built a
+            # gc tree beside it adds only an uninstrumented Debug program,
+            # which is asked for by name.
+            if [ "$variant" = gc ] && builds_tsan "$target"; then
+                printf '\n==> %s gc: linked so in the tsan tree\n' "$target"
                 continue
             fi
             # The clang tree is the release one compiled by clang: a host
@@ -769,7 +803,7 @@ case $TARGET in
     *)
         echo "build.sh: unknown target '$TARGET'" >&2
         echo "          linux | win64 | win64-msvc | macos |" \
-             "freebsd | linux-arm64 | dist" >&2
+             "freebsd | linux-arm64 | all | dist" >&2
         exit 1 ;;
 esac
 
@@ -907,10 +941,16 @@ asan)
            "-DCMAKE_EXE_LINKER_FLAGS=$SAN" \
            "-DCMAKE_SHARED_LINKER_FLAGS=$SAN" "$@" ;;
 tsan)
+    # The gc variant's link too, -Wl,--gc-sections over a section for each
+    # function and datum, so a full sweep needs no gc tree where it builds
+    # this one. Not in asan's: the globals it registers are referred to by
+    # the registration, and stay where the link should discard them.
+    TSAN_C="-fsanitize=thread -ffunction-sections -fdata-sections"
+    TSAN_LINK="-fsanitize=thread -Wl,--gc-sections"
     set -- -DCMAKE_BUILD_TYPE=Debug -DFNL_NATIVE_ARCH=OFF \
-           "-DCMAKE_C_FLAGS=-fsanitize=thread" \
-           "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread" \
-           "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread" "$@" ;;
+           "-DCMAKE_C_FLAGS=$TSAN_C" \
+           "-DCMAKE_EXE_LINKER_FLAGS=$TSAN_LINK" \
+           "-DCMAKE_SHARED_LINKER_FLAGS=$TSAN_LINK" "$@" ;;
 analyzer)
     if [ "$TARGET" = win64 ] && ucrt_is_clang; then
         echo "build.sh: the win64 analyser tree needs a gcc-based UCRT" >&2

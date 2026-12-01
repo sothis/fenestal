@@ -73,7 +73,8 @@ Requires CMake ≥ 3.18, a C11 compiler, and:
 | `clang-21`, `lld-21`, `llvm-objcopy` and a FreeBSD sysroot | the FreeBSD tree cross-compiled here: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c` (*Cross-compiling for FreeBSD*); on FreeBSD itself, its own base system and `llvm-objcopy` from `devel/llvm` |
 
 ```sh
-./build.sh                        # every tree this host can build
+./build.sh                        # every target, release, and linux clang
+./build.sh all                    # those and every checker tree
 ./build.sh linux                  # that target, release
 ./build.sh linux asan             # that target, that checker
 ./build.sh linux clang            # that target, built by clang
@@ -106,14 +107,34 @@ compilers, and that tree is the check.
 
 The target and the optional variant are positional and come first; anything
 after them is forwarded to the configure step, so a flag on the command line
-beats one the script chose. A bare `./build.sh` sweeps every tree this host
+beats one the script chose. A bare `./build.sh` sweeps every target this host
 can build -- on Linux `linux` and every cross tree, the ARM one, the two Windows
 ones, the macOS one and `freebsd`; `freebsd` on FreeBSD; the two Windows trees
 on Windows; the macOS tree on a Mac where a bake has been placed for it -- host
-target first and `release` first within it. A cross tree takes the shared bake
-under `build/bake` -- or makes one -- so no target waits on another's build; a
-target whose compiler is not installed is skipped with one line. It stops
-at the first failure. A build that succeeds is followed, once for a sweep, by
+target first, each one's `release` tree and `linux`'s `clang`: eight builds on a
+Linux host with every cross compiler, macOS's two slices counted as two.
+`./build.sh all` adds the checker trees, eighteen builds there with
+llvm-mingw's compiler, `release` first within each target. The checkers are
+worth their builds when they are going to be run or a release is near, and CI
+draws the same line: a push builds the release trees alone. The `clang` tree
+stays in the bare sweep, being a check made by building and by nothing else. A
+cross tree takes the shared bake under `build/bake` -- or makes one -- so no
+target waits on another's build; a target whose compiler is not installed is
+skipped with one line. A sweep stops at the first failure.
+
+**A `tsan` tree links as a `gc` tree does** -- `-ffunction-sections
+-fdata-sections` and `--gc-sections` -- so `all` builds no `gc` tree for a
+target whose `tsan` tree it builds: `linux`, `linux-arm64` where the sanitizer
+runtimes are, and `freebsd` on FreeBSD. Both are Debug trees, with `FNL_ASSERT`
+and the fault sites. What a `gc` tree has that this one has not is a Debug
+program with no instrumentation, which memcheck needs and a round of the `gc`
+variant drives, so it stays a variant asked for by name, and the only Debug tree
+of the targets with no ThreadSanitizer. The link is not joined to `asan`'s: the
+globals AddressSanitizer registers are referred to by the registration, which
+would keep data the link is there to discard. `asan` and `tsan` do not share a
+tree, gcc and clang refusing the two together.
+
+A build that succeeds is followed, once for a sweep, by
 the checks of the source -- `tools/check-layering.c`, `tools/check-tables.c`,
 `tools/check-abidump.c`, `tools/check-version-map.c` and `tools/mkapidoc.c` --
 and what any of them finds fails the script with the trees already built. From
@@ -656,8 +677,8 @@ which would want an ARM sysroot, nor `analyzer`, whose findings are the source's
 and the native tree's already. The sweep builds it where the cross compiler is
 installed and says it skipped it where not. The cross gcc's sanitizer runtimes
 are packages of their own, so a host with the compiler alone skips the two
-checker trees with a line and still has the release and `gc`; a tree asked for
-by name says which packages it wants.
+checker trees with a line and `all` still builds the release and `gc`; a tree
+asked for by name says which packages it wants.
 
 A pointer goes into the ioctl structs' `__u64` fields as a `uint64_t`
 (`kms_ptr()`, `kms_atomic.h`), never as a `uintptr_t`. The kernel's
@@ -11773,7 +11794,7 @@ cppcheck --std=c11 --enable=warning,portability,performance -D__GNUC__ \
 
 # GCC's static analyser, and a link with every unreferenced section discarded.
 # Both are compile- and link-time passes with no runtime behind them, which is
-# why the cross target takes them.
+# why the cross target takes them. The tsan tree is linked the gc way too.
 ./build.sh linux analyzer
 ./build.sh win64 analyzer
 ./build.sh linux gc

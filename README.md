@@ -98,7 +98,9 @@ MSVC), and:
 ./build.sh freebsd                # FreeBSD: Wayland, X11, KMS -- natively,
                                   # or cross from here against a sysroot
 ./build.sh linux-arm64            # cross build for ARM Linux
-./build.sh                        # every target this host can build
+./build.sh                        # every target this host can build, release
+                                  # and the linux clang tree
+./build.sh all                    # those and every checker tree
 ./build.sh bake                   # the baked font alone, for a cross tree
 ./build.sh dist                   # the source zips alone, no build (by
                                   # the mkdist a native tree built)
