@@ -927,16 +927,13 @@ endfunction()
 
 # cl has no assembler that takes the .incbin stubs, and a macOS archive is
 # made from the library's objects as bitcode, which an assembler object is
-# not: both take C arrays by tools/bin2c.c, made at build time so that a
-# borrowed bake's re-bake over there is still what rebuilds here. Built on
-# the host, which is what runs it. The grammar is
-#   bin2c <out.c> <symbol> <file> <nul|-> ...
-# cl has no assembler that takes the .incbin stubs, and a macOS archive is
-# made from the library's objects as bitcode, which an assembler object is
 # not: both take C arrays instead, by one of two routes. tools/bin2c.c
 # writes them, and it runs on the machine that compiles it -- which a cross
 # Windows tree cannot do, its bin2c being a PE. That tree takes clang's
-# #embed, as the Mac's does.
+# #embed, as the Mac's does. Where bin2c runs it runs at build time, so
+# that a borrowed bake's re-bake over there is still what rebuilds here.
+# The grammar is
+#   bin2c <out.c> <symbol> <file> <nul|-> ...
 set(FNL_EMBED_C FALSE)
 if(APPLE OR (MSVC AND CMAKE_CROSSCOMPILING))
     set(FNL_EMBED_C TRUE)
@@ -1628,6 +1625,13 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
                           check-version-map)
     target_compile_options(check_version_map PRIVATE ${FNL_WARNINGS}
                            ${FNL_PREFIX_MAP})
+    # It runs during the build, after the shared object's link, so it is
+    # uninstrumented as every tool that does is: a checker tree's own report
+    # from it would fail that link.
+    if(FNL_HAS_NO_SANITIZE)
+        target_compile_options(check_version_map PRIVATE -fno-sanitize=all)
+        target_link_options(check_version_map PRIVATE -fno-sanitize=all)
+    endif()
     add_executable(mkapidoc tools/mkapidoc.c)
     target_compile_options(mkapidoc PRIVATE ${FNL_WARNINGS}
                            ${FNL_PREFIX_MAP})
@@ -2152,7 +2156,12 @@ if(NOT MSVC)
         endif()
         string(APPEND _map_out "${_l}\n")
     endforeach()
-    file(WRITE ${FNL_GEN_DIR}/fenestal.map "${_map_out}")
+    # Staged with copy_if_different, as every file written at configure is:
+    # build.sh configures on every run, and a map rewritten each time is a
+    # shared object linked again, and every program on it, for nothing.
+    file(WRITE ${FNL_GEN_DIR}/fenestal.map.in "${_map_out}")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${FNL_GEN_DIR}/fenestal.map.in ${FNL_GEN_DIR}/fenestal.map)
     set(_vs "-Wl,--version-script=${FNL_GEN_DIR}/fenestal.map")
     check_linker_flag(C "${_vs}" _has_version_script)
     if(_has_version_script)

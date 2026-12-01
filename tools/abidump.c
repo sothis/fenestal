@@ -25,7 +25,7 @@
  * The lists below are written out rather than derived, so a new field or
  * constant is a line here too. A struct that grows still fails on its size,
  * but a field placed in tail padding does not change it: that is what
- * tools/check-abidump.py is for, which reads the headers and fails the build
+ * tools/check-abidump.c is for, which reads the headers and fails the build
  * on any public field or constant this file does not name.
  */
 

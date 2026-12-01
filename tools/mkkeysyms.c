@@ -1707,8 +1707,9 @@ int main(int argc, char **argv)
 	FILE *f = fopen(out_path, "wb");
 	if (!f)
 		fatal("mkkeysyms: cannot write %s", out_path);
-	fwrite(out.p, 1, out.n, f);
-	fclose(f);
+	bool wrote = fwrite(out.p, 1, out.n, f) == out.n;
+	if (fclose(f) != 0 || !wrote)
+		fatal("mkkeysyms: cannot write %s", out_path);
 
 	Buf notice = { 0 };
 	buf_adds(&notice, "src/backend/keysym_table.h is derived from the X.Org "
@@ -1718,8 +1719,9 @@ int main(int argc, char **argv)
 	f = fopen(notice_path, "wb");
 	if (!f)
 		fatal("mkkeysyms: cannot write %s", notice_path);
-	fwrite(notice.p, 1, notice.n, f);
-	fclose(f);
+	wrote = fwrite(notice.p, 1, notice.n, f) == notice.n;
+	if (fclose(f) != 0 || !wrote)
+		fatal("mkkeysyms: cannot write %s", notice_path);
 
 	printf("src/backend/keysym_table.h: %d names, %d values, %zu "
 		   "compositions\n", rows.n, values, COMPOSE_N);

@@ -407,6 +407,8 @@ static int by_name(const void *a, const void *b)
 	return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+static int nread; /* source files read */
+
 /* The walk, top-down, each directory's subdirectories sorted: os.walk with
  * dirs.sort(). */
 static void walk(const char *rel)
@@ -457,6 +459,7 @@ static void walk(const char *rel)
 				snprintf(file, sizeof file, "%s/%s", path, names[i]);
 				char *text = read_file(file);
 				if (text) {
+					nread++;
 					char *clean = strip(text);
 					free(text);
 					if (clean) {
@@ -499,6 +502,14 @@ int main(int argc, char **argv)
 		printf("\n");
 	}
 	printf("\n");
+	/* A tree that was not found is not a tree that holds: the root is
+	 * reckoned from where the tool is, and nothing read is nothing
+	 * checked. */
+	if (!nread) {
+		fprintf(stderr, "check-layering: no source read under %s/src\n",
+				root);
+		return 1;
+	}
 	if (!nfail && !nunmapped) {
 		printf("layering holds: no directory names an API it should "
 			   "not.\n");

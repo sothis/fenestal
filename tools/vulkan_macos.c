@@ -116,7 +116,7 @@ static void die(const char *fmt, ...)
 	exit(1);
 }
 
-/* tools/macos_sdk.py --path's answer, without the script: the pinned SDK
+/* tools/macos_sdk.c --path's answer, without the tool: the pinned SDK
  * under the state directory, or a stop. */
 static void sdk_path(char *outp, size_t on)
 {

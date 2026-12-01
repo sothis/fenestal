@@ -101,7 +101,11 @@ int main(int argc, char **argv)
 		}
 		write_array(out, symbol, path, nul);
 	}
-	if (fclose(out) != 0)
+	/* The error flag as well as the close: a flush that failed mid-file
+	 * drops that buffer, and a last flush that then succeeds closes clean
+	 * over an array with a run of its bytes missing, which still compiles. */
+	const bool bad = ferror(out) != 0;
+	if (fclose(out) != 0 || bad)
 		fail("cannot write", argv[1]);
 	return 0;
 }

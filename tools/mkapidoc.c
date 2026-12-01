@@ -205,10 +205,15 @@ static void comments_scan(const char *text)
 {
 	g_ncomments = 0;
 	const char *p = text;
-	while (g_ncomments < COMMENT_MAX) {
+	for (;;) {
 		const char *a = strstr(p, "/*");
 		if (!a)
 			break;
+		/* A limit met is refused, here as for a section's items: a
+		 * comment left uncounted is not blanked for the declaration scan
+		 * either, and the page would be wrong with nothing said. */
+		if (g_ncomments == COMMENT_MAX)
+			die("a header of more than %d comments\n", COMMENT_MAX);
 		const char *b = strstr(a + 2, "*/");
 		if (!b)
 			break;
@@ -316,7 +321,9 @@ static bool fn_pointer(const char *s, size_t n, char *out, size_t on)
 static void declarations_scan(const char *blank, size_t n, int *nd)
 {
 	*nd = 0;
-	for (size_t i = 0; i < n && *nd < DECL_MAX;) {
+	for (size_t i = 0; i < n;) {
+		if (*nd == DECL_MAX)
+			die("a header of more than %d declarations\n", DECL_MAX);
 		if (i != 0 && blank[i - 1] != '\n') {
 			i++;
 			continue;
@@ -559,8 +566,10 @@ static int parse_header(const char *rel, Section *out)
 	for (int e = 0; e < nev; e++) {
 		if (ev[e].kind == 0) {
 			SectionMatch m;
-			if (section_match(g_comments[ev[e].idx].body, &m) &&
-				ns < SECTION_MAX) {
+			if (section_match(g_comments[ev[e].idx].body, &m)) {
+				if (ns >= SECTION_MAX)
+					die("%s: more than %d sections\n", rel,
+						SECTION_MAX);
 				snprintf(out[ns].title, sizeof out[ns].title, "%.*s",
 						 (int)m.tlen, m.title);
 				out[ns].prose = strdup(m.prose);
@@ -978,7 +987,7 @@ static void html_escape(Buf *out, const char *s)
 	}
 }
 
-static char *doc_names[ITEM_MAX * HEADER_N * 2];
+static char *doc_names[HEADER_N * SECTION_MAX * ITEM_MAX];
 static int   ndoc_names;
 
 static bool is_doc_name(const char *s, size_t n)
@@ -1616,8 +1625,11 @@ int main(int argc, char **argv)
 	FILE *f = fopen(path, "wb");
 	if (!f)
 		die("%s: cannot write it\n", path);
-	fwrite(page.p ? page.p : "", 1, page.n, f);
-	fclose(f);
+	/* Both, and the write before the close: a page cut short would still
+	 * be staged as the release's reference. */
+	const bool wrote = fwrite(page.p ? page.p : "", 1, page.n, f) == page.n;
+	if (fclose(f) != 0 || !wrote)
+		die("%s: cannot write it\n", path);
 	buf_free(&page);
 	if (!quiet) {
 		printf("%s\n", path);

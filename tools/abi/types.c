@@ -14,7 +14,7 @@
  * Objective-C: _Generic is C's. A change to a type is a change to this file
  * in the same commit, and from 1.0 an ABI break (tools/abi/check.cmake).
  * A field or function added without a line here is not caught by
- * tools/check-abidump.py, which reads abidump.c: add the line with the
+ * tools/check-abidump.c, which reads abidump.c: add the line with the
  * declaration.
  *
  * An enum is compatible with its integer type in C, so a field that changes

@@ -522,7 +522,7 @@ int main(int argc, char **argv)
 			   " * a capital is. All three are measurements of the typeface, "
 			   "not\n"
 			   " * numbers chosen here -- see the note on text_advance() in\n"
-			   " * tools/mkfont.c. Derived once, at the bake, so the layout "
+			   " * src/core/app.h. Derived once, at the bake, so the layout "
 			   "and\n"
 			   " * the atlases cannot come to disagree. */\n\n"
 			   "#ifndef FONT_METRICS_H\n#define FONT_METRICS_H\n\n");

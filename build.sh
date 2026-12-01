@@ -78,7 +78,7 @@ SELF="$PWD/${0##*/}"
 #
 # The ARM Linux tree takes release and the two checkers that run, asan and
 # tsan -- on the Pi's own sanitizer runtimes, never the cross compiler's
-# (_runtimes() in tools/drive/bare_driver.py says why) -- and gc. Not
+# (tools/drive/bare.c says why, where it stages them) -- and gc. Not
 # clang, which would want an ARM sysroot of its own, nor analyzer, whose
 # findings are the source's and the native tree's already.
 #

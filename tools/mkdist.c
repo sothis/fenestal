@@ -1511,7 +1511,10 @@ static void index_files(Ents *out)
 		if (tab) {
 			const unsigned mode =
 				(unsigned)strtoul(p, NULL, 8);
-			if (mode != 0100000) /* 0o160000: a submodule */
+			/* Files alone: a submodule's entry (160000) is no file to
+			 * open, and a link's (120000) would be packed as the bytes
+			 * of what it names under a link's mode. */
+			if (mode == 0100644 || mode == 0100755)
 				ents_add(out, tab + 1, l - (size_t)(tab + 1 - p),
 						 mode);
 		}
@@ -1880,7 +1883,12 @@ static void zip_write(const char *out_path, Ents *chosen, bool keep_comments,
 	wr32(f, cd_size);
 	wr32(f, cd_off);
 	wr16(f, 0);
-	fclose(f);
+	/* A write that failed anywhere above left the stream's error set: a
+	 * zip cut short by a full disk is a pack that failed, not one to
+	 * report the size of. */
+	const bool bad = ferror(f) != 0;
+	if (fclose(f) != 0 || bad)
+		die("%s: cannot write it: %s\n", out_path, strerror(errno));
 
 	struct stat st;
 	if (stat(out_path, &st) != 0)

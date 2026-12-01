@@ -17,7 +17,7 @@
  *
  *     FENESTAL_1_1 { global: fnl_new_one; } FENESTAL_1_0;
  *
- * below this node and leaves it as it is. tools/check-version-map.py proves
+ * below this node and leaves it as it is. tools/check-version-map.c proves
  * that the list is the headers' (the interop headers' too, whatever the
  * tree has: a name the object lacks is harmless here) and, after the link,
  * that the shared object's exports carry these nodes.

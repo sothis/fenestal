@@ -6,10 +6,11 @@
  * The container the baked atlases are stored in: LZ77 matches and literals,
  * through an adaptive binary range coder.
  *
- * Written by tools/mkfont and decoded by tools/verifyfont and, at run time,
- * by src/renderer/vulkan/text.c (one atlas) and src/core/text_measure.c (the
- * cell table). One definition for all four: a format with two implementations
- * has two chances to be a different format. Define FONT_CODEC_ENCODE before
+ * Written by tools/mkfont and decoded by tools/verifyfont, the fuzz harness
+ * and, at run time, by every renderer's atlas load (src/core/text_atlas.c
+ * and each renderer's own) and src/core/text_measure.c (the cell table). One
+ * definition for all of them: a format with two implementations has two
+ * chances to be a different format. Define FONT_CODEC_ENCODE before
  * including to get the encoder; the program only ever decodes.
  *
  * Ours because nothing may join the link line, and small enough to check by

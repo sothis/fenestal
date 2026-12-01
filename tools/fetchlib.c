@@ -521,25 +521,33 @@ static char *dup_field(const char *f, size_t n)
 	return s;
 }
 
+/* The most a long name or a PAX record set may be. */
+#define TAR_META_MAX ((uint64_t)1 << 20)
+
 /* One PAX record set: "path=" and "linkpath=", and the rest passed over. */
 static void pax_apply(Tar *t, const char *data, size_t n)
 {
 	size_t i = 0;
 	while (i < n) {
-		size_t l = 0;
-		int    any = 0;
-		while (i + l < n && data[i + l] >= '0' && data[i + l] <= '9') {
-			l = l * 10 + (size_t)(data[i + l] - '0');
-			any = 1;
+		/* "<length> <key>=<value>\n", the length the whole record's, its
+		 * own digits and the space counted. The digits are indexed apart
+		 * from the number they make, and the key starts after the space. */
+		size_t l = 0, d = 0;
+		while (i + d < n && d < 18 && data[i + d] >= '0' &&
+			   data[i + d] <= '9') {
+			l = l * 10 + (size_t)(data[i + d] - '0');
+			d++;
 		}
-		if (!any || l == 0 || i + l > n)
+		if (!d || i + d >= n || data[i + d] != ' ' || l <= d + 1 ||
+			l > n - i)
 			break;
-		const char *rec = data + i;
-		const char *eq  = memchr(rec, '=', l);
+		const char  *rec = data + i + d + 1;
+		const size_t rl  = l - d - 1;
+		const char  *eq  = memchr(rec, '=', rl);
 		if (eq) {
 			const size_t kl = (size_t)(eq - rec);
 			const char  *val = eq + 1;
-			const size_t vl  = l - kl - 1;
+			const size_t vl  = rl - kl - 1;
 			size_t       vlen = vl;
 			if (vlen && val[vlen - 1] == '\n')
 				vlen--;
@@ -596,6 +604,13 @@ bool fetch_tar_next(Tar *t)
 		const char type = (char)h[156];
 		if (type == 'L' || type == 'K') {
 			const uint64_t sz = to_uint((const char *)h + 124, 12);
+			/* A name's or a record set's size, bounded before it is
+			 * allocated by: one that wraps the + 1 would be read into
+			 * nothing. */
+			if (sz > TAR_META_MAX) {
+				t->failed = true;
+				return false;
+			}
 			char          *data = malloc((size_t)sz + 1);
 			if (!data)
 				fail_oom();
@@ -617,6 +632,13 @@ bool fetch_tar_next(Tar *t)
 		}
 		if (type == 'x') {
 			const uint64_t sz = to_uint((const char *)h + 124, 12);
+			/* A name's or a record set's size, bounded before it is
+			 * allocated by: one that wraps the + 1 would be read into
+			 * nothing. */
+			if (sz > TAR_META_MAX) {
+				t->failed = true;
+				return false;
+			}
 			char          *data = malloc((size_t)sz + 1);
 			if (!data)
 				fail_oom();
