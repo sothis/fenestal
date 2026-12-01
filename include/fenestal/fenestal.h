@@ -82,7 +82,8 @@
  * opacity and attention requests; a runtime move or a minimum and maximum
  * size of the window; clipboard images, rich text and drag and drop (plain
  * text is in); popups and dialogs; 32-bit targets; fonts other than the baked
- * faces; a log sink or a colour of a window's own (a host has one of each);
+ * faces; a log sink or a colour of a window's own (the sink is the
+ * process's, the colour a host's);
  * a per-pixel motion input to FNL_AA_TAAU (the one vector is the contract);
  * and the Vulkan, Direct3D 12 and Metal capabilities beyond what each interop
  * header says. They are not promised and may be added in a 1.x. HDR
@@ -328,7 +329,8 @@ typedef struct {
 	void *log_ud;
 
 	const char *title;       /* UTF-8; NULL for the default */
-	int width_pt, height_pt; /* presentable area; 0 for the default */
+	/* The presentable area; 0 for the default, 1280x720 pixels. */
+	int width_pt, height_pt;
 
 	/* Install handlers for SIGINT/SIGTERM/SIGHUP, so that a captured pointer
 	 * can never outlive the process. Off by default: a library that takes
@@ -395,8 +397,9 @@ typedef struct {
 	 *
 	 * Nothing is measured unless the caller asks: FNL_GPU_RANK=calibrate,
 	 * or the GPU box's last row, which measures every entry and says so with
-	 * the time left, taking no input meanwhile, some 4 s an entry. A window
-	 * whose display has no figure yet opens on the automatic pick. The list
+	 * the time left, taking no input meanwhile, some 4 s an entry at most. A
+	 * window whose display has no figure yet opens on the best elsewhere, or
+	 * on the automatic pick where none is kept. The list
 	 * is ordered by the window's display's figures, best first, and a window
 	 * that names no GPU opens on its first entry; an index in FNL_GPU then
 	 * counts that list, a name as before, and each still stands once a
@@ -531,7 +534,8 @@ typedef struct {
 	uint32_t header_version; /* pass FNL_VERSION */
 
 	const char *title; /* UTF-8; NULL for the default */
-	int width_pt, height_pt; /* presentable area; 0 for the default */
+	/* The presentable area; 0 for the default, 1280x720 pixels. */
+	int width_pt, height_pt;
 
 	/* A position on the desktop, in points from the primary output's corner,
 	 * where `positioned` below is set; otherwise the window server places
@@ -858,7 +862,7 @@ typedef enum {
 	FNL_EVENT_IMAGE_LOST = 21, /* ev.image_lost */
 
 	/* The keyboard focus moved to another of the caller's claims: Tab or
-	 * Shift+Tab from inside a claim that asked for the keyboard. The focus is
+	 * Shift+Tab, among the claims that asked for the keyboard. The focus is
 	 * the library's to move and the caller's to draw: a focus ring is the
 	 * caller's rectangle, the same as every other it draws. Since 0.9. */
 	FNL_EVENT_CLAIM_FOCUS = 22, /* ev.claim_focus */
@@ -1213,7 +1217,7 @@ FNL_API FnlResult fnl_window_create(FnlApp *sibling,
 FNL_API void fnl_shutdown(FnlApp *app); /* [main] */
 
 /* Pump the host on this thread and every window's frame loop on one of the
- * library's own, until the last window closes or fnl_quit() is called on one.
+ * library's own, until the last window closes: fnl_quit() closes one.
  * Returns FNL_OK on an ordinary close.
  *
  * The pump is the host's and dispatches to every window on it; the callbacks

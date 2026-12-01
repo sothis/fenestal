@@ -8,11 +8,12 @@
  * The outside half -- the window server's answers, the compositor's
  * picture, a hand that goes through it -- is here (env.[ch]); the library's
  * own checks are `round`'s, driven against the same window over its port
- * (`round --socket --keep-alive`), so the 58 checks round already has are
- * not written a second time. One stress check says that round passed, and
+ * (`round --socket --keep-alive`), so the checks round already has are not
+ * written a second time. One stress check says that round passed, and
  * its own count is folded into the total.
  *
- *   stress [--variant v] [--capture] [--quiet] [--list] [<env>...]
+ *   stress [--variant v] [--capture] [--quiet] [--validation auto|on|off]
+ *          [--round <path>] [--list] [<env>...]
  *
  * An environment's name, and as much of `@machine:device` after it as
  * narrows it, selects it; no name selects every place this machine can

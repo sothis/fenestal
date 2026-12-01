@@ -280,8 +280,8 @@ void app_event_post(App *a, FnlEvent *ev)
  * a frame against what was last reported. A diff and not a post at each call
  * site: the sites are spread across five backends, the frame loop and the
  * public setters, and all they share is that the change shows up in the
- * figures the render thread publishes. So a change is reported on the frame
- * after the one that made it. */
+ * figures the render thread publishes. So a change is reported with the
+ * first frame built from it. */
 
 /* A notification that finds no room -- a gap not yet reported, or a full
  * ring -- is not dropped: its diff stands and a later frame posts it. So it

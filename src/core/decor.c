@@ -88,12 +88,11 @@ void deco_min_window(const App *a, bool fullscreen, int *w, int *h)
 	 * gives way. */
 	*w = DECO_MIN_W + DECO_BTN_GROUP_GAP + ctl_run_w(a);
 	*h = DECO_MIN_H;
-	/* The size list is filtered against this floor and offers nothing below
-	 * CONTENT_MIN_W, so a floor above it would empty the list. Not where
-	 * the window is the output: its list is the output's modes, unfiltered,
-	 * and its run, with the output and GPU boxes, is wider (671). The
-	 * run's width is the baked font's advance, so this cannot be a static
-	 * assert. */
+	/* CONTENT_MIN_W is what fnl_min_content_size_pt() tells a caller to ask
+	 * for, so a floor above it would be an area the window refuses. Not
+	 * where the window is the output, whose size is its mode's: its run,
+	 * with the output box, is wider (713). The run's width is the baked
+	 * font's advance, so this cannot be a static assert. */
 	FNL_ASSERT(BACKEND(a)->is_output || *w <= CONTENT_MIN_W);
 }
 
@@ -134,14 +133,11 @@ void deco_reserved_rect(const App *a, int w, int want_w, int *x, int *y,
 
 /* ---- whether the caller claimed a point ------------------------------------
  *
- * What the last frame's on_overlay claimed (fnl_claim(), fnl_titlebar_claim()).
- * The whole scan is under the lock: the list is the render thread's, and the
- * count and the rectangles have to come from the same frame. */
-/* The same scan, answering which claim rather than whether: the index counts
- * from 0 in the order this frame's fnl_claim() and fnl_titlebar_claim() calls
- * were made, so it names the control the caller drew in that order. Under the
- * lock, as the list is the render thread's and a half-rebuilt one would
- * answer a rectangle that was never drawn. */
+ * What the last frame's on_overlay claimed (fnl_claim(), fnl_titlebar_claim()):
+ * which claim, -1 for none. The index counts from 0 in the order that frame's
+ * calls were made, so it names the control the caller drew in that order. The
+ * whole scan is under the lock: the list is the render thread's, and the count
+ * and the rectangles have to come from the same frame. */
 int deco_claim_at(App *a, int x, int y)
 {
 	int hit = -1;

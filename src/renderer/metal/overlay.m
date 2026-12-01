@@ -196,9 +196,9 @@ static FnlResult build_atlas(App *a, int si)
 	const int ah = (int)FONT_ATLAS_H[si];
 	const size_t bytes = (size_t)aw * (size_t)ah;
 
-	/* Decoded ahead on a thread of its own where fnl_init() found the scale
-	 * (text_atlas_take()); the decode here is what a scale change, or a guess
-	 * that missed, costs. */
+	/* Decoded ahead on a thread of its own, at the first build and at a
+	 * scale change (text_atlas_prefetch()); the decode here is what a guess
+	 * that missed costs. */
 	unsigned char *scratch = text_atlas_take(si, bytes);
 	if (!scratch) {
 		scratch = calloc(1, bytes);

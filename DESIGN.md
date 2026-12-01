@@ -38,8 +38,8 @@ and KMS are the library's *backends* (`src/backend/<name>/`, the seam
 build has every one of for its system too and `fnl_init()` chooses among
 on the open window). A *platform* is one of each -- X11 with Vulkan, Win32
 with Direct3D 12 -- and a build target, one per operating system (`linux`,
-`win64`, `macos`), builds every platform its system has (*One build per
-operating system*). A *GPU* is the device that does the drawing, hardware
+`win64`, `freebsd`, `macos`), builds every platform its system has (*One build
+per operating system*). A *GPU* is the device that does the drawing, hardware
 or a software rasteriser such as lavapipe or WARP.
 
 Four headers ship: `include/fenestal/fenestal.h`, the portable surface, which
@@ -58,14 +58,19 @@ Requires CMake ≥ 3.18, a C11 compiler, and:
 | `xcb` | the X11 display connection's headers — core protocol only, no `xcb-randr`, `xcb-xkb`, `xcb-icccm` or `xcb-cursor`. Opened at run time |
 | Vulkan loader + headers | `find_package(Vulkan)`: the headers, which reach a consumer through `fenestal::static`; the library opens the loader at run time and hands it to a caller's scene (`FnlVulkanGpu`) |
 | `glslangValidator` | compiles `shaders/*` to SPIR-V, embedded as C arrays at build time |
-| `spirv-cross` | translates that SPIR-V to HLSL and MSL, and the build checks each (*One shader source*); every renderer but Vulkan draws with it, so it is optional only for `-DFNL_RENDERER=vulkan` |
+| `spirv-cross` | translates that SPIR-V to HLSL and MSL, and the build checks each (*One shader source*); every renderer but Vulkan draws with it, so it is optional only where Vulkan is the one renderer: every Linux and FreeBSD build, and `-DFNL_RENDERER=vulkan` elsewhere |
+| `dxc` | Direct3D 12's: compiles that HLSL to signed DXIL, fetched once by `tools/dxc.c` (on Windows named by `FNL_DXC`); a tool the build runs |
 | `freetype2` | **build-time only** — `tools/mkfont` bakes the glyph atlases with it; the program does not link it |
 | pthreads | the render thread |
+| Linux's own headers (`linux-libc-dev`) | the KMS backend's DRM and evdev ioctls; nothing linked |
 | `libdrm` (FreeBSD) | the KMS backend's DRM headers; FreeBSD names them under `libdrm/`, and the build makes the `drm/` spelling Linux's sources use |
 | a UCRT mingw-w64 | the Windows cross build: MSYS2's UCRT64 or llvm-mingw's UCRT release. Ubuntu's is msvcrt's and is refused, as is a configure that names one |
-| MSVC 19.27+, the Windows SDK and Ninja | the MSVC tree on Windows (`win64-msvc`), built natively by cl.exe |
+| binutils' PE `ld` and `objcopy` | the same build where that compiler is llvm-mingw's clang, whose lld has no relocatable link |
+| MSVC 19.38+ (Visual Studio 2022 17.8), the Windows SDK (10.0.20348 or newer) and Ninja | the MSVC tree on Windows (`win64-msvc`), built natively by cl.exe |
 | `clang-21`, `lld-21`, `llvm-rc`/`llvm-mt` and the MSVC CRT and Windows SDK | the same tree cross-compiled here by clang-cl, the SDK splatted once by `tools/msvc_sdk.c` (*Cross-compiling the MSVC tree*) |
-| a FreeBSD sysroot | the FreeBSD tree cross-compiled here: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c` (*Cross-compiling for FreeBSD*); on FreeBSD itself, its own base system |
+| `clang-21`, `lld-21`, LLVM 21's tools and Apple's SDK | the macOS tree, cross-compiled here: the SDK copied once from a Mac by `tools/macos_sdk.c` (*Cross-compiling for macOS*) |
+| `gcc-aarch64-linux-gnu`, `g++-aarch64-linux-gnu` | the ARM Linux tree, with their own glibc (*Cross-compiling for ARM Linux*) |
+| `clang-21`, `lld-21`, `llvm-objcopy` and a FreeBSD sysroot | the FreeBSD tree cross-compiled here: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c` (*Cross-compiling for FreeBSD*); on FreeBSD itself, its own base system and `llvm-objcopy` from `devel/llvm` |
 
 ```sh
 ./build.sh                        # every tree this host can build
@@ -76,22 +81,24 @@ Requires CMake ≥ 3.18, a C11 compiler, and:
 ./build.sh win64-msvc             # the MSVC tree: cl.exe, or clang-cl here
 ./build.sh macos                  # macOS, both processors, joined by lipo
 ./build.sh freebsd                # FreeBSD, natively or cross
+./build.sh linux-arm64            # the linux tree for 64-bit ARM, cross
 ./build.sh linux release -DFNL_NATIVE_ARCH=ON  # for this CPU only
 ./build/linux/release/fenestal-testbed       # the platform it finds
 FNL_BACKEND=x11 FNL_RENDERER=vulkan ./build/linux/release/fenestal-testbed
 ```
 
 Every tree lands under `build/<target>/<variant>`. Targets are `linux`,
-with Wayland, X11 and KMS and Vulkan in it, `win64` and
-`win64-msvc`, with Direct3D 12 and Vulkan, `freebsd`, with the same three
-backends and renderer as Linux, and `macos`, with Metal and Vulkan on
-MoltenVK; variants are `release`, `clang`, `asan`, `tsan`, `analyzer` and
-`gc`. `linux` takes all six, `linux-arm64` four where its cross compiler
-is, `win64` three (release, analyzer and gc: mingw-w64 ships no sanitizer
-runtime, and clang against it would want a sysroot of its own), `win64-msvc`
-two (release and gc), `freebsd` four (release, asan, tsan and gc: its
-release already uses clang -- and two, release and gc, cross-compiled,
-whose sysroot has no sanitizer runtime), and `macos` two (release and gc),
+with Wayland, X11 and KMS and Vulkan in it, `linux-arm64`, the same tree for
+64-bit ARM, `win64` and `win64-msvc`, with Direct3D 12 and Vulkan, `freebsd`,
+with the same three backends and renderer as Linux, and `macos`, with Metal and
+Vulkan on MoltenVK; variants are `release`, `clang`, `asan`, `tsan`, `analyzer`
+and `gc`. `linux` takes all six, `linux-arm64` four (release, asan, tsan and gc)
+where its cross compiler is, `win64` three (release, analyzer and gc: mingw-w64
+ships no sanitizer runtime, and clang against it would want a sysroot of its
+own; the analyser wants a UCRT gcc, which llvm-mingw's clang is not),
+`win64-msvc` two (release and gc), `freebsd` four natively (release, asan, tsan
+and gc: its release already uses clang) and two cross-compiled (release and gc:
+the sysroot has no sanitizer runtime), and `macos` two (release and gc),
 each building both slices and joining them. The `clang` tree is the
 release build compiled by `clang-21` (or `FNL_CLANG`) with
 `-Wthread-safety` and `-Werror`: the tree is warning-clean under both
@@ -100,42 +107,42 @@ compilers, and that tree is the check.
 The target and the optional variant are positional and come first; anything
 after them is forwarded to the configure step, so a flag on the command line
 beats one the script chose. A bare `./build.sh` sweeps every tree this host
-can build -- on Linux every cross tree, the two Windows ones, `freebsd`
-and the macOS tree; `freebsd` on FreeBSD; the two Windows trees on
-Windows; the macOS tree on a Mac -- host target
-first and `release` first within it. A cross tree takes the shared bake under
-`build/bake` -- or makes one -- so no target waits on another's build; a
+can build -- on Linux `linux` and every cross tree, the ARM one, the two Windows
+ones, the macOS one and `freebsd`; `freebsd` on FreeBSD; the two Windows trees
+on Windows; the macOS tree on a Mac where a bake has been placed for it -- host
+target first and `release` first within it. A cross tree takes the shared bake
+under `build/bake` -- or makes one -- so no target waits on another's build; a
 target whose compiler is not installed is skipped with one line. It stops
-at the first failure. A build that succeeds is followed by
-`tools/check-layering.c`, once for a sweep, and a reference that crosses the
-layers fails the script with the trees already built. From clean, the
-thirteen gcc trees this was written on took 125 s on eight cores; the clang
-trees have not been timed.
+at the first failure. A build that succeeds is followed, once for a sweep, by
+the checks of the source -- `tools/check-layering.c`, `tools/check-tables.c`,
+`tools/check-abidump.c`, `tools/check-version-map.c` and `tools/mkapidoc.c` --
+and what any of them finds fails the script with the trees already built. From
+clean, the thirteen gcc trees this was written on took 125 s on eight cores; the
+clang trees have not been timed.
 
 `CMAKE_BUILD_TYPE` defaults to `Release` and the compiler is pinned to gcc
 before `project()`; `CC=clang` overrides, FreeBSD's default is its base
 clang, and Windows is left to CMake's own default, MSVC. LTO is on for
 optimised builds with two exceptions: clang's MinGW tree, whose archive
-links with binutils' ld (*Cross-compiling for Windows*), and MSVC, whose
-`/GL` objects link only with the same cl (*Building Windows with MSVC*).
-So is hardening
-(`-DFNL_HARDEN=OFF` to leave it out):
-`-fhardened` where gcc has it, and where it does not -- mingw's gcc 13,
+links with binutils' ld (below), and MSVC, whose `/GL` objects link only with
+the same cl (*Building Windows with MSVC*); macOS's objects are bitcode in every
+configuration, for the archive's sake (*Cross-compiling for macOS*).
+So is hardening (`-DFNL_HARDEN=OFF` to leave it out):
+`-fhardened` where gcc has it, and where it does not -- mingw's gcc,
 clang -- each of its parts the compiler takes, checked by a link, and none
 that would add a library to the link line. MSVC gets `/guard:cf` and the
 image flags instead. The Debug checker trees are not hardened, and the
 analyser tree turns it off; what it costs in frame time has not been measured
-yet.
-`-DFNL_VERIFY_FONT=OFF` skips the in-build bake check, which is otherwise run on
-every build that re-bakes; a bake it did not check is lent to no other tree
-(`build.sh`'s `font_ready()`).
+yet. `-DFNL_VERIFY_FONT=OFF` skips the in-build bake check, which is otherwise
+run on every build that re-bakes; a bake it did not check is lent to no other
+tree (`build.sh`'s `font_ready()`).
 
 **The library is compiled for `x86-64-v2`** (`FNL_ARCH`): SSE4.2 and POPCNT,
 every x86-64 processor since about 2009, so a binary built on any machine
-runs on every machine the project is driven on -- this Sandy Bridge desktop,
-the laptops, the guests. `-DFNL_NATIVE_ARCH=ON` builds for the processor
+runs on every x86-64 machine the project is driven on -- this Sandy Bridge
+desktop, the laptops. `-DFNL_NATIVE_ARCH=ON` builds for the processor
 doing the build instead, whose binary may not run on an older one; `build.sh`
-passes it `OFF` for release, and a command-line `-D` wins. MSVC has no
+passes it `OFF` for every variant, and a command-line `-D` wins. MSVC has no
 `-march`, so the MSVC trees are the exception: `win64-msvc` is baseline
 x86-64, and `FNL_NATIVE_ARCH` does nothing there. Native was the default,
 and what it bought is nothing that shows: two `pace_sweep.c` sweeps each
@@ -162,24 +169,25 @@ The hardened build is what both columns ran.
 **A checker tree borrows its own target's release bake when it can.**
 `tools/mkfont`'s output is the same bytes in every native tree, so `build.sh`
 hands a `clang`, `asan`, `tsan` or `gc` tree the release tree's `generated/`
-through `FNL_FONT_DIR` -- or, with no release tree there, the shared bake
-under `build/bake` -- when all four baked files are there and nothing the
-bake reads (`tools/mkfont.c`, `tools/font_charset.h`, `tools/font_codec.h`,
-`tools/font_raster.h`, the fonts) is newer than they are. A stale lender
-would hand over an old atlas under new sources, so the answer then is no and
-the tree bakes its own, which is also what keeps one checker tree asked for
-on a clean checkout building unaided. The `analyzer` tree always bakes: it is
-where `-fanalyzer` reads `mkfont.c` and `verifyfont.c`. `verifyfont` runs only
-where the bake ran; a borrowed bake was checked by the tree that lent it.
-`FNL_FONT_DIR` lends the font and nothing else, so `verifykeymap` still builds
-and runs in every native tree.
+through `FNL_FONT_DIR` -- or, where that one cannot be lent, the shared bake
+under `build/bake` -- when all four baked files are there, `verifyfont` as it
+stands has passed on them, and nothing the bake reads (`tools/mkfont.c`,
+`tools/font_charset.h`, `tools/font_codec.h`, `tools/font_raster.h`, the fonts)
+is newer than they are. A stale lender would hand over an old atlas under new
+sources, so the answer then is no and the tree bakes its own, which is also what
+keeps one checker tree asked for on a clean checkout building unaided. The
+`analyzer` tree always bakes: it is where `-fanalyzer` reads `mkfont.c` and
+`verifyfont.c`. `verifyfont` runs only where the bake ran; a borrowed bake was
+checked by the tree that lent it. `FNL_FONT_DIR` lends the font and nothing
+else, so `verifykeymap` still builds and runs in every native tree whose
+backends apply a keymap of the library's, Linux's and FreeBSD's.
 
 **The bake is a target of its own.** `./build.sh bake` configures a host
 tree under `build/bake` and builds `fenestal_bake`, whose outputs are the
-four baked files and `verifyfont`'s stamp and nothing else: a cross target
-then waits on no other target's build for its font, which is what CI's
-per-target jobs rely on, and a cross build asked for on a clean checkout
-makes one rather than refusing.
+four baked files, mkfont's assembler stub (`font_atlas.S`) and `verifyfont`'s
+stamp and nothing else: a cross target then waits on no other target's build for
+its font, which is what CI's per-target jobs rely on, and a cross build asked
+for on a clean checkout makes one rather than refusing.
 
 Two smaller things the configure does. The LTO probe is a try-compile and
 `build.sh` configures on every invocation, so its answer is cached, keyed on
@@ -200,11 +208,12 @@ itself (`tools/drive/lifecycle.c`), so linking it at all is the check.
 
 With gcc the partial link *is* the LTO link (`-flinker-output=nolto-rel`): the
 archive carries code optimised across the library's files, as the shared
-object does, and no IR. So the objects need not be fat any more, and the
+object does, and no IR. So the objects need not be fat, and the
 archive is linkable by any toolchain; what a consumer gives up is optimisation
 across the boundary between its code and ours, which the shared object never
-offered either. Another compiler's tree (clang on Linux and macOS) keeps fat
-objects and links their machine code.
+offered either. Another compiler's tree (clang on Linux and FreeBSD) keeps fat
+objects and links their machine code; macOS's is made from bitcode
+(*Cross-compiling for macOS*).
 
 mingw adds one constraint: its default code model reaches extern data through
 `.refptr` slots in COMDAT sections, one per name program-wide, and a slot made
@@ -216,14 +225,15 @@ which addresses data directly and has no slots.
 llvm-mingw adds another: it links with lld, whose MinGW driver has no
 relocatable link, and its `llvm-objcopy` takes no `--keep-global-symbols` for
 COFF. The archive's one object is therefore made by binutils' PE `ld -r` and
-`objcopy` (`FNL_MINGW_LD`, found by `build.sh` beside the compiler); neither
-knows the CRT, so the msvcrt-flavoured pair a Linux host has will do. That
-link cannot run LLVM's LTO, and clang's MinGW target takes no
-`-ffat-lto-objects`, so this tree has no LTO.
+`objcopy` (`FNL_MINGW_LD`, `FNL_MINGW_OBJCOPY`, or the prefixed ones on `PATH`,
+which `build.sh` finds); neither knows the CRT, so the msvcrt-flavoured pair a
+Linux host has will do. That link cannot run LLVM's LTO, and clang's MinGW
+target takes no `-ffat-lto-objects`, so this tree has no LTO.
 
 The public headers compile as **C11 and as C++11 through C++20**, under
 `-pedantic-errors -Wall -Wextra -Werror`, which is what the `extern "C"` block
-in each of them is for. C99 does not have the anonymous union `FnlEvent` is
+in each of them is for; MSVC's tree checks them at `/W3`, and from C++14, the
+oldest it has. C99 does not have the anonymous union `FnlEvent` is
 built on and is not supported.
 
 Clean means `rm -rf build`. `build/` is one gitignore entry for every tree, and
@@ -232,28 +242,27 @@ Clean means `rm -rf build`. `build/` is one gitignore entry for every tree, and
 ### Cross-compiling for Windows
 
 ```sh
-./build.sh linux                  # the host tree first, release first
-./build.sh win64
+./build.sh win64                  # a fresh bake is made where there is none
 ```
 
 The compiler is a mingw-w64 configured for the **Universal CRT** -- MSYS2's
 UCRT64 or llvm-mingw's UCRT release, named by `FNL_MINGW_PREFIX` or found
-by the toolchain file's probe -- and not Ubuntu's, which targets msvcrt and
-is refused. It is the UCRT's `%zu` and `_UCRT` the tree is built against:
-`ucrtbase.dll` is a Windows 10 component, msvcrt.dll a compatibility one.
-The built image's import tables are checked for it (tools/check-crt.cmake),
+by `build.sh` (on `PATH`, in `/opt/llvm-mingw` or `~/.local/opt/llvm-mingw`) or
+by the toolchain file's probe of `PATH` -- and not Ubuntu's, which targets
+msvcrt and is refused. It is the UCRT's `%zu` and `_UCRT` the tree is built
+against: `ucrtbase.dll` is a Windows 10 component, msvcrt.dll a compatibility
+one. The built image's import tables are checked for it (tools/check-crt.cmake),
 so a compiler that slipped through fails the link.
 
 `tools/mkfont` links FreeType and runs *during* the build, so a cross build
 would compile it for Windows and then fail to run it. The cross tree takes a
 host bake instead -- `build/bake/generated`, made by `./build.sh bake` or on
-demand -- which `build.sh` wires up through `FNL_GENERATED_DIR` and refuses
-to configure without, or with a bake older than what it is baked from, the
-test a checker tree's lender passes, since a stale one is answered by a new
-bake rather than taken. Shaders need no such
-help:
-SPIR-V is architecture-independent and `glslangValidator` on `PATH` is the
-host's.
+demand, or a Linux release tree's -- which `build.sh` wires up through
+`FNL_GENERATED_DIR`, without which a cross configure is refused. A bake older
+than what it is baked from fails the test a checker tree's lender passes
+(`font_ready()`), and is answered by a new one rather than taken. Shaders need
+no such help: SPIR-V is architecture-independent and `glslangValidator` on
+`PATH` is the host's.
 
 Two things are made rather than found. There is no Vulkan import library in a
 Linux mingw sysroot, so one is synthesised with `dlltool` from a `.def`
@@ -264,10 +273,10 @@ with `-I/usr/include`, which would put glibc's headers ahead of mingw's and
 break the first `#include <stdint.h>`.
 
 The result is `libfenestal.dll`, `libfenestal.a` and the programs, importing
-Windows' own DLLs alone -- `KERNEL32`, `USER32`, `GDI32`, `d3d12`, `dxgi`
-and the UCRT's `api-ms-win-crt-*` contracts -- and not `msvcrt.dll`;
-`vulkan-1.dll` is opened at run time, by the library for itself and for the
-examples' scenes (*One build per operating system*).
+Windows' own DLLs alone -- `KERNEL32`, `USER32`, `GDI32`, `WS2_32` (the MCP
+port's socket), `d3d12`, `dxgi` and the UCRT's `api-ms-win-crt-*` contracts --
+and not `msvcrt.dll`; `vulkan-1.dll` is opened at run time, by the library for
+itself and for the examples' scenes (*One build per operating system*).
 
 The DLL's exports are a list, `generated/fenestal.def`, read out of the public
 headers at configure time: every prototype marked `FNL_API`. The attribute
@@ -277,7 +286,7 @@ a program linking `fenestal::static` would export the whole API from its own
 image, and the linker could then drop none of it.
 
 The DLL is therefore linked from the archive's one object, not from the
-library's objects. Those are slim LTO bitcode in an optimised tree, and
+library's objects. Those are slim LTO bitcode in gcc's optimised tree, and
 gcc's LTO plugin does not count a `.def` entry as a reference: it dropped
 every API function, and the DLL's 101 exports all pointed at address 0,
 outside the image, with no error and a `.text` of 47 KB against the
@@ -293,7 +302,7 @@ standard streams, which a GUI-subsystem process starts without;
 `use_parent_console()` in `testbed/main.c` takes the launcher's
 console, but only after checking `GetStdHandle(STD_OUTPUT_HANDLE)` is empty, so
 a shell or a harness that redirects keeps its file. The subsystem is set on the
-**example**, not on the library: a console tool that links `fenestal` is an
+**testbed**, not on the library: a console tool that links `fenestal` is an
 ordinary thing to want.
 
 ### Building Windows with MSVC
@@ -309,13 +318,12 @@ this machine does; a native cl.exe is exercised nowhere now. Its first
 compile there passed on 2026-11-25, library and programs:
 `/experimental:c11atomics` took the testbed's and `fenestal-dev`'s atomics,
 the DLL's exports are the `/DEF:` list, and the archive and import library
-came out named apart. LTO is off there now: the archive is the objects
+came out named apart. LTO is off there: the archive is the objects
 themselves, which another cl must link, and `/GL` objects link only with
-the same one, so the DLL gives up LTCG with them. The ABI dump's layout is
-its set's baseline, as the export list is, Windows' `d3d12-vulkan` among
-them.
+the same one, so the DLL gives up LTCG with them. The ABI dump and the export
+list are compared with the baselines of the tree's renderer set, `d3d12-vulkan`.
 
-Four things differ from every other compiler's tree:
+Five things differ from every other compiler's tree:
 
 - **No assembler.** cl.exe has none for the `.incbin` stubs, so the font
   and licence blobs are generated as C arrays by `tools/bin2c.c`, run at
@@ -326,12 +334,35 @@ Four things differ from every other compiler's tree:
   duplicate. The DLL's surface is still the API alone, through the same
   `.def` list. It is the one property the MSVC tree does not have.
 - **GNU extensions.** `__typeof__` in the Vulkan loader is replaced by the
-  `PFN_vk*` typedefs, and cl has no compound literals, so every source it
-  compiles names a local instead. The testbed's and `fenestal-dev`'s C11
-  atomics are `/experimental:c11atomics`, the switch MSVC takes them behind.
+  `PFN_vk*` typedefs. The atomics of the testbed, `fenestal-dev` and two
+  examples are `/experimental:c11atomics`, the switch MSVC takes them behind.
 - **Names.** MSVC's static archive and a DLL's import library would both be
   `fenestal.lib`; the archive is `libfenestal-static.lib`, the import
   library `fenestal.lib`, and the DLL `libfenestal.dll`.
+- **The runtime.** Visual C++'s own is linked statically and the Universal CRT
+  by its DLLs, the split Microsoft calls the hybrid CRT (`/MT`, with `ucrt.lib`
+  named in `libucrt.lib`'s place; the debug pair in a native Debug tree):
+  `VCRUNTIME140.dll` is the redistributable's and no part of Windows, the UCRT
+  is. `tools/check-crt.cmake` fails the build of a DLL or a testbed that
+  imports it. The library's objects are compiled with `/Zl`, naming no runtime,
+  so the archive links into a `/MD` program as into a `/MT` one, with that
+  program's; a program linked below this project keeps its project's runtime,
+  and the host tools keep the DLL one, which a packaged FreeType is built
+  against.
+
+**The oldest cl that takes the tree is 19.38**, Visual Studio 2022 17.8, and
+the testbed's `_Atomic(T *)` sets it: the shapes of C the tree uses, given to
+the cls from 19.26 to 19.51 on Compiler Explorer (2026-12-01), came out so.
+`/std:c11` and what the library itself needs begin at 19.28 (16.8), which
+Microsoft's documentation says too, with a Windows SDK of 10.0.20348 or later;
+19.27 takes the switch and refuses `_Static_assert`. `<stdatomic.h>` in C is an
+`#error` to 19.34 and works from 19.35 (17.5) behind its switch, floating-point
+and flag atomics included; an atomic pointer is refused by 19.35 (`C7706`) and
+is refused and then an internal compiler error in 19.36 and 19.37, and compiles
+from 19.38. Below another project, which builds neither the testbed,
+`fenestal-dev` nor the examples, 19.28 is the floor, and cl says it ignores the
+atomics' switch. `_Thread_local` is not in use: 19.35 does not have it and 19.51
+does.
 
 The testbed's entry is `main`, and the linker's GUI subsystem asks for
 `WinMain`; `/ENTRY:mainCRTStartup` is the one line mingw's `crt2.o` answers
@@ -340,7 +371,7 @@ for free.
 ### Cross-compiling the MSVC tree
 
 ```sh
-./build.sh linux                     # the host tree first, release first
+./build.sh linux                     # the host tree, which has the fetch tool
 build/linux/release/msvc_sdk --fetch    # once: the CRT and the Windows SDK
 ./build.sh win64-msvc                # the MSVC tree, built by clang-cl
 ```
@@ -354,8 +385,8 @@ and mt.exe; what is Microsoft's alone is the CRT and the Windows SDK, which
 are not redistributable in any other form than their own installer's.
 `tools/msvc_sdk.c` reads Microsoft's manifest through xwin -- pinned by its
 archive's SHA-256, as `tools/dxc.c` pins dxc -- and splats the two under
-`~/.local/state/fenestal/msvc-sdk/splat`, in the layout cl.exe installs
-them in: `crt/` and `sdk/`, each with its `include/` and `lib/x64/`. The
+`~/.local/state/fenestal/msvc-sdk/splat`, in xwin's layout: `crt/` and `sdk/`,
+each with its `include/` and its x64 libraries under `lib/`. The
 debug CRT is not redistributable and so is not in it: this tree links the
 release runtime in every configuration (`CMAKE_MSVC_RUNTIME_LIBRARY` in
 `cmake/windows-msvc-x86_64.cmake`), which is also what a gc tree's
@@ -376,7 +407,7 @@ Four things differ from the native cl tree:
   stubs are `#embed`ded instead, as the Mac's are, which clang-cl takes;
   bin2c is not built in this tree at all.
 - **The debug CRT.** None in the splat, so the release runtime in every
-  configuration (*above*).
+  configuration, static as the native tree's is (above).
 - **`/experimental:c11atomics`.** cl needs it for the testbed's and
   `fenestal-dev`'s C11 atomics; clang's front end has them already and does
   not know the switch, so the flag is cl's alone.
@@ -384,13 +415,13 @@ Four things differ from the native cl tree:
 It is the same tree down to the archive: no relocatable link and no
 objcopy, so `fenestal::static` is the objects themselves with its internals
 global, which is the MSVC relaxation a native cl tree already takes
-(*Building Windows with MSVC*, and the exception DESIGN records). Measured
-here: 141 exports, every one `fnl_*`, in both variants.
+(*Building Windows with MSVC*). Measured here: 141 exports, every one `fnl_*`,
+in both variants.
 
 ### Cross-compiling for macOS
 
 ```sh
-./build.sh linux                  # the host tree first, release first
+./build.sh linux                  # the host tree, which has the fetch tool
 build/linux/release/macos_sdk --fetch   # once: Apple's SDK, from a Mac
 ./build.sh macos                  # both processors, joined: Metal and Vulkan
 ```
@@ -424,16 +455,14 @@ archive's one object is joined and the archive remade where lipo cannot
 fatten an archive directly, and MoltenVK, already universal, is copied.
 `build/macos` is the tree the harness drives on the one Intel Mac here,
 whose x86-64 slice it runs. CI packs the joined tree, each program an app
-bundle that carries MoltenVK in its `Contents/Frameworks`, where the
-library also looks for it (`.github/stage.sh`). The two directories that
-speak to AppKit and Metal, `src/backend/cocoa/` and
-`src/renderer/metal/`, are **Objective-C** under ARC:
-neither has a C interface, and the alternative -- every call cast through
-`objc_msgSend` from C -- gives up the compiler's check on every one of them.
-So are, outside the library, the Metal scenes and the Mac's agent
-(`tools/drive/mac_agent.m`).
-What crosses into C state is held as an owned `void *` (`cocoa_state.h`),
-because the Vulkan bridge reading it is C.
+bundle, one with a Vulkan scene carrying MoltenVK in its `Contents/Frameworks`,
+where the library also looks for it (`.github/stage.sh`). The two directories
+that speak to AppKit and Metal, `src/backend/cocoa/` and `src/renderer/metal/`,
+are **Objective-C** under ARC: neither has a C interface, and the alternative --
+every call cast through `objc_msgSend` from C -- gives up the compiler's check
+on every one of them. So are, outside the library, the Metal scenes and the
+Mac's agent (`tools/drive/mac_agent.m`). What crosses into C state is held as an
+owned `void *` (`cocoa_state.h`), because the Vulkan bridge reading it is C.
 
 Three things differ from the Windows cross build:
 
@@ -458,11 +487,10 @@ Three things differ from the Windows cross build:
   the examples' Vulkan scenes (`FnlVulkanGpu`); a caller that links it
   instead has a `.tbd` of `libMoltenVK.dylib` synthesised from the sources'
   `vk*` names as the Windows import library is, found at `@rpath`, the
-  program's directory. There is no loader between in a tree:
-  Khronos builds none for a Mac and Homebrew no longer does for an Intel
+  program's directory or a bundle's `Frameworks`. There is no loader between in
+  a tree: Khronos builds none for a Mac and Homebrew no longer does for an Intel
   one. A checker round has one, built here (below). The Vulkan renderer
-  enables
-  `VK_KHR_portability_enumeration` wherever the loader offers it and
+  enables `VK_KHR_portability_enumeration` wherever the loader offers it and
   `VK_KHR_portability_subset` wherever the device does, as the specification
   asks of a driver that implements Vulkan on another API; neither names a
   platform, and no Linux or Windows driver offers either.
@@ -486,27 +514,22 @@ build`; the layer cross-builds whole (2026-11-01).
 The library opens `libvulkan.1.dylib` beside the program before MoltenVK
 (`vk_load.c`), and a tree ships none, so a release program is MoltenVK
 opened directly; a checker round copies the loader, the layer and
-MoltenVK's manifest beside the program, names the manifest and the
-layer's directory to the loader (`LOADER_ENV`), and proves the layer
-mapped by asking the agent for the process's regions (`module`). A
-release round takes away what an earlier one left there. With no loader
-built, a checker round has no layer to prove loaded (`NO_LOADER`, the
-skip's reason) and Metal's validation alone. Metal's own API validation
-is on in every checker round, which every renderer's frames there go
-through -- MoltenVK's are Metal's commands. A round of a
-Debug tree sends `MTL_DEBUG_LAYER=1` with
-`MTL_DEBUG_LAYER_ERROR_MODE=nslog`, an error said on stderr where its
-default stops the program with an assertion, and waits for Metal's
-`Metal API Validation Enabled`, the round skipped as unavailable if it
-never comes. Without the loader the round sends `FNL_VK_VALIDATION=0`:
-MoltenVK refuses the layer it names, and says so. Measured with the
-loader (schenker, 2026-11-01): `macos-vulkan-native` on the `gc` tree,
-the layer loaded, 90 checks and none failed, the log clean; Metal on
-the same tree, 90, none failed; and the release round
-after, 90, MoltenVK opened directly and the loader's files gone from
-beside it. Before the loader (the same day): Metal and
-Vulkan rounds of the `gc` tree, 90 checks each and none
-failed, no assertion and no validation error; and eight forced losses
+MoltenVK's manifest beside the program (`stage_other()` in `bare.c`), names the
+manifest and the layer's directory to the loader (`VK_DRIVER_FILES`,
+`VK_ADD_LAYER_PATH`), and proves the layer in the library's instance by the MCP
+port's `state` (`validation`). A release round takes away what an earlier one
+left there. Metal's own API validation is on beside the layer, which every
+renderer's frames there go through -- MoltenVK's are Metal's commands: the round
+sends `MTL_DEBUG_LAYER=1` with `MTL_DEBUG_LAYER_ERROR_MODE=nslog`, an error said
+on stderr where its default stops the program with an assertion. With no loader
+built a checker round has neither: it sends `FNL_VK_VALIDATION=0` alone, since
+MoltenVK refuses the layer, and its check that the layer is in the program
+fails. Measured with the loader (schenker, 2026-11-01): `macos-vulkan-native` on
+the `gc` tree, the layer loaded, 90 checks and none failed, the log clean; Metal
+on the same tree, 90, none failed; and the release round after, 90, MoltenVK
+opened directly and the loader's files gone from beside it. Before the loader
+(the same day): Metal and Vulkan rounds of the `gc` tree, 90 checks each and
+none failed, no assertion and no validation error; and eight forced losses
 under Metal (`device-lost%40`), eight rebuilt with none. Metal's
 teardown skips its queue wait on a declared loss as Direct3D 12's did,
 and needs no change: under ARC a command buffer holds what it names
@@ -531,15 +554,15 @@ the layout as it was, and the `clang` trees check the headers with clang++
 as well.
 
 The first build of both trees, on its first day, came out warning-free:
-`libfenestal.a` exports the 79 functions of the API and nothing of the
+`libfenestal.a` exported the API's 79 functions of that day and nothing of the
 library's own, beside the protocol records of AppKit's own protocols, which
-every Objective-C program carries the same copy of; the testbed links
+every Objective-C program carries the same copy of; the testbed linked
 AppKit, QuartzCore and Metal (or MoltenVK) and libSystem.
 
 ### Cross-compiling for FreeBSD
 
 ```sh
-./build.sh linux                       # the host tree first, release first
+./build.sh linux                       # the host tree: the fetch tool
 build/linux/release/freebsd_sysroot --fetch   # once: base.txz and the ports
 ./build.sh freebsd                     # Wayland, X11 and KMS, Vulkan
 ```
@@ -552,24 +575,22 @@ objcopy LLVM's, as the native tree's is: base's elftoolchain one takes no
 has is the base system the tree links against and the ports whose headers
 and `.pc` files it reads, so `tools/freebsd_sysroot.c` fetches both once
 from the release's own distribution servers -- `base.txz` for 15.1, and the
-packages `wayland`, `libxcb`, `libdrm`, and
-`vulkan-headers` with every dependency -- pinned by SHA-256 all the way
-down, the repository's index included, and kept under
-`~/.local/state/fenestal/freebsd-sysroot`, which survives `rm -rf build`.
-Of `base.txz` only what a compile and a link read is unpacked: the headers,
-the libraries, the compiler's own and the C++ standard library, and not
-`/usr/bin`, the kernel or the man pages, which are four fifths of the
-download.
+packages `wayland`, `libxcb`, `libdrm` and `vulkan-headers` with every
+dependency -- pinned by SHA-256 all the way down, the repository's index
+included, and kept under `~/.local/state/fenestal/freebsd-sysroot`, which
+survives `rm -rf build`. Of `base.txz` only what a compile and a link read is
+unpacked: the headers, the libraries, the compiler's own and the C++ standard
+library, and not `/usr/bin`, the kernel or the man pages, which are four fifths
+of the download.
 
 The variant set is the point of the split: on FreeBSD itself the tree takes
 release, asan, tsan and gc, and has the runtimes those need; cross-compiled
 it takes release and gc, and a checker tree there would be linked against a
 sysroot with no sanitizer runtime in it. `./build.sh freebsd asan` from
-Linux says so rather than failing at a link. So the GC tree is the one that
-proves this is a Debug tree -- `FNL_ASSERT` and the fault sites on -- and the
-checkers stay where they run.
+Linux says so rather than failing at a link. So `gc` is the Debug tree there,
+with `FNL_ASSERT` and the fault sites, and the checkers stay where they run.
 
-Two things differ from the native FreeBSD build:
+Three things differ from the native FreeBSD build:
 
 - **`pkg-config`.** The ports' `.pc` files are the target's, and the prefix
   they name is the sysroot's: the toolchain sets `PKG_CONFIG_SYSROOT_DIR`
@@ -580,16 +601,19 @@ Two things differ from the native FreeBSD build:
 - **`wayland.xml`.** It is read from the ports' wayland with the header the
   same package installs, and its `pkgdatadir` is the target's, so the build
   resolves that one path against the sysroot.
+- **Vulkan.** The headers are this machine's, staged as every cross tree's
+  are, and the loader a caller may link is the stub the ARM tree makes
+  (*Cross-compiling for ARM Linux*).
 
 Nothing built here runs here: a tree is copied to a FreeBSD machine
-(`tools/drive/bare.c` drives one) rather than launched, and
-`CMAKE_SKIP_BUILD_RPATH` keeps this machine's directories out of every
+(`tools/drive/bare.c` drives one) rather than launched, `verifykeymap` and the
+fuzz harnesses are built and run by none of the build, as the ARM tree's are,
+and `CMAKE_SKIP_BUILD_RPATH` keeps this machine's directories out of every
 program's `RUNPATH`.
 
 ### Cross-compiling for ARM Linux
 
 ```sh
-./build.sh linux                  # the host tree first, release first
 ./build.sh linux-arm64            # the linux tree for the Raspberry Pi 4
 ```
 
@@ -608,15 +632,16 @@ time -- Wayland's, xcb's and Vulkan's runtimes -- it wants at the
 build for the headers alone, and those do not depend on the processor:
 this gcc searches `/usr/include` after its own glibc's, so the host's are
 found as they are, and the toolchain file lets `find_path` look there
-too. Nothing in the tree links a loader -- the examples' Vulkan scenes
-ask the one the library opened -- but a caller may, so one is synthesised
-from the sources' `vk*` names as for Windows and macOS: a shared object of
-empty functions with the soname `libvulkan.so.1`, which the Pi's own
-loader answers. The build RPATH is off in the toolchain file, or every
+too; a cross gcc that does not search it, Arch's, is told to, after its own
+(`-idirafter`, `CMakeLists.txt`). Nothing in the tree links a loader -- the
+examples' Vulkan scenes ask the one the library opened -- but a caller may, so
+one is synthesised from the sources' `vk*` names as for Windows and macOS: a
+shared object of empty functions with the soname `libvulkan.so.1`, which the
+Pi's own loader answers. The build RPATH is off in the toolchain file, or every
 program would name the stub's directory in this tree.
 
 The font is taken as the other cross trees take it, and for the same
-reason mkfont and the ABI comparison run in the native tree alone.
+reason mkfont and the ABI's layout dump run in the native tree alone.
 `verifykeymap` and the fuzz harnesses are built for ARM and run by none
 of the build: `tools/probe/bare_checks.c` sends them to the Pi with the
 corpus and runs the commands the tree wrote to `generated/checks.txt`,
@@ -626,26 +651,24 @@ parser reads text a byte at a time. The first runs, release and `asan`
 (UBSan with it, read strictly -- a `runtime error:` fails the check, where
 the build's runs exit 0 past one): all five clean, and `fuzz_keymap` and
 `fuzz_rules` again at thirty times the build's damaged copies, 90,000
-each, clean. The tree
-takes `release`, `asan`, `tsan` and `gc`: not `clang`, which would want an
-ARM sysroot, nor `analyzer`, whose findings are the source's and the
-native tree's already. The sweep builds it where the cross compiler is
-installed and says it skipped it where not: it is the one tree whose
-compiler a machine building the other ten may well lack, and the sweep
-should not fail there. The cross gcc's sanitizer runtimes are packages of
-their own, so a host with the compiler alone skips the two checker trees
-with a line and still has the release and `gc`; a tree asked for by name
-says which packages it wants.
+each, clean. The tree takes `release`, `asan`, `tsan` and `gc`: not `clang`,
+which would want an ARM sysroot, nor `analyzer`, whose findings are the source's
+and the native tree's already. The sweep builds it where the cross compiler is
+installed and says it skipped it where not. The cross gcc's sanitizer runtimes
+are packages of their own, so a host with the compiler alone skips the two
+checker trees with a line and still has the release and `gc`; a tree asked for
+by name says which packages it wants.
 
 A pointer goes into the ioctl structs' `__u64` fields as a `uint64_t`
 (`kms_ptr()`, `kms_atomic.h`), never as a `uintptr_t`. The kernel's
-address is 64-bit whatever the machine's word is, so the round trip
-through `uintptr_t` narrows to 32 bits on this tree, and gcc says so at
-every one of the 31 sites. `void *` rather than `const void *` because
-clang follows the qualifier through the call and reports an
-uninitialised local whose address a one-mode probe passes; the array a
-caller holds as `const` is cast at that call, the one place the qualifier
-ends.
+address is 64-bit whatever the machine's word is. gcc named a narrowing to
+32 bits at every one of the 31 sites while a host's headers stood ahead of
+the target's here (`-idirafter`, above): the x86 `<stdint.h>` gives another
+processor a `uintptr_t` of 32 bits, where the target's own is 64. `void *`
+rather than `const void *` because clang follows the qualifier through the call
+and reports an uninitialised local whose address a one-mode probe passes; the
+array a caller holds as `const` is cast at that call, the one place the
+qualifier ends.
 
 What the Pi owes is TODO.md's.
 
@@ -655,9 +678,9 @@ Pi's kernel line forces the first on, and it then reads connected with
 1920x1080, 1024x768 and 800x600. Measured by hand on the first build, all
 three programs on KMS and Vulkan, on V3D 4.2 (Mesa 26.2.5): the backend
 opened HDMI-A-1 on `card1` (vc4; `card0` is v3d, which drives no output)
-at 59.993 Hz, and `fenestal-pace --draw` presented every frame at
-16.67 ms, 60 fps, for its eight seconds -- vc4 flips and paces with no
-sink. `kms_grab.c` read the testbed's frame back whole (linear,
+at 59.993 Hz, and `fenestal-pace --draw` (now `fenestal-dev pace`) presented
+every frame at 16.67 ms, 60 fps, for its eight seconds -- vc4 flips and paces
+with no sink. `kms_grab.c` read the testbed's frame back whole (linear,
 modifier 0) once it passed over v3d's node, which refuses GETRESOURCES.
 The testbed's starburst costs V3D 20.25 ms of GPU time at that size, so
 an animated testbed there will not hold 60 at 1080p; `fenestal-pace`'s
@@ -665,10 +688,9 @@ frame lines put its `draw` at about 6 ms. Their `period 0.00` and `miss
 0/0` are the instrument's absence, not a measurement: it runs only where
 frames are invited, as on X11 and Win32 it reads the same.
 
-**Driven.** The Pi is a bare machine (`bare.c --setup pi4`), and
+**Driven.** The Pi is a bare machine (`round --setup pi4`), and
 the harness sends each machine the tree its `uname -m` takes
-(`tree_for()` in `bare.c`): `linux-arm64` on ARM, where the Windows
-environments are skipped. The first
+(`tree_for()` in `bare.c`): `linux-arm64` on ARM. The first
 `kms-vulkan-bare@pi4` round, release, with `--capture`: 63 checks, none
 failed, 7 not applicable, in 73 s -- the German layout's dead keys, the
 mode rows, the moves to llvmpipe under Vulkan and back to
@@ -683,8 +705,7 @@ gcc, are a gcc 16 snapshot, and its ASan crashed in its interceptors' setup
 before `main` on the Pi, where the Pi's runs the same program.
 `kms-vulkan-bare@pi4` passed under `asan` (63 checks with `--capture`),
 `tsan` (56) and `gc` (56), none failing, the validation layer loaded
-in each.
-What they found was Mesa's, one of each:
+in each. What they found was Mesa's, one of each:
 
 - **ASan**: 156 bytes at each mode change on the display path -- the
   surface made again for the new mode, and Mesa's display WSI reassigning
@@ -713,9 +734,8 @@ C string because Metal compiles text at run time. A second
 source per API, written by hand, was the alternative, and it is three copies
 of every edit with nothing to say when one is missed.
 
-Each translation is checked as it is made, by glslang, which is already a
-build dependency: the HLSL by its HLSL front end, compiled through to
-SPIR-V.
+The HLSL is checked as it is made, by glslang's HLSL front end -- glslang is
+already a build dependency -- compiled through to SPIR-V; the MSL below.
 
 What the renderers rely on, and so what a shader keeps to:
 
@@ -727,11 +747,11 @@ What the renderers rely on, and so what a shader keeps to:
   fed from buffer 1 by the pipeline's vertex descriptor.
 * **`Push` is `constant Push& [[buffer(0)]]`** in MSL, in both stages, fed
   by `setVertexBytes` and `setFragmentBytes`; a binding is its own number
-  (`--msl-decoration-binding`), so the one image and its sampler are at 0.
-  MSL lays a struct out by its members' alignment, so a block whose largest
-  member is a matrix is longer there than in C: a matrix, a light and a
-  word, a lit scene's per-draw block, is 84 bytes in C and 96 in MSL, and
-  is handed over padded.
+  (`--msl-decoration-binding`), so the one image and its sampler are at 0,
+  and the three `taau.frag` reads at 0 to 2. MSL lays a struct out by its
+  members' alignment, so a block whose largest member is a matrix is longer
+  there than in C: a matrix, a light and a word, a lit scene's per-draw block,
+  is 84 bytes in C and 96 in MSL, and is handed over padded.
 * **Clip space is Vulkan's.** Direct3D's and Metal's clip space
   points Y up, and their HLSL and MSL flip it at the end of each vertex
   stage (`--flip-vert-y`); their depth range and texture origin are
@@ -748,10 +768,10 @@ Xcode has Metal's offline compiler -- a 12 GB install behind an Apple ID, on
 the Mac, for a build that is otherwise this machine's. HLSL is translated
 for shader model 6.0 (`FNL_HLSL_MODEL`) and compiled to DXIL by
 Microsoft's `dxc` for Linux (`tools/dxc.c`, one release pinned by
-SHA-256, fetched once; `build.sh` names it with `FNL_DXC`), into
-`generated/dxil/<stem>.<stage>.h` as a byte array. Direct3D
-12 loads only DXIL a validator has signed, outside developer mode, and the
-Linux release carries the validator (`libdxil.so`): measured, the
+SHA-256, fetched once; `build.sh` names it with `FNL_DXC`, as a Windows host's
+build names its own), into `generated/dxil/<stem>.<stage>.h` as a byte array.
+Direct3D 12 loads only DXIL a validator has signed, outside developer mode, and
+the Linux release carries the validator (`libdxil.so`): measured, the
 rectangle shader's container passed `dxv` with a non-zero hash, and
 Windows loads them: the stress round's first runs on Windows itself
 (2026-10-20, `e8e43da`) passed whole on WARP in both guests and on each
@@ -782,7 +802,10 @@ caller whose own scene calls Vulkan links nothing for it either: it asks
 `FnlVulkanGpu::get_instance_proc_addr` for its entries, and the Vulkan
 headers come with the library. `FNL_RENDERER` is the
 one cache variable a consumer normally sets, to one renderer or `all`;
-`FNL_BACKEND` names one Linux backend for a build of that one alone.
+`FNL_BACKEND` names one Linux or FreeBSD backend for a build of that one alone,
+and a build with Direct3D 12 in it has to be told its `dxc` (`FNL_DXC`). A build
+that is not CMake's has `fenestal.pc` in the Linux and FreeBSD build trees,
+which writes the include path and the link line down and installs nothing.
 
 The demos under `demos/` are such consumers, each complete: a folder with a
 `CMakeLists.txt` that configures on its own and takes the library from
@@ -802,23 +825,26 @@ it. They were a repository of their own, `fenestal-demo`, which took this
 tree as a submodule and so met a change only when the submodule moved; they
 came in with their history, and that repository is retired.
 
-Three things the library does differently as a subdirectory, all of them a
+Four things the library does differently as a subdirectory, all of them a
 project's to decide rather than a dependency's: it leaves `CMAKE_BUILD_TYPE`
-alone, it does not build the testbed, `fenestal-dev` or the snippets unless
-asked for by name, and it does not add the demos. And one it does for a
-consumer's sake: every imported target on its link interface — `Vulkan::Vulkan`,
-`Threads::Threads`, the pkg-config ones — is made `GLOBAL`. An imported target
-is visible in the directory that created it and below, so without that the
-consumer's own target inherits a name it cannot see and configure stops there.
-That cannot show while this is the top-level project, which is one more reason
-each demo configures on its own.
+alone, it does not build the testbed, `fenestal-dev`, `fenestal-mcp` or the
+snippets unless asked for by name (the harness's tools it does: TODO.md), it
+does not add the demos, and a Debug build's automatic variables are not filled
+with a pattern (`-ftrivial-auto-var-init=pattern`). And one it does for a
+consumer's sake: the imported target on its link interface, `Threads::Threads`,
+is made `GLOBAL`. An imported target is visible in the directory that created it
+and below, so without that the consumer's own target inherits a name it cannot
+see and configure stops there. `Vulkan::Vulkan` is not on it: the headers'
+directories are read at configure and written into the interface, for the same
+reason. That cannot show while this is the top-level project, which is one more
+reason each demo configures on its own.
 
-A cross build from a consumer's tree needs one more variable.
-`FNL_VULKAN_SCAN` is a list of globs over the *consumer's* sources: the
-synthesised import library carries the entry points named in the files it
-scanned, and a program that records its own draws, and links the loader
-rather than asking `FnlVulkanGpu` for its entries, calls ones this tree never
-does.
+A cross build from a consumer's tree names the baked font as this tree's does
+(`FNL_GENERATED_DIR`), and has one more variable, for a program that links the
+loader rather than asking `FnlVulkanGpu` for its entries. `FNL_VULKAN_SCAN` is a
+list of globs over the *consumer's* sources: the synthesised import library
+carries the entry points named in the files it scanned, and a program that
+records its own draws calls ones this tree never does.
 
 What a consumer has to know beyond the build:
 
@@ -835,10 +861,14 @@ What a consumer has to know beyond the build:
 - **Per-draw data is push constants.** They live in the recording, so there is
   no buffer for a cached command buffer to name after its contents have moved
   on. 128 bytes is all a device must offer: one matrix and a light, not two
-  matrices.
+  matrices and one.
 - **Uploads go through the library's queue from `on_gpu_created`**, which runs
-  either before the render thread exists or on it. From anywhere else the queue
-  is shared and wants a lock of the caller's.
+  either before the render thread exists or on it. With two windows open the
+  other's render thread submits too, and a submit there goes through
+  `fnl_vulkan_queue_submit()`, which takes the library's lock. No other thread
+  may submit: that call refuses there, and a lock of the caller's orders nothing
+  against the library's own submits. A worker hands its upload to `fnl_post()`,
+  which runs it on the render thread.
 
 Still the caller's problem, and stated rather than solved: `Escape`, `F2`,
 `F9` and `F11` are bound by the library and cannot be rebound; and the
@@ -883,9 +913,11 @@ their `size` field, and a replaced function is `FNL_DEPRECATED` before it
 goes. The test fixtures that were `UNSTABLE` descriptor fields --
 `scale_override120`, `gpu_index` and `late_latch_fixed` -- are the
 environment's now (`FNL_SCALE120`, `FNL_LATE_LATCH_MS` and a number in
-`FNL_GPU`), read by `fnl_init()` and `fnl_window_create()` alike, so 1.0
-does not freeze a fixture; outside the promise remain the text the two
-diagnostics print and the diagnostic variables.
+`FNL_GPU`), the first and the last read by `fnl_init()` and
+`fnl_window_create()` alike and the delay by `fnl_init()`, whose answer a later
+window takes, so 1.0 does not freeze a fixture; outside the promise remain the
+text the diagnostics print (`echo_events`, `frame_times`, the log lines) and the
+diagnostic variables.
 
 What 1.0 freezes, and the decisions behind it:
 
@@ -897,6 +929,11 @@ What 1.0 freezes, and the decisions behind it:
   new field would read garbage. `tools/abi/check.cmake` refuses it. `FnlEvent`
   is caller storage and never grows; a new payload fits the union or is
   fetched by length and getter (composition, clipboard).
+  Frozen the same way is every other struct the library fills in the caller's
+  storage that has neither word -- `FnlMode`, `FnlOutputColor`,
+  `FnlOverlayCounts`, `FnlColor` and the interop headers' `Fnl*Gpu`,
+  `*SceneLayout` and `*Scene` -- and `check.cmake` refuses a change of size in
+  any of them.
 - **Naming.** `set_` changes a setting; `request_` asks the window server and
   may be refused. The getters keep their names. A uniform rename was weighed
   against 41 call sites and no gain, and is permanent after 1.0 either way.
@@ -908,12 +945,14 @@ What 1.0 freezes, and the decisions behind it:
   says so; Metal gives what every Mac device has. A request for more is a 1.x
   addition.
 - **`FNL_ERR_DEVICE_LOST` is reserved and internal** (no entry returns it) and
-  `fnl_vulkan_queue_submit()` returns Vulkan's `VkResult`.
+  `fnl_vulkan_queue_submit()` and `fnl_vulkan_queue_wait_idle()` return Vulkan's
+  `VkResult`.
 - **The Vulkan seam asks for things.** `FnlInitDesc::vulkan_setup` carries
-  an API version, instance and device extensions and a feature chain; the
-  instance is made at the highest version the loader has, up to 1.4, and
-  `FnlVulkanGpu::api_version` says what the device got. `VK_EXT_memory_budget`
-  is enabled where offered, since the metrics panel's VRAM figure reads it.
+  an API version, instance and device extensions, features, an instance `pNext`
+  and a feature chain; with no version named the instance is made at the highest
+  version the loader has, up to 1.4, and `FnlVulkanGpu::api_version` says what
+  the device got. `VK_EXT_memory_budget` is enabled where offered, since the
+  metrics panel's VRAM figure reads it.
 - **Identity and position.** `app_id` and `app_name` are the program's, to
   the desktop (Wayland's app id, `WM_CLASS`, Win32's AppUserModelID,
   Vulkan's `pApplicationName`); `x_pt`/`y_pt` with `positioned` make 0/0 a
@@ -923,22 +962,23 @@ What 1.0 freezes, and the decisions behind it:
 - **HDR is experimental** until a panel has shown it (see *Never run on the
   hardware*).
 
-Checks run in every build rather than in review (the ABI's in every native
-one: a cross build cannot run the dump):
+Checks run in every build rather than in review (the ABI's layout and the symbol
+versions in every native one: a cross build has no tool to run):
 
 - **The ABI against a baseline.** `tools/abidump` prints every public struct's
   size and offsets and every enum constant, and the build compares that and
-  the export list with `tools/abi/`. A difference fails the build with the
-  `diff` to read. An intended change is made by copying the new dump over the
-  baseline in the same commit, with a line in `CHANGELOG.md`; the check
-  makes every change a decision, and from 1.0 it allows only additions: every
-  baseline size, offset and constant must stand, a new field must start at or
-  after its struct's old size, and every export must remain. The dump's lists
-  are written out, so `tools/check-abidump.c` reads the headers and fails
-  the build on a public field, struct or constant it does not name, and
-  `tools/abi/types.c` pins every field's type and every function's prototype
-  as `_Generic` assertions in the headers' C11 compile. The baseline is named
-  for the major (`fenestal-<major>*`), and configure says so when there is
+  the export list with `tools/abi/`. Below 1.0 any difference failed the build
+  with the `diff` to read, and an intended one was made by copying the new dump
+  over the baseline in the same commit, so that every change was a decision;
+  from 1.0 only an addition passes, with a line in `CHANGELOG.md`, and anything
+  else fails with what it broke: every baseline size, offset and constant must
+  stand, a new field must start at or after its struct's old size, and every
+  export must remain. The dump's lists are written out, so
+  `tools/check-abidump.c` reads the headers and fails the build on a public
+  field, struct or constant it does not name, and `tools/abi/types.c` pins every
+  field's type and every function's prototype as `_Generic` assertions in the
+  headers' C11 compile. The baseline is named for the major
+  (`fenestal-<major>*`), and configure says so when there is
   none. A cross tree cannot run the dump, so the Windows layout's proof is a
   dump built by the win64 tree's own compiler and run on the laptop: on
   schenker, 2026-12-01, it differed from the native dump in the Direct3D 12
@@ -951,7 +991,7 @@ one: a cross build cannot run the dump):
   are versioned by the release that added them -- `FENESTAL_1_0` for 1.0's,
   each later minor that adds getting a node of its own, with no wildcard and
   an explicit list (`fenestal.map`). `tools/check-version-map.c` checks the
-  map against the headers, and after each ELF link that every exported
+  map against the headers, and after each native ELF link that every exported
   `fnl_*` carries the node the map gives it, and that every name the tree's
   generated map lists is exported. Windows and macOS have no versions, and
   for them and for a static build `fnl_init()` accepts a header whose minor
@@ -993,11 +1033,11 @@ machines in the lab reach, and has never been seen on the real thing:
   and any compositor's hi-res wheel beyond GNOME's and weston's.
 
 Toolchains: gcc, which the build defaults to, and clang, which the `clang`
-trees build warning-free, on Linux; a UCRT-targeted mingw-w64 for the
-Windows cross tree; cl.exe for `win64-msvc`; and FreeBSD's base clang. The
-warning-free rule is gcc's and clang's. MSVC is built at `/W3` and not held
-to `/WX`: its warning set has not been gone over, and the branches in
-`core/compiler.h` are the ones it compiles first.
+trees build warning-free, on Linux; Ubuntu's aarch64 gcc for the ARM one; a
+UCRT-targeted mingw-w64 for the Windows cross tree; clang-cl, and natively
+cl.exe, for `win64-msvc`; clang for macOS; and clang for FreeBSD, the base
+system's there. The warning-free rule is gcc's and clang's. MSVC is built at
+`/W3` and not held to `/WX`: its warning set has not been gone over.
 
 ## The testbed
 
@@ -1023,14 +1063,13 @@ to `/WX`: its warning set has not been gone over, and the branches in
 
 The titlebar is the library's, and so is everything in it: four window
 buttons (minimize, maximize, fullscreen, close), a resolution drop-down, the
-`VSync` and `Fs Upsample` checkboxes, an antialiasing drop-down (`No AA`,
-`FSAA`, `MLAA`, `TAAU`) and a GPU drop-down that moves the window onto another
-GPU or renderer while it stays open, dim where there is only one, and before
-it, where the window is wide enough, an output drop-down naming the monitor the
-window is on and moving it to another, dim where there is one monitor and on
-Wayland, whose clients place no window.
-Double-click to maximize, drag to move. The testbed draws none of it; see
-*The titlebar controls*.
+`VSync` and `Fs Upsample` checkboxes, a frame-rate spin box, an antialiasing
+drop-down (`No AA`, `FSAA`, `MLAA`, `TAAU`) and a GPU drop-down that moves the
+window onto another GPU or renderer while it stays open, dim where there is only
+one, and before it, where the window is wide enough, an output drop-down naming
+the monitor the window is on and moving it to another, dim where there is one
+monitor and on Wayland, whose clients place no window. Double-click to maximize,
+drag to move. The testbed draws none of it; see *The titlebar controls*.
 
 ### The metrics panel
 
@@ -1048,11 +1087,12 @@ core behind `#ifdef`s, as signals are, and by a seam entry
 
 Every figure it shows is in the draw state, so it is drawn from what the
 frame latched and a figure that moves re-records the frame as fps does,
-with no `fnl_invalidate()` anywhere. The process's figures are sampled on
-the render thread at most once a `METRICS_WINDOW` (half a second: a share
-of CPU over a few frames is noise) and only while the panel is shown,
-and the two shares, the CPU's and the GPU's, start again from the moment
-it is shown. Hidden it costs nothing.
+with no `fnl_invalidate()` but the one that shows or hides the panel. The
+process's figures are sampled on the render thread at most once a
+`METRICS_WINDOW` (half a second: a share of CPU over a few frames is
+noise) and only while the panel is shown, and the two shares, the CPU's
+and the GPU's, start again from the moment it is shown. Hidden it costs
+nothing.
 
 **Where the sample is taken.** After the present, where the window is
 drawing, and latched by the next turn; before the draw state only at
@@ -1068,7 +1108,8 @@ it starts that much later -- the latch moves, the frame's own budget
 does not. A figure the panel was hidden with is not shown again: hidden,
 the four read none, so a panel shown on a drawing window has dashes for
 the one frame before its first sample, and the two shares until the
-second, which is the first with something to measure from.
+second, which is the first with something to measure from (the CPU's on
+Windows until a second has passed, `MET_CPU_SPAN` below).
 
 **Shown, it keeps nothing measured at rest.** Sampling at rest as
 `fnl_set_cost_sampling()` does -- a full frame every `COST_WINDOW`, each one
@@ -1096,7 +1137,7 @@ caller that wants the frame's figures live at rest still asks
 one does.
 
 Measured on 2026-11-05, `--frame-times` for the frames and this process's CPU
-read off `/proc` (the testbed now echoes the scene's motion, so the window is
+read off `/proc` (the testbed echoes the scene's motion, so the window is
 known idle): at rest on the RX 590's Vulkan the panel costs 0.25 % of a core
 shown against 0.00 % hidden, drawing 13 frames in 8 s (1.6 a second); on
 lavapipe ~30 % against 4.5 %, 25 frames in 12 s (2.1 a second), the hidden
@@ -1121,11 +1162,11 @@ not know the caller's own panels, so it is drawn over them rather than
 around them -- after the caller's overlay, flushed first so its
 background covers the caller's glyphs as well, and under the library's
 drop-downs, whose lists open over the same corner. Its colours are the
-controls' box, line and dim, with the frame's halves in red and green
-and the rate yellow (`COL_MET_*`). In the testbed it sits beside F1's
-keybindings, 316 points across against their 236, so the two
-meet only in a window narrower than some 588 points, where F5 now covers the
-right of F1's rather than going under it as the testbed's own did.
+controls' box, line and dim, with the headings amber, the frame's slower
+half red and the rate yellow (`COL_MET_*`) and the faster half the controls'
+green (`COL_CTL_LIVE`). In the testbed it sits beside F1's keybindings, 316
+points across against their 236, so the two meet only in a window narrower than
+576 points, where F5's panel covers the right of F1's.
 
 GPU memory is the API's own figure -- Vulkan's memory
 budget, Direct3D 12's `QueryVideoMemoryInfo`, Metal's
@@ -1159,7 +1200,7 @@ frame-rate window over the frames presented in it, and the panel's rate is
 made from that. Measured with `--no-vsync` on this desktop (X11, Vulkan, the
 RX 590, the scene moving, 2026-11-28): the turn 0.130 ms, Max 7692 fps
 against 7210 to 7512 drawn, a ratio of 1.02 to 1.07 where the span's 0.063
-ms gave 1.40 (docs/benchmarks.md's table, whose 1.35 to 1.46 is this
+ms gave 1.40 (docs/benchmarks.md's table, whose 1.40 to 1.46 is this
 figure's absence). Under vsync the row reads the thread's rate and not the
 display's -- 2012 to 2153 against 60 drawn -- which is what it says: what
 the thread allows, not what the output does.
@@ -1167,13 +1208,14 @@ the thread allows, not what the output does.
 **The frame rate moves every 333 ms, over a second of windows.** A window
 of 333 ms holds twenty frames at 60 Hz, so a rate over one window alone
 would step by three; read over the last three windows (`FPS_SPAN`, 0.999 s
-to their ends) it steps by one while the figure moves three times a second. Each close is kept as
-the time and the presents at it, the oldest dropped, so a window that never
-rests the span still ends at a close of the loop's own. The window a rest,
-a resume or a move restarts is the span's first again (`fps_restart()`),
-which is also where the CPU reading the turn is measured from starts again
--- the idle time before it is not a frame's cost. The cost figures are
-published with the counter's window, so the three move in one re-record.
+to their ends) it steps by one while the figure moves three times a second. Each
+close is kept as the time and the presents at it, the oldest dropped, so on a
+window that never rests the span still ends at a close of the loop's own. The
+window a wake from rest, a minimize or a turn skipped off screen restarts is the
+span's first again (`fps_restart()`), which is also where the CPU reading the
+turn is measured from starts again -- the idle time before it is not a frame's
+cost. The cost figures are published with the counter's window, so the three
+move in one re-record.
 
 **The CPU share on Windows is measured over a second.** `GetProcessTimes()`
 counts in the scheduler's 15.6 ms ticks, so over the panel's half second the
@@ -1184,8 +1226,8 @@ share moves in steps of some 3 %; over a second, 1.6, which is
 threads take the process past 100 % of a core, and do: the testbed's scene
 moving flat out on this desktop reads 119 to 126 % in the row beside
 `/proc`'s own 116 to 124 %, a render thread at a core and Mesa's WSI thread
-beside it. The frame's two rows are the render thread alone, so a driver's
-threads or a software device's rasterisers are in one and not the others --
+beside it. The frame's CPU row is the render thread alone, so a driver's
+threads or a software device's rasterisers are in the process's and not in it --
 the caption under the columns says so, one line, since a figure above 100
 reads as a defect until it says what it is a share of.
 
@@ -1209,13 +1251,22 @@ over, and averages to `Get-Process`'s.
 | `--no-late-latch` | sample each frame's state at the top of its turn |
 | `--late-latch=<ms>` | hold the delay at `<ms>` rather than sizing it per frame |
 | `--scale=<n>` | run at surface scale `<n>`, 1 to 8, instead of the desktop's |
+| `--colour=<space>` | present in `srgb` (the default), `linear` or `pq` where the output offers it; a request, where `FNL_COLOR` in the environment names one that is taken or fails |
 | `--gpu=<n>` | run on device `<n>`, one-based over the devices that can present, in the order the driver enumerates them — the numbering the startup log prints |
 | `--gpu=<name>` | the same by any part of the device's name, letter case aside (`--gpu=intel`); `FNL_GPU` in the environment is read the same way by every program of the library's |
 | `--layout=<spec>` | on KMS, type through this layout instead of the console's: `de(nodeadkeys)`, `de,us` for two groups, the XKB options after a space; `FNL_KMS_LAYOUT` in the environment is the same, and is KMS's alone — see *KMS: no window server* |
 | `--gpu-driver=<d>` | on KMS, offer a move of an NVIDIA GPU between nouveau and NVIDIA's driver with the window open, an entry in the GPU box for each renderer; `nouveau` or `nvidia` binds that one before the first frame, `switch` leaves it as it is; `FNL_GPU_DRIVER` in the environment is the same — see *Another kernel driver, with the window open* |
-| `--gpu-rank=<r>` | the GPU box ranked by each entry's measured frame rate, kept in the user's cache, best first, every start opened on the first, and measured for an entry and display not measured before where `calibrate` asks for it and nowhere else; `calibrate` measures every entry on this display again, `keep` uses it and never measures, `order` orders the box by it and starts as without, `off` uses none; `FNL_GPU_RANK` in the environment is the same — see *Ranked by measured frame rate* |
+| `--gpu-rank=<r>` | the GPU box ranked by each entry's measured frame rate, kept in the user's cache, best first, every start opened on the first, and measured only where it is asked for; `calibrate` measures every entry on this display, as the box's last row does, `keep` uses it and never measures, `order` orders the box by it and starts as without, `off` uses none; `FNL_GPU_RANK` in the environment is the same — see *Ranked by measured frame rate* |
 | `--transition=<ms>` | how long the first frames after a move to another GPU, renderer or kernel driver dissolve from the last frame before it; the library's own is 250, and 0 is a cut — see *The veil, and what the screen shows across a move* |
 | `--custom-titlebar` | draw the titlebar in the testbed instead of the library — see *Replacing the titlebar* |
+| `--bare-titlebar` | the library's bar with none of its own controls in it (`FnlInitDesc::no_titlebar_controls`) |
+| `--app-id=<id>`, `--app-name=<name>` | the program's identity to the desktop and the name to show (`FnlInitDesc::app_id`, `::app_name`) |
+| `--second-window` | a second window on the same host, which `F10` shows and hides and `F12` changes |
+| `--width=<pt>` | open at this presentable width in points, 320 to 7680 |
+| `--fps=<n>` | hold the window to `<n>` presents a second, 1 to 1000, sleeping out the rest of each frame |
+| `--freeze` | draw the scene at a fixed clock while the library's runs, so that the antialiasing modes frame one pose |
+| `--shapes` | the shapes panel on from the first frame, where `O` toggles it |
+| `--cursor-image` | the pointer over the scene as a picture of the program's; stderr says whether the backend shows it |
 | `--frame-times` | where each frame's wall clock went, a line each half second on stderr |
 | `--vsync` | present with vsync; off, capped at 360 fps, is the default, and `FNL_VSYNC=1` in the environment does the same for any program (*Vsync and present modes*) |
 | `--no-vsync` | draw flat out, for measuring: no vsync and no cap, `FNL_VSYNC=0 FNL_MAX_FPS=0` for any program (*Vsync and present modes*) |
@@ -1224,6 +1275,7 @@ over, and averages to `Get-Process`'s.
 | `--footprint-log` | this process's CPU, RAM and VRAM, the metrics panel's figures, on stderr twice a second as `footprint: ...`, for a harness that cannot read the screen — see *The metrics panel*. It asks for cost sampling, which counts the frames the panel draws at rest |
 | `--frame-cpu-log` | the per-frame CPU figure (`fnl_frame_cpu_ms()`) on stderr twice a second as `frame cpu: ...`, without asking for cost sampling: the panel's own figures at rest — see *The metrics panel* |
 | `--frame-stats-log` | the frame loop's totals (`fnl_frame_stats()`) and the rows they are made of (`fnl_frame_samples()`) on stderr twice a second as `frame stats: ...`, with the two figures the means are kept from; turns frame-stats counting on — see *The metrics panel* |
+| `--reserve-log` | `fnl_titlebar_reserve()`'s answer for a caller's run, with the window's width, on stderr twice a second as `reserve: ...` |
 | `--bench`, `--bench-run`, `--bench-<key>=<value>`, `--bench-replay=<record>`, `--bench-list` | the benchmark mode — see *Benchmarking* |
 | `--licence` | the Ubuntu Font Licence and copyright notice the baked glyphs are under (`--license` is accepted too) |
 | `-h`, `--help` | usage |
@@ -1252,43 +1304,51 @@ replayed one at its default counts as not given, as it was not in the run
 the record is of: the panel shows it as a default, and a priority at its
 default is not asked of a process already nicer, which the system refuses.
 The testbed's own options that a row sets in another way (`--scale`,
-`--gpu`, `--no-vsync` and the rest), and `--footprint-log`, which a run
-never reads, are refused beside `--bench`: a record that did not say what
-it ran under would not be one. The exit status is the worst of every
-series the program ran: 1 for a run that could not start or a record not
-written, else 2 for a run that did not complete, else 0.
+`--gpu`, `--no-vsync` and the rest), those a run never reads (`--footprint-log`,
+`--second-window`) and those that change it and have no row (`--app-id=`,
+`--bare-titlebar`, `--echo-events`) are refused beside `--bench` (`CLASH`,
+`main.c`): a record that did not say what it ran under would not be one.
+`--gpu-rank=`, `--gpu-driver=` and `--layout=` are taken: each sets a variable
+the record's `platform.env` holds. The exit status is the worst of every series
+the program ran: 1 for a usage error, a run or a panel that could not start, a
+panel whose loop failed or a record not written, else 2 for a run that did not
+complete, else 0.
 
 **What is measured, and where.** A run's clock is a thread of the
 program's, as `pace.c`'s is: it holds the settle (4 s: the pacing's
 controllers wait out sixty presents), the warm-up, the measure and the
-cool-down, publishes the phase in an atomic, and ends the window with
-`fnl_quit()`. Everything else is measured on the render thread, in the
-callbacks: an interval is the time between two `on_overlay` calls, which
-is the frame loop as an application sees it, and the scene's `on_record`
-and the bench's own `on_overlay` are timed around themselves. Each
-interval-ms the library's own figures (`fnl_fps()`, the two frame costs,
-the input latency), the process's resident set and the GPU memory are a
-row of the series; the process's CPU is the difference of its user and
-system time across the measure's two edges. Under `redraw=every-frame` the
-overlay asks for the next frame from inside the frame (`fnl_invalidate()`),
-so the window never rests; `at-rest` asks for none and reads the cost
-sampling's five frames a second.
+cool-down, publishes the phase in an atomic, reads the process's CPU across
+the measure's two edges, the run's being the difference in user and system
+time, and ends the window with `fnl_quit()`. Everything else is measured
+on the render thread, in the callbacks: an interval is the time between two
+`on_overlay` calls, which is the frame loop as an application sees it, and
+the scene's `on_record` and the bench's own `on_overlay` are timed around
+themselves. Each interval-ms the frames drawn and their rate, the library's
+own figures (`fnl_fps()`, the two frame costs, the input latency), the
+process's CPU and resident set and the GPU memory are a row of the series.
+Under `redraw=every-frame` the overlay asks for the next frame from inside
+the frame (`fnl_invalidate()`), so the window never rests; `at-rest` asks
+for none and reads the cost sampling's five frames a second.
 
 **What makes a run invalid, and what is only noted.** A run is `invalid`,
 with each reason named, when something changed what was being measured
 under it during the warm-up or the measure: the focus lost, a resize, a
-scale, a window state or an output that was not asked for, a move to
-another GPU, a device lost, events dropped, the present mode changing, the
-scene's motion toggled by `F2`, a gap of more than three intervals between
-two rows, or the GPU ranking measuring the devices (fenestal.h,
-`FnlInitDesc::gpu_name`) -- which the run waits out when it starts during
-the settle, and restarts the settle after. Escape or a closed window is
-`aborted`. What is only noted: no input during the measure (so no
-latency), GPU memory the system will not say, a vsync asked off that the
-present mode does not show, and a series that reached its cap
-(`BENCH_SAMPLES_MAX` values; the frame loop's rows, twelve a frame, reach
-it after some 87,000 frames) or ran out of memory, whose figures then
-cover only the measure's start.
+scale, a window state or an output that was not asked for, a monitor plugged in
+or out, a move to another GPU, the antialiasing mode, the scene's resolution or
+the output's colour changed, a device lost, the present mode changing, a gap of
+more than three intervals between two rows, or the GPU ranking measuring the
+devices (fenestal.h, `FnlInitDesc::gpu_name`) -- which the run waits out when it
+starts during the settle, and restarts the settle after. Events dropped count
+whenever they are, and the scene's motion toggled by `F2` from the window's
+start, since the measure inherits it. A run that drew no frame or took no row
+while measuring is `invalid` too. One that did not reach its end is `aborted`:
+Escape, a closed window, or a frame loop that ended in an error, which its
+reasons name. What is only noted: no input during the measure
+(so no latency), GPU memory the system will not say, a vsync the
+present mode does not show, asked on or off, a ranking waited out before the
+settle, and a series that reached its cap (`BENCH_SAMPLES_MAX` values; the frame
+loop's rows, twelve a frame, reach it after some 87,000 frames) or ran out of
+memory, whose figures then cover only the measure's start.
 
 **The record**, `fenestal-bench/1`: keys end in their unit, a metric is
 `{"value": x}` or the seven-figure distribution `{n, mean, min, p50, p95,
@@ -1336,10 +1396,10 @@ thread may only go on CPUs its process may use, and Windows refuses the
 rest where Linux, whose masks are each thread's, does not: the load on
 CPUs 0-1 with the program on 2-7 is refused and noted there, on 2-3 it is
 granted. macOS has a nice for the whole process and no affinity at all,
-so the program's nice is set and the rest refused and noted. What the
-record read back on schenker under Windows is itself a finding: a
-program the agent's scheduled task starts runs at below normal, nice 10,
-unless the run asks for another class.
+so the program's nice is set and the rest refused and noted; FreeBSD's `cpuset`
+is not asked for, and the same holds there. What the record read back on
+schenker under Windows is itself a finding: a program the agent's scheduled task
+starts runs at below normal, nice 10, unless the run asks for another class.
 
 **The driver drawing** is the record's `platform.driver`: Vulkan's
 `VK_KHR_driver_properties` name and version text where the device lists
@@ -1348,10 +1408,11 @@ API version and the PCI ids. Direct3D 12's is DXGI's: the adapter's
 description, which names the device and not the driver ("NVIDIA GeForce
 GTX 1050 Ti", "Microsoft Basic Render Driver" for WARP), the user-mode
 driver's version (32.0.15.8278), which `CheckInterfaceSupport` answers for
-`IDXGIDevice` alone, the highest feature level the device reaches and the
-PCI ids. Metal's driver is the system's and has no version of its own, so
-it is the device's name, macOS's version and build (26.7.1, 25G241), the
-newest GPU family the device is in, and no PCI ids.
+`IDXGIDevice` alone, the highest feature level of 11_0 to 12_1 the device
+reaches and the PCI ids. Metal's driver is the system's and has no version of
+its own, so it is the device's name, macOS's version and build (26.7.1,
+25G241), whether its GPU family is Metal 3's (else the common family 3), and
+no PCI ids.
 
 **What the bench costs the frame it measures.** Its `on_overlay` is
 0.01 ms a frame on schenker, and the frame a row is taken in up to 0.5 ms
@@ -1380,7 +1441,7 @@ it has been presented -- a frame drawn and not presented has no index of
 its own -- and holds back the rows after it, so a caller still reads them
 in the order drawn -- for `GPU_HOLD_FRAMES` frames drawn after it or
 `GPU_HOLD_S` since its latch, the poll having read one two or three frames
-later -- and the loop's end lets every row go. So the bench no longer keeps
+later -- and the loop's end lets every row go. So the bench does not keep
 a row by when it drained it: it counts the rows handed over, the lost
 included, and keeps those whose place falls between the measure's two
 readings of the totals (`FnlFrameStats::frames`), draining on through the
@@ -1391,40 +1452,42 @@ to the microsecond. The output's
 refresh rate is `fnl_output_refresh_mhz()` and the record's
 `platform.refresh_hz` -- on Win32 the display configuration's signal
 (`QueryDisplayConfig`'s `vSyncFreq`, 60.02 Hz on both laptops), which the
-frame loop now paces on there as elsewhere until it has measured the
+frame loop paces on there as elsewhere until it has measured the
 period.
 
 **When a frame reached the screen** is the display's own stamp, where the
 backend hears one (`fnl_frame_shown()`, a ring like the frames'): KMS's
-page-flip event, which carries the window out as the flip's `user_data` --
-the frame's index is that window's `flip_index`, since a host with two
-windows has one event queue on the node and either thread may read the
-completion: a poll and the read it licenses are one thread's at a time
-(`ev_lock`), and the window is found in the host's own flip list, not in
-the registry the main thread frees -- and back with the kernel's timestamp,
-for the flips the
-library makes -- the copy path; and Wayland's
-`wp_presentation`, a
-feedback asked for just before each present so it rides on that commit,
-answered on the main thread, sixteen slots in the backend's state and no
-allocation, and a present that never committed voiding its slot, since its
-feedback would otherwise stamp the next commit's frame. Both are kept on
-CLOCK_MONOTONIC alone, the frame clock's, so no clock is converted. And
-X11's Present extension, whose completions the backend selects on its
+page-flip event, which carries the flip's token out as its `user_data`
+(`flip_token`) -- the frame's index is the `flip_index` of the window whose flip
+has it, since a host with two windows has one event queue on the node and either
+thread may read the completion: the read, and the look without waiting that
+licenses it, are one thread's at a time (`ev_lock`), and the window is found in
+the host's own flip list, not in the registry the main thread frees -- and back
+with the kernel's timestamp, for the flips the library makes -- the copy path;
+and Wayland's `wp_presentation`, a feedback asked for just before each present
+so it rides on that commit, answered on the main thread, sixteen slots in the
+backend's state and no allocation, and a present that never committed voiding
+its slot, since its feedback would otherwise stamp the next commit's frame. Both
+are kept on CLOCK_MONOTONIC alone, the frame clock's, so no clock is converted.
+And X11's Present extension, whose completions the backend selects on its
 window (`x11_present_open()`, encoded by hand, the Generic Event
 Extension's version asked first as its events need): the graphics API
 presents on a connection of its own -- Mesa's WSI, by
-PresentPixmap -- with that connection's serials, so a completion is the
-oldest frame not yet answered, queued at `frame_request()` and taken back
-by `frame_cancel()`, one completion a present and in order; a skipped one
-stamps nothing, and a driver that presents some other way answers none,
-the queue then letting its oldest go at sixteen. The stamp is the
-server's `ust`, CLOCK_MONOTONIC's microseconds on Linux -- and a stamp
-from before the frame was presented is none: a present the server
-carries out at once (vsync off, or Mesa's `vblank_mode=0`) completes with
-the vertical blank before it, which read as every frame on the screen a
-millisecond before its latch, so the backend keeps each frame's push time
-beside it and stamps nothing older.
+PresentPixmap -- with that connection's serials, which count each swapchain's
+presents from 1. So each frame is queued at `frame_request()` with its number
+among its swapchain's (`present_ord`) and taken back by `frame_cancel()`, and a
+completion is the queued frame of its serial's number, the frames ahead of it
+never sent; a presenter that counts some other way is answered oldest first. The
+queue goes with its swapchain; a skipped present stamps nothing, and a driver
+that presents some other way answers none, the queue then letting its oldest go
+at sixteen. The stamp is the server's `ust`, CLOCK_MONOTONIC's microseconds on
+Linux, and the backend keeps each frame's push time beside it, since a present
+the server carries out at once (vsync off, Mesa's `vblank_mode=0`, XWayland's
+flip for a window resting between frames) completes with the vertical blank
+before it, which read as every frame on the screen a millisecond before its
+latch. With vsync off such a frame tears on and is stamped nothing; with vsync
+on it is taken to go up at the first refresh after its present, where the period
+is known, and that is its stamp.
 
 **And where the driver or the system says so instead.** Vulkan's own
 display path on KMS, whose flips Mesa makes, by `VK_EXT_present_timing`:
@@ -1444,12 +1507,12 @@ its latch. Win32 by DXGI's frame statistics, Direct3D 12's: each
 present's number (`GetLastPresentCount`) is
 named with the frame's index, and each frame the newest number shown is
 stamped with its vertical blank's QPC time, now_seconds()'s clock there
-(`app_present_numbered()`, core's, which names no API). Only the last
-frame shown is said, so a frame that came and went between two looks has
-none; Direct3D 12's statistics are not asked while its shown waiter asks
-them. A stamp from before its present is dropped here too: WARP in the
-Windows 11 guest stamped frames minutes before they were drawn, and its
-records have none. Metal by each drawable's presented time, whose handler
+(`app_present_numbered()` and `app_present_number_shown()`, core's, which name
+no API). Only the last frame shown is said, so a frame that came and went
+between two looks has none; Direct3D 12's statistics are not asked while its
+shown waiter asks them. A stamp from before its present is dropped here too:
+WARP in the Windows 11 guest stamped frames minutes before they were drawn, and
+its records have none. Metal by each drawable's presented time, whose handler
 runs on a thread of Metal's and can outlive the App: it reaches no App,
 only a box the blocks keep alive, which the render thread empties into
 the ring once a frame; its clock, CACurrentMediaTime()'s, stops while the
@@ -1462,8 +1525,8 @@ onto CLOCK_MONOTONIC as Metal's is), and it is asked for only where
 `VK_EXT_present_timing`, which names its clock, is not to be had. A
 Vulkan swapchain of Windows' own says nothing: NVIDIA's 582.78 and
 Intel's drivers there offer neither extension, only `VK_KHR_present_id`
-and calibrated timestamps. So a Vulkan round on Windows has no stamps of
-the display path; Direct3D 12's on the same window has.
+and calibrated timestamps. So a Vulkan round on Windows has no stamps;
+Direct3D 12's on the same window has.
 
 | latch to screen p50, 60 Hz | |
 |---|---|
@@ -1474,14 +1537,14 @@ the display path; Direct3D 12's on the same window has.
 
 **Direct3D 12's frames waited a refresh in the library, and wait one in
 DWM where it composes them.** With vsync on its swapchain is made without
-`ALLOW_TEARING` (`d3d_bridge_swapchain()`; vsync is the window's for its
-life): the flag, there for vsync off, cost aspire's 960M a refresh, 53.1-53.2
-ms against 36.4 in two runs each, and changed nothing elsewhere. PresentMon
-2.6.0's trace (2026-10-30, eight seconds of the bench each, the program
-alone) showed every path presenting about 0.3 ms after a refresh, its GPU
-done 1 to 4 ms later, and Direct3D 12's frame shown a refresh after a D3D11
-swapchain's in the same mode -- through a D3D11 swapchain of its own as
-well, so not Windows' present. It was the frame-latency object a count
+`ALLOW_TEARING` (`d3d_swapchain_flags()`; a live `fnl_set_vsync()` makes the
+swapchain again, `d3d_swapchain_remake()`): the flag, there for vsync off, cost
+aspire's 960M a refresh, 53.1-53.2 ms against 36.4 in two runs each, and changed
+nothing elsewhere. PresentMon 2.6.0's trace (2026-10-30, eight seconds of the
+bench each, the program alone) showed every path presenting about 0.3 ms after a
+refresh, its GPU done 1 to 4 ms later, and Direct3D 12's frame shown a refresh
+after a D3D11 swapchain's in the same mode -- through a D3D11 swapchain of its
+own as well, so not Windows' present. It was the frame-latency object a count
 ahead: the wait the first frame skips was taken back by a poll that comes
 before the count does, every time, so two frames stood queued for the
 window's life (`d3d_draw_frame()`, the take-back). One count taken once
@@ -1583,17 +1646,17 @@ two frames in flight, where one would have made every other refresh; the
 latch to screen at 60 fps on a light frame: the hold is waiting, not
 work. The period sample counts the wait
 (`App::display_block`), or the period would read short with the acquire
-no longer blocking; the parts line prints it as a part of its own.  The slack the
+no longer blocking; the parts line prints it as a part of its own. The slack the
 controller measures counts that wait too (`late_latch_slack()` is given
 `display_block + present_block`): with the acquire no longer blocking, the
 present's block alone read near zero, the hold never started, and the
-X11 figure stayed at `hold 0.00`. Not while rebuilds keep arriving (`PACE_HOLDOVER`): a
-drag is held to the size handshake already, and the frame between two
-sizes waiting for the one before cost this desk's XWayland its border
-row, 44 fps where the shown waiter had made it 59; skipped there, 60 --
-figures of `pace_sweep.c`'s old count, which averaged lines picked by position;
-counted over the press (`frames_between()`, 2026-10-31) the row reads 52
-to 57.
+X11 figure stayed at `hold 0.00`. Not while rebuilds keep arriving
+(`PACE_HOLDOVER`): a drag is held to the size handshake already, and the frame
+between two sizes waiting for the one before cost this desk's XWayland its
+border row, 44 fps where the shown waiter had made it 59; skipped there, 60 --
+figures of the sweep's old count, which averaged lines picked by position;
+counted over the press (2026-10-31), as `pace_sweep.c` counts (`frames_line()`),
+the row reads 52 to 57.
 
 From the input itself, weston and Vulkan again (2026-10-29): 24.5 / 30.1
 ms, against 19.0 / 24.5 from the read in the same run -- 5.5 ms of
@@ -1613,31 +1676,28 @@ weston's compositor frame is the refresh it adds. The stamps also say what
 the callbacks' intervals smooth: Vulkan on weston misses a vblank now and
 then (shown interval p99 33.3 ms), and every stamp was at a vblank.
 
-**The tools around the record** are `tools/bench/`: `schema.json`, the
-record's definition, which `benchcheck.c` enforces with a validator of the
-dozen keywords it uses (no dependency, one definition); and `bench_report.c`,
-which reads a directory of records into a table a row a series, mean and
-standard deviation over its complete runs, a run of one marked an
-indication, and with `--html` a page of the same with its charts drawn
-as SVG by the script, nothing loaded. `tools/drive/bench_sweep.c` runs the mode
-in an environment as a round starts a program and keeps what comes back
--- on a guest, a laptop or the Mac through the round's own `start()`,
-whose agent relays stderr home -- writing the tree's commit into the
-record (`run.commit`, `run.dirty`), which the program cannot know. Its
-`--hands` move the pointer round a small circle over the window through
-each measure, found by the bench's two flushed lines around it (`bench:
-measuring`, `bench: measured`; Windows' C runtime buffers a stderr that
-is a pipe, and the line came home after the measure): uinput on weston
-and KMS, XTEST on the bare Xorg, the agents' motion on Windows and the
-Mac, with no hands on this desk, whose portal reaches whatever is
-focused. `--sizes` runs an environment once a presented area -- asked
-for in points and, on KMS, as a display mode, its window being its
-output -- and `bench_report.c --fit` fits a frame's cost against the area it
-drew: the fixed milliseconds at no pixels and the milliseconds a
-megapixel adds, which one size cannot separate. A key added after the
-first records is never required, which is
-the schema's additive rule applied to the past: the records phase 1 made
-pass the check that phase 4 wrote.
+**The tools around the record** are `tools/bench/schema.json`, the
+record's definition, which `tools/drive/benchcheck.c` enforces with a validator
+of the dozen keywords it uses (no dependency, one definition); and
+`tools/drive/bench_report.c`, which reads a directory of records into a table a
+row a series, mean and standard deviation over its complete runs, a run of one
+marked an indication, and with `--html` a page of the same with its charts drawn
+as SVG by the report, nothing loaded. `tools/drive/bench_sweep.c` runs the mode
+in an environment as a round starts a program (`env_start()`) and keeps what
+comes back -- on a laptop or the Mac through the agent, which relays stderr home
+-- writing the tree's commit into the record (`run.commit`, `run.dirty`), which
+the program cannot know. Its `--hands` move the pointer round a small circle
+over the window through each measure, found by the bench's two flushed lines
+around it (`bench: measuring`, `bench: measured`; Windows' C runtime buffers a
+stderr that is a pipe, and the line came home after the measure): uinput on the
+bare machines, the agents' motion on Windows and the Mac, with no hands on this
+desk, whose portal reaches whatever is focused. `--sizes` runs an environment
+once a presented area -- asked for in points and, on KMS, as a display mode, its
+window being its output -- and `bench_report.c --fit` fits a frame's cost
+against the area it drew: the fixed milliseconds at no pixels and the
+milliseconds a megapixel adds, which one size cannot separate. A key added after
+the first records is never required, which is the schema's additive rule applied
+to the past: the records phase 1 made pass the check that phase 4 wrote.
 
 **The panel is the mouse's through `fnl_claim()`** (*Replacing the
 titlebar*): it claims its rectangle every frame, so a press on it is the
@@ -1701,7 +1761,7 @@ size the images want (`d3d_window_buffer()`), and the first
 to 60 ms a state (MLAA's the longest) and 120 ms for the eight on Intel;
 the states read their arguments and nothing else, and a device is
 free-threaded, so seven go to threads and the eighth is the caller's.
-Metal does the same for its eleven MSL stages and then its eight states
+Metal does the same for its twelve MSL stages and then its eight states
 (`mt_functions_warm()`); a first launch there went from 170 to 147 ms.
 
 **What is left, and not the library's.** The first lifetime on Windows is
@@ -1730,9 +1790,9 @@ schenker, ten of them. The kernel's own record of a device,
 gave those a kind of zero anyway (a node the kernel keeps no attributes for
 is opened as before). Twenty-four nodes became twelve. The window's exit
 closed the rest one after another, and that is a probe of each device in
-turn: twelve of them from three threads at once (`inputs_close()`), which is
-the slowest one's 4 to 8 ms instead of their sum. Warm open 230 to 129 ms,
-shutdown 166 to 100 ms; the cold open 275 to 157.
+turn: twelve of them from three threads and the closing one at once
+(`inputs_close()`), which is a few of those 4 to 8 ms a thread instead of their
+sum. Warm open 230 to 129 ms, shutdown 166 to 100 ms; the cold open 275 to 157.
 
 **The exit made a frame nobody would see.** On the display path the
 swapchain's destroy put a frame of the backend's own on the output
@@ -1799,10 +1859,11 @@ src/core/      every platform's. Names no window server and no graphics API,
                  window measurements
   decor.c        the client titlebar's layout, its hit test, and what a
                  left press, a drag and a release do in it
-  controls.c     the titlebar's two checkboxes and its antialiasing, output, GPU and size
-                 drop-downs
-  overlay.c      the three primitives, appended, and the palette
+  controls.c     the titlebar's two checkboxes, its frame-rate spin box and its
+                 antialiasing, output, GPU and size drop-downs
+  overlay.c      every primitive, appended, and the palette
   text_measure.c UTF-8, the glyph table, the width of a string
+  text_atlas.c   the glyph atlas decoded ahead of the renderer that wants it
   api_overlay.c  the public drawing calls, over the appenders
   api_state.c    the public knobs and the diagnostics
   metrics.c      the metrics panel, and the process's CPU, RAM and GPU
@@ -1813,6 +1874,8 @@ src/core/      every platform's. Names no window server and no graphics API,
                  (FNL_COST_PARTS=1)
   drivers.c      a GPU moved to another kernel driver with the window open
   fault.c        fault injection: the named sites a Debug tree forces
+  mcp.c          the MCP port (*Driven from inside*), and json.c, the reader
+                 of its requests
   dynlib.h       a runtime opened at run time rather than linked
 
 src/backend/evdev_keys.h   evdev code to FnlKey: the table Wayland, X11 and
@@ -1840,16 +1903,20 @@ src/backend/evdev_input.h  the kernel's input ABI: Linux's UAPI headers or
 src/backend/clip_linux.h   a paste arriving from another program: what the
                            Wayland and X11 backends share of it
 src/backend/wayland/   registry, xdg-shell, keyboard and pointer
+  wl_dyn.*       libwayland-client, opened at run time
 src/backend/x11/       ICCCM/EWMH, the pointer and the event loop
-  x11_ext.c      the hand-encoded RandR and XKB requests, the monitor list
-                 and the work area
+  x11_ext.c      the hand-encoded RandR, XKB, SYNC and Present requests, the
+                 monitor list and the work area
   x11_keys.c     which key an event names, and what it types
   x11_clipboard.c  the CLIPBOARD selection, INCR included
+  xcb_dyn.*      libxcb, opened at run time
 src/backend/kms/       no window server: one output of the DRM node taken
                        whole, and the kernel's input devices read directly
+  kms_atomic.c   the atomic commits
   kms_driver.c   an NVIDIA GPU moved between nouveau and NVIDIA's module;
                  Linux's alone, FreeBSD's KMS naming no-op entries
 src/backend/win32/     window class, message loop, raw input, per-monitor DPI
+  win32_rawin.c  raw input on a thread of its own, for the input's age
 src/backend/cocoa/     the borderless window, its view and layer, the run
                        loop and its wakeup, text through NSTextInputClient;
                        Objective-C (DESIGN *macOS*)
@@ -1871,7 +1938,7 @@ src/renderer/vulkan/
                  one render-pass shape, memory types, the instance buffers
   frame.c        recording, submit and present
   text.c         the atlas decode and upload, and the glyph pipeline
-  overlay.c      the rectangle and stroke pipelines, and the flush
+  overlay.c      the rectangle, stroke and image pipelines, and the flush
   surface_*.c    the bridges: one per (backend, renderer) pair
   vk_load.c      the loader, opened at run time, filling vk_fns.h's pointers
 
@@ -1890,15 +1957,18 @@ testbed/
   testbed.h      what the testbed's files share; it names no graphics API
   scene_<api>.*  the test pattern, as each renderer's client records it
   bench*.c       the benchmark mode (--bench, *Benchmarking*)
-  overlay.c      the keybindings panel, the status lines and the crosshair
+  proc.c         the process's CPU and memory, for --footprint-log and the
+                 record, and the machine, for the record
+  overlay.c      the keybindings panel, the status lines, the picture, the
+                 shapes and the crosshair
   titlebar_custom.c    a whole replacement titlebar, drawn by the testbed
                        (--custom-titlebar)
   shaders/       Shader sources the testbed owns: the test pattern and the star
 
 examples/        the API reference's snippets, each a complete program
-demos/<name>/    a program to copy: main.c, a scene file per renderer, its
-                 shaders and a CMakeLists.txt that also configures on its
-                 own (demos/README.md)
+demos/<name>/    a program to copy: main.c, a scene file per renderer it
+                 draws with, their shaders and a CMakeLists.txt that also
+                 configures on its own (demos/README.md)
 
 tools/mkfont.c        bakes the glyph atlases at build time (FreeType is here)
 tools/verifyfont.c    checks the bake against FreeType, texel by texel
@@ -1908,31 +1978,63 @@ tools/font_charset.h  which code points a size is baked for, shared by both
 tools/font_codec.h    the blob's container format: encoder and decoder
 tools/font_raster.h   FreeType in, coverage out: the one rasteriser the bake
                       and its check both call
-tools/check-layering.c  the layering check
+tools/check-layering.c  the layering check; check-tables.c the tables that
+                      have to agree, check-abidump.c and check-version-map.c
+                      that the ABI baseline (tools/abi/, abidump.c) and
+                      fenestal.map cover the headers
+tools/headercheck.c   the public headers, compiled alone as C11 and as C++
+tools/mkapidoc.c      the API reference, from the headers and examples/
+tools/fuzz/           the fuzz harnesses and their corpus
+tools/mcpbridge.c     fenestal-mcp: stdin and stdout to the MCP port's socket
+tools/bench/          schema.json, the benchmark record's definition
 tools/drive/          the harnesses that drive a built window with synthetic
                       input; artifacts land in build/drive/
 tools/drive/stress.c    the correctness round, in every environment
-tools/drive/env.c  what a round may ask of a window, per
-                            environment
-tools/drive/harness.c   the process under test and the events it echoes
-tools/drive/portal.c  the RemoteDesktop portal session and the
-                               aiming: the one way in, for every
-                               environment on this desktop
+tools/drive/round.c     the library's side of it, through the MCP port, and
+                        mcp_client.c the port's client
+tools/drive/env.c       the environments: what a round may ask of a window in
+                        each, the process under test, and the aiming
+tools/drive/harness.c   what the round's checks share: a check, its patience,
+                        and the state read as fields
+tools/drive/portal.c    the desktop's portals, RemoteDesktop first: the one way
+                        in, for every environment on this desktop; hands.c
+                        holds its session open (portal --serve)
 tools/drive/x11q.c      what an X server can be asked about a window;
                                it drives nothing
+tools/drive/bare.c      the bare machines, and agent.c the laptops and the Mac
+                        (windows_agent.ps1, mac_agent.m)
+tools/drive/uinput_hands.c  the bare machines' keyboard and mouse; kms_grab.c
+                        what a display there scans out, input_hold.c a
+                        machine's own input held through a round, buildids.c
+                        its drivers' debug info
+tools/drive/power.c     which system a laptop boots, and waking it
+tools/drive/mcp_check.c  the MCP port's check; soak.c, signals.c and
+                        selftest.c a long run, signals at random moments, and
+                        each checker shown its own bug
+tools/drive/screencast.c  the desktop recorded, over dbus.c as portal.c is
+tools/drive/status.c    what was last run where: the ledger (ledger.c) read
+                        back
+tools/drive/bench_sweep.c  the benchmark mode in every environment;
+                        benchcheck.c checks a record, bench_report.c
+                        tabulates; benchc.c (bench) and pacers.c (pace) are
+                        one environment's, run in it
 tools/drive/options_wayland.sh  the Wayland build under the checkers, across
                                 the command-line options
 tools/drive/dev.c     fenestal-dev, built into every tree: one program
                       with a mode each, from the three files below
 tools/drive/pace.c    its pace mode, the one that drives the *library*
                       instead: a caller asking for its own sizes
+tools/drive/pace_sweep.c  runs that in every environment, at each rate, and
+                      tabulates them
 tools/drive/lifecycle.c  its lifecycle mode: the API called wrongly, then
                       many lifetimes in one process, what each holds
 tools/drive/open.c    its open mode: windows opened and closed in one run,
-                      what each lifetime leaves behind, and in what time
-tools/probe/          what a machine was asked, kept as sources and built
-                      by hand, each one file; a Windows one by
-                      `x86_64-w64-mingw32-gcc -O2 f.c -lgdi32 -luser32`
+                      and in what time
+tools/probe/          what a machine was asked, kept as sources and most
+                      built by hand, each one file; a Windows one by
+                      `x86_64-w64-mingw32-gcc -O2 f.c -lgdi32 -luser32`.
+                      The build makes bare_run, bare_checks, native_run,
+                      native_nap, xkbdiff, screen_means and dissolve_means
 tools/probe/waittest.c  how late a timed wait returns, by kind of wait
 tools/probe/vmcost.c    what a clock read and a thread hand-off cost
 tools/probe/cpubench.c  raw float throughput by thread count
@@ -1942,14 +2044,18 @@ tools/probe/stacks.c    every thread's call stack, for a program that stopped
 tools/probe/modes.c     a desktop's displays, adapters and rates; sets one
 tools/probe/scale.c     a display's scale, as Settings has it; sets it
 tools/probe/nap.c       sleep, a timer to wake by, and input once awake
+tools/probe/native_nap.c  runs it on the laptop's desktop and watches the
+                           machine go and come back
 tools/probe/d3d12ts.c   where a Direct3D 12 list's first timestamp lands
                         against the work submitted ahead of it
 tools/probe/keymapdump.c  the keymap for a layout, from the files or from a
                           compiled keymap's text; xkbdiff.c runs every
                           layout through both and prints what differs
-tools/probe/native_nap.c  runs it on the laptop's desktop and watches the
-                           machine go and come back
-tools/drive/pace_sweep.c   runs it in every environment and tabulates the three
+tools/dxc.c, moltenvk.c, macos_sdk.c, msvc_sdk.c, freebsd_sysroot.c
+                      what a tree wants, fetched once into the state
+                      directory; vulkan_macos.c builds the Mac's loader and
+                      validation layer there (fetchlib.c, fetchjson.c)
+tools/gpu-driver.sh   the NVIDIA GPU moved to its other kernel driver, as root
 tools/mkdist.c        the source distribution: the build, docs/ and tools/
                       whole and the top-level .md, comments stripped, and
                       fenestal-commented.zip, the same with them;
@@ -1957,8 +2063,9 @@ tools/mkdist.c        the source distribution: the build, docs/ and tools/
                       tree as it stands, untracked files included
 tools/mkkeysyms.c     regenerates src/backend/keysym_table.h from X11's
                       keysymdef.h; run by hand, a few times a decade
-shaders/       Shader sources the library owns: the three overlay pipelines, the
-               covering triangle, the fetch and the MLAA filter
+shaders/       Shader sources the library owns: the overlay's rectangles,
+               strokes, text and images, the covering triangle, the fetch, the
+               MLAA filter, the TAAU resolve and the PQ encode
 protocols/     vendored Wayland protocol XML
 fonts/ubuntu/  vendored Ubuntu Sans + Ubuntu Sans Mono, with the licence
 cmake/mingw-w64-x86_64.cmake  the Windows cross-compile toolchain: a
@@ -1967,17 +2074,23 @@ cmake/mingw-w64-x86_64.cmake  the Windows cross-compile toolchain: a
 cmake/macos-x86_64.cmake, cmake/macos-arm64.cmake  the macOS cross
                               toolchains, one architecture each
 cmake/linux-aarch64.cmake     the ARM Linux cross toolchain
+cmake/freebsd-x86_64.cmake    the FreeBSD cross toolchain
+cmake/windows-msvc-x86_64.cmake  the clang-cl cross toolchain
+cmake/fenestal.pc.in          the pkg-config file
 tools/bin2c.c                 a blob as a C array, for MSVC's stubs
+tools/embed_text.cmake        a text file as a C string, for the MSL
 tools/check-crt.cmake         the import-table check that the mingw tree
                               imports the UCRT and not msvcrt.dll
 tools/macos_universal.c      joins the two macOS slices with lipo
+docs/          the benchmarks, plans, and the reports drafted for upstream
 CMakeLists.txt the build of one tree
 build.sh       the build as one command: every tree, or one target and variant
 run_all.sh     the release testbed twice at once, with the same options:
                Wayland and X11; it builds nothing
 fenestal.map   the shared object's exported surface, as a version script
-tsan.supp      ThreadSanitizer suppressions, with the reasoning for each
-lsan.supp      LeakSanitizer suppressions, the same
+tsan.supp      ThreadSanitizer suppressions, with the reasoning for each, and
+               tsan-lavapipe.supp, added to them where lavapipe draws
+lsan.supp      LeakSanitizer suppressions, the same; valgrind.supp memcheck's
 ```
 
 Includes are paths from `src/`: `#include "core/app.h"`, first in every `.c`.
@@ -1992,10 +2105,12 @@ renderers.
 What genuinely *is* a pair is the bridge — turning a native window into
 something presentable. `create_surface` lives in the renderer table because
 the object it produces belongs to the renderer and dies with it, and there is
-one file per real pair, each defining one table (`VkBridge`):
+one file per real pair. Vulkan's five each define one table (`VkBridge`):
 `surface_wayland.c`, `surface_x11.c`, `surface_win32.c`, `surface_cocoa.c`,
 and `surface_kms.c`, which does more than the others because a bare display
-has no window to wrap (*KMS: no window server*). Its first entry is the list
+has no window to wrap (*KMS: no window server*). Direct3D 12 and Metal meet one
+window server each, in a file with no table (`surface_win32.c`,
+`surface_cocoa.m`). A table's `instance_extensions` is the list
 of instance extensions the pair needs beside `VK_KHR_surface`: one required
 for a window server, others asked for where offered, and five for a bare
 display, none of them required. The renderer takes the table of the
@@ -2003,14 +2118,17 @@ backend that opened, since a Linux build has three (*One build per
 operating system*).
 
 What is deliberately *not* in the backend seam: no native handle, no "where is
-the window on screen" (Wayland cannot say), no pointer warp (Wayland will not).
-Each would be a call that some backend cannot answer.
+the window on screen" (Wayland cannot say). Each would be a call that some
+backend cannot answer. The pointer is warped for the MCP port alone
+(`pointer_warp`), where the window server lets a client move it.
 
-Two entries are declared properties rather than inferred:
-`FnlBackendVtbl::grab_ring`, because the transparent resize margin is a Wayland
-answer to a Wayland problem, and `FnlBackendVtbl::invites`, because whether the
-window server invites frames decides which late-latch signal the frame policy
-reads. Every table states both; one left out would read as 0.
+Six entries are declared properties rather than inferred. Every table states two
+of them: `FnlBackendVtbl::grab_ring`, because the transparent resize margin is a
+Wayland answer to a Wayland problem, and `FnlBackendVtbl::invites`, because
+whether the window server invites frames decides which late-latch signal the
+frame policy reads. The other four -- `display_waits`, `ack_when_shown`,
+`is_output` and `outputs_fullscreen_only` -- are stated where they are true: one
+left out reads as false.
 
 **Every entry is named, including the ones a backend has nothing to do in.**
 `backend.h` declares shared `backend_noop*` entries and
@@ -2018,19 +2136,23 @@ reads. Every table states both; one left out would read as 0.
 invites nothing, answered from the backend's own `window_on_screen` — and a
 backend puts those in its table by name, so the core calls every entry
 without testing it and a table says in its own text which ones do nothing.
+`ack_release` is the exception: it is there where `ack_when_shown` is, which is
+asked before it.
 
-**When an entry can run is the seam's rule, not each backend's test.** Every
-entry except `close()` and `wakeup()` runs only between a successful `open()`
-and the start of `close()`, so a backend does not test `App::backend_state` or
-its window there. Those two do: `close()` is also the failed-open path out of
-`fnl_init()`, and `wakeup()` may arrive from a signal handler or another thread
-at any moment. The frame's entries — `frame_wait`, `frame_request`,
-`frame_cancel`, `window_on_screen`, `set_geometry`, `ack_configure`,
-`apply_scale`, `present_pixels` and `flush` — are the render thread's, which
-is joined before `close()` runs; the rest are the pump's, but for those whose
-comment in `backend.h` names another thread (`buffer_granularity`,
-`present_window_*`, `ack_release`, `host`, the `gpu_driver*` entries), and
-`absent()`, asked before any `open()`.
+**When an entry can run is the seam's rule, not each backend's test.** Opening
+is in two, a host's and a window's (`host_open()`, `window_open()`), and every
+entry except `window_close()`, `host_close()` and `wakeup()` runs only between a
+success of both and the start of `window_close()`, so a backend does not test
+`App::backend_state` or its window there. Those three do: the closes are also
+the failed-open path out of `fnl_init()`, and `wakeup()` may arrive from a
+signal handler or another thread at any moment. The frame's entries —
+`frame_wait`, `frame_request`, `frame_cancel`, `window_on_screen`,
+`set_geometry`, `ack_configure`, `apply_scale`, `present_pixels`,
+`present_window_renew`, `present_window_hold` and `flush` — are the render
+thread's, which is joined before `window_close()` runs; the rest are the pump's,
+but for those whose comment in `backend.h` names another thread
+(`buffer_granularity`, `ack_release`, `host`, `modes`, `outputs`, the
+`gpu_driver*` entries), and `absent()`, asked before anything is opened.
 
 **What every backend would otherwise write three times is the core's.**
 `request_size` is handed the *window* size in points, the bar already added,
@@ -2046,15 +2168,15 @@ server's events into those calls and its answers into requests.
 
 ### One build per operating system
 
-One build per operating system -- `linux`, `win64` (and its native MSVC twin),
+One build per operating system -- `linux`, `win64` (and its MSVC twin),
 `freebsd`, `macos` -- holding every backend and every renderer that system has,
 with the platform chosen in `fnl_init()`. The first of the three steps below is
 built and driven: a Linux build has Wayland, X11 and KMS, and the backend is
 chosen when the program starts. The second -- every runtime opened at run time,
 none linked -- and the third for Windows -- Direct3D 12 and Vulkan in one build,
 the renderer chosen on the open window -- are built and driven on this desktop,
-the bare machines, the guests and the Windows laptops (TODO.md says what those
-still owe). The third, for macOS -- Metal and Vulkan -- is built and driven too,
+the bare machines, the Windows guests (since retired) and the Windows laptops.
+The third, for macOS -- Metal and Vulkan -- is built and driven too,
 Linux having Vulkan alone. What follows is that design, and the order it was
 built in. One platform per build had a caller shipping for Linux pick Wayland,
 X11 or KMS before it could know which one the user's machine runs, and made a
@@ -2076,8 +2198,8 @@ its table, so choosing one at run time changes nothing per frame.
 `FnlRenderer` has `FNL_RENDERER_DEFAULT`, `fnl_renderer()` and
 `fnl_backend_name()` report the answer, and `FnlCallbacks` names no graphics
 API -- a scene asks its interop header for what to record into -- so a
-caller with a scene per renderer will switch on `fnl_renderer()` inside
-`on_record` and need no callback of a new shape.
+caller with a scene per renderer switches on `fnl_renderer()` inside
+`on_record` and needs no callback of a new shape.
 
 **The backends, as built.** `backend.h`'s `FNL_BACKENDS(X)` is the list
 of what the build has, in the order tried: Wayland, X11, KMS, each there by
@@ -2094,13 +2216,15 @@ the list:
   tried in a session that has a window server, even one that refused,
   since the display is that server's and taking the console from under it
   is what nobody asked for.
-- **Then `open()`.** `FNL_ERR_NO_DISPLAY` is the one refusal stepped down
-  from -- there is no window server here to speak to -- and every backend
-  already returned it for that and before its window existed: no
-  compositor, a compositor without `xdg_wm_base`, no X connection, a DRM
-  node in another program's hands. `close()` is `open()`'s failure path,
-  so what the refused one built is gone before the next starts. Any other
-  failure ends `fnl_init()`, since the next backend would meet it too.
+- **Then it is opened**, its host and its first window (`backend_open_one()`).
+  `FNL_ERR_NO_DISPLAY` is the one refusal stepped down from -- there is no
+  window server here to speak to -- and every backend already returned it for
+  that and, but for a server lost while the window waited for its first
+  configure or its map, before its window existed: no compositor, a compositor
+  without `xdg_wm_base`, no X connection, a DRM node in another program's hands.
+  The two closes are the failure path, so what the refused one built is gone
+  before the next starts. Any other failure ends `fnl_init()`, since the next
+  backend would meet it too.
 - **One line says what happened**: `backend: X11; passed over Wayland: no
   WAYLAND_DISPLAY`. `FNL_BACKEND=x11` in the environment names one
   instead -- `backend: X11, named by FNL_BACKEND` -- and a named backend
@@ -2111,8 +2235,8 @@ the list:
 
 The bridges were chosen by file name in `CMakeLists.txt`, and each pair
 defined the same symbols -- `create_surface` and the instance extensions in
-each `surface_<backend>.c` -- one definition per build. Each file now defines
-one table, `VkBridge`, of static functions, and its renderer
+each `surface_<backend>.c` -- one definition per build. A `VkBridge` is a
+table of static functions, and the renderer
 finds the one whose `backend` is `FnlBackendVtbl::id`, from a list made from
 `FNL_BACKENDS(X)` as the core's is, so the two cannot disagree. Still one
 file per real pair, and still the only files that see both halves.
@@ -2151,30 +2275,30 @@ machine need have no `libwayland-client`. So what is not part of the system
 is opened at run time, and a consumer links the system's own libraries and
 nothing else:
 
-- **Linux**: `m`, `pthread` and `CMAKE_DL_LIBS` (nothing from glibc 2.34,
-  where `dlopen` is libc's; `libdl` before it). `libvulkan.so.1`,
+- **Linux and FreeBSD**: `m`, `pthread` and `CMAKE_DL_LIBS` (nothing from
+  glibc 2.34, where `dlopen` is libc's; `libdl` before it). `libvulkan.so.1`,
   `libwayland-client.so.0` and `libxcb.so.1` by `dlopen`.
 - **Windows**: `user32`, `gdi32`, `ws2_32`, `d3d12`, `dxgi` and `dxguid`,
   all part of the system from Windows 10. `vulkan-1.dll` by
   `LoadLibraryEx`, from the program's directory or System32 and never the
   current one.
 - **macOS**: AppKit, QuartzCore and Metal; MoltenVK by `dlopen` from beside
-  the program (`@executable_path`), where `build.sh` puts it, or a
+  the program (`@executable_path`), where `build.sh` puts it, or its bundle's
+  `Frameworks`, a loader beside it first in either; else a
   loader the system has.
 
 **The runtimes, as built.** One shim, `src/core/dynlib.h`, opens a library from
-a list of names and finds its symbols; a library once opened is never closed
-since
-Mesa beneath every one of these leaves thread-locals and exit handlers that
-outlive an unload, and each loader opens once per process and keeps its answer,
-failure included. Every runtime is reached the same way: its header is included
-first, with its prototypes; an X-macro list names every entry point the code
-calls; each becomes a pointer of the prototype's own type (`__typeof__`), and a
-`#define` puts the pointer in the name's place, so not one call site changed and
-the compiler checks every call against the real prototype. A function missed
-from a list is a call straight to the library, which then fails to link in
-`fenestal-dev`, a program that links the library and nothing else, as every
-program the build makes does.
+a list of names and finds its symbols; a library once opened is never closed,
+since Mesa beneath every one of these leaves thread-locals and exit handlers
+that outlive an unload, and each loader opens once per process and keeps its
+answer, failure included. Every runtime is reached the same way: its header is
+included first, with its prototypes; an X-macro list names every entry point the
+code calls; each becomes a pointer of the prototype's own type (`__typeof__`, or
+Vulkan's `PFN_` ones), and a `#define` puts the pointer in the name's place, so
+not one call site changed and the compiler checks every call against the real
+prototype. A function missed from a list is a call straight to the library,
+which then fails to link in `fenestal-dev`, a program that links the library and
+nothing else.
 
 - **Vulkan** (`vk_fns.h`, `vk_load.c`): `vkGetInstanceProcAddr` from the
   loader, the global entries through it, and every instance and device
@@ -2185,9 +2309,9 @@ program the build makes does.
   are asked for in its bridge at the call, since their prototypes need that
   server's headers. No loader, or no driver beneath it, is
   `FNL_ERR_NO_DEVICE`, which the renderer choice steps past.
-- **xcb** (`xcb_dyn.h`, `xcb_dyn.c`): seventy, core xcb's and the extension
+- **xcb** (`xcb_dyn.h`, `xcb_dyn.c`): eighty, core xcb's and the extension
   plumbing `x11_ext.c` encodes its requests through; opened first thing in
-  the backend's `open()`, so a machine without it is `FNL_ERR_NO_DISPLAY`
+  the backend's `host_open()`, so a machine without it is `FNL_ERR_NO_DISPLAY`
   before anything exists, and the backend choice steps past it.
 - **Wayland** (`wl_dyn.h`, `wl_dyn.c`): eighteen, which with the inline
   requests of the system's protocol header and the generated ones is all
@@ -2200,21 +2324,20 @@ program the build makes does.
   headers': their inline requests index those tables by opcode.
   libwayland compares interfaces by name, so its copies and these agree.
 
-The invariant's "plus the runtime of the platform it chose" becomes "plus
-the system's own libraries"; a library something needs is still a
-subprocess. A caller's Vulkan scene need not link the loader for its
-`vkCmd*` either: `FnlVulkanGpu::get_instance_proc_addr`, at the struct's
-end, is the loader the library opened (MoltenVK on a Mac), and the
-examples' scenes ask it, with the instance, for every entry they call,
-each a pointer of the function's own name under `VK_NO_PROTOTYPES`, so
-that a call not asked for is a compile error and never an import. Linked,
-the testbed and `fenestal-minimal` did not start at all on a Windows
-machine with no `vulkan-1.dll`, where the library would have stepped past
-Vulkan to Direct3D 12. The device's entries are asked of the instance and
-come back as the loader's trampolines, as the library's own do; a scene
-heavy enough for the dispatch to show would ask `vkGetDeviceProcAddr`
-instead. The cross trees still synthesise an import library and a
-MoltenVK stub, for a caller that links the loader anyway.
+The invariant is "plus the system's own libraries"; a library something needs is
+still a subprocess. A caller's Vulkan scene need not link the loader for its
+`vkCmd*` either: `FnlVulkanGpu::get_instance_proc_addr` is the loader the
+library opened (MoltenVK on a Mac), and the testbed's and the demos' scenes ask
+it, with the instance, for every entry they call, each a pointer of the
+function's own name under `VK_NO_PROTOTYPES`, so that a call not asked for is a
+compile error and never an import. Linked, the testbed and `fenestal-minimal`
+did not start at all on a Windows machine with no `vulkan-1.dll`, where the
+library would have stepped past Vulkan to Direct3D 12. The device's entries are
+asked of the instance and come back as the loader's trampolines, as the
+library's own do; a scene heavy enough for the dispatch to show would ask
+`vkGetDeviceProcAddr` instead. The cross trees still synthesise an import
+library, a MoltenVK stub and, on ARM Linux, a `libvulkan.so.1` of empty
+functions, for a caller that links the loader anyway.
 
 Measured, 2026-10-28 at `96cd5b6`: the win64 programs import Windows' own
 DLLs alone, the Linux ones libc and libm, the macOS ones the system's
@@ -2253,7 +2376,8 @@ fallback's (`fnl_lib_open()`).
 **The choice is an order, not a measurement.** A benchmark at startup costs
 the startup, answers differently from run to run, and leaves the harness and
 the ledger unable to say what ran. A fixed order, a step down on failure,
-and one correction:
+and one correction -- and, where a ranking a caller asked for is kept, its first
+entry's renderer ahead of the order (*Ranked by measured frame rate*):
 
 - **Backend, on Linux**: Wayland, then X11, then KMS, as built above.
   Wayland first because on a Wayland desktop X11 is XWayland, a second
@@ -2261,56 +2385,56 @@ and one correction:
   refuses has shown nothing, so the step down is free.
 - **Renderer, on Windows**: Direct3D 12, then Vulkan. Direct3D 12 first
   because every Windows 10 has it, on WARP where there is no driver; Vulkan
-  wants a vendor's driver, which the guests do not have.
+  wants a vendor's driver, which the guests did not have.
 - **Renderer, on macOS**: Metal, then Vulkan: one layer
   fewer, and MoltenVK may not be beside the program.
 - **Renderer, on Linux**: Vulkan, the only one.
 - **The correction**: a renderer whose best device is software -- lavapipe,
   llvmpipe, WARP -- ranks after one whose best device is hardware, as
-  Direct3D 12's WARP does behind a hardware Vulkan device. Each renderer
-  answers it from the ranking its startup inventory already makes
-  (`device_type_rank()`, `phys_software` for Vulkan).
+  Direct3D 12's WARP does behind a hardware Vulkan device. It is asked of the
+  GPU in use (`gpu_in_use_soft()`) and of what the later renderers' `list_gpus`
+  answer.
 
-As much as can be is decided before `open()`. An instance and a device that
-could present answer most of it -- the loader, a driver, a device -- and Vulkan
-answers presentation without a surface
-(`vkGetPhysicalDevice*PresentationSupportKHR`, for Wayland, XCB and Win32). The
+Before the backend is opened only what the caller may be handed is decided; a
+renderer is built on the open window. Vulkan answers presentation without a
+surface (`vkGetPhysicalDevice*PresentationSupportKHR`, for Wayland, XCB and
+Win32), which is how its GPUs are listed while another renderer draws. The
 X11 window is made with the root visual, so that backend's window does not
-wait on the choice either. A failure after the
-window exists, in `create_surface` or `create_device_objects`, steps down to the
-next renderer on the same window, the backend kept: closing it and opening
-another shows a window that vanishes. Device-loss recovery stays on the renderer
-chosen; changing graphics API mid-run would hand the caller a different interop
-header between one `on_gpu_created` and the next. Each step down is a fault site
-of its own, so that it runs in a Debug tree.
+wait on the choice. A failure after the window exists, in `create_instance`,
+`create_surface` or `create_device_objects`, steps down to the next renderer on
+the same window, the backend kept: closing it and opening another shows a window
+that vanishes.
+Device-loss recovery stays on the renderer chosen; changing graphics API mid-run
+would hand the caller a different interop header between one `on_gpu_created`
+and the next, which only a move to another renderer's GPU does, within the
+caller's mask (*Moving to another renderer*). Each step down has a fault site
+(`backend-no-display`, `renderer-refused`), so that it runs in a Debug tree.
 
-**The caller's half.** `FnlInitDesc` grows `uint32_t renderers` at its end, a
-mask of the renderers the caller has a scene for, and the order runs over those.
-`renderer` keeps its meaning: that one, or refused. With neither, a build of one
-renderer behaves as it does today and a build of several refuses with
-`FNL_ERR_UNSUPPORTED`, naming the field: a caller that wrote one scene must not
-be handed another API, the rule `fnl_init()` already keeps. The caller's own
-order was considered and left out: a caller that prefers one names it in
-`renderer`, and refused, calls `fnl_init()` again with the mask. Both examples
-have a scene per renderer and declare every one their system has. The ABI
-baseline, a `CHANGELOG.md` line and a snippet go with it.
+**The caller's half.** `FnlInitDesc::renderers` is a mask of the renderers the
+caller has a scene for, and the order runs over those. `renderer` keeps its
+meaning: that one, or refused. With neither, a build of one
+renderer takes it and a build of several refuses with `FNL_ERR_UNSUPPORTED`,
+naming the field: a caller that wrote one scene must not be handed another API.
+The caller's own order was considered and left out: a caller that prefers one
+names it in `renderer`, and refused, calls `fnl_init()` again with the mask. The
+testbed has a scene per renderer and declares every one its build has.
 
 **The renderers, as built.** `renderer.h`'s `FNL_RENDERERS(X)` is the list
 in the order above, each renderer there by a `-DFNL_HAVE_RENDERER_<NAME>`;
 `FNL_RENDERER=all` at configure, the default, is every one the system has,
-and one name builds that one alone. `fnl_init()` asks twice: before
-`open()`, whether the caller may be handed any renderer of this build
+and one name builds that one alone. `fnl_init()` asks twice: before the
+backend is opened, whether the caller may be handed any renderer of this build
 (`renderer_check_choice()`), and once the window is open, which one
 (`renderer_choose_and_build()`, `app.c`). `FNL_RENDERERS_ANY` is the mask
-of a caller with no scene -- `fenestal-dev`'s two modes, the
+of a caller with no scene -- `fenestal-dev`'s three modes, the `hello` demo, the
 snippets that draw only the overlay -- which any renderer will do for. Each
 candidate is built whole on the open window -- instance, surface, device
 -- or torn down as `app_teardown()` would, leaving no renderer behind, and
 the next one starts; a failure for want of memory ends the start, since the
 next would meet it too. One line says what happened: `renderer: Vulkan;
 passed over Direct3D 12: <why>`, or `renderer: Direct3D 12, named by
-FNL_RENDERER`.
-`renderer-refused` is the fault site that makes a candidate refuse.
+FNL_RENDERER`. `renderer-refused` is the fault site that makes a candidate
+refuse.
 
 What a build of several needed of the renderers themselves: the four
 entries the core called by name -- the two overlay flushes, the scissor and
@@ -2318,6 +2442,7 @@ entries the core called by name -- the two overlay flushes, the scissor and
 each interop call refuses an App another renderer draws, every one being
 exported; and `fnl_renderer()` answers the App's renderer, the build's only
 where it has one.
+
 **The correction is made after the first build, and only where it lands on
 software** (`renderer_correct()`). A renderer whose GPU in use is a
 software rasteriser, with no GPU named, lists the candidates after it with
@@ -2331,8 +2456,8 @@ Where the other will not build, the first is built again on its software
 draw …; Direct3D 12 draws on software`). A named renderer or a named GPU is
 never corrected. On Windows
 Direct3D 12 comes first, whose WARP is the software device of a machine
-with no driver, and a guest has no other: Vulkan there lists lavapipe,
-and nothing changes.
+with no driver, and a guest had no other: Vulkan there listed lavapipe,
+and nothing changed.
 
 **Measured** (2026-10-22, the second and third steps). The seventeen trees
 built without a warning once one test was put in the form clang's
@@ -2397,10 +2522,9 @@ after the layer`).
 
 **Forcing it.** `FNL_BACKEND=x11` and `FNL_RENDERER=vulkan` in the environment,
 spelt as the configure options spell them, take that one or fail, with no
-step down: a forced run that quietly ran something else is a figure that
-lies. `FNL_GPU` stays the device's (*The startup inventory*). The inventory
-says which platform it took and, a line each, why every one above it was
-passed over.
+step down, for the backend's reason above. `FNL_GPU` stays the device's (*The
+startup inventory*). The backend's line and the renderer's say which was taken
+and, on the same line, what named it or why every one above it was passed over.
 
 **Builds and rounds.** At the move to one build per system (2026-10) the
 targets were `linux`, `win64` and `macos`, and
@@ -2409,33 +2533,29 @@ they took then: six of the native target, three of Windows and two of each
 macOS one, thirteen trees where there were forty-seven, and the ARM Linux
 one's four where its compiler is. `freebsd` and `win64-msvc` came after
 them, then one `macos` target that builds both processors' slices and joins
-them; the Build section above and `build.sh`
+them; *Building* and `build.sh`
 list what a tree is built as now. The cross trees take the shared bake
 under `build/bake`. A configure option keeps a build of one platform
-(`FNL_BACKEND` taking one name as well as `linux`, as it does now, and
-`FNL_RENDERER` one as well as all) for a consumer who wants the smaller
-library; the sweep
-builds only the full ones. The environments stay: each names a
-tree and a platform, forced by the two variables, and the ledger records
-the platform the inventory reports rather than the tree's name. One check
-joins the round, unforced: that each environment takes what the order above
-says it should -- Wayland with Vulkan on this desktop, Win32 with Direct3D
-12 on WARP in the guests.
+(`FNL_BACKEND` taking one name as well as `linux` or `freebsd`, and
+`FNL_RENDERER` one as well as `all`) for a consumer who wants the smaller
+library; the sweep builds only the full ones. The environments stay: each names
+a tree and a platform, forced by the two variables, and the ledger records
+the environment's name. A round starts nothing unforced; what each session takes
+by itself is measured above.
 
 **What every renderer costs in bytes** (2026-10-31, `c3b3aeb`, release):
 little. The Linux shared object is 1.71 MB with three backends --
 441 KB of code, 1.09 MB read-only -- and the arm64 one 1.70;
 the Windows DLL 1.58 MB and the macOS dylib 1.40. Of the Linux one, 955 KB
 is the font (the atlas 926 KB, its cells 29), and the shaders 29.6 KB of
-SPIR-V, Vulkan's. On
-Windows the shaders are SPIR-V's 29.6 KB again and Direct3D 12's DXIL 153
-KB, a signed container being five times the SPIR-V it is made from; on
-macOS SPIR-V for MoltenVK and Metal's MSL, 15 KB. So the second renderer
-of a system costs some 150 KB of shader on Windows, and the code that draws
-with it; the font is half of every tree, whichever
+SPIR-V, Vulkan's. On Windows the shaders are SPIR-V's 29.6 KB again and Direct3D
+12's DXIL 153 KB, a signed container being five times the SPIR-V it is made
+from; on macOS SPIR-V for MoltenVK and Metal's MSL, 15 KB. So the second
+renderer of a system costs some 150 KB of shader on Windows, and the code that
+draws with it; the font is half of every tree, whichever
 renderers it has.
 
-In this order, each step leaving every round passing:
+The steps, in this order, each leaving every round passing:
 
 1. **The Linux backends in one build**, the renderer still chosen at configure:
    the bridge tables, the backend order and `FNL_BACKEND` at run time, the
@@ -2449,13 +2569,16 @@ In this order, each step leaving every round passing:
    its correction, the step down on the same window, `FNL_RENDERER`, and every
    scene of each example compiled in. Built and driven: `win64`, `linux` and
    `macos` for the seven targets of one renderer each, with an ABI baseline of
-   the exports; the correction left out.
+   the exports; the correction, left out then, is built since (above).
 
 ### Threading
 
 The main thread owns the window server connection and all input; the render
-thread owns everything the graphics API touches. They share only the block
-guarded by `App::lock` plus a few atomics.
+thread owns everything the graphics API touches. In the core they share only the
+block guarded by `App::lock`, the event queue and the long strings, each under a
+lock of its own (`ev_lock`, `text_lock`), plus a few atomics; where a backend's
+two threads meet, it has a lock for that (X11's `present_lock`, Win32's
+`ack_lock`, KMS's `flip_lock`).
 
 The main thread blocks in the backend's `pump()`; the render thread wakes it
 through `wakeup()`. Traffic goes the other way too: the render thread requests
@@ -2470,7 +2593,8 @@ found the socket full: level-triggered, `EPOLLOUT` on a socket with room
 would end every wait at once, and without it a request the main thread
 buffered -- a title, a size floor -- would wait for whatever woke it next.
 
-On X11 "owns the connection" is literal: there are **two**, one per thread, and
+On X11 "owns the connection" is literal: there are **two**, one per thread --
+the window's own and the host's, which every window presents on -- and
 a *reader* must not cross between them. See *Frame pacing and the off-screen
 skip* for what a shared one costs.
 
@@ -2482,12 +2606,14 @@ before teardown cleared it could `write()` to a descriptor number since
 recycled. So teardown puts the handlers back, clears the pointer and waits the
 handlers out before the descriptors close; only where one is still running after
 a second (stopped where it stands) are the two kept until process exit. Every
-other caller has no such handler — `install_signal_handlers()` is the only thing
-that ever stores that pointer — so its descriptors close with everything else.
+other caller has no such handler — until `install_signal_handlers()` stores one
+that pointer is null — so its descriptors close with everything else.
 Keeping them for every caller costs two descriptors per
 `fnl_init`/`fnl_shutdown`, and a host embedding this — which opens and closes
 windows for as long as it runs — is exactly the caller that would not hand a
-library its signals.
+library its signals. With another window open on the host, a window's teardown
+leaves the handlers, moves the pointer to that window and waits the handlers
+out.
 
 Everything a `[any]`-thread public call answers about the window comes out of
 one published block (`App::pub_*`), filled once a frame by the render thread
@@ -2515,19 +2641,22 @@ nothing else has to agree with looks like a safe exception and is not:
 story for the shared build: an older caller passes a smaller
 struct, the library reads only the fields that existed then and defaults the
 rest, and a size it does not recognise is refused rather than read off the end
-of the caller's object.
+of the caller's object. `FnlFrameStats` is read the other way, the library
+writing as many bytes as both sides know, so only a size too short for the field
+itself is refused; the rest of this is the four a caller passes in.
 
 Three things are checked, and the third is not obvious. Larger than this build
-knows is `FNL_ERR_VERSION_MISMATCH`; smaller than the two fields every version
-has had is `FNL_ERR_INVALID_ARGUMENT`; and **the size has to be a whole number
+knows is `FNL_ERR_VERSION_MISMATCH`; smaller than the fields every version
+has had -- `size` and the one after it, `size` alone of `FnlVulkanSetup` -- is
+`FNL_ERR_INVALID_ARGUMENT`; and **the size has to be a whole number
 of fields**, which is tested as a multiple of the struct's alignment. Every
 `sizeof` is one, so that rejects only values no build ever produced — and the
 copy takes `size` bytes, so one landing inside a field leaves that field partly
-written. The first field past the floor is a function pointer in both structs:
-seventeen bytes gives the log callback one byte of an address and seven zeroes,
-`fnl_set_log_fn()` installs it, and the first line through the sink jumps into
-it. Worse than the read the other two checks exist to prevent, and from the same
-caller-supplied number.
+written. The first field past the floor is a function pointer in `FnlInitDesc`
+and in `FnlCallbacks`: in the first, seventeen bytes gives the log callback one
+byte of an address and seven zeroes, `fnl_set_log_fn()` installs it, and the
+first line through the sink jumps into it. Worse than the read the other two
+checks exist to prevent, and from the same caller-supplied number.
 
 ## The window
 
@@ -2547,7 +2676,7 @@ differently:
 |---|---|
 | Wayland | nothing to remove — xdg-shell's own default is client-side, and `zxdg_decoration_manager_v1` is asked for that mode where it exists |
 | X11 | `_MOTIF_WM_HINTS` with its decorations field zeroed, which every manager implements and which keeps the taskbar button, alt-tab and snap that an override-redirect window would cost |
-| Win32 | `WM_NCCALCSIZE` returns the proposed rectangle unchanged, so the window rectangle *is* the client rectangle; `WS_OVERLAPPEDWINDOW` stays, so the frame's behaviour outlives its drawing |
+| Win32 | `WM_NCCALCSIZE` returns the proposed rectangle unchanged (cut to the work area while maximized), so the window rectangle *is* the client rectangle; `WS_OVERLAPPEDWINDOW` stays, so the frame's behaviour outlives its drawing |
 | Cocoa | a borderless `NSWindow` that keeps resizable and miniaturizable |
 
 **One layout is the reason.** Six things are measured from a frame this library
@@ -2591,14 +2720,15 @@ box is dim and inert. Vsync is `fnl_set_vsync()`, the tick drawn from the knob
 itself. They are the library's, drawn in `src/core/controls.c`, and the
 test for whether a control belongs there is simple: **it turns a knob the
 library already owns.** All of them do — `fnl_set_antialias()`,
-`fnl_set_scene_size_px()`, `fnl_request_size_pt()`, `fnl_request_output()`,
-`fnl_request_gpu()` — so every application that wanted them would otherwise
-write the same code against the same public calls. The frame-rate cap is the
-one knob with no public call: the box writes `App::fps_cap_mhz`, the figure
-*The cap* gives the render thread.
+`fnl_set_scene_size_px()`, `fnl_request_size_pt()` (`fnl_request_mode()` where
+the window is the output), `fnl_request_output()`, `fnl_request_gpu()` — so
+every application that wanted them would otherwise write the same code against
+the same public calls. The frame-rate cap is the one knob with no public call:
+the box writes `App::fps_cap_mhz`, the figure *The cap* gives the render thread.
 
-They act through exactly those public calls -- all but the spin box, which
-has none to make -- and that is worth stating because it is what keeps the
+They act through exactly those public calls -- all but the spin box and the GPU
+list's *Recalibrate* row (*Ranked by measured frame rate*), which have none to
+make -- and that is worth stating because it is what keeps the
 arrangement honest: a control here has no privileged route into the library.
 What follows a click is the ordinary
 `FNL_EVENT_ANTIALIAS`, `FNL_EVENT_SCENE_SIZE`, `FNL_EVENT_RESIZE`,
@@ -2618,18 +2748,19 @@ recorder.
 the checkboxes, before the antialiasing box, so the cap and the `VSync` box
 that replaces it with the display's pace read together. A click into it
 takes the keyboard with the number in force ready to be replaced: the
-first digit starts a new number, a later one appends, and Backspace, Return
-and Escape edit it; anything that is not a digit is not the field's. There
-are **no arrow buttons** -- too small to hit, and their column cost the
-floor -- so a wheel notch over it steps the cap instead (or the edit it is
-typing, while it holds the keyboard), a notch a step (up raises it), and a
-smooth device's fractions are summed until a whole notch arrives. `ctl_fps_text()` and `ctl_fps_key()` are routed from `app_text()`
+first digit starts a new number, a later one appends, Backspace takes one back,
+Up and Down step it, Return and Tab settle it and Escape drops it; no other
+character or key is the field's. There are **no arrow buttons** -- too small to
+hit, and their column cost the floor -- so a wheel notch over it steps the cap
+instead (or the edit it is typing, while it holds the keyboard), a notch a step
+(up raises it), and a smooth device's fractions are summed until a whole notch
+arrives. `ctl_fps_text()` and `ctl_fps_key()` are routed from `app_text()`
 and `app_key()`, and the wheel from `app_pointer_scroll()`, so the field
 works on every backend whether or not the caller asked for text entry --
 each backend whose character path gates on text entry (X11, Wayland, KMS,
-Cocoa) computes it for the field's sake -- and what it takes never reaches
-the caller's text. Three digits, 0 to 999: every display's refresh is
-inside that.
+Cocoa) computes it for the field's sake -- and a digit it takes never reaches
+the caller's text (the key and scroll events go to the caller all the same).
+Three digits, 0 to 999: every display's refresh is inside that.
 
 **Vsync names the refresh in it, and turning vsync off comes back to the
 cap.** While the display paces the loop the box shows the output's refresh,
@@ -2644,7 +2775,8 @@ the digits does.
 
 **The GPU box is always there.** Once the renderer has listed its GPUs a GPU
 box stands before the size box, reading the GPU in use by its number (`GPU 2`)
-and dropping a list of every GPU by number, name and kind; a pick is
+and dropping a list of every GPU by number, name and kind, with its renderer
+where the list has several and its frame rate where it is ranked; a pick is
 `fnl_request_gpu()` (*Moving to another GPU*). With one GPU it is drawn dim and
 does not open, as the size box with no size: the run, and the floor with it,
 are then the same on every machine, and the bar says which GPU draws either
@@ -2701,18 +2833,17 @@ moved to 798, 792 and 790 by the same difference; re-measured on the screen
 at 790. The antialiasing drop-down then replaced the three antialiasing
 checkboxes and a vsync checkbox joined (the run is 39 points narrower: two
 checkboxes, 52 points and 16 characters, an antialiasing box and its gap, 69,
-and the size box, against four checkboxes and the size box), so the floor is
-575, and the output box is **present at 753 and gone at 752**, the GPU box
-in its place, at the body advance of 8 points. Measured on 2026-11-27 on X11
-through the MCP port's `controls` with the testbed's `--width` (760 to 750
-step by step; every width reads back as the window's own): the box is listed
-at 760, 759, 758, 754 and 753 and not at 752, 751, 750 or 700; a request for
-600 or 500 opens at 644, the floor with the GPU box, and at 644 and at 753
-the controls' rectangles run from 11 to the window buttons with eight points
-between each pair and no overlap. The frame-rate spin box (2026-11-30) then
-adds 42 points to the run, so every width above moves by that difference --
-the output box gives way below 795 and the floor is 686 -- which is the
-run's arithmetic and not yet re-measured (TODO.md).
+and the size box, against four checkboxes and the size box), so the floor was
+575, 644 with the GPU box, and the output box **present at 753 and gone at
+752**, the GPU box in its place, at the body advance of 8 points. Measured on
+2026-11-27 on X11 through the MCP port's `controls` with the testbed's `--width`
+(760 to 750 step by step; every width reads back as the window's own): the box
+is listed at 760, 759, 758, 754 and 753 and not at 752, 751, 750 or 700; a
+request for 600 or 500 opens at 644, the floor with the GPU box, and at 644 and
+at 753 the controls' rectangles run from 11 to the window buttons with eight
+points between each pair and no overlap. The frame-rate spin box (2026-11-30)
+then adds 42 points to the run and so to every width above, not yet re-measured:
+the output box gives way below 795 (*The size floor*).
 
 **The size list is derived, not shipped.** A hand-written list of resolutions
 would be a product decision, and the library has no business having one. What
@@ -2720,8 +2851,10 @@ would be a product decision, and the library has no business having one. What
 the library already publishes — its own size floor and the room the output
 actually has — so the list a user sees is a fact about their monitor. On a small
 display it is short; where every entry is filtered away the box is drawn dim and
-is inert rather than merely ineffective, which is the same rule the `FSAA` box
-follows on a device offering no sample count worth having.
+is inert rather than merely ineffective, which is the same rule the antialiasing
+box follows on a renderer with no offscreen target. Where the window is the
+output the list is the output's own modes instead, unfiltered but for the rows
+that fit below the bar (*KMS*).
 
 **The open list is modal, and that is the one thing owning it bought.** Every
 drop-down convention consumes the click that dismisses it. A caller could not:
@@ -2729,7 +2862,8 @@ events are delivered alongside the library's own hit test rather than instead of
 it, so a dismissing press in the presentable area *also* captured the pointer —
 the cursor vanished and a reticle appeared, from a click that meant "never
 mind". While the list is open, `ctl_modal()` routes every press to the controls
-wherever it lands, and the dismissing one stops there.
+wherever it lands, and the dismissing one starts nothing: no capture, no drag.
+Its event still goes to the caller, as every press's does.
 
 The drop-down reaches below the bar, so it is hit-tested before the resize edges
 and the presentable area — **drawn last, hit first** — and both halves of that
@@ -2759,8 +2893,13 @@ read through the open GPU list. `text_end()` issues what was appended since it
 last did, as the rectangles' flush does (`firstInstance`, or the buffer offset
 on Metal), so the list costs the frame one text draw more while it is open.
 
-A caller that wants the bar to itself replaces it outright, and then the library
-draws no controls either; that is the next section.
+A caller may leave any of the controls out (`FnlInitDesc::no_titlebar_controls`,
+an `FNL_TITLEBAR_*` bit each; the testbed's `--bare-titlebar` is all of them).
+One left out has no width, and the layout is built from the widths, so the run,
+the hit test and the floor go with it; every figure in this section is the whole
+run's. The window's own buttons have no bit. A caller that wants the bar to
+itself replaces it outright, and then the library draws no controls either; that
+is the next section.
 
 ### Replacing the titlebar
 
@@ -2790,7 +2929,7 @@ caller's, and everything unclaimed in the band stays drag strip:
 | anything else in the band | `ZONE_TITLEBAR` | drag, or double-click to maximize |
 | the grab ring or margin | `ZONE_RESIZE` | the window server's resize |
 | a claim below the bar (`fnl_claim()`) | `ZONE_CLIENT_ITEM` | the caller's event, and no capture |
-| anything else below the bar | `ZONE_CONTENT` | the capture (*Pointer capture*) |
+| anything else below the bar | `ZONE_CONTENT` | the capture (*Pointer capture*) -- or the caller's event alone, as `ZONE_CLIENT_ITEM`, where `FnlInitDesc::content_is_ui` says the whole area is its interface |
 
 **`fnl_claim()` is the same seam over the whole window**, for a panel drawn
 over the scene -- the testbed's benchmark mode is one (`docs/benchmark-mode.md`)
@@ -2804,7 +2943,11 @@ the library's own knobs (*The titlebar controls*), and a switch that turns
 the capture off, which takes it from the whole window when the benchmark wants
 a panel and a captured run in the same one. The list is published every
 frame, whoever owns the bar, and the scan costs a motion in the presentable
-area a lock and at most 64 comparisons.
+area a lock and at most 64 comparisons, or one atomic read where nothing is
+claimed (`App::pub_claim_any`). `fnl_claim_focus()` is a claim that takes a turn
+at the keyboard as well: Tab and Shift+Tab move the focus among those
+(`claim_focus_step()`), `FNL_EVENT_CLAIM_FOCUS` says where it landed, and the
+ring around it is the caller's to draw.
 
 **Claims are rebuilt every frame**, from inside `on_overlay`, beside the drawing
 they describe. That is what keeps the hit test honest: the rectangle handed over
@@ -2853,20 +2996,32 @@ that would then never be drawn: a window with no caption from the window server
 
 ### The presentable area and the grab ring
 
-The window opens at whatever size gives a **1280x720 presentable area** at the
-desktop's scale; the window comes out taller by the titlebar. Or at the room
-there is, where that is less: on Wayland and X11 a window manager answers a
-size it has no room for with another, and on Win32 nothing does, so there the
-library fits the opening window to its monitor's work area itself
-(`win32_open()`). A panel of 1920x1080 at 150% is 1280x720 points before the
-taskbar, and the default opened 1920x1131 pixels on it, the bottom of the
-window and its right-hand border where no pointer reaches. It opens 1920x1008
-there now, the work area, with 1280x638 presentable. X11 with no manager is
-Win32's case and is fitted the same way, before the map (`fit_opening()`):
-the Raspberry Pi's forced 1024x768 output opened the default 1280 wide, the
-maximize button and the right-hand border past the screen's edge. Only the
-opening size: one asked for afterwards is the caller's to have filtered
-against `fnl_output_size_pt()`.
+The window opens at whatever size gives a **1280x720 presentable area**; the
+window comes out taller by the titlebar. Those are pixels on every backend
+(`deco_default_window_pt()`, which divides them by the scale), where a size the
+caller gives is points. On Win32 it is asked again once the window has a density
+to divide by. On Wayland it is taken at the first configure
+(`opening_scale120()`), ahead of which xdg-shell has the compositor say its
+preferred scale; mutter then answers with the highest of its outputs, and where
+nothing was said the highest of the outputs' own integer scales is the answer. A
+window that then opens on a less dense output is that much smaller in its
+pixels: a client cannot know which output it will be put on. A size the caller
+gives is raised to the floor as it is at the open, the GPU box not yet in it
+(*The size floor*); a default one, which past 186% would be under the floor the
+box makes, to the 700 points a caller may always ask for (`CONTENT_MIN_W`), but
+where the caller draws the bar or leaves the box out. Or the window opens at the
+room there is, where that is less: on Wayland and X11 a window manager answers a
+size it has no room for with another, and on Win32 and the Mac nothing does, so
+there the library fits the opening window to its monitor's work area itself
+(`win32_open()`, `cocoa_open()`). A panel of 1920x1080 at 150% is
+1280x720 points before the taskbar, and the testbed, which asks for that many,
+opened 1920x1131 pixels on it, the bottom of the window and its right-hand
+border where no pointer reaches. It opens 1920x1008 there now, the work area,
+with 1280x638 presentable. X11 with no manager is Win32's case and is fitted the
+same way, before the map (`fit_opening()`): the Raspberry Pi's forced 1024x768
+output opened the default 1280 wide, the maximize button and the right-hand
+border past the screen's edge. Only the opening size: one asked for afterwards
+is the caller's to have filtered against `fnl_output_size_pt()`.
 
 The titlebar is the only thing the presentable area gives up: on the other three
 sides it runs to the window's edges, exactly as it does in fullscreen. There is
@@ -2918,65 +3073,65 @@ presentable area: the smallest size worth *offering*. It is what
 `fnl_min_content_size_pt()` reports and what a caller filtering a list of sizes
 should filter against. It is not a size the window refuses to go below.
 
-**Enforced.** `deco_min_window()` is **575x34** points of window geometry (602
+**Enforced.** `deco_min_window()` is **686x34** points of window geometry (713
 wide where the window is the output, whose run has an output box and a wider
-mode box; each with the GPU box's 69 in it once a renderer has listed its GPUs:
-644 and 671; under a window server the output box is not in it, and gives way
-below 753 instead -- *The titlebar controls*), and both figures come straight
+mode box; 69 less, 617 and 644, until a renderer has listed its GPUs and the GPU
+box joins; under a window server the output box is not in it, and gives way
+below 795 instead -- *The titlebar controls*), and both figures come straight
 off the decorations they protect:
 the width is one point above where `ctl_run_x()` drops the controls' run — the
 button strip (`DECO_MIN_W`, 157), the group gap and the run — and the height is
-the titlebar itself. Below either, the window loses a control, a close button
-or the bar to grab. The title is not in it: it is the caller's string, and one
-naming the platform and the device (`fnl_gpu_short_name()`) is half a monitor
-wide, so a floor that held it would move with every `fnl_set_title()` and
-refuse sizes worth having. The presentable area is allowed to be nothing at all
-— `content_rect()` clamps it to a point — and that is the trade: a window
+the titlebar itself. Below either, the window loses its controls, then the close
+button, or the bar to grab. The title is not in it: it is the caller's string,
+and one naming the platform and the device (`fnl_gpu_short_name()`) is half a
+monitor wide, so a floor that held it would move with every `fnl_set_title()`
+and refuse sizes worth having. The presentable area is allowed to be nothing at
+all — `content_rect()` clamps it to a point — and that is the trade: a window
 dragged to the floor is all chrome and no content, which is recoverable.
-The frame-rate spin box adds 42 points to every run above (its 34 and the gap
-after it, at a body advance of 8), so the floor is **686** under a window
-server, fourteen under `CONTENT_MIN_W`, and the output box joins the run at 795
-rather than 753. Those two are the run's arithmetic, not yet re-measured on
-the screen; TODO.md holds the round.
+The frame-rate spin box is 42 points of every run above (its 34 and the gap
+after it, at a body advance of 8), and what was measured was measured before it:
+644 the floor and 753 where the output box joined. 686 is fourteen under
+`CONTENT_MIN_W`; it, 713 and 795 are the run's arithmetic, not yet re-measured
+on the screen; TODO.md holds the round.
 
 Static asserts pin `DECO_MIN_*` to the constants they are derived from and
 `CONTENT_MIN_*` above them; the run's width is the baked font's advance and
 no constant, so `deco_min_window()` asserts at run time, in a Debug tree,
-that the floor stays under `CONTENT_MIN_W` — above it the size list, which
-is filtered against the floor, would offer nothing. Not where the window is
-the output: its list is the output's modes, which the floor does not
-filter (its 671 is under 700 since the antialiasing box was one).
+that the floor is no higher than `CONTENT_MIN_W` — above it,
+`fnl_min_content_size_pt()` would offer an area the window refuses. Not where
+the window is the output, whose size is its mode's and not the floor's to refuse
+(its 713 is over 700).
 
 The floor grows once after `open()`: the GPU box joins the run when the
 renderer's first pick publishes its list, and the window server, told the
 floor at open, is told it again then (`apply_size_bounds()` from
 `fnl_init()`); missed, X11's manager held the window to 556. Measured by the
-round (`stress.c`, the corner carried to the window's own left edge): 683
-(644 since the titlebar's antialiasing became one box; `FLOOR_W`) on X11 for
+corner carried to the window's own left edge (a check the round owes, TODO.md):
+683, and 644 once the titlebar's antialiasing became one box, on X11 for
 both renderers and on Win32 on both laptops. Confirmed by a width sweep of
 the testbed's `--width` (2026-11-22):
-requesting 700 and 690 opens at those widths and 670 and 650 both clamp to
-683, and at 683 the bar draws every control it should -- the four checkboxes (then),
-the GPU box, the size box and the four window buttons -- with no overlap or
-truncation, the output box already given way. With no window manager (bare
-X11) the library resizes
-its own window in steps of 16 pixels (`MANUAL_WIDTH_STEP`) and keeps the
-floor to the step: 656, from the 644 the run's floor is (`FLOOR_W` in the
-harness). On the Mac the borderless window is resizable, which
+requesting 700 and 690 opened at those widths and 670 and 650 both clamped to
+683, and at 683 the bar drew every control it should -- the four checkboxes it
+then had, the GPU box, the size box and the four window buttons -- with no
+overlap or truncation, the output box already given way. With no window manager
+(bare X11) the library resizes its own window in steps of 16 pixels
+(`MANUAL_WIDTH_STEP`) and keeps the floor to the step: 656 for the 644 it then
+was, 688 for 686. On the Mac the borderless window is resizable, which
 fullscreen needs, and AppKit's own edge resize took it to 43 points: it
 holds the window's `minSize` and nothing else, which `hold_floor()` now
 sets at open, with the scale and whenever the floor moves; 683 since.
 
-The floor applies only where this library draws the titlebar, which is every
-windowed frame. In fullscreen there is nothing to keep grabbable, the size is
-the monitor's, and no floor is asked for.
+The floor applies wherever there is a titlebar, the library's or a caller's,
+which is every windowed frame. In fullscreen there is nothing to keep grabbable,
+the size is the monitor's, and no floor is asked for.
 
 *When* it applies differs by backend, and the difference is deliberate:
 
 | | mechanism | behaviour |
 |---|---|---|
 | Wayland | `xdg_toplevel.set_min_size`, enforced again on the configure | the drag stops |
-| X11 | `WM_NORMAL_HINTS`, honoured by the manager during the drag | the drag stops at exactly the floor (683x34 once the GPUs are listed) |
+| X11 | `WM_NORMAL_HINTS`, honoured by the manager during the drag | the drag stops at exactly the floor (686x34 once the GPUs are listed) |
+| Cocoa | `minSize` for AppKit's own edge resize, and the library's edge drag held to the same size (`cocoa_begin_resize()`) | the drag stops |
 | Win32 | a timer grows the window back after the drag, armed from `WM_SIZE` and again from `apply_size_bounds` when the floor itself moves | the drag goes below and springs back |
 
 `ptMinTrackSize` is deliberately **not** set on Win32. Bounding the resize means
@@ -2996,10 +3151,9 @@ With the floor this low, every layout threshold above it is reachable, so each
 one has to be a *give-way* rather than an assumption. The rule, throughout:
 
 **buttons and the library's controls never yield (but for the output box under
-a window server, below 795 with the frame-rate spin box); the title yields
-to those; a
-caller's run yields to all three; a panel you can turn off yields to one you
-cannot; everything yields to the titlebar.**
+a window server, below 795); the title yields to those; a caller's run yields to
+all three; a reminder yields to what it reminds you of; everything yields to the
+titlebar.**
 
 So a narrowing window loses the caller's controls first, then the title, and
 never the library's controls or the close button, which the floor holds. The
@@ -3015,14 +3169,15 @@ hit test reads the same word. Measured on 2026-11-05 through the testbed's
 the window is about 1300 points wide -- the run yields to the title long
 before the output box gives way at 734 (753 since the antialiasing box, 795
 with the frame-rate spin box, by the run's arithmetic) -- and where it is
-visible its left
-edge holds 855 points in from the window's right edge as the window widens.
-The last two are a caller's own, and `testbed/overlay.c` is one worked answer.
+visible its left edge holds 855 points in from the window's right edge as the
+window widens. The last two are a caller's own, and `testbed/overlay.c` is one
+worked answer.
 
-Every rectangle in the bar is a pure function of the window width, which is what
-lets both threads compute it — the render thread to draw and the input thread to
-hit-test — with nothing shared between them, so a control can never be drawn
-where it cannot be clicked.
+Every rectangle in the bar is a pure function of the window width and of a few
+figures that hold from frame to frame (the title's width, the width reserved,
+whether the GPUs are listed), which is what lets both threads compute it — the
+render thread to draw and the input thread to hit-test — with no rectangle
+shared between them, so a control can never be drawn where it cannot be clicked.
 
 A layout figure derived from a measurement wants **re-measuring whenever
 anything joins the row it is measured against**. Adding one control to the
@@ -3034,29 +3189,32 @@ Two thresholds are worth naming because their cost is not cosmetic, and both
 come from the overlay's ordering invariant (see *Recording*): a rectangle meant
 to sit *over* something has to flush first or it lands underneath. An open
 drop-down reaching back over the help panel is one; the help panel colliding
-with the status readout is the other, and there the help panel gives way — it is
-the half `F1` turns off, and a reminder that covers the thing it is reminding
-you about is worth less than nothing.
+with the status readout is the other, and there the help panel gives way — a
+reminder that covers the thing it is reminding you about is worth less than
+nothing.
 
 ### Scale
 
 The scale is the desktop's: `wp_fractional_scale` on Wayland where available and
 the output's integer scale otherwise, `GetDpiForWindow` on Win32, the `Xft.dpi`
-resource on X11. It is carried as **120ths** — 120 is 100%, 180 is 150% —
-because that is exact where a float is not, and every layout figure is derived
-from it by integer arithmetic.
+resource on X11, `backingScaleFactor` on the Mac, and 100% on KMS, where a bare
+output's millimetres are no better a guess than X11's below. It is carried as
+**120ths** — 120 is 100%, 180 is 150% — because that is exact where a float is
+not, and every layout figure is derived from it by integer arithmetic.
 
 It is a **render scale**, not a DPI setting, and it holds in fullscreen as well
 as windowed: the surface keeps whatever logical size it was given and only the
 buffer behind it changes resolution.
 
-`--scale=<n>` overrides it, from 1 to 8. The **window keeps the size it would
-have had** and only the buffer grows: `--scale=8` is a 1280x754-point window
-over a 10336x6128 buffer, not a 160x124-point one. Sizing the window from the
-override instead made a high scale open a window a fifth of the width asked for.
-Below 1.0 is refused: the buffer would be smaller than the window stretched over
-it, and everything the library draws is laid out in points and rounded to whole
-pixels, so the decorations end up with fewer pixels than they have features.
+The testbed's `--scale=<n>`, from 1 to 8, overrides it, by the `FNL_SCALE120`
+any program reads from its environment. On Wayland the **window keeps the size
+it would have had** and only the buffer grows: `--scale=8` is a 1280x754-point
+window over a 10336x6128 buffer, not a 160x124-point one. Sizing the window from
+the override instead made a high scale open a window a fifth of the width asked
+for. Below 1.0 is refused: the buffer would be smaller than the window stretched
+over it, and everything the library draws is laid out in points and rounded to
+whole pixels, so the decorations end up with fewer pixels than they have
+features.
 
 On X11 the scale is read from `Xft.dpi` on the root's `RESOURCE_MANAGER`, where
 96 is 100%, and re-read on the `PropertyNotify` that says it changed.
@@ -3075,26 +3233,28 @@ shapes come from the core cursor font, whose glyphs are fixed-size. At the
 font's own size the glyph cursor is the server's own, made in two void
 requests and costing no wait; at another scale the shape's two glyphs are
 drawn into one double-height pixmap, read back in one reply and scaled by
-nearest neighbour to the scale in force, and every shape is cut again when
-the desktop's scale moves (`cursors_rebuild()`). The alternative was libXcursor or libxcb-cursor opened
-at run time, and neither can be told a size without Xlib or a process-wide
-environment variable; scaling the font's own bitmap keeps the backend "core
-xcb and nothing beside it". Wayland's cursors are the compositor's and are
-already the scale's, Win32's and the Mac's are the system's and likewise.
+nearest neighbour to the scale in force, and when the desktop's scale moves
+every shape cut is dropped, the one shown cut again at once and the others as
+they are next asked for (`cursors_rebuild()`). The alternative was libXcursor
+or libxcb-cursor opened at run time, and neither can be told a size without Xlib
+or a process-wide environment variable; scaling the font's own bitmap keeps the
+backend "core xcb and nothing beside it". Wayland's cursors are the compositor's
+and are already the scale's, Win32's and the Mac's are the system's and
+likewise. KMS draws its own, at one size whatever `FNL_SCALE120` says.
 
 Every scale that arrives from outside — `FNL_SCALE120` in the environment,
 `Xft.dpi` out of the root's resource database, `wp_fractional_scale`'s
-preference and `wl_output.scale` — is first held to **`SCALE120_MIN` to
-`SCALE120_MAX`** in `app.h`, which is 0.5 to 8.0. All four are somebody else's
-number and every layout figure is multiplied by whichever comes out, so an
-absurd one is a signed overflow in `create_swapchain()` rather than a window at
-an odd density — and at startup there is no device yet whose ceiling the clamp
-below could cut it against. The floor is 0.5 rather than the 1.0 this section
-refuses `--scale` below, because 0.5 is a figure the library itself may arrive
-at: the device clamp stops there. A bound that refused what the library produces
-would be a bound in two minds. The descriptor and the compositor are clamped;
-X11's resource is refused outright, since a desktop that publishes nothing
-already has 100% to fall back on.
+preference, `wl_output.scale`, Windows' DPI and the Mac's backing scale — is
+first held to **`SCALE120_MIN` to `SCALE120_MAX`** in `app.h`, which is 0.5 to
+8.0. All of them are somebody else's number and every layout figure is
+multiplied by whichever comes out, so an absurd one is a signed overflow in
+`create_swapchain()` rather than a window at an odd density — and at startup
+there is no device yet whose ceiling the clamp below could cut it against. The
+floor is 0.5 rather than the 1.0 this section refuses `--scale` below, because
+0.5 is a figure the library itself may arrive at: the device clamp stops there.
+A bound that refused what the library produces would be a bound in two minds.
+All but one are clamped; X11's resource is refused outright, since a desktop
+that publishes nothing already has 100% to fall back on.
 
 A scale whose buffer is past the device's `maxImageExtent` is **cut back to one
 that fits**, in `clamp_device_scale120()`, before the size it belongs to is
@@ -3108,9 +3268,10 @@ it brings both axes down **proportionally**, one factor, because clamping them
 independently distorts rather than losing detail evenly.
 
 Only Wayland has a ceiling to bind. There the window is negotiated in points and
-the scale multiplies the buffer behind it. On X11 and Win32 the window is
-physical: its pixels are the server's, the buffer is exactly as many of them
-whatever the scale, and the scale decides how many *points* that is.
+the scale multiplies the buffer behind it. On every other backend the window is
+physical: its pixels are the server's (or the mode's), the buffer is exactly as
+many of them whatever the scale, and the scale decides how many *points* that
+is.
 
 Layout runs in logical points throughout, so the overlay converts back from the
 extent that was actually allocated — **rounding to nearest**, since `scale_pt()`
@@ -3130,19 +3291,22 @@ takes. The app follows whichever has the highest scale. A surface on no output
 at all keeps its last choice rather than falling back to 1.0, so coming back
 costs no rebuild.
 
-That choice decides the scale, the size bounds and the output the window
-reports, and nothing else. `F11` names
-**no** output: `xdg_toplevel.set_fullscreen(NULL)` leaves the screen to the
-compositor, whose answer for a straddling window is the one it is mostly on —
-which is also the one it will restore to. Naming the followed output there is a
-category error: two monitors of equal scale are always a tie broken by registry
-order, so a window almost entirely on one screen fullscreens onto the other, and
-leaving fullscreen restores it there.
+That choice decides the scale where the compositor has no `wp_fractional_scale`,
+the size bounds, and the output the window reports with its refresh and its mode
+(the GPU ranking's display), and nothing else. `F11` names **no** output (a
+fullscreen window's `fnl_request_output()` is the one that does):
+`xdg_toplevel.set_fullscreen(NULL)` leaves the screen to the compositor, whose
+answer for a straddling window is the one it is mostly on — which is also the
+one it will restore to. Naming the followed output there is a category error:
+two monitors of equal scale are always a tie broken by registry order, so a
+window almost entirely on one screen fullscreens onto the other, and leaving
+fullscreen restores it there.
 
 The room a window has to fit inside comes from `xdg_toplevel.configure_bounds`
 (xdg_wm_base v4 and up, with the output's mode standing in when the compositor
 gives none), `_NET_WORKAREA` intersected with the monitor the window is on for
-X11, and `MONITORINFO::rcWork` on Win32.
+X11, `MONITORINFO::rcWork` on Win32, and the screen's `visibleFrame` on the Mac;
+on KMS it is the mode.
 
 X11 monitor names and rectangles come from RandR 1.5 `RRGetMonitors` — the
 connector, `HDMI-1`, the same string `wl_output` reports. A server without it
@@ -3155,12 +3319,14 @@ carries coordinates relative to *that*, and `TranslateCoordinates` would be one
 round trip per step of a drag. The frame is watched instead — its own
 `ConfigureNotify` carries the root-relative origin — and the two are added.
 
-**A change of output is an event**, `FNL_EVENT_OUTPUT` (1.1): diffed once a
+**A change of output is an event**, `FNL_EVENT_OUTPUT` (0.9): diffed once a
 frame in `events_post_state()` like the other notifications, by the name
 and by the size, since two monitors alike in size are still two. The event
 carries the size and not the name, which has no upper bound an event could
 hold; `fnl_output_name()` is how it is read, as the clipboard's text is.
-The round checks it beside the move between outputs.
+A monitor plugged in or out is `FNL_EVENT_OUTPUT_LIST`, by a generation the
+published list carries (`App::out_list_gen`), since the output the window is on
+may not have changed.
 
 ### Pointer capture
 
@@ -3174,7 +3340,7 @@ movement.
 | Win32 | clips the cursor to the window and takes deltas from raw input, because a clipped cursor stops moving at the edge |
 | X11 | grabs the pointer confined to the window and takes each delta from the previous motion event's landing, warping the pointer back to the middle only once it has left the middle half of the window |
 | Cocoa | detaches the cursor from the mouse (`CGAssociateMouseAndMouseCursorPosition`) and hides it, and the events' deltas are the movement (*macOS*) |
-| KMS | hides the cursor it draws itself; evdev's relative motion is the movement, as it is when not captured |
+| KMS | hides the cursor it draws itself; evdev's relative motion is the movement, as it is when not captured, and for a device that reports positions their difference |
 
 **The movement is the hand's where the system has it.** Wayland's
 unaccelerated delta, Win32's raw input and KMS's evdev are the device's
@@ -3201,15 +3367,17 @@ deltas start from where the grab found the pointer, not from where it was
 left. A release while suspended puts nothing back: the pointer is the
 user's, elsewhere.
 
-There is deliberately no `fnl_warp_pointer()`: Wayland forbids one outright, and
-releasing a capture there can only *hint* where the desktop cursor should
-reappear. X11 warps exactly, so the cursor comes back precisely where the
-reticle was, and so do Win32 (`SetCursorPos`) and Cocoa. On Win32 that is
+There is deliberately no `fnl_warp_pointer()`: Wayland's core has no such
+request, and `wp_pointer_warp_v1` is one the compositor may not offer and may
+ignore (*Driven from inside*, whose port alone asks), so releasing a capture
+there can only *hint* where the desktop cursor should reappear. X11 warps
+exactly, so the cursor comes back precisely where the reticle was, and so do
+Win32 (`SetCursorPos`), Cocoa and KMS, whose cursor is its own. On Win32 that is
 not cosmetic: the hidden cursor moves by Windows' acceleration and stops
 where the clip stops it, so left where it was it can stand on the bar or
 an edge, and the next press there -- in a VirtualBox guest, one the
 emulated mouse delivered late -- enters Windows' sizing loop. Measured
-in the win10 guest on Direct3D 12, where the round pushes the hidden cursor
+in the win10 guest on Direct3D 12, where the round pushed the hidden cursor
 to the bar's top-left before F9: left there, two rounds of four lost the
 window to that loop on the top edge, its first height the old one less the
 y of the round's next report; put back at the reticle, the cursor came
@@ -3227,7 +3395,7 @@ position from before that happened. Measured from the middle, each of those
 re-counts the whole distance the ones before it already reported: a pump turn
 that collected `n` motion events moves the reticle `(n+1)/2` times too far, and
 `n` is however many that turn happened to collect. At one event per turn — what
-`stress.c` produces, because the harness drives one step and reads back — the
+a harness produces that drives one step and reads back — the
 factor is exactly 1 and nothing looks wrong. At a 1000 Hz mouse and a 60 Hz
 pump it is around 8, varying turn to turn: mouse-look far too fast, and
 differently so every frame.
@@ -3245,8 +3413,11 @@ all, which is a reticle that stops dead mid-flick.
 
 There is one way in, and no way out by the pointer. Clicking into the
 presentable area captures and starts the reticle where the click was, unless the
-caller claimed that point for a control of its own (`fnl_claim()`); clicking the
-titlebar does not. `F9` releases, and so do `fnl_release_pointer()` and exiting.
+caller claimed that point for a control of its own (`fnl_claim()`) or the whole
+area is its interface (`FnlInitDesc::content_is_ui`); clicking the
+titlebar does not. `F9` releases, and so do `fnl_release_pointer()` and exiting
+-- and on Wayland a seat losing its pointer, and on Win32, where a process holds
+one capture, another window's.
 Splitting them that way means nothing the pointer does can end a capture by
 accident, and nothing the keyboard does can start one over a window the user was
 only pointing at. There is deliberately no call that *takes* the pointer: a
@@ -3271,9 +3442,10 @@ a thousand times a second.
 space it is clamped in and the only one where "every pixel and no more" means
 anything. `FNL_EVENT_RELATIVE` is in **logical points**, because every
 *position* a caller is given is in points and a caller integrating deltas to
-move its own reticle needs the same space. Wayland delivers points; X11 and
-Win32 deliver pixels and convert for the event. They are the same number at 100%
-and nowhere else, which is what makes the mistake invisible until it is not.
+move its own reticle needs the same space. Wayland and Cocoa deliver points;
+X11, Win32 and KMS deliver pixels and convert for the event. They are the same
+number at 100% and nowhere else, which is what makes the mistake invisible until
+it is not.
 
 The size the reticle is clamped to has to be the one the render thread
 actually draws, which is what `app_content_px_rect()` answers: both edges are
@@ -3327,18 +3499,20 @@ draws from — two threads with nothing between them. The library cannot lend it
 own lock, since a caller's hit test would then contend with the frame latch, so
 every caller would need one of its own. Draining in `on_overlay` collapses that
 to one thread: input and drawing are the same turn, so there is nothing to
-share. `testbed/overlay.c` is the worked case — its state is plain
-fields, with no lock and no atomics.
+share. `testbed/overlay.c` is the worked case — its state has no lock, and is
+atomic fields only because every window's render thread draws from the one set.
 
 **One stream carries both halves.** Beyond input, the queue carries what the
 *library* did — `FNL_EVENT_RESIZE`, `FNL_EVENT_SCALE`, `FNL_EVENT_WINDOW`,
 `FNL_EVENT_ANTIALIAS`, `FNL_EVENT_SCENE_SIZE`, `FNL_EVENT_CAPTURE`,
-`FNL_EVENT_OUTPUT`, `FNL_EVENT_GPU`. A click on a
-titlebar control and the antialiasing change it caused are one story, and
-splitting them across two mechanisms would leave an application correlating them
-by hand.
+`FNL_EVENT_OUTPUT`, `FNL_EVENT_OUTPUT_LIST`, `FNL_EVENT_GPU`, `FNL_EVENT_COLOR`,
+and two that are no figure's change and are posted where they happen:
+`FNL_EVENT_IMAGE_LOST` where the device goes (`app_event_post()`) and
+`FNL_EVENT_CLAIM_FOCUS` where Tab moves the focus. A click on a titlebar control
+and the antialiasing change it caused are one story, and splitting them across
+two mechanisms would leave an application correlating them by hand.
 
-Those notifications are **diffed once a frame** in `events_post_state()` rather
+The others are **diffed once a frame** in `events_post_state()` rather
 than posted at each site that could cause one. The sites are spread across the
 backends, the frame loop and the public setters, and a notification added at
 each is one missed at the next that somebody adds — but every one of them shows
@@ -3365,11 +3539,13 @@ nothing else is merged.
 **Overflow drops the newest and says so.** Dropping the oldest loses the start
 of a gesture and keeps its end, which is how a release arrives for a press
 nobody saw. The count comes back as one `FNL_EVENT_LOST` in the stream, so a gap
-is reported rather than inferred. The ring holds 255 (256 slots, one kept
-free), which is many frames of
-everything that does not coalesce. A notification is never in that count: one
-that finds no room, or a gap not yet reported, is not dropped -- its diff
-stands and a later frame posts it (`state_push()`).
+is reported rather than inferred, and nothing goes in after the gap until the
+ring is drained and it is reported. The ring holds 255 (256 slots, one kept
+free), which is many frames of everything that does not coalesce. A diffed
+notification is never in that count: one that finds no room, or a gap not yet
+reported, is not dropped -- its diff stands and a later frame posts it
+(`state_push()`). A clipboard's answer is counted and still comes, after the
+report (`App::ev_clip_owed`): nothing re-asks for it.
 
 The queue has a mutex of its own rather than sharing `App::lock`. That one is
 held across the frame's whole latch, and an input burst waiting on it would put
@@ -3420,9 +3596,9 @@ other, and core takes the age from now:
   run.
 - Cocoa's `NSEvent.timestamp` is the system's uptime, as
   `NSProcessInfo.systemUptime` is, stamped as the pump dispatches it --
-  a key, modifier, mouse or wheel event only, as Win32 stamps its key and
-  mouse messages only (`is_input_event()`): an AppKit- or system-defined
-  event's age is not an input's.
+  a key, modifier, mouse or wheel event only (`is_input_event()`), as Win32
+  stamps its key and mouse messages only (`is_input_msg()`): an AppKit- or
+  system-defined event's age is not an input's.
 
 Wayland does not say which clock its times are on. An age past a second
 (`INPUT_AGE_MAX`), or below zero by more than the stamp's rounding, is
@@ -3462,9 +3638,8 @@ drain.
 By kind elsewhere (2026-10-31, `1d987ac`, the testbed with
 `--frame-times`, one kind at a time, an input every 0.3 s, so each wakes
 a window at rest; each figure given to the kind echoed before it). On the
-Mac, Metal on
-the HD 630, the agent's posted CGEvents, `NSEvent.timestamp` against
-`systemUptime`: a key 1.78 ms (61 of 62 stamped), a wheel step 1.58 (23
+Mac, Metal on the HD 630, the agent's posted CGEvents, `NSEvent.timestamp`
+against `systemUptime`: a key 1.78 ms (61 of 62 stamped), a wheel step 1.58 (23
 of 23), a button 3.69 (39 of 39; the tail of 12 to 15 ms two presses in
 one figure, a period apart), motion 3.02 -- half of it unstamped, the
 agent's moves being a warp and a posted move of which one carries no
@@ -3493,9 +3668,8 @@ Xorg on the bare machines, 507 of 507 and 509 of 509; XWayland on this
 desktop's GNOME, 395 of 395 and 396 of 396; evdev under KMS, 740 of 741 to
 744 of 744, on both kernel drivers; GNOME's Wayland, 233 of 242; weston,
 278 to 285 of 304 to 307. So every server's clock is the library's, and
-what goes
-unstamped is what the code says has no stamp of its own -- on Wayland the
-motion an enter posts. A round's mean is no figure: it holds the inputs
+what goes unstamped is what the code says has no stamp of its own -- on Wayland
+the motion an enter posts. A round's mean is no figure: it holds the inputs
 around every resize, move and loss the round makes, and the longest is a
 GPU move's.
 
@@ -3514,7 +3688,7 @@ message the report becomes later, and that wait is part of what is
 measured. Each input message is matched to its report: a key by its
 scancode, extended bit and direction, a button or the wheel by its
 transition (by the device's button, which Windows swaps in the messages
-and not the reports for a left-handed mouse), the one alike within two
+and not the reports for a left-handed mouse), the oldest alike within two
 tick steps of `GetMessageTime()`'s age (`TICK_SLACK`, 35 ms), and the same
 key's before it spent. A `WM_MOUSEMOVE` takes every movement since the
 last within that slack and counts each (`app_input_ages()`): the pump
@@ -3545,13 +3719,12 @@ registers raw input of its own after the window opened takes the device
 from the thread, as it took it from the window before: its inputs then
 keep the tick's age, and a capture, which asks the process who holds the
 mouse, reads its motion from the process's registration pointed at the
-window. One registration a device is all a process has and the last made
-wins, so it is the host's and not a window's: `raw_point()` points it at
-the capturing window, else at the one in front, and `raw_give()` puts back
-the program's own, what it had when it last held the device, when no
-window wants it, so a window opening, closing or taking the focus cannot
-take another's capture away. Seen on aspire (2026-10-31, a probe of the
-library's that registers both devices on a window of its own, before
+window. One registration a device is all a process has, so it is the host's and
+not a window's: `raw_point()` points it at the capturing window, and
+`raw_give()` puts back the program's own, what it had when it last held the
+device, when no window captures, so a window opening, closing or taking the
+focus cannot take another's capture away. Seen on aspire (2026-10-31, a probe of
+the library's that registers both devices on a window of its own, before
 `fnl_init()` and after): a key typed into another program in front reaches
 no report and counts no input; registered before, the library leaves both
 devices to the program; after, the program takes them from the thread; and
@@ -3579,45 +3752,53 @@ see *Text entry*.
 **The table is a keyboard, and every name in it is a place.** `FnlKey` is the
 104-key board plus the key an ISO board has between left Shift and Z, each
 named for what a US layout prints there: `FNL_KEY_Q` is the key right of Tab,
-which an AZERTY board labels A. Media keys, F13 and up and the Japanese and
-Korean extras arrive as `FNL_KEY_UNKNOWN`. Values are in the order the keys
-were added, because the enum is append-only and a tidy order would have meant
-renumbering the sixteen it began with.
+which an AZERTY board labels A. Beside it are the three speaker keys
+(`FNL_KEY_VOLUME_DOWN`, `_UP`, `FNL_KEY_MUTE`), since a machine with no desktop
+has nobody else to answer them. The other media keys, F13 and up (but a Mac's
+F13 to F15, *macOS*) and the Japanese and Korean extras arrive as
+`FNL_KEY_UNKNOWN`. Values are in the order the keys were added, because the enum
+is append-only and a tidy order would have meant renumbering the sixteen it
+began with.
 
 On X11 a keycode is the evdev code plus 8 — the protocol reserves 0 to 7, and
 the XKB `evdev` ruleset every Linux and BSD server has used since 2008 lays the
 rest out in evdev order. So the two share one table,
 `src/backend/evdev_keys.h`, and X11's translation is a subtraction in front of
-it. The codes are written out there rather than taken from
-`<linux/input-event-codes.h>`: on X11 they are the server's numbering, which
-follows the kernel's by the ruleset's convention and is no part of it.
+it -- for a key whose XKB name, which the server gives whatever its keycodes, is
+not one the backend knows (*X11: xcb, not Xlib*). The codes are written out
+there rather than taken from `<linux/input-event-codes.h>`: on X11 they are the
+server's numbering, which follows the kernel's by the ruleset's convention and
+is no part of it.
 
 Win32's table is set-1 scancodes in two halves, `SC_PLAIN` and `SC_EXTENDED`,
-because a message's extended bit is half the code, and three of its rows
-are the backend's own doing. Pause and Num Lock arrive *swapped* in a message
+because a message's extended bit is half the code, and three things in it
+are Windows' own doing. Pause and Num Lock arrive *swapped* in a message
 relative to the wire, so the table is written the way the message spells them
 and the focus-time seed skips both rather than ask `MapVirtualKey`, which
-speaks the other dialect. The seed skips the keypad's digits and its Enter
-too: they share virtual-key codes with the navigation cluster and the other
-Enter, so a held Up arrow would read as a held keypad 8 that no release ever
-clears. Print Screen is a release with no press, because the
+speaks the other dialect. The seed skips the keypad's digits, its point and its
+Enter too: they share virtual-key codes with the navigation cluster and the
+other Enter, so a held Up arrow would read as a held keypad 8 that no release
+ever clears. Print Screen is a release with no press, because the
 press is the shell's. And where right Alt is AltGr, Windows sends a left Ctrl
 press ahead of it. Print Screen's row is the documented behaviour and
 **unverified**.
 
 **Auto-repeat is delivered only to a text field.** Every binding this library
-owns is a toggle, and a held F11 fullscreening thirty times a second would be
-worse than useless. So a repeat is never a press: no binding acts on one, the
+owns acts once a press, and a held F11 fullscreening thirty times a second would
+be worse than useless. So a repeat is never a press: no binding acts on one, the
 held set does not move, and with text entry off it is dropped. With it on it
-reaches the caller as `FNL_EVENT_KEY` with `repeat` set. Where each comes from:
-Win32 has them, marked by bit 30 of the message; X11 asks for XKB's detectable
-auto-repeat, after which a repeat is a press with no release before it; and
-Wayland sends none at all, so the backend makes them from
-`wl_keyboard.repeat_info` with a deadline its pump folds into its wait. Where
-an X server
-refuses the detectable flag, the release/press pair is caught by the timestamp
-they share, which costs exactly one spurious release event per repeat interval
-reaching the caller — no binding re-fires and the held set stays right.
+reaches the caller as `FNL_EVENT_KEY` with `repeat` set. The titlebar's spin
+box, while it has the keyboard, takes the repeats it edits by in either case,
+and the caller hears none of those. Where each comes from: Win32 has them,
+marked by bit 30 of the message; Cocoa's events carry `ARepeat`; KMS's kernel
+sends them as a value of its own; X11 asks for XKB's detectable auto-repeat,
+after which a repeat is a press with no release before it; and no Wayland
+compositor measured sends any, so the backend makes them from
+`wl_keyboard.repeat_info` with a deadline its pump folds into its wait. Where an
+X server refuses the detectable flag (unverified), the release/press pair is
+caught by the timestamp they share, which costs exactly one spurious release
+event per repeat interval reaching the caller — no binding re-fires and the held
+set stays right.
 
 **A key's text repeats when the system would repeat the key, whether or not
 `FnlKey` names it.** A yen key is `FNL_KEY_UNKNOWN` and still types a
@@ -3641,7 +3822,7 @@ The held-key set is maintained from both ends of focus. Focus leaving clears it,
 since the releases that would have arrived go to whoever gets focus next; focus
 arriving seeds it from the keys the server reports as already down. One-shot
 bindings deliberately do not fire for a key that was already down when focus
-arrived. Neither end posts an event — a key that was already down is state
+arrived. Neither end posts a key's event — a key that was already down is state
 rather than something that happened — so `app_key_seed()` and
 `app_keys_clear()` ask for a frame themselves when the set moves; a held-key
 readout would otherwise wait for something unrelated to redraw it.
@@ -3663,16 +3844,16 @@ from it, so the mode applies from the next key on — which is why the key that
 opens a field does not also type into it. The change is forwarded as well
 (`text_input_changed`), for what the backend holds: the compositor's input
 method turned on or off on Wayland, a composition still up cancelled on
-Win32, a held accent dropped elsewhere.
+Win32 and macOS, a held accent dropped where the library composes.
 
 **Windows and macOS do the work and the other three do not.** `WM_CHAR`
-arrives with the layout, the dead keys, AltGr and an input method's committed
-string already applied; the backend's share is pairing surrogates. AppKit's
-`insertText:` is the same. X11 and Wayland hand over *keysyms*, and KMS key
-codes, and leave the layout to the client, and the libraries that normally
-apply it are libX11 and libxkbcommon — neither of which is on the link line.
-So `src/backend/keymap.c` is the part of them text entry needs, once for all
-three:
+arrives with the layout, the dead keys and AltGr already applied; the backend's
+share is pairing surrogates, and taking an input method's commit from its own
+message (below). AppKit's `insertText:` has all of it applied. X11 and Wayland
+hand over *keysyms*, and KMS key codes, and leave the layout to the client, and
+the libraries that normally apply it are libX11 and libxkbcommon — neither of
+which is on the link line. So `src/backend/keymap.c` is the part of them text
+entry needs, once for all three:
 
 - **Keysym to code point** is a table, `keysym_table.h`, generated from the
   comments in X11's `keysymdef.h` and tracked. Tracked because generating it at
@@ -3684,8 +3865,8 @@ three:
   lives, prints nothing outside the keypad and is answered without looking —
   `tools/mkkeysyms.c` refuses to make a table those shortcuts are untrue of.
   The *names* are wanted only where a keymap arrives as text, so only
-  `src/backend/keymap_xkb.c` includes them and an X11 build carries none:
-  one pooled string, and rows of two 16-bit fields, an offset into it and
+  `src/backend/keymap_xkb.c` includes them and a build of X11 alone carries
+  none: one pooled string, and rows of two 16-bit fields, an offset into it and
   the keysym. Offsets rather than `const char *`, because a pointer per row
   is a load-time relocation per row in the shared object. Every spelling
   the header has is a row, the ones xorgproto deprecated in 2023 included
@@ -3707,15 +3888,16 @@ three:
   picks the keypad's digit.
 - **The keymap itself** comes three ways. X11's is `GetKeyboardMapping` and
   `GetModifierMapping` from the core protocol — no XKB map request, which
-  would be a good deal more hand-encoded protocol than the one flag already
-  here. An XKB server keeps that core table in step with the layout, two groups
-  of four levels in a fixed column order, and puts the group in bits 13 and 14
-  of each key event. Wayland's is the *text* of an XKB keymap, read by a small
-  tokeniser that takes `xkb_keycodes` and `xkb_symbols` and skips everything
-  else by counting brackets. Both are read again when the server says the
-  keymap changed. KMS's is nobody's: the console's names are resolved
-  through xkeyboard-config's rules and its symbols files read by the same
-  tokeniser, following their includes (*KMS: no window server*).
+  would be a good deal more hand-encoded protocol than the flag, the events and
+  the key names already here. An XKB server keeps that core table in step with
+  the layout, two groups of up to four levels in a column order its width
+  decides (`x11_keymap_take()`), and puts the group in bits 13 and 14 of each
+  key event. Wayland's is the *text* of an XKB keymap, read by a small tokeniser
+  that takes `xkb_keycodes` and `xkb_symbols` and skips everything else by
+  counting brackets. Both are read again when the server says the keymap
+  changed. KMS's is nobody's: the console's names are resolved through
+  xkeyboard-config's rules and its symbols files read by the same tokeniser,
+  following their includes (*KMS: no window server*).
 
 **Composing is two mechanisms, and which one runs depends on the desktop.**
 Some text takes more than one key: an accent and then its letter, or whatever
@@ -3736,8 +3918,8 @@ read with `fnl_compose_text()`, and ends as ordinary `FNL_EVENT_TEXT`.
 - **Otherwise, the library's own composer**, for dead keys only. An accent key
   is held in a `KeyCompose` and joined to the letter that follows; a space, or
   the accent again, types the accent itself; a letter it does not go on
-  arrives bare. The table is generated from Unicode's canonical
-  compositions by `tools/mkkeysyms.c` — not from a Compose file, which is a
+  arrives bare. The table is Unicode's canonical compositions, by way of
+  `tools/mkkeysyms.c`, which carries them — not a Compose file's, which is a
   list per locale with no derivation. This is all of composing on X11 and
   KMS, and on Wayland it is the fallback for a compositor with no input method.
   `FNL_NO_INPUT_METHOD=1` in the environment makes any compositor one of
@@ -3762,8 +3944,8 @@ before either reply is collected.
 
 What that leaves out, stated rather than hidden:
 
-- **No Compose key and no input method on X11.** Dead keys are composed; the
-  multi-key sequences are not, and there is no XIM.
+- **No Compose key and no input method on X11 or KMS.** Dead keys are composed;
+  the multi-key sequences are not, and there is no XIM.
 - **X11 reaches two layouts, not four.** The core table has columns for two
   groups; a key typed under a third falls back to the first.
 - **Which bit is AltGr or Num Lock on Wayland is a convention**, `Mod5` and
@@ -3772,31 +3954,33 @@ What that leaves out, stated rather than hidden:
 - **Caps Lock knows Latin, Greek and Cyrillic**, Turkish's two i's included.
   A script outside those types correctly and ignores it.
 
-**The rules are checked on every build**, by `tools/verifykeymap`: the layout
-code against a keymap written to have every case in it — the four levels,
-Caps and Num Lock, groups, a level left empty, every dead-key outcome — and
-then its parser against that keymap truncated at each byte and damaged four
-thousand ways. It is the in-build check `verifyfont` is for the atlas, and
+**The rules are checked on every native Linux and FreeBSD build** -- and on the
+Pi for the ARM tree (`tools/probe/bare_checks.c`) -- by `tools/verifykeymap`:
+the layout code against a keymap written to have every case in it — the four
+levels, Caps and Num Lock, groups, a level left empty, every dead-key outcome —
+and then its parser against that keymap truncated at each byte and damaged four
+thousand ways, and the readers of xkeyboard-config's files against damaged
+copies of those. It is the in-build check `verifyfont` is for the atlas, and
 for the same reason: no round can ask these from outside, since a round types
 on the desk it is given. Three of its cases are rules a round cannot reach: a
-keysym *name* with no row in the table reads as an empty level on Wayland, and
-a key whose first level is empty is taken to have none — so the keypad needs
-`KP_Home` and its neighbours named or it types nothing; BackSpace and Escape
-take a held accent back, which needs their rows too; and a key with an empty
-level under a full one still prints with Shift.
+keysym *name* with no row in the table reads as an empty level where the keymap
+is text, so names that print nothing have rows too -- `ISO_Level3_Shift`, by
+which KMS knows AltGr; BackSpace and Escape take a held accent back, which needs
+theirs; and a key with an empty level under a full one still prints with Shift.
 
-**What has been driven.** `stress.c` types in all three environments under
+**What has been driven.** `stress.c` types in every environment under
 any layout: one character a key, Shift for its other case, nothing under Ctrl,
 repeats while held, Escape left to the caller. The input method is driven on
 Wayland through IBus's Unicode entry (`Ctrl+Shift+U`, hex, Space), which needs
 no particular layout. The library's composer is driven on X11 by putting
 `dead_acute` on a spare keycode for the length of the check. Windows' is
-driven in both guests by switching the window itself to a layout that has a
+driven by switching the window itself to a layout that has a
 dead key: the agent loads United States-International, which no Windows has
 to have installed, and posts the window `WM_INPUTLANGCHANGEREQUEST`, as the
-language bar would. The window follows it from another process and follows
+language bar would (the Mac's agent selects its US International - PC). Seen in
+both Windows guests: the window follows it from another process and follows
 it back — the key right of the semicolon typed `ä` under the layout the
-guests start with, nothing after the switch, and `ä` again — and what arrives
+guests started with, nothing after the switch, and `ä` again — and what arrives
 is the layout's rules and not the library's: `é` after the accent and `ü`
 after Shift's, but the accent and a space type U+0027 and never U+00B4, and
 a letter it does not go on arrives *behind* the accent, U+0027 U+0078, where
@@ -3805,7 +3989,7 @@ between the two keys.
 
 A real dead key from a real layout is driven wherever the window types
 through this desktop's: the round switches GNOME's input source to German
-with its dead keys under the running window (`desk-layout`), types, and
+with its dead keys under the running window (`CAP_DESK_LAYOUT`), types, and
 switches back. On Wayland that is the compositor's input method, on X11 the
 library's composer: both type nothing for the accent, `é` after it and `ù`
 after Shift's, and the key is `´` again once the layout is back. Where
@@ -3814,12 +3998,12 @@ input method and U+00B4 from the library — so the check takes either.
 
 The composer as Wayland's fallback is typed through in a window as well:
 GNOME always has an input method, so the round is started with it left
-unbound, `FNL_NO_INPUT_METHOD=1 tools/drive/stress.c wayland-vulkan`. The
+unbound, `FNL_NO_INPUT_METHOD=1 build/linux/release/stress wayland-vulkan`. The
 desk's dead key is then held by the library, `composing ['´']`, the letter
 after it arrives accented, and an accent and a space type U+00B4 where the
 input method types an apostrophe -- which is the check that says whose
 composer answered. 50 checks, none failed, against the 53 with it bound:
-the input method's own section is the one skipped.
+the input method's own section was the one skipped.
 
 **On Win32 the composition is the caller's to draw**, as on Wayland and
 macOS: `WM_IME_SETCONTEXT` is answered without
@@ -3830,12 +4014,12 @@ commit is never typed again as `WM_IME_CHAR`. Text entry switched off
 cancels a composition still up. The caret (`fnl_set_text_rect_pt()`) is
 handed over in client pixels each time it moves and again at
 `WM_IME_STARTCOMPOSITION` (`imm_place()`): the candidate list is told to
-keep off it (`ImmSetCandidateWindow`, `CFS_EXCLUDE`), in the screen
-coordinates that form takes -- not the client pixels the composition
-form's point is in -- and the composition window, never shown, is put at
-it as well (`ImmSetCompositionWindow`),
-since an IME may place its candidates by that one. `imm32.dll` is opened
-at run time (`imm_load()`), off the link line.
+keep off it (`ImmSetCandidateWindow`, `CFS_EXCLUDE`), in screen coordinates,
+where other programs give that form the client's (unsettled; TODO.md) -- and the
+composition window, never shown, is put at it as well
+(`ImmSetCompositionWindow`), in client pixels, since an IME may place its
+candidates by that one. `imm32.dll` is opened at run time (`imm_load()`), off
+the link line.
 
 **Not driven:** an input method's composition on Windows itself, where a
 dead key is the layout's and composes nothing, and so where its candidate
@@ -3875,15 +4059,17 @@ it — for as long as the offer stands.
   source lists one mime type nobody else does, and an offer carrying it is
   ours come back. A compositor may drop `set_selection` without a word, and a
   window that believed its own request would then paste its own string over
-  whatever was really copied. A request made after this window copied is
-  answered from the string even while an earlier paste is still arriving:
-  that one is dropped unanswered, since requests share one answer and the
-  other owner's text is no answer to the later one. Offering writes with
-  `SIGPIPE` blocked, since a reader that asked and then died would otherwise
-  take this process with it, and never blocks: the reader is another program
-  and a pipe holds 64 KiB, so one that asked and stopped reading is given a
-  quarter of a second for the whole string and then left with what it took,
-  rather than holding the pump. A client may set the selection only on the
+  whatever was really copied; it is believed only until the sync sent after it
+  returns (`clip_sync`), before which the offer is still the last one's. A
+  second window of the program is answered from the same string. A request made
+  after this window copied is answered from the string even while an earlier
+  paste is still arriving: that one is dropped unanswered, since requests share
+  one answer and the other owner's text is no answer to the later one. Offering
+  writes with `SIGPIPE` blocked, since a reader that asked and then died would
+  otherwise take this process with it, and never blocks: the reader is another
+  program and a pipe holds 64 KiB, so one that asked and stopped reading is
+  given a quarter of a second for the whole string and then left with what it
+  took, rather than holding the pump. A client may set the selection only on the
   strength of an input event, so both calls belong in answer to a key press.
 - **X11** is ICCCM's `CLIPBOARD` selection on the core protocol. Asking
   implements the receiving half of `INCR`, because a browser sends anything past
@@ -3893,23 +4079,24 @@ it — for as long as the offer stands.
   up on at the deadline may still answer, so a request is stamped with the
   server's time -- read off a zero-length write to a property of the window's
   own, since ICCCM wants a time and not `CurrentTime`, and an owner may refuse
-  one older than its ownership -- and an answer carrying another time, or
-  arriving on another of the paste properties, is a late one and ignored; the
-  request after one given up is asked on the next of four, rotating, where the
-  late owner's INCR pieces land unread -- two would come back onto a given-up
-  owner's property after two give-ups. A request made after this window copied, while an earlier paste
-  is still on its way, gives that paste up and asks again, of this window now
-  the owner, so the one answer is what was copied, as on Wayland; a paste with
-  no request after the copy keeps the answer it asked for. Ownership is taken at
-  a server time too, read off a stamp of its own, since no event of the copy's
-  reaches the backend to carry one. The stamps come back in the order written,
-  so a copy and a paste in one turn take the selection before they ask for it,
-  and only the latest of each acts: a copy made before the last one's stamp came
-  back supersedes it, and a paste asked again waits for its new stamp. They
-  are paired by counting, so a stamp that could never come back -- the
-  property's atom not interned -- is not written at all: the copy and the
-  paste then act at once, at `CurrentTime`, rather than leave every stamp
-  after it one behind and every paste to its deadline.
+  one older than its ownership -- and an answer carrying another time (but not
+  `CurrentTime`, from an owner that carries none back), or arriving on another
+  of the paste properties, is a late one and ignored; the request after one
+  given up is asked on the next of four, rotating, where the late owner's INCR
+  pieces land unread -- two would come back onto a given-up owner's property
+  after two give-ups. A request made after this window copied, while an earlier
+  paste is still on its way, gives that paste up and asks again, of this window
+  now the owner, so the one answer is what was copied, as on Wayland; a paste
+  with no request after the copy keeps the answer it asked for. Ownership is
+  taken at a server time too, read off a stamp of its own, since no event of the
+  copy's reaches the backend to carry one. The stamps come back in the order
+  written, so a copy and a paste in one turn take the selection before they ask
+  for it, and only the latest of each acts: a copy made before the last one's
+  stamp came back supersedes it, and a paste asked again waits for its new
+  stamp. They are paired by counting, so a stamp that could never come back --
+  the property's atom not interned -- is not written at all: the copy and the
+  paste then act at once, at `CurrentTime`, rather than leave every stamp after
+  it one behind and every paste to its deadline.
 - **Win32** is `CF_UNICODETEXT`, synchronous: the clipboard there holds the
   bytes and not a promise of them. It is also one lock for the session, so
   opening it is tried a few times; and what is read is bounded by the block's
@@ -3919,10 +4106,13 @@ it — for as long as the offer stands.
   CR gains one on the way out and a CRLF loses the CR on the way in. A lone
   CR passes either way, as the other backends pass the owner's text, which
   there is LF by convention and is not rewritten.
+- **Cocoa** is the general `NSPasteboard`, synchronous likewise, and **KMS** has
+  no other program to share with: a paste is the string that window offered.
 
-Driven against `xclip` as the other program, in both directions in all three
-environments, including a 640 kB paste — past one X property and past one pipe
-buffer, so the incremental paths are what carry it.
+Driven against another program -- `xclip`, or the agent on the laptops and the
+Mac -- in both directions, in every environment that has one. A 640 kB paste,
+past one X property and past one pipe buffer, so that the incremental paths
+carry it, has been driven in three environments; the round's is short (TODO.md).
 
 ### The pointer's shape
 
@@ -3948,8 +4138,9 @@ count.
 **Nine shapes, and the bound is X11.** Wayland asks the compositor for a named
 shape and Win32 loads the system's, so either could offer dozens. X11's come
 from the core cursor font, which has corners and single-axis double arrows but
-no diagonal double arrow. The list is what every backend can draw without a
-library, and `FnlCursor` is append-only so that it can grow when that changes.
+no diagonal double arrow. The list is what every window server has without a
+library (KMS, which draws its own, has three glyphs and shows the arrow for the
+rest), and `FnlCursor` is append-only so that it can grow when that changes.
 
 **There is no hidden shape.** Hiding the cursor is what a capture does, and a
 pointer that is hidden but still free is one the user cannot find.
@@ -3958,8 +4149,9 @@ The call is `[any]`-thread and forwarded to the pump like the other knobs, and
 it compares before it records: setting the shape every frame from `on_overlay`
 is the natural thing to write, and each forwarded request is a wakeup of a pump
 with nothing to do. On Wayland the change needs `wp_cursor_shape_v1`; without
-it the cursor stays as the compositor left it. The Win32 half is
-`WM_SETCURSOR` for the client area, with the edges left to `DefWindowProc`.
+it the cursor stays as the compositor left it. The Win32 half is `WM_SETCURSOR`
+for the client area and the drag strip of a caller's own bar, with the edges
+left to `DefWindowProc`.
 
 ### The pointer as an image
 
@@ -3994,7 +4186,7 @@ image, or another image, goes under the pointer.
 **X11 needs RENDER, and takes the image pixel for pixel.** Core X has
 only two-colour cursors; an ARGB one is RENDER's `CreateCursor` from a
 picture of a 32-bit pixmap. The backend is core xcb alone (*Invariants*), so
-the four requests are hand-encoded in `x11_ext.c` as the other extensions
+the five requests are hand-encoded in `x11_ext.c` as the other extensions
 are, and the a8r8g8b8 format is asked on the first image -- a program that
 never sets one never asks. An X cursor has no scale of its own, so the image
 is shown as its pixels; the caller passes the one it drew for
@@ -4019,7 +4211,7 @@ says false there.
 
 **Built, on all five backends.** This is the design and the ground it was
 measured against, written down because it decides the shape of several things
-that are built. Written now: the header's `FnlWindowDesc` and
+that are built. What was built: the header's `FnlWindowDesc` and
 `fnl_window_create()`, the core's `Host` split (`Host` holds the backend
 vtable, the signal-installed flag, the window registry and the one renderer;
 `App` carries its host and the registry's next link), the backend seam's split
@@ -4042,17 +4234,17 @@ rounds and the two-window check pass on `x11-vulkan`,
 pointer calls -- the clip, the
 show count and the raw mouse registration -- are the host's,
 both windows draw the scene (the
-testbed's scene state is per window, keyed by the app), and `find_window()`
-picks between a process's several windows (an `index` into them, and
-`find_windows()` naming every one). Proving the second window draws the scene
-found a fault on the main thread: a renderer may hold one current context,
-and a window created after `fnl_init()` builds its own, leaving that current
-in place of the first's — so `window_start()` enters each window's renderer
-for its own `on_gpu_created`. KMS's second window is built (below): it
+testbed's scene state is per window, keyed by the app), and the harness's window
+search picks between a process's several windows (`x11q_find()` now, by an
+`index` into them, and `x11q_windows()` naming every one). Proving the second
+window draws the scene found a fault on the main thread: a renderer may hold one
+current context, and a window created after `fnl_init()` builds its own, leaving
+that current in place of the first's — so `window_start()` enters each window's
+renderer for its own `on_gpu_created`. KMS's second window is built (below): it
 opens on a free output, drawn by the copy path, the pointer routing between
 the windows. Wayland's is built below, the point of the design having been
 routing one seat's events between windows. Cocoa's is built below on the
-host's application, with what the table above named either moved to the window
+host's application, with what the table below names either moved to the window
 or shown to be the process's by right.
 
 **One window per app, and the app is already the handle.** The header's
@@ -4068,29 +4260,29 @@ once — one window-server connection, one pump, one set of signal handlers, one
 device, one GPU ranking — so a second window was a second `fnl_init()` and a
 second connection with the process's unchanged rights.
 
-**The split is host and window.** Both halves already exist, mixed together in
-one struct and a handful of file-scope variables; the design is to sort them,
+**The split is host and window.** Both halves already existed, mixed together in
+one struct and a handful of file-scope variables; the design was to sort them,
 not to invent them.
 
-- **`FnlHost`** — the program's: the window-server connection and the one pump
-  (`wl_display` and its registry, `xcb_connection_t`s, the thread's Win32
-  message queue, `NSApplication` and its run loop), the registry of windows,
-  the signal handlers, the log level, and the entries that are about the program
-  rather than a window — `fnl_run()`, `fnl_pump()`, `fnl_stop()`.
+- **`Host`** — the program's: the window-server connection and the one pump
+  (`wl_display` and its registry, X11's presentation connection and the one set
+  its windows' connections are watched in, KMS's card and inputs, the thread's
+  Win32 message queue, `NSApplication` and its run loop), the registry of
+  windows, the signal handlers, and what the entries that are about the program
+  rather than a window work on — `fnl_run()` and the three it is made of,
+  `fnl_start()`, `fnl_pump()` and `fnl_stop()`.
 - **`FnlApp`** — one window: everything it had then that is about *this*
   window, which is nearly everything the frame touches (below).
 
 `fnl_init()` keeps its meaning as **host and first window**, so no caller, no
-example and no round changes, and `fnl_window_create(const FnlWindowDesc *,
-FnlApp **out)` is the new door. `FnlWindowDesc` is `FnlInitDesc`'s per-window
-half — the fields that describe one window, behind the same `size` field,
-since a struct the caller fills grows at its end. `fnl_quit()` narrows to
-closing the window it is given, and the run ends when the last one has closed
-— the header's `fnl_run()` already promises "until the window closes or
-`fnl_quit()` is called". The three pumping calls keep their signature and
-their argument: an `FnlApp` carries the host it belongs to, so `fnl_pump(app)`
-is one turn of the host that app lives on and dispatches for every window
-there.
+example and no round changes, and `fnl_window_create(FnlApp *sibling, const
+FnlWindowDesc *, const FnlCallbacks *, FnlApp **out)` is the new door.
+`FnlWindowDesc` is `FnlInitDesc`'s per-window half — the fields that describe
+one window, behind the same `size` field, since a struct the caller fills grows
+at its end. `fnl_quit()` narrows to closing the window it is given, and the run
+ends when the last one has closed. Those four keep their signature and their
+argument: an `FnlApp` carries the host it belongs to, so `fnl_pump()` is one
+turn of the host that app lives on and dispatches for every window there.
 
 **A window that closes is the caller's to give back, and the caller is told.**
 The pump stops a window whose close was asked for — the render thread joined,
@@ -4103,20 +4295,20 @@ event misses it and leaves the window on screen with its last frame.
 `fnl_is_closing(app)` is the question asked between two turns instead; it is
 true from the request until the app is given back.
 
-The backend seam splits with it, and along a line the seam already draws:
-`open` becomes `host_open` and `window_open`, `close` becomes `window_close`
-and `host_close`, `pump`/`wakeup`/`check_error`/`absent`/`host` move to the
+The backend seam split with it, and along a line the seam already drew:
+`open` became `host_open` and `window_open`, `close` became `window_close`
+and `host_close`, `pump`/`wakeup`/`check_error`/`absent`/`host` moved to the
 host, and every entry that names a window's geometry, state, outputs, scale,
-capture, clipboard or title stays where it is. `FnlBackendVtbl`'s host
-entries are `absent`, `host`, `open`, `close`, `pump`, `wakeup`,
-`check_error` and the three `gpu_driver*`; the rest do not change. The
+capture, clipboard or title stayed where it was. `FnlBackendVtbl`'s host
+entries are `absent`, `host`, `host_open`, `host_close`, `pump`, `wakeup`,
+`check_error` and the three `gpu_driver*`; the rest did not change. The
 renderer seam does not split at all: `create_surface` and everything under
 it is one window's — except, on Vulkan, the instance and the
 device, which are the host's and are what `App::host->renderer_host` holds
 (below).
 
-**What is already per-window** is the evidence that the split is a sort and not
-a rewrite. Each of these hangs off `App` or `BackendState` and is touched by
+**What was already per-window** is the evidence that the split was a sort and
+not a rewrite. Each of these hung off `App` or `BackendState` and was touched by
 nothing but its own window:
 
 - the surface or window, its title, decorations, claims, the published size,
@@ -4124,23 +4316,24 @@ nothing but its own window:
 - the event queue with its own lock (`App::ev_*`), so a burst in one window
   cannot wait behind another's frame;
 - the frame policy — pacing, late latching, the off-screen skip, the veil;
-- the render thread, `App::renderer_state`, the device, the swapchain, the
-  scene targets, the caller's images;
-- the clipboard offer and the composition text, each under its own lock;
+- the render thread, `App::renderer_state`, the device (Vulkan's has become the
+  host's since, below), the swapchain, the scene targets, the caller's images;
+- the clipboard offer and the composition text, under a lock of their own;
 - the held keys, the pointer, the capture, the text-input mode, the metrics
   panel, the titlebar's controls and claims.
 
-And the dispatch is per-window wherever the API delivers an object: `wnd_proc()`
-reads its `App` from `GWLP_USERDATA`, Wayland's listeners are registered with
-the app as their `data`, and X11's `dispatch()` is handed the App because each
-app reads *its own* connection. The split keeps that where it can — a Win32
-message names its `HWND` and an `NSEvent` its window — and adds a lookup only
-where one connection now serves many windows (below).
+And the dispatch was per-window wherever the API delivers an object:
+`wnd_proc()` reads its `App` from `GWLP_USERDATA`, Wayland's listeners were
+registered with the app as their `data`, and X11's `dispatch()` is handed the
+App because each app reads *its own* connection. The split kept that where it
+could — a Win32 message names its `HWND` and an `NSEvent` its window — and added
+a lookup only where one connection now serves many windows (below).
 
-**What is process-wide today, and would break a second window.** Every row was
-read at its site; what is *not* in this table was looked for and not found.
+**What was process-wide, and would have broken a second window.** Every row was
+read at its site before the split, and reads as it did then; what is *not* in
+this table was looked for and not found.
 
-| where | what | what a second window does to it |
+| where | what | what a second window did to it |
 |---|---|---|
 | `app.c` | `signal_app`, `signals_taken`, `prev_sig` | the second `fnl_init()` replaces the first's handler, and the first window's `fnl_quit()` from a signal is lost — the comment there already says "a second app asking replaces the first" |
 | `app.c`, `frame.c` | `this_thread`, `app_renderer_state_ours()` | "the render thread" is a process-wide label; with one render thread per window each would read the other's as its own, and `fnl_vulkan_gpu()` and its twins would hand a caller `App::renderer_state` that is not its window's |
@@ -4149,7 +4342,7 @@ read at its site; what is *not* in this table was looked for and not found.
 | `win32_rawin.c` | one raw-input registration a usage, "the last made wins" | N windows starting a raw thread leave one holding the mouse and N−1 `has_mouse == false`, and the removal at one close is the process's. One thread a host is the answer, started by the first window |
 | `win32.c` | `RegisterRawInputDevices` (one a device, the last made wins) | each window's open and capture re-points the process's mouse: the first window's capture then receives no `WM_INPUT` and its wheel echo is suppressed for events that go elsewhere. The registration is the host's now (`BackendHostState::raw_owned`), pointed at the capturing or frontmost window and given back to the program when no window wants it |
 | `win32.c` | `ShowCursor` (a counter), `ClipCursor` (global) | two captures fight: the second `capture_apply(p, false)` gives back the first's confinement |
-| `cocoa.m` | `NSApp.delegate` | the second window's delegate replaces the first's, and the first loses Command-Q, the Dock's Quit and `applicationDidHide`; one delegate that asks the frontmost window is the fix, `windowWillClose:` being where a window leaves it |
+| `cocoa.m` | `NSApp.delegate` | the second window's delegate replaces the first's, and the first loses Command-Q, the Dock's Quit and `applicationDidHide`; one delegate a host that asks the frontmost window (its `front`) is the fix |
 | `cocoa.m` | `left_held`, `left_down`, `pump_waiting`, `iso_swap` | window-drag and pump state at file scope: `pump_waiting` sends a wakeup to whichever app checks it, and `left_down` is whichever window's press was last |
 | `metal/device.m` | `s_fn[]` | `mt_functions_forget()`, from one window's overlay creation, empties another's compiled stages |
 | `vk_load.c` | the `fnl_vk*` entry table | refilled per instance; the loader's own entries are per device through its trampolines, but the table is single, and the file already requires that no two `vk_load_instance()` calls run at once |
@@ -4169,19 +4362,19 @@ server to place a second window with: the program holds the card as master
 output whole. So:
 
 - **One master, many windows.** `card_fd` belongs to the host, and the host
-  reads the card's outputs once. A window is a *selection* — one output and
-  one of its modes — and `KMS_SEL()`'s packing, `sel_want`, `mode_w`, the
-  cursor plane, the copy path's `KmsScan` pair, and `connector_live_crtc()` all
-  move to the window's half of the state. The bridge already reads the
-  selection and dups `card_fd` (`fcntl(F_DUPFD_CLOEXEC)` in `surface_kms.c`),
-  so it needs no change but to read the window's.
+  reads the card's outputs, at the open and as monitors come and go. A window
+  is a *selection* — one output and one of its modes — and `KMS_SEL()`'s
+  packing, `sel_want`, `mode_w`, the cursor plane and the copy path's `KmsScan`
+  pair are the window's half of the state. The bridge reads the window's
+  selection and dups the host's `card_fd` (`fcntl(F_DUPFD_CLOEXEC)` in
+  `surface_kms.c`).
 - **A second window is a second output, never a second card.** It opens on an
   output no other window holds, at that output's preferred mode; two windows on
   one output, and a second window with every output taken, are refused with the
   reason said, since the model has no way to show both on one.
 - **The inputs are the host's**, read and grabbed once. A second `EVIOCGRAB` of
-  a keyboard already grabbed fails (EBUSY), which today reads as "held by
-  another program" and would read as one window stealing the other's. So one
+  a keyboard already grabbed fails (EBUSY), which reads as "held by
+  another program" and would be one window stealing the other's. So one
   seat is routed rather than read twice: the windows are laid left to right,
   each at its output's mode, and the pointer moves over them; the window whose
   output holds it has the pointer and the keyboard, and the focus follows it
@@ -4189,10 +4382,10 @@ output whole. So:
   of the desktop; a captured pointer stays with its window and moves relative.
   The held-key set is the host's, so a key held across a focus change is not
   lost.
-- **`crtcs_save()`/`crtcs_restore()` become the host's**, one CRTC per window:
-  a window closing gives back its own output and leaves the other's lit. The
-  console comes back only when the last one has gone.
-- **`fnl_request_output()` and the output box change meaning**: the box's list
+- **What the open found is the host's** (`crtcs_save()`, each CRTC an output was
+  on, once): a window closing lets its own output go and leaves the other's lit,
+  and `crtcs_restore()` brings the console back only with the last one.
+- **`fnl_request_output()` and the output box changed meaning**: the box's list
   is the outputs no window holds, plus the one this window holds, and a window
   is moved only onto a free one; another window's output is not offered, and a
   request for it says so.
@@ -4203,10 +4396,11 @@ output whole. So:
   window already showing lets its display go (`surface_kms.c`). One window
   keeps the display path it had. A host that goes back to one window -- the
   second taken away -- does not take the display again: `kms_pump()` clears
-  the flag once the count is one and nothing is opening and the remaining
-  window's surface is made again, but a surface presenting by copy keeps
-  the way its frames reach the output (`create_surface()`), so the survivor
-  stays on the copy path (*KMS's copy path is one-way*, below).
+  the flag once the count is one and nothing is opening and asks for the
+  remaining window's surface to be made again, but one presenting by copy is not
+  (`vk_remake_surface()`), and a rebuild keeps the way its frames reach the
+  output (`create_surface()`) until a move to another GPU decides it afresh, so
+  the survivor stays on the copy path (*KMS's copy path is one-way*, below).
 
 **Many monitors, and they come and go.** The outputs are the card's, as many
 as it lists (32 slots, one per monitor ever seen), and each is a window's. A
@@ -4225,15 +4419,16 @@ taken; a multi-card desktop wants a model this does not have and is owed.
 
 **One pump, one wait.** The host blocks once, on the connection or the queue,
 and dispatches what arrives to the window it belongs to. Win32, X11 and
-Cocoa already do the dispatch half — a message names its `HWND`, an xcb event
-its window, an `NSEvent` its window — and each backend's pump is a `while` over
-that queue with the app threaded in, so it becomes a `while` with a lookup.
-Wayland is the one that changes shape: a second `wl_display` would be a second
-connection and a second focus, so the host keeps *one* `wl_display`, one
-registry, one seat, and a surface per window, and focus and input route by
-the `wl_keyboard.enter`/`leave` the seat already delivers. Two connections
-would work and are rejected: the compositor treats each as another client, so
-the clipboard, the input method and the pointer each become two.
+Cocoa had the dispatch half — a message names its `HWND`, an xcb event comes
+down its window's own connection, an `NSEvent` names its window — and each
+backend's pump was a `while` over that queue with the app threaded in, so it
+became a `while` with a lookup. Wayland is the one that changed shape: a second
+`wl_display` would be a second connection and a second focus, so the host keeps
+*one* `wl_display`, one registry, one seat, and a surface per window, and focus
+and input route by the `wl_keyboard.enter`/`leave` the seat already delivers.
+Two connections would work and were rejected: the compositor treats each as
+another client, so the clipboard, the input method and the pointer each become
+two.
 
 **Built, and what the routing needed.** The listeners of the host's objects —
 the registry, the seat, its keyboard and pointer, the outputs, the data device
@@ -4252,26 +4447,26 @@ routes the pointer and the cursor, and repeat fires into `kb_window`.
 
 The clipboard and the text input are the seat's, so their state is the host's:
 one `wl_data_device`, one `zwp_text_input_v3`, the offer and the transfer, the
-composition. A paste goes to the window that asked (`clip_waiter`), and a
-selection is answered from the window's string that set it (`clip_owner`), so
-either window may copy and either may paste. The input method is enabled for
-the window with the keyboard when that window asked for text
-(`ti_enabled_for`), and the composition it delivers is that window's; a window
-that leaves the focus disables it for the one before. The outputs are the
-host's and the *set each window is on* is the window's (`on_output`, held by
-handle, since a departed output's slot is renumbered), so each window follows
-its own sharpest monitor and publishes its own names.
+composition. A paste goes to the window that asked (`clip_waiter`), a copy of it
+to any other that asked while it was coming (`clip_finish()`), and a selection
+is answered from the window's string that set it (`clip_owner`), so either
+window may copy and either may paste. The input method is enabled for the window
+with the keyboard when that window asked for text (`ti_enabled_for`), and the
+composition it delivers is that window's; a window that leaves the focus
+disables it for the one before. The outputs are the host's and the *set each
+window is on* is the window's (`on_output`, held by handle, since a departed
+output's slot is renumbered), so each window follows its own sharpest monitor
+and publishes its own names.
 
 Measured on this desktop (release and asan, 2026-11-24, GNOME Shell 50.1,
 RADV on an RX 590): F10 opening the second window, hiding it, and opening it
 again four times — the focus line naming `window 2` then `window 1`, the F10
 that hides it echoed with `area 800x600` and the one after with `area
 1280x720`, the program alive throughout and clean under the Vulkan validation
-layer. The harness's side is two additions: the testbed writes its own
-`window <n>: focus <0|1>` line, because two windows drain on two render
-threads and their echo lines interleave — the last `EV focus` is not the last
-focus event — and `two_window_wayland()` reads those lines, the show and hide
-lines and the echo's area, there being no window list a compositor gives.
+layer. The testbed writes its own `window <n>: focus <0|1>` line for a harness,
+because two windows drain on two render threads and their echo lines interleave
+— the last `EV focus` is not the last focus event — and a compositor gives no
+window list to read instead.
 
 **What stays single, and is not a limitation.** Focus, pointer capture, the
 clipboard offer and the text-input mode are one window's at a time, because the
@@ -4284,17 +4479,17 @@ otherwise.
 
 **Built: Cocoa's second window.** The split was already the design's and the
 window's half was per-window — its NSWindow, view, layer, delegate and
-press — so what remained were the pieces the table above named. The application
-delegate is the host's and asks the frontmost window; the key-up local monitor
-is one per window but a local monitor sees the whole application's events, so
-it acts only on its own window's, or two windows would deliver a release
-twice; the pump dispatches an event to the window AppKit names in it, for the
-input stamp and a media key, with the pump's own app as the fallback a
-windowless event takes; `pump_waiting` is the pump's and `iso_swap` is the one
-keyboard's, correctly the process's; and a window the caller placed
-(`x_pt`/`y_pt`, as Win32 honours it) opens there rather than centred, so two
-windows of the testbed do not cover one another. The renderers each build a
-device a window, and one more process-wide table went with them: Metal's
+press — so what remained were the pieces the table above names. The application
+delegate is the host's and asks the frontmost window for a quit, a hide being
+every window's; the key-up local monitor is one per window but a local monitor
+sees the whole application's events, so it acts only on its own window's, or two
+windows would deliver a release twice; the pump dispatches an event to the
+window AppKit names in it, for the input stamp and a media key, with the pump's
+own app as the fallback a windowless event takes; `pump_waiting` is the pump's
+and `iso_swap` is the one keyboard's, correctly the process's; and a window the
+caller placed (`x_pt`/`y_pt`, as Win32 honours it) opens there rather than
+centred, so two windows of the testbed do not cover one another. Metal builds a
+device a window, and one more process-wide table went with it: its
 compiled-stage cache is the device's, in `RendererState`, since a second
 window compiles for its own device on its own render thread and a function
 must never be handed back from another. Two windows' GPU listings then found
@@ -4324,14 +4519,16 @@ through the round. So one `VkInstance` and one `VkDevice` with its one queue
 are the host's: `VkHost`, in `src/renderer/vulkan/vk_state.h`, behind
 `App::host->renderer_host`. The first window to arrive makes them and
 publishes what it settled — the physical device, the queue family, the
-extension list, the present timing, the multisample count; each window after
-it borrows them, deriving the same device-level answers from the physical
-device rather than asking the driver again; and the last to leave gives them
-up. A window keeps what is its own: a surface, a swapchain, its pipelines, its
-command pool and buffers. Following a device a window does not own costs three
-things:
+GPU list, the extension list, the multisample count, and whether the device was
+made with swapchain maintenance and the memory budget (`present_scale`,
+`memory_budget`); each window after it borrows them, picking nothing and making
+no device, and works the device's other features out again from the physical
+device; and the last to leave gives them up. A window keeps what is its own: a
+surface, a swapchain, its pipelines, its command pool and buffers. Following a
+device a window does not own costs three things:
 
-- **A loss is every window's.** The window that finds the device gone records
+- **A loss is every window's.** The window that finds the device gone -- or,
+  with another beside it, its surface (`recover_from_loss()`) -- records
   its generation in `VkHost::lost_gen`; each other window on that generation
   reads it in `lost()`, so every one destroys its own objects, and the last of
   them destroys the device. No window makes another until `VkHost::live` says
@@ -4345,15 +4542,18 @@ things:
   `vk_device_wait_idle()` (device.c) hold `VkHost::queue_lock` around them.
   `vk_frames_idle()` is the other half: it waits this window's fences and
   takes no lock, for every object only its own command buffers name -- a
-  rebuild, a scale change, a cover's upload -- and a one-shot waits a fence
-  of its own, so one window's work does not stall another's frames. The
-  queue's own waits are kept for what a frame does not own: the swapchain
-  the presentation engine may still hold, and the fallbacks -- a lost
-  device, the uploads table at its limit -- where no fence can answer.
-- **A GPU is not moved to while a second window is open**, or opening: a move
+  rebuild, a scale change, a cover's upload -- and a one-shot that is waited for
+  waits a fence of its own (`end_oneshot()`), so one window's work does not
+  stall another's frames. The queue's own waits are kept for what a frame does
+  not own: the swapchain the presentation engine may still hold, and the
+  fallbacks -- a lost device, a layout change submitted without a wait
+  (`oneshot_pending`), the uploads table at its limit -- where no fence can
+  answer.
+- **A GPU is not moved to while a second window is open**: a move
   rebuilds the device, and the other window's scene is the caller's to lose.
   Refused where the wish is spent (`gpu_switch_owed()`), so that
   `fnl_request_gpu()` and the titlebar's box both take it, with one line said.
+  While one is opening the wish stands, to be refused or made once it has.
 
 And one thing it costs the checker: Mesa's per-device caches — the pipeline
 cache's and `vk_meta`'s — are reached from two render threads at once for the
@@ -4361,29 +4561,31 @@ first time, and publish their keys under a `simple_mtx` TSan cannot see.
 `tsan.supp` names the three functions the reports were in
 (`object_keys_equal`, `cache_key_equal`, `radv_bind_dynamic_state`), checked
 against `x11-vulkan`'s two-window check under tsan on this desk's RX 590.
-Passing now: the two-window check on `x11-vulkan` and
+Passing then (2026-11-23, 24): the two-window check on `x11-vulkan` and
 `win64-vulkan-native@schenker` on both of its GPUs, three Intel rounds and
 one NVIDIA round, 116 checks each; `x11-vulkan` under
 asan; and the tsan round's own checks, its two-window check failing on the
 harness's pointer sweep of a slow build and not on a check of the library's.
-Wayland's second window is built and driven by hand (above); its round,
-`two_window_wayland()`, is in the harness and awaits its run.
-Direct3D 12 and Metal still build a device a window, measured green on
-the same Intel GPU; if a driver is found to want them shared, `VkHost`'s shape
-is the one to follow.
+Wayland's was driven by hand (above). The check is `round_second()` now
+(`tools/drive/round.c`): each window by a port of its own, in a round that
+starts its program here; the round `stress` runs, over a program already
+started, has none. Direct3D 12 and Metal still build a device a window, measured
+green on the same Intel GPU; if a driver is found to want them shared,
+`VkHost`'s shape is the one to follow.
 
 **A calibration is the window's, the figures are the program's.** The ranking
 file is one per backend per program (`gpu-rank-<prog>-<backend>.txt`), so two
 windows on one display would measure the same entries twice into the same
 lines. The rank is made the host's: the first window reads it and measures,
-and a second window reads the same file and opens on its first entry — its
-`App::rank_read_only`, which `app_rank_start()` turns into `RANK_KEEP` — and
-neither measures nor writes it, nor aims again after the open. Measuring is a
-move between GPUs, which a host of more than one refuses (`gpu_switch_owed()`):
-a second window's opening ends a calibration under way with what it measured,
-and no calibration starts until the host is one window again. A host whose
-first window asked for no ranking (`RANK_OFF`) gives a second none to read
-either.
+where a calibration is asked for, and a second window reads the same file and
+opens on its first entry — its `App::rank_read_only`, which `app_rank_start()`
+turns into `RANK_KEEP`, unless the environment asked for the order alone
+(`RANK_ORDER`) — and neither measures nor writes it, nor aims again after the
+open. Measuring is a move between GPUs, which a host of more than one refuses
+(`gpu_switch_owed()`): a second window's opening ends a calibration under way
+with what it measured, and no calibration starts until the host is one window
+again. A host whose first window asked for no ranking (`RANK_OFF`) gives a
+second none to read either.
 
 **Rejected.** *N independent apps, one `fnl_init()` each* is the state before
 the split, and it is not multi-window: the second connection acts with the
@@ -4401,27 +4603,28 @@ window shares (above). *Letting the caller run N programs*, which is what
 input, clipboard subtlety or ranking, and no window that is dragged onto
 another monitor.
 
-**What the split costs, before any of it is written.** The header's scope block
-changes (it is the promise, and it is quoted above). `FNL_EVENT_*` needs no new
+**What the split cost outside the library.** The header's scope block changed
+(it is the promise, and it is quoted above). `FNL_EVENT_*` needed no new
 value, but the echo line (`echo.c`) carries no window, and the harness finds a
-window by title and `_NET_WM_PID` — one process with two windows already makes
-`find_window()`'s own warning true, that a round would drive the wrong one and
-report a full set of plausible failures. `kms_grab.c` reads "the first active
-CRTC with a framebuffer" when not told an output, and would have to be told one
-per window. `pace_sweep.c` and `bench_sweep.c` measure a program, one window at a time,
-and stay that way. The ABI baseline gains the new functions and
-`FnlWindowDesc` like any other change; nothing existing moves.
+window by title and `_NET_WM_PID` — with two windows in one process a round
+would drive the wrong one and report a full set of plausible failures, hence
+`x11q_find()`'s index. `kms_grab.c` reads the first active
+CRTC with a framebuffer when not told an output, and has to be told one
+per window. `pace_sweep.c` and `bench_sweep.c` measure a program, one window at
+a time, and stay that way. The ABI baseline gained the new functions and
+`FnlWindowDesc` like any other change; nothing existing moved.
 
 **What a second window leaves as it is, and why.** Two limits are kept, each
 a cost of the shape above and not a fault in it:
 
 - *KMS's copy path is one-way.* The display is one window's at a time, so a
-  second window takes both onto the copy path (`acquire_display()`); closing
-  it leaves the survivor there. It draws correctly, one copy and a page flip
-  a frame behind the display path, and taking the display back means a
-  surface and swapchain rebuild on a window that is not asking for one, with
-  the driver's one-acquire-a-descriptor hazard on the other side of it. A
-  program that wants the display path opens one window.
+  second window takes both onto the copy path (`create_surface()` lets a display
+  held go, `acquire_display()` takes none); closing it leaves the survivor
+  there, until a move to another GPU. It draws correctly, one copy and a page
+  flip a frame behind the display path, and taking the display back means a
+  surface and swapchain rebuild on a window that is not asking for one, with the
+  driver's one-acquire-a-descriptor hazard on the other side of it. A program
+  that wants the display path opens one window.
 - *Win32's size hold is the window thread's.* `size_await()` waits inside
   `WM_SIZE` for the frame drawn at that size, and every window's messages are
   the one thread's, so a border drag on one window holds the others' input
@@ -4455,30 +4658,32 @@ visible at 60 Hz, and the FPS counter reads correctly the moment the window
 comes back rather than climbing out of a hole.
 
 Three things are still drawn uninvited. An unanswered configure, a resize or a
-state change, since those are answers the window server is owed either way.
-Anything at all until the first invitation ever arrives — a compositor that
-never sends them must not leave the window blank. And the moment right after a
-state change was answered, for `TRANSITION_GRACE` seconds: leaving fullscreen,
-mutter goes quiet for about 110 ms while it takes the window off the scanout
-plane, and reading that silence as "nobody is watching" costs the transition
-another timeout on top of it.
+state change, since those are answers the window server is owed either way, and
+with them any other rebuild, of the swapchain or of the scene's image. Anything
+at all until the first invitation ever arrives — a compositor that never sends
+them must not leave the window blank. And the moment right after a state change
+was answered, for `TRANSITION_GRACE` seconds: leaving fullscreen, mutter goes
+quiet for about 110 ms while it takes the window off the scanout plane, and
+reading that silence as "nobody is watching" costs the transition another
+timeout on top of it.
 
-A rebuild answering something **urgent** is never paced: a change of toplevel
-state. The compositor holds its own frame, and with it
-the next invitation, until it has a buffer at the size that state implies — so
-waiting for an invitation there is waiting on something that is waiting on you.
-Both are discrete events rather than the stream a drag-resize produces, which is
-exactly why the same exemption cannot be extended to resize configures without
-losing the throttle.
+A rebuild answering something **urgent** (`App::want_urgent`) is never paced:
+above all a change of toplevel state. The compositor holds its own frame, and
+with it the next invitation, until it has a buffer at the size that state
+implies — so waiting for an invitation there is waiting on something that is
+waiting on you. A surface to be made again is urgent too, and where nothing
+invites frames so are the focus, the lit titlebar button and a pointer captured
+or let go. Each is a discrete event rather than the stream a drag-resize
+produces, which is exactly why the same exemption cannot be extended to resize
+configures without losing the throttle.
 
 **Every backend but Wayland has no invitation to borrow, so the loop paces
-itself**: a
-turn is held until a display period has passed since the previous one. Nothing
-is given up for it. At most one frame a period reaches the screen, so a frame
-that would have been the second in a period was going to be dropped whole; what
-the wait collects instead is the configures that land during it, and the second
-look answers with the newest size. It is the argument late latching is built
-on, applied to a size rather than to input.
+itself**: a turn is held until a display period has passed since the previous
+one. Nothing is given up for it. At most one frame a period reaches the screen,
+so a frame that would have been the second in a period was going to be dropped
+whole; what the wait collects instead is the configures that land during it, and
+the second look answers with the newest size. It is the argument late latching
+is built on, applied to a size rather than to input.
 
 Which turns are spaced, and what the spacing is measured from, are two rules.
 
@@ -4489,8 +4694,9 @@ them. Gating on the flag leaves every one of those unpaced: at 235 configures a
 second it takes the rebuild rate from 235 to about 190 rather than to 60. It is
 the rule Wayland keeps by waiting on `wl_surface.frame` for every vsynced
 frame; in a tearing mode only a rebuild is spaced, since there the user has
-asked for frames as fast as they can be made. An urgent frame is never spaced,
-exactly as it is never paced.
+asked for frames as fast as the cap lets them be made (*Vsync and present
+modes*). An urgent frame is never spaced, exactly as it is never paced, nor is a
+turn let through for the estimate's sake (`period_probe()`, *Late latching*).
 
 **The spacing is measured from the previous turn, not from the last rebuild.**
 The anchor is the previous vsynced turn for as long as rebuilds keep arriving
@@ -4523,8 +4729,8 @@ rules, three sweeps of the table below read 60 on X11 in twenty of twenty-one
 cells -- what is left there is the period estimate and a hold cut short,
 which is meant to be early. `--frame-times` prints the estimate as `period`.
 On Windows it is no looser: at 30 and 60 sizes a second, 16.53–16.69 ms on
-schenker and 16.64–16.76 on aspire, with one cell there reaching 17.27. X11
-also has the refresh RandR reports, and spaces by the larger of that and its
+schenker and 16.64–16.76 on aspire, with one cell there reaching 17.27. Where
+the backend reports a refresh, the spacing is by the larger of that and the
 estimate (below).
 
 Safe in both directions, which is what makes it safe to leave on. An estimate
@@ -4545,13 +4751,15 @@ present blocked for, what the frame itself cost, and on X11 what it waited
 for the server to show the frame before -- printed as five parts of their
 own, `held`, `display`, `device`, `present` and `cost`, whose mean is the
 `period`. On a throttled turn those partition the period — 11.29 + 0 +
-5.27 + 0.07 against a 16.67 ms frame, the server wait nought on that one. Sampled only where each means what it says: not on a rebuild turn
-nor in the `LATE_SLACK_SETTLE` frames after one, where the present is not
-throttled and the sum is short; not on a turn the spacing itself held, for
-the reason above; not in a tearing mode, where nothing blocks; and not
-before the window has settled. A drag therefore samples nothing and reads
-the estimate it settled on beforehand, which is the intent.
-Nothing is spaced until an estimate exists, unless the window server has
+5.27 + 0.07 against a 16.67 ms frame, the server wait nought on that one.
+Sampled only where each means what it says: not on a rebuild turn
+nor in the `LATE_SLACK_SETTLE` frames after one or after a rest, where the
+present is not throttled and the sum is short; not on a turn the spacing itself
+held, for the reason above; not in a tearing mode, where nothing blocks; not
+where the present is not timed (`App::present_block` negative, a software
+device's for good); and not before the window has settled. A drag therefore
+samples nothing and reads the estimate it settled on beforehand, which is the
+intent. Nothing is spaced until an estimate exists, unless the window server has
 said what a refresh is; see below.
 
 **Before the window has settled the spacing borrows a period.** A drag begun
@@ -4565,14 +4773,13 @@ samples in a row that agree to a tenth, each between 2 and 50 ms
 and a swapchain not yet throttled gives four under the floor. The first
 sample of the settled window replaces it whole and is not averaged in,
 because a borrowed period that was short would drop every true one as a
-missed cycle and stand for good. Only the spacing and X11's display hold
-read it. The late-latch
-controllers still wait for the settled window: a hold from a wrong period
-is a late frame, where spacing by one is safe in both directions. With it
-the same drag is 50 fps and 36% of a core, `pace 6.38`, which is what a
-rested window gives; the second laptop's NVIDIA device is 57 either way,
-and the Intel devices, whose rebuild is longer than a period, are where
-they were at 29 and 34. Lowering the sixty for every estimator is the
+missed cycle and stand for good. Only the spacing, X11's display hold and the
+wait at rest pace by it. The late-latch controllers still wait for the settled
+window: a hold from a wrong period is a late frame, where spacing by one is safe
+in both directions. With it the same drag is 50 fps and 36% of a core, `pace
+6.38`, which is what a rested window gives; the second laptop's NVIDIA device is
+57 either way, and the Intel devices, whose rebuild is longer than a period, are
+where they were at 29 and 34. Lowering the sixty for every estimator is the
 alternative and was not tried: it guards the late-latch delay as well. On
 the build with it: the bare round, Wayland 53, X11 74, the two guests and
 the first laptop 66 each and the second 63;
@@ -4591,14 +4798,17 @@ to 140 fps on a 60 Hz panel -- 149 at 45 sizes a second and 2.4 cores, 152 at
 rest with `noshm`. So the X11 backend reads each monitor's refresh off its
 CRTC's mode (`x11_refresh_read()`, two RandR round trips on the pump's turn
 after the monitor list, so opening waits no longer) and publishes the one
-the window is on (`app_publish_refresh()`). `pace_period()` then spaces by
-the larger of the two, and a measured period under `PACE_UNTHROTTLED`, 0.6,
-of the refresh is no period at all: the turn is spaced by the refresh, and from
-the turn before even with no rebuild about, since FIFO is not holding the
-loop between rebuilds either. Where FIFO does throttle the estimate already
+the window is on (`app_publish_refresh()`), as every backend now does its own.
+`pace_period()` then spaces by the larger of the two, and a measured period
+under `PACE_UNTHROTTLED`, 0.6, of the refresh is no period at all: the turn is
+spaced by the refresh, and from the turn before even with no rebuild about,
+since FIFO is not holding the loop between rebuilds either. The same where no
+period is measured because the device's present never is
+(`App::present_untimed`); anywhere else that has none yet the swapchain is left
+to throttle (*Late latching*). Where FIFO does throttle the estimate already
 sits at the refresh and nothing moves -- this desktop's X11 column reads 60 in
-every cell as before, at the CPU it had. A backend that reports no refresh
-(a screen that names no rate, a server without RandR) has the measured period
+every cell as before, at the CPU it had. A backend that reports no refresh (a
+screen that names no rate, a server without RandR) has the measured period
 alone.
 
 | sizes a second | before | after, MIT-SHM | after, `noshm` |
@@ -4635,12 +4845,14 @@ block to spend.
 
 **A sample half again the estimate is a missed cycle and is dropped**, which is
 the rule `LATE_MISS_FACTOR` states and every period estimator in
-`src/core/frame.c` keeps. The sum cannot tell a frame that missed its cycle from
-a longer period — the hold and the block simply add up to twice as much — and
-this desktop drops 0.3–0.6% of cycles by itself, each of which would fold a 33
-ms sample in at 5%. Without the guard the estimate sits anywhere between 16.65
-and 17.10 ms against a true 16.68, and spacing against a period 4% long is 57
-fps on a 60 Hz display. With it the estimate holds 16.63–16.73.
+`src/core/frame.c` keeps; the one exception is a run of them under an estimate
+that says nothing blocks (`PERIOD_RELEARN_RUN`, *Late latching*). The sum cannot
+tell a frame that missed its cycle from a longer period — the hold and the block
+simply add up to twice as much — and this desktop drops 0.3–0.6% of cycles by
+itself, each of which would fold a 33 ms sample in at 5%. Without the guard the
+estimate sits anywhere between 16.65 and 17.10 ms against a true 16.68, and
+spacing against a period 4% long is 57 fps on a 60 Hz display. With it the
+estimate holds 16.63–16.73.
 
 What it is worth, on X11 against a 59.95 Hz display, driving a 1280×720 testbed
 window at a fixed configure rate: with no spacing at all, with the spacing
@@ -4680,28 +4892,28 @@ A rebuild costs 4.0 ms on X11, of which 3.6 is inside `vkCreateSwapchainKHR` and
 0.07 is the depth attachment, with 0.02 for the views, semaphores and command
 buffers and nothing measurable for the framebuffers or the hand-over to the
 retired list — timers inside `recreate_swapchain()`, the mean of a hundred
-rebuilds, `fenestal-pace` asking for 30 sizes a second around 1000x654. So there
-is no cheaper rebuild to write and the count is the only figure that can come
-down. The same build on Wayland is 0.47 ms, 0.39 of it the driver's call: what
-X11 pays for is the server's side of a new swapchain, which is one more reason
-the spacing matters most where nothing invites. At 60 configures a second it
-cannot: sixty configures need sixty rebuilds, and what the spacing removes there
-is the second present in each period rather than a rebuild. Above the display
-rate it removes the rebuilds too, which is where the 43% goes. Win32 is the case
-that needs it most rather than the same case: `WM_SIZE` comes out of the modal
-resize loop at pointer-message rate, which is not the display's.
+rebuilds, `fenestal-dev pace` (`fenestal-pace` then) asking for 30 sizes a
+second around 1000x654. So there is no cheaper rebuild to write and the count is
+the only figure that can come down. The same build on Wayland is 0.47 ms, 0.39
+of it the driver's call: what X11 pays for is the server's side of a new
+swapchain, which is one more reason the spacing matters most where nothing
+invites. At 60 configures a second it cannot: sixty configures need sixty
+rebuilds, and what the spacing removes there is the second present in each
+period rather than a rebuild. Above the display rate it removes the rebuilds
+too, which is where the 43% goes. Win32 is the case that needs it most rather
+than the same case: `WM_SIZE` comes out of the modal resize loop at
+pointer-message rate, which is not the display's.
 
 Every backend but Wayland has no invitation, so the skip is split across both
-seams.
-`FnlBackendVtbl::window_on_screen` is the window server's half — minimized or
-hidden, which Win32 answers from `IsIconic` and `IsWindowVisible`, and which
-Wayland declines to answer because not inviting says it more precisely.
-`FnlRendererVtbl::occluded` is the graphics API's half — *covered*, which no
-window server reports. Either saying no is enough. `backend_frame_wait_shown()`,
-the frame wait those backends name, has to *wait* out `FRAME_WAIT_S` rather than
-return false at once: the loop answers a skip by going straight round again, so
-a bare `return false` would spin on the visibility test instead of on the
-present.
+seams. `FnlBackendVtbl::window_on_screen` is the window server's half —
+minimized or hidden, which Win32 answers from `IsIconic` and `IsWindowVisible`,
+and which Wayland declines to answer because not inviting says it more
+precisely. `FnlRendererVtbl::occluded` is the graphics API's half — *covered*,
+which no window server but the Mac's reports. Either saying no is enough.
+`backend_frame_wait_shown()`, the frame wait those backends name, has to *wait*
+out `FRAME_WAIT_S` rather than return false at once: the loop answers a skip by
+going straight round again, so a bare `return false` would spin on the
+visibility test instead of on the present.
 
 `vk_occluded()` answers false, which is the honest answer for a renderer with no
 such report — Vulkan has nothing like `DXGI_STATUS_OCCLUDED` anywhere in WSI, so
@@ -4714,9 +4926,10 @@ nothing. On Win32 under Vulkan a *covered* window goes on rendering while a
 a silent one. Direct3D 12 does report it, and the loop parks on that (*A
 window nobody can see*).
 
-X11's pump blocks on the connection's descriptor and the wakeup eventfd exactly
-as Wayland's does, and — like Wayland's — the wait is indefinite. That costs a
-**second X connection**, and the two are the same decision.
+X11's pump blocks on its windows' connections and the wakeup eventfd exactly as
+Wayland's does on its one, and — like Wayland's — the wait is indefinite where
+no deadline is owed. That costs a **second X connection**, and the two are the
+same decision.
 
 An epoll set is a claim that a socket with nothing to read means there is
 nothing to do, and that claim only holds where the waiting thread is the sole
@@ -4755,8 +4968,9 @@ which opens the same window from the writing side. So whoever writes on
 `conn` off the pump wakes the pump afterwards, and its turn drains the queue:
 the sync counter's value is the only such write, set and flushed by
 `x11_flush()` on the render thread and `x11_ack_release()` on the renderer's
-waiter, and queued by `x11_frame_cancel()` for the woken pump to send. The
-pump's own flush comes ahead of its queued pass for the same reason, never
+waiter, and queued for the woken pump to send by `x11_frame_cancel()` and, where
+a new swapchain discards the frame a value was kept for, `x11_frame_request()`.
+The pump's own flush comes ahead of its queued pass for the same reason, never
 between that pass and `epoll_wait`.
 
 Two smaller consequences, both in `x11.c`. The graphics connection's ordinary
@@ -4765,9 +4979,9 @@ event queue has no reader of its own, so the pump drains it (`gfx_drain`) with
 there is errors, worth a line each, and Present events orphaned when a swapchain
 rebuild unregistered the special queue they were bound for; once per pump turn
 is enough for the second, since a rebuild answers a resize or a state change,
-which is an event, which is what woke the pump. And `x11_host_close()`
-disconnects the graphics half *first*, before the windows it presented into
-are destroyed.
+which is an event, which is what woke the pump. And the graphics half goes last:
+a window's surface is destroyed before `x11_window_close()` destroys the window,
+and `x11_host_close()` disconnects once the last window has gone.
 
 ### At rest
 
@@ -4779,30 +4993,33 @@ On a software device it is the whole cost: the ThinkPad's lavapipe,
 `fenestal-pace` at rest under `noshm`, spent 50% of a core rasterising the
 same image across its four threads and the X server 31% taking each one in.
 So `rest_owed()` (`src/core/frame.c`) asks, after the state is latched and
-before anything is acquired, whether there is a change -- a rebuild, a
-configure to acknowledge, something urgent, a recording no submitted frame
-has drawn -- and a turn with none draws nothing. The window keeps what it
-shows; nothing about a presented image is withdrawn by not presenting the
-next. The one server that does withdraw it is an X server nobody composites,
-which keeps no window's contents and paints the background over what was
-covered: there an `Expose` is an `fnl_invalidate()` (`x11.c`).
+before anything is acquired, whether there is a change -- a rebuild, of the
+swapchain or the scene's image, a configure to acknowledge, something urgent, a
+recording no submitted frame has drawn -- and a turn with none draws nothing.
+The window keeps what it shows; nothing about a presented image is withdrawn by
+not presenting the next. The one server that does withdraw it is an X server
+nobody composites, which keeps no window's contents and paints the background
+over what was covered: there an `Expose` is an `fnl_invalidate()` (`x11.c`).
 
-**The loop waits for a signal, or one period.** Every change a frame shows
-signals `App::cond`: a size, a scale, a state flip and quit did already, and
-a queued event (`app_event()`), `fnl_invalidate()`, the output, the hovered
+**The loop waits for a signal, or one period.** Nearly every change a frame
+shows signals `App::cond`: a size, a scale, a state flip and quit did already,
+and a queued event (`app_event()`), `fnl_invalidate()`, the output, the hovered
 button and the reticle now do too. The period (`pace_period()`, or 1/60 s
-where none is known) is the fallback for a change that signals nothing, or
-one signalled between the decision and the wait: either waits as long as it
-did for the next present. A loop at rest waits on one lock and a compare a
-period; the turn it wakes runs the published state and the rest check, and
-draws and presents nothing.
+where none is known) is the fallback for a change that signals nothing (a new
+title), or one signalled between the decision and the wait: either waits as long
+as it did for the next present. An event or an invalidate that landed there is
+looked for ahead of the wait, which then does not start. The wait ends sooner at
+a time `fnl_invalidate_in()` asked for (`rest_wait()`). A loop at rest waits on
+one lock and a compare a period; the turn it wakes runs the published state and
+the rest check, and draws and presents nothing.
 
 **The frame that answers is drawn at once.** No spacing and no late-latch
 hold: the swapchain's queue is empty, so it is shown at the next refresh
 however late in the period it is submitted, and holding it would only risk
 the one after. What would read the gap as a measurement is restarted there --
-the frame-rate window, the spacing's anchor, the slack controller's settle --
-so a rest is neither a slow frame nor a long period.
+the frame-rate window, the spacing's anchor, the slack controller's settle, the
+gap between invitations (`App::late_cb_floor`) -- so a rest is neither a slow
+frame nor a long period.
 
 **Three things keep a window drawing.** `REST_AFTER_PRESENTS`, 120: a window
 does not rest until its period is learnt, or the first drag after a rest is
@@ -4833,24 +5050,25 @@ schenker laptop at rest, 4.2% → 0.5%. From 30 sizes a second up every
 frame shows a new size and nothing changes; the border rows are as they were.
 
 **A rest silences `--frame-times`.** Its half-second line restarts with the
-frame-rate window at every wake, so a window that draws a size and rests before
-the next one prints no line while it is driven -- at 5 and 15 sizes a second
+frame-rate window at every wake, so a window that drew a size and rested before
+the next one printed no line while it was driven -- at 5 and 15 sizes a second
 everywhere, and at every rate on Windows once its frames were held until shown.
-`pace_sweep.c` averaged the lines it had, the settle's, and read 20 or 30 for any of
+The sweep averaged the lines it had, the settle's, and read 20 or 30 for any of
 them, or 10 where the settle left one line. The 5 and 15
 rows above were read that way; counted (`fnl_frame_stats()`, which
-`fenestal-dev pace` prints for its drive and `pace_sweep.c` reads), they are 19 to 20
-and 45 to 47 on every machine of 2026-10-30, three to four frames a size, as the
-rule says. Cost sampling keeps the window going (`fnl_set_cost_sampling()`), so
-the testbed under `--footprint-log`, which turns it on, prints its lines through
-a drag.
+`fenestal-dev pace` prints for its drive and `pace_sweep.c` reads), they are 19
+to 20 and 45 to 47 on every machine of 2026-10-30, three to four frames a size,
+as the rule says. A rest now begins with a line for the frames drawn since the
+wake (`rest_owed()`), so such a drive prints one a size. Cost sampling keeps the
+window going (`fnl_set_cost_sampling()`), so the testbed under
+`--footprint-log`, which turns it on, prints its lines through a drag.
 
-It is also what a key costs. `stress.c` times an unbound key from the
-portal to the echo, on a still window and then with the scene moving.
-Before, every window drew, and X11 read 32 ms where Wayland read 16: the
-key waited out the X11 turn's spacing, hold and acquire before anything
-recorded. Now, at rest and then moving, x11 12 and 12 ms, Wayland 11 and
-16, the thinkpad 18 and 30. About 11 ms is the portal and the compositor,
+It is also what a key costs. An unbound key was timed from the
+portal to the echo, on a still window and then with the scene moving (the round
+has no such check). Before, every window drew, and X11 read 32 ms where Wayland
+read 16: the key waited out the X11 turn's spacing, hold and acquire before
+anything recorded. Now, at rest and then moving, x11 12 and 12 ms, Wayland 11
+and 16, the thinkpad 18 and 30. About 11 ms is the portal and the compositor,
 and is in every figure. The thinkpad's moving one is lavapipe's frame:
 `--frame-times` there, the testbed's scene moving at 1206x648, reads 26-27 ms a
 frame and 38 fps, 28-30 ms and 35 fps under `noshm`, all of it in `present`
@@ -4860,7 +5078,7 @@ record, half a frame on average.
 `fnl_fps()` keeps the rate the window last drew at, since a reading of zero
 would be a change and draw a frame to show it. `--frame-times` prints `frame
 at rest: 0 fps, nothing drawn` each half second instead of its usual line,
-which is what `pace_sweep.c`'s idle row reads.
+or how many frames were drawn to show the figures alone.
 
 **What a frame costs is the figure for rendering, not the rate.** A window
 that draws only when something changed draws at whatever rate its input
@@ -4888,15 +5106,16 @@ costs, compared*, which has the measurement):
   (`timestampValidBits` 0) says -1.
 - **The render thread's** CPU time, from the end of its waits for the
   device and the display to the return of the call that hands the frame
-  over (`app_frame_mark()`): the submit, the swap and KMS's copy path's
+  over (`app_frame_mark()`): the submit, the present and KMS's copy path's
   readback and copy in it, a wait that blocks out. The late-latch cap's
   `late_cost` is nearly the same span in wall time, up to the present
   call, which the pacing needs; the figure falls back to a wall-clock mean
   (`App::wall_cost`) where the thread's CPU time is not known.
 
 `fnl_frame_gpu_ms()` and `fnl_frame_cpu_ms()` read them from any thread;
-the testbed shows both under its counter, and `1000 / max(gpu, cpu)` as the
-rate the slower half allows. Seen on this desktop: the testbed at rest on the
+the metrics panel shows both, and `1000 / max(gpu, cpu)` as the
+rate the slower half allows, the CPU's being the whole turn's where that is
+known (*The metrics panel*). Seen on this desktop: the testbed at rest on the
 RX 590, GPU 0.07 ms, CPU 0.12 ms, max 8620 fps, under a counter that read 60.
 
 **Published, and in the draw state.** A caller can only draw a figure from
@@ -4904,15 +5123,15 @@ RX 590, GPU 0.07 ms, CPU 0.12 ms, max 8620 fps, under a counter that read 60.
 a figure the draw state does not carry is drawn whenever something else
 happens to change: late, and after a move to another GPU not at all -- the
 first GPU time arrives frames after the move, by which time the window was
-at rest with a dash. So the two means are published (`app_cost_publish()`)
-into the pair `fnl_frame_*_ms()` read and the draw state latches, and a
-change re-records as `fps`'s does. Not every frame's: a figure that moved
-with every frame would make every frame ask for the next, and the window
-would never rest. While frames are drawn, once the counter's window
-(`FPS_WINDOW`, 0.333 s); at once where a figure was unknown; and once more after
-the window comes to rest, for the last frames' times. Those are read when
-the frame is done, which a window at rest never reached by drawing again, so
-every renderer answers a non-blocking poll for finished frames
+at rest with a dash. So the two means are published (`app_cost_publish()`, with
+the thread's whole turn for the panel) into the pair `fnl_frame_*_ms()` read and
+the draw state latches, and a change re-records as `fps`'s does. Not every
+frame's: a figure that moved with every frame would make every frame ask for the
+next, and the window would never rest. While frames are drawn, once the
+counter's window (`FPS_WINDOW`, 0.333 s); at once where a figure was unknown;
+and once more after the window comes to rest, for the last frames' times. Those
+are read when the frame is done, which a window at rest never reached by drawing
+again, so every renderer answers a non-blocking poll for finished frames
 (`gpu_time_poll`), asked every turn of the loop, at rest too. The frame drawn
 at rest for the figures alone owes none of its own (`App::cost_counts`), or a
 still window would draw five times a second for good. Measured on the RX
@@ -4948,9 +5167,9 @@ on Wayland Vulkan, 0.4 % on X11 Vulkan and 30 %
 on lavapipe; with the panel down, 0.2 to 0.4 % throughout. `--frame-times`
 keeps a half-second line on a clock of its own (`FRAME_TIMES_WINDOW`),
 each with the frames its window drew: `pace_sweep.c`'s border row adds up the
-lines that arrive under the press and divides by the time they span
-(`frames_between()`), so a rest inside a drag counts as time with no
-frames and the lines after the release count for nothing.
+lines that arrive under the press, to the one read that follows the release, and
+divides by the time they span (`frames_line()`), so a rest inside a drag counts
+as time with no frames.
 
 ### Late latching
 
@@ -4971,19 +5190,20 @@ things took measuring to get right: the period estimate has to survive both
 kinds of outlier, so only gaps that look like a period are averaged in; and a
 single miss is not evidence, since compositor hiccups produce them at any delay.
 The cap is `period - 2 ms - 1.5 × cost`, and it rather than the misses is
-normally what stops the walk. Probing does not start until the window has been
-presenting for a second, and only ordinary frames are delayed — a rebuild is
+normally what stops the walk. Probing does not start until sixty presents
+(`LATE_SETTLE_PRESENTS`) and then sixty steady gaps (`LATE_STABLE`) have gone
+by, two seconds at 60 Hz, and only ordinary frames are delayed — a rebuild is
 answering the compositor and goes out at once.
 
 **The quantising is the compositor's, though, and not every one keeps it.**
-weston holding a late commit for a FIFO barrier or a commit time -- as it
-does for NVIDIA's WSI, which uses both, and as a Wayland surface without
-`MAILBOX` to take still does -- answers it a little late instead:
-on schenker's GTX 1050 Ti (580.178.04, 2026-10-19), with `WAYLAND_DEBUG`
-beside `wp_presentation`'s own times, the screen's gaps stayed 16.7 and
-33.3 ms while the invitations' slid, 17.3, 18, 20, and 24 to 27 for a
-missed cycle, about the 1.5 periods a miss is read at. Averaged in, the
-slide raised the period and the cap with the hold, which walked past the
+weston holding a late commit for a FIFO barrier or a commit time -- as
+NVIDIA's WSI asks, with both, of a FIFO swapchain, which a vsynced one was
+when measured and still is where the surface has no `MAILBOX` -- answers it
+a little late instead: on schenker's GTX 1050 Ti (580.178.04, 2026-10-19),
+with `WAYLAND_DEBUG` beside `wp_presentation`'s own times, the screen's gaps
+stayed 16.7 and 33.3 ms while the invitations' slid, 17.3, 18, 20, and 24 to
+27 for a missed cycle, about the 1.5 periods a miss is read at. Averaged in,
+the slide raised the period and the cap with the hold, which walked past the
 period itself (17.7 ms) and drew `pace_sweep.c`'s draw row at 40 fps; a pinned
 8 ms or no hold drew 60. So the gaps are also read as the measured
 controller reads its turns: averaged (`App::late_turn`, the same weight)
@@ -5026,8 +5246,9 @@ frame 57.70 ms: pace 41.56 ... present 17.54 (hold 25.23, 17 fps)
 ```
 
 So held turns are read against what a turn costs with nothing held
-(`App::late_base`, the same three figures summed over the turns whose hold was
-zero, of which the first `LATE_BASE_TURNS` are taken before anything is held).
+(`App::late_base`: the hold, the block and the frame's own cost summed a turn,
+averaged over the turns whose hold was zero, of which the first
+`LATE_BASE_TURNS` are taken before anything is held).
 Read as an average (`App::late_turn`) and never one at a time: on X11 a long
 turn and a short one arrive as a pair with nothing wrong, 19.6 ms then 13.8,
 and a rule that counted single turns past a tenth walked an 11 ms hold down to
@@ -5045,30 +5266,32 @@ A software device is left out before any of that. Its present waits for the
 frame to be drawn, so `App::present_block` stays unmeasured on a
 `VK_PHYSICAL_DEVICE_TYPE_CPU` device and late latching is inert there, as it is
 for any renderer that cannot measure the block. Inert means no hold only because
-the figures start again with the device: a move forgets the hold, its ceiling
-and the base (`late_slack_forget()`, as a wake from sleep does), where nothing
-invites. Kept, the hold a GPU had learnt stood for good on the software device
-after it, where nothing measured could cut it, and cost far more than its
-length. On schenker's KMS at 3840x2160@30, llvmpipe after NVIDIA's Vulkan held
-13.8 ms a frame and drew 10 fps; with no hold it drew 30. The work was the same:
-a short wait each frame with every core idle kept the CPU's own clock choice
-(HWP) at 1.1 GHz with four cores' worth busy, at 5 W and with no limit reported,
-where llvmpipe started there ran at 3.4 GHz, and holding the clock at 3.4 GHz
-gave the 30 fps back. The GPU ranking measured the same slow state, 10 fps for
-Vulkan's software entry, since a calibration moves to each; with the hold
-forgotten, two calibrations there measured 38 and 32. That spread is the
-machine's: under its energy preference `balance_performance` HWP drops the clock
-to 1.1 to 1.6 GHz for seconds at a time under llvmpipe's load, still with no
-limit reported (llvmpipe at 15 fps there), and under `performance` holds 3.4 GHz
-(30 fps throughout). A figure for a CPU rasteriser is as steady as the machine's
-clock policy.
+the figures start again with the device: where nothing invites, a rebuild of it,
+a move's included, forgets the hold, its ceiling and the base
+(`late_slack_forget()`, as a wake from sleep does). Kept, the hold a GPU had
+learnt stood for good on the software device after it, where nothing measured
+could cut it, and cost far more than its length. On schenker's KMS at
+3840x2160@30, llvmpipe after NVIDIA's Vulkan held 13.8 ms a frame and drew 10
+fps; with no hold it drew 30. The work was the same: a short wait each frame
+with every core idle kept the CPU's own clock choice (HWP) at 1.1 GHz with four
+cores' worth busy, at 5 W and with no limit reported, where llvmpipe started
+there ran at 3.4 GHz, and holding the clock at 3.4 GHz gave the 30 fps back. The
+GPU ranking measured the same slow state, 10 fps for Vulkan's software entry,
+since a calibration moves to each; with the hold forgotten, two calibrations
+there measured 38 and 32. That spread is the machine's: under its energy
+preference `balance_performance` HWP drops the clock to 1.1 to 1.6 GHz for
+seconds at a time under llvmpipe's load, still with no limit reported (llvmpipe
+at 15 fps there), and under `performance` holds 3.4 GHz (30 fps throughout). A
+figure for a CPU rasteriser is as steady as the machine's clock policy.
 
 `App::present_block` therefore excludes every fence wait and includes the
 present call as well as the acquire, because which of the two a driver blocks in
-is the driver's business. It is the renderer's measurement rather than something
-the loop could time from outside `draw_frame()`, and that is the whole reason it
-is a field on the contract. A renderer that cannot measure it leaves the
-sentinel negative, and late latching degrades to inert there.
+is the driver's business. On X11 the display hold's wait (`App::display_block`)
+is added to it, since the spare time is spent there once the hold drains the
+queue (`slack_learn()`). `present_block` is the renderer's measurement rather
+than something the loop could time from outside `draw_frame()`, and that is the
+whole reason it is a field on the contract. A renderer that cannot measure it
+leaves it negative.
 
 **A present that does its work on this thread is not all block.** KMS's copy
 path presents inside `vkQueuePresentKHR`'s place: the device's fence is waited
@@ -5077,17 +5300,18 @@ and only the flip's wait for the vblank is the display's. Counted whole, that
 span read as spare time the hold could spend, so the hold always aimed at
 0.75 of the period and the draw work after it pushed the frame past the
 vblank every few seconds -- 58.5 to 59.2 fps with a p99 of 33 ms against the
-display path's 60.0 and 16.8. The backend now measures the flip's wait into
+display path's 60.0 and 16.8. The backend measures the flip's wait into
 `App::present_idle` (`kms_scan_show()`), the renderer takes the rest as the
 device's block (`frame.c`), and the sums the controller uses still come to
 the period. On schenker's eDP, NVIDIA drawing and copying onto it: 60.0 fps,
 p99 16.9, the latch 9.9 ms before the frame was shown, against 13.8 before.
 
-The measured controller ignores `LATE_SLACK_SETTLE` frames after a swapchain
-rebuild. A new swapchain has no presentation history, so it is not only the
-first present that goes out unthrottled — the queue stays refillable for as many
-frames as it has images, and every one reads a block of nearly zero. Eight
-frames is above any image count a swapchain here is built with.
+The measured controller ignores `LATE_SLACK_SETTLE` frames after a rebuild of
+the swapchain or the scene's image, or a wake from rest. A new swapchain has no
+presentation history, so it is not only the first present that goes out
+unthrottled — the queue stays refillable for as many frames as it has images,
+and every one reads a block of nearly zero. Eight frames is the most images a
+swapchain here may have (`OVERLAY_MAX_IMAGES`).
 
 `late_cost` — the frame's own cost, which the cap subtracts 1.5× of — must be
 measured from the far side of the device waits, not from `App::latch_time`.
@@ -5175,9 +5399,8 @@ the estimate already learnt drops such samples as before. Not seen at
 `d3e64bb` in six rounds, the rule stands on the path, not on a figure.
 
 Measured after, 2026-10-28: amdgpu's display path, the estimate 14.9 to
-16.9 ms over 45 s and the hold 4 to 11 ms, where it had been 2 ms and 0,
-schenker's KMS, all four of Intel's
-and NVIDIA's Vulkan at 16.6 ms with holds of 6 to 12 --
+16.9 ms over 45 s and the hold 4 to 11 ms, where it had been 2 ms and 0;
+schenker's KMS, Intel's and NVIDIA's Vulkan at 16.6 ms with holds of 6 to 12 --
 Intel's Vulkan on its own panel had learnt no period at all before, hold
 0; GNOME's X11 Vulkan at 16.6; aspire's Windows, D3D12 and Vulkan on both
 GPUs, the same as before the change; lavapipe on thinkpad's Xorg still
@@ -5220,14 +5443,14 @@ A window presents without vsync, on the fastest mode the surface offers,
 unless a caller changes it: `fnl_set_vsync()` is live, and a change lands at
 the next frame. DXGI refuses a `ResizeBuffers` that adds or removes
 `ALLOW_TEARING` (E_INVALIDARG), so Direct3D 12 makes the swapchain again when
-the vsync changes, the flag following it as the measurement above wants
+the vsync changes, the flag following it as *Benchmarking*'s measurement wants
 (`d3d_swapchain_remake()`); Vulkan's own swapchain carries the flag it was
 made with, so a change there is a new swapchain as on any other window
-server. On is
-`FNL_VSYNC=1` in the environment, read once at `fnl_init()` as
-`FNL_ECHO_EVENTS` is, or `--vsync` to the testbed; `fenestal-dev pace` runs
-vsynced unless `--no-vsync`. Off asks for the fastest mode the surface
-offers — `MAILBOX`, which does not tear, or `IMMEDIATE` — and keeps it.
+server. On is `FNL_VSYNC=1` in the environment, read as a window opens, by
+`fnl_init()` and `fnl_window_create()`, as `FNL_ECHO_EVENTS` is, or `--vsync` to
+the testbed; `fenestal-dev pace` runs vsynced unless `--no-vsync`. Off asks for
+the fastest mode the surface offers — `MAILBOX`, which does not tear, or
+`IMMEDIATE` — and keeps it.
 
 **On is FIFO, except where the window server invites frames.** There
 (Wayland) every vsynced frame already waits for `wl_surface.frame` (*Frame
@@ -5256,23 +5479,24 @@ where it ran a little long so the rate is the cap's and not a shade under it,
 and woken early for a quit or an urgent change. Not a rebuild or an urgent
 frame, which answer the window server, and not at rest, where the loop sleeps
 anyway; vsynced frames are the display's. `FNL_MAX_FPS` in the environment
-names another figure and `0` none, read once with `FNL_VSYNC`; the titlebar's
+names another figure and `0` none, read with `FNL_VSYNC`; the titlebar's
 spin box then changes it live, in whole hertz and never while vsync is on
 (*The titlebar controls*). `FNL_MAX_FPS` is how a
 measurement is taken flat out, which is every figure here taken under
 `fenestal-dev pace --draw --no-vsync` or a benchmark row with vsync off, and
 those two set it themselves. What
 a frame costs is `fnl_frame_gpu_ms()` and `fnl_frame_cpu_ms()`, vsync or
-not, and the stress round measures the off-screen skip on a vsynced
-window drawing every refresh (`DRAWING_FPS` in `stress.c`).
+not.
 
-The mode is chosen at each swapchain build, a rebuild after a loss
-included, from what the surface offers then, so the status line always
-reports the mode the swapchain was actually built with.
+The mode is chosen at each swapchain build, from what the surface offered when
+the device was built, a rebuild after a loss included
+(`choose_present_modes()`), so the status line always reports the mode the
+swapchain was actually built with.
 
-A tearing mode presents as fast as it can and so would never notice the window
-leaving the screen. It falls back to the same wait once nothing has invited it
-for `FRAME_WAIT_S`.
+A tearing mode waits for the cap and nothing else, and so would never notice the
+window leaving the screen. It falls back to the same wait once nothing has
+invited it for `FRAME_WAIT_S`, or the backend or the renderer says the window is
+not shown.
 
 `FnlRendererVtbl::present_mode_matches()` asks "does the swapchain that exists
 already present the way `vsync` asks", and a false is what makes the loop
@@ -5289,13 +5513,13 @@ drawn at all (*At rest*). `FnlDrawState` holds three kinds of thing and
 nothing else:
 
 * what the library draws — the titlebar's inputs: focus, maximize, fullscreen,
-  the hovered button, the title;
+  the hovered button, the title, the band's height and whose it is;
 * what the library *knows* and draws — the outputs the surface is on and their
-  size (which `FNL_EVENT_OUTPUT` also reports), the reticle, the figures the
-  metrics panel shows;
+  size (which `FNL_EVENT_OUTPUT` also reports), the reticle, whether the metrics
+  panel is shown and the figures it shows;
 * what the frame is drawn from — the scene's size and antialiasing, its
-  animation time, the temporal offset a jittered frame is accumulated at, and
-  the veil.
+  animation time, the temporal offset a jittered frame is accumulated at and the
+  motion its history is reprojected by, and the veil.
 
 Everything a caller *can* observe is covered by `user_gen`, which
 `fnl_invalidate()` bumps. A field added here for the sake of a caller's widget
@@ -5307,29 +5531,32 @@ and most events move no field above: a key the library does not bind, a scroll,
 a button release, a press on a rectangle a custom titlebar claimed, a pointer
 crossing anything but the library's own buttons. Without this the state
 compares equal, nothing records, and the event waits for something unrelated to
-move the frame — on a still window, for the FPS reading to flicker, which is
-up to half a second and differs run to run. `fnl_invalidate()` cannot close it
-either: the only place a caller could call it from is the drain that is not
-running. It is the closed chain `FnlDrawState::fps` documents for one field,
-generalised, and it takes the same answer — give the loop a reason to record
-that the caller had no way to supply. Gated on there being a callback to drain
-it — `on_overlay` or `on_record`, either counts — so a caller with neither does
-not record for ever on the first event; and it costs a still window nothing,
+move the frame — while frames are drawn, for the FPS reading to move, which is
+up to a third of a second and differs run to run, and on a window at rest for
+nothing at all. `fnl_invalidate()` cannot close it either: the only place a
+caller could call it from is the drain that is not running. It is the closed
+chain `FnlDrawState::fps` documents for one field, generalised, and it takes the
+same answer — give the loop a reason to record that the caller had no way to
+supply. Gated on there being a callback to drain it — `on_overlay` or
+`on_record`, either counts — so a caller with neither does not record for ever
+on the first event; and it costs a still window nothing,
 because a still window has an empty queue.
 
 **Whether a turn draws is the core's; whether drawing calls `on_record` is
 the renderer's.** Everything above decides to draw or to rest, the same for
 every graphics API. A renderer that keeps a recording -- Vulkan's command
 buffers -- re-records an image only when `record_gen` has moved past the
-one it was recorded at, and submits it again otherwise. One that does not
+one it was recorded at -- under TAAU also when the frame slot, or whether the
+history may follow, is not what it was recorded with (`frame_record()`) --
+and submits it again otherwise. One that does not
 records on every turn the core draws, and never on one it rests: Direct3D
-12, which could keep a list per back buffer and does not. One list, reset
-each frame on the slot's allocator, is the shape the D3D12 renderer shares
-the scene's and the overlay's drawing with; a list kept per image would want
-Vulkan's retirement of what each names across a resize, for a saving that
-recording a few dozen draws does not need. The public
-promise is what both keep: `on_record` and `on_overlay` run at least when
-something they draw from has moved, and how often beyond that is the
+12, which could keep a list per back buffer and does not, and Metal, whose
+command buffer is used once. One list, reset each frame on the slot's allocator,
+is the shape the D3D12 renderer shares the scene's and the overlay's drawing
+with; a list kept per image would want Vulkan's retirement of what each names
+across a resize, for a saving that recording a few dozen draws does not need.
+The public promise is what both keep: `on_record` and `on_overlay` run at least
+when something they draw from has moved, and how often beyond that is the
 renderer's, said in its interop header. No seam entry carries the
 difference, because nothing in the core would read it; a renderer that cannot
 keep a recording still draws nothing on a turn the core rests.
@@ -5340,20 +5567,25 @@ frame. A `_Static_assert` on `sizeof(FnlDrawState)` is the tripwire: adding a
 field fails the build and forces a look at the comparison.
 
 The overlay is three primitives — solid rectangles, antialiased strokes and
-glyphs — and each is **one draw call for the whole frame**. Everything is
-appended to per-image instance buffers while the layout runs, and drawn by kind
-at the end.
+glyphs — and each is **one draw call for the whole frame**, but for what a panel
+of the library's own or a caller's flush splits (below). Everything is
+appended to per-image instance buffers while the layout runs (a frame slot's, on
+Direct3D 12 and Metal), and drawn by kind at the end. The stroke stream is the
+blended one, and carries the filled shapes that blend as well
+(`ShapeInstance::shape_kind`): `fnl_overlay_rect_blend()`'s box, the rounded
+rectangle, the disc and the gradient, each over the rectangles it is flushed
+with and under the glyphs.
 
 Each stream has a ceiling, and the ratio between them is the figure that
-matters: 4096 glyphs, 1024 rectangles, 512 strokes, which is 248 KB an image and
-1.9 MB across the eight. The library's own bar spends about 800 glyphs with
+matters: 4096 glyphs, 1024 rectangles, 512 strokes, which is 264 KB an image and
+2.1 MB across the eight. The library's own bar spends about 800 glyphs with
 everything on, some thirty rectangles and twenty strokes, so what the ceilings
 really size is the caller — and because every filled rectangle in this API is a
 background, a caller building an interface spends them a panel, a row and a cell
 at a time and reaches the rectangle ceiling first. An append past one draws
-nothing and reports nothing, so headroom belongs where it will actually be
-needed; a rectangle count a quarter of the glyph count had it in the other
-place.
+nothing and reports nothing (`fnl_overlay_counts()` says how full each is), so
+headroom belongs where it will actually be needed; 256 rectangles, a sixteenth
+of the glyphs, had it in the other place.
 
 **What makes that legal is an invariant, and once the overlay is public it is
 the caller's too: every filled rectangle is a *background*.** Nothing solid is
@@ -5363,12 +5595,15 @@ call order would have. Within a stream, instance order is primitive order, which
 Vulkan guarantees. `fnl_overlay_flush()` is the escape hatch, and it is why this
 is three draws a frame rather than free.
 
-The library itself flushes once, at the end of `draw_overlay()`. A caller that
-needs its own layering inside that calls `fnl_overlay_flush()`, and a caller
-that needs a scissor — the testbed's crosshair is clipped to the presentable
-area — calls `fnl_overlay_clip()`. Either way a stream simply flushes twice, the
-second picking up where the first stopped via `firstInstance`; nothing is copied
-or rebound.
+The library itself flushes once, at the end of `draw_overlay()` -- and, while
+its metrics panel, its drop-down or a calibration's panel is shown, ahead of
+each, the glyphs too, so that the panel covers what came before it; the veil is
+drawn after it all. A caller that needs its own layering inside that calls
+`fnl_overlay_flush()`, and a caller that needs a scissor — the testbed's
+crosshair is clipped to the presentable area — calls `fnl_overlay_clip()`;
+`fnl_overlay_image()` flushes for itself. Either way a stream simply flushes
+twice, the second picking up where the first stopped via `firstInstance`;
+nothing is copied.
 
 `fnl_overlay_clip()` flushes the rectangle and stroke streams itself, before it
 changes the scissor, and it has to: a scissor is command state and applies to
@@ -5377,7 +5612,7 @@ otherwise be issued after it and come out clipped by a clip asked for
 afterwards.
 
 **Text is not clipped by it**, and that is the invariant's cost rather than an
-omission. Glyphs are one draw for the whole frame, so the only scissor they can
+omission. A caller's glyphs are one draw, so the only scissor they can
 have is the one in force when that draw is issued, and the frame takes back a
 clip left in force before it issues the glyphs, so a caller's clip never
 reaches text. A layout that has to keep text inside a rectangle knows which
@@ -5402,17 +5637,20 @@ stream is unchanged" invariant for half a percent of a frame.
 Two smaller things on the same path. The palette is authored in sRGB and
 converted once when the surface format is resolved, rather than three `powf()`
 per primitive per frame. A *caller's* colours are not a table and cannot be
-converted once, so `to_surface()` memoises the last four instead. Drawing
+converted once, so `to_surface()` memoises them instead: 64 entries by the
+colour's hash, eight of them probed (`COLOR_MEMO`, `COLOR_PROBE`). Drawing
 arrives in runs of a single colour, a panel and every row in it, but as often
 in a pair that alternates — a label and its value down a readout — and one
 entry missed every call of the second: `powf` was 1.4% of an unthrottled
-frame with the testbed's panel up. Keyed on the blend space rather than on the
-window, since that flag and the colour are the whole of what the answer depends
+frame with the testbed's panel up; and a window of panels uses a palette of
+thirty in no order a small table can hold, which four entries missed on every
+call. Keyed on the blend space and the target's SDR white rather than on the
+window, since those and the colour are the whole of what the answer depends
 on and a device-loss recovery can re-resolve the surface format under the same
-`App`. Thread-local, because it runs ahead of the check that makes appending
-single-threaded. And the quads are
-four-vertex triangle strips whose corners are the low two bits of
-`gl_VertexIndex`, not six-vertex lists indexing a local array.
+`App`. Thread-local, since each window has a render thread of its own and so
+it needs no lock. And the quads are four-vertex triangle strips whose corners
+are the low two bits of `gl_VertexIndex`, not six-vertex lists indexing a local
+array.
 
 ### Per-image instance buffers, and the fence a rebuilt swapchain forgets
 
@@ -5420,7 +5658,7 @@ Per-image instance buffers are **device-scoped, not swapchain-scoped**, because
 a rebuild retires command buffers that still name them. There are
 `OVERLAY_MAX_IMAGES` of them for that reason — the image count can change under
 a rebuild, so they are sized for the ceiling rather than for the swapchain in
-front of them — but they are *one* `vkDeviceMemory` and *one* mapping apiece,
+front of them — but they are *one* `VkDeviceMemory` and *one* mapping apiece,
 strided, which is what `create_instance_buffers()` in
 `src/renderer/vulkan/pipeline.c` does. Eight separate allocations and eight
 separate permanent mappings per stream say nothing the one pair does not.
@@ -5435,13 +5673,14 @@ images on one instance buffer is tearing that shows only under load.
 
 `images_in_flight` describes frames, not swapchain objects, so a rebuild
 resets it — and resetting it to null is the mistake. The re-record guard skips
-a null fence —
-correctly on a first swapchain, where nothing has been submitted, and wrongly on
-a rebuilt one, where it is skipping a wait that is owed. `draw_frame()` waits on
-`in_flight[frame]`, which covers one of the two frame slots; the other slot's
-submission can still be in flight. So for exactly one frame per image after a
-resize, recording could write instances a retired command buffer was still
-reading.
+a null fence — correctly on a first swapchain, where nothing has been submitted,
+and wrongly on a rebuilt one, where it is skipping a wait that is owed. (It also
+skips a frame known done, `img_serial` against `done_serial`, so the serial is
+seeded with the fence.)
+`draw_frame()` waits on `in_flight[frame]`, which covers one of the two frame
+slots; the other slot's submission can still be in flight. So for exactly one
+frame per image after a resize, recording could write instances a retired
+command buffer was still reading.
 
 The array is therefore seeded with the *other* frame slot's fence rather than
 with null, in `image_frames_reset()` in `src/renderer/vulkan/swapchain.c`,
@@ -5455,7 +5694,9 @@ VkFence seed = VK(a)->in_flight[(a->frame + MAX_FRAMES_IN_FLIGHT - 1) %
 Conservative, and it costs no stall: it is a frame that had to finish before
 this one anyway. Null on the very first swapchain, since `create_sync()` has not
 run yet. A `vkQueueWaitIdle` in `recreate_swapchain()` would also work and is
-exactly what the retired-swapchain machinery exists to avoid.
+exactly what the retired-swapchain machinery exists to avoid; Windows alone
+makes one, ahead of the first of a run of rebuilds, for Intel's driver
+(*Measured on Windows itself*).
 
 The cost of getting this wrong is invisible — one torn frame of glyph instances
 during a drag-resize — and sync validation cannot see it at all, since it does
@@ -5497,18 +5738,20 @@ down**. The destroy needs a `vkQueueWaitIdle` — Vulkan 1.0 gives a present no
 fence for the semaphores it waits, so queue idle is the only evidence a retired
 `render_done[]` wait has retired, and the present fence above is about the
 images — and a drag-resize retires one swapchain per configure, so that is one
-full CPU/GPU rendezvous per frame for the length of a drag. Holding expired
-entries until the whole set goes quiet folds them into one drain per
-`MAX_RETIRED`, which is the obvious-looking win.
+full CPU/GPU rendezvous per frame for the length of a drag. (An entry a resize
+in place retired has neither a swapchain nor a semaphore, and drains nothing:
+`retired_owns_sync()`.) Holding expired entries until the whole set goes quiet
+folds them into one drain per `MAX_RETIRED`, which is the obvious-looking win.
 
-It buys nothing once the rebuild spacing above is in place, because that already
-bounds a drag to one rebuild per display period, and at that rate a drain costs
-what an already-idle GPU costs: 157 ticks against 154 over ten seconds of
-dragging, at both 60 and 120 configures a second, which is the noise floor. The
-cost is not noise — `MAX_RETIRED` swapchains alive through every drag instead of
-two, an image count of colour and depth buffers each, on the path whose answer
-to a failed allocation is to rebuild again. A bound the design budgets for is
-not a bound to spend for nothing.
+It buys nothing once the rebuild spacing (*Frame pacing and the off-screen
+skip*) is in place, because that already bounds a drag to one rebuild per
+display period, and at that rate a drain costs what an already-idle GPU costs:
+157 ticks against 154 over ten seconds of dragging, at both 60 and 120
+configures a second, which is the noise floor. The cost is not noise —
+`MAX_RETIRED` swapchains alive through every drag instead of two, an image count
+of colour buffers each, on the path whose answer to a failed allocation is to
+rebuild again. A bound the design budgets for is not a bound to spend for
+nothing.
 
 `retired_destroy()` is safe on a half-built entry, and `destroy_swapchain()` is
 the same function on the live one: whatever a build that stopped part-way did
@@ -5537,8 +5780,8 @@ the extent fits inside it, grown a 256-pixel step at a time when it does
 not, since a framebuffer may be smaller than its attachments and the pass
 clears depth over its render area alone. One grown out of goes with the
 newest retired swapchain, the last entry to expire of those whose
-framebuffers name it. 6 ms a size went to 0.01, and alone moved the Pi
-from 30 fps to 31.
+framebuffers name it, or after a drain where none can take it. 6 ms a
+size went to 0.01, and alone moved the Pi from 30 fps to 31.
 
 **On Wayland the swapchain is larger than the window too.** A Wayland
 surface leaves the extent to the client, so a swapchain may be any size,
@@ -5588,7 +5831,7 @@ and 53 fps from 30 sizes a second to 60 and 60, at 3 to 10% of a core.
 not a window's: Windows flips onto a plane only a buffer the window's
 size, and composes the rest, a refresh more on every frame (schenker,
 36.8 ms from latch to screen against 20.2; *Benchmarking*). So once a size
-has stood BUFFER_SETTLE_S, half a second -- longer than the gaps between a
+has stood `BUFFER_SETTLE_S`, half a second -- longer than the gaps between a
 drag's sizes, a frame or two -- the loop rebuilds once
 (`app_buffer_at_rest()`, `App::buffer_settled`), and the room and its test
 answer the window's own size; the next size of a drag makes larger ones
@@ -5642,7 +5885,9 @@ this that cannot be subtly wrong, for an event that happens approximately never.
 Recovery probes the surface with a capability query before walking into the
 rebuild: neither `pick_device()` nor `query_surface_info()` can report a lost
 surface — they would read it as "no device can present" and "no formats" — so
-the one call that can report it goes first.
+the one call that can report it goes first. Not on a move, which lost nothing
+and whose new surface the old device may not be asked about, nor where the
+window has no surface (*Moving to another GPU*).
 
 The frame path records the loss and unwinds to the top of the loop, where
 nothing is half-recorded and no swapchain is half-retired. Recovery tears down
@@ -5684,10 +5929,12 @@ path, raised on purpose.** Everything a loss rebuilds is everything a new
 GPU needs, every renderer already re-picks its device at that rebuild, and
 the caller's half is already bracketed by `on_gpu_lost` and
 `on_gpu_created` -- so a move is a wish and one flag: the render loop spends
-the wish at the top of a turn (`gpu_switch_owed()`), sets `gpu_index` to
-the GPU's place in its renderer's own list (`GpuEntry::local` + 1), raises
-`surface_lost`, and the next question the loop asks is `lost()`. A path of
-its own would be a second rebuild to keep in step with the first.
+the wish at the top of a turn (`gpu_switch_owed()`) once the veil lets it
+(`app_veil_gate()`, *The veil, and what the screen shows across a move*), sets
+`gpu_index` to the GPU's place in its renderer's own list
+(`GpuEntry::local` + 1), raises `surface_lost`, and the next question the
+loop asks is `lost()`. A path of its own would be a second rebuild to keep
+in step with the first.
 
 The surface goes with the device, because a driver leaves state of its own
 on the window through it. Measured on Wayland: Mesa's WSI binds the
@@ -5715,10 +5962,10 @@ cursor and the zones are the window's as before, and follows its client
 area in `on_size()`, before the size is published. Not from the start:
 everything measured on Windows was measured on the window itself, and a
 window nobody moves keeps presenting there. The sizes after a move are the
-child's (`sizes_after_move()` in `stress.c`, on the first GPU moved to):
-fullscreen and back, maximize and restore, and the border carried out with
-the frame looked at, on both laptops' Windows, Direct3D 12 and Vulkan on
-each GPU, all held.
+child's. Driven on the first GPU moved to, fullscreen and back, maximize and
+restore, and the border carried out with the frame looked at, on both laptops'
+Windows, Direct3D 12 and Vulkan on each GPU, all held; `stress.c` has no such
+check.
 
 **On Wayland a move presents into a subsurface of its own.** A window
 server can claim a surface's frames as well. Measured on GNOME Shell 50.1:
@@ -5740,9 +5987,9 @@ following the window's. What rides on the window's commit -- the ack, the
 geometry, the viewport -- is committed after the present (`wl_flush()`): the
 subsurface's frame is shown by its own commit, so the ack follows the frame
 that answers it. The frame callback is the subsurface's, which the driver
-commits. Without a viewporter the pixel cannot cover the window and the
-frames stay where they were, said once. Measured: Vulkan on RADV to lavapipe
-and back, each shown at once.
+commits. Without a viewporter the pixel cannot cover the window, and without
+it, a subcompositor or `wl_shm` the frames stay where they were, said once.
+Measured: Vulkan on RADV to lavapipe and back, each shown at once.
 
 Driven (2026-10-22): `x11-vulkan` and `wayland-vulkan` between this
 desktop's RX 590 and lavapipe, and `win64-d3d12-native` on both laptops,
@@ -5833,7 +6080,7 @@ that device alone. Instead the bridge answers for each device
 KMS surface reading an index by the same count (`wanted_device()`). A move
 lets the held display go (`let_display_go()`) and decides the way afresh:
 
-* the new device takes the display, where it will;
+* the new device takes the display, where it will and the window is not HDR;
 * else the copy path on a headless surface, where the device presents to
   one -- Intel's, lavapipe, NVK;
 * else the copy path with **no surface at all** (`RendererState::
@@ -5857,8 +6104,9 @@ still converted, which is a channel swap and a different word.
 
 The headless surface stays ahead of no surface because it is the swapchain
 every other backend has, the one the rest of the renderer was measured on;
-the surfaceless window is for the driver that leaves no other way. The
-backend's half (`present_window_renew`) has the copy path's next frame set
+the surfaceless window is for the driver that leaves no other way, and for an
+HDR window, whose 10-bit PQ images no headless surface lists (`copy_surface()`).
+The backend's half (`present_window_renew`) has the copy path's next frame set
 its mode again, since the display path set the CRTC its own way in
 between; the pointer's plane needed nothing, measured whole after a move
 each way with nothing done for it. Measured on aspire and schenker: the
@@ -5888,11 +6136,14 @@ of changes, which a move that went back counts twice; and not while the veil
 is up. A rebuild that lands on the same GPU, after a
 loss or a failed move, posts nothing.
 
-**The round moves it where there is a choice** (`gpu_moves()` in
-`stress.c`): the list and the GPU in use off the inventory the library
-logs at every pick, then the box onto each other GPU and back, each move
-held to its `EV gpu` (the index and the renderer), a `moving to GPU n`
-line with no loss beside it, and the window drawn at its size after.
+**The round moves it where there is a choice** (`section_gpus()` in
+`tools/drive/round.c`): the list and the GPU in use off the MCP port's `state`,
+then the box's row for the first other GPU (no software rasteriser under tsan),
+and back by the port's `window`, by name or, where the two entries name one
+device, by index; each move is waited for in the GPU `state` names (the
+renderer, for such a pair), and the window must still draw after. It moves to
+one other GPU, not to each, and looks at neither the `EV gpu` nor the `moving to
+GPU n` line.
 
 ### Moving to another renderer
 
@@ -5928,10 +6179,9 @@ state of that renderer's, since `App::renderer_state` is the drawing one's.
 Vulkan makes an instance of its own in a scratch state of its own, never
 `App::renderer_state`, and asks each device whether a queue presents to the
 window server with no surface (`VkBridge::presents`,
-`vkGetPhysicalDevice*PresentationSupport KHR`; KMS's `can_draw`, a Mac's every
-device); Direct3D 12 and Metal enumerate as their picks do. The inventory names
-the renderer beside the kind wherever the caller has scenes for more than one,
-and numbers each line as the whole list counts (`app_gpu_inventory()`).
+`vkGetPhysicalDevice*PresentationSupportKHR`; KMS's `can_draw`, a Mac's every
+device); Direct3D 12 and Metal enumerate as their picks do. How the log names
+and numbers them is *The startup inventory*'s.
 
 **The others are listed after the first frame, on a thread of their own,
 and timed.** Listing loads their drivers -- an instance of Vulkan's -- which the
@@ -5939,13 +6189,14 @@ window's first frame has no need
 to wait for, and which on the render thread held the frame after it as
 long; the line `<renderer> lists n GPUs here, in t ms` is the cost, said
 where it is paid. The thread (`app_gpu_list_start()`) is joined with the
-render thread. Nothing it calls reads `App::renderer_state`: Vulkan's
-instance is made in a state of its own, which `make_instance()` and the
-bridges' `presents` are handed, and the list is published only once that
-instance is gone, so no move to Vulkan can start beside it. Measured:
-Vulkan's three on the laptops' Linux 36 to 54 ms; on the laptops'
-Windows Vulkan's two 194 to 398 ms and Direct3D 12's three 14 to 456 ms;
-on the Mac Vulkan's one 30 ms and
+render thread, or before it by a swap, where moves to another kernel driver
+are offered or a GPU came or went. Nothing it calls reads
+`App::renderer_state`: Vulkan's instance is made in a state of its own,
+which `make_instance()` and the bridges' `presents` are handed, and the list
+is published only once that instance is gone, so no move to Vulkan can start
+beside it. Measured: Vulkan's three on the laptops' Linux 36 to 54 ms; on
+the laptops' Windows Vulkan's two 194 to 398 ms and Direct3D 12's three 14
+to 456 ms; on the Mac Vulkan's one 30 ms and
 Metal's 0. Deciding the renderer before `open()` instead would cost a
 refused renderer's build before the window exists, about one listing
 more for each one tried (2026-10-31, aspire's console, a probe of the
@@ -5980,8 +6231,8 @@ failed). Both laptops' Linux: X11, weston and KMS (87, 65 and
 62 checks), KMS and weston under ASan and TSan. Both laptops' Windows,
 each GPU, from Direct3D 12 and from Vulkan: five GPUs listed, 91 and 92
 checks. The guests, WARP and lavapipe. The Mac: Metal to Vulkan on
-MoltenVK and back, on one GPU, 77 checks. And NVIDIA's own driver under
-TSan, which a round does not start on either. The way back, forced
+MoltenVK and back, on one GPU, 77 checks. Not NVIDIA's own driver under
+TSan, which cannot run on it (*Checking it*). The way back, forced
 (`renderer-move-refused@1`, the gc tree, X11 here): the window drawn on
 with the renderer it had, on the GPU it had, to the end of the round.
 
@@ -5990,19 +6241,21 @@ with the last instance, and a swap destroys it. Lavapipe then leaves two
 56-byte blocks its globals held, which LSan reports from an unknown
 module, and its fence teardown races its own rasteriser threads
 (`lp_fence_destroy()`, by its debug info) -- what the bare machines
-already met when a round ended there. This desktop's asan rounds keep it
-loaded as theirs do (`LD_PRELOAD`), and its tsan rounds read
-`tsan-lavapipe.supp` beside `tsan.supp`; GCC's symbolizer does not read
+already met when a round ended there. A bare machine's asan and tsan rounds keep
+it loaded (`LD_PRELOAD`, `bare_checker_env()` in `env.c`), and the tsan round
+reads `tsan-lavapipe.supp` beside `tsan.supp`, the two sent as one file; this
+desktop's rounds are given neither. GCC's symbolizer does not read
 Ubuntu's `.dwz`-split debug info, so a key on the function is not to be
 had here.
 
 **What other threads read of the renderer is published.** `App::renderer`
-was set once before the render thread started; a swap writes it while
-that thread runs. A reader on another thread -- `fnl_renderer()`,
-`fnl_max_samples()`, `fnl_present_mode()`, the titlebar's checkboxes from
-a press, Win32's move handler -- takes `App::renderer_pub` instead
-(`renderer_any()`), which names a table that is static. Nothing such a
-reader then calls reaches the renderer's state: the sample count, the
+is set before the render thread starts, and a swap writes it while that
+thread runs. A reader on another thread -- `fnl_renderer()`,
+`fnl_max_samples()`, `fnl_present_mode()` and the other `[any]` getters,
+`fnl_set_antialias()`, the titlebar's controls from a press, the listing
+thread -- takes `App::renderer_pub` instead (`renderer_any()`), which names
+a table that is static. Nothing such a reader then calls reaches the
+renderer's state: the sample count, the
 present mode and the GPU's name are App's, which each renderer writes.
 
 ### Another kernel driver, with the window open
@@ -6068,8 +6321,8 @@ not ours to carry.
 
 **One GPU, and the move never cut short.** A module unloaded is unloaded
 from every GPU it drives, and which of two NVIDIA GPUs a name picks after
-the move is the driver's order; so the move is offered only where one GPU
-can make it, and two are said and left alone. A helper killed between the
+the move is the driver's order; so the move is offered only where the machine
+has one NVIDIA GPU, and two are said and left alone. A helper killed between the
 unload and the load would leave the GPU with no driver and skip its own
 way back, so the library waits for a move to its end -- every wait in the
 helper is bounded but the kernel's unload and NVIDIA's unbind -- and says
@@ -6087,21 +6340,22 @@ connect to, a service a connection (`Accept=yes`) running the helper's
 anything runs as root on them, and writes `status: <n>` after the
 helper's lines. A move there outlives the program, and the service killed
 halfway has an `OnFailure` unit, the helper's `rescue`, that binds a
-driver to an NVIDIA GPU left on none: NVIDIA's module where it is loaded,
-0.4 s, and nouveau where that one will not bind. A move whose new driver
+driver to an NVIDIA GPU left on none: NVIDIA's module first where it is
+loaded, 0.4 s, and nouveau first where it is not, the other where that one
+will not bind. A move whose new driver
 will not bind and whose old one will not bind again -- or that started
 from none -- does the same before it fails, since that service ends well
 and its `OnFailure` never runs; where that second try binds the driver
 asked for, with its nodes, the move is made and says so.
 Where there is no socket, or the account is not in its group yet,
-the library goes through `sudo -n` as before, and says so. A move cut
-short anyway, the GPU left on no driver, is put back like one that
-missed. Whether a move
-landed is read off the list made again after it, not off the helper's
-status, which a caller that reaps its own children takes. NVIDIA's
-persistence daemon holds the GPU open by design: the helper stops it
-before it looks for holders, and starts it again where the move is
-refused or where it is enabled and NVIDIA's module is loaded again.
+the library goes through `sudo -n` -- as root, runs the helper itself --
+and says so. A move cut short anyway, the GPU left on no driver, is put back
+like one that missed. Whether a move landed is read off the list made again
+after it, not off the helper's status, which a caller that reaps its own
+children takes. NVIDIA's persistence daemon holds the GPU open by design: the
+helper stops it before it looks for holders, and starts it again where the GPU
+is on NVIDIA's module at the end: a move refused, or one onto it where the
+daemon is enabled.
 
 `tools/gpu-driver.sh` is the move, as root: only an NVIDIA display device
 bound to one of the two or to nothing, named by an address the helper
@@ -6122,7 +6376,7 @@ for every event the machine has queued. It says how long each step took
 nouveau beside it, the GPU kept off it by `driver_override`, so that the
 next move onto nouveau binds and does not load; after answering, never in
 the move's way. The harness sends it over root ssh
-(`kms-vulkan-bare@machine:nouveau`, `bare.c --driver`); `--setup`
+(`round --driver <machine> <driver>`, and `bare-run --driver`); `round --setup`
 installs it as `/usr/local/sbin/fenestal-gpu-driver` with the socket's
 three units, the group, and a sudoers rule for the account. The list the
 library offers moves from is sysfs's, which anyone may read, and runs
@@ -6181,8 +6435,9 @@ again once a move has landed, since a GPU's name and who can draw on it are
 its driver's; never while a move runs, and not on the way back from one that
 missed, where the list stands.
 
-**Asked for through the GPU list.** With FNL_GPU_DRIVER set each GPU that
-can move is an entry more, `<GPU>, on <driver>`, which `fnl_request_gpu()`
+**Asked for through the GPU list.** With FNL_GPU_DRIVER set the GPU that
+can move is an entry more for each renderer the list spans, which is Vulkan
+alone on Linux, `<GPU>, on <driver>`, which `fnl_request_gpu()`
 and the titlebar's GPU box take like any other, and drawn after the move on
 that GPU, by the name it keeps on either driver (NVK's "(NVK GP107)" cut).
 With the GPU's own entries every driver is one entry of the list at once --
@@ -6198,8 +6453,8 @@ row is then mapped back by where the entry came from, not by counting the
 parts, and the inventory lines number the GPU as the box does
 (`gpu_number()`, app.c). Both laptops' renderers list the NVIDIA GPU first
 on either driver; one that listed it elsewhere on the other would move its
-row there with it. Eight entries hold both laptops' lists, three GPUs and
-the two moves (`GPU_LIST_MAX`). A pick past the last entry a list holds is
+row there with it. Eight entries (`GPU_LIST_MAX`) hold both laptops' lists,
+three GPUs and the one move entry. A pick past the last entry a list holds is
 carried in that last slot, so `fnl_gpu_current()` names the device drawing
 where there are more than eight; the device it displaces is unlisted, which
 is all a fixed list can say. The window is drawn across the move on Vulkan
@@ -6251,9 +6506,8 @@ stood in the way, and both cost every program, not only a move:
   moved to NVIDIA's module is listed by no Vulkan driver: that landing
   misses, is undone, and that renderer's move there is offered no more
   (`app_gpu_driver_unseen()`), since every later one would miss the same
-  way. A round on a kernel driver there puts the files back for itself,
-  and every other round puts the GPU on the boot's driver and the files
-  aside again, whatever the round before it left.
+  way. `round --driver` puts the files back as it moves the GPU,
+  and nothing in the harness sets them aside again: the boot does.
 
   NVIDIA's module makes none of its nodes, and `nvidia-modprobe` takes
   one branch a call -- with `-u`, `-c 0` names a minor of UVM's -- so the
@@ -6263,7 +6517,7 @@ stood in the way, and both cost every program, not only a move:
   waited out `ready()` and went back.
 * *The instance extensions asked once each.* Each asking opens every
   driver's library, and `make_instance()` asked for each optional
-  extension apart -- about a dozen loads an instance. It asks once now
+  extension apart -- about a dozen loads an instance. It asks once
   (`instance_exts()`), which took the move from 30 s to 10.
 
 With both, and the drivers letting go each their own way, four moves in
@@ -6277,25 +6531,26 @@ window on Intel's.
 
 The harness's rounds on another driver are KMS rounds
 (`kms-vulkan-bare@schenker:nouveau`, a round per driver bare-hosts names
-after the machine): every server stopped, the GPU moved, then the round
-as ever, drawn on the NVIDIA GPU by FNL_GPU. Run on schenker
-(2026-10-23, release): `:nouveau` 59 checks and `:nvidia` 62, none failed,
-each rebinding first and drawing on that driver, the GPU box's walk over
-every entry and back included, and, the move
-offered (`FNL_GPU_DRIVER=switch`, which a round on a driver sends), the
+after the machine), every server stopped first. The harness does no more than
+that: it moves no GPU (`round --driver` does, by hand, before the round) and
+sends the program neither `FNL_GPU` nor `FNL_GPU_DRIVER`, but where the
+machine's line in `bare-hosts` says one, so the round draws where the pick puts
+it, on whichever driver the GPU is. The rounds measured here
+moved the GPU first, drew on it by `FNL_GPU` and sent `FNL_GPU_DRIVER=switch`.
+Run on schenker (2026-10-23, release): `:nouveau` 59 checks and `:nvidia` 62,
+none failed, each rebinding first and drawing on that driver, the GPU box's walk
+over every entry and back included, and, the move offered, the
 box's last row taken by the round's hands, there and back
-(`gpu_driver_moves()`: the kernel's time, drawn across or the pause said,
-a move and not a loss, the size kept; on schenker 0.51 s onto NVIDIA's
-module and 0.12 back, on aspire 0.42 and 0.74, every one drawn across);
-run again with
-each driver letting go its own way, the same checks passed and the
-rebinds took 0.53 and 0.58 s, where they took 0.82 and 1.89. Run once
-more after the review of the move (2026-10-23, release, both laptops
-rebooted first), on aspire as well: the same counts on each, none failed,
-the rebind onto nouveau 0.13 s on schenker and 0.73 on aspire, onto
-NVIDIA's module 0.48 and 0.45;
-and four moves each way after them, 0.79 to 0.84 s a move on schenker
-and 0.96 to 1.41 on aspire, every one drawn across.
+(the kernel's time, drawn across or the pause said, a move and not a loss, the
+size kept; on schenker 0.51 s onto NVIDIA's module and 0.12 back, on aspire 0.42
+and 0.74, every one drawn across); run again with each driver letting go its own
+way, the same checks passed and the rebinds took 0.53 and 0.58 s, where they
+took 0.82 and 1.89. Run once more after the review of the move (2026-10-23,
+release, both laptops rebooted first), on aspire as well: the same counts on
+each, none failed, the rebind onto nouveau 0.13 s on schenker and 0.73 on
+aspire, onto NVIDIA's module 0.48 and 0.45; and four moves each way after them,
+0.79 to 0.84 s a move on schenker and 0.96 to 1.41 on aspire, every one drawn
+across.
 
 ### Drawn across the move
 
@@ -6305,9 +6560,8 @@ renderer built on the GPU moved.
 The panel is never the GPU's that moves -- the KMS backend holds the card
 it scans out on, and lists no move where that is an NVIDIA GPU's -- so the
 window can go on drawing on another GPU while the move runs, Intel's on
-the laptops:
-`renderer_swap()` builds Vulkan there first, whatever renderer the move
-lands on, starts the move on a thread of its own (`mover`), and draws;
+the laptops: `renderer_swap()` builds Vulkan there first, whatever renderer the
+move lands on, starts the move on a thread of its own (`mover`), and draws;
 the render loop looks for its end each turn (`app_gpu_driver_poll()`) and
 owes the swap onto the GPU moved, by its name, the move already made. The
 caller sees two moves, each bracketed by `on_gpu_lost` and
@@ -6321,10 +6575,9 @@ NVIDIA's open the GPU at the instance (the probe around
 Mesa's drivers for Intel's and AMD's GPUs and its CPU rasteriser alone,
 each of which opens no GPU of another vendor's -- never NVK, which opens
 the GPU moved -- opened by the library and handed to the loader in its
-exclusive mode,
-`VK_LUNARG_direct_driver_loading`, their instance extensions asked of each
-driver directly, since the loader's own asking loads every driver too.
-Every instance made until the move ends is one of these
+exclusive mode, `VK_LUNARG_direct_driver_loading`, their instance extensions
+asked of each driver directly, since the loader's own asking loads every driver
+too. Every instance made until the move ends is one of these
 (`App::gpu_cross`), a rebuild after a loss included; and their GPUs are
 neither listed nor published, so the titlebar's list stays as it was.
 The loader also loads the implicit layers, NVIDIA's among them, which
@@ -6362,10 +6615,10 @@ GPU with no display (`gm107_gr_init_bios_2`; freedesktop bug 111392 on
 the same GM107 laptops, harmless, no fix), never while the GPU idles, and
 none of them a probe of ours: nouveau's card there has no connector to
 probe. No knob skips the script -- `config=disp=0` was tried, and the
-reader is the graphics engine's -- so `bare.c --setup` quiets
+reader is the graphics engine's -- so `round --setup` quiets
 nouveau's bus subdev on a machine with an NVIDIA GPU
-(`/etc/modprobe.d/fenestal-nouveau.conf`, `debug=bus=fatal`), every line
-of whose it has to say there is this one; measured on aspire, the bind
+(`/etc/modprobe.d/fenestal-nouveau.conf`, `debug=bus=fatal`), these faults
+being all that subdev says there; measured on aspire, the bind
 that always logged one logged none. Read when the module is loaded from
 the root filesystem, which the helper's loads are; the keys' nouveau
 entries load nouveau from the initramfs, so they carry the same option on
@@ -6417,10 +6670,12 @@ sort takes those two keys in that order -- direct first, then the measured rate
 -- and breaks a tie between two entries of one renderer by the order that
 renderer's pick takes its GPUs in (Vulkan's kind, an NVK GPU before Turing one
 step below an integrated one), never by the order they were enumerated in,
-which is the ICD manifests' and nothing the machine chose: a KMS window opens
-on the GPU that owns its output without being told. A GPU
-named (`FNL_GPU`, `--gpu`) is not the ranking's to refuse: the calibration
-measures that one alone, and the copy path stays reachable by naming it.
+which is the ICD manifests' and nothing the machine chose: a KMS window goes to
+the GPU that owns its output without being told. (A start with a ranking kept
+opens on the best figure first, which `ranked_id()` picks by the rate alone, and
+moves once the list is whole.) A GPU named (`FNL_GPU`, `--gpu`) is not the
+ranking's to refuse: a calibration measures every entry and comes back to the
+one named (`aim()`, below), and the copy path stays reachable by naming it.
 
 Which entry of the GPU list draws a program fastest is not a property any driver
 reports. It is the program's scene's and the machine's: on schenker the GTX 1050
@@ -6431,48 +6686,48 @@ of what a frame costs. So the list's order is measured (`src/core/rank.c`),
 entry by entry and display by display -- and only where the caller asks for it:
 `FNL_GPU_RANK=calibrate`, the testbed's `--gpu-rank=calibrate`, or the GPU box's
 last row. A program that only opens a window measures nothing: a display with no
-figures kept for it is ordered by each entry's best on any other, and the window
-opens on the automatic pick. Measuring as soon as the window was up was a
-benchmark's trade rather than a program's -- some four seconds an entry, the
-window saying so and taking no input meanwhile -- and the first program built on
-this library turned it off before it had a line of its own. Asked for, the
-calibration takes the entries with no figure kept for the display the window is
+figures kept for it is ordered by each entry's best on any other, and with none
+kept at all the window opens on the automatic pick. Measuring as soon as the
+window was up was a benchmark's trade rather than a program's -- some four
+seconds an entry, the window saying so and taking no input meanwhile -- and the
+first program built on this library turned it off before it had a line of its
+own. Asked for, the calibration takes every entry on the display the window is
 on, once the list is whole -- every renderer listed since the last move to
-another kernel driver, nothing moving -- and again whenever the window is on
-another display or the list has an entry it had not; a display new to the
-program measures every entry on it, the first time the window is there -- the
-window is never moved to another display to be measured; a GPU new to it
-measures that GPU's entries. A GPU or a display
-taken away keeps its figures, so nothing is measured when it comes back; an
-entry that would not draw is kept at 0, or it would be tried at every start. The
-figures are a fixed table (`RANK_MAX`), and a display key is minted per output
-and mode, so a machine that changes modes or work areas over its life would fill
-it: a new figure when it is full evicts the row of the display with the fewest
-figures other than the one being written, so a lone stale key goes before any
-part of a display still known by several, and the figure being measured is never
-the one dropped. The
-window taken to another display while it is measured -- its own unplugged, which
-on KMS moves it (*Monitors come and go*) -- ends the calibration with what was
-measured where it was, the display it is on is asked about afresh, and the
-window goes to that display's first entry, not left on the one it was measuring.
-Until a display has figures the list is ordered by each entry's best on any
-other. `FNL_GPU_RANK=calibrate` (the testbed's `--gpu-rank=calibrate`) measures
-every entry on this display again once, `keep` never measures. The calibration
-visits the entries by the request `fnl_request_gpu()` makes, the entries on the
-driver the GPU is on first and then the moves, so the GPU moves once and back
-once; within each, the likeliest to win first -- hardware before software, then
-by what each is known to do here or elsewhere (`order_plan()`). On each it draws
-with the scene moving (F2's clock, run by `App::calibrating` beside the caller's
-own setting and never stored into it, so that an F2 or a
-`fnl_set_scene_motion()` made meanwhile is not undone at the end), so a switch
-is measured as a frame in flight would meet it, until the figure holds still:
-watched in quarter-second spans, it is settled once two in a row agree within 5
-% (the clocks have risen and the means caught up), after 0.5 s and by 1.5 s
-whatever the spans say; and then sampled until the running mean moves less than
-3 % in a span, after 0.5 s and by 2 s. One settled under half of the best
-measured on the display is kept at its steady span's figure and not sampled: it
-decides nothing at the top of the list, and the figure is low at worst for an
-entry that loses either way.
+another kernel driver, nothing moving -- and under `FNL_GPU_RANK=calibrate`
+again, for the entries with no figure kept there, whenever the window is on
+another display or the list has an entry it had not (`check_missing()`): a
+display new to the program measures every entry on it, the first time the window
+is there -- the window is never moved to another display to be measured; a GPU
+new to it measures that GPU's entries. A GPU or a display taken away keeps its
+figures, so nothing is measured when it comes back; an entry that would not draw
+is kept at 0, or it would be tried again at every visit. The figures are a fixed
+table (`RANK_MAX`), and a display key is minted per output and mode, so a
+machine that changes modes or work areas over its life would fill it: a new
+figure when it is full evicts the row of the display with the fewest figures
+other than the one being written, so a lone stale key goes before any part of a
+display still known by several, and the figure being measured is never the one
+dropped. The window taken to another display while it is measured -- its own
+unplugged, which on KMS moves it (*Monitors come and go*) -- ends the
+calibration with what was measured where it was, the display it is on is asked
+about afresh, and the window goes to that display's first entry, not left on the
+one it was measuring. `FNL_GPU_RANK=calibrate` measures every entry on this
+display again once, `keep` never measures, `order` orders the list and moves
+nothing, and `off` reads no ranking, as unset does under
+`FnlInitDesc::no_gpu_ranking`. The calibration visits the entries by the request
+`fnl_request_gpu()` makes, the entries on the driver the GPU is on first and
+then the moves, so the GPU moves once and back once; within each, the likeliest
+to win first -- hardware before software, then by what each is known to do here
+or elsewhere (`order_plan()`). On each it draws with the scene moving (F2's
+clock, run by `App::calibrating` beside the caller's own setting and never
+stored into it, so that an F2 or a `fnl_set_scene_motion()` made meanwhile is
+not undone at the end), so a switch is measured as a frame in flight would meet
+it, until the figure holds still: watched in quarter-second spans, it is settled
+once two in a row agree within 5 % (the clocks have risen and the means caught
+up), after 0.5 s and by 1.5 s whatever the spans say; and then sampled until the
+running mean moves less than 3 % in a span, after 0.5 s and by 2 s. One settled
+under half of the best measured on the display is kept at its steady span's
+figure and not sampled: it decides nothing at the top of the list, and the
+figure is low at worst for an entry that loses either way.
 
 Every entry took the whole 1.5 and 2 s before (2026-11-01), which on this
 desktop was 11 s for `texture`'s three entries. Logged a figure a frame over 4 s
@@ -6543,8 +6798,7 @@ model in brackets left off, and on Wayland the other outputs a window
 straddles (`eDP-1 (LG Display 0x046D) + HDMI-A-1 (...)`), or every
 crossing between two monitors was a calibration of a display nobody has.
 The rate is RandR's on X11, the mode's dot clock over its total, and
-`wl_output`'s current mode on Wayland, which had none published and
-keyed every display `@0`. X11 reads its rates a pump turn after the
+`wl_output`'s current mode on Wayland. X11 reads its rates a pump turn after the
 window opens, so at the start, where the GPU is picked, a rate not yet
 said takes a kept display of that output and size; and figures kept @0,
 by a first start that knew no rate, become the rate's once it is known
@@ -6553,17 +6807,15 @@ measured again under a second name. Wayland names no output before the
 window is shown: the start orders by
 each entry's best anywhere, nothing is measured until the window enters
 an output, and it then goes to that display's first entry. The window,
-not the display, is
-what is drawn there, so a figure is the window's size's on that display
--- 1280x720 on both of schenker's below.
+not the display, is what is drawn there, so a figure is the window's size's on
+that display -- 1280x720 on both of schenker's below.
 
 Driven on schenker on 2026-10-26, nothing named, on its bare Xorg (no
 window manager) and bare weston: the first start measured every entry on
 the panel, `eDP-1 1920x1080@60`, and opened on the first, NVIDIA's Vulkan
-(3621 and 3200 fps). The
-window dragged to the 4K HDMI monitor measured every entry there, the
-NVIDIA entries read lower across to the Intel-driven output (Vulkan's
-967 and 883 fps); back on the panel the window returned to NVIDIA's
+(3621 and 3200 fps). The window dragged to the 4K HDMI monitor measured every
+entry there, the NVIDIA entries read lower across to the Intel-driven output
+(Vulkan's 967 and 883 fps); back on the panel the window returned to NVIDIA's
 Vulkan, nothing measured either way; a window straddling the two measured
 nothing. A second start on each opened on the first with nothing
 measured. The GPU box listed the ranked entries with their figures and
@@ -6571,11 +6823,13 @@ the Recalibrate row. The GPU box
 offers the calibration by hand too, an unnumbered row after the GPUs
 ("Recalibrate"), so a row is still its place in the list: every entry
 on this display measured again now, and the figures of every other
-display connected dropped, to be measured when the window is there; a
-display not connected keeps its own (`app_rank_recalibrate()`). Not
-where the ranking is kept or ordered alone (`keep`, `order`), as a
-harness round's is, which would otherwise click it as a GPU: under `keep`
-on schenker's KMS the box lists its six GPUs, ranked, and nothing after
+display connected dropped, to be measured when the window is there -- under
+`FNL_GPU_RANK=calibrate`, since with it unset nothing is measured unasked, and
+the row is picked again there; a display not connected keeps its own
+(`app_rank_recalibrate()`). Not where the ranking is kept or ordered alone or
+off (`keep`, `order`, `off`), as a harness round's is, which would otherwise
+click it as a GPU, nor with a second window open: under `keep`
+on schenker's KMS the box lists its GPUs, ranked, and nothing after
 them. Driven there by hand: eDP-1 measured once under
 `eDP-1 1920x1080@60`, HDMI's 3840x2160@30 and 1920x1080@60 once each;
 Recalibrate dropping the 24 figures of the connected displays, measuring
@@ -6584,10 +6838,10 @@ renderer and its name cut to the GPU's (`app_gpu_short()`) -- a
 software rasteriser by its kind alone -- and for the
 GPU that can move to another kernel driver by the name it keeps on either
 driver and the driver -- `vulkan|NVIDIA GeForce GTX 1050 Ti on nvidia` -- so
-a key holds across the moves, NVK's names and NVIDIA's
-"/PCIe/SSE2". Without FNL_GPU_DRIVER the list names no driver, and that
-GPU's rows go by their own names: a ranking measured with the moves
-offered matches them only where the names differ by driver.
+a key holds across the moves and NVK's names. Without FNL_GPU_DRIVER the list
+names no driver, and that GPU's rows go by their own names: a ranking measured
+with the moves offered has no figure for them, and one measured without keeps
+one figure for the GPU, whichever driver it was on, the names alike once cut.
 
 Driven on this desktop's GNOME, mutter placing the window (2026-10-28,
 the RX 590, DP-1 and DVI-D-1): on Wayland a calibration of three entries
@@ -6611,8 +6865,7 @@ standing in after a move until bounds came), `DP-1 1920x1200` (DP-1's
 name, DVI-D-1's bounds) and `DVI-D-1 1920x1200` -- and a window resized
 across onto DVI-D-1 calibrated twice, once straddling and once there
 whole. X11 takes the name and the area from the one monitor and never
-mixed them. A Wayland figure kept under its area before this is under a
-name no window has now, and its display is measured once more.
+mixed them.
 
 **A display is acted on once the window has stayed on it.** The list is
 ordered for the display the window is on at once, but what that sets
@@ -6633,29 +6886,29 @@ Xorg and weston (1950, 1625);
 thinkpad, on LVDS-1 at 1366x768, lavapipe alone on KMS, Xorg and weston.
 
 With a ranking the list is sorted by the figures for the window's display
-in `gpu_merge()`, the measured entries first and the rest in the list's
-own order after them, and each row of the GPU box says its figure; a move
-to another display sorts it again, and puts the window on that display's
-first entry, once anything missing there is measured -- unless the
-ranking is only kept (`keep`), as a harness round's is, whose moves
-between displays are checked as moves of the display alone. The keys
-hold across the moves, so the
-order does too, and every entry keeps its number for the window's life as
-before. A window that names no GPU opens on the first entry it can make
-(`open_on()`): its renderer tried first, its GPU asked for by the name its
-key holds -- which `app_name_has()` matches with the vendors' "(R)" and
-"(TM)" in the driver's name or left out, as the key leaves them -- and its
-kernel driver bound before any renderer is built, where it names one the
-GPU is not on. A key it can make (`makeable()`) names a kernel driver only
-with a move offered, and one of the GPU's two, and is then not that GPU's
-key with none, kept by a run without the moves: read the other way,
-either names a GPU no renderer lists, and the window opens where the
-window server's pick puts it.
-Where the pick went elsewhere all the same -- a software rasteriser's key
-names no GPU -- the window moves to the first entry once the list is
-whole, by the request a click makes. An index (`gpu_index`, a number in
-`FNL_GPU`) counts the ranked list the same way; a name is matched as
-before. Both stand for the window's life (`App::rank_asked_name`,
+in `gpu_merge()` (`app_rank_sort()`), the copied entries after every direct
+one, measured or not, and in each of the two the measured first and the rest
+in the list's own order after them, one renderer's in its pick's; each row of
+the GPU box says its figure; a move to another display sorts it again, and
+puts the window on that display's first entry -- where FNL_GPU_RANK is unset, or
+a calibration has just ended there: under `keep`, which is for a run
+whose moves between displays are checked as moves of the display alone, and
+under `calibrate` on a display with nothing left to measure, it stays. The keys
+hold across the moves to another driver, so the
+order does too, and every entry keeps its number across them. A window that
+names no GPU opens on the first entry it can make (`open_on()`): its renderer
+tried first, its GPU asked for by the name its key holds -- which
+`app_name_has()` matches with the vendors' "(R)" and "(TM)" in the driver's name
+or left out, as the key leaves them -- and its kernel driver bound before any
+renderer is built, where it names one the GPU is not on. A key it can make
+(`makeable()`) names a kernel driver only with a move offered, and one of the
+GPU's two, and is then not that GPU's key with none, kept by a run without the
+moves: read the other way, either names a GPU no renderer lists, and the window
+opens where the window server's pick puts it. Where the pick went elsewhere all
+the same -- a software rasteriser's key names no GPU -- the window moves to the
+first entry once the list is whole, by the request a click makes. An index
+(`gpu_index`, a number in `FNL_GPU`) counts the ranked list the same way; a name
+is matched as before. Both stand for the window's life (`App::rank_asked_name`,
 `rank_asked_index`, kept apart from `gpu_want` and `gpu_index`, which
 every move spends): a calibration's end, or the window on another
 display, aims it again (`aim()`) -- at the first entry where nothing was
@@ -6670,18 +6923,14 @@ the name promises never happens. The pick's
 inventory lines are held until the list is merged and
 said with its numbers (`app_gpu_inventory()`), and once the other
 renderers have listed theirs the whole list is said again, the moves
-included (`GPU 7: <GPU>, on nouveau (discrete, Vulkan)`): a part joining
+included (`GPU 4: <GPU>, on nouveau (discrete, Vulkan)`): a part joining
 may move the entries said before it, which the numbers a harness clicks by
 must follow. The harness sets `FNL_GPU_RANK=off` for every program it
-starts: a round names the GPU it tests -- but for a round on a kernel
-driver, which sends `keep` where the machine keeps a ranking and opens on
-its first entry, and otherwise `FNL_GPU_RANK=order`: the list ordered and
-nothing moved, the window where the round's FNL_GPU puts it, so that the
-round walks the list as it is used (`gpu_every_pair()` in `stress.c`:
-from every row to every other, each direction once). Naming
-the renderer stays what tests each renderer's start where no ranking is
-used -- a machine that keeps none, and ThreadSanitizer, which NVIDIA's
-own driver crashes -- the Vulkan layer's check with it.
+starts, a round on a kernel driver's included: a round names the renderer it
+tests, and the GPU where the machine's line gives one, and naming the renderer
+is what tests each renderer's start. `order` -- the list ordered and
+nothing moved, the window where the run's FNL_GPU puts it -- is for walking the
+list as it is used, from every row to every other; the round has no such walk.
 
 Under Windows, where no driver moves (2026-10-31, `1d987ac`,
 `FNL_GPU_RANK=calibrate`): five entries in 21 and 22 s, each Vulkan entry
@@ -6694,7 +6943,8 @@ there when the calibration ends, every move a swap of renderer where the
 renderer changed. A file ranked before the way was folded into the GPU's
 key holds rows of the old key in either case, `-d3d11|` and `-D3D11|` --
 schenker's had the second, which the reader then kept and printed as
-ranks 2 and 4 -- so the reader drops both spellings.
+ranks 2 and 4 -- so the reader drops both spellings, as it does the rows of a
+renderer no build has (`gl|`).
 
 **A GPU plugged in or out** -- a dock's, an external one -- is heard on
 KMS from the same uevents as a monitor (*Monitors come and go*): a DRM
@@ -6706,28 +6956,31 @@ renderer at the render loop's next quiet turn (`app_gpu_hotplug_poll()`),
 1.5 s after the render loop first sees it, since the kernel's uevent
 comes before udev has given the new card's nodes their group -- the wait
 begun again by each card heard during it, and one heard after it owed a
-list of its own (`App::gpu_hotplug_gen`, a count and not a flag, which a
-second card heard in the wait would have been spent with unwaited): by a
+list of its own (`App::gpu_hotplug_gen`, a count and not a flag, with which a
+second card heard in the wait would be spent unwaited for): by a
 rebuild on the GPU in use, by its name, as a landing on another kernel
-driver does. A GPU new to the list then has its entries
-measured as any entry with no figure is, and one that went keeps its
-figures; a GPU in use that went is a lost device first, answered on
-another. **Untested**: no GPU here can be plugged, and nothing has
-driven it; the window servers' backends hear no GPU come or go yet.
+driver does. It stays owed while another window is open, as a
+move is refused then. A GPU new to the list then has its entries
+measured, under `FNL_GPU_RANK=calibrate`, as any entry with no figure is, and
+one that went keeps its figures; a GPU in use that went is a lost device first,
+answered on another. **Untested**: no GPU here can be plugged, and nothing has
+driven it. On Linux the Wayland and X11 backends hear the same uevents on a
+socket each opens for them (`loop_uevent_open()` in `src/backend/loop_linux.h`)
+and act alike; FreeBSD's, Win32's and Cocoa's hear no GPU come or go.
 
 ### What a frame costs, compared
 
 The ranking puts every renderer's entries in one list by
 `fnl_frame_gpu_ms()` and `fnl_frame_cpu_ms()`, so each renderer's two spans
 have to hold the same things. `docs/comparable-frame-costs.md` is the plan
-that makes the spans one, in phases.
+that made the spans one, in phases.
 
 **The measurement.** `FNL_COST_PARTS=1` beside `--frame-times`
 (`src/core/parts.c`, every tree) adds lines after each frame line: the
 render thread's CPU time over the spans the line gives in wall time, the
-GPU span cut by four bottom-of-pipe stamps on Vulkan, and on Linux each
-thread's CPU a frame. The testbed, its scene moving, vsync on, on these
-places (milliseconds a frame):
+GPU span, cut by four bottom-of-pipe stamps on Vulkan, the display-period
+samples and their parts, and on Linux the ten busiest threads' CPU a frame. The
+testbed, its scene moving, vsync on, on these places (milliseconds a frame):
 
 | place | Vulkan GPU | of it, the readback | drawn at |
 |---|---|---|---|
@@ -6756,8 +7009,8 @@ pass with its change of layout (at most 1%). The driver's threads did
 little -- NVIDIA's Vulkan 0.15 -- except a software device's rasterisers,
 which are its GPU and as busy as its span is long.
 
-What did: **the copy path's readback, inside Vulkan's GPU span**, a third
-to two thirds of it on a hardware device's copy path.
+What did: **the copy path's readback, inside Vulkan's GPU span**, 72 % of
+it on NVIDIA's driver and 66 % on NVK.
 
 **The GPU half: the frame drawn, the copy path's readback in it.** The
 copy path's readback is GPU work every frame on that path costs, and
@@ -6776,20 +7029,22 @@ them: the submit and the copy path's readback and copy are in it,
 and a wait that blocks -- FIFO's in the present -- is not, wherever it falls.
 The present can then be inside the span although
 it is also the throttle, and every renderer's span ends at the same point.
-The clock is `CLOCK_THREAD_CPUTIME_ID` on Linux and macOS, a system call of
-about a microsecond, two a frame; on Windows `QueryThreadCycleTime()`, the
-time-stamp counter while the thread runs, turned into seconds at the counter's
-rate measured against `QueryPerformanceCounter()` from the clock's first reading
-(`GetThreadTimes()` counts 15.6 ms ticks; on aspire a 200 ms busy loop reads
-193.7 ms). Wherever the time is not known, the figure falls back to a
+The clock is `CLOCK_THREAD_CPUTIME_ID` on Linux, FreeBSD and macOS, a system
+call of about a microsecond, two a frame; on Windows `QueryThreadCycleTime()`,
+the time-stamp counter while the thread runs, turned into seconds at the
+counter's rate measured against `QueryPerformanceCounter()` from the clock's
+first reading (`GetThreadTimes()` counts 15.6 ms ticks; on aspire a 200 ms busy
+loop reads 193.7 ms). Wherever the time is not known, the figure falls back to a
 wall-clock mean over recording and submitting (`App::wall_cost`).
 `late_cost` keeps that span for the pacing, which needs wall time. Both
-means start again on another device, whose
-CPU figure can differ by the whole copy.
+means start again after every rebuild, a loss's included
+(`app_frame_cost_reset()`), since another device's CPU figure can differ by the
+whole copy.
 
 Checked against a rate drawn, flat out: the predicted rate over the
-rate presented is 1.35 to 1.46 on every run (`docs/benchmarks.md`). And the
-order the figures give is the order drawn, on both machines.
+rate presented is 1.40 on this desktop's Wayland and 1.46 on schenker's console
+(`docs/benchmarks.md`). And the order the figures give is the order drawn, on
+both machines.
 
 The ranking file is versioned (`RANK_VERSION`, `v2` on its first line):
 a file of another version is read as nothing measured and every entry is
@@ -6822,8 +7077,8 @@ whatever it could take (`create_surface()` in `surface_kms.c`): the
 backend's own pair of dumb buffers then stays on the output from the last
 frame before the move to the first on the GPU moved, which lands by the
 copy path too, so no display changes hands for the landing, no output is
-taken back, and the `SETCRTC` the copy path's first frame makes after the
-renew is at the mode already set, which is a plane update and not a mode
+taken back, and the mode the copy path's first frame sets after the
+renew is the mode already set, which makes it a plane update and not a mode
 set. The copy's cost, a few per cent of a core on the GPU with the panel,
 is paid for the second the move takes. On Wayland the subsurface the
 frames went into is kept under the one made at a renew until that one has
@@ -6870,9 +7125,9 @@ went (measured below, under Vulkan), and marked from the render thread
 once the renew returned, it raced the mark and lost it altogether under
 Direct3D 12: the window showed the frame of the move before for the whole
 build, 300 to 750 ms. The frame read back serves the one move it was
-read for: it is let go when the next move is asked for and when the lift
-ends (`snapshot_drop()`), so a later gap with no frame of its own -- a
-move whose readback failed or was not asked for, a KMS take-back at a
+read for: it is let go when the next move is asked for, with no lift running,
+and when the lift ends (`snapshot_drop()`), so a later gap with no frame of its
+own -- a move whose readback failed or was not asked for, a KMS take-back at a
 mode change or a loss -- shows black and not a frame from minutes
 before. And it is owed at rest too: the gate marks the recording stale
 as it asks, which the rest rule reads as a change, since a window that
@@ -6914,24 +7169,25 @@ device's frames come up through it; on a still scene the two match and
 nothing is seen to happen but the titlebar's device name. The cover and
 the buffer the frame was read back into are let go once the veil is down
 (`FnlRendererVtbl::cover_release`, asked after each submit at
-`VEIL_NONE`): kept, they were some 33 MB at 4K for the device's life.
+`VEIL_NONE`): kept, they were some 33 MB each at 4K for the device's life.
 Vulkan and Direct3D 12 drain first, once, as each drains to replace a
 cover; Metal lets go at once, a frame in flight keeping what it
 reads.
 
 **Black is the fallback, and the veil makes it intentional.** Where no
-frame could be read back -- a surface with no `TRANSFER_SRC`, a device
-that would not upload, a window that drew no frame to read -- the
-transition is black's (`App::veil_black`): the window fades to black over
-the same length ahead of the move, the gap is black whatever filled it,
-and the first frames fade up from black, so the gap reads as the dark
-between two halves of one fade rather than a window that went away. The
-veil is `FnlDrawState::veil`, 0 to 1 in steps of 1/255, computed by
-`veil_step()` in `src/core/frame.c` from a phase and a clock
-(`App::veil_phase`, `veil_t0`) as `scene_time` is, so each step is one
-re-record through the recording cache and the rest rule as they stand,
-and a veil that stands costs nothing; the black is one capsule stroke
-down the window's middle through the stroke pipeline, which blends
+frame could be read back -- a surface with no `TRANSFER_SRC`, an HDR frame,
+whose pixels are not the snapshot's 8-bit rows, a window that drew no frame
+to read -- the transition is black's
+(`App::veil_black`): the window fades to black over the same length ahead of the
+move, the gap is black whatever filled it, and the first frames fade up from
+black, so the gap reads as the dark between two halves of one fade rather than a
+window that went away. A new device that would not upload the frame lifts from
+black alone, with no fade down before it. The veil is `FnlDrawState::veil`, 0 to
+1 in steps of 1/255, computed by `veil_step()` in `src/core/frame.c` from a
+phase and a clock (`App::veil_phase`, `veil_t0`) as `scene_time` is, so each
+step is one re-record through the recording cache and the rest rule as they
+stand, and a veil that stands costs nothing; the black is one filled box, two
+points past the window on every side, through the shape pipeline, which blends
 (`draw_veil()` in `draw.c`), so no renderer has a pipeline for it either.
 
 The gate is one for both. `gpu_switch_owed()` lets a wish for another GPU
@@ -6939,16 +7195,16 @@ stand while the frame is read back, or the veil comes down, and spends
 it then; the landing of a move drawn across goes through the same gate
 from `app_gpu_driver_poll()`, so the frames drawn across are read back
 before the swap onto the GPU moved, and the GPU moved dissolves from
-them. `device_recover()` arms the lift (`VEIL_ARMED`) for a rebuild that
-followed the gate, and for a loss during a lift where the gap showed the
-cover whole (`App::snap_shown`: the KMS take-back, the Win32 hold), so
-that the first frame after it does not jump back from the whole cover to
+them; and so does the rebuild a GPU plugged in or out owes
+(`app_gpu_hotplug_poll()`). `device_recover()` arms the lift (`VEIL_ARMED`) for
+a rebuild that followed the gate, and for a loss during a lift where the gap
+showed the cover whole (`App::snap_shown`: the KMS take-back, the Win32 hold),
+so that the first frame after it does not jump back from the whole cover to
 where the lift had reached; where the window server kept the last frame,
 the lift goes on. A loss outside a transition gets none: it had no frame
 read back, and a cut to black from a frozen frame would be worse than
-the frozen frame.
-The lift starts at the rebuilt device's first present rather than at
-`on_gpu_created`, since the first frame on NVK is hundreds of
+the frozen frame. The lift starts at the rebuilt device's first present rather
+than at `on_gpu_created`, since the first frame on NVK is hundreds of
 milliseconds away and the cover has to be up when it lands; nothing
 else starts it -- `gpu_switch_owed()` runs every turn and lifts only for
 a wish it spent, and `veil_lift()` leaves `VEIL_ARMED` alone. On Windows
@@ -6961,9 +7217,8 @@ be shown before the lift, through the present-wait and frame-statistics
 signals the size handshake uses, was tried and changed nothing: both
 answer before the compositor has the window, and a delay with no signal
 behind it would be a constant of one desktop's. The lift stays at the
-present. A wish that
-arrives while a lift runs starts over, with the lift held where it
-stands for the frame read back (`App::veil_snap`), cover and all, so
+present. A wish that arrives while a lift runs starts over, with the lift held
+where it stands for the frame read back (`App::veil_snap`), cover and all, so
 that frame is the one on screen and the next device dissolves from it
 with nothing seen to jump. A wish that turns out to be for nowhere lifts
 what came down (`veil_lift()`), from where it stood -- and a frame read
@@ -6981,14 +7236,12 @@ the readback, the fade or the wait for its frame it was in
 (`veil_hidden()`), with no frame to read back or fade. A loss
 while a frame is read back from a lift held, where the gap showed the
 cover whole, reads it back at the whole cover, which is what was last on
-screen.
-A still window's move dissolves as a moving one's does: a kernel driver
+screen. A still window's move dissolves as a moving one's does: a kernel driver
 move on KMS with the scene at rest (`tools/probe/dissolve.c --still`, the
 scanout sampled by `screen_means.c`, 2026-10-31) went red to blue over
 1.0 s with no black sample on schenker and on aspire, NVK's first frame
 0.87 and 1.29 s after the request, and back to the Intel GPU over 1.0 and
-1.1 s.
-`FNL_EVENT_GPU` follows the lift (`events_post_state()`), so a caller or
+1.1 s. `FNL_EVENT_GPU` follows the lift (`events_post_state()`), so a caller or
 a round that reads the frame on it reads the frame and not the dissolve;
 a hidden window's comes with the first turn it is shown, as every
 notification of a hidden window does.
@@ -7009,7 +7262,7 @@ arrive, and the move itself is already a second or more where it is
 slow. It is a knob and not a constant for a caller who disagrees.
 
 **Measured** (2026-10-24, release, this desktop, `tools/probe/dissolve.c`
-under `tools/probe/dissolve.c`: a window whose area is red on the GPU it
+under `tools/probe/dissolve_means.c`: a window whose area is red on the GPU it
 opened on and blue on any other, a bar walking across it, the window
 captured by `import` some ten times a second across a move and back). On
 X11 with Vulkan, RX 590 to lavapipe at 600 ms: the area's mean went from
@@ -7096,8 +7349,7 @@ its pointer-capture section, the window cycling through heights of 878,
 **Driven** (2026-10-24, release): every environment of this desktop and the two
 guests, the GPU box's moves across and back in each -- X11 and Wayland with
 Vulkan (101 and 73 checks), and `win10` and `win11` with each (87 each) --
-none
-failed, each move's `EV gpu` arriving after its dissolve within the round's
+none failed, each move's `EV gpu` arriving after its dissolve within the round's
 wait. The Pi's console, 58 checks, the moves across V3D and lavapipe and back,
 none failed. The laptops on their live keys: schenker's console on nouveau and
 on NVIDIA's driver (72 checks each, the GPU box's move to the other kernel
@@ -7113,8 +7365,8 @@ a move. Schenker's Windows the same four, 92 checks each, none failed. The Mac,
 Metal to Vulkan on MoltenVK and back and the other way round, 77 checks each,
 none failed: the drawable blitted into the snapshot and the cover drawn from it
 under Metal, with the layer no longer framebuffer-only. What that costs a Metal
-frame: `pace_sweep.c`'s draw row flat out on the Mac, 338 and 332 fps at 27.0 and
-25.8 % of a core with the layer as it is, 333 fps at 27.2 % with it
+frame: `pace_sweep.c`'s draw row flat out on the Mac, 338 and 332 fps at 27.0
+and 25.8 % of a core with the layer as it is, 333 fps at 27.2 % with it
 framebuffer-only, which is nothing the measurement can tell apart.
 
 **Measured across a lift** (2026-10-31, `tools/probe/dissolve.c`, its third
@@ -7242,11 +7494,12 @@ second -- the read-back frame covers the first. A loss on lavapipe there
 (`gc`, `FNL_FAULT=device-lost`): black from the next sample, 35 ms on,
 through the rebuild, nothing older at any point; whether the black lands
 before or after the old swapchain goes is closer than a sample.
-The round reads the frame itself, so a frozen one does not pass for a
-live one: after each GPU move, where the environment reads pixels, one
-full-resolution row across the scene is read twice half a second apart
-(`env_picture_changed()`), and the two must differ while the scene
+A frozen frame is told from a live one by one full-resolution row across the
+scene read twice, half a second apart, which must differ while the scene
 moves -- the bar is narrower than `env_black_pct()`'s step.
+The harness has both reads (the row's is `env_picture_changed()`) and no check
+that calls either: the round asks after a GPU move whether frames are drawn, not
+what is shown.
 
 ### Composite alpha, and what pre-multiplied costs the blend state
 
@@ -7305,7 +7558,7 @@ only records them; `xdg_surface.configure` applies them and publishes them to
 the render thread in the same locked update as the size, so a frame can never
 pair one configure's size with another's decoration state.
 
-A size the app asked for itself is a special case. The compositor answers a
+A size the app asked for itself is a special case. A compositor may answer a
 self-chosen size with a configure echoing the size it still has, and adopting
 that would undo the request before the buffer carrying it is drawn — so the
 request stands for exactly *that one configure*, identified by the size it
@@ -7323,8 +7576,8 @@ rebuilt its swapchain for the size it asked for and committed a buffer of it.
 ### Where the time actually goes
 
 `--frame-times`, a line each half second (`FRAME_TIMES_WINDOW`), on a clock of
-its own; its `fps` is the counter's latest (`FPS_WINDOW`, a window of 333 ms, the
-rate over the last `FPS_SPAN` of them, a second):
+its own; its `fps` is the counter's latest (`FPS_WINDOW`, a window of 333 ms,
+the rate over the last `FPS_SPAN` of them, a second):
 
 ```
 frame 16.66 ms: pace 11.41 fence 0.20 acquire 4.79 record 0.15 submit 0.09 present 0.02 rebuild 0.00 other 0.00 (draw 5.25, hold 11.24, 60 fps, gpu idle 31/31, miss 0/31, period 16.66)
@@ -7333,36 +7586,40 @@ frame 16.66 ms: pace 11.41 fence 0.20 acquire 4.79 record 0.15 submit 0.09 prese
 Six phases, partitioning the loop between consecutive turns, the second
 reported in its two parts, and what is left over:
 
-* **pace** — the loop's own throttle: the invitation on Wayland, the late-latch
-  hold, nothing at all in a tearing mode.
-* **wait** — blocked on the device. Every device wait the frame takes, which
-  here is three: `vkWaitForFences` on the frame slot, `vkAcquireNextImageKHR`,
-  and the per-image fence before a re-record. **This is where the GPU's own time
-  appears**, because it is where the CPU sits out work already submitted — and
-  it is the number the instrument exists for, since a frame rate cannot
-  distinguish a slow GPU from a slow anything else. That last device wait sits
-  inside the re-record branch and must still be counted here rather than in
-  `record`: a device wait reported as recording is the instrument saying the CPU
-  was busy when it was in fact blocked, and it grows exactly the phase a
-  GPU-bound reading should be shrinking.
+* **pace** — the loop's own throttle: the invitation on Wayland, the wait for
+  the display on X11, the loop's own spacing where nothing invites, the
+  late-latch hold. In a tearing mode it is a rebuild's pacing and the frame
+  cap, where one is set, and otherwise nothing.
+* **wait** — blocked on the device. Every device wait the frame takes before it
+  records, which on Vulkan is three: `vkWaitForFences` on the frame slot,
+  `vkAcquireNextImageKHR`, and the per-image fence before a re-record. (The
+  present fence's wait, where the device has one, falls in `submit`: TODO *The
+  library*.) **This is where the GPU's own time appears**, because it is where
+  the CPU sits out work already submitted — and it is the number the instrument
+  exists for, since a frame rate cannot distinguish a slow GPU from a slow
+  anything else. That last device wait sits inside the re-record branch and must
+  still be counted here rather than in `record`: a device wait reported as
+  recording is the instrument saying the CPU was busy when it was in fact
+  blocked, and it grows exactly the phase a GPU-bound reading should be
+  shrinking.
 
   The line gives it in two parts, **fence** and **acquire**, because one
   figure for both could not tell a GPU behind from a presentation engine
   behind, and on schenker's weston that was the question. `fence` is the
   device's fences -- `App::device_block`, which every renderer sets: the
   slot's fence, and Vulkan's per-image one -- and `acquire` the rest: the
-  swapchain image on Vulkan and the frame-latency object on Direct3D 12.
-  Lines from before the split read
-  `wait`, the two summed.
+  swapchain image on Vulkan, the drawable on Metal and the frame-latency object
+  on Direct3D 12. Lines from before the split read `wait`, the two summed.
 * **record** — building the command buffer, and zero on every frame the
   recording cache serves.
 * **submit** — handing it to the queue: `vkResetFences`, `vkQueueSubmit`, and
   the ack and frame request that ride on the present's commit.
 * **present** — the present call itself.
-* **rebuild** — making a swapchain and, turns later, retiring the one before
-  it, spread over the second's frames like the rest. Zero on a window nobody
-  is resizing. It has a column because without one a resize on a slow driver
-  is a 28 ms frame whose five parts sum to four.
+* **rebuild** — making a swapchain, or the scene's target at another size,
+  and, turns later, retiring the swapchain before it, spread over the window's
+  frames like the rest. Zero where neither is made again. It has a column
+  because without one a resize on a slow driver is a 28 ms frame whose five
+  other parts sum to four.
 * **other** — the frame less `pace`, `draw` and `rebuild`, never below
   zero: the loop's time outside every part, a turn that drew nothing or
   the wait for the next size. Named for the same reason as `rebuild`, so
@@ -7376,13 +7633,12 @@ loop also keeps running totals (`FnlFrameStats`, microseconds), counted at
 the same sites from the first `fnl_set_frame_stats(true)` on and never
 reset, copied out under `App::lock` once a drawn frame. Every clock read the
 two need is gated on one flag set at the top of each turn, `App::timing`
-(`frame_times` or the stats on), so the renderers' sites changed from
-`frame_times` to it and nothing is read while both are off. Measured
-against the line on schenker over the same five seconds, each phase's mean
-agrees within 0.01 ms on Xorg and KMS and 0.2 ms on weston, whose windows of
-half a second do not line up with the measure; and with the totals on, the
-testbed's flat-out rate on Xorg is the same as without them, 1403 to 1437
-fps against 1436 to 1445.
+(`frame_times` or the stats on), in the renderers too, so nothing is read
+while both are off. Measured against the line on schenker over the same five
+seconds, each phase's mean agrees within 0.01 ms on Xorg and KMS and 0.2 ms on
+weston, whose windows of half a second do not line up with the measure; and
+with the totals on, the testbed's flat-out rate on Xorg is the same as without
+them, 1403 to 1437 fps against 1436 to 1445.
 
 **`submit` is separate from `record` because one number was answering both
 questions, and it answered neither.** Measured together the pair reads
@@ -7419,36 +7675,40 @@ frames measured. The hold buys freshness and the only thing it can cost is a
 missed cycle. It is deliberately *not* the probe's own estimate — that exists
 only on the frames the probe runs on, so it would vanish under
 `--no-late-latch`, which is the floor the rest have to be read against. It needs
-a signal quantised to the display, and the invitation is the only one the loop
-has, so it reads `0/0` on every backend but Wayland and says so. The present's
-own spacing does not substitute: a FIFO gap slides smoothly instead of doubling
-once the queue is drained, so it would report no misses and be wrong.
+a signal quantised to the display, and the invitation is the only one it
+reads, so it is `0/0` on every backend but Wayland: not measured, rather than
+none missed. The present's own spacing does not substitute: a FIFO gap slides
+smoothly instead of doubling once the queue is drained, so it would report no
+misses and be wrong.
 
 `draw` is the whole renderer call and `frame` the whole turn; the two gaps —
-`draw` minus the four phases inside it, and `frame` minus `pace` and `draw` —
-are the loop's own overhead, and reading as nearly nothing is what says the
-phases are drawn in the right places. Summed and divided rather than smoothed,
-so the figure is a plain mean over the reporting window.
+`draw` minus the four phases inside it, and `other` — are the loop's own
+overhead, and reading as nearly nothing is what says the phases are drawn in the
+right places. Summed and divided rather than smoothed, so the figure is a plain
+mean over the reporting window.
 
 Off by default: a diagnostic, not a metric.
 
 **Whose instructions they are.** Counted with callgrind, which needs no
-privilege where `perf` does, over 90 s of `fenestal-pace` resizing X11 at
-30 sizes a second, startup excluded (counters zeroed once the window was
-up). `render_loop` is 83% of everything inclusive. Inside it,
+privilege where `perf` does, over 90 s of `fenestal-pace` (`fenestal-dev pace`
+now) resizing X11 at 30 sizes a second, startup excluded (counters zeroed once
+the window was up). `render_loop` is 83% of everything inclusive. Inside it,
 `create_swapchain()` is 44% and `draw_frame()` 35%, both nearly all the
 driver's -- the new swapchain for each size, and the submit. The library's
 own recording is the remainder: the overlay's flush 6%, its text 2%, the
-titlebar controls 3%, and the depth image each rebuild makes 3%. Nothing
-of the library's own is worth making faster for the CPU; what a resize
-costs is a swapchain per size, which is the window server's terms, and the
-frame budget is the GPU's and the compositor's (`pace` above).
+titlebar controls 3%, and the depth image, which each rebuild then made, 3%.
+Nothing of the library's own is worth making faster for the CPU; what a resize
+cost there was a swapchain per size (*A swapchain larger than the window* is
+where that is avoided), and the frame budget is the GPU's and the compositor's
+(`pace` above).
 
 ### The startup inventory, and `--gpu=<n>`
 
-The inventory is logged once the renderer has picked, one line per entry of
-the merged list (`inventory_say()`; the renderer named after the kind where
-the list spans several):
+The inventory is logged once the renderer has picked, one line for each GPU of
+that renderer, with the number the merged list gives it (`inventory_say()`; the
+renderer named after the kind where the list spans several); and once the first
+frame is up the whole list again, the other renderers' GPUs and the moves to
+another kernel driver in it (`app_gpu_list_say()`):
 
 ```
 GPU 1: AMD Radeon RX 590 GME (RADV POLARIS10) (discrete)
@@ -7457,11 +7717,10 @@ GPU 2: llvmpipe (LLVM 21.1.8, 256 bits) (software)
 
 Only devices that can draw the window are listed -- that present to its surface,
 or on KMS reach the output by the copy path -- because only those are indexable.
-The type is
-printed rather than inferred from the name — a window rendering in software has
-an explanation nobody would otherwise look for. Both the automatic candidate and
-the indexed one come out of a single pass, so a machine with two devices prints
-two lines whichever is asked for.
+The type is printed rather than inferred from the name — a window rendering in
+software has an explanation nobody would otherwise look for. Both the automatic
+candidate and the indexed one come out of a single pass, so a machine with two
+devices prints two lines whichever is asked for.
 
 **NVK before Turing ranks after an integrated GPU.** On schenker (Clevo
 P64: HD 630 beside a GTX 1050 Ti) under the live key, Mesa 26.2.4 offers
@@ -7485,17 +7744,19 @@ ranks such a device one below integrated, with a line saying so; a name
 or an index still chooses it.
 
 Chosen anyway, it keeps the glyph atlas out of VRAM
-(`atlas_memory_type()`): the atlas is the one image the library uploads
-once and keeps, where every other is drawn each frame. NVK allows the
-image all three of its memory types, and the atlas goes in the first that
-is not `DEVICE_LOCAL`, system memory (`HOST_VISIBLE|HOST_COHERENT|
-HOST_CACHED`). There the probe's image is whole after 12 s and 20 s idle
-(`NVKATLAS_HOST=1`), and the testbed's keybindings after 20 s differ from
-before in 0 pixels, against 5,392 of 61,200 with the atlas in VRAM. Read
-over the bus it costs nothing measured: 4.05 ms a frame uncapped against
-4.02. Uploading again after a resume was the alternative, and nothing in
-Vulkan says one happened. A device that allows the image no other type
-keeps it in VRAM, with a warning. A caller's own images are the caller's.
+(`atlas_memory_type()`): the atlas is the one image of its own the library
+uploads once and keeps, where every other is drawn each frame or lasts a move
+(the cover). NVK allows the image all three of its memory types, and the atlas
+goes in the first that is not `DEVICE_LOCAL`, system memory
+(`HOST_VISIBLE|HOST_COHERENT|HOST_CACHED`). There the probe's image is whole
+after 12 s and 20 s idle (`NVKATLAS_HOST=1`), and the testbed's keybindings
+after 20 s differ from before in 0 pixels, against 5,392 of 61,200 with the
+atlas in VRAM. Read over the bus it costs nothing measured: 4.05 ms a frame
+uncapped against 4.02. Uploading again after a resume was the alternative, and
+nothing in Vulkan says one happened. A device that allows the image no other
+type keeps it in VRAM, with a warning. An image the caller made
+(`fnl_image_create()`) is uploaded once as well and goes in VRAM all the same;
+the caller's own Vulkan images are the caller's.
 
 The resume costs time as well. The first event after an idle long enough
 reaches the program in 1.86 s on that GPU, against 44 to 201 ms awake:
@@ -7527,10 +7788,10 @@ presentation feedback then, Mesa's WSI asks on a queue of its own that
 only its own calls on the render thread dispatch, and `WAYLAND_DEBUG`
 prints an event when it is dispatched -- so at the frame the key woke,
 after the GPU's resume, and not when weston presented. Both failures and
-the trace are that; the sweep goes home in steps that each land on an
-output, and traces a late hit back along its row (`portal.c`,
-`_corner()`, `find_window()`). A window lost on weston that is not this
-is `heldpresent`'s first (`tools/probe/heldpresent.sh`).
+the trace are that; the harness sweeps for no window now: it steers by the
+window's own report of the pointer (`env_move_to()` in `tools/drive/env.c`). A
+window lost on weston that is not this is `heldpresent`'s first
+(`tools/probe/heldpresent.sh`).
 
 A number in `FNL_GPU` is a one-based index into that enumeration, which is
 **not** the order `pick_device()` ranks them in (where a measured ranking is
@@ -7540,8 +7801,8 @@ usually enumerated first. An index past the end warns and falls back rather than
 failing to open a window: the caller asked for a different GPU, not for none.
 
 The Vulkan side cannot rank a device before there is a surface to ask it
-about, so the list does not exist until the window does: before
-`fnl_init()` the log is the enumeration, and after it `fnl_gpu_count()` and
+about, so the list does not exist until the window does: while
+`fnl_init()` runs the log is the enumeration, and after it `fnl_gpu_count()` and
 `fnl_gpu_name_at()` read it back.
 
 The escape hatch matters more than the ranking. Which GPU a window should
@@ -7570,15 +7831,17 @@ library decides and everything `--gpu=1` means, and an index copied from
 one program's log to another's command line is the other device.
 
 `FnlInitDesc::gpu_name` is the choice that holds: any part of the device's
-name as the log prints it, ASCII letter case aside, the first device that
-carries it. It wins over `gpu_index`, and a name nothing carries warns and
-falls back as an index past the end does. With neither set the library
-reads `FNL_GPU` from the environment — 1 to 8 is an index, anything else a
-name, so `1050` is a card and not the thousand-and-fiftieth — which is how
-a program with no option for it is put on the other device, and how a
-round is. The caller comes before the environment: a program that chose a
-device has a reason the person starting it may not know. Where there was a
-choice the log says how it came out, `GPU in use: <name>`.
+name as the log prints it, ASCII letter case aside and with the vendors'
+`(R)` and `(TM)` or without (`app_name_has()`), the first device that
+carries it. A name nothing carries warns and falls back as an index past the
+end does. With no name set the library reads `FNL_GPU` from the environment —
+1 to 8 is an index, a number below 1 is warned of and ignored, anything else is
+a name, so `1050` is a card and not the thousand-and-fiftieth — which is how a
+program with no option for it is put on the other device, and how a round is.
+The caller comes before the environment: a program that chose a device has a
+reason the person starting it may not know.
+The log says how it came out, `GPU in use: <name>` -- on Vulkan only where there
+was a choice, on Direct3D 12 and Metal always.
 
 On this desktop, whose second device is llvmpipe, `FNL_GPU=radeon` under
 AddressSanitizer is the round as it always was, 74 checks on X11 and 53 on
@@ -7591,8 +7854,8 @@ Direct3D 12 ranks as Vulkan does, the most capable first: its automatic
 choice is the hardware adapter DXGI 1.6 ranks first for performance
 (`EnumAdapterByGpuPreference`, *high performance*) -- the discrete GPU, or
 the one Windows' graphics settings name for the program -- while its list,
-and so `gpu_index`, keeps `EnumAdapters1`'s order, the display's, which
-puts the panel's integrated GPU first. Where DXGI has no such ranking
+and so a number in `FNL_GPU`, keeps `EnumAdapters1`'s order, the display's,
+which puts the panel's integrated GPU first. Where DXGI has no such ranking
 (before Windows 10 1803) the first hardware adapter is taken. On both
 laptops `fenestal-pace` and `fenestal-minimal`, neither with the exports,
 drew unforced on the NVIDIA GPU (the GTX 960M, the GTX 1050 Ti), where
@@ -7614,8 +7877,11 @@ renamed over it, because another program shares the file and a reader must
 find the old cache or the new one, never part of either. And it is not written
 at all when the blob is what was loaded — its size and a hash are kept from
 the read, rather than a copy of what can be megabytes — so a run that compiled
-nothing new leaves the file alone. What is read is bounded at 64 MiB before
-the driver validates it: the file is only semi-trusted.
+nothing new leaves the file alone. What another program saved meanwhile is
+merged in before the write (`merge_cache_file()`), or this one's save would take
+it back out. Windows' `rename()` replaces nothing, so there the target is
+removed first and a reader may find none. What is read is bounded at 64 MiB
+before the driver validates it: the file is only semi-trusted.
 
 ## The scene
 
@@ -7632,38 +7898,38 @@ something in fullscreen and maximized: the compositor owns the window there, so
 the only thing left for a size to change is how many pixels the scene is shaded
 with.
 
-Two paths, picked on one test — is a size pinned *and* smaller than the
-presentable area?
+Two paths, picked on one test (`scene_resolve()`) — is a size pinned *and*
+smaller than the presentable area, or an antialiasing mode in force?
 
 * **No.** The scene is drawn straight into the swapchain across the presentable
   area. No offscreen image exists, nothing is sampled.
 * **Yes.** A pass of its own renders into the scene image (`VK(a)->scene`) at
-  that resolution, and the window's pass draws one triangle over the area
-  with that image as its texture. The filter is a Catmull-Rom cubic rather
-  than the bilinear one this was: the sampler is still `VK_FILTER_LINEAR` and
-  every one of the sixteen taps is one bilinear fetch, so the hardware still
-  decodes the _SRGB texels and interpolates in linear, but the negative lobe
-  of the cubic is what a bilinear stretch rounds off. At 1:1 -- an
-  antialias mode at the scene's own size, where the fetch copies the image
+  that resolution -- the pin, or the area's own for a mode alone -- and the
+  window's pass draws one triangle over the area with that image as its texture.
+  The filter is a Catmull-Rom cubic (`blit.frag`) rather than a bilinear
+  stretch: the sampler is still `VK_FILTER_LINEAR`, so the hardware
+  decodes the `_SRGB` texels and interpolates in linear, and the sixteen texels
+  cost nine fetches, the two middle weights of an axis being one bilinear tap;
+  the negative lobe of the cubic is what a bilinear stretch rounds off. At 1:1
+  -- an antialias mode at the scene's own size, where the fetch copies the image
   to the window -- the fraction is zero, the outer weights vanish and the
-  *result* is the identity; but it is still sixteen taps where the bilinear
-  fetch was one, and that is priced rather than free.
+  result is the identity, so the shader takes the one tap for it.
 
   **What the cubic costs** (2026-11-22), the same method as the resolve's
-  table above: the fetch is a per-output-pixel cost, so at a 2560x1440 area it
-  is a flat **+0.26 ms of GPU** whether the scene is native, pinned at half or
-  at a quarter, and whether TAAU is on -- at native size the direct frame does
-  not fetch at all (0.165 ms either way), while a TAAU frame there goes 0.576
-  to 0.829 ms; pinned at 1280x720 a direct frame goes 0.167 to 0.427 and a TAAU
-  one 0.249 to 0.514; pinned at 640x360, 0.143 to 0.401 and 0.173 to 0.433. So
-  the sixteen taps cost +0.26 ms over the one, and a caller pinning no scale
-  pays it for the sharper stretch. That figure is the sixteen-tap form's; the
-  shader now takes nine fetches (the two middle weights are one bilinear tap
-  per axis) and one at 1:1, and measured so (2026-11-28, `x11-vulkan`, 2560x1380
-  presentable area, no antialiasing, the scene pinned, vsync off, three runs
-  of ten at-rest GPU figures against a tree whose fetch is the one bilinear
-  tap): **+0.06 ms** at half (0.12 to 0.18) and at a quarter (0.10 to 0.16).
-  A separable row-then-column pass is six taps and a target of its own to write
+  table in *Antialiasing*: the fetch is a per-output-pixel cost, so at a
+  2560x1440 area it is a flat **+0.26 ms of GPU** whether the scene is native,
+  pinned at half or at a quarter, and whether TAAU is on -- at native size the
+  direct frame does not fetch at all (0.165 ms either way), while a TAAU frame
+  there goes 0.576 to 0.829 ms; pinned at 1280x720 a direct frame goes 0.167 to
+  0.427 and a TAAU one 0.249 to 0.514; pinned at 640x360, 0.143 to 0.401 and
+  0.173 to 0.433. So the sixteen taps cost +0.26 ms over the one, which a mode
+  at native size paid for a fetch that changes nothing. That figure is the
+  sixteen-tap form's; the shader now takes nine fetches and one at 1:1, and
+  measured so (2026-11-28, `x11-vulkan`, 2560x1380 presentable area, no
+  antialiasing, the scene pinned, vsync off, three runs of ten at-rest GPU
+  figures against a tree whose fetch is the one bilinear tap): **+0.06 ms** at
+  half (0.12 to 0.18) and at a quarter (0.10 to 0.16). A separable
+  row-then-column pass is six taps and a target of its own to write
   and read between them, so what it could reclaim is a third of 0.06 ms at the
   very most, and it is left out. At 1:1 the frame is the same as the bilinear
   fetch's to the bit: a 900x500 region read back with the scene frozen at
@@ -7702,7 +7968,8 @@ be an image to resolve into or to read.
 
 Two calls tell before asking, and they are not the same question.
 `fnl_offscreen_supported()` covers the render scale and the three modes
-together: false means none of the four can run on this GPU at all.
+together: false means the renderer draws none of the four, which every one
+here does, and it asks nothing of the device.
 `fnl_max_samples()` is FSAA's further condition — 1 means this device offers no
 sample count worth having, even where the target exists. A caller's control
 for any of the three should be drawn dim rather than left to fail quietly.
@@ -7743,7 +8010,7 @@ touch.
 
 At the scene's resolution and not the window's, deliberately: the filter looks
 for steps in the scene's pixel grid, and run after the upscale it would be
-reading a picture whose steps the bilinear stretch had already smeared.
+reading a picture whose steps the stretch had already smeared.
 
 Where it writes depends on whether there is an upscale at all. A scene pinned
 smaller than its area is filtered in a pass of its own, into an image of its
@@ -7771,10 +8038,10 @@ What is lost against the three-pass version: the search is bounded at 12 steps,
 the shapes at the ends are not classified, and diagonals get **nothing** — a 45°
 edge steps every pixel, so every span is one pixel long and the weight
 `clamp(0.5 - (0 + 0.5) / 1, 0, 0.5)` is exactly zero. The effect is graded
-rather than a cliff,
-degrading monotonically from near-axis edges (where it is *more* accurate than
-four coverage samples) to 45° (where it does nothing). Closing that is SMAA's
-diagonal-pattern search, and it is a feature rather than a fix.
+rather than a cliff, degrading monotonically from near-axis edges (where it is
+*more* accurate than four coverage samples) to 45° (where it does nothing).
+Closing that is SMAA's diagonal-pattern search, and it is a feature rather than
+a fix.
 
 **A span shorter than four is refused, and that rule is what makes the filter
 safe to switch on.** The run's length is the only thing the coverage is derived
@@ -7820,48 +8087,54 @@ reprojecting upscale, and what moves fast is resolved at the scene's
 resolution and no better.
 
 **Where the scene's depth is kept**, the clamp has a second input: a history
-sample further behind the frame than the pixel's own *eye depth* is dropped as
-having moved across a discontinuity. The eye depth is the reciprocal of the
-buffer's value, which is what makes a fixed step mean a fixed step in metres
-rather than a fixed step near the far plane; the threshold is
-`TAAU_DEPTH_REJECT`, relative to the pixel's own. The resolve writes the depth
-it compared against into its own alpha, and the history copy carries that with
+sample whose *eye depth* is further from the pixel's own than
+`TAAU_DEPTH_REJECT`, relative to it, is dropped as having moved across a
+discontinuity. The eye depth is the reciprocal of the buffer's value, which on a
+reverse-Z buffer is proportional to distance, so that the step is one in metres;
+on the standard [0,1] depth the tree's own scenes use it falls with distance and
+saturates far away, where the step is the coarser one. The resolve writes the
+depth it compared against into its own alpha, which the history carries with
 the colour while an `_SRGB` target transforms the RGB channels only -- so the
-depth it reads back next frame is the depth it wrote, and the fetch reads `.rgb`
+depth it reads back next frame is the depth it wrote, to an SDR target's eight
+bits of alpha (TODO *The library*), and the fetch reads `.rgb`
 and never sees it. Every renderer keeps the depth for it: Vulkan stores it and
 leaves it in the read-only layout its descriptor names, Direct3D 12 views it as
 an SRV beside the pair, and Metal gives it `MTLTextureUsageShaderRead`. On those
 two the depth was already an object a shader could read, so nothing extra is
-allocated. On Vulkan it was a transient attachment -- stored by nothing, costing
-no memory -- so it is made resident **only where the mode is in force**: a size
-change builds the target resident when the render thread's last draw says the
-mode is on, so a TAAU resize costs one build and one drain; the first frame that
-wants the mode on a target built without it rebuilds once, the one place this
-needs a queue drain; and a window that never asks for the mode pays nothing.
-The single-sampled offscreen pass exists
-twice for the same reason, differing only in whether the depth is stored -- see
-*A pipeline per target*.
+allocated. On Vulkan it is otherwise a transient attachment -- stored by
+nothing, costing no memory -- so it is resident **only where the mode is in
+force**: a size change builds the target resident when the render thread's last
+draw says the mode is on, so a TAAU resize costs one build and one drain; the
+first frame that wants the mode on a target built without it rebuilds once, the
+one place this needs a drain; and a window that never asks for the mode pays
+nothing. The single-sampled offscreen pass exists twice for the same reason,
+differing only in whether the depth is stored -- see *A pipeline per target*.
 
 FSR 2's and DLSS's answer -- motion vectors, depth *and* a jittered projection
 handed back by the caller, through an interop entry per renderer -- is the
-feature; the first two are here, and the third is what is still missing. The
-library draws the first two itself (this section's TAAU); drawing a *vendor*
-upscaler in its place is a caller's, through the per-renderer scene seam
-(`fnl_vulkan_scene_cmd()` and its twins). MetalFX fits the Metal renderer but
-wants a Mac this lab does not have (see *Never run on the hardware*), and FSR 2
-is the multi-session work TODO *After 1.0* scopes, behind the per-pixel motion
-input both want and the compute shaders the tree has none of. DLSS's and
+feature; the depth, the jitter and one vector for the whole scene are here, and
+a vector per pixel and the interop entry are what is still missing. The
+library draws its own resolve from what is here (this section's TAAU); drawing a
+*vendor* upscaler in its place is a caller's, through the per-renderer scene
+seam (`fnl_vulkan_scene_cmd()` and its twins). MetalFX fits the Metal renderer
+but wants a Mac this lab does not have (see *Never run on the hardware*), and
+FSR 2 is the multi-session work TODO *After 1.0* scopes, behind the per-pixel
+motion input both want and the compute shaders the tree has none of. DLSS's and
 XeSS's upscalers are opaque vendor binaries, which the link invariant refuses.
 
 Three of its consequences are frame-policy decisions and not details. The
 jitter is in `FnlDrawState`, so a moving frame is *never* a cached recording
-(DESIGN *Recording*): the accumulation's whole input is new each frame. It
+(*Recording*): the accumulation's whole input is new each frame. It
 advances only while the scene moves, since a jitter that moved on a still frame
 would be a draw state that always differs -- a window that never rests, which
-*At rest* spends a whole section preventing. And the history is mixed in only
-where `App::presents` moved by exactly one, so a rest, a pause, a dropped
-present and a rebuilt device each start the accumulation again rather than
-blending across the gap.
+*At rest* spends a whole section preventing. And while the scene moves the
+history is mixed in only where `App::presents` moved by exactly one
+(`app_taau_follows()`), so a pause whose frames were presented from their
+recordings, a dropped present and a rebuilt device each start the accumulation
+again rather than blending across the gap. The count does not move while nothing
+is presented, so a window that only stopped drawing goes on with the history it
+had; and a still scene's is mixed in whatever the count, since a window redrawn
+for its figures would otherwise throw away the image it had converged on.
 
 The resolve is two images, one a frame slot, and the pass writes its slot's
 and mixes in the other's -- the frame before's result, which is what "follows"
@@ -7870,21 +8143,22 @@ orders its write after every earlier read of the image (the fetch, and the next
 frame's resolve) and a later read after the write, across submissions, since a
 barrier's scope reaches the commands submitted before and after it on the
 queue. A recording made under this mode is only reused in the slot it was made
-in (`RendererState::img_slot`), where nothing else in the renderer cares which
-slot a recording is submitted in, because the sets name the images by slot. The
+in (`RendererState::img_slot`), because the sets name the images by slot --
+nothing else in the renderer cares which slot a recording is submitted in --
+and only at the history weight it baked (`img_taau_prev`). The
 earlier design read a history per slot filled by a `vkCmdCopyImage`, which
 meant a frame mixed in the result of the frame *two* before it against a motion
 vector for one, and paid the copy measured below. The costs that follow were
-taken with that copy; the Direct3D 12 and Metal resolves still have it.
+taken with that copy. The Direct3D 12 and Metal resolves alternate two images
+the same way, and copy nothing.
 
-What it costs, measured (2026-11-22) by the same method as the table below:
+What it costs, measured (2026-11-22) in the conditions of the table below:
 a pinned scene against a direct frame of the same pin, uncapped on `MAILBOX`,
 motion off, the figure `frame.gpu_ms`'s p50 over an eight-second measure (the
-benchmark record's own instrument, `tools/drive/bench_sweep.c`). The pin is the
-new `--bench-scene-scale`, which holds the scene at the area divided by the
-scale so the fetch upscales it -- the case this mode exists for, and one no
-option could put the testbed in before. Two runs of each RX 590 pair agreed to
-0.01 ms.
+benchmark record's own instrument, `tools/drive/bench_sweep.c`). The pin is
+`--bench-scene-scale`, which holds the scene at the area divided by the
+scale so the fetch upscales it -- the case this mode exists for. Two runs of
+each RX 590 pair agreed to 0.01 ms.
 
 On the AMD Radeon RX 590 GME (RADV POLARIS10) at a 2560x1440 area:
 
@@ -7895,7 +8169,7 @@ On the AMD Radeon RX 590 GME (RADV POLARIS10) at a 2560x1440 area:
 | pinned 640x360 | 0.403 ms | 0.433 ms | +0.030 ms |
 
 Three things fall out. At native size the resolve is the whole cost -- +0.656
-ms, about five times a direct frame -- because both the resolve and the fill
+ms, about four times a direct frame -- because both the resolve and the fill
 run at the window's own resolution and the fill is a full-resolution copy. At
 a render scale that reverses: the direct frame is already the full-resolution
 fetch, and the resolve, now at the scene's small size, adds **+0.095 ms at
@@ -7973,7 +8247,7 @@ of the small scene -- the cube's silhouette and face edges sharper, and holding
 through the pan rather than smearing. The half-scale case is the one the mode is
 for, and the demo applies `FnlFrame::jitter_x` to its projection, without
 which the resolve would sample a jitter it does not need to undo and gather
-nothing. The testbed's three scene files apply it too now (the same subpixel
+nothing. The testbed's three scene files apply it too (the same subpixel
 shift in their vertex stages' shared `ScenePush`), so the star there draws a
 real TAAU picture.
 
@@ -7990,19 +8264,19 @@ far per frame, TAAU stays clean as at 60 -- 2769 hard steps against 2411 and
 6.3% blended against 5.9%, the small rise the bigger step predicts, with no
 smearing or ghosting. One pose at native size on the RX 590.
 
-What has been measured since is what it draws: the `win10` guest, on WARP,
-wrote a `complete` record of 307 frames in 20 s (2026-11-22).
+On Direct3D 12 what has been measured is that it draws: the `win10` guest, on
+WARP, wrote a `complete` record of 307 frames in 20 s (2026-11-22).
 
 The resolve's order is the validation layer's business, and the layer is
 silent on it (2026-11-22). An `asan` tree with Khronos' layer enabled in the
 instance alone and sync and best-practices checks on, drawing the same moving
 TAAU frames: 2395 frames on `x11-vulkan`, the record `complete`, and the log
-holds no layer line. So the `RENDER_TARGET -> COPY_SOURCE` before the fill, the
-`COPY_SOURCE -> PIXEL_SHADER_RESOURCE` after it, the write the fill makes to
-the history image the frame before wrote, are each what those checks want. A
-round repeats the pick, not the layer's silence under it: its antialiasing
-section walks the box's rows and reads the echo (2026-11-28), and the TAAU
-frames under the layer stay a measurement.
+holds no layer line. So the layout changes on either side of the fill the
+history then had, and the write it made to the image the frame before wrote,
+were each what those checks want. A round repeats the pick, not the layer's
+silence under it: its antialiasing section (`round.c`) picks each of the box's
+rows and reads the mode back from the state, and the TAAU frames under the layer
+stay a measurement.
 
 **What they cost.** AMD Radeon RX 590 GME (RADV POLARIS10), the Wayland build
 at `--scale=2` — a 2584x1532 buffer over a 2560x1440 presentable area —
@@ -8051,28 +8325,35 @@ because it changes what the filter produces.
 large, so each part is built only when something asks for it, and degrades
 rather than dies.** What comes with the size is the scene image, its depth and
 their framebuffer — what every offscreen frame needs whatever the mode. The
-multisampled pair and MLAA's image are built by `scene_ensure_aa()` the first
-time a frame wants them: at a 4K scene they are 276 MB and 34 MB — the
-driver's own memory requirement for a 3840x2160 4× colour and depth pair,
-142.1 and 134.3 MB, and for one more colour image — and a window that never
-ticks either box does not carry them. The build runs on the render
+multisampled pair, MLAA's image and TAAU's two are built by `scene_ensure_aa()`
+the first time a frame wants them: at a 4K scene the pair and MLAA's are 276 MB
+and 34 MB — the driver's own memory requirement for a 3840x2160 4× colour and
+depth pair, 142.1 and 134.3 MB, and for one more colour image — and a window
+that never picks a mode does not carry its images. The build runs on the render
 thread ahead of the record decision, and bumps the record generation, because
-whatever is cached was recorded without the new image. It needs no queue
-drain — nothing recorded so far names an object that did not exist.
+whatever is cached was recorded without the new image. It needs no drain —
+nothing recorded so far names an object that did not exist — but for Vulkan's
+resident depth, above.
 
-What is built stays until the scene's resolution next changes. Destroying is
-the half that needs the queue idle, and a click on a control is not worth
-that, so a mode switched off keeps its images.
+What is built stays until the target is replaced: by another resolution of
+the scene, or by Vulkan's resident depth. Destroying is the half that needs
+the window's frames drained, and a click on a control is not worth that, so a
+mode left for another, or switched off under a pin, keeps its images.
+Switched off with no pin the scene's resolution is native again, and the
+whole target goes, with the drain.
 
-A device that refuses the multisampled pair costs FSAA alone, and one that
-refuses MLAA's image costs MLAA alone; the rest of the target stands. A
+A device that refuses the multisampled pair costs FSAA alone, one that
+refuses MLAA's image costs MLAA alone, and one that refuses TAAU's images or a
+depth it can read costs TAAU alone; the rest of the target stands. A
 refusal of the scene image or its depth costs the whole target and the scene
 is drawn straight into the window, which is the frame it would have drawn with
-neither mode on. Every refusal is one line through the log sink, and a refused
+no mode on. Every refusal is one line through the log sink, and a refused
 mode is remembered until the target is replaced, so a device with no room is
-asked once per target rather than once per frame. The caller's request stands
-(it is the request, not the answer), and the status line reports what actually
-happened, because the reporting calls ask the objects rather than the request.
+asked once per target rather than once per frame. The caller's request stands,
+and `fnl_antialias()` goes on reading it. What the frame got is
+`FnlFrame::samples`, `scene_w_px` and `scene_h_px`, which come of the objects:
+by them the testbed's status line leaves out a refused FSAA and a refused
+render scale, while a refused MLAA or TAAU still reads by name.
 
 ### A pipeline per target
 
@@ -8086,9 +8367,10 @@ the same pipelines because their attachments and dependencies are identical
 pipeline may only be bound inside a render pass *compatible* with the one it was
 built against, and compatibility covers the sample count and — by the letter of
 the spec, and as the validation layer enforces it — the subpass dependencies,
-which the three deliberately disagree on: the offscreen passes have to order the
-fetch that follows them against the writes they just made. Same shaders, same
-state, same cache entry; it costs a handle apiece.
+which the window's pass and the offscreen ones deliberately disagree on: the
+offscreen passes have to order the fetch that follows them against the writes
+they just made. Same shaders, same state, same cache entry; it costs a handle
+apiece.
 
 `FnlSceneTarget` is public for exactly this reason: a caller has to build one
 pipeline per target at `on_gpu_created` time and index them by what `FnlFrame`
@@ -8096,16 +8378,17 @@ reports. Which one a frame uses is the library's to decide.
 
 The scene's depth image is a single image, not one per swapchain image — the
 scene is drawn once a frame into one target — so the clear at the head of its
-pass aliases the writes at the tail of the last frame's. That needs the *write*
-half of its external dependency as well as the read half; leaving it out is a
+pass aliases the writes at the tail of the last frame's. That needs the depth
+*write* on both sides of its external dependency; leaving it out is a
 `SYNC-HAZARD-WRITE-AFTER-WRITE` on the layout transition, once a frame.
 
 The swapchain's own depth attachment is likewise **one image for the whole
-swapchain**, named by every framebuffer, and it is the same arrangement that
-makes it safe: the window's pass clears it and never stores it, so no frame
-reads what another left, and the pass's external dependency names the depth
-stages and the depth write on both sides, which orders each frame's clear after
-the last frame's writes. One per swapchain image is the alternative, and it buys
+swapchain** (and for the next, *A swapchain larger than the window*), named by
+every framebuffer, and it is the same arrangement that makes it safe: the
+window's pass clears it and never stores it, so no frame reads what another
+left, and the pass's external dependency names the depth stages and the depth
+write on both sides, which orders each frame's clear after the last frame's
+writes. One per swapchain image is the alternative, and it buys
 nothing a cleared, never-stored attachment needs while costing the image count
 in memory: a 2584x1532 image at `D32_SFLOAT` is 17,596,424 bytes by the driver's
 own memory requirement — 16.8 MiB, a tenth more than the texels alone — so three
@@ -8122,11 +8405,11 @@ once into `App::pal` by `app_palette_init()` as soon as the surface format is
 resolved. When the target holds **linear light** (`linear_target`: an `_SRGB`
 format, whose hardware encodes on write, or a float one, which holds what the
 shader wrote) the palette is linearised first; on a UNORM surface it passes
-through unchanged. Either way it is then multiplied by the target's unit for
-SDR white (`FnlOutputColor::sdr_scale`), which is 1.0 on every output but a
-scRGB one. A caller's colours do not come through the palette at all — they
-arrive as `FnlColor` per call and are converted by `api_overlay.c`, and memoised
-against the blend space and the unit together.
+through unchanged. The linearised palette is also multiplied by the target's
+unit for SDR white (`FnlOutputColor::sdr_scale`), which is 1.0 on every output
+but a scRGB one. A caller's colours do not come through the palette at all —
+they arrive as `FnlColor` per call and are converted by `api_overlay.c`, and
+memoised against the blend space and the unit together.
 
 The surface format is chosen by **preference order** rather than by one name.
 Asking only for `B8G8R8A8_SRGB` while the `linear_target` test recognises three
@@ -8136,12 +8419,13 @@ unlinearised, text shader compensating for a blend space it is not in,
 everything a shade off.
 
 `testbed/shaders/scene.frag` linearises the colour it authors
-**unconditionally**, composites in linear, and encodes on the way out only when
-the hardware is not going to:
+**unconditionally**, each where it is chosen, composites in linear, and encodes
+on the way out only when the hardware is not going to:
 
 ```glsl
-vec3 col = lin(c);                                      /* always */
-out_color = vec4(pc.srgb != 0u ? col : enc(col), 1.0);
+vec3 c = lin(vec3(0.055));                              /* always */
+...
+out_color = vec4(pc.srgb != 0u ? c : enc(c), 1.0);
 ```
 
 The obvious arrangement is the other one — linearise only when the surface will
@@ -8156,9 +8440,11 @@ against sRGB-encoded generated colour. sRGB 0.5 is linear 0.214, and treating
 The reason to write it the correct way round while it makes no difference is
 that the other way is a trap with no tripwire: it passes every check this
 project has for as long as the scene stays procedural, and springs silently for
-whoever adds the first texture. `blit.frag` and `mlaa.frag` need nothing either
-way — they work in linear on an `_SRGB` surface and in encoded values on a UNORM
-one. `scene.frag`'s output is the only boundary that moves.
+whoever adds the first texture. `blit.frag`, `mlaa.frag` and `taau.frag` need
+nothing either way — they work in linear on an `_SRGB` surface and in encoded
+values on a UNORM one. The scene's output is the only boundary that moves:
+`scene.frag`'s, and the star's one shade, which `star.vert` converts the same
+way once a vertex.
 
 #### HDR: three spaces, one linear target
 
@@ -8203,7 +8489,7 @@ each platform's shape:
 | PQ, Vulkan | `present[]`, `R16G16B16A16_SFLOAT` | `encode.frag`: BT.2020, ST 2084 |
 | PQ, KMS | `present[]`, `R16G16B16A16_SFLOAT` | `encode.frag`, then the copy path's `XRGB2101010` scanout |
 
-So Windows and the Mac draw straight into the swapchain as SDR does, and only
+So Direct3D 12 and Metal draw straight into the swapchain as SDR does, and only
 the formats and the layer's colour space change; Vulkan's window pass writes
 an image per swapchain image and a final pass encodes it. The encode pass
 loads with `DONT_CARE`: its covering triangle writes every pixel a full
@@ -8234,8 +8520,7 @@ declined under HDR, so a move fades through black. What a display's HDR
 state does mid-run — the user's switch in Windows' settings — is not
 followed until the device is rebuilt. What is owed is in `TODO.md`.
 
-The testbed's ramps show it: the continuous ramp's last quarter climbs above
-SDR white, to the output's peak, on an HDR one and clamps on an SDR one.
+The testbed's continuous ramp shows it (*The test pattern*).
 
 ### The test pattern
 
@@ -8247,17 +8532,21 @@ is on screen is what the upscale made of it:
 |---|---|
 | one-pixel grid every 32, brighter every 128 | the filter, and the pixel grid itself |
 | 36-wedge star, as geometry | where a resampler fails first, and the only thing FSAA can touch |
+| a bar sweeping across, while the scene moves | tearing and pacing |
 | grey ramp, 16-step ramp, six primaries at two levels | banding, and the transfer function |
 | the continuous ramp's last quarter, on HDR | the output's headroom: it climbs above SDR white to the peak, and clamps on an SDR output |
 | two-pixel border at the scene's edge | the scene's rectangle, so letterboxing is visible as a gap |
 
+A second window may draw another picture instead, the demos' lit cube
+(`other_scene()`), so that two windows do not show one pattern twice.
+
 It **moves** by default and `F2` stops it. A still window is the one whose
-draw state does not change, so it re-records nothing and re-presents the
-command buffer it already has; the animation clock lives in `FnlDrawState`, so
-stopping it is what restores that comparison and starting it is what breaks
-it. `scene_time == 0` is the one instant reproducible across runs and
-machines, which is what makes a captured frame something a later capture can
-be compared against -- `F2` stops the clock there.
+draw state does not change, so it re-records nothing and comes to rest (*At
+rest*); the animation clock lives in `FnlDrawState`, so stopping it is what
+restores that comparison and starting it is what breaks it. `scene_time == 0`
+is the one instant reproducible across runs and machines, which is what makes a
+captured frame something a later capture can be compared against -- `F2` stops
+the clock there.
 
 ## Text
 
@@ -8265,9 +8554,9 @@ The overlay is set in Ubuntu Sans Mono, with Ubuntu Sans baked alongside it for
 UI chrome. `tools/mkfont` runs FreeType **during the build** and bakes coverage
 atlases — one per surface scale in its `SCALES` table, each rasterised at that
 scale's true ppem. The atlases go into `.rodata` as a binary blob via an
-`.incbin` stub; the program picks the atlas nearest the scale in force, uploads
-that one, and places quads. Nothing is rasterised at run time and FreeType is
-not linked into the executable.
+`.incbin` stub (C in the MSVC and macOS trees); the program picks the atlas
+nearest the scale in force, uploads that one, and places quads. Nothing is
+rasterised at run time and FreeType is not linked into the executable.
 
 ### Why one atlas per scale
 
@@ -8278,9 +8567,9 @@ only valid for the pixel grid it was computed for — a big atlas filtered down 
 the thing that reads wrong.
 
 The ladder is {120, 150, 160, 180, 200, 210, 240}: mutter's and Windows'
-scales up to 200%, with 210 — 175%, a standard rung on both — the one that
-was missing, since 200 left a 175% window's glyphs a tenth of a point wide
-of the pen steps the layout computes. 160 is the 4:3 some fractional-scale
+scales up to 200%. 210 is 175%, a standard rung on both, without which 200
+would serve and leave a 175% window's glyphs a tenth of a point wide of the
+pen steps the layout computes. 160 is the 4:3 some fractional-scale
 desktops ask for.
 
 The cost is a surface on a scale not in the table: the glyphs come from the
@@ -8319,13 +8608,12 @@ baked for that FreeType cannot load or render, on a glyph index no code point
 reaches, and when the four do not add up to the table or nothing was compared
 at all: a check that compared nothing has not passed. On the six-rung bake —
 the one before 175% joined the ladder — it reads `29178 cells: 21666
-compared, 96 blank, 7416 absent by design, 0 failed`, and the seventh rung is
-owed a re-read. A check of its own walks the code point index —
-which another check
-holds to the face — and fails if a code point face 0 maps has neither a cell
-of its own nor one its size borrows, the substitution these sets exist to
-prevent; on the same bake it reads `every code point a face carries is drawn
-(21762 baked, 7416 borrowed, 0 substituted)`.
+compared, 96 blank, 7416 absent by design, 0 failed`; the seventh rung makes the
+cells 34,041, and its line is owed a re-read. A check of its own walks the code
+point index — which another check holds to the face — and fails if a code point
+face 0 maps has neither a cell of its own nor one its size borrows, the
+substitution these sets exist to prevent; on the same bake it reads `every code
+point a face carries is drawn (21762 baked, 7416 borrowed, 0 substituted)`.
 
 * **The outline is grid-aligned before it is filled.** The face's own hinting
   fits crossbars to a row but leaves vertical stems wherever the outline falls,
@@ -8338,6 +8626,9 @@ prevent; on the same bake it reads `every code point a face carries is drawn
   fraction, not a light level. On an `_SRGB` surface the hardware already blends
   in linear light, so the weight it wants is the coverage untouched; the UNORM
   fallback wants it *encoded* (`shaders/text.frag` derives why).
+  What the shader does shape is the coverage itself, ahead of either: the ramp
+  is narrowed and the stroke thinned (`CONTRAST`, `GAMMA`), since a correct ramp
+  reads soft at a ten-pixel cap height.
 * **Subpixel antialiasing** where the device offers `dualSrcBlend`. The atlas is
   rendered at `FT_RENDER_MODE_LCD` — three samples per pixel, one per emitter,
   through FreeType's FIR5 taps where its ClearType renderer is built and
@@ -8356,8 +8647,9 @@ which came close enough to argue about and still read as a bitmap font.
 ### The blob
 
 The atlases and the cell table are coded by `tools/font_codec.h` — one
-definition shared by the tool that writes them, the tool that checks them and
-the two files that read them at run time, because a format with two
+definition shared by the tool that writes them, the tool that checks them, the
+fuzz harness and the files that read them at run time (`text_atlas.c`,
+`text_measure.c` and each renderer's atlas upload), because a format with two
 implementations has two chances to be a different format. It is **LZ77 matches
 and literals through an adaptive binary range coder**, in the LZMA style: a
 match finder over a 64 KiB window, and every bit — match or literal, repeat
@@ -8384,8 +8676,9 @@ An entropy-coded stage at an equal window is therefore worth about 350 KB and
 a larger window about 200 KB more. The first is taken. The second is not: the
 window is what the offset model and the encoder's working set are sized by.
 
-What ships is 3,023,717 bytes of atlas for the six scales measured here, each
-3072 texels wide, and 83,183 bytes of cell table beside it:
+What ships is 3,644,359 bytes of atlas for the seven scales, each
+3072 texels wide, and 97,768 bytes of cell table beside it (2026-11-27,
+`verifyfont` passing):
 
 | scale | atlas | coded |
 |---|---|---|
@@ -8394,18 +8687,17 @@ What ships is 3,023,717 bytes of atlas for the six scales measured here, each
 | 4/3 | 3072×872 | 450,090 |
 | 1.5 | 3072×1051 | 521,260 |
 | 5/3 | 3072×1255 | 590,049 |
+| 1.75 | 3072×1359 | 620,642 |
 | 2.0 | 3072×1759 | 727,044 |
 
-That is 19,181,568 raw atlas bytes, coded to 16% of them overall and 13% at
+That is 23,356,416 raw atlas bytes, coded to 16% of them overall and 13% at
 2.0: a fuller atlas repeats more, so the wider set costs less per glyph than
-its area alone would say. The ladder has since gained 175% (210), so the bake
-carries a seventh atlas -- between 5/3's and 2.0's in height, and about a
-quarter more raw area for the set -- and the table is the six-scale bake's.
-The seven-scale bake (2026-11-27, `verifyfont` passing) is **3,644,359 bytes**
-of atlas and 97,768 of cell table; the per-scale rows and the decode time
-have not been taken again. The shelf is 3072 texels wide so that no atlas is
-taller than it is wide — 4096 is the smallest `maxImageDimension2D` a Vulkan
-device may offer — and `mkfont` fails the bake rather than make one past it.
+its area alone would say. Before 175% (210) joined the ladder the six scales
+were 3,023,717 bytes coded of 19,181,568 raw, and 83,183 of cell table; the
+decode time has not been taken again. The shelf is 3072 texels wide so that no
+atlas is taller than it is wide — 4096 is the smallest `maxImageDimension2D` a
+Vulkan device may offer — and `mkfont` fails the bake rather than make one past
+it.
 
 **The decode time is the price, and it is several times what a byte-packed
 codec costs.** Measured on the narrower bake, standalone on this machine, best
@@ -8415,11 +8707,11 @@ packing the same matches into whole bytes decoded in 0.49 ms at 1.0 up to
 stage buys about half a megabyte of every binary that links the library with
 it. The trade is taken because the cost is paid per atlas and only when the
 scale changes — one atlas is live at a time — and a scale change already
-rebuilds the image and waits on a queue. At that rate the 2.0 atlas's 727,044
-bytes decode in about 38 ms. With the blob in it, the 0.5.0 `libfenestal.so`
-was 1,200,592 bytes on X11 and 1,267,328 on Wayland, and `libfenestal.dll`
-1,262,489; the wider bake puts the Linux release tree's `libfenestal.so` at
-4,042,544.
+rebuilds the image and waits out the window's frames. At that rate the 2.0
+atlas's 727,044 bytes decode in about 38 ms. With the blob in it, the 0.5.0
+`libfenestal.so` was 1,200,592 bytes on X11 and 1,267,328 on Wayland, and
+`libfenestal.dll` 1,262,489; the wider bake, of six scales, put the Linux
+release tree's `libfenestal.so` at 4,042,544.
 
 It expands into a **scratch block, not into the mapping**, and that is the one
 rule mapped memory has: never read back from it. `find_memory_type()` takes the
@@ -8441,10 +8733,15 @@ a multiple than a byte-packed decoder shows, whose own arithmetic is nearly
 free, and more milliseconds.
 
 Not only a startup cost. `text_set_scale()` comes back through `build_atlas()`
-on every scale change — a window dragged between monitors of different
-density — and it runs on the render thread, behind a queue drain, with the
-frame waiting on it: at those rates the 2.0 atlas costs about 170 ms of stall
-in place of 44.
+on every scale change that takes another atlas — a window dragged between
+monitors of different density — and it runs on the render thread, behind a
+drain of the window's frames, with the frame waiting on it: at those rates the
+2.0 atlas costs about 170 ms of stall in place of 44. The decode is therefore
+started ahead, on a thread of its own (`text_atlas_prefetch()`,
+`src/core/text_atlas.c`): by `fnl_init()` once the backend has the scale,
+beside the renderer's build, and by `swapchain_adopt()` ahead of the drain. The
+renderer's build takes the bytes (`text_atlas_take()`), and decodes them itself
+where the guess missed.
 
 Asking `find_memory_type()` for `HOST_CACHED` instead is the other way round and
 the wrong one: the type is not guaranteed to exist, it is the slower side for
@@ -8453,18 +8750,19 @@ buffers, which are written and never read and want exactly the memory this one
 does not.
 
 The cell table goes through the same codec. It is a `GlyphCell` per (scale,
-size, glyph), and its absent marker is only `TEXT_UI`'s Latin set — 7,416 of
-29,178 cells — because the other two sizes bake everything their face carries.
-As a braced initialiser it is 399 KB of `.rodata` no compressor ever sees;
-coded it is 81 KB. `text_load_cells()` in `src/core/text_measure.c` decodes it
+size, glyph), and only `TEXT_UI` has absent ones, all past its Latin set — 7,416
+of 29,178 cells on the six-scale bake — because the other two sizes bake
+everything their face carries. As a braced initialiser that bake's was 399 KB of
+`.rodata` no compressor ever sees, and coded it was 81 KB; the seven scales make
+them 465 and 95. `text_load_cells()` in `src/core/text_measure.c` decodes it
 once at startup, before the window exists — the decoration layout measures the
 title while handling the first configure.
 
 ### Three tables decide the cost
 
-`SCALES` is every scale mutter's ladder reaches up to 2.0 — 1, 5/4, 4/3, 3/2,
-5/3, 2 — so every scale a compositor is likely to name in that range is exact.
-Nothing above 2.0 is baked.
+`SCALES` is every scale mutter's and Windows' ladders reach up to 2.0 — 1, 5/4,
+4/3, 3/2, 5/3, 7/4, 2 — so every scale a compositor is likely to name in that
+range is exact. Nothing above 2.0 is baked.
 
 `FACE[]` says which typeface each size is cut from. `TEXT_BODY` and `TEXT_LARGE`
 are the monospaced face: everything the overlay composes is tabular, and
@@ -8496,16 +8794,16 @@ from `TEXT_BODY`.
   the compositor, a GPU's from the driver, a panel's from the caller — so it
   too carries every code point the faces map: Latin, Greek, Cyrillic and the
   rest of what Ubuntu Sans Mono holds, Latin Ext-B, polytonic Greek and the
-  box-drawing and braille blocks included. Its 1,621 code points at every rung
-  of the ladder are most of the raw atlas (19.18 MB with the six rungs this
-  was measured at; the seventh is owed a re-measure).
+  box-drawing and braille blocks included. The 1,621 code points at the two
+  sizes and every rung of the ladder are most of the raw atlas (23.36 MB over
+  the seven rungs), `TEXT_LARGE`'s the larger part.
 * `TEXT_UI` is baked for U+0000–017F, U+2000–218F and U+FFFD only — Latin,
   punctuation and the replacement character — and **borrows the rest**. Beside
   the calibration panel's own English, the one string the library sets in it
   is the window title, which is `FnlInitDesc::title` and therefore a caller's,
   in whatever script that caller writes. A code point `TEXT_UI` lacks and
   `TEXT_BODY` has is drawn, and measured, with `TEXT_BODY`'s cell:
-  `FONT_SIZE_FALLBACK`, applied in `cell_for()` in `src/core/text_measure.c`,
+  `FONT_SIZE_FALLBACK`, applied in `cell_at()` in `src/core/text_measure.c`,
   so the pen and the measure cannot take different cells. A Cyrillic or Greek
   title therefore comes out in the mono face rather than as a row of
   replacement characters — which is what narrowing the set costs without a
@@ -8533,14 +8831,15 @@ derived at the bake and land in a small generated `font_metrics.h` that `app.h`
 includes, so the decoration layout gets constants folded in rather than calls
 into the text code; the bulky tables stay in `font_data.h`, which only the
 files that read them include — `src/core/overlay.c`,
-`src/core/text_measure.c` and each renderer's atlas upload
-(`src/renderer/vulkan/text.c`, and the others' `overlay.c` or `.m`).
+`src/core/text_measure.c`, `src/core/text_atlas.c` and each renderer's atlas
+upload (`src/renderer/vulkan/text.c`, and the others' `overlay.c` or `.m`).
 
 A proportional face has no per-size advance, so its cells carry one each and
 `text_advance()` answers 0 for `TEXT_UI` rather than a plausible-looking number.
-`text_width()` resolves each code point through the same `cell_for()` the pen
-does — one substitution path, not two, the fallback size included — so the
-measure and the drawing cannot disagree about where a proportional string ends.
+`text_width()` resolves each code point through the same `cell_at()` the pen's
+`cell_for()` does — one substitution path, not two, the fallback size included
+— so the measure and the drawing cannot disagree about where a proportional
+string ends.
 
 `text_width()` returns the width to **reserve**: the widest any baked scale
 would draw the string, converted back to points. Taking the advances at 1.0 is
@@ -8553,9 +8852,10 @@ way round: a layout figure too small is a collision, one too large is a gap.
 The title's width is kept as `App::title_w`, an atomic, because both threads
 ask for it — the hit test on the input thread and `draw_decorations()` on the
 render one — and `text_width()` walks every baked scale rather than the one in
-force. It is the width of the title the frame *latched*, not of the one last
-set: taken in `fnl_init()`, before either thread exists, and again by the
-render thread whenever the latched title changes (`draw_state_update()`).
+force, wherever its per-thread memo (`width_memo`) misses. It is the width of
+the title the frame *latched*, not of the one last set: taken in `fnl_init()`
+or `fnl_window_create()`, before the window's render thread exists, and again
+by that thread whenever the latched title changes (`draw_state_update()`).
 `fnl_set_title()` does not measure. Measured there, the width ran a frame
 ahead of the string drawn, and a shorter title set from `on_record` drew the
 longer old one through the controls laid out for the new.
@@ -8580,7 +8880,7 @@ subset baked into a glyph atlas — to be renamed. Condition 1 requires the
 licence and the notice to travel with every copy of the font software, which the
 baked atlas is a modified version of, so both are assembled into `.rodata`
 beside the atlas, printed by `--licence`, and reachable through
-`fnl_font_notice()` and `fnl_font_licence()`. Once this is a library, "every
+`fnl_font_notice()` and `fnl_font_licence()`. For a library "every
 copy" means every binary somebody else ships, and a host that cannot get at the
 text cannot satisfy a condition it has inherited.
 
@@ -8607,8 +8907,8 @@ font first.
 
 Protocol stubs are generated from the vendored XML in `protocols/`: xdg-shell,
 xdg-decoration, cursor-shape, viewporter, fractional-scale, pointer-constraints,
-relative-pointer, presentation-time and text-input. No `wayland-protocols`
-package is needed.
+pointer-warp, relative-pointer, presentation-time and text-input. No
+`wayland-protocols` package is needed.
 
 The native Wayland window **cannot be captured** by an ordinary client: GNOME
 answers `org.gnome.Shell.Screenshot` with `AccessDenied`, and X11 grabbers
@@ -8619,13 +8919,15 @@ what the compositor *made of it*. See `tools/drive/README.md`, *Capturing a
 frame* and *Driving a window*.
 
 **GNOME advertises every global the backend binds**, so on this desk the
-branches for a missing one have never run: `create_window()` refuses a
-compositor without `wl_compositor` or `xdg_wm_base` and treats every other
-global as optional, `wl_seat` too (no seat, no input). weston is where they
-run — `wayland-vulkan-bare`, on the bare machine's VT with no panel or shell
-client around it (`tools/drive/bare.c`). The backend says once, at
-open, which optional globals were not bound, and is silent where every one
-was. weston 14.0.2 on the thinkpad leaves four:
+branches for a missing one run only where forced (`FNL_FAULT=no-viewporter`,
+`FNL_NO_INPUT_METHOD=1`): `connect_display()` refuses a compositor without
+`wl_compositor` or `xdg_wm_base`, and every other global is optional, `wl_seat`
+too (no seat, no input). weston is where they run — `wayland-vulkan-bare`, on
+the bare machine's VT with no panel around it (`tools/drive/bare.c`). The
+backend says once, at open, which optional globals were not bound
+(`log_unbound_globals()`, whose list leaves out `wl_seat`, `wl_output` and
+pointer-warp, and text-input where `FNL_NO_INPUT_METHOD` declined it), and is
+silent where every one was. weston 14.0.2 on the thinkpad leaves four:
 
     not bound, so their fallbacks are in use: cursor-shape, xdg-decoration,
     fractional-scale, text-input-v3
@@ -8633,41 +8935,36 @@ was. weston 14.0.2 on the thinkpad leaves four:
 So there the arrow is the compositor's own, decorations are client-side by
 xdg-shell's default rather than by asking, the scale is the outputs'
 integer one, and text is typed through the library's composer. The round
-is 42 checks with none failed and seven not applicable, and 45 with
+then was 42 checks with none failed and seven not applicable, and 45 with
 `--capture` on one output -- 49 across two, below -- where
-`weston-screenshooter` (allowed under `--debug`) shows the titlebar, its
-absence in fullscreen and its return; `asan`, `tsan` and `gc` are 42
+`weston-screenshooter` (allowed under `--debug`) showed the titlebar, its
+absence in fullscreen and its return; `asan`, `tsan` and `gc` were 42
 each, none failed, under the validation layer.
 
 A 1280x720 window does not fit a 1366x768 panel with room around it:
 weston opened it about ninety pixels down, its bottom edge below the
-screen, and the first round's press aimed at the bottom grab ring was
-clamped onto the scene and captured the pointer. The round therefore takes
-the window in as it does on X11, by a harness that finds the window
-without a server to ask (`make_room()`): the pointer, unaccelerated, is
-pushed into the corner of the top-left output, and a point reached from
-there is a known place the echo names in window points. The window is
-moved by its titlebar, taken in by the grab ring's top-left corner to
-1066x514, and centred. It is gripped by the title and not the middle of
-the bar: at 1066 points the middle is the FSAA checkbox, the controls
-being right-aligned and of fixed width, and a press there toggles it and
+screen, and a press aimed at the bottom grab ring was clamped onto the scene and
+captured the pointer. So the harness aims at no place of the screen on weston:
+it steers by the window's own report of the pointer (`env_move_to()`), and drags
+neither the window nor its ring there. Until it did, a round took the window in
+to 1066x514 first (the 1066 x 548 below), by its title and the ring's corner: at
+that width the middle of the bar is one of the controls, which are
+right-aligned and of fixed width, and a press there works the control and
 moves nothing.
 
 **Across two outputs.** weston places each output right of the last, in
 the order it enabled them -- the kernel's connector order -- and nothing
 a client is told says where; its scene graph does, under `--debug`
-(`weston-debug scene-graph`, read by `weston_layout()`): on the thinkpad
-LVDS-1 at 0,0 and HDMI-A-1 at 1366,0. Every output is on, and the round's
-is the one the pointer is parked on before the program starts, since
-weston opens a window on the pointer's output. The corner takes more
-than one push: a motion that would end where no output is leaves the
-pointer on the output it began on, clamped, so from the second output a
-push up and left stops at that output's corner. The harness goes up to
+(`weston-debug scene-graph`): on the thinkpad LVDS-1 at 0,0 and HDMI-A-1 at
+1366,0. Every output is on, and weston opens a window on the pointer's output.
+The corner takes more than one push: a motion that would end where no output is
+leaves the pointer on the output it began on, clamped, so from the second output
+a push up and left stops at that output's corner: the way there is up to
 the shared top edge and then left in steps narrower than any output.
-The move to the other monitor and back then runs as on GNOME: the
-output's name and size follow the window there and back, told by
-`FNL_EVENT_OUTPUT`. 49 checks with `--capture` on the panel, 48 with
-`FNL_DRIVE_BARE_OUTPUT=HDMI-A-1`, none failed either way.
+A move to the other monitor and back ran as on GNOME: the output's name and size
+followed the window there and back, told by `FNL_EVENT_OUTPUT`. 49 checks with
+`--capture` on the panel, 48 with the round on HDMI-A-1, none failed either way.
+The harness reads no scene graph and moves no window between weston's outputs.
 
 **A suspend needs nothing here either, on lavapipe.** `fenestal-pace
 --draw` on weston, started detached as on X11, and the thinkpad put to
@@ -8678,7 +8975,7 @@ the machine does, so the minute itself is not in any window -- and 60 fps
 on either side, with no rebuild, nothing logged, and weston's picture
 after it the window whole. weston restores its outputs and goes on
 sending frame callbacks; the library is told nothing and needs nothing.
-A device that can be lost is still owed.
+On a GPU, which can be lost and was not: *A suspend with a GPU, on aspire*.
 
 **On schenker weston scans the window out, and a client drawing flat out
 waits for it.** `fenestal-pace --draw --no-vsync`, release, 1280x720 on
@@ -8728,7 +9025,7 @@ stepping down from P0 to P5, where the 960M ran at 87%: little work, not
 too much.
 
 **The geometry and the scale ride the present, beside the ack.** Both are
-double-buffered wl_surface state, applied by whichever commit comes next,
+double-buffered state, applied by whichever commit comes next,
 and the next commit is not always this frame's. They were sent at the top
 of the turn, ahead of the acquire and the recording, and the ack only
 before the present; on schenker's Intel GPU under weston 15 a restore
@@ -8739,9 +9036,11 @@ from maximized lost the connection with
 
 -- the restored geometry had reached the commit of a frame still answering
 the maximized configure. lavapipe never drew fast enough to put a commit in
-the gap. `app_surface_sync()` is now called by the renderer immediately
+the gap. So `app_surface_sync()` is called by the renderer immediately
 before the present, after which only that present's commit can carry
-them; three rounds on that device and weston, none failed.
+them -- or, where the frames have a surface of their own (*Moving to another
+GPU*), the window's own commit in the flush behind it; three rounds on that
+device and weston, none failed.
 
 **And the ack goes first when the window leaves for floating.** The same
 error came back on the thinkpad under ThreadSanitizer, lavapipe on two
@@ -8796,27 +9095,30 @@ interface the generated bindings are themselves written against
 (`x11_ext.c`): RandR's `QueryVersion`, `SelectInput`, `GetMonitors`,
 `GetScreenResourcesCurrent` and `GetCrtcInfo`; XKB's `UseExtension`,
 `SelectEvents`, `GetNames` and `PerClientFlags`; SYNC's counter, for
-`_NET_WM_SYNC_REQUEST`; and Present's `QueryVersion` and `SelectInput`,
-with the Generic Event Extension's version its events need.
+`_NET_WM_SYNC_REQUEST`; Present's `QueryVersion` and `SelectInput`,
+with the Generic Event Extension's version its events need; and RENDER's five
+for a caller's image as the cursor (*The pointer as an image*).
 What makes that safe is that every one is *asked* and not assumed — a server
 without the extension answers nothing, a server that dislikes the encoding
 answers an error and no reply, and both come back as a NULL that switches the
 feature off and leaves a documented fallback in place. The worst a mis-encoded
-request can do is cost what it was for: the monitor's name, the keyboard's
-detectable auto-repeat, the manager's wait for a frame, a shown stamp. Two
-ICCCM structures, `WM_NORMAL_HINTS` and `WM_HINTS`, are laid
-out by hand for the same reason, and they are arrays of `CARD32` in the
+request can do is cost what it was for: the monitors, which the whole screen
+then stands in for, their changes or their refresh rates; the keyboard's key
+names, its layout changes or its detectable auto-repeat; the manager's wait for
+a frame; a shown stamp and what waits on one; the caller's picture, where its
+shape is shown instead. Two ICCCM structures, `WM_NORMAL_HINTS` and `WM_HINTS`,
+are laid out by hand for the same reason, and they are arrays of `CARD32` in the
 specification.
 
 *The cursors come from the core cursor font.* Themed X cursors live in Xcursor
 files that `libXcursor` or `xcb-cursor` reads. The shapes this window ever
-shows — the arrow, the eight resize edges and the eight more a caller can ask
-for — are cut from the font the server has carried since 1987, so the pointer
-over an edge or a caller's text field is the right shape in the wrong theme.
-That is the one visible difference from the other backends, and it is what
-bounds `FnlCursor`: see *The pointer's shape*. The font's glyphs are
-fixed-size, so each is rendered, read back and scaled to the size the surface
-scale asks for (*Scale*) rather than staying 16 pixels on a 2x desktop.
+shows, a caller's image aside — the arrow, the eight resize edges and the eight
+more a caller can ask for — are cut from the font the server has carried since
+1987, so the pointer over an edge or a caller's text field is the right shape in
+the wrong theme. That is the one visible difference from the other backends, and
+it is what bounds `FnlCursor`: see *The pointer's shape*. The font's glyphs are
+fixed-size, so off 100% each is rendered, read back and scaled to the size the
+surface scale asks for (*Scale*) rather than staying 16 pixels on a 2x desktop.
 
 **The frame.** `_MOTIF_WM_HINTS` with its decorations field zeroed is the
 borderless-window convention every window manager implements: it predates EWMH,
@@ -8832,17 +9134,17 @@ snap and edge resistance, which is worth having and is not worth reimplementing.
 
 Where there is no EWMH manager at all — `_NET_SUPPORTING_WM_CHECK` unset, which
 is a bare X server — there is nobody to hand it to, and the backend runs the
-move or resize itself, one `ConfigureWindow` per motion event; fullscreen and
-maximize likewise become a rectangle this side computes. Unreachable on any
-desktop worth running this on, and driven on one machine that is nothing else:
-`x11-vulkan-bare` (tools/drive/README.md *And X11 with nobody managing it*), a
-ThinkPad Edge with Debian 13, Xorg 21.1.16 on a 1366x768 panel and lavapipe.
-The round there is 62 checks, none failed: the caption's drag, the
-bottom-right edge, fullscreen and maximize in both orders and back, and the
-keyboard focus, which with nobody to give it is the server's PointerRoot.
-Maximize and fullscreen share one saved rectangle, the window with neither on,
-so the geometry after either changes is whichever is still on and the
-rectangle comes back only when neither is; restored as soon as one went off,
+move or resize itself, a `ConfigureWindow` for a motion event and a size at a
+time (below); fullscreen and maximize likewise become a rectangle this side
+computes. Unreachable on any desktop worth running this on, and driven on one
+machine that is nothing else: `x11-vulkan-bare` (tools/drive/README.md *And X11
+with nobody managing it*), a ThinkPad Edge with Debian 13, Xorg 21.1.16 on a
+1366x768 panel and lavapipe. The round there is 62 checks, none failed: the
+caption's drag, the bottom-right edge, fullscreen and maximize in both orders
+and back, and the keyboard focus, which with nobody to give it is the server's
+PointerRoot. Maximize and fullscreen share one saved rectangle, the window with
+neither on, so the geometry after either changes is whichever is still on and
+the rectangle comes back only when neither is; restored as soon as one went off,
 a maximized window left fullscreen at its restored size. Every edge and
 corner has been dragged there, two steps in and two out: the edges not
 dragged hold, the dragged ones follow the pointer, and the width moves in
@@ -8879,7 +9181,7 @@ xfree86`), twelve keys sent by their xfree86 codes -- Up at 98, Home at 97,
 the right Control, Alt and keypad Enter among them -- were each named right,
 where the subtraction would have named 98 the keypad's divide; switched
 back, the same keys by evdev's codes, likewise. A server without XKB has no
-names and keeps the subtraction.
+names and keeps the subtraction, as does a key no name of which is known.
 
 **A suspend needs nothing here, on lavapipe.** The testbed drawing its moving
 scene, started detached on the thinkpad, and the machine put to sleep for a
@@ -8894,10 +9196,12 @@ detached.
 
 **No invitation to pace on.** There is no `wl_surface.frame` and no waitable
 swapchain object, and FIFO present does not survive a swapchain rebuild, so the
-frame loop spaces its own turns here and on Win32: see *Frame pacing and the
-off-screen skip*, which has what that is worth. The Present extension's
-completions, which the backend selects, encoded by hand, for the shown stamp
-and the sync hold (below), are not taken as one: `invites` is false here.
+frame loop spaces its own turns here, as on every backend but Wayland: see
+*Frame pacing and the off-screen skip*, which has what that is worth. The
+Present extension's completions, which the backend selects, encoded by hand, for
+the shown stamp, the sync hold (below) and the frame loop's own hold
+(`display_waits`, *Benchmarking*), are not taken as one: `invites` is false
+here.
 
 **lavapipe leaks a shared-memory segment per swapchain image, so run it with
 `MESA_VK_WSI_DEBUG=noshm`.** Mesa's software swapchain hands each image to the
@@ -8916,7 +9220,7 @@ in 2019, and it is in Mesa 25.0.7, 25.2, 26.1 and 26.2 alike. Nothing in this
 library can send the detach for it: the segment is the driver's. With `noshm`
 Mesa sends each frame down the socket instead, nothing is attached, the same run
 finishes, and on a panel and a CPU of 2010 it is the cheaper of the two
-everywhere but at rest (see *Frame pacing*). It reaches only Mesa's software
+from 15 sizes a second up (see *Frame pacing*). It reaches only Mesa's software
 path, so setting it where a GPU draws changes nothing. Left to the caller and
 not set here: it is the process's environment, read by whatever else in it loads
 Vulkan.
@@ -9025,15 +9329,16 @@ out of date, at `currentExtent`, the alternative then named; 56 and
 53 holding each size until a frame at the last had been presented, and
 Intel's GPU 59 and 57 so, against 59. Held, then: `size_give()` keeps
 the latest geometry asked for until the frame last presented is at the
-size last given -- the render thread's flush records the extent and wakes
+size last given, to within the pixel a trip through points costs
+(`size_shown()`) -- the render thread's flush records the extent and wakes
 the pump -- or `SIZE_HOLD_S` (0.25) has gone by, for a frame that is not
-owed; a move at the window's own size goes at once. Win32's rule
-(`size_await()`), for the reason it has, and the drawing at the size the
-program was told is kept, which rebuilding at `currentExtent` would not.
-A manager holds the window to its sync request instead
-(`_NET_WM_SYNC_REQUEST`, *X11: xcb, not Xlib*), so it is the unmanaged
-window's alone. In the library, `pace_sweep.c` under bare Xorg, NVIDIA's own driver:
-schenker 51, 60 and 60 fps at 45, 60 and 250 sizes a second, where it
+owed; a move at the window's own size goes at once, unless a size is held, which
+it then goes with. Win32's rule (`size_await()`), for the reason it has, and the
+drawing at the size the program was told is kept, which rebuilding at
+`currentExtent` would not. A manager holds the window to its sync request
+instead (`_NET_WM_SYNC_REQUEST`, *X11: xcb, not Xlib*), so it is the unmanaged
+window's alone. In the library, `pace_sweep.c` under bare Xorg, NVIDIA's own
+driver: schenker 51, 60 and 60 fps at 45, 60 and 250 sizes a second, where it
 was 49, 37 and 0; aspire 53, 56 and 60, where 33, 11 and 20; the border
 row 58 and 49, where 41 and 32. Intel's GPU there is 60 at each rate and
 59 and 57 in the border row, as before. `x11-vulkan-bare` passes the round on
@@ -9062,12 +9367,12 @@ milliseconds of it.
 **And the render scale does not pay there.** The scene pinned at 640x480 in
 that window and stretched back over it, a third of the pixels, drew 40 fps
 against 37 native before the shader change and 45 against 56 after:
-`blit.frag` is one fetch, but lavapipe decodes four `_SRGB` texels for each
-bilinear tap and encodes the result, at every window pixel, and that costs
-more than the scene it saves. The stretch alone, 640x480 onto 1280x720 on
-four threads, the median of 60 submit-and-waits in a program of its own
-(`tools/probe/stretch.c`):
-15.8 ms drawn as `blit.frag` draws it, 15.4 ms as `vkCmdBlitImage` with
+`blit.frag` was one fetch then, but lavapipe decodes four `_SRGB` texels for
+each bilinear tap and encodes the result, at every window pixel, and that costs
+more than the scene it saves; the cubic's nine fetches (*Render scale*) are not
+measured there. The stretch alone, 640x480 onto 1280x720 on four threads, the
+median of 60 submit-and-waits in a program of its own (`tools/probe/stretch.c`):
+15.8 ms drawn with that one fetch, 15.4 ms as `vkCmdBlitImage` with
 `VK_FILTER_LINEAR`, and 7.1 and 6.2 ms in `_UNORM`; a clear of the same
 image is 0.6 ms. So the blit is lavapipe's draw by another name, and the
 cost is the sRGB conversion, half of it. Filtering the encoded values would
@@ -9080,28 +9385,37 @@ known is sent before the first reply to any of them is taken, since a reply
 taken early is a round trip of its own, and the calls are split into ask/take
 pairs to make that possible (`x11_ext_ask()` / `x11_ext_take()`,
 `x11_keymap_ask()` / `x11_keymap_take()`, `x11_work_area_ask()` /
-`x11_work_area_take()`). One wave is the atoms and the two extensions' data;
-one is every XKB and RandR request, the root's properties and the keyboard
-mapping together; and the third is the monitors' names, which are atoms that
-cannot be asked for until the monitor list has arrived. Two things are shaped
-by it: RandR's events are selected on the root window, which is known before
-there is a window of this client's, and `_NET_WORKAREA` is read for a fixed
-number of desktops, so its length does not have to be asked first.
+`x11_work_area_take()`). One wave is the atoms, the extensions' data and the
+longest request the server takes; one is every XKB and RandR request, the root's
+properties and the keyboard mapping together; and the third is the monitors'
+names, which are atoms that cannot be asked for until the monitor list has
+arrived. Two things are shaped by it: RandR's events are selected on the root
+window, which is known before there is a window of this client's, and
+`_NET_WORKAREA` is read for a fixed number of desktops, so its length does not
+have to be asked first. That is at 100%, where the arrow is the font's own glyph
+and costs no wait (`cursor_load()`); at another scale it is cut from the font as
+the window is made, three more: the font's cell, the glyphs read back, and the
+cursor confirmed (`cursor_scaled()`). The three end at the map: the two
+connections' own setup, the wait for the map and the `_NET_WM_STATE` read after
+it (`wait_for_map()`) are beside them, and the monitors' refresh rates are read
+on the pump's turn.
 
 **The pump spends once a turn what events ask for many times.** A RandR
 notification or a `_NET_WORKAREA` change only marks the monitor list or the
 work area stale (`outputs_stale`, `work_area_stale`); the pump re-reads once at
 the end of its turn, however many events asked. Each re-read is a blocking
 round trip on the thread that pumps input, and a monitor change arrives as a
-burst. `Xft.dpi` is likewise kept as it changes, so `update_scale` resolves
-from the cached figure and asks the server nothing.
+burst. `Xft.dpi` is likewise read once, at the end of the turn that saw it
+change (`scale_stale`), so `update_scale` resolves from the cached figure and
+asks the server nothing.
 
 **The pump flushes; handlers do not.** Every request made on the pump's thread
 is queued and goes out before the wait and at the end of the turn, which is
-one write per turn rather than one per handler. Two sites flush for
-themselves, and each says why: `recentre_pointer()`, whose warp cannot sit
-behind a burst of motion (see *Pointer capture*), and `update_scale`, which
-`fnl_init()` calls ahead of the first pump turn.
+one write per turn rather than one per handler. Opening and closing a window
+aside, three sites flush for themselves: `recentre_pointer()`, whose warp cannot
+sit behind a burst of motion (see *Pointer capture*), `update_scale`, which
+`fnl_init()` calls ahead of the first pump turn, and the MCP port's warp of the
+real pointer (`x11_pointer_warp()`, under `FNL_MCP_WARP=1`).
 
 **And a manager waits for the frame at a new size: `_NET_WM_SYNC_REQUEST`.**
 Without it mutter shows a new size at once with whatever the window last
@@ -9113,10 +9427,10 @@ hand; SyncInitialize's reply discarded unwaited, and the counter confirmed
 by a SyncQueryCounter taken behind the monitors' names, so one the server
 refused is never advertised). A request's value rides
 the configure handshake the core already has for Wayland: published as the
-size's serial once the ConfigureNotify after the request has come, or 50 ms
-after it where none does (`SYNC_CONFIGURE_WAIT`: a size the window already
-has), so a frame at the old size cannot answer it -- and on every publish
-from then until the counter has reached it, since a publish without a
+size's serial once a ConfigureNotify that changes the size has come, or 50 ms
+after the request where none does (`SYNC_CONFIGURE_WAIT`: a size the window
+already has), so a frame at the old size cannot answer it -- and on every
+publish from then until the counter has reached it, since a publish without a
 serial clears a pending one -- so the loop draws that size even at rest; acked
 by the frame that answers it, which clears the pending serial as Win32's and
 Wayland's acks do; and the counter set by the flush after that frame's present,
@@ -9131,19 +9445,21 @@ and under ThreadSanitizer the drags lost the window in two rounds of three.
 hands every present to a thread of its own ("WSI swapchain queue",
 `x11_manage_present_queue()` in 26.0.8's `wsi_common_x11.c`), so
 `vkQueuePresentKHR` returns before the server has the frame and a counter set
-after it still reached mutter first; So the frame that acks a configure waits to
+after it still reached mutter first. So the frame that acks a configure waits to
 be shown (`VK_KHR_present_wait`, every present carrying a `VK_KHR_present_id`)
 before the flush, bounded at 34 ms, where the backend says the ack needs it
 (`FnlBackendVtbl::ack_when_shown`: X11's, and Win32's, whose `size_await()` is
-the same wait for the same reason). The instance is 1.0, where those features
-are asked through `VK_KHR_get_physical_device_properties2`, enabled where the
-loader lists it; without both, nothing waits. Measured in a round: 41 sync
+the same wait for the same reason). The instance may be a 1.0 one, the loader
+having no more, so the features are asked through
+`VK_KHR_get_physical_device_properties2`, enabled where the
+loader lists it; without both, the renderer waits for nothing, and the backend's
+own hold (below) is what there is. Measured in a round: 41 sync
 requests, 707 waits that saw their frame shown -- median 6.6 ms, 90th percentile
 15.6, longest 31.6 -- and two that answered `VK_ERROR_DEVICE_LOST` on a
 swapchain being replaced, which the next frame is not; the result is not read,
-and the counter goes then. Both X11 builds pass the round under the validation
-layer with sync and best-practice checks, and under ThreadSanitizer three rounds
-of three.
+and the counter goes then. Both X11 builds of the time passed the round under
+the validation layer with sync and best-practice checks, and under
+ThreadSanitizer three rounds of three.
 
 **And the wait is a thread's, not the loop's.** Made on the render
 thread, it held the loop until the frame was shown, which comes back some
@@ -9172,13 +9488,12 @@ ThreadSanitizer with a clean log, and both bare machines' Xorg do. The
 validation layer, whose thread-safety check names two threads in one
 swapchain's call, said nothing through the `asan` and `tsan` rounds of
 `x11-vulkan` and `wayland-vulkan` (2026-11-28, the layer proved mapped).
-These border figures are `pace_sweep.c`'s old count; counted over the press
-(`frames_between()`, 2026-10-31, two sweeps) `x11-vulkan` draws 52 to 57
-fps through the drag.
+These border figures are the pacing sweep's old count; counted over the press
+(2026-10-31, two sweeps) `x11-vulkan` draws 52 to 57 fps through the drag.
 Counted again at `7f03aca` (2026-11-28, `pace_sweep.c --border`, vsync on by
 `FNL_VSYNC=1`): `x11-vulkan` 59 -- the gap is gone; with vsync off, as it
-now is, 107.
-Direct3D 12's wait is made the same way (*Measured on Windows itself*).
+now is, 107. Direct3D 12's wait is made the same way (*Measured on Windows
+itself*).
 
 **And where the renderer holds no ack, the backend holds it until Present says
 the frame was shown.** Vulkan without `present_wait` has no shown waiter
@@ -9190,35 +9505,40 @@ the present just made until Present's CompleteNotify for that present's index
 (`x11_sync_answered()`, from `x11_present_event()` on the main thread), bounded
 at 100 ms (`SYNC_SHOWN_WAIT`) by the pump's timeout -- 34 ms, Vulkan's bound,
 was measured too tight for this path: of 145 completions the median was 16.4 ms
-and the worst 49.6, 2.8% past it; a cancelled present lets it go at once, and a
-new sync request supersedes a kept one. Only once the window has had one
+and the worst 49.6, 2.8% past it; a cancelled present lets it go at once, and
+the next ack supersedes a kept one. Only once the window has had one
 completion (`present_live`): Mesa's software WSI under `noshm` presents by
 PutImage and answers none, and a wait that runs out turns the hold off for the
-window, with one line. `x11-sync-at-swap` (a Debug tree's fault site) releases
-at the flush as before. It runs out in `x11-vulkan`'s stress round (2026-11-02,
-release and `gc` alike): once, at the first press of the border drag after the
-window has been sized by other means, the frame there 40 to 53 ms; and never in
-two `pace_sweep.c --border` sweeps beside it, 1,390 sizes at 60 fps. Not matched to
-the wrong frame, not late: completions are taken in order, and
-`FNL_X11_PRESENT_LOG=1` (a line for each frame pushed, answered or taken back,
-and each kept value) shows the queue holding about five frames that are never
-answered once the first swapchains have been made again -- the presenter's
-serial starting over at 1 each time -- so that every completion after is taken
-for a frame some five presents older: 19.8 ms after its push at the median
-before those rebuilds, 180 to 230 ms after (2026-11-02, the stress round, 1,818
-completions). The kept value's frame is then answered five presents late and the
-100 ms runs out; the shown stamps (`fnl_frame_shown()`) and
-`app_frame_answered()` read the same queue. The steady border drags resize in
-place and make no new swapchain, which is why they never run out. So a
-completion is matched by its serial: Mesa's X11 WSI numbers each swapchain's
-presents from 1, the backend numbers its queued frames the same way, restarting
-where the renderer says a chain began (`App::present_chain`, bumped at each
-swapchain made and at a move to another renderer, whose presents start at 1
-again), and a completion is the oldest queued frame of its number, the frames
-queued ahead of it dropped as never sent; a presenter whose serial matches none
-is taken in order as before. The same round with it (2026-11-02): no wait run
-out, 106 checks and none failed; of 2,926 completions the medians 14 to 33 ms
-after the push, the queue empty or one deep, and 8 frames dropped, at 7
+window until a completion comes again, with one line. `x11-sync-at-swap` (a
+Debug tree's fault site) releases at the flush as before. It ran out in
+`x11-vulkan`'s stress round (2026-11-02, release and `gc` alike): once, at the
+first press of the border drag after the window has been sized by other means,
+the frame there 40 to 53 ms; and never in two `pace_sweep.c --border` sweeps
+beside it, 1,390 sizes at 60 fps. Not matched to the wrong frame, not late:
+completions were taken in order, and `FNL_X11_PRESENT_LOG=1` (a line for each
+frame pushed, answered or taken back, and each kept value) showed the queue
+holding about five frames that were never answered once the first swapchains had
+been made again -- the presenter's serial starting over at 1 each time -- so
+that every completion after was taken for a frame some five presents older: 19.8
+ms after its push at the median before those rebuilds, 180 to 230 ms after
+(2026-11-02, the stress round, 1,818 completions). The kept value's frame was
+then answered five presents late and the 100 ms ran out; the shown stamps
+(`fnl_frame_shown()`) and `app_frame_answered()` read the same queue. The steady
+border drags resize in place and make no new swapchain, which is why they never
+ran out. So a completion is matched by its serial: Mesa's X11 WSI numbers each
+swapchain's presents from 1, the backend numbers its queued frames the same way,
+restarting where the renderer says a chain began (`App::present_chain`, bumped
+at each swapchain made and at a move to another renderer, whose presents start
+at 1 again), where the frames still queued for the chain before are let go too,
+their numbers being the new one's and Mesa dropping with a swapchain the
+presents it has not sent (a value kept for one goes out then); and a completion
+is the oldest queued frame of its number, the frames queued ahead of it dropped
+as never sent. A presenter whose serials match none is taken in order as before;
+once one has matched, a serial that matches none is a refused present's, or one
+the chain before had sent, and is no queued frame's (`present_by_serial`,
+cleared at a move to another renderer). The same round with it (2026-11-02): no
+wait run out, 106 checks and none failed; of 2,926 completions the medians 14 to
+33 ms after the push, the queue empty or one deep, and 8 frames dropped, at 7
 swapchains made again. Read back as a caller reads them (`fenestal-dev pace`'s
 `pace: shown` line, each `fnl_frame_shown()` stamp joined with its
 `fnl_frame_samples()` row; 2026-11-02, this desk): `x11-vulkan` at 15 sizes a
@@ -9229,22 +9549,22 @@ Before the refresh was stamped, a frame at 15 sizes a second was stamped almost
 never, 3 of 544, its match exact all the same: XWayland completes each flip 1 to
 2 ms after the present with a stamp from the refresh before it. With vsync on
 such a frame goes up at the first refresh after its present, so
-`x11_present_event()` stamps it there -- the period the server's own counter
-gives between two completions (held to 10 to 500 Hz), or the output's mode where
-none has -- and with vsync off, where it tears on at once, still stamps nothing.
-Measured again: `x11-vulkan` 576 of 577 at 15 and 718 of 718 at 60, 21.1 and
-13.2 ms. On the bare machines' Xorg, at 15 and 60 sizes a second (2026-11-02):
-Vulkan on the thinkpad 552 of 553 and 706 of 724, 17.4 and 16.2 ms; on aspire's
-NVIDIA GPU 539 of 539 and 704 of 706, 6.2 and 19.1; on the Pi 559 of 559 and 630
-of 720, 19.1 and 22.9. NVIDIA's presenter numbers each swapchain's presents from
-1 as Mesa's does: 828 completions matched by serial, none dropped. A stamp
-before its frame's latch, seen in 4 runs of 9 on aspire at 60 (7.1 to 10.9 ms
-before), was a frame NVIDIA showed whose present it called out of date: the
-completion came on the main thread before `vkQueuePresentKHR` returned, the
-frame was taken back as never presented, and the next frame drew under its index
-and was stamped a second time, the first stamp then joined with the later frame.
-Now the backend's `frame_cancel()` sees the present answered already and says so
-(`App::present_answered_anyway`), and the renderer, through
+`x11_present_event()` stamps it there -- the period the server's
+own counter gives between two completions (held to 10 to 500 Hz), or the
+output's mode where none has -- and with vsync off, where it tears on at once,
+still stamps nothing. Measured again: `x11-vulkan` 576 of 577 at 15 and 718 of
+718 at 60, 21.1 and 13.2 ms. On the bare machines' Xorg, at 15 and 60 sizes a
+second (2026-11-02): Vulkan on the thinkpad 552 of 553 and 706 of 724, 17.4 and
+16.2 ms; on aspire's NVIDIA GPU 539 of 539 and 704 of 706, 6.2 and 19.1; on the
+Pi 559 of 559 and 630 of 720, 19.1 and 22.9. NVIDIA's presenter numbers each
+swapchain's presents from 1 as Mesa's does: 828 completions matched by serial,
+none dropped. A stamp before its frame's latch, seen in 4 runs of 9 on aspire at
+60 (7.1 to 10.9 ms before), was a frame NVIDIA showed whose present it called
+out of date: the completion came on the main thread before `vkQueuePresentKHR`
+returned, the frame was taken back as never presented, and the next frame drew
+under its index and was stamped a second time, the first stamp then joined with
+the later frame. Now the backend's `frame_cancel()` sees the present answered
+already and says so (`App::present_answered_anyway`), and the renderer, through
 `app_frame_take_back()`, counts it as presented; and a frame's row
 (`fnl_frame_samples()`) takes the presents before it for its index and is
 presented where that count moved, so a refused one is drawn and not shown under
@@ -9260,16 +9580,17 @@ present in three runs at 15 and 60 sizes a second, every frame presented and
 stamped once.
 
 The rebuild column of `--frame-times` at 60 sizes a second is 3.1-3.4 ms
-on `x11-vulkan` and 0.7-0.8 on `wayland-vulkan`. A Vulkan resize makes a
-swapchain, which on X11 is *Frame pacing*'s 3.6 ms inside
-`vkCreateSwapchainKHR` -- the server's side of new images, and two new WSI
-threads in place of the old (`WSI swapchain q` and `e`, which a per-thread
-count sees come and go). On Wayland the swapchain is cheap.
+on `x11-vulkan` and 0.7-0.8 on `wayland-vulkan`. A Vulkan resize not made in
+place (*A swapchain larger than the window*) makes a swapchain, which on X11 is
+*Frame pacing*'s 3.6 ms inside `vkCreateSwapchainKHR` -- the server's side of
+new images, and two new WSI threads in place of the old (`WSI swapchain q` and
+`e`, which a per-thread count sees come and go). On Wayland the swapchain is
+cheap.
 
 ### KMS: no window server
 
-The fourth backend is none: a Linux console, where the program opens the
-display's DRM node itself and takes one output whole. It is what an X server
+One backend is none: a console, Linux's or FreeBSD's, where the program opens
+the display's DRM node itself and takes one output whole. It is what an X server
 with no window manager leaves out once more — the server — and it is the one
 backend that runs where there is nothing to run under.
 
@@ -9293,15 +9614,16 @@ every one, largest first and of a size the fastest first, but two a list
 would name alike -- one size, one refresh to the hundredth -- once, and
 interlaced and doubled modes not at all, past 32 the smallest going but
 never the preferred. The window opens at the preferred mode of
-`FNL_KMS_OUTPUT`'s output, else the panel's, else the first; an interlaced
-preferred mode gives way to a progressive one of its size. A window server
+`FNL_KMS_OUTPUT`'s output (a name no card has refuses the open), else the
+panel's, else the first; an interlaced preferred mode gives way to a
+progressive one of its size where there is one. A window server
 sizes a window by points; here a mode is chosen by value, refresh and all,
 so the public calls are their own and not `fnl_request_size_pt()`, which
 does nothing on KMS as it does nothing on any maximized window:
 `fnl_mode_count()`, `fnl_mode_get()`, `fnl_mode_current()` and
 `fnl_request_mode()` for the output the window is on,
 `fnl_output_count()`, `fnl_output_name_at()` and `fnl_request_output()`
-for which (1.1; elsewhere the mode list is empty and the outputs are the
+for which (elsewhere the mode list is empty and the outputs are the
 window server's monitors, *The titlebar controls*). They name a mode by
 value and an output by name, so a request
 still means what it meant after the list changed. The titlebar's lists are
@@ -9328,20 +9650,21 @@ and without the reset's pause), device and the caller's `on_gpu_lost` and
 format; another output is its display acquired in place of the one held, on the
 same device (`take_display()`), the old released first. The copy path's headless
 surface takes any extent: the swapchain follows the size as on a resize, and the
-next frame frees the dumb buffers, makes them at the new size and sets the mode
-on the new connector. A pick leaves the scene's pin alone: it is the scene's
-size, not the output's. So the titlebar has no `Fs Upsample` box here
-(`ctl_check_shown()`) -- with no size list setting the pin it could only hold
-the scene at the size already in force -- and `fnl_set_scene_size_px()` is how a
-program pins one.
+next frame makes dumb buffers of the new size, sets the mode
+on the new connector and lets the old pair go. A pick leaves the scene's pin
+alone: it is the scene's size, not the output's. So the titlebar has no `Fs
+Upsample` box here (`ctl_check_shown()`) -- with no size list setting the pin it
+could only hold the scene at the size already in force -- and
+`fnl_set_scene_size_px()` is how a program pins one.
 
 An output the window leaves goes dark, so the monitor says it has no
 picture rather than holding the last frame (`kms_output_off()`). On the
-copy path its CRTC is switched off (`SETCRTC` with no framebuffer), which
-also frees it for the next. On the display path the connector's DPMS
-property is set off instead, which leaves the connector bound to its CRTC:
-Mesa takes a connector's bound CRTC when it lights it again but keeps the
-primary plane it chose the first time (`wsi_display_select_plane()`
+copy path its CRTC is switched off -- by the atomic commit, or by `SETCRTC`
+with no framebuffer -- which also frees it for the next, unless another
+window's frame is on it by then (`scan_shows_ours()`). On the display path the
+connector's DPMS property is set off instead, which leaves the connector bound
+to its CRTC: Mesa takes a connector's bound CRTC when it lights it again but
+keeps the primary plane it chose the first time (`wsi_display_select_plane()`
 returns the cached one whatever the CRTC), so a connector unbound by
 `SETCRTC` got the first free CRTC beside its old one's plane, and the
 kernel refused every swapchain after ("Invalid CRTC for plane", then
@@ -9351,27 +9674,29 @@ it. Which CRTC drives an output is asked of the
 kernel at the time (`connector_live_crtc()`), not read from the open's
 guess, and the copy path's mode set chooses on the same terms under a host
 lock (`scan_crtc_pick()`): what drives the connector now, else a CRTC the
-kernel shows unlit and no other output is driven by -- and a CRTC other
-than the one set still scanning out the retired pair is darkened before the
-pair is released (`scan_dark_elsewhere()`), so two CRTCs never end up lit
-with one frame: with only one output lit at open both guess the same CRTC, and
-Vulkan's driver picks its own for a display it sets -- on schenker, HDMI
-came back on pipe A after the panel had held it, with B free. The cursor
-follows the same answer: after a switch the pump looks for the new
-output's CRTC every 50 ms until the kernel names one (`cursor_recheck()`),
-since the mode set is the render thread's and a pointer nobody moves would
-leave the cursor on the guess. The other outputs keep what the console put
-on them until the window has been there.
+connector reaches that the kernel shows unlit and no other output is driven by,
+else the open's guess where no other output has it -- and a CRTC other
+than the one set still scanning out the window's pair, or the one it retires,
+is darkened before a pair is released (`scan_dark_elsewhere()`), so two CRTCs
+never end up lit with one frame: with only one output lit at open both guess the
+same CRTC, and Vulkan's driver picks its own for a display it sets -- on
+schenker, HDMI came back on pipe A after the panel had held it, with B free. The
+cursor follows the same answer: after a switch the pump looks for the new
+output's CRTC every 50 ms, for 5 s, until the kernel names one
+(`cursor_recheck()`), since the mode set is the render thread's and a pointer
+nobody moves would leave the cursor on the guess. The other outputs keep what
+the console put on them until the window has been there.
 
 A selection that will not show is gone back from. On the copy path that is
-the `SETCRTC` failing, or the new size's dumb buffers not to be had; on
-the display path, a surface made again twice running for the same
-selection with no present since -- the swapchain lost its surface before a
-frame was out, twice, since once is what schenker's HDMI output does at
-the first present after it is lit -- a mode Vulkan does not list, or an
-output whose display the device will not take. A display mode the kernel
-will not show is refused before any of that: Mesa test-commits each image
-of a display swapchain as it makes it, so `vkCreateSwapchainKHR` answers
+the mode set failing (a CRTC busy, `EBUSY`, is a frame dropped and not a
+refusal), or the new size's dumb buffers not to be had; on the display path, a
+surface made again twice running for the same selection with no present since --
+the swapchain lost its surface before a frame was out, twice, since once is what
+schenker's HDMI output does at the first present after it is lit -- a mode
+Vulkan does not list, or an output whose display the device will not take. A
+display mode the kernel will not show is refused before any of that: Mesa
+test-commits each image of a display swapchain as it makes it, so
+`vkCreateSwapchainKHR` answers
 `VK_ERROR_INITIALIZATION_FAILED` and a present never comes. On a
 selection that is not the last to have shown, `create_swapchain()` reads
 that as the surface lost (`RendererState::swapchain_refusal_lost`, set by the
@@ -9382,7 +9707,7 @@ plain retry, since there is nothing to go back to. The render thread marks the
 mode, or the whole output, refused, makes the last selection that showed
 instead, and wakes the pump, which adopts that one, warns once and
 publishes it; a refused mode or output leaves its list and is not chosen
-again for the program's life. `FNL_FAULT=kms-mode-refused` forces it,
+again for the window's life. `FNL_FAULT=kms-mode-refused` forces it,
 and `kms-swapchain-refused` the swapchain's refusal: on schenker's HDMI
 output (2026-10-18, `asan`), a mode and then the panel, each refused
 twice and given up, the window back at 3840x2160 on HDMI.
@@ -9390,10 +9715,11 @@ twice and given up, the window back at 3840x2160 on HDMI.
 **Monitors come and go.** The kernel says a connector changed with a
 uevent, `HOTPLUG=1` from the card's DRM device, on the netlink group udev
 itself reads; the pump reads it there, which needs no library, and reads
-the card's connectors again (`outputs_rescan()`). An output whose monitor
-went is marked gone (`outputs_gone`) and leaves both lists -- so is one
-whose connector the card no longer lists, as a DisplayPort MST sink's goes
-with its monitor, while one the kernel will not read is left as it was,
+the card's connectors again (`outputs_rescan()`); FreeBSD has no such socket,
+and there they are read again every two seconds (`KMS_RESCAN_S`). An output
+whose monitor went is marked gone (`outputs_gone`) and leaves both lists -- so
+is one whose connector the card no longer lists, as a DisplayPort MST sink's
+goes with its monitor, while one the kernel will not read is left as it was,
 since a failed read is not an unplug, and a uevent lost to an overrun
 (`ENOBUFS`) is taken for one of ours; one that came
 is its old slot live again where it is the same connector with the same
@@ -9412,7 +9738,7 @@ afresh (`scan_resets`).
 output went is not an unplug yet: the output is *away* (`outputs_away`),
 still listed, the window still drawing there if it was, and gone only
 once it has been away `KMS_AWAY_S`, 5 s, or `KMS_AWAY_LIT_S`, 2.5 s, if
-the window was on it. Back within that with the modes it had, it is the
+a window was on it. Back within that with the modes it had, it is the
 output it was and nothing is said beyond one line the first time; the
 window's own is set again, as one back from gone is. A move asked for
 while an output is away is owed (`away_owed`) and made when it is back,
@@ -9454,7 +9780,7 @@ the one line said for the iiyama waking after the GPU sections.
 
 Driven (2026-10-18) on schenker by root writing `off` and `detect` to a
 connector's `status` in sysfs, which sends the uevent a cable does
-(`force_output()`, the round's `forced-hotplug`): the window's output
+(`env_force_output()`, the round's `forced-hotplug`): the window's output
 unplugged and it moves to the other, plugged back and it is listed again
 as the one it was without the window moving, the other unplugged and it
 comes home. The four rounds -- anv on the panel and on HDMI, NVK's copy
@@ -9485,10 +9811,10 @@ state, another connector's probe -- and a probe that watched for a few
 seconds after it took one of those for the force's answer: on schenker's
 i915 (2026-11-24) the section ran on a stray event, the window moved on
 that event's rescan, and two checks the force never caused failed. So the
-probe counts only an event whose kernel stamp falls between the write and
-1.5 s after it, both read off `/proc/uptime`'s clock, and a forced status
-that sends nothing sends nothing. Measured there the same day: eDP-1
-written `off` and `detect` sent no drm event in 26 s, and HDMI-A-1 no
+probe counts only an event whose kernel stamp falls between the write (0.3 s of
+slack before it) and 1.5 s after it, both read off `/proc/uptime`'s clock, and a
+forced status that sends nothing is heard as nothing. Measured there the same
+day: eDP-1 written `off` and `detect` sent no drm event in 26 s, and HDMI-A-1 no
 event in four writes of five, the one 5 ms after its write.
 
 Driven (2026-10-18) through the titlebar's lists by uinput, at `release`
@@ -9570,9 +9896,8 @@ backend's where none can.** Three ways were open; one was rejected, and
 the other two are tried in turn:
 
 * *The driver's own list* (`vkGetPhysicalDeviceDisplayPropertiesKHR`),
-  rejected. A
-  driver that offers `VK_KHR_display` opens the primary node for itself,
-  and it can set a mode only as master; a program running as a user gets
+  rejected. A driver that offers `VK_KHR_display` opens the primary node for
+  itself, and it can set a mode only as master; a program running as a user gets
   master only by being the first to open the node, and the backend has
   to open it first to read the mode the window is. Two opens, one master.
 * *`VK_EXT_acquire_drm_display`*, first. The backend opens the node first
@@ -9592,14 +9917,16 @@ the other two are tried in turn:
   hazard. A flip of the backend's still queued
   when the copy is lent -- the copy path's last, whose event
   is read only at the next frame without vsync -- is read by Mesa as one
-  of its own images and its `user_data` -- the window's address, where the
-  driver's is an image's -- dereferenced
+  of its own images and its `user_data` -- then the window's address, today a
+  token, where the driver's is an image's -- dereferenced
   (`wsi_display_page_flip_handler2`, Mesa 26.0.8: a segfault in RADV at
   `image->chain` on this desktop's console, at the move back to the
   display path); and the driver's last flip, in flight when the display was
-  released and the thread stopped, would count as the backend's first,
-  and the flip after it find the CRTC busy and the copy path refused for
-  good. So the backend waits its pending flip out and empties the queue
+  released and the thread stopped, counted as the backend's first,
+  and the flip after it found the CRTC busy and the copy path was refused for
+  good. A completion is now matched by its flip's token (`flip_complete()`) and
+  a busy CRTC is a frame dropped, so the second is closed twice over; for the
+  first, the backend waits its pending flip out and empties the queue
   before the descriptor can be lent (`present_window_renew`,
   `FLIP_DRAIN_MS`), and empties it again after each mode set, which the
   kernel completes only once every flip before it has
@@ -9607,15 +9934,16 @@ the other two are tried in turn:
   a queue of its own and close the sharing for good; the `dup` stays
   because a lease names the CRTC and the plane before the driver chooses
   them, one lease per output the display moves to, for a hazard two
-  drains close. `vkGetDrmDisplayEXT` names the display by the
-  connector the backend chose, a hardware device is asked before a CPU
+  drains close. The display is for a window alone: a host with a second draws by
+  the copy path (*A second window*). `vkGetDrmDisplayEXT` names the display by
+  the connector the backend chose, a hardware device is asked before a CPU
   one (a software device takes any descriptor it is lent), and the
   device that took it is the only one `pick_device()` may choose
   (`RendererState::surface_phys`). The mode is the one of that size with the
   nearest refresh, the plane one that can show the display and shows no other,
   and `vkReleaseDisplayEXT` hands it back before the instance goes. The display
   swapchain flips on vblank under FIFO, so the present is the throttle and
-  `invites` is false, as on X11 and Win32.
+  `invites` is false, as everywhere but on Wayland.
 * *A CPU copy into dumb buffers*, where no device will take the display.
   Feared as a second present path through the renderer seam, which every rule
   of *The frame* would have to hold for twice, and built without one: the
@@ -9632,21 +9960,23 @@ the other two are tried in turn:
   (`DRM_MODE_PAGE_FLIP_ASYNC`), out at once and tearing as IMMEDIATE does,
   and a frame that still finds the last flip pending is dropped, as a
   mailbox replaces one (*Vsync off is FIFO on the display path*, below,
-  has the driver's refusal and the fallback). Its buffers are
+  has the driver's refusal and the fallback). The readback's buffers are
   device-scoped and sized for the largest extent yet, for the per-image instance
   buffers' reason. The bridge's extensions are optional for this: it asks for
   the display set and the headless one together, and takes whichever way the
-  loader and the devices allow, saying which at open.
+  loader and the devices allow, saying at open where it is the copy. A device
+  that presents to no headless surface either copies from images of the
+  renderer's own (*Moving to another GPU*).
 
 **PQ is the copy path's, and the output is told what it shows.** An HDR ask
-takes the copy path whatever device would have taken the display: the colour
-statement is the connector's, and a display surface hands the frames to the
-driver, where none of it reaches the kernel. The backend answers whether the
-output can take it — `VkBridge::display_hdr` is `kms_display_hdr()`, which
-`hdr_available()` asks before it lets a surfaceless window present PQ, and
-`surface_kms.c` sets `present_copy` before the display is acquired. The
-answer is yes only where the EDID's CTA-861 extension carries the HDR static
-metadata block with ST 2084 among its EOTFs, and the connector has
+on an output that can show it takes the copy path whatever device would have
+taken the display: the colour statement is the connector's, and a display
+surface hands the frames to the driver, where none of it reaches the kernel. The
+backend answers whether the output can take it — `VkBridge::display_hdr` is
+`kms_display_hdr()`, which `hdr_available()` asks before it lets a surfaceless
+window present PQ, and `surface_kms.c` sets `present_copy` before the display is
+acquired. The answer is yes only where the EDID's CTA-861 extension carries the
+HDR static metadata block with ST 2084 among its EOTFs, and the connector has
 `HDR_OUTPUT_METADATA` (`output_hdr_probe()`, the EDID read from the
 connector's `EDID` property blob). The frames then go into images of the
 renderer's own — a headless surface lists the driver's formats, and none of
@@ -9665,27 +9995,30 @@ BT.2020 RGB, and an `HDR_OUTPUT_METADATA` blob of static metadata type 1 —
 EOTF ST 2084, BT.2020's primaries and D65, the peak its EDID names (else a
 1000-nit master) and a 0.0001 cd/m² minimum; an 8-bit pair takes the
 metadata and the colorspace back (`scan_hdr_apply()`, `scan_hdr_clear()`).
-The peak is published with the window, before any renderer settles, so a
+The peak is published with the window, before any renderer settles, and again
+wherever its mode or output changes (`publish_mode()`), so a
 scene tone-maps to the panel rather than to the 1000-nit default.
 
 **The commits are atomic where the card has them.** `kms_atomic_enable()`
 sets `DRM_CLIENT_CAP_ATOMIC` on the card's descriptor at open and reads each
 CRTC's primary plane and the property ids a commit names by name
-(`kms_atomic.c`). A mode set is then one `DRM_IOCTL_MODE_ATOMIC` naming the
+(`kms_atomic.c`). A mode set is then one `DRM_IOCTL_MODE_ATOMIC`, asked first
+with `TEST_ONLY` so that a refusal comes before the screen changes, naming the
 CRTC's `ACTIVE` and `MODE_ID` (a blob, freed once the commit has issued), the
 connector's `CRTC_ID` and the plane's `CRTC_ID`, `FB_ID`, `SRC_*` and
-`CRTC_*`; a page flip moves the plane's `FB_ID` alone. The output a window
-leaves is unbound and switched off in one commit, and the console's return at
-close is that same set. A driver with no atomic -- nouveau without
-`nouveau.atomic=1` -- is found at open and keeps every legacy `SETCRTC` and
-`PAGE_FLIP` this section describes, and a mode set the atomic commit refuses
-is tried once more by the legacy call before it is taken as refused.
+`CRTC_*`; a page flip names the plane's `CRTC_ID` and `FB_ID` and moves the
+second alone. The output a window leaves is unbound and switched off in one
+commit, and the console's return at close is that same set. A driver with no
+atomic -- nouveau without `nouveau.atomic=1` -- is found at open and keeps every
+legacy `SETCRTC` and `PAGE_FLIP` this section describes, and a mode set or a
+flip the atomic commit refuses is tried once more by the legacy call before it
+is taken as refused.
 
-One call stays legacy. The display path darkens an output by setting the
-connector's DPMS off, which keeps the connector bound to its CRTC, because
+The connector's other properties stay legacy sets: the PQ statement's three
+(`scan_hdr_apply()`), and the display path's darkening of an output by setting
+the connector's DPMS off, which keeps the connector bound to its CRTC, because
 Mesa takes a bound connector's CRTC and the primary plane it chose first
-(`kms_output_off()`); atomic cannot leave a connector bound to an inactive
-CRTC, so that one remains a property set.
+(`kms_output_off()`); the atomic unbind lets the connector go with the CRTC.
 
 The cursor has a commit of its own, over the cursor plane the open found on
 the CRTC it drives (`drm_plane_type.CURSOR`, one a CRTC may show and no two
@@ -9696,29 +10029,34 @@ CRTCs the same). A shape and its place go as one commit naming the plane's
 A glyph's dumb buffer is wrapped in a framebuffer at its first show
 (`DRM_IOCTL_MODE_ADDFB2`, ARGB8888) and both go at close, and the plane is
 emptied by a commit of its own when the shape is hidden or the window leaves
-the output. A CRTC with no cursor plane, or a commit the kernel refuses, is
-the legacy `DRM_IOCTL_MODE_CURSOR`'s for that window's life
-(`cursor_legacy`), one log line saying so.
+the output. A CRTC with no cursor plane is the legacy `DRM_IOCTL_MODE_CURSOR`'s,
+and so is a commit the kernel refuses, that once: a refusal can be a race with
+the render thread's mode set, and `EBUSY`, a flip or a cursor commit still
+pending on the CRTC, is no word about the plane. Three refused with none taken
+between make the legacy ioctl the window's for its life (`cursor_legacy`), one
+log line saying so.
 
 **A move is the legacy ioctl's (2026-11-27).** On the display path the
 commit is made synchronous, so that none of ours is left pending for Mesa's
-NONBLOCK page flip to be refused on (07807f3, below) — and a synchronous
-commit waits for the CRTC's flip. A move of a shape already on the plane
-was therefore shown at the place the pointer had at a vblank, up to a frame
-and a half old under steady motion, and the commit held the CRTC's modeset
-lock while it waited, with every other commit of the card behind it. A move
-of an unchanged shape now goes as `DRM_IOCTL_MODE_CURSOR` with
-`DRM_MODE_CURSOR_MOVE` alone. It is the legacy cursor's fast path -- i915's
-`intel_legacy_cursor_update()` writes the plane under vblank evasion and
-makes no commit at all -- and the core completes its `flip_done` at once
-(`legacy_cursor_update`), which is exactly what a NONBLOCK atomic commit
-cannot do and why one was not the answer. Measured on schenker's eDP, the
-harness's hands circling the window: the pointer's motion 8.2 ms old, mean,
-against 17.2, and the frame the latch reads it for shown 22.9 ms after the
+NONBLOCK page flip to be refused on, which Mesa answers as a lost surface
+(07807f3, 2026-11-24; the copy path flips through the backend's own lock, and
+its cursor commits stay NONBLOCK) — and a synchronous commit waits for the
+CRTC's flip. A move of a shape already on the plane was therefore shown at the
+place the pointer had at a vblank, up to a frame and a half old under steady
+motion, and the commit held the CRTC's modeset lock while it waited, with every
+other commit of the card behind it. A move of an unchanged shape now goes as
+`DRM_IOCTL_MODE_CURSOR` with `DRM_MODE_CURSOR_MOVE` alone. It is the legacy
+cursor's fast path -- i915's `intel_legacy_cursor_update()` writes the plane
+under vblank evasion and makes no commit at all -- and the core completes its
+`flip_done` at once (`legacy_cursor_update`), which is exactly what a NONBLOCK
+atomic commit cannot do and why one was not the answer. Measured on schenker's
+eDP, the harness's hands circling the window: the pointer's motion 8.2 ms old,
+mean, against 17.2, and the frame the latch reads it for shown 22.9 ms after the
 event against 39.4. A MOVE-only call uses the plane's current framebuffer,
 so a plane set atomically moves the same way; a driver that refuses it says
 so once and every move after that is the synchronous commit, as before. The
-mover thread stays for those, and for the copy path's moves.
+mover thread (`cursor_mover()`) stays for those, so that the pump does not sit
+in the commit; the copy path's moves are the pump's own, NONBLOCK.
 
 **No framebuffer is removed while a plane shows it, and the console is
 given back at close.** The kernel removes a framebuffer that is shown by
@@ -9731,17 +10069,21 @@ two runs of 2026-10-24 that also found the event queue above (kernel
 7.0.0-38, Mesa 26.0.8). Mesa removes a display swapchain's framebuffers
 as it destroys it, the one on screen included, so the bridge has the
 backend take the output first (`VkBridge::scanout_take`,
-`kms_scanout_take()`): a black dumb buffer set on the CRTC the driver
-chose, at the mode read off that CRTC -- only a mode equal to the one set
-makes the set a plane update and not a mode set, and the driver's pick of
-the selection's size may differ from the backend's in its timings. Taken
-so, the connector stays bound to its CRTC, which is the state Mesa's next
-swapchain handles (`kms_output_off()` says what an unbound one does). The
-backend's own pair is held to the same rule: a change of size makes the
-new pair first and frees the old once the new is on the plane
-(`scan_old`), and at close every CRTC the open found lit is set back to
-what it showed then (`crtcs_save()`, `crtcs_restore()`) -- a
-framebuffer's id names it to every client of the device, the console's
+`kms_scanout_take()`): a dumb buffer, with the last frame a move read back in it
+or black (`scan_fill()`), set on the CRTC the driver chose, at the mode read off
+that CRTC -- only a mode equal to the one set makes the set a plane update and
+not a mode set, and the driver's pick of the selection's size may differ from
+the backend's in its timings. Taken so, the connector stays bound to its CRTC,
+which is the state Mesa's next swapchain handles (`kms_output_off()` says what
+an unbound one does). The exit is the exception: where the open found a
+framebuffer and a mode on that CRTC the output is not taken
+(`crtc_restorable()`, *Opening a window*), and the driver removes a framebuffer
+still shown before the console is set back. The backend's own pair is held to
+the same rule: a change of size makes the new pair first and frees the old once
+the new is on the plane (`scan_old`), and at the last window's close every CRTC
+the open found lit is set back to what it showed then (`crtcs_save()`,
+`crtcs_restore()`) -- a framebuffer's id names it to every client of the device,
+the console's
 included -- so the console is on screen before the backend's framebuffers
 go, and the kernel's own restore at the last close finds it done; a CRTC
 the console will not come back on is turned off, and that restore lights
@@ -9771,7 +10113,9 @@ console's own mode set at boot logs as well.
 may open is classified by what it says it reports: a keyboard has the
 letters, a mouse relative X and Y and a left button, a touchpad absolute
 axes and a finger tool, and anything else absolute with a button is a
-tablet or a touchscreen, mapped onto the output. A touchpad is read as
+tablet or a touchscreen, mapped onto the output, or onto every window's side by
+side where there are several. A node whose sysfs record names no key, relative
+or absolute axis is not opened (*Opening a window*). A touchpad is read as
 relative motion, a millimetre of finger to eight pixels, unaccelerated; no
 tap, no two-finger scroll. The three laptops' pads all give a resolution
 (schenker's 108 x 59 mm, aspire's 103 x 75, the thinkpad's 78 x 40), so a
@@ -9782,9 +10126,11 @@ schenker, 20 x 10 mm to 160 x 80 on aspire, 15 x 7 mm to 120 x 56 on the
 thinkpad (2026-10-18). Nothing is accelerated: a curve is a policy, and
 libinput's would be a library on the link line. `inotify` on `/dev/input`
 finds a device plugged in later, on `IN_ATTRIB` as well as `IN_CREATE`,
-since a new node is not the user's to open until udev has set its group.
+since a new node is not the user's to open until udev has set its group;
+FreeBSD, with no `inotify`, looks again every two seconds (`KMS_RESCAN_S`).
 `SYN_DROPPED` throws the rest of the report away and reads the keys held
-afresh with `EVIOCGKEY`, as focus arriving does on the other backends.
+and the buttons afresh with `EVIOCGKEY`, the keys as focus arriving does on the
+other backends.
 
 **The keyboards are grabbed** (`EVIOCGRAB`). The console's tty reads the
 same devices, and a key that reached it as well would be typed into
@@ -9805,13 +10151,13 @@ component chains, `evdev+aliases(qwertz)` and
 `pc+de(nodeadkeys)+inet(evdev)`: a set of rows under a header that names
 the columns matched and the component filled, a cell a literal, a `$set`
 or `*`, `%l`, `%v`, `%m` and `%(v)` in a value the names, a value that
-begins with `+` appended and one that does not the component while it is
-empty, a set's first match its last except where options are matched,
-and the unindexed `layout` column for one layout and `layout[N]` for
-several -- libxkbcommon's reading (`rules.c`), which the sweep below
-holds the reader to. Each piece of a chain is a section of a file under
-`keycodes/` or `symbols/` that says `include "latin(type4)"` for more,
-and `keymap_xkb.c`'s tokeniser, the one that reads a compositor's text,
+begins with `+` or `|` appended and one that does not the component while it is
+empty, or put ahead of what was only appended, a set's first match its last
+except where options are matched, and the unindexed `layout` column for one
+layout and `layout[N]` for several -- libxkbcommon's reading (`rules.c`), which
+the sweep below holds the reader to. Each piece of a chain is a section of a
+file under `keycodes/` or `symbols/` that says `include "latin(type4)"` for
+more, and `keymap_xkb.c`'s tokeniser, the one that reads a compositor's text,
 follows those includes: the included section first, so the including
 one's own keys land over it, which is `override`, what `+` means and what
 every chain the rules write uses; `|` is `augment`, which fills only what
@@ -9821,18 +10167,17 @@ starts a key over; `VoidSymbol` (`none`) fills a level with nothing, so
 that what the base had there stays covered, where `NoSymbol` (`any`)
 leaves it, and so does an `XF86*` media key, whose names are another
 header's and type nothing; and `:2` on a piece puts it in the second
-group. Of a key's
-type only the level count is read -- `type[Group1]="TWO_LEVEL"` on the
-key, or a section's `key.type` default -- and only to cut the levels a
-type with fewer than four has no room for, which is what the compiler
-does with them. A type named for a group is that group's alone and the
-unindexed one every other group's, so a key can be two levels in one
+group. Of a key's type only the level count is read --
+`type[Group1]="TWO_LEVEL"` on the key, or a section's `key.type` default -- and
+only to cut the levels a type with fewer than four has no room for, which is
+what the compiler does with them. A type named for a group is that group's alone
+and the unindexed one every other group's, so a key can be two levels in one
 group and four in the next; and a piece's types reach only its own
-groups, never below the `:2` it was included at; compat and geometry are
-not read at all, since a key's type decides nothing else here (*Text
+groups, never below the `:2` it was included at; the types, compat and geometry
+files are not read at all, since a key's type decides nothing else here (*Text
 entry*). Bounds, though the files are root's: fifteen levels of include
-(libxkbcommon's own), 256 pieces a parse, a megabyte a file and four in
-all, and a name that would leave the root refused. A cycle is a depth
+(libxkbcommon's own), 256 pieces and 32 files a parse, a megabyte a file and
+four in all, and a name that would leave the root refused. A cycle is a depth
 that runs out; a file or section not there contributes nothing and is
 one line at open, naming it -- unless it is a layout's own, which is no
 layout: a typo in `XKBLAYOUT` types nothing rather than `pc`'s few keys.
@@ -9858,7 +10203,8 @@ is a dependency of the package that writes `/etc/default/keyboard`, and
 `xkeyboard-config` of Xorg and of libxkbcommon -- so the data is the
 dependency now: `XKB_CONFIG_ROOT` where it is set (libxkbcommon's and
 `xkbcomp`'s variable, which is how NixOS finds it), else
-`/usr/share/X11/xkb`, else `/usr/share/xkeyboard-config-2`. Without the
+`/usr/share/X11/xkb`, else `/usr/share/xkeyboard-config-2`, else the two under
+`/usr/local/share`, where FreeBSD's ports put them. Without the
 rules file the components are what every PC model's rows come to;
 without the data keys still arrive, text entry types nothing, and one
 line says what was not found. Considered and left: opening libxkbcommon
@@ -9900,11 +10246,11 @@ selects its second level, Alt, Ctrl or Super for the three `PC_*_LEVEL2`
 types and Shift for every other; and that is read for a group key alone.
 `ISO_Group_Shift` and `Mode_switch`, which latch only while held, are not
 acted on. The round's KMS environments start the program with the
-console's layout, `us` and `grp:alt_shift_toggle` (`group_layout()` in
-`env.c`), and check that the Y key types `y` after Alt+Shift and
-the console's own letter after the next: passed on the Pi (`de`, V3D) and
-the thinkpad (`de`, lavapipe) at the first run, and on `black` (`de`,
-RADV and radeonsi) in four console rounds.
+console's layout, `us` and `grp:alt_shift_toggle` where the console's is one
+group and not `us` (`bare_start()` in `env.c`), and check that the Y key types
+`y` after Alt+Shift and the console's own letter after the next: passed on the
+Pi (`de`, V3D) and the thinkpad (`de`, lavapipe) at the first run, and on
+`black` (`de`, RADV and radeonsi) in four console rounds.
 
 `ISO_Level3_Shift` prints nothing, so the keysym name table
 (`tools/mkkeysyms.c`) had left it out, and `keymap_xkb.c` read right Alt
@@ -9936,27 +10282,26 @@ configuration that had found no `xkbcli`) typed its 21 -- the acute and
 grave key as spacing marks, the circumflex key its sign -- with Vulkan,
 driven as a bare machine of the harness's. The round
 types the console's layout where it has a table for it
-(`known-layout`, `LAYOUT_TYPES` in `stress.c`): for `de`, seventeen keys
+(`known-layout`, `known_layout()` in `stress.c`): for `de`, seventeen keys
 and chords -- y and z swapped, ß, the umlauts, the 102nd key's `<>|`,
 AltGr's `@€{\`, Shift's `§/°` -- and six dead-key sequences, the acute
 and grave on one key, the circumflex, an accent alone by Space or by the
-same key twice, and a letter it does not go on. All 23 type as the
+same key twice, and a letter it does not go on. All 23 typed as the
 legend says on all three of the thinkpad's servers: KMS; weston, which
 shares the composer and gets the layout through `weston.ini`; and Xorg,
-through `x11_keys.c`'s own XKB reading. There the harness types through
-XTEST, whose keyboard has the server's default keymap, US -- left so,
-every key typed its US legend -- so `xtest_layout()` gives that device
-the console's layout by `setxkbmap -device` as the server comes up, and
-the core keyboard takes it when XTEST first types.
+through `x11_keys.c`'s own XKB reading. A device there keeps the keymap it was
+made with, which is the server's default, US -- left so, every key types its US
+legend -- so `bare_up()` starts Xorg with an `InputClass` of
+the console's layout for every keyboard, the round's uinput one among them
+(`-configdir`), and gives the core keyboard the same by `setxkbmap`.
 
 **The pointer is drawn on the cursor plane.** Nothing else draws one on a
 bare output. A dumb buffer of the size the driver asks
 (`DRM_CAP_CURSOR_WIDTH`, 64 by default), wrapped in a framebuffer, and one
-atomic commit puts it on the CRTC's cursor plane and moves it without a
-frame; where the CRTC has no cursor plane, or the commit is refused, the
-legacy `DRM_IOCTL_MODE_CURSOR` takes the raw buffer and is the window's for
-good. The CRTC is the one driving the connector, found once there is one,
-which is the one Vulkan keeps. There is no theme to load shapes from, so
+atomic commit puts it on the CRTC's cursor plane, which moves without a frame
+(*The commits are atomic where the card has them*, above, has the moves and the
+legacy fallback). The CRTC is the one driving the connector, found once there is
+one, which is the one Vulkan keeps. There is no theme to load shapes from, so
 three are drawn from text in `kms.c` — the arrow, the I-beam and the
 crosshair — and the rest of `FnlCursor` is the arrow, which says less and
 nothing wrong. An output that refuses a cursor is said so once, and the
@@ -9976,10 +10321,12 @@ The round looks at it (`drawn-pointer`, a capability KMS alone declares):
 plane's `CRTC_X` and `CRTC_Y`, finds the cursor plane on the CRTC by its
 `type`, reads the framebuffer the plane shows, and blends it over the
 primary plane's picture. Pictured with the pointer at
-a third and at two thirds of the window's width, the arrow's box holds
-exactly the glyph's 69 white and 50 black pixels where the echo says the
-pointer is, and none at the other spot: 40 checks on the thinkpad, none
-failed.
+a third and at two thirds of the window's width, the arrow's box held
+exactly the glyph's 69 white and 50 black pixels where the echo said the
+pointer was, and none at the other spot: 40 checks on the thinkpad, none
+failed. The round takes it from the difference (`section_drawn()`): against a
+picture with the pointer at neither spot, the box of the one it is at has 40
+pixels changed or more and the other's fewer than 12.
 
 **The clipboard is the window's own**: there is no other program to share
 one with, so a paste answers with what the window last copied.
@@ -10010,8 +10357,8 @@ refuses both `MAP_DUMB` and the mmap of the PRIME-exported dma-buf
 images on KMS, and mutter's -- so `kms_grab.c` then exports the image,
 imports it with its format, modifier and every plane, and draws it into
 an 8-bit framebuffer of its own to read back (`gpu_read()`), through
-ctypes and Mesa's libraries alone, since NVIDIA's would be asked about an
-AMD or Intel buffer. Drawn rather than read where it is: an imported
+Mesa's EGL and GLES alone, opened by `dlopen()`, since NVIDIA's would be asked
+about an AMD or Intel buffer. Drawn rather than read where it is: an imported
 image need not be renderable, and mutter's 10-bit
 XRGB2101010 scanout is incomplete as an attachment, while every image a
 driver imports it samples. On this desktop, RADV's 3840x2160 scanout on
@@ -10041,7 +10388,7 @@ at 15 a second it presents half as many frames again for the same CPU.
 Neither has a border row: the harness drags no edge there.
 
 **The copy path costs what Xorg's present costs.** `draw` is the row that
-times a frame rather than a size: `fenestal-pace --draw` asks for every
+times a frame rather than a size: `fenestal-dev pace --draw` asks for every
 frame and no size, so each is recorded and presented. Idle and draw, every
 column, release:
 
@@ -10076,21 +10423,20 @@ takes the display, since NVIDIA's 580 names none beside Intel's panel
 and the CPU and cadence as the path's.
 
 A column measures the renderer and GPU it names, ranked machine or not:
-the harness drops both for a ranked round on a kernel driver, so
-`pace_sweep.c` asks for an unranked one, as `bench_sweep.c` does.
+every program the harness starts has `FNL_GPU_RANK=off` (`env.c`), and a KMS
+column on a kernel driver `FNL_GPU=nvidia` with it (`pace_sweep.c`).
 
 **Vsync off is FIFO on the display path.** Mesa's display WSI offers one
 present mode: `wsi_display_surface_get_present_modes()` appends
 `VK_PRESENT_MODE_FIFO_KHR` and nothing else (read on Mesa's main; the
-WSI is common to Mesa's drivers, and `anv` is the one measured). The
-vsync-off diagnostic asks for MAILBOX, then IMMEDIATE, and keeps FIFO where
-neither is offered (`choose_present_modes()`), so a display surface
-presents at the refresh
-whatever `FNL_VSYNC` says. Measured by `fenestal-pace --draw
---no-vsync`, which names the mode it ended on: `kms@aspire` and
-`kms@schenker` 60 fps at 1.5 and 4.1% of a core, the 16.5 ms a frame all
-in `wait` -- FIFO's acquire -- and none in the frame policy's pacing, with
-`FIFO` on the closing line. The copy path is not held: its surface is a
+WSI is common to Mesa's drivers, and `anv` is the one measured). Vsync off,
+which is how a window starts, asks for MAILBOX, then IMMEDIATE, and keeps FIFO
+where neither is offered (`choose_present_modes()`), so a display surface
+presents at the refresh whatever `FNL_VSYNC` says. Measured by `fenestal-pace
+--draw --no-vsync` (now `fenestal-dev pace`), which names the mode it ended on:
+`kms@aspire` and `kms@schenker` 60 fps at 1.5 and 4.1% of a core, the 16.5 ms a
+frame all in `wait` -- FIFO's acquire -- and none in the frame policy's pacing,
+with `FIFO` on the closing line. The copy path is not held: its surface is a
 headless one and the flip is the backend's, and `kms@thinkpad` reached
 184 fps at 217% on lavapipe. `fnl_present_mode()` says `FIFO` on the
 display path while `FNL_VSYNC` says off, which is the two answering
@@ -10108,11 +10454,12 @@ The backend's own flip, the copy path's, is asynchronous
 without vsync (`DRM_MODE_PAGE_FLIP_ASYNC`): the frame goes out at once and
 tears, as IMMEDIATE does on a window server, and a frame that finds the
 last flip pending -- the drop -- is the rare case rather than the rule.
-The flag is the legacy flip's, which `drm_mode_page_flip_ioctl()` refuses
-with `EINVAL` on a driver without `async_page_flip`, and which amdgpu's
-atomic check refuses for an update that is not fast -- a change of pitch,
+The flag goes on the atomic commit, or on the legacy flip where the card has no
+atomic (`kms_scan_show()`). `drm_mode_page_flip_ioctl()` refuses it
+with `EINVAL` on a driver without `async_page_flip`, and amdgpu's
+atomic check refuses it for an update that is not fast -- a change of pitch,
 format or rotation, which a flip between two dumb buffers of one size
-never is. Refused, the backend flips at the vblank until the next mode
+never is. Refused by either, the backend flips at the vblank until the next mode
 set, where it asks again, with one line (`flip_async_off`). Vulkan's
 display path is untouched: FIFO is what Mesa offers.
 
@@ -10126,7 +10473,8 @@ either (`VK_ERROR_EXTENSION_NOT_PRESENT`), so KMS took the copy path
 there too. One difference reached the harness: systemd 262 refuses a
 `systemctl stop` naming a unit that is not loaded and then stops none of
 those named, so weston, stopped beside Xorg's collected unit, held the
-display; `bare_display()` stops each by itself.
+display; the harness stops each by itself (`bare_up()`, `bare_down()`,
+`bare_weston()`).
 
 **The display path, on schenker's Intel GPU.** The live key on a Clevo
 P64 (Kaby Lake HD 630 beside a GTX 1050 Ti, the panel on `i915`'s card2,
@@ -10171,9 +10519,8 @@ acquires handing back the one being scanned out.
 
 So on a display plane the frame's own fence was waited for before the
 present, and the swapchain made three images deep (both since taken out
-again, below).
-That takes the star's lines from seven grabs of eight to none, costs
-nothing `pace_sweep.c` can see (60 fps, 6.6% of a core, as on every other
+again, below). That takes the star's lines from seven grabs of eight to none,
+costs nothing `pace_sweep.c` can see (60 fps, 6.6% of a core, as on every other
 GPU), and the round is 42 checks, none failed. What it leaves: a row or a
 few of a frame finished before its flip that the display still shows
 without the overlay over it -- the scene's ramp through the stats panel,
@@ -10269,14 +10616,13 @@ the display to the first device that took it, and a surface on a
 device's display is that device's alone, so with `FNL_GPU=nvidia` on
 schenker the name found nothing to choose among and the program stayed on
 the HD 630. Rendering on the GTX 1050 Ti and showing it on eDP-1 is the
-copy path's job -- a headless surface, which NVK presents to like any
-device, each image read back and written into `i915`'s dumb buffer -- and
-nothing of it was lavapipe's but one choice: `create_instance_buffers()`
-took the first `HOST_VISIBLE|HOST_COHERENT` type, and on NVK that is the
-window onto VRAM, which the CPU reads uncached. `tools/probe/kmscopy.c`,
-1920x1080 B8G8R8A8, medians of 20, ms, by glibc's `memcpy` as the copy
-path copies (streaming loads would read the window faster, not usably
-so), the one pass first and so cold:
+copy path's job -- a headless surface, which NVK presents to, each image read
+back and written into `i915`'s dumb buffer -- and nothing of it was lavapipe's
+but one choice: `create_instance_buffers()` took the first
+`HOST_VISIBLE|HOST_COHERENT` type, and on NVK that is the window onto VRAM,
+which the CPU reads uncached. `tools/probe/kmscopy.c`, 1920x1080 B8G8R8A8,
+medians of 20, ms, by glibc's `memcpy` as the copy path copies (streaming loads
+would read the window faster, not usably so), the one pass first and so cold:
 
 | NVK memory type | GPU copy into it | CPU read | into the dumb buffer | read and write in one pass |
 |---|---|---|---|---|
@@ -10292,12 +10638,11 @@ asked to take the display where a device carries the name; when it will
 not, the frames go by the copy path, where `pick_device()` chooses among
 all of them, and the log says which device refused. An index is read the
 same way, as the device in that place of the driver's enumeration -- the
-order the copy path's list counts in, every device presenting to a
-headless surface -- so on schenker `FNL_GPU=1` is the GTX 1050 Ti by the
+order the list of GPUs counts in, every device with a graphics queue
+(`can_draw()`) -- so on schenker `FNL_GPU=1` is the GTX 1050 Ti by the
 copy path and 2 the HD 630 on its display; a name or an index that
-chooses nothing, or a loader without the headless surface, leaves the
-display to whichever device takes it, as before. The KMS round with
-`--capture`, 42 checks, none failed, on each of schenker with
+chooses nothing leaves the display to whichever device takes it. The KMS round
+with `--capture`, 42 checks, none failed, on each of schenker with
 `FNL_GPU=nvidia` (the GTX 1050 Ti, by the copy path), with `FNL_GPU=intel`
 and with nothing named (the HD 630, its display path), aspire with
 `FNL_GPU=nvidia` (a GTX 960M, NVK GM107) and the thinkpad (lavapipe);
@@ -10316,18 +10661,18 @@ schenker it costs ten points of a core more than the display path.
 
 **NVIDIA's own driver takes neither path.** On schenker booted on
 NVIDIA's legacy driver (580.178.04, closed kernel module, the GTX 1050
-Ti), the KMS round with `FNL_GPU=nvidia` (2026-10-19) never reaches that
+Ti), the KMS round with `FNL_GPU=nvidia` (2026-10-19) never reached that
 GPU. It refuses eDP-1 as NVK does -- `vkGetDrmDisplayEXT` returns
 `VK_ERROR_UNKNOWN`, the panel and HDMI being the Intel card's -- and it
 is not among the devices that present to the copy path's headless
 surface, which are the HD 630 and llvmpipe alone ("no GPU named
 "nvidia" among the 2 that can present to this surface"). So the name
-chooses nothing, the program is on the HD 630, and the round stops for
-the wrong device. The same boot's Xorg and weston rounds are on the GTX
+chose nothing, the program was on the HD 630, and the round stopped for
+the wrong device. The same boot's Xorg and weston rounds were on the GTX
 1050 Ti through PRIME offload with nothing configured: 68 checks and 47,
 none failed. A KMS frame from NVIDIA's driver on a GPU with no output of
-its own wants a third way onto the output -- an image the display's
-device imports, or a readback with no surface -- which nothing here has.
+its own wanted a third way onto the output, and has it: the readback with no
+surface (`RendererState::surfaceless`, *Moving to another GPU*).
 
 **A suspend with a GPU, on aspire.** schenker hangs in suspend to RAM,
 so the resume went to aspire's stick (HD 530 beside a GTX 960M, NVK
@@ -10365,18 +10710,19 @@ default. By `repaint-window`, `--draw --no-late-latch`:
 |---|---|---|---|---|---|---|
 | fps | 30 | 56 to 58 | 60 | 60 | 60 | 60 |
 
-The harness's `weston.ini` sets 10 (`_weston_ini()`), the column measuring
-the client and not a default sized for faster hardware; a caller on
+The harness's `weston.ini` sets 10 (`weston_ini()` in `bare.c`), the column
+measuring the client and not a default sized for faster hardware; a caller on
 weston on such a machine gets 30 unless that line is in its config, and
 nothing a client does moves it.
 
 ### Win32
 
-`src/backend/win32/win32.c` makes one claim: it is cross-compiled with
-mingw-w64 and **driven on Windows itself**, on laptops with GPUs of their
-own (*Measured on Windows itself*). It was also driven in VirtualBox guests,
-whose frame was lavapipe's; those were retired with their harness, and what
-they measured stays below. What it found:
+`src/backend/win32/win32.c` makes one claim: it is cross-compiled, with
+mingw-w64 and with MSVC's toolchain (*Building Windows with MSVC*), and
+**driven on Windows itself**, on laptops with GPUs of their own (*Measured on
+Windows itself*). It was also driven in VirtualBox guests, whose frame was
+lavapipe's; those were retired with their harness, and what they measured stays
+below. What driving it found:
 
 * **The maximized overhang.** Windows reads a size that fills the work
   area as "maximized" and puts the frame's overhang back — the window came out
@@ -10433,8 +10779,10 @@ which raw input hands over as such and this backend does not use — measured in
 the guest, where absolute reports moved a captured pointer not at all.
 
 The window class asks for no redraw-on-resize style and no private device
-context: nothing here paints through GDI, since the swapchain is the window's
-content.
+context: the swapchain is the window's content, and the one thing painted
+through GDI is what stands in its place across a device's rebuild or a move to
+another GPU (`present_erase()`, *The veil, and what the screen shows across a
+move*).
 
 The output is published when the window lands on a different monitor, which
 costs one `MonitorFromWindow` per step of a drag, and re-read under the same
@@ -10442,7 +10790,8 @@ handle only for what moves its numbers: a mode change (`WM_DISPLAYCHANGE`), a
 work area that moved (`WM_SETTINGCHANGE` with `SPI_SETWORKAREA` — a taskbar
 resized or sent to another edge), and a change of scale.
 
-Win32 delivers pointer deltas in pixels from raw input.
+A captured pointer's raw counts are taken as pixels: the reticle moves by them,
+and the caller is given them in points, as on every backend (`raw_motion()`).
 
 **The scale is resolved once**, in `resolve_scale120()`, and every place that
 wants it asks: the size the window is created at, the size published on every
@@ -10451,7 +10800,7 @@ for `--scale` to reach or miss, and missing the first opens the window at the
 monitor's density rather than the one asked for.
 
 **`App::req` is spent from `FNL_WM_WAKEUP`, not only from the pump's turn.**
-`fnl_run()` calls `app_drain_requests()` after `BACKEND(a)->pump()` returns,
+`fnl_pump()` calls `app_drain_requests()` after `BACKEND(a)->pump()` returns,
 which on the other backends is once per turn. Here it can be never:
 `DefWindowProc` runs an inner message loop for a titlebar drag or a border
 resize, so `DispatchMessageW` does not come back until the button does, and
@@ -10462,9 +10811,9 @@ window kept its size for the 8.3 s the drag lasted and took it on release. A
 *posted* message is dispatched by that inner loop, so answering the wakeup there
 is what puts the deferral back to one turn.
 
-What it does not reach is `fnl_quit()`: `should_close` is tested by
-`fnl_run()`'s own loop, and ending an inner one needs it to give up rather than
-a request spent. Neither `PostQuitMessage(0)` nor
+What it does not reach is `fnl_quit()`: `should_close` is tested at
+`fnl_pump()`'s next turn, and ending an inner loop needs it to give up rather
+than a request spent. Neither `PostQuitMessage(0)` nor
 `SendMessageW(WM_CANCELMODE)` ends the loop. So a quit asked for mid-drag
 lands when the button comes up. That is a stated limitation.
 
@@ -10480,8 +10829,8 @@ so. DXGI's "occluded" cannot be brought about on demand: a window covered by a
 maximised one on schenker's Windows 11 went on presenting at 950 fps, and a
 display turned off by `SC_MONITORPOWER` changed nothing that could be told from
 here. So `FNL_FAULT=occluded` forces the renderer's answer, on any platform,
-sampled once a turn: `fenestal-pace 0 6 --settle 1 --draw --no-vsync` on this
-desktop's X11 Debug tree, 9,300 fps and 7.3 s of CPU in its 7 s as it is,
+sampled once a turn: `fenestal-dev pace 0 6 --settle 1 --draw --no-vsync` on
+this desktop's X11 Debug tree, 9,300 fps and 7.3 s of CPU in its 7 s as it is,
 nothing drawn and 0.08 s under the fault.
 
 ### Measured on Windows itself
@@ -10504,10 +10853,14 @@ milliseconds:
 against 3.6 and 0.39 for the create on X11 and Wayland here. The surface
 query, the views, the depth image and the framebuffers are under a tenth
 of a millisecond together on all four, a millisecond for the depth image on
-the first NVIDIA device. So on Intel a new size is 25 to 30 ms inside the
-driver and the frame rate under a resize is one over that, which is the 34
-and 42 fps at thirty sizes a second; and nothing this library does between
-the two calls is in it. Three things were tried:
+the first NVIDIA device. (Dragged by the border on the HD 630 the create is 43
+to 47 ms, for a swapchain of 1600x942 pixels against the table's 1100x620 points
+at most, and the drain 11 to 30 with the testbed's scene in the queue: fifteen
+to twenty sizes a second, with more than a core busy. Unrested, 28 fps against
+16 and no more sizes, half the frames being the old size's.) So on Intel a new
+size is 25 to 30 ms inside the driver and the frame rate under a resize is one
+over that, which is the 34 and 42 fps at thirty sizes a second; and nothing this
+library does between the two calls is in it. Three things were tried:
 
 - **the old swapchain destroyed before the new one is made**, with no
   `oldSwapchain` handed over: 13, 21, 0 and 27 fps on the four devices at
@@ -10542,10 +10895,9 @@ frame lines' — the turns are there and the presents are not — and has not
 been confirmed at the call; the Intel devices, which present what they
 have, are at 24 and 28. The round on that build, with
 captures: Wayland 56, X11 74, the two guests 69 each and the two laptops 66
-each, none failed;
-AddressSanitizer and ThreadSanitizer on the two native targets, 53 and 74
-each; and validation with sync and best-practices on those two and both
-laptops, 53, 74, 63 and 63, the layer loaded on each laptop.
+each, none failed; AddressSanitizer and ThreadSanitizer on the two native
+targets, 53 and 74 each; and validation with sync and best-practices on those
+two and both laptops, 53, 74, 63 and 63, the layer loaded on each laptop.
 
 **One size at a time, on Win32.** The bottom row was what it looked like.
 The window procedure now holds a size until the frame drawn at it has been
@@ -10556,8 +10908,7 @@ that answers it acknowledges it through the seam's `ack_configure` and
 send it meanwhile. Sizes that arrive faster than the driver rebuilds are
 then never the window's, every rebuild ends in a present, and a caller's
 requests coalesce in `App::req` while the last is drawn. A wait that times
-out
-says so in the log and is the last until a frame has answered a size
+out says so in the log and is the last until a frame has answered a size
 again, so a window that is not drawing is not a window that stutters.
 
 **And the retired swapchain is destroyed on a thread of its own, where
@@ -10567,7 +10918,8 @@ devices and nothing else here. Vulkan lets it run beside the next
 `vkCreateSwapchainKHR`, and Intel's driver does not survive that — four
 runs of twelve at 250 sizes a second ended in `0xC0000374` or
 `0xC0000005` inside it, none of fourteen with the two calls kept apart
-(`RendererState::reap_serial`). Kept apart, what is gained is the destroy done
+(`g_swapchain_serial`, the process's and not a window's: two windows' calls are
+as much beside each other). Kept apart, what is gained is the destroy done
 while a frame is drawn: the middle of the Intel columns and not their end.
 
 | sizes a second | HD 630 | GTX 1050 Ti | HD 530 | GTX 960M |
@@ -10595,10 +10947,9 @@ failed.
 **Direct3D 12 is the comparison, and the extension that would avoid the
 create is not on Intel.** The same sweep on the `win64` tree told
 Direct3D 12, schenker's HD 630 at sixty sizes a second: Vulkan
-`rebuild 26.4` ms a
-frame and 36 fps, Direct3D 12 `rebuild 18.3` and 50 -- `ResizeBuffers`
-resizes the swapchain in place and is slow on Intel too, only less so;
-every other phase is under 0.2 ms on both. Vulkan on Win32 has no
+`rebuild 26.4` ms a frame and 36 fps, Direct3D 12 `rebuild 18.3` and 50 --
+`ResizeBuffers` resizes the swapchain in place and is slow on Intel too, only
+less so; every other phase is under 0.2 ms on both. Vulkan on Win32 has no
 in-place resize: a surface's extent is its window's, so a new size is a
 new swapchain. `VK_EXT_swapchain_maintenance1` with
 `VK_EXT_surface_maintenance1` would let one swapchain present into a
@@ -10731,10 +11082,9 @@ to the right of the panel, at 100% where the panel is at 125%. The move
 between monitors, which every Windows round had skipped, runs: 69 checks
 and none skipped, the window reporting `DISPLAY2` and a room of 1920x1032
 points there against 1536x816 at home, so the move is a change of scale
-as well. `FNL_DRIVE_WIN_OUTPUT=DISPLAY2` runs a Windows round, or a
-pacing sweep, with the window on that monitor of that machine from the
-start, and there the round is 69 again on each device, validation with
-sync and best-practices 66 on each with the layer loaded, and
+as well. With the window on that monitor from the start (which a round there can
+no longer be pinned to, `TODO.md`) the round was 69 again on each device,
+validation with sync and best-practices 66 on each with the layer loaded, and
 the minimal example's round 19. The sweep on it, frames and CPU of a core:
 
 | sizes a second | HD 630 | GTX 1050 Ti |
@@ -10789,9 +11139,11 @@ window came to be fitted to the work area (*The presentable area and the
 grab ring*): before that the round failed three checks on each device and
 stopped at the twenty-second, every one of them a window with its corner
 off the screen. Fitted, the window opens at all the room there is, which
-leaves a round none: so one that finds less than 300 by 220 points around
-its window takes it in by the border first (`ROOM` in `stress.c`), 1280x638
-to 980x418 here, and that is a check of its own. 67 on each device, none
+leaves a round none: so one that found less than 300 by 220 points around
+its window took it in by the border first, 1280x638 to 980x418 here, and that
+was a check of its own. (The round now takes it in by the port's size knob, for
+the corner's drag alone, where the window leaves less than 200 by 150 pixels of
+the work area: `section_drag()` in `stress.c`.) 67 on each device, none
 failed; and on the build with it the bare round is what it was everywhere
 else, Wayland 53, X11 74, the guests 66 each and the second laptop 63, with
 the minimal example's round 19 each. The sweep, on
@@ -10816,9 +11168,9 @@ own sizes are under.
 window opens 1097x535 presentable and is taken in to 798x316. One check
 failed there and was the round's: it dragged the window by the middle of
 its bar, which at that width is the controls -- right-aligned, and no
-narrower for the window being so -- and a press on them drags nothing. A
-window taken in is dragged by the title's end of its bar (`BAR_TITLE_X`),
-and the round is 67 on each device, none failed. 200% is not a step
+narrower for the window being so -- and a press on them drags nothing. The
+window is dragged by the title's end of its bar (`caption_x()` in `stress.c`),
+and the round was 67 on each device, none failed. 200% is not a step
 Settings has for it. The sweep there, and a hand on the border:
 
 | sizes a second | HD 630 | GTX 1050 Ti |
@@ -10834,11 +11186,11 @@ Settings has for it. The sweep there, and a hand on the border:
 
 **The scale is set from here, and every step of both panels has had its
 round.** `tools/probe/scale.c` reads and writes a display's scale as
-Settings does, through `DisplayConfigGetDeviceInfo` with a type that is in
-no header; the older `SystemParametersInfo` pair answers on this Windows
-and means nothing -- the same -2 at 125% and at 175%, and a set that is
-accepted and does not happen. Both panels are offered 100 to 175%. On each
-device of each laptop, none failed:
+Settings does, through `DisplayConfigGetDeviceInfo` and
+`DisplayConfigSetDeviceInfo` with two types that are in no header; the older
+`SystemParametersInfo` pair answers on this Windows and means nothing -- the
+same -2 at 125% and at 175%, and a set that is accepted and does not happen.
+Both panels are offered 100 to 175%. On each device of each laptop, none failed:
 
 | | 100% | 125% | 150% | 175% |
 |---|---|---|---|---|
@@ -10903,13 +11255,13 @@ ms a second. How the program is started is not it: `spawn` and `run`,
 alternated four times with no suspend, read the same 60 fps.
 
 **So a resume rebuilds the swapchain and learns the hold again**
-(`app_resumed()`, from `WM_POWERBROADCAST` with `PBT_APMRESUMEAUTOMATIC`,
-and `frame_resumed()` on the render thread, which logs `back from a
-sleep`). The display period is kept: the wake's first turns would teach it
-nonsense, and spacing by the old one is safe either way. The window a
-second old again, on each Intel device: 944 fps after the wake on the HD
-630 and 260 on the HD 530, then the rebuild, and 58 to 60 fps from the
-next line with the hold back at 12 ms within a second. On the NVIDIA
+(`app_resumed()`, from `WM_POWERBROADCAST` with `PBT_APMRESUMEAUTOMATIC` here
+and from `NSWorkspaceDidWakeNotification` on macOS, and `frame_resumed()` on the
+render thread, which logs `back from a sleep`). The display period is kept: the
+wake's first turns would teach it nonsense, and spacing by the old one is safe
+either way. The window a second old again, on each Intel device: 944 fps after
+the wake on the HD 630 and 260 on the HD 530, then the rebuild, and 58 to 60 fps
+from the next line with the hold back at 12 ms within a second. On the NVIDIA
 devices, which needed none of it, the rebuild costs nothing to see: 60 fps
 from the line after it, the GTX 960M's hold back at 12 ms within two
 seconds and the GTX 1050 Ti's at none, as it is there. Not `RESUMESUSPEND`,
@@ -10964,12 +11316,13 @@ Four other arrangements left the rate where it was, which is why none is
 in the tree: the window's thread kept out of a resize while a frame is in
 the driver; the first swapchain made on the frame's thread; every posted
 message pumped during the waits; and only the application's. The rounds
-never met it: they resize by the border and by the size list. The warning
-above is what it looked like in a log.
+never met it: they resize by the border and by the size list. The line of a
+wait that timed out (*One size at a time*, above) is what it looked like in a
+log.
 
-That probe found why a short run on Windows can print nothing, which the
-guest's was blamed for: with stderr a pipe, the C runtime there buffers it
-four kilobytes at a time, where C promises it is not fully buffered. The
+`tools/probe/native_run.c` found why a short run on Windows can print nothing,
+which the guest was blamed for: with stderr a pipe, the C runtime there buffers
+it four kilobytes at a time, where C promises it is not fully buffered. The
 echo flushed each line and the library's own — the device inventory,
 `--frame-times`, every warning — did not, so they arrived in blocks or at
 exit, and a program that was killed took the last block with it. The
@@ -10988,7 +11341,7 @@ fps, `hold 0.00`: the high-resolution wait holds on Windows 11 itself, and
 the 17–25 fps is gone there.
 
 **A lifetime gives back what it took, on Windows itself.**
-`fenestal-lifecycle`, twenty lifetimes on each laptop: handles and USER
+`fenestal-dev lifecycle`, twenty lifetimes on each laptop: handles and USER
 objects flat on all four devices, GDI objects flat on both Intel ones (11
 and 10 throughout) -- and one higher per lifetime on both NVIDIA ones, 12
 to 31 on the GTX 1050 Ti. That one is the driver's. `tools/probe/gdi.c`,
@@ -11000,13 +11353,14 @@ none. So it is one a device, which is one an `fnl_init()` and one a
 device-loss recovery, and never one a resize; the lifecycle round allows
 exactly that on an NVIDIA device and names it when it does.
 
-**A captured click stays the scene's, wherever the hidden cursor is.** The
-round pushes a captured pointer to the top-left -- on Win32 the hidden
+**A captured click stays the scene's, wherever the hidden cursor is.** A
+captured pointer was pushed to the top-left -- on Win32 the hidden
 cursor is confined to the client area, so that is the bar and a resize
-corner -- and presses there. Before `deco_hit()` answered content while
+corner -- and pressed there. Before `deco_hit()` answered content while
 captured, `WM_NCHITTEST` handed that press to the window manager, and no
-button event reached the caller: a build without the change fails the
-check, and with it both laptops pass it (69 and 65 checks, none failed).
+button event reached the caller: a build without the change failed the round's
+check, and with it both laptops passed (69 and 65 checks, none failed). The C
+round has no such check.
 
 ### Windows: no Direct3D 11 bridge
 
@@ -11074,11 +11428,10 @@ window, its fullscreen on one, the resize loop and the drag, and the layer's
 top-left gravity, the frame filling the window after eight resizes back to back
 with none of it black. What follows is the design and the
 reasons for it; what it still assumes and has not seen is in *Never run on the
-hardware*.
-What the first runs showed, started over ssh with nothing else on the desktop: a
-program started from an ssh session reaches the window server as the logged-in
-user and opens its window; both trees found the HD 630 and presented, the
-testbed at 48 to 52 frames a second under Metal and 55 to 58 under Vulkan on
+hardware*. What the first runs showed, started over ssh with nothing else on the
+desktop: a program started from an ssh session reaches the window server as the
+logged-in user and opens its window; both trees found the HD 630 and presented,
+the testbed at 48 to 52 frames a second under Metal and 55 to 58 under Vulkan on
 MoltenVK, on a 60 Hz panel, before going to rest (the difference was the
 timer's, below, and not the API's); and minimal's window reported its 960x600
 area, scale 120 and "Built-in Display" with 1920x960 of room, the panel less the
@@ -11136,7 +11489,8 @@ for where a backend has no ring. A move is AppKit's own --
 titlebar's would -- and a resize is the library's: no AppKit call resizes a
 window from an edge it does not draw, so
 `cocoa_begin_resize()` follows the pointer from the press until the release,
-held at the floor, one `setFrame:` a step. Maximize is AppKit's zoom and
+held at the floor, one `setFrame:` a step (AppKit has an edge resize of its own
+beside it, held at `minSize`: *The size floor*). Maximize is AppKit's zoom and
 fullscreen its own fullscreen, a space of its own with the menu bar and the
 Dock gone.
 
@@ -11148,11 +11502,16 @@ that answers the state at once has its key dropped by macOS. A round on
 the Mac pressed its next F11 0.3 s after the state and lost one of eight,
 one round in two, ending in fullscreen after an even number of presses
 (2026-10-31, read off a log of every ask and notification with times:
-the eighth press drew no ask at all). The round waits the animation out
-on the Mac (`WINDOW_ANIMATION`). And a fullscreen asked for through the
+the eighth press drew no ask at all). The round waits the animation out: after
+each press for the state's event, and then until 0.9 s have passed with none
+(`transition()` in `stress.c`). And a fullscreen asked for through the
 library inside the animation, which AppKit ignores there, is kept and
-asked of AppKit from the did, or from a transition that failed, where the
-window is not already so (`BackendState::fs_owed`, `fs_settle()`).
+settled from the did, or from a transition that failed, where the
+window is not already so (`BackendState::fs_owed`, `fs_settle()`) -- asked 0.25
+s later and not in the notification, which is still inside the animation, and
+again every half second until the window is so, some two dozen times at most
+(`fsSettleLater:`). A maximize asked for inside it is kept the same way
+(`fs_max_owed`).
 
 **Through AppKit's fullscreen transition the window server drops every
 frame.** Between `windowWillEnterFullScreen` and `windowDidEnterFullScreen`
@@ -11181,16 +11540,16 @@ asked for once the pointer is past the slop, a turn or more after the
 mouse-down, and AppKit takes that mouse-down as late as that: a probe window
 handed the press from its first drag event, from the turn after, or the
 drag event itself moved under posted input alike. What AppKit's drag and
-the resize loop keep is the release, so the view owes the caller one, and
-pays it at the next move with no button down -- never at a drag, whose
-press is the one the move is handed. Paid at a drag, the titlebar moved
-nothing: the press was gone by the time the slop was passed.
+the resize loop keep is the release, so the caller is owed one: it is paid as
+either call returns (`left_release()`), and what is still owed then at the next
+move with no button down -- never at a drag, whose press is the one the move is
+handed. Paid at a drag, the titlebar moved nothing: the press was gone by the
+time the slop was passed.
 
 **AppKit is the main thread's.** `fnl_init()` is refused on any other with
 `FNL_ERR_INVALID_ARGUMENT`, which the seam's rule already implies for the
-pump.
-The render thread touches no AppKit object: what it asks of the window is two
-atomics the delegate keeps (`on_screen`, and `occluded` from the occlusion
+pump. The render thread touches no AppKit object: what it asks of the window is
+two atomics the delegate keeps (`on_screen`, and `occluded` from the occlusion
 state), and what it presents into is the view's `CAMetalLayer`, which any
 thread may use. The layer is the backend's, made with the view and hosted
 by it, so both graphics APIs present into the same object: Metal directly,
@@ -11217,18 +11576,20 @@ lifetime and opened the next (2026-11-05, schenker, the first three-run
 Mac bench; EXC_BAD_ACCESS on the main thread).
 
 **Keys are virtual key codes**, which name a key by its place on the board as
-`FnlKey` does, so `MAC_KEYS` is the whole translation. A PC keyboard's keys
-land where macOS puts them: Insert on Help, Num Lock on the keypad's Clear,
-Print Screen, Scroll Lock and Pause on F13 to F15. An ISO board reports the
-key left of 1 and the one beside left Shift swapped against an ANSI one, and
-they are swapped back (HIToolbox's `KBGetLayoutType`, asked by name so that
-Carbon stays off the link line). A modifier is a `flagsChanged`, its side in
-the flags' device-dependent bits, and Caps Lock reports the lock and not the
+`FnlKey` does, so `MAC_KEYS` is the whole translation but for the volume keys
+and mute, which AppKit delivers as a system-defined event (`cocoa_media_key()`).
+A PC keyboard's keys land where macOS puts them: Insert on Help, Num Lock on the
+keypad's Clear, Print Screen, Scroll Lock and Pause on F13 to F15. An ISO board
+reports the key left of 1 and the one beside left Shift swapped against an ANSI
+one, and they are swapped back (HIToolbox's `KBGetLayoutType`, asked by name so
+that Carbon stays off the link line). A modifier is a `flagsChanged`, its side
+in the flags' device-dependent bits, and Caps Lock reports the lock and not the
 key, so each change is one press. AppKit sends no key release while Command
-is held; a local monitor hands those to the window. **Text is AppKit's**:
-in text entry the key goes through `interpretKeyEvents`, whose
-`NSTextInputClient` answers are the composition (marked text, which a dead
-key starts) and the committed text, and outside it a key types nothing. The
+is held; a local monitor hands those to the window, for a key whose press the
+view delivered. **Text is AppKit's**: in text entry the key goes through
+`interpretKeyEvents`, whose `NSTextInputClient` answers are the composition
+(marked text, which a dead key starts) and the committed text, and outside it a
+key types nothing but in the titlebar's frame-rate box. The
 client is a sink and keeps no text: every editing command it is sent is a key
 the caller has already had, and the marked text is the whole document, so
 `markedRange` is `{0, length}` while there is one. Focus lost, or text entry
@@ -11250,33 +11611,36 @@ which find the view by where they land, went on arriving.
 deltas are the movement; it is handed back while the window is not key, as
 Win32's clip is, and the cursor is put back where the reticle is when it
 ends. A click into the content takes the pointer, as everywhere: the first
-click on a window that is not in front is accepted only over the bar and
-over what the caller claimed (`fnl_claim()`), a control either way, so that
-bringing the window forward does not capture.
+click on a window that is not in front is accepted only where it would not --
+over the bar, a resize edge, an open list, what the caller claimed
+(`fnl_claim()`) or all of a `content_is_ui` window -- so that bringing the
+window forward does not capture.
 
 **The scale is the backing store's**, 1 or 2, so a library point is an AppKit
 point unless `--scale` overrides it -- and then, as on Win32, the window's
 pixels stay what AppKit gave and the library's points are those pixels at the
 override.
 
-**The layer is tagged sRGB**, which is what the frame's values are, and the
-window server matches them to the display's profile. Untagged, they were
-shown as the panel's own colours, unconverted: the bar's sRGB 41,41,46 came
-back from the screen as 45,45,49, and a wide-gamut panel would oversaturate
-everything. MoltenVK tags the layer the same way from the swapchain's
-colour space, so the two trees' pictures agree.
+**The layer is tagged sRGB**, which is what the frame's values are (extended
+linear sRGB under HDR), and the window server matches them to the display's
+profile. Untagged, they were shown as the panel's own colours, unconverted: the
+bar's sRGB 41,41,46 came back from the screen as 45,45,49, and a wide-gamut
+panel would oversaturate everything. MoltenVK tags the layer the same way from
+the swapchain's colour space, so the two trees' pictures agree.
 
 **Metal is recorded afresh for every frame**, as Direct3D 12 is: a
 command buffer is used once. Every pipeline is made for the window's pass --
-the drawable's `BGRA8Unorm_sRGB`, the window's `Depth32Float`, one sample --
-and the scene's images are the same format, so one set of pipelines draws
-into both, MLAA's pass taking the scene's depth for that reason only. A
-command buffer keeps every object it names alive until it has run, so a
-target or an atlas replaced while a frame is in flight is simply let go,
-where Direct3D 12 drains its queue; only the overlay's arenas, which the CPU
-writes, wait for their frame slot. The layer's `nextDrawable` is the
-throttle, as Vulkan's acquire is, and `displaySyncEnabled` is vsync. The
-drawables are two, for the latency (a third lets the scene be recorded a refresh early), and a window that is covered is the occlusion state's
+the drawable's `BGRA8Unorm_sRGB` (`RGBA16Float` under HDR), the window's
+`Depth32Float`, one sample -- and the scene's images are the same format, so one
+set of pipelines draws into both, MLAA's pass taking the scene's depth for that
+reason only. TAAU's resolve is the exception: it samples that depth, so its pass
+and its pipeline have none. A command buffer keeps every object it names alive
+until it has run, so a target or an atlas replaced while a frame is in flight is
+simply let go, where Direct3D 12 drains its queue; only the overlay's arenas,
+which the CPU writes, wait for their frame slot. The layer's `nextDrawable` is
+the throttle, as Vulkan's acquire is, and `displaySyncEnabled` is vsync. The
+drawables are two, for the latency (a third lets the scene be recorded a refresh
+early), and a window that is covered is the occlusion state's
 to report, through the bridge, since the layer still hands out drawables
 there that the window server never shows.
 
@@ -11308,12 +11672,14 @@ allowed to differ. Two shapes, each made on Wayland, X11 and Win32:
 
 *Driven*, by the one round that runs in every environment (see
 tools/drive/README.md *Driving a window*). The
-comparison that wants the window server's own account is made on X11, where a
+comparison that wants the window server's own account was made on X11, where a
 window's rectangle can be asked for. Open, pick 800x600 from the size
-drop-down, `F11`
-in and out, maximize and restore: the window rectangle and the area the library
-publishes agree at every step, and both round trips come back to exactly
-800x600 with no drift.
+drop-down, `F11` in and out, maximize and restore: the window rectangle and the
+area the library published agreed at every step, and both round trips came back
+to exactly 800x600 with no drift. The round asks the same of the size the window
+opened at -- four `F11` cycles and the exact area after, a maximize and a
+restore, a size asked for and the one it had -- and takes no row of the size
+box but on KMS, where the rows are display modes.
 
 *Undriven*, on those three, comparing the first state line at a range of
 `--scale=`. It is the check for the Win32 sizing above: at 1.25 all three
@@ -11326,12 +11692,12 @@ times as wide does not and the window manager clamps it.
 ## Checking it
 
 There is no test target and no `install()`. Correctness is checked by the
-checker variants; by what every build runs -- `verifyfont`, `verifykeymap`,
+checker variants; by what a native build runs -- `verifyfont`, `verifykeymap`,
 the fuzz harnesses, the ABI and header checks, `check-layering.c` and
 `check-tables.c`; and by `tools/drive/stress.c`, which drives a real window
 with synthetic input in every environment that will run here. It needs a
-desktop, which is part of why there is no test target. `tools/drive/pace_sweep.c`
-is the performance half of the same idea.
+desktop, which is part of why there is no test target.
+`tools/drive/pace_sweep.c` is the performance half of the same idea.
 
 ```sh
 build/linux/release/stress                    # every environment
@@ -11431,8 +11797,8 @@ GPU addresses back to its heap under the device's lock, a `simple_mtx`,
 which is a bare futex TSan does not see. `tsan.supp` keys on that function,
 Mesa's own list of free ranges and no memory of ours. libbacktrace, which
 names frames for GCC's sanitizers, finds the info in
-`/usr/lib/debug/.build-id/`, where `bare.c --setup` puts it for
-every installed driver; `--status` names a driver still without it. Where
+`/usr/lib/debug/.build-id/`, where `round --setup` puts it for
+every installed driver; `round --status` names a driver still without it. Where
 it is missing the frame stays unnamed and the report fails the round, as
 before. With the entry, eleven Xorg rounds under ThreadSanitizer on NVK, none
 failed; in one, `print_suppressions=1` showed the entry matching the
@@ -11445,17 +11811,18 @@ explicit layer's library. Arch's server holds x86-64 builds alone: the Pi 4
 (2026-12-01) read a 404 for every build id it asked -- libEGL_mesa,
 libgallium, libvulkan_broadcom, libvulkan_lvp and the validation layer --
 so its checkers' driver frames stay unnamed, as there is no ARM debuginfod
-for the distribution to fetch from. The first KMS rounds under ThreadSanitizer on
-schenker's GTX 1050 Ti on nouveau (Mesa 26.2.5, 2026-10-26) failed on a handful
-of reports, every frame between TSan's and our Vulkan entry point Mesa's, LLVM's
-or the validation layer's: NVK's descriptor table under its own lock, lavapipe's
-compiles inside LLVM, and a lock-order inversion between two of the validation
-layer's per-object locks -- the loader's variable the rounds then set puts the
-layer in every instance of the process. A checker round now asks for it with
-`FNL_VK_VALIDATION=1` instead, which names it in the library's instance alone.
-`tsan.supp` keys seven on the driver's function (and LLVM's on its library,
-which nothing of ours calls), and says what each was checked against; with them,
-the next round met three. Those three have no entry: each innermost frame is
+for the distribution to fetch from. The first KMS rounds under ThreadSanitizer
+on schenker's GTX 1050 Ti on nouveau (Mesa 26.2.5, 2026-10-26) failed on a
+handful of reports, every frame between TSan's and our Vulkan entry point
+Mesa's, LLVM's or the validation layer's: NVK's descriptor table under its own
+lock, lavapipe's compiles inside LLVM, and a lock-order inversion between two of
+the validation layer's per-object locks -- the loader's variable the rounds then
+set puts the layer in every instance of the process. A checker round now asks
+for it with `FNL_VK_VALIDATION=1` instead, which names it in the library's
+instance alone. `tsan.supp` keyed seven on the driver's function -- all met
+through OpenGL, and gone with it -- and keys LLVM's on its library, which
+nothing of ours calls, and says what that was checked against; with them, the
+next round met three. Those three have no entry: each innermost frame is
 inlined, and GCC's symbolizer (libbacktrace) names no inlined frame in those
 libraries with the debug info installed, where binutils' `addr2line` names them
 all from the same files -- so a key on the function would match nothing, and one
@@ -11468,7 +11835,7 @@ next.** libbacktrace reads the list of loaded libraries once, at the
 first frame it names, and never again: a driver the loader opens
 after that stays `<null>` for the rest of the process, whatever debug
 info is installed, and a `tsan.supp` entry keyed on its functions never
-matches -- the "one run of two" of lavapipe's `_mesa_hash_table_copy()`,
+matches: lavapipe's `_mesa_hash_table_copy()`, named in one run of two,
 and every innermost NVK frame on nouveau. Seen on schenker (2026-10-31):
 `__sanitizer_symbolize_pc()` names `memcpy < blob_write_bytes` where NVK
 was loaded before the first frame was named, and `<null>` once anything
@@ -11477,14 +11844,14 @@ nothing, GCC's runtime never asking an external symbolizer while
 libbacktrace is there; and `race:` matches the two accesses' stacks
 alone, never where a thread or a block was made. So a bare machine's
 `tsan` round preloads the open drivers behind TSan's runtime
-(`bare_checker_env()` in `env.c`: `libvulkan_*`, `libgallium*`;
+(`bare_checker_env()` in `env.c`: `libvulkan_*`, `libgallium*`, `libEGL_mesa`;
 not the validation layer, which exports the loader's own
 entry points and preloaded takes the loader's place). Named so, the keys
 already there match, and NVK's pipeline cache is added, which the
 specification makes internally synchronised. With it,
 `kms-vulkan-bare@schenker:nouveau` under `tsan` passed twice, a clean log,
 and aspire's the same once. This desktop's
-own `tsan` rounds go through neither, and meet none of it.
+own `tsan` rounds go through neither driver, and meet none of it.
 
 **And the validation layer brings reports of its own.** With it in the
 library's instance, as a checker round puts it, this desktop's `tsan`
@@ -11498,11 +11865,12 @@ are clean (Wayland's 79 checks, none failed and no line in the log,
 the library with no names (Ubuntu's 1.4.341.0-1, BuildId 12fc6d7c8ae8),
 which leaves the module as the key; `tsan.supp`'s last entry is it.
 
-A round on a kernel driver does not move the GPU to NVIDIA's own under
-ThreadSanitizer, as it does not start on it: the window landed there
+Under ThreadSanitizer a round is not to move the GPU to NVIDIA's own kernel
+driver, as it is not to start on it: the window landed there
 draws on NVIDIA's Vulkan driver, and the process died in TSan's
 allocator (a SEGV, then "nested bug"): NVIDIA's own driver is checked by
 ASan and not by TSan, below.
+The harness keeps no round off it (`TODO.md`).
 
 **NVIDIA's own driver is checked by ASan and not by TSan.** Its ICD is
 closed, so there is no debug info to fetch and an entry can key only on
@@ -11511,7 +11879,7 @@ the library. Under AddressSanitizer, on schenker's GTX 1050 Ti
 connection `vkCreateInstance` opens, and one or two of Present's special
 events polled in `vkQueuePresentKHR`. The latter are allocated inside
 libxcb, where malloc's fast unwinder stops, so the stack reaches the
-driver only with `fast_unwind_on_malloc=0`. `bare.c` keeps the
+driver only with `fast_unwind_on_malloc=0`. `bare_checker_env()` keeps the
 ICD loaded, as it keeps lavapipe, and asks for the slow unwinder where
 it does; `lsan.supp` keys on the driver's libraries, and
 never on libxcb, which our X11 backend allocates through. With it the Xorg
@@ -11520,8 +11888,8 @@ driver at all: the driver's core library does not import `pthread_create` but
 looks it up with `dlsym` on `libpthread.so.0`, which finds libc's and not
 TSan's interceptor, so TSan has no state for the driver's threads, and
 the first `calloc` on one is a SEGV inside TSan's allocator (gdb: the
-thread's cache at `0x8`). The harness says so and skips
-the round; `FNL_GPU=intel` on the same boot, the driver still loaded,
+thread's cache at `0x8`). The harness does not skip such a round (`TODO.md`);
+`FNL_GPU=intel` on the same boot, the driver still loaded,
 passes `tsan` on Xorg and weston.
 
 **And NVK leaves 32 bytes at each device it builds.** A round's GPU moves
@@ -11530,15 +11898,15 @@ the exit reports both, on either backend (2026-11-29). The frames are
 offsets into Ubuntu's mesa-vulkan-drivers 26.0.8 libvulkan_nouveau.so
 (BuildId c1f467b9eaf3), which has no debug info here, and read as an
 unknown module until the driver was preloaded: the symbolizer's module
-list is read before the loader opens it. The desktop's `asan` round
-preloads it beside lavapipe, and
-`lsan.supp` keys on the module; a `/proc/<pid>/maps` snapshot of the run
+list is read before the loader opens it. `lsan.supp` keys on the module, which
+wants the driver preloaded, beside lavapipe; this desktop's rounds preload
+nothing (`start_local()` in `env.c`). A `/proc/<pid>/maps` snapshot of the run
 named it first.
 
 `build.sh` sets each sanitizer on the compile *and* on both linker variables:
 the project links an archive and a shared object, and instrumenting only the
 executable would leave nearly all the code out. The host tools -- `mkfont`,
-`verifyfont`, `abidump` -- carry `-fno-sanitize=all` because they run
+`verifyfont`, `abidump`, `bin2c` -- carry `-fno-sanitize=all` because they run
 *during* the build: an instrumented generator is slower for nothing and fails
 the build on its own exit status. `verifykeymap` and the fuzz harnesses are
 left instrumented (`SANITIZED` in their `fnl_host_tool()` lines).
@@ -11552,8 +11920,9 @@ The `gc` link is worth explaining, because the grep is what makes it useful.
 hide is a non-static function declared in `app.h` and never called — and with
 `-ffunction-sections` an uncalled one is a section nothing reaches. It prints
 thousands of lines either way, almost all `.rodata.VK_*` enum-name strings the
-Vulkan headers emit, which is why the filter is on `.text` from this project's
-own objects. **Expect no output.**
+Vulkan headers emit, which is why the filter is on `.text` and the library's
+`fnl_` names; a dead function under another prefix it does not show. **Expect no
+output.**
 
 **Silence from a checker is only worth something if you know it was switched
 on.** Sync validation reports nothing either when the code is correct or when
@@ -11564,27 +11933,28 @@ it is an ordinary incremental build, so a tool built into it once is never
 recompiled and never re-warned about. Build it from scratch when the claim
 matters.
 
-Both `analyzer` trees report nothing, the host tools included. Three
-buffers are zeroed to get there, each where the analyser cannot carry an
-invariant that holds: the scratch block an atlas is decoded into in
-`src/renderer/vulkan/text.c` and `verifyfont`'s copy of it, because a decode
-that succeeds has written every byte and `-fanalyzer` cannot follow that through
-the range decoder, whose match copy reads back only what the same decode wrote;
-and `mkfont`'s cell array, which a fill loop writes whole before the dedup pass
-compares it. A `calloc` in place of a `malloc` costs nothing that shows beside
-the decode, and is preferred to a pragma, which would hide the next warning too.
-So any warning from those trees is a real finding.
+Both `analyzer` trees report nothing, the host tools included. Three kinds of
+buffer are zeroed to get there, each where the analyser cannot carry an
+invariant that holds: the scratch block an atlas is decoded into
+(`src/core/text_atlas.c`, and each renderer's where that missed: `text.c` in
+Vulkan's, `overlay.c` and `overlay.m`) and `verifyfont`'s copies, because a
+decode that succeeds has written every byte and `-fanalyzer` cannot follow that
+through the range decoder, whose match copy reads back only what the same decode
+wrote; and `mkfont`'s cell array, which a fill loop writes whole before the
+dedup pass compares it. A `calloc` in place of a `malloc` costs nothing that
+shows beside the decode, and is preferred to a pragma, which would hide the next
+warning too. So any warning from those trees is a real finding.
 
 The sanitizer trees say something only when a round is driven on them, and
-the whole of it was last held from scratch — the three targets' trees
+the whole of it was once held from scratch — the three targets' trees
 deleted, thirteen rebuilt in 162 s without a gcc warning — with
 `monitor_work()` in `win32.c` and the `host` entry on the backend seam.
-`stress.c --capture` on the two native targets is 56
+The round with `--capture` on the two native targets was 56
 checks on Wayland and 74 on X11 under `asan`, under `tsan` and under the
 validation layer with sync and best-practices on, none failed and none of
 the three with a line in any log. The minimal example's round took it too, for
 one picture — the library's bar on the second consumer's window, as the
-compositor shows it — and is 20 checks wherever a composited picture can be
+compositor shows it — and was 20 checks wherever a composited picture could be
 had and 19 on X11: at release everywhere, the guests included, and on the
 native two under each sanitizer and the validation layer.
 
@@ -11601,20 +11971,22 @@ constant false. The rest are still one edit each.
 ```sh
 FNL_FAULT='surface-lost@60,create-surface*3' FNL_BACKEND=x11 \
   ./build/linux/asan/fenestal-testbed
-FNL_FAULT=scene-mlaa FNL_BACKEND=x11 \
+FNL_FAULT=scene-ms FNL_BACKEND=x11 \
   ./build/linux/asan/fenestal-dev lifecycle 6
 ```
 
 `fenestal-dev lifecycle` is the program for the scene targets: its lifetimes
-cycle through the antialiasing modes and pin the scene size every other
-time, so the sixth reaches the scaled MLAA image.
+cycle through the four antialiasing modes and pin the scene size every other
+time, so FSAA and TAAU come pinned and MLAA never does. The scaled MLAA image,
+which only a scene smaller than its area has, is the one it does not reach: the
+testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 
 | Path | Force it with | Expect |
 |---|---|---|
 | grayscale text (no `dualSrcBlend`) | `FNL_FAULT=no-dual-src` | legible text, no colour fringing |
 | no multisampling | `FNL_FAULT=no-msaa` | FSAA inert, no multisampled pass built |
 | no present stamps from the driver (Vulkan) | `FNL_FAULT=no-present-timing`, a Debug tree on KMS's display path or the Mac's MoltenVK | neither `VK_EXT_present_timing` nor `VK_GOOGLE_display_timing` enabled: the frames drawn as before and none stamped as shown, so no latch-to-screen figure there |
-| no present fences from the driver (Vulkan) | `FNL_FAULT=no-present-fence`, a Debug tree on X11 with Mesa's SHM present | neither VK_EXT nor VK_KHR_swapchain_maintenance1 enabled, and a retired swapchain waited out by the countdown alone: `ShmAttach` and `DRI3 FenceFromFD` errors from Xorg at a rapid resize, the path the fences remove |
+| no present fences from the driver (Vulkan) | `FNL_FAULT=no-present-fence`, a Debug tree on X11 with Mesa's SHM present | neither VK_EXT nor VK_KHR_swapchain_maintenance1 enabled, and a retired swapchain waited out by the countdown and the queue's drain alone: `ShmAttach` and `DRI3 FenceFromFD` errors from Xorg at a rapid resize, the path the fences remove |
 | UNORM surface | `FNL_FAULT=unorm-surface` | the palette *not* linearised |
 | no `wp_viewporter` | `FNL_FAULT=no-viewporter` | integer `set_buffer_scale`; `--scale=1.25` rounds **up** to 2.00 |
 | no unaccelerated relative motion (Wayland) | `FNL_FAULT=wl-accelerated-relative`, a Debug tree on Wayland, the pointer captured | `relative motion: the compositor gives no unaccelerated delta; accelerated instead`, once; the reticle moved by the desktop's curve. Run 2026-11-03: `wayland-vulkan` on the `gc` tree, the line once and the round's 75 checks otherwise clean |
@@ -11647,8 +12019,10 @@ time, so the sixth reaches the scaled MLAA image.
 | a `create_surface()` that refuses | `FNL_FAULT=surface-lost@60,create-surface*3` | `surface lost -- rebuilding` *n* more times, then `rebuilt on …` |
 | the handle that call leaves behind | as above, and write a junk `VkSurfaceKHR` into `VK(a)->vk_surface` before failing — which is what the spec permits a driver to leave there | SIGSEGV inside `libvulkan` from `recover_from_loss`, on the retry's `vkDestroySurfaceKHR`. Which is why every bridge (`surface_*.c`) builds into a local and assigns only on success |
 | the retired-swapchain early flush | `a->resized = true` every frame, `submitted = false` after `draw_frame()` | `retired_count` reaches `MAX_RETIRED` and `free_all_retired()` runs |
-| a half-built retired entry | `FNL_FAULT=framebuffers@2`, and a resize | four frames later `free_all_retired()` tears the entry down and the loop carries on |
-| an offscreen target the device refuses | `FNL_FAULT=scene-target`, `scene-ms` or `scene-mlaa`, under `fenestal-dev lifecycle 6` | the first drops the whole target; the second costs FSAA alone and the third MLAA alone. One line through the log sink, once per target |
+| a half-built retired entry | `FNL_FAULT=framebuffers@2`, and a resize | the next turn rebuilds again, and two submitted frames later `vk_retire_tick()` tears the entry down and the loop carries on |
+| an offscreen target the device refuses | `FNL_FAULT=scene-target`, `scene-ms` or `scene-taau`, under `fenestal-dev lifecycle 6`; `scene-mlaa` under the testbed, as above | the first drops the whole target; `scene-ms` costs FSAA alone, `scene-taau` TAAU alone and `scene-mlaa` MLAA alone. One line through the log sink, once per target |
+| no buffer for the caller's cursor image (Wayland) | `FNL_FAULT=wl-no-cursor-image`, a Debug tree on Wayland, the testbed's `--cursor-image` | `cursor image: no buffer for it; the shape instead`, and the shape over the content |
+| no RENDER cursor for the caller's cursor image (X11) | `FNL_FAULT=x11-no-cursor-image`, a Debug tree, `FNL_BACKEND=x11`, the testbed's `--cursor-image` | `X11: no RENDER cursor; a cursor image is shown as the shape`, once |
 | the renderer says the window is not shown | `FNL_FAULT=occluded`, any Debug tree, under `fenestal-dev pace 0 6 --settle 1 --draw --no-vsync` | after the first frame nothing is drawn and the loop parks in `FRAME_WAIT_S` turns: 0.08 s of CPU in 7 s against 7.3 without, on this desktop's X11. Run |
 | Direct3D 12 failed on a window with its swapchain on it | `FNL_FAULT=d3d12-after-swapchain@1`, a Debug `win64` tree, no renderer named and Direct3D 12 first | `renderer: Vulkan; passed over Direct3D 12: FNL_FAULT: after the swapchain`, and Vulkan's frames on the same window. Seen on aspire's HD 530 and GTX 960M (2026-10-31, `FNL_GPU_RANK=off`); a later move to the 960M's Direct3D 12 lands on that window too, and back to Vulkan, no sample black |
 | Metal failed on a window with its layer given the device | `FNL_FAULT=metal-after-layer@1`, the `macos gc` tree, no renderer named | `renderer: Vulkan; passed over Metal: FNL_FAULT: after the layer`, MoltenVK drawing the same NSWindow (schenker, 2026-11-01) |
@@ -11684,8 +12058,8 @@ campaigns that came before the harnesses, and what they established:
 
 * **`font_decode()` in `tools/font_codec.h`**, the decoder every atlas and the
   cell table come through. 640,000 damaged inputs under ASan and UBSan, each of
-  the six shipped atlas streams and the cell table's in turn, with the input
-  and the output allocated to exactly the lengths passed so that one byte
+  the six atlas streams then shipped and the cell table's in turn, with the
+  input and the output allocated to exactly the lengths passed so that one byte
   either side is a report: one to eight bit-flips, the input cut short, the
   input run on with arbitrary bytes, arbitrary bytes throughout, and an output
   length shorter or longer than the stream encodes. No report, no write past
@@ -11711,20 +12085,12 @@ campaigns that came before the harnesses, and what they established:
   input draws U+FFFD, which is what it is for.
 * **`json_get()` and the rest** (`src/core/json.c`), the MCP port's requests
   (*Driven from inside*, below): another program's bytes on a socket.
-  `fuzz_json` looks up and decodes every member the port asks for, at the
-  top and one level down; the nesting is a count and not a recursion, so no
+  `fuzz_json` looks up and decodes the port's members (a list of its own, and
+  not yet all of them: `TODO.md`) at the top, in `params` and in its
+  `arguments`; the nesting is a count and not a recursion, so no
   depth of brackets reaches the stack.
 
 ### Driven from inside
-
-Every window of a program opens one, at the end of its own build: the first at
-`fenestal-<pid>.sock` and the ones after it at `fenestal-<pid>-2.sock`, `-3`,
-up to nine, each on the window it was opened for. So a client that drives two
-windows opens two connections, one for each, and nothing reaches across from
-one window's port to another's -- the port stays a thing of one `App`, its
-pump and its render thread. A path `FNL_MCP` names is the program's own and is
-not numbered: a second window then says the path is taken (and logs it), which
-is what a `.mcp.json` naming a fixed socket wants.
 
 `FNL_MCP=1` (or `true`, `on`, `yes`) in a program's environment opens a Model
 Context Protocol server inside it, on a socket of its own:
@@ -11732,31 +12098,42 @@ Context Protocol server inside it, on a socket of its own:
 on Windows), or the path `FNL_MCP` names -- a value with a `/` or `\` in it.
 `0`, `false`, `off`, `no` and nothing are off; any other word is refused
 with a line in the log, since taking it for a path would make a file of that
-name in whatever directory the program started in. The framing is MCP's stdio
-transport, a JSON-RPC message a line (or a batch of them, a JSON array), so a
-client that speaks stdio reaches it through a bridge, `socat -
-UNIX-CONNECT:<path>`, or `fenestal-mcp` (`tools/mcpbridge.c`, built in every tree,
-which finds the newest socket itself and runs where there is no socat); README
-has the `.mcp.json` line. A request before
-`initialize` is answered with -32002 (`ping` apart), and `jsonrpc` must be
-`"2.0"`. Its tools:
+name in whatever directory the program started in.
+
+Every window of a program opens one, at the end of its own build: the first at
+`fenestal-<pid>.sock` and the ones after it at `fenestal-<pid>-2.sock`, `-3`,
+up to nine, each on the window it was opened for. So a client that drives two
+windows opens two connections, one for each, and nothing reaches across from
+one window's port to another's -- the port stays a thing of one `App`, its
+pump and its render thread. A path `FNL_MCP` names is the program's own and is
+not numbered: a second window then finds a program listening there and opens no
+port, with a line in the log, which is what a `.mcp.json` naming a fixed socket
+wants.
+
+The framing is MCP's stdio transport, a JSON-RPC message a line (or a batch of
+them, a JSON array), so a client that speaks stdio reaches it through a bridge,
+`socat - UNIX-CONNECT:<path>`, or `fenestal-mcp` (`tools/mcpbridge.c`, built in
+every tree, which finds the newest socket itself and runs where there is no
+socat); README has the `.mcp.json` line. A request before `initialize` is
+answered with -32002 (`ping` apart), and `jsonrpc` must be
+`"2.0"`. The port's tools:
 
 | tool | what it is |
 |---|---|
-| `process` | the process's own figures: the CPU share of one core since the last call (tenths of a percent, -1 on the first and where the system will not say), its resident memory, and the frames it presented. A round that measures rather than watches reads these instead of a second program's `/proc` |
-| `state` | the public getters, as one JSON object: backend, renderer, GPU, the window, the content's rectangle and the titlebar in points, the content and the scene in pixels, scale, output, the flags, the keys held, where the port last put the pointer, the title, the clipboard and the composition, the GPUs, outputs and modes the drop-downs list, frame rate and costs (`live` keeps them measured) |
+| `process` | the process's own figures: the CPU share of one core since the last call (tenths of a percent, sampled at most once a `METRICS_WINDOW`, -1 on the first and where the system will not say), its resident memory, and the frames the window has presented. A round that measures rather than watches reads these instead of a second program's `/proc` |
+| `state` | the public getters, as one JSON object: backend, renderer, GPU, the present mode, whether the validation layer is in the process, how many windows the program has, the window, the content's rectangle and the titlebar in points, the content and the scene in pixels, scale, output, the flags, the keys held, where the pointer is (a device's motion as well as the port's), the title, the clipboard and the composition, the GPUs, outputs and modes the drop-downs list, frame rate and costs (`live` keeps them measured) |
 | `events` | the event echo's lines (`src/core/echo.c`) for what the program polled since the last call: the newest 256, the older counted, none from before the client connected; `wait_ms` waits for the first line and then for its frame's batch, `until` for the first line that holds a text |
 | `key` | a key by name (the schema lists them, aliases such as `Esc`, `Return`, `Ctrl` are taken): tap, press, release or `repeat`, with `modifiers` held round it |
 | `text` | up to 4095 bytes of committed characters, paced to the queue's room, and the reply says how many arrived |
 | `pointer` | move, press, release, click (`count` 2 or 3), scroll, `drag` (to_x, to_y, in steps), `relative` (a captured pointer's only motion), with `modifiers` |
 | `capture` | the next frame presented, read back from the GPU, as a PNG shrunk to `max_width` after a `region` crop; a move to another GPU is waited out |
-| `controls` | the library's titlebar controls and window buttons as rectangles in points, and the rows of an open drop-down: what to click |
-| `log` | the warnings and errors the library has logged, newest first, with the level the sink was handed: `count` of every one written and the last eight's `{level, text}`. A round reads this to know its log was clean, which the text on stderr cannot say -- a level is not in it, so a harness has had to whitelist every line a good round prints by its text and call the rest a complaint |
+| `controls` | the library's titlebar controls and window buttons as rectangles in points, with a box's tick or the frame-rate box's number, and the rows of an open drop-down: what to click |
+| `log` | the warnings and errors the library has logged, newest first, with the level the sink was handed: `count` of every one written and the last eight's `{level, text}`. A round reads this to know its log was clean, which the text on stderr cannot say -- a level is not in it, so a harness would have to know every line a good round prints by its text and call the rest a complaint |
 | `window` | the knobs the titlebar and a caller have: fullscreen, maximized, minimize, antialias, title, vsync, metrics panel, text entry, GPU, output, mode, size, release the pointer, close |
 | `fault` | `FNL_FAULT`'s grammar, armed while the program runs, the whole list or none of it; Debug trees (the tool is not listed in the others) |
 
 What it is for: the harness reaches a window from outside, through the
-portal, XTEST on another machine's server, an agent on a laptop, and much
+portal, uinput on a bare machine, an agent on a laptop, and much
 of `tools/drive/` is that crossing. From inside, a frame can be taken where
 no screenshot can be had (the native Wayland window, KMS), input arrives
 with no consent dialog and no question of focus, and a fault is armed at
@@ -11775,7 +12152,7 @@ follows. Under a window server the pointer is a person's, and the program is
 told of a position the cursor does not show -- unless `FNL_MCP_WARP=1`, which
 puts the real cursor there too (`xcb_warp_pointer`, `SetCursorPos`,
 `CGWarpMouseCursorPosition`; read back on Windows and macOS by the agents'
-`pointer_pos`) and so is for a desktop nobody is using. Wayland has a request
+`ptr`) and so is for a desktop nobody is using. Wayland has a request
 for it only where the compositor offers `wp_pointer_warp_v1` (mutter and KWin
 do, weston does not), and the compositor decides, under the enter's serial,
 with the pointer inside the window and the point inside its surface. GNOME 50
@@ -11794,22 +12171,23 @@ check on what the library does with what it is handed, and the oracle beside
 a round that drives from outside.
 
 **A round on the port itself** (`round`, `tools/drive/round.c`, 2026-11-28)
-takes that side of the seam as its own: the program is started here with the
-socket named, and every section asks the library rather than the desktop --
-`controls` for the titlebar's own rectangles instead of the layout constants
-`stress.c` keeps, `key` and `pointer` for input instead of the portal or
-XTEST, `capture` for the frame instead of the compositor, and, in a Debug
+takes that side of the seam as its own: the program is started here and its
+port found by its pid, and every section asks the library rather than the
+desktop -- `controls` for the titlebar's own rectangles instead of the layout
+constants `stress.c` keeps, `key` and `pointer` for input instead of the portal
+or uinput, `capture` for the frame instead of the compositor, and, in a Debug
 tree, `fault` to arm a site *while the program runs*. That last is the one
-`FNL_FAULT` cannot do: the recovery paths are forced one after another in
-one lifetime -- `frame-record`, `frame-submit`, `device-lost`,
-`surface-lost`, and a `surface-lost,create-surface*3` that only takes after
-a retry -- each followed by a frame read back, so "the window drew on" is a
-picture and not only a line. Its sections are the library's own: the titlebar's controls, the window's
-knobs, the pointer and its capture, the frame read back, a move to another
-GPU and another output, the forced faults, a second window through the port
-it opens for itself. Thirty-three checks in about twenty seconds at
-release, and two minutes for both backends and all four trees against
-`stress.c`'s half hour, since nothing waits on a compositor's animation.
+`FNL_FAULT` cannot do: the recovery paths are forced one after another in one
+lifetime -- `frame-record`, `frame-submit` and `device-lost`; the lost surface
+is not among them -- each followed by a frame read back, so "the window drew on"
+is a picture and not only a line. Its sections are the library's own: the keys,
+the titlebar's controls, the window's knobs, the pointer and its capture, the
+frame read back, a move to another GPU and another output, the log's warnings,
+the forced faults, and, where round started the program itself on this machine,
+a second window of a second program through the port that window opens for
+itself. Thirty-three checks in about twenty seconds at release, and two minutes
+for both backends and all four trees against `stress.c`'s half hour, since
+nothing waits on a compositor's animation.
 
 What it gives up is what the desktop does: a drag on the border, the
 manager's minimize, a paste from another program, the composited picture.
@@ -11834,12 +12212,12 @@ gsettings, the compositor's input method, the bare machines' console layout
 key by key with its dead sequences, and KMS's second group. The library's
 checks are not written twice: `round` is run
 against the same window's port (`--socket`, `--keep-alive`), and its count is
-folded into the stress round's. One thing the port serves is one client, so
-the stress round lets go of the port before round connects; the frame a
-picture check reads is the port's own capture, because XWayland refuses
-`GetImage` on its root and a window's own drawable can be a frame behind what
-is on screen. `x11-vulkan` passes 64 checks and `wayland-vulkan` 45 with
-`--capture`, the composited titlebar among them.
+folded into the stress round's. The port serves one client, so the stress round
+lets go of the port before round connects; the frame a picture check reads is
+the port's own capture, because XWayland refuses `GetImage` on its root and a
+window's own drawable can be a frame behind what is on screen. `x11-vulkan`
+passes 64 checks and `wayland-vulkan` 45 with `--capture`, the composited
+titlebar among them.
 
 The bare machines are the same round with the outside half moved there. The
 tree is staged (`bare_stage`), the program started over ssh with the server's
@@ -11848,12 +12226,12 @@ reached by `round --connect`, whose command is the same ssh bridge: there is
 no local socket to connect. A hand is `uinput-hands`, a keyboard and a mouse
 made of uinput and run there as root -- made *before* the program, because a
 bare display reads its keyboard at open and one made after it is the warning
-and no input (the Pi's KMS backend found that). The X server is reached the
-way `bare.c` reached it: its socket forwarded to a loopback port,
+and no input (the Pi's KMS backend found that). The X server is reached by its
+socket forwarded to a loopback port (`x11_forward()` in `env.c`),
 the remote cookie rewritten for that port, because the cookie's display
 number and the address family are both part of the lookup. On the Pi that
 is 31 checks for KMS, 54 for X11 with no manager and 41 for weston. Two
-things it found on the way: a bare X server's process name is cut to fifteen
+things it found on the way: Linux cuts a process's name to fifteen
 characters, so `pkill -x fenestal-testbed` left the old program holding the
 staged file; and **weston 15 with no shell named runs kiosk**, which
 maximises every window and ignores `unset_maximized`, so the ini names
@@ -11871,7 +12249,7 @@ read back by Mesa's EGL through `dlopen`, with the cursor plane blended in
 by its ARGB. That is what `drawn-pointer` needs: the arrow's 119 pixels
 where the echo says the pointer is and none at the other spot, seen on the
 Pi (102) and schenker (119), 50 and 48 checks, none failed. On this desk
-mutter's portal takes a relative pointer motion and moves nothing
+mutter's portal at times takes a relative pointer motion and moves nothing
 (2026-11-30; the keyboard still arrives), so a desk round's titlebar drag
 fails until it moves again -- a fact about the session, not the library.
 FreeBSD is the same round with the system's own pieces: Xorg by daemon(8)
@@ -11908,21 +12286,20 @@ skips the machine it just drove; and a Windows agent's `alive` can refuse
 the process it names, where a port that still answers cannot. round's own
 `--agent` uses that code now, rather than a copy of it.
 
-Beside them is the compositor's side, which none of the three can reach
-because they are inside the window: `portal` (`tools/drive/portal.c`) speaks
-the session bus through a client of this tree's own (`dbus.c`: EXTERNAL
-authentication, a method call matched to its answer and, where a portal
-answers through a `org.freedesktop.portal.Request`, the Response signal
-waited for by its path; an `a{sv}` of options written and results read;
-SCM_RIGHTS for a descriptor). It makes the xdg desktop portal's
+Beside them is the compositor's side, which nothing inside the window can reach:
+`portal` (`tools/drive/portal.c`) speaks the session bus through a client of
+this tree's own (`dbus.c`: EXTERNAL authentication, a method call matched to its
+answer and, where a portal answers through a `org.freedesktop.portal.Request`,
+the Response signal waited for by its path; an `a{sv}` of options written and
+results read; SCM_RIGHTS for a descriptor). It makes the xdg desktop portal's
 `org.freedesktop.portal.RemoteDesktop` session -- CreateSession,
 SelectDevices, Start -- and injects through it, so a key and a motion go
 through the compositor, and takes the frame the compositor drew from
-Screenshot. That is what `portal.c`'s injection and the
-`composited` check get, with restore tokens kept so a
-desktop already granted is not asked twice. ScreenCast is `--record`: its
-PipeWire stream, whose descriptor `OpenPipeWireRemote` hands back over the
-bus, read by GStreamer into a Matroska file -- `screencast.c`'s job too.
+Screenshot. That is what a desktop round's hands and its `--capture` pictures
+are, with restore tokens kept so a desktop already granted is not asked twice.
+ScreenCast is `--record`: its PipeWire stream, whose descriptor
+`OpenPipeWireRemote` hands back over the bus, read by GStreamer into a Matroska
+file -- `screencast.c`'s job too.
 
 The wire format cost the most: an array's byte length is measured from its
 first element and not from the length word; an empty `a{sv}` still carries
@@ -11939,20 +12316,22 @@ home the same way: the testbed emits it on stderr between two markers, and
 the tool writes it where the reports read them.
 
 `pace` (`tools/drive/pacers.c`) is the same seam used for a measurement: the
-program drives itself, and the port answers what it presented and what it
-took of the CPU -- the two figures `pace_sweep.c` reads out of a second
-program's `/proc`. One cell a run, in the environment it is started in.
+program drives itself, and the port answers its rate (the display window's,
+`TODO.md`) and what it took of the CPU. A run is its rates in the one
+environment it is started in. `pace_sweep.c` reads the CPU through the port the
+same way, and the frames from the count the program prints as it ends, or under
+its `border` row from the `--frame-times` lines.
 
-Its port is a unix socket here, or a command that speaks the framing on its
-standard input and output: `--command "ssh host <dir>/fenestal-mcp <socket>"`
-reaches a window nothing here can connect to, and `--ssh host --remote-dir
-<dir>` is that plus the start -- the program begun there with its output into
-a file (`cd <dir>; nohup ./fenestal-testbed ... &`, a `;` and not a `&&`,
-which would background the whole list and hold the ssh session open for as
+A round's port is a unix socket here, or a command that speaks the framing on
+its standard input and output: `--command "ssh host <dir>/fenestal-mcp
+<socket>"` reaches a window nothing here can connect to, and `--ssh host
+--remote-dir <dir>` is that plus the start -- the program begun there with its
+output into a file (`cd <dir>; nohup ./fenestal-testbed ... &`, a `;` and not a
+`&&`, which would background the whole list and hold the ssh session open for as
 long as the window lives), its pid echoed back, its socket named rather than
 left to the bridge's "newest" -- a program that died leaves its own behind --
-and the log fetched at the end, so a check reads the same lines it would
-have read here.
+and the log fetched at the end, and while a forced fault's line is waited for,
+so a check reads the same lines it would have read here.
 
 How it stays out of the way: one thread of its own, which touches nothing
 either of the window's threads own. Input goes into a mailbox that
@@ -11960,7 +12339,7 @@ either of the window's threads own. Input goes into a mailbox that
 `app_wakeup()`, through the entries a backend would call: a motion is
 `app_pointer_motion()` and `deco_drag()` after the backend's `pointer_warp`,
 a captured pointer's `relative` is `app_pointer_relative()` and the
-reticle's move. The capture is a `fnl_post()` that sets `App::snap_owed`,
+reticle's move. The capture is a post (`app_post()`) that sets `App::snap_owed`,
 the readback a move already takes, on every renderer, and the frame comes
 back through `app_snapshot_set()`, which keeps it as a cover only when a
 veil is up; the events are copied as the program polls them, into a ring of
@@ -11968,43 +12347,44 @@ veil is up; the events are copied as the program polls them, into a ring of
 A frame's pixels start at the window's own corner plus the transparent grab
 ring a backend with no resize border of its own asks for (`grab_margin_px` in
 `state`, and in the capture's note), so a window point is `margin + point *
-scale120 / 120`. A move under way is waited out up to 8 s; an HDR swapchain or one whose
-images cannot be copied from is a capture refused with the reason. A call
-waits two seconds at most for the pump or for a frame. The PNG is Sub
+scale120 / 120`. A move under way is waited out up to 8 s; an HDR swapchain or
+one whose images cannot be copied from is a capture refused with the reason. A
+call waits two seconds at most for the pump or for a frame. The PNG is Sub
 filtered and deflated with fixed Huffman codes and a hash chain (no zlib on
 the link line): a 1080p screen of this library's is under 200 KiB where
 the stored form was 8 MB.
 
 `tools/drive/mcp_check.c` is the check: run against a program started with
 `FNL_MCP=1 --text-input`, over the socket or through `fenestal-mcp` over ssh,
-it drives it as an agent would and says PASS or FAIL for each of nineteen things
-and two more for each GPU it can move to, and writes the ledger a line. It has passed on schenker's
-KDE Wayland, KMS, Xorg and weston, on Windows 11 with Vulkan and Direct3D 12,
-and on macOS with Metal and Vulkan (MoltenVK).
+it drives it as an agent would and says PASS or FAIL for each of twenty-three
+things and two more for each GPU it can move to, and writes the ledger a line.
+It has passed on schenker's KDE Wayland, KMS, Xorg and weston, on Windows 11
+with Vulkan and Direct3D 12, and on macOS with Metal and Vulkan (MoltenVK).
 
 `text` is cut into chunks of 100 code points, each posted when the queue
 has half its room free: the queue drops what it cannot hold (*The event
 queue*), and a call that answered "typed" over characters that never arrived
 was the first thing the port's hardware run found. A client that goes away
-leaves nothing held: the port knows what it pressed, and releases it where
-it was pressed. One client is served at a time, and one that has asked
-nothing for 30 s gives way to one that is waiting. A click that is not a
-double-click waits out `DECO_DBLCLICK_MS` after the last, since two calls
-close together are the next of a run; `count` is how a double is asked for.
+leaves nothing held: the port knows what it pressed and releases it, a button
+where the port last put the pointer. One client is served at a time, and one
+that has asked nothing for 30 s gives way to one that is waiting. A click that
+is not a double-click waits out `DECO_DBLCLICK_MS` after the last, since two
+calls close together are the next of a run; `count` is how a double is asked
+for.
 
-It is a remote control of the window, so it is shut unless asked for, the
-socket is the user's alone (mode 0600, set before `listen()`, in a
-directory that is the user's where there is one), and a socket at the path
-is taken over only when nothing answers a connect on it: one a program is
-listening on is refused, and the exit removes the file this program made,
-not one that has since taken its place. On Windows the socket is Winsock's
-`AF_UNIX`, there since 1803 and so on every Windows this runs on, which is
-why `ws2_32` is on a consumer's link line; the file has no mode there,
-`%TEMP%`, the default directory, is the user's by its ACL, and the exit's
-check is that something is at the path. One per window, on the window it
-was opened for: a program that opens a window for each run (`--bench`) has a
-port for each, a client reconnects between them, and a capture during a run
-costs the run what a readback does.
+It is a remote control of the window, so it is shut unless asked for, the socket
+is the user's alone (mode 0600, set before `listen()`, in a directory that is
+the user's where there is one), and a socket at the path is taken over only when
+nothing answers a connect on it: one a program is listening on is refused, or
+stepped past where the path is numbered, and the exit removes the file this
+program made, not one that has since taken its place. On Windows the socket is
+Winsock's `AF_UNIX`, there since 1803 and so on every Windows this runs on,
+which is why `ws2_32` is on a consumer's link line; the file has no mode there,
+`%TEMP%`, the default directory, is the user's by its ACL, and the exit's check
+is that something is at the path. One per window, on the window it was opened
+for: a program that opens a window for each run (`--bench`) has a port for each,
+a client reconnects between them, and a capture during a run costs the run what
+a readback does.
 
 ## Invariants
 
@@ -12015,10 +12395,9 @@ named has the reason.
   nothing else**: every runtime that is not the system's is opened at run
   time (*One build per operating system*), and the shared object's link
   says so (`--no-undefined`). A library something needs is run as a
-  subprocess, not added
-  to the link line — see *Building*, *X11: xcb, not Xlib* and *KMS: no window
-  server*, whose layout is read from xkeyboard-config's files and whose DRM
-  and evdev are ioctls against the kernel's own headers.
+  subprocess, not added to the link line — see *Building*, *X11: xcb, not Xlib*
+  and *KMS: no window server*, whose layout is read from xkeyboard-config's
+  files and whose DRM and evdev are ioctls against the kernel's own headers.
 * **A push-constant or instance struct changes in three places at once**: the
   shader, the C struct and the `_Static_assert` that pins it. The instance
   structs are in `src/core/app.h`; the push-constant structs are in

@@ -11,22 +11,35 @@
  *
  *   round [options] [<program> [<args>...]]
  *
- *     --variant <v>      the build under build/linux/<v> (release)
- *     --backend <b>      FNL_BACKEND, x11 or wayland (x11)
+ *     --variant <v>      which variant this tree's program is (release): a
+ *                        label, and a checker's patience and options
+ *     --backend <b>      FNL_BACKEND: x11 (the default), wayland, kms, or
+ *                        none for a tree with one backend of its own
  *     --renderer <r>     FNL_RENDERER (vulkan)
- *     --testbed          the testbed, with --frame-times (the default)
- *     --dev <mode>       fenestal-dev in that mode instead
  *     --agent <host>     a Windows desktop reached through its agent
  *                        (tools/drive/windows_agent.ps1): the program is
  *                        started on the desktop and driven through the port
  *     --socket <path>    a program another program started: its port, and
  *                        no program of this one's (the stress round's shape)
  *     --log <path>       that program's log (with --socket)
+ *     --connect <cmd>    that program's port through a bridge's command
  *     --keep-alive       leave it running: no Escape, no exit check
- *     --socket-dir <d>   where the ports are (XDG_RUNTIME_DIR, TMPDIR, /tmp)
+ *     --ssh <host>       a program started there and driven over ssh, in
+ *     --remote-dir <d>   that directory
+ *     --command <cmd>    a program's port that a command answers
+ *     --validation <v>   auto, on or off: whether the layer is expected
+ *     --env <name>       the environment's name in the ledger
+ *     --output <name>    the output the window is moved to first
+ *     --pass NAME=VALUE  a word for the program and not for this one
+ *     --skip <reason>    a skipped ledger line, and exit 3
  *     --timeout <s>      how long a wait stretches (a checker's patience is
  *                        3x this; 5)
  *     --quiet            only the failures and the total
+ *
+ *   round --status | --setup | --stage | --up | --down | --weston <machine>
+ *   round --driver <machine> <nouveau|nvidia>
+ *
+ * are the machines' (bare.h, agent.h), and end the program there.
  *
  * What it cannot say is what the window server does with the window -- a
  * drag on the border, the manager's minimize, a paste from another program,

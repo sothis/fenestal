@@ -159,11 +159,10 @@ static inline void loop_wake_destroy(LoopWake *w)
  *
  * A DRM card node added or removed is a GPU that came or went. KMS hears it
  * on a uevent socket of its own (kms.c's uevent_open()); the two Linux
- * window servers' backends have no socket to spare, so this is the one they
- * all share: a netlink group anyone may read, opened once at fnl_init() and
- * polled by the pump thread (app_uevent_pump()), which calls the same
- * app_gpu_hotplug() KMS's own uevent drain does. A kernel without the group
- * leaves the fd -1, and a hotplug is then heard by nobody -- as before.
+ * window servers' backends open this one each: a netlink group anyone may
+ * read, opened with the host and drained by the pump thread, which calls the
+ * same app_gpu_hotplug() KMS's own uevent drain does. A kernel without the
+ * group leaves the fd -1, and a hotplug is then heard by nobody.
  *
  * The reader is Linux's, like epoll and eventfd, so it is a header and not a
  * source a build has to list. */

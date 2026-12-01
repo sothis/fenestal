@@ -143,14 +143,13 @@ FnlResult create_scene_objects(App *a)
 	VK_TRY(vkCreateDescriptorSetLayout(VK(a)->device, &tdlci, NULL, &tsl));
 	VK(a)->taau_set_layout = tsl;
 
-	/* Seven sets for the life of the device: the fetch's three, one a frame
-	 * slot reading TAAU's resolve, and the resolve's own one per frame slot -- each
-	 * pointed at its image when that image is built (see write_scene_set and
-	 * write_taau_sets) and chosen between at record time, so toggling a mode
-	 * never rewrites a descriptor a command buffer in flight names. MLAA's
-	 * own input is the second of the fetch's; the third is the cover's, the
-	 * frame read back before a move. Eleven descriptors: the resolve's sets
-	 * hold three apiece. */
+	/* Seven sets for the life of the device: the fetch's five -- the scene's,
+	 * MLAA's input, the cover's, and one a frame slot reading TAAU's resolve --
+	 * and the resolve's own one a frame slot, each pointed at its image when
+	 * that image is built (see write_scene_set and write_taau_sets) and chosen
+	 * between at record time, so toggling a mode never rewrites a descriptor a
+	 * command buffer in flight names. The cover is the frame read back before
+	 * a move. Eleven descriptors: the resolve's sets hold three apiece. */
 	/* HDR adds the encode's one a swapchain image (OVERLAY_MAX_IMAGES at
 	 * most), each a set of one sampler. */
 	const uint32_t extra = VK(a)->hdr ? OVERLAY_MAX_IMAGES : 0;
@@ -303,7 +302,7 @@ FnlResult create_scene_objects(App *a)
 
 /* ---- the images ---------------------------------------------------------- */
 
-/* Point one of the three sets at the image it reads. No drain of its own:
+/* Point one of the fetch's sets at the image it reads. No drain of its own:
  * a set is bound only while its image exists, and an image is replaced only
  * after the queue has drained -- scene_set_size()'s drain for the scene's
  * and MLAA's, cover_upload()'s own for the cover's -- so no executing
@@ -404,8 +403,9 @@ static void write_taau_sets(App *a)
 		const VkImageView view = VK(a)->taau_hist[i ^ 1].view != VK_NULL_HANDLE
 									 ? VK(a)->taau_hist[i ^ 1].view
 									 : VK(a)->scene.view;
-		/* Where the depth is not -- a device that refused it -- the colour
-		 * image stands in and the resolve leaves the comparison off. */
+		/* Where the depth is not -- a device that refused it, which is
+		 * refused the mode as well (scene_ensure_aa()) -- the colour image
+		 * stands in, for a descriptor that names something. */
 		const bool have_depth = VK(a)->scene_depth_resident;
 		VkDescriptorImageInfo ii[3] = {
 			{ .sampler     = VK(a)->scene_sampler,
@@ -621,8 +621,8 @@ static bool create_scene_target(App *a, uint32_t w, uint32_t h, bool resident)
 /* Rebuild the scene target with its depth resident, for the one mode that
  * reads it. Drains, since the target being replaced is one that exists and a
  * command buffer in flight may still name it -- which is why this is not done
- * at every size change. A refusal leaves the lazy depth in place, and the
- * resolve then runs without the comparison. */
+ * at every size change. A refusal leaves the lazy depth in place, and
+ * scene_ensure_aa() then refuses the mode. */
 static void scene_depth_make_resident(App *a)
 {
 	const uint32_t w = (uint32_t)a->scene_extent.w;

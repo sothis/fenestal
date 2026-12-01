@@ -43,7 +43,7 @@ bool x11q_pointer(X11q *x, int *px, int *py);
 bool x11q_root_size(X11q *x, unsigned *w, unsigned *h);
 
 /* Ask the manager to activate it, and whether keys go to it now: the
- * server's input focus and _NET_ACTIVE_WINDOW together, as is_focused(). */
+ * server's input focus and _NET_ACTIVE_WINDOW together. */
 bool x11q_focus(X11q *x, uint32_t win);
 bool x11q_focus_settled(X11q *x, uint32_t win, double seconds);
 bool x11q_focused(X11q *x, uint32_t win);

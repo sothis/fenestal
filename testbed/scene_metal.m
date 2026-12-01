@@ -85,10 +85,11 @@ typedef struct {
 } Scene;
 static Scene g_scenes[SCENE_WINDOWS];
 
-/* Written on the main thread -- scene_open() and scene_metal_on_gpu_lost()
- * run from on_gpu_created and on_gpu_lost -- and read on each window's render
- * thread by scene_slot() (on_record), so one spinlock covers every scan and
- * write, as the testbed's picture table has. */
+/* Written where on_gpu_created and on_gpu_lost run (scene_open(),
+ * scene_metal_on_gpu_lost()) -- the main thread at a window's first, its
+ * render thread after -- and read on each window's render thread by
+ * scene_slot() (on_record), so one spinlock covers every scan and write, as
+ * the testbed's picture table has. */
 static atomic_flag g_scenes_lock = ATOMIC_FLAG_INIT;
 static void scenes_lock(void)
 {

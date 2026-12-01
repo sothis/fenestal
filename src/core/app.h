@@ -307,9 +307,9 @@ typedef FnlEdge Edge;
 #define EDGE_COUNT ((Edge)(FNL_EDGE_BOTTOM_RIGHT + 1))
 
 /* ---- the library's titlebar controls ---------------------------------------
- * Two checkboxes (vsync, the scaling pin) and the antialiasing, output, GPU
- * and size drop-downs, in src/core/controls.c. The indices are here because App carries their
- * state. */
+ * Two checkboxes (vsync, the scaling pin), the frame-rate spin box and the
+ * antialiasing, output, GPU and size drop-downs, in src/core/controls.c. The
+ * indices are here because App carries their state. */
 enum {
 	CTL_CHECK_VSYNC = 0,
 	CTL_CHECK_SCALE,
@@ -482,8 +482,8 @@ void app_ident_copy(char dst[APP_IDENT_MAX], const char *utf8,
 #define GPU_WANT_MAX 64
 
 /* One GPU the renderer can draw this window on, as fnl_gpu_count()'s list
- * and the titlebar's GPU box show it. The renderer is the one that drew up
- * the list, and a field so that a list may one day span several. At most
+ * and the titlebar's GPU box show it. The renderer is the one that lists it:
+ * a list spans every renderer the caller has a scene for. At most
  * GPU_LIST_MAX: a fixed array, since the titlebar reads it from the hit
  * test, where an allocation is a stall. */
 #define GPU_LIST_MAX 8
@@ -934,10 +934,10 @@ static inline bool fnl_draw_state_eq(const FnlDrawState *x,
  * the display paces the loop. */
 #define FRAME_CAP_HZ 360.0
 
-/* How far a history sample may sit behind this frame in eye depth, relative
- * to the pixel's own, before FNL_AA_TAAU drops it as having moved across a
- * depth discontinuity (TaauPush::jitter.w). Zero where the renderer has no
- * depth to compare. */
+/* How far a history sample may be from this frame in eye depth, either way
+ * and relative to the pixel's own, before FNL_AA_TAAU drops it as having moved
+ * across a depth discontinuity (TaauPush::jitter.w). Zero where the renderer
+ * has no depth to compare. */
 #define TAAU_DEPTH_REJECT 0.02f
 
 /* FNL_AA_TAAU's `Push` block (shaders/taau.frag): the subpixel offset this
@@ -2367,8 +2367,9 @@ struct FnlApp {
 	FnlAntialias aa_asked;
 	FnlAntialias want_aa;
 	/* A change that has to be answered by the next frame rather than by the
-	 * next invitation to draw: a configure that changed the toplevel's states
-	 * or a present-mode toggle. Cleared by the render thread as it takes the
+	 * next invitation to draw: a configure that changed the toplevel's states,
+	 * a surface to be made again, and, where nothing invites frames, the
+	 * focus, a hover or a capture. Cleared by the render thread as it takes the
 	 * change on; such a frame is never paced -- see frame.c. */
 	bool want_urgent;
 
@@ -2906,7 +2907,9 @@ static inline double pt_to_pxf(double pt, int s120)
  * DEFAULT_AREA_W/H at this density otherwise, raised to the floor. Raised
  * here and not left to the window server: X11 states the floor only as a
  * hint for a manager's drag, and with no manager a window opened under it
- * stays there, its controls dropped. Pump thread. */
+ * stays there, its controls dropped. A default width, which past 186% is
+ * under the floor the GPU box makes once the GPUs are listed, is the offered
+ * minimum instead: the box joins after the window is open. Pump thread. */
 static inline void deco_default_window_pt(const App *a, int s120, int *w,
 										  int *h)
 {
@@ -2917,6 +2920,9 @@ static inline void deco_default_window_pt(const App *a, int s120, int *w,
 						  : res_window_h_pt(DEFAULT_AREA_H, s120, bar);
 	int min_w, min_h;
 	deco_min_window(a, false, &min_w, &min_h);
+	if (a->init_w_pt <= 0 && !a->deco_custom && min_w < CONTENT_MIN_W &&
+		!(a->no_titlebar_controls & FNL_TITLEBAR_GPU))
+		min_w = CONTENT_MIN_W;
 	if (*w < min_w)
 		*w = min_w;
 	if (*h < min_h)

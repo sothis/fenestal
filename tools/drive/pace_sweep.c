@@ -299,7 +299,7 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 		strcat(pargs, " --no-late-latch");
 	/* A column measures the renderer and GPU it names: a ranked round
 	 * would drop both and open on the ranking's first entry, and a KMS
-	 * round on a driver draws on the GPU the driver was moved for. */
+	 * column on a driver draws on the GPU that has it. */
 	if (e->kind == EK_KMS_BARE && e->device && *e->device)
 		snprintf(penv, sizeof penv, "FNL_GPU_RANK=off FNL_GPU=nvidia");
 	else if (e->machine && e->device && *e->device &&
@@ -386,9 +386,8 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 #define BORDER_REST    3.0
 
 /* Frames drawn and the seconds they span, from the --frame-times lines that
- * arrived after `t0`. A line's stamp is the
- * read that saw it, so the span ends at the last line read before the
- * release. */
+ * arrived after `t0`. A line's stamp is the read that saw it, and the last
+ * read is the one that follows the release. */
 typedef struct {
 	double t0, frames, last;
 	bool   on, any;
@@ -452,8 +451,8 @@ typedef struct {
 } BorderPoll;
 
 /* The reading done between the gesture's steps, a tenth of a second or so
- * apart: a fetch from a machine is an ssh's, and a frame line comes five
- * times a second. */
+ * apart: a fetch from a machine is an ssh's, and a frame line comes every
+ * half second. */
 static bool border_tick(void *ctx)
 {
 	BorderPoll  *b   = ctx;

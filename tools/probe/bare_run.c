@@ -19,9 +19,8 @@
  * as a KMS round does; --weston starts weston there instead of X, as a
  * weston round does, and gives the program its socket -- the way
  * tools/probe/heldpresent.c is run; --driver moves the machine's NVIDIA GPU
- * to that kernel driver first (tools/gpu-driver.sh, as root), as
- * `kms-vulkan-bare@m:nouveau` does -- the way tools/probe/drivermove.c is
- * run.
+ * to that kernel driver first (tools/gpu-driver.sh, as root) -- the way
+ * tools/probe/drivermove.c is run.
  *
  * A tree another processor takes the place of there is swapped for that one
  * (bare.c's bare_tree_name): build/linux/... names linux-arm64's program on

@@ -19,7 +19,7 @@
 # C# and not PowerShell below, because every answer is a user32 call. Kept to
 # what the compiler in the box takes, which is C# 5.
 
-param([int]$Port, [string]$Addr = "10.0.2.2")
+param([int]$Port, [string]$Addr = "127.0.0.1")
 
 Add-Type -TypeDefinition @'
 using System;

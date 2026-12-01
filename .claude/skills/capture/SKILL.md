@@ -16,8 +16,7 @@ buffer the client produced, with no compositor in between.
 The X11 backend (`FNL_BACKEND=x11` on the `linux` tree) is the
 exception and is worth reaching for when the
 question is about *layout* rather than about colour: it is a real X11 window on
-XWayland, so `import -window <id>` captures it directly and
-`tools/drive/x11q.c`'s `capture()` is one call. That path holds
+XWayland, so `import -window <id>` captures it directly. That path holds
 sRGB-encoded bytes like any PNG a grabber writes, so point 2 below does not
 apply to it — and it goes through the compositor's copy rather than the
 swapchain's, so point 2 is the reason to keep using the layer for anything
@@ -40,7 +39,7 @@ for the frame number.
 2. **The PNG holds linear light, not sRGB.** On an `_SRGB` surface the swapchain
    bytes are encoded and the layer hands back those values decoded. The
    titlebar, authored as sRGB 41, reads **6**. Always compare against
-   `to_linear()` of the authored value — otherwise a correct frame looks badly
+   the authored value linearised — otherwise a correct frame looks badly
    wrong.
 3. **Leave the scene's clock stopped.** It is stopped at startup and `F2` starts
    it, so `scene_time == 0` is the default and is the same frame on every run and

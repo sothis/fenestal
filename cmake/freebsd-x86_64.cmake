@@ -4,19 +4,19 @@
 # Cross-compile the library and the examples for 64-bit FreeBSD, on Linux,
 # with clang and lld against a FreeBSD sysroot.
 #
-#   ./build.sh linux                 # the host build first, for the bake
+#   ./build.sh bake                  # the font, where no build has made it
 #   ./build.sh freebsd               # which is these two lines, spelled out
 #
 #   cmake -S . -B build/freebsd/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/freebsd-x86_64.cmake \
 #         -DCMAKE_OBJCOPY=$(command -v llvm-objcopy) \
-#         -DFNL_GENERATED_DIR=$PWD/build/linux/release/generated
+#         -DFNL_GENERATED_DIR=$PWD/build/bake/generated
 #   cmake --build build/freebsd/release -j
 #
 # FNL_FREEBSD_SYSROOT is the base system's headers and libraries and the
 # ports' -- Wayland, xcb, libdrm, Vulkan's headers -- fetched once by
 # tools/freebsd_sysroot.c, which build.sh and this file both question. The
-# configure also takes it from the environment, or runs the script, so a
+# configure also takes it from the environment, or runs the tool, so a
 # hand-run cmake fetches it as `--path` does.
 #
 # FNL_GENERATED_DIR is the font, as for Windows and the Mac: tools/mkfont

@@ -150,9 +150,9 @@ Every tree lands under `build/<target>/<variant>`, and clean is
 `./build.sh bake` -- a cross build makes one itself when none is there --
 so no other target's build comes first.
 
-`tools/drive/` is the harness that drives the built programs on real
-desktops, guests and machines (`tools/drive/README.md`). It needs a desktop
-and one-time consents, and is not needed to contribute: the checks below are.
+`tools/drive/` is the harness that drives the built programs on real desktops
+and machines (`tools/drive/README.md`). It needs a desktop and one-time
+consents, and is not needed to contribute: the checks below are.
 
 ## Before You Open a Pull Request
 

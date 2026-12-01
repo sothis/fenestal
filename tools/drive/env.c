@@ -1365,13 +1365,13 @@ static bool x11_forward(Env *e, const char *dest)
  *   one at vkDestroyInstance, and what its globals still held is then a
  *   leak from an unknown module, which lsan.supp's module keys cannot
  *   match. Lavapipe; NVIDIA's ICD where its kernel driver is up, or
- *   libdbus and Mesa's EGL where the round moves the GPU between drivers
- *   (kept loaded, NVIDIA's userspace would hold the device the move takes
- *   away); V3DV, RADV and ANV where the machine has that GPU. The slow
- *   unwinder where NVIDIA's leaks are made inside libxcb, where the fast
- *   one stops short of the driver; and no leak looked for in a round that
- *   starts on NVIDIA's driver and moves off it, whose blocks are all in
- *   modules gone by the exit;
+ *   libdbus and Mesa's EGL where the round is named for a kernel driver
+ *   (kept loaded, NVIDIA's userspace would hold the device a move takes
+ *   away, though no round makes one: TODO.md); V3DV, RADV and ANV where the
+ *   machine has that GPU. The slow unwinder where NVIDIA's leaks are made
+ *   inside libxcb, where the fast one stops short of the driver; and no
+ *   leak looked for in a round named for NVIDIA's driver, whose blocks a
+ *   move off it would leave in modules gone by the exit;
  *
  *   under tsan Mesa's drivers loaded before the program starts: GCC's
  *   sanitizers read the list of loaded libraries once, at the first frame
@@ -1380,9 +1380,9 @@ static bool x11_forward(Env *e, const char *dest)
  *   never matches. And no gallium threaded context, whose hand-over is a
  *   futex ThreadSanitizer does not see.
  *
- * `moves` is the kernel driver a KMS round starts on where it moves the
- * GPU, or "". Empty where the machine did not answer or links no runtime:
- * the round then runs as it did, and its log check says what that costs. */
+ * `moves` is the kernel driver a KMS round is named for, or "". Empty where
+ * the machine did not answer or links no runtime: the round then runs as it
+ * did, and its log check says what that costs. */
 static void bare_checker_env(const char *dest, const char *variant,
 							 const char *dir, const char *prog,
 							 const char *moves, char *out, size_t n)
@@ -1618,8 +1618,7 @@ static bool bare_start(Env *e, const char *variant)
 	else if (!strcmp(variant, "asan"))
 		str_addf(&cmd, "LSAN_OPTIONS=suppressions='%s/lsan.supp' ", dir);
 	if (!strcmp(variant, "tsan") || !strcmp(variant, "asan")) {
-		/* A KMS round on a kernel driver moves the GPU to the other and
-		 * back: the driver it starts on is its device's word. */
+		/* A KMS round's device is the kernel driver it is named for. */
 		const char *moves = e->kind == EK_KMS_BARE && e->device ? e->device
 															   : "";
 		char pins[1800];
@@ -3063,9 +3062,8 @@ static bool pointer_now(Env *e, double *x, double *y)
 }
 
 /* Put the pointer at a window point: the X server reads back both, so an X
- * window aims by arithmetic (_XEnvironment._aim); a Wayland one steers by
- * the application's own report, which is all it has and needs nothing
- * else. */
+ * window aims by arithmetic; a Wayland one steers by the application's own
+ * report, which is all it has and needs nothing else. */
 bool env_move_to(Env *e, double wx, double wy)
 {
 	if (e->agent) {

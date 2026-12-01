@@ -981,8 +981,8 @@ const char *fnl_present_mode(const FnlApp *app)
 
 /* The two seams, named: which backend and which renderer drive the device
  * that fnl_gpu_name() names. Both are string literals off the dispatch
- * tables and neither changes over a window's life, so a caller may keep the
- * pointer. */
+ * tables, so a caller may keep the pointer; the renderer's changes with a
+ * move to another one. */
 const char *fnl_backend_name(const FnlApp *app)
 {
 	const App *a = (const App *)app;

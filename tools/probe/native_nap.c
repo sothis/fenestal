@@ -25,7 +25,7 @@
  *
  * --testbed has a window drawing across the suspend: fenestal-testbed, the
  * release cross build's unless another is named, started the same way with
- * --frame-times, so that its log has a line a second while it presents. It
+ * --frame-times, so that its log has a line each half second as it presents. It
  * draws with the renderer the library chooses, Direct3D 12 where it can:
  * the agent's spawn hands a program no environment to name one in. Its
  * lines are read back beside nap's -- the frame lines counted, anything

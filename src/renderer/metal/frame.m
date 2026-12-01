@@ -219,8 +219,9 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 	/* The resolve, into this slot's image, mixing in the other slot's: the
 	 * frame before's result. The history is mixed in only where this frame
 	 * follows the one that wrote it: App::presents moved by one and that
-	 * image has been written, so a rest, a pause, a dropped present and a
-	 * rebuilt device all read as no history. */
+	 * image has been written, or nothing has moved since
+	 * (app_taau_follows()), so a dropped present and a rebuilt device read
+	 * as no history. */
 	if (scene_taau(a, ds)) {
 		/* No depth attachment: the resolve samples the scene's depth at unit
 		 * 2, and a pass may not both attach and sample one texture. */

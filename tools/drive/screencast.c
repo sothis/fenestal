@@ -64,7 +64,7 @@ static void nap(double s)
 	nanosleep(&ts, NULL);
 }
 
-/* The state directory the token lives in, as testbed.STATE_DIR has it. */
+/* The state directory the token lives in. */
 static void state_path(char *out, size_t n, const char *file)
 {
 	const char *s = getenv("XDG_STATE_HOME");

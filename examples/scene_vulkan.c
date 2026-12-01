@@ -12,7 +12,7 @@
  * Shows: fnl_vulkan_gpu fnl_vulkan_scene_layout fnl_vulkan_scene_cmd
  *        fnl_vulkan_scene_rect fnl_set_antialias fnl_antialias fnl_max_samples
  *        fnl_offscreen_supported fnl_set_scene_size_px fnl_scene_size_px
- *        fnl_gpu_name fnl_renderer fnl_fps FnlVulkanSetup
+ *        fnl_gpu_name fnl_renderer fnl_fps
  */
 
 /* Every Vulkan call is asked of the library's loader, so the program links

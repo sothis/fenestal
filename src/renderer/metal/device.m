@@ -61,7 +61,7 @@ void mt_wait_idle(App *a)
  * entry main0. Metal keeps what it has compiled in the system's shader
  * cache, so a second start costs a lookup. */
 /* Every MSL stage built for one device's overlay, kept by the source it came
- * from: the overlay asks for fourteen stages and has eleven -- the fullscreen
+ * from: the overlay asks for more stages than it has -- the fullscreen
  * vertex stage three times, the blit fragment twice -- and a compile is tens
  * of milliseconds. The table is the device's, in RendererState, since a
  * second window's overlay compiles for its own device on its own render
@@ -93,7 +93,7 @@ static id<MTLFunction> compile_stage(id<MTLDevice> device, const char *msl,
 }
 
 /* The distinct stages of `msl` not yet in the table, compiled side by side
- * -- a first launch has no shader cache, and each of the eleven is tens of
+ * -- a first launch has no shader cache, and each of the twelve is tens of
  * milliseconds, on one core after another -- and put in the table. One that
  * fails is left for mt_function(), which compiles it again and says why. */
 void mt_functions_warm(App *a, const char *const *msl, int n)
@@ -172,7 +172,7 @@ id<MTLFunction> mt_function(App *a, const char *what, const char *msl)
 /* `d` as the list and fnl_gpu_kind_at() name it. Unified memory is the
  * integrated GPU's, and Apple silicon's; a removable one is an eGPU,
  * discrete by its nature. Every other field zero: the entry is published
- * whole, and a stale `via` is a ranking key no figure matches. */
+ * whole, and a stale field is a ranking key no figure matches. */
 static void metal_entry(id<MTLDevice> d, GpuEntry *e)
 {
 	*e = (GpuEntry){ 0 };

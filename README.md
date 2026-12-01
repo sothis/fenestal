@@ -10,13 +10,13 @@
 
 A portable C11 library: a window, a device, a swapchain, a render thread and a
 text overlay, wrapped around a scene that is the caller's. Its backends
-are Wayland, X11, Win32, Cocoa (macOS) and KMS -- a Linux console with no
-window server, where the window is the whole output; its renderers are
-Vulkan, Direct3D 12 and Metal; and a platform is one of each, such
+are Wayland, X11, Win32, Cocoa (macOS) and KMS -- a console with no
+window server, on Linux and FreeBSD, where the window is the whole output; its
+renderers are Vulkan, Direct3D 12 and Metal; and a platform is one of each, such
 as Vulkan on X11. The GPU is the device that draws. A build has every
-backend its system has -- on Linux, Wayland, X11 and KMS, the one a
+backend its system has -- on Linux and FreeBSD, Wayland, X11 and KMS, the one a
 program opens chosen when it starts -- and every renderer its system has,
-chosen the same way: one build per operating system, as `libfenestal.a`
+chosen the same way: one build per operating system, as a static library
 and a shared object.
 
 ![The testbed on X11, drawn with Vulkan](docs/testbed.png)
@@ -72,19 +72,21 @@ MSVC), and:
 | `xcb` | the X11 connection's headers -- core protocol only |
 | Linux's own headers (`linux-libc-dev`) | the KMS backend's DRM and evdev ioctls; nothing linked |
 | `libdrm` (FreeBSD) | the KMS backend's DRM headers; FreeBSD's libdrm names them under `libdrm/`, and the build makes the `drm/` spelling |
-| Vulkan loader + headers | `find_package(Vulkan)`: the headers, which reach a consumer through `fenestal::static`; nothing links the loader |
+| Vulkan loader + headers | `find_package(Vulkan)`: the headers, which reach a consumer through `fenestal::static` or `fenestal::fenestal`; nothing links the loader |
 | `glslangValidator` | compiles `shaders/*` to SPIR-V at build time |
 | `spirv-cross` | translates the shaders for Direct3D 12 and Metal; needed by every build but one with Vulkan alone, which is every Linux and FreeBSD build |
-| `dxc` | Direct3D 12 only: Microsoft's shader compiler, fetched once by `tools/dxc.c` (Linux and Windows releases); run at build time |
+| `dxc` | Direct3D 12 only: Microsoft's shader compiler, fetched once by `tools/dxc.c` (the Linux release; a Windows build names its own by `FNL_DXC`); run at build time |
 | `freetype2` | build-time only: bakes the glyph atlases; not linked |
 | pthreads | the render thread |
 | a UCRT mingw-w64 (`FNL_MINGW_PREFIX`) | Windows cross only: MSYS2's UCRT64 or llvm-mingw's UCRT release; Ubuntu's mingw is msvcrt's and is refused |
 | binutils' PE `ld` and `objcopy` | the clang UCRT tree only: llvm-mingw links with lld, which has no relocatable link; Linux's `binutils-mingw-w64`, or MSYS2's `binutils` |
-| MSVC 19.27+ | the MSVC tree on Windows, with the Windows SDK and Ninja (`./build.sh win64-msvc`): `cl.exe` natively, or `clang-cl` and `lld` from Linux |
+| MSVC 19.38+ (Visual Studio 2022 17.8) | the MSVC tree on Windows, with the Windows SDK (10.0.20348 or newer) and Ninja (`./build.sh win64-msvc`): `cl.exe` natively, or `clang-cl`, `lld` and LLVM's `llvm-lib`, `llvm-rc` and `llvm-mt` from Linux |
 | the MSVC CRT and the Windows SDK | the MSVC tree on Linux: fetched once by `tools/msvc_sdk.c` (through xwin, pinned), and the debug CRT is not in it |
-| `clang-21`, `lld-21` and Apple's SDK | macOS only, cross: the SDK copied once from a Mac by `tools/macos_sdk.c` |
+| `clang-21`, `lld-21`, LLVM 21's tools and Apple's SDK | macOS only, cross: the SDK copied once from a Mac by `tools/macos_sdk.c` |
 | `gcc-aarch64-linux-gnu`, `g++-aarch64-linux-gnu` | ARM Linux only, cross (the Raspberry Pi 4); Ubuntu's, with their own glibc |
-| a FreeBSD sysroot | FreeBSD only, cross: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c`; on FreeBSD itself, its own base system |
+| `clang-21`, `lld-21`, `llvm-objcopy` and a FreeBSD sysroot | FreeBSD only, cross: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c`; on FreeBSD itself its own clang, the same ports and `llvm-objcopy` (`devel/llvm`, or `FNL_OBJCOPY`) |
+| zlib's headers | optional, native trees: `mkdist`, which packs the two source zips; a host without them packs none |
+| `curl`, `wget` or `fetch`, and `gzip`, `xz` and `zstd` | what the fetch tools in `tools/` run, for the trees that fetch |
 
 ```sh
 ./build.sh linux                  # one target, release: Wayland, X11, KMS
@@ -98,7 +100,8 @@ MSVC), and:
 ./build.sh linux-arm64            # cross build for ARM Linux
 ./build.sh                        # every target this host can build
 ./build.sh bake                   # the baked font alone, for a cross tree
-./build.sh dist                   # the source zips alone, no build
+./build.sh dist                   # the source zips alone, no build (by
+                                  # the mkdist a native tree built)
 ```
 
 and then, from a tree:
@@ -135,11 +138,11 @@ and FreeBSD; Metal, Vulkan on macOS -- and says which;
 Arguments after the target and variant go to the configure step. Clean is
 `rm -rf build`.
 
-The cross targets -- `win64`, `macos`, `freebsd` and `linux-arm64` --
-take a baked font rather than making one, since the font tool runs
-during the build and would otherwise be compiled for the target.
+A cross build -- `win64`, `win64-msvc` and `freebsd` from Linux, `macos` and
+`linux-arm64` -- takes a baked font rather than making one, since the font
+tool runs during the build and would otherwise be compiled for the target.
 `./build.sh bake` makes it alone, and a cross build makes one when none
-is there. The Windows tree produces `libfenestal.dll`, `libfenestal.a`
+is there. The `win64` tree produces `libfenestal.dll`, `libfenestal.a`
 and the `.exe` programs, the library importing only Windows' own DLLs --
 `KERNEL32`,
 the UCRT's `api-ms-win-crt-*` contracts, `USER32`, `GDI32`, `WS2_32`, `d3d12`
@@ -154,11 +157,14 @@ every entry, so a machine without one runs them on Direct3D 12.
 a Windows shell with the Visual Studio environment set: it produces
 `libfenestal.dll`, its `fenestal.lib` import library,
 `libfenestal-static.lib` and the `.exe` programs. The font is the shared
-bake (`FNL_FONT_DIR`), or FreeType's if the tree bakes its own; dxc comes
-from `tools/dxc.c`'s Windows release. MSVC has no relocatable link and
+bake (`FNL_FONT_DIR`), or FreeType's if the tree bakes its own; dxc is
+your own, named by `FNL_DXC`. MSVC has no relocatable link and
 no objcopy, so the static archive keeps its internal symbols global: the
 DLL still exports the API alone, but the archive's "API only" property is
-the gcc and clang trees'. `DESIGN` *Building* says so.
+the gcc and clang trees'. The Visual C++ runtime is linked into the images
+statically, so none wants its redistributable, and the archive links into
+a `/MD` program as into a `/MT` one. `DESIGN.md` *Building Windows with
+MSVC* has the rest.
 
 The macOS tree is cross-compiled by clang and `ld64.lld` against Apple's
 SDK, once for each processor and then joined by `lipo`. It produces
@@ -168,7 +174,7 @@ AppKit, QuartzCore and Metal, with MoltenVK beside the programs
 library opens when it draws with Vulkan and hands to a program's Vulkan
 scene. The two slices are built into `build/macos-x86_64` and
 `build/macos-arm64` and joined into `build/macos/<variant>`
-(`tools/macos_universal.c`). The harness drives `build/macos` on the
+(`tools/macos_universal.c`). The harness drives `build/macos` on an Intel
 Mac with each renderer; `DESIGN.md` *Compatibility*, *Never run on the
 hardware*, records what has not been.
 
@@ -202,20 +208,22 @@ what it has. A program whose own scene calls Vulkan need not link the loader
 either: `FnlVulkanGpu::get_instance_proc_addr` is the one the library opened,
 and `demos/motion/scene_vulkan.c` asks it for every entry, with
 `VK_NO_PROTOTYPES` defined so that a call it did not ask for fails to compile.
-The Vulkan headers come with `fenestal::static`. A Linux build has Wayland, X11
+The Vulkan headers come with either. A Linux or FreeBSD build has Wayland, X11
 and KMS, and the program opens the first the session has: Wayland where
 `WAYLAND_DISPLAY` is set, X11 where `DISPLAY` is, KMS where neither is;
-`FNL_BACKEND=x11` in a program's environment opens that one or fails. The same
-two names are cache variables at configure, where they choose what is built:
-`FNL_RENDERER` (`vulkan`; `d3d12` on Windows, `metal` on macOS; or `all`, the
-default, for every one the system has) is the one a consumer normally sets, and
-a build of several renderers wants `FnlInitDesc::renderers` to say which the
-program has a scene for; `FNL_BACKEND` (`wayland`, `x11` or `kms`; `linux`, the
-default on Linux, for all three, and `freebsd` on FreeBSD) builds one backend
-alone. A program that links the loader anyway (`Vulkan::Vulkan`) gets, in a
-cross build, an import library synthesised from the sources, and
+`FNL_BACKEND=x11` in a program's environment opens that one or fails, and
+`FNL_RENDERER=vulkan` draws with that renderer or fails. The same two names are
+cache variables at configure, where they choose what is built: `FNL_RENDERER`
+(`vulkan`; `d3d12` on Windows, `metal` on macOS; or `all`, the default, for
+every one the system has) is the one a consumer normally sets, and a build of
+several renderers wants `FnlInitDesc::renderers` to say which the program has a
+scene for; `FNL_BACKEND` (`wayland`, `x11` or `kms`; `linux`, the default on
+Linux, for all three, and `freebsd` on FreeBSD) builds one backend alone. A
+program that links the loader anyway (`Vulkan::Vulkan`) gets, in a cross build,
+a library to link synthesised from the sources (MoltenVK's stub on macOS), and
 `FNL_VULKAN_SCAN` lists globs over the consumer's own so that it has the entry
-points they call.
+points they call. A build that is not CMake's has `fenestal.pc` in a Linux or
+FreeBSD build tree.
 
 `demos/` holds the programs to copy, each a folder with its scenes, its
 shaders and a `CMakeLists.txt` of its own that takes the library by those
@@ -263,8 +271,11 @@ What a caller has to know beyond the API reference:
 - **Animation asks for its next frame.** The recording is cached; call
   `fnl_invalidate()` from inside the frame while something moves.
 - **Per-draw data is push constants**, which live in the recording.
-- **Uploads go through the library's queue from `on_gpu_created`.** From
-  anywhere else the queue is shared and wants a lock of the caller's.
+- **Uploads go through the library's queue from `on_gpu_created`.** On Vulkan
+  by `fnl_vulkan_queue_submit()`, which takes the lock the library's own submits
+  take, since every window's thread submits on the one queue, and refuses any
+  thread but the one the window's callbacks run on. A worker hands its upload
+  to that thread with `fnl_post()`.
 - **Every filled overlay rectangle is a background.** Anything that must sit
   over a stroke or an earlier rectangle calls `fnl_overlay_flush()` first;
   glyphs are one draw issued last, so nothing sits over text.
@@ -273,19 +284,19 @@ What a caller has to know beyond the API reference:
   back, `F11` is fullscreen, `F2` starts and stops the scene's clock
   (`fnl_set_scene_motion()`), and `Escape` closes the window unless text
   entry is on. `F5` shows the library's metrics panel until a program binds
-  it to another key or to none (`fnl_set_metrics_key()`).
+  it to another key or to none (`fnl_set_metrics_key()`), and `Tab` moves the
+  keyboard focus among the claims that ask for it (`fnl_claim_focus()`).
 
 ## Environment variables
 
-The library reads these in every program's environment; the testbed's
-options that name one set it.
+The library reads these in every program's environment.
 
 | Variable | Effect |
 |---|---|
-| `FNL_BACKEND` | Linux: `wayland`, `x11` or `kms` opens that backend or fails |
+| `FNL_BACKEND` | Linux and FreeBSD: `wayland`, `x11` or `kms` opens that backend or fails |
 | `FNL_RENDERER` | `vulkan`, `d3d12` or `metal` draws with that renderer or fails |
 | `FNL_GPU` | the device, by its number in the startup log or by part of its name |
-| `FNL_COLOR` | `srgb`, `linear` or `pq`: the colour to present in, where the output offers it, or the window fails (also `--colour`) |
+| `FNL_COLOR` | `srgb`, `linear` or `pq`: the colour to present in, where the output offers it, or the window fails (the testbed's `--colour` only asks) |
 | `FNL_SCALE120` | a test fixture: run at this surface scale in 120ths (120 is 100%) instead of the desktop's, for every window of the program |
 | `FNL_LATE_LATCH_MS` | a tuning fixture: hold the late-latch delay at this many milliseconds instead of tuning it |
 | `FNL_VSYNC=1` | present with vsync; it is off by default, and `fnl_set_vsync()` turns it on at run time |
@@ -297,7 +308,7 @@ options that name one set it.
 | `FNL_NO_INPUT_METHOD=1` | Wayland: leave the compositor's input method unbound, so the library composes text itself |
 | `FNL_VK_VALIDATION=1` | Khronos' validation layer in the library's Vulkan instance alone, and so in a caller's scene drawn on it; a loader without the layer makes the instance without it and says so |
 | `FNL_FAULT=<name>` | a Debug tree: force the named fallback path (DESIGN *Forcing the paths that never run*) |
-| `FNL_MCP=1` / `<path>` | open an MCP server in the program, on `$XDG_RUNTIME_DIR/fenestal-<pid>.sock` or that path, for an agent to drive the window (*Driving it from an agent*); `0`, `false`, `off` and `no` are off |
+| `FNL_MCP=1` / `<path>` | open an MCP server in the program, on `$XDG_RUNTIME_DIR/fenestal-<pid>.sock` (`$TMPDIR`, else `/tmp`, without that variable; `%TEMP%` on Windows) or that path, for an agent to drive the window (*Driving it from an agent*); `0`, `false`, `off` and `no` are off |
 | `FNL_MCP_WARP=1` | with the MCP port: put the window server's real cursor where the port's pointer goes (KMS's own cursor always follows; on Wayland only where the compositor has `wp_pointer_warp_v1` and allows it) |
 
 ## Driving it from an agent
@@ -330,14 +341,15 @@ for. DESIGN *Driven from inside* has what it is and is not for.
 
 ## The API reference
 
-`build/api/index.html`, written after every successful build from the headers,
-is the reference: every declaration with its comment and the thread it may be
-called from, and the examples in `examples/` -- a window with text, the event
-queue, a scene embedded by hand, an image in the overlay, a text field with
-copy and paste, a titlebar of the caller's own, a panel
-of the caller's, the display modes, the frame statistics, the GPU list, the
-metrics panel, and a scene recorded through each renderer's seam. Every tree
-compiles and links each of them that its renderers allow.
+`build/api/index.html`, written from the headers by `build.sh` after a build
+that succeeds, where a native tree has built the tool, is the reference: every
+declaration with its comment and the thread it may be called from, and the
+examples in `examples/` -- a window with text, the event queue, a loop of
+the caller's own, an image in the overlay, a text field with copy and paste, a
+titlebar of the caller's own, a panel of the caller's, the display modes, the
+frame statistics, the GPU list, the metrics panel, and a scene recorded through
+each renderer's seam. Every tree compiles and links each of them that its
+renderers allow.
 
 ## Compatibility
 
@@ -351,11 +363,11 @@ The header's *stability* block is the promise, and says what 1.0 is not
 what is experimental (HDR). `CHANGELOG.md` says what each release added. The
 headers compile as C11 and as C++11 through C++20. The library builds under
 MSVC as under the others, though the static archive keeps its internal
-symbols global there (DESIGN *Building*).
+symbols global there (DESIGN *Building Windows with MSVC*).
 
 ## On a bare display
 
-The Linux programs open KMS from a text console, or over ssh, on a machine
+The programs open KMS from a text console, or over ssh, on a machine
 where no X server or compositor holds the GPU -- by themselves where the
 session has neither `WAYLAND_DISPLAY` nor `DISPLAY`, or named with
 `FNL_BACKEND=kms`: the program opens `/dev/dri/card*` first and takes an
@@ -410,8 +422,8 @@ second card, lavapipe beside the hardware, or a GPU of another renderer,
 Direct3D 12's beside Vulkan's -- drawn dim where there is only one; and before
 it, where the window is wide enough, an output drop-down naming the
 monitor the window is on, following it as it is dragged, and moving it to
-another -- dim on Wayland, whose clients place no window. Drag it to move,
-double-click to maximize.
+another -- dim where there is one, and on Wayland, whose clients place no
+window. Drag it to move, double-click to maximize.
 
 | Input | Whose | Action |
 |---|---|---|
@@ -440,7 +452,7 @@ Its options, beside the environment variables above:
 | `--gpu=<n>` / `--gpu=<name>` | the device by its number in the startup log, or by part of its name (also `FNL_GPU`) |
 | `--layout=<spec>` | KMS: type through this layout instead of the console's, `de(nodeadkeys)`, `de,us` for two groups, XKB options after a space (also `FNL_KMS_LAYOUT`; KMS's alone) |
 | `--gpu-driver=<d>` | KMS: offer a move of an NVIDIA GPU between nouveau and NVIDIA's driver with the window open, an entry in the GPU box for each renderer, `nouveau`/`nvidia` binding it first (also `FNL_GPU_DRIVER`) |
-| `--gpu-rank=<r>` | the GPU box ranked by each entry's measured frame rate, kept in the user's cache, best first, every start opened on the first; measured for each entry and display not measured before, the window showing the time left and taking no input meanwhile. `calibrate`: measure every entry on this display again; `keep`: use it, never measure; `order`: order the box by it and start as without; `off`: use none (also `FNL_GPU_RANK`) |
+| `--gpu-rank=<r>` | the GPU box ranked by each entry's measured frame rate, kept in the user's cache, best first, every start opened on the first; measured only where it is asked for, the window showing the time left and taking no input meanwhile. `calibrate`: measure every entry on this display, as the box's last row does; `keep`: use it, never measure; `order`: order the box by it and start as without; `off`: use none (also `FNL_GPU_RANK`) |
 | `--no-late-latch`, `--late-latch=<ms>` | sample state at the top of the frame, or at a fixed delay |
 | `--custom-titlebar` | the testbed draws the titlebar instead of the library |
 | `--bare-titlebar` | the library's bar with none of its own controls in it (`no_titlebar_controls`) |
@@ -472,15 +484,15 @@ arguments: on Wayland and X11.
 
 | Component | Licence |
 |---|---|
-| Source code (C, Objective-C, GLSL, shell, CMake) | [MIT](LICENSE) |
+| Source code (C, Objective-C, GLSL, shell, PowerShell, CMake) | [MIT](LICENSE) |
 | Documentation (`docs/`, and the Markdown that documents) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | The programs to copy (`demos/`) and the API reference's snippets (`examples/`) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 | The fonts, the Wayland protocols, the keysym table and the rest of [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) Part 1 | their authors' -- see that file |
 
-Copyright © 2026 Janos Sonntag. Every source file says which of the three it
-is under in an `SPDX-License-Identifier` line at its top; [`LICENSE`](LICENSE)
-holds the rules and the MIT text. Redistributing Fenestal, in source or
-binary form, carries `THIRD_PARTY_NOTICES.md` with it.
+Copyright © 2026 Janos Sonntag. Every source file of the project's own says
+whether it is MIT or CC0 in an `SPDX-License-Identifier` line at its top;
+[`LICENSE`](LICENSE) holds the rules and the MIT text. Redistributing Fenestal,
+in source or binary form, carries `THIRD_PARTY_NOTICES.md` with it.
 
 The baked glyphs, Fenestal Glyphs Sans and Fenestal Glyphs Mono, are renamed
 modified versions of Ubuntu Sans and Ubuntu Sans Mono (`fonts/ubuntu/`),

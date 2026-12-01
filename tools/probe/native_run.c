@@ -47,8 +47,7 @@ static void nap(double s)
 	nanosleep(&ts, NULL);
 }
 
-/* One argument, quoted as the C runtime there splits a command line:
- * subprocess.list2cmdline(). */
+/* One argument, quoted as the C runtime there splits a command line. */
 static void cmdline_add(Str *s, const char *arg)
 {
 	bool quote = *arg == '\0' || strpbrk(arg, " \t\n\v\"") != NULL;

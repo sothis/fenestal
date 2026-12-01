@@ -375,12 +375,12 @@ void x11_sync_set(struct BackendState *p, uint64_t value)
  * Mesa's X11 WSI by PresentPixmap -- and the server tells every
  * client that selected the window's completions about each, at the
  * display's microsecond (`ust`, CLOCK_MONOTONIC's on Linux, the frame
- * clock's) or as skipped for a later one. The serial is that connection's,
- * not this one's, so a completion is the oldest frame not yet answered
- * (BackendState::present_q): one completion a present, in order, every
- * present queued from the window's first. Both
- * versions are asked first, as the two extensions ask of a client, and
- * their replies let go unwaited. */
+ * clock's) or as skipped for a later one. The serial is that connection's
+ * and counts each swapchain's presents from 1, so a completion is the queued
+ * frame of its number (BackendState::present_q, present_ord), and the oldest
+ * for a presenter that counts otherwise. Both versions are asked first, as
+ * Present and the Generic Event Extension ask of a client, and their replies
+ * let go unwaited. */
 void x11_present_open(struct BackendState *p)
 {
 	p->present_opcode = 0;
@@ -512,8 +512,9 @@ bool x11_present_event(App *a, const xcb_generic_event_t *ev)
 	 * blank before it -- XWayland's flip for a window resting between
 	 * frames, measured 1 to 2 ms after the present. With vsync on the frame
 	 * goes up at the first refresh after its present, so that is its stamp;
-	 * with it off -- or Mesa's vblank_mode=0 -- it tears on at once, and is
-	 * stamped nothing, as a skip is. */
+	 * with it off it tears on at once, and is stamped nothing, as a skip is.
+	 * (Mesa's vblank_mode=0 under vsync is not known here, and takes the
+	 * refresh's stamp.) */
 	double shown = (double)ust * 1e-6;
 	if (b[11] == PRESENT_MODE_SKIP)
 		return true;
@@ -748,7 +749,7 @@ static void randr_take(struct BackendState *p, const X11ExtAsk *ask)
 		xcb_get_extension_data(p->conn, &randr_ext)->first_event;
 }
 
-/* Everything of the two extensions that opening a window wants, sent. Call
+/* Everything of the extensions that opening a window wants, sent. Call
  * once the answer to x11_ext_prefetch() has arrived -- an extension's opcode
  * has to be known before a request to it can be encoded -- and take with
  * x11_ext_take(). */
@@ -1169,7 +1170,7 @@ void x11_monitor_room(const struct BackendState *p, int idx, bool work,
 	}
 }
 
-/* The two extensions' events, numbered from whatever the server assigned;
+/* RandR's and XKB's events, numbered from whatever the server assigned;
  * true when `ev` was one. Both only mark what they made stale: each arrives
  * as a burst, and the re-read is a blocking round trip.
  *

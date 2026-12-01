@@ -579,8 +579,8 @@ static void owed_read(void)
 			continue;
 		char drv[64] = "", dev[128] = "";
 		if (e->kind == EK_KMS_BARE) {
-			/* A KMS round on a driver draws on the GPU the driver was
-			 * moved for, unless FNL_GPU names one. */
+			/* A KMS round on a driver is recorded for the GPU that has
+			 * it, unless FNL_GPU names one. */
 			const char *g = getenv("FNL_GPU");
 			snprintf(drv, sizeof drv, "%s", e->device);
 			if (!g || !*g)

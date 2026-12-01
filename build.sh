@@ -10,13 +10,15 @@
 #   ./build.sh win64                  that target, release: Win32 with
 #                                     mingw-w64 on the Universal CRT, drawn
 #                                     with Direct3D 12 and Vulkan
-#   ./build.sh win64-msvc             the same, built natively by MSVC
+#   ./build.sh win64-msvc             the same, built natively by MSVC, or
+#                                     by clang-cl from Linux
 #   ./build.sh macos                  that target: Cocoa drawn with Metal,
 #                                     and Vulkan on MoltenVK; both
 #                                     processors' slices, joined into one
 #                                     set of universal binaries
-#   ./build.sh freebsd                FreeBSD, native: Wayland, X11 and KMS,
-#                                     drawn with Vulkan
+#   ./build.sh freebsd                FreeBSD, native or cross-compiled from
+#                                     Linux: Wayland, X11 and KMS, drawn
+#                                     with Vulkan
 #   ./build.sh linux-arm64            the linux tree for 64-bit ARM (the
 #                                     Raspberry Pi), cross-compiled
 #   ./build.sh linux asan             that target, that checker
@@ -159,8 +161,8 @@ have_freebsd_x() {
 
 # The sysroot the FreeBSD tree links against from a Linux host, fetched
 # once by tools/freebsd_sysroot.c -- base.txz and the ports' headers and
-# .pc files. --path's fetch is the Mac SDK's: a machine without one gets
-# it, and one with no way to get it says so instead of building.
+# .pc files. --path fetches it on a machine without one, and one with no
+# way to get it says so instead of building.
 find_freebsd_sysroot() {
     fetchtool freebsd_sysroot --path 2>/dev/null || return 1
 }

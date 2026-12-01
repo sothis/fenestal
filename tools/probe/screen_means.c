@@ -59,9 +59,8 @@ static double mono(void)
 }
 
 /* `argv` run with both streams captured, no more than `timeout` seconds
- * before it is killed. Returns false where the deadline passed, as
- * subprocess.run(timeout=) raises TimeoutExpired; `rc` is the program's
- * status otherwise. */
+ * before it is killed. Returns false where the deadline passed; `rc` is the
+ * program's status otherwise. */
 static bool run_capture(char *const argv[], double timeout, Buf *out,
 						Buf *err, int *rc)
 {

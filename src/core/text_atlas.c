@@ -24,7 +24,8 @@
  *
  * One slot for the process, taken once: whichever build comes first settles
  * it, a scale it did not guess is decoded as before, and a decode nobody
- * asked for is freed. A scale change later finds the slot empty. */
+ * asked for is freed. A scale change fills it again ahead of its own build
+ * (swapchain_adopt()). */
 static struct {
 	FnlThread      thread;
 	bool           started;

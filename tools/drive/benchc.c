@@ -10,9 +10,9 @@
  *
  * The testbed's own benchmark mode does the measuring (DESIGN *Benchmarking*);
  * this starts it with --bench-emit, so each record arrives on stderr between
- * the two marker lines, keeps the program's log beside the record, writes
- * each record where the reports look for them and puts a line in the ledger.
- * Arguments after `--` go to the program as they are.
+ * the two marker lines, keeps the program's log in build/drive/ and writes
+ * each record where the reports look for them. Arguments after `--`
+ * go to the program as they are.
  *
  * Where bench_sweep.c drives every environment in turn, this is the one it is
  * run in: the cell, as pace and round are their own.

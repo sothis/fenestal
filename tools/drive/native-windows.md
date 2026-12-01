@@ -11,7 +11,7 @@ The laptop is the place where the compositor, the kernel's waits and a
 Vulkan driver that presents to a display are all real at once. So it is
 the only machine that can speak for *pacing* on Windows, and the only one
 that can say whether the 17–25 fps seen on native Windows is gone. It can
-only be driven from inside Windows (see *Input* below).
+only be driven from inside Windows (*A way to drive it*, below).
 
 ## Phase 0 — write down what the machine is
 
@@ -86,16 +86,15 @@ build/linux/release/round --setup schenker
 build/linux/release/round --status schenker
 ```
 
-Steps 4 and 5 below are what `--setup` does, for doing by hand. A round
-leaves nothing on the machine but the files in `C:\fenestal\drive` and
-its own data on the clipboard, written over what was there. While it runs
-it has the desktop: it holds the laptop's own keyboard, mouse and touchpad
-(`input_hold.c`: the agent's hooks drop what is not its own,
-Ctrl+Alt+Escape gives them back, Ctrl+Alt+Delete always reaches Windows'
-own screen (Task Manager, sign out), and the hold ends after 30 minutes
-regardless; `FNL_DRIVE_HOLD=0` holds nothing),
-and loads a keyboard layout with dead keys for a few checks, dropped again
-unless the user had it.
+The power settings of step 3, the task of step 4 and Defender's exclusion in
+step 5 are what `--setup` does, for doing by hand. A round leaves nothing on
+the machine but the files in `C:\fenestal\drive` and a clipboard written over.
+While it runs it has the desktop: it holds the laptop's own keyboard, mouse
+and touchpad (the agent's hooks drop what is not its own, Ctrl+Alt+Escape
+gives them back, Ctrl+Alt+Delete always reaches Windows' own screen (Task
+Manager, sign out), and the hold ends after 30 minutes regardless;
+`FNL_DRIVE_HOLD=0` holds nothing), and loads a keyboard layout with dead keys
+for a few checks, dropped again unless the user had it.
 Two laptops are set up so, `schenker` and `aspire`; the second is a German
 Windows, which the harness does not mind.
 
@@ -185,10 +184,8 @@ Then, on the harness machine, as for any other target:
 ```sh
 build/linux/release/stress win64-vulkan-native --capture
 build/linux/release/pace-sweep win64-vulkan-native
-VK_LOADER_LAYERS_ENABLE='*validation' VK_LAYER_VALIDATE_SYNC=1 \
-VK_LAYER_VALIDATE_BEST_PRACTICES=1 \
-  build/linux/release/stress win64-vulkan-native
-build/win64/release/native-run build/win64/release/fenestal-testbed.exe 10 \
+build/linux/release/stress --validation on win64-vulkan-native
+build/linux/release/native-run build/win64/release/fenestal-testbed.exe 10 \
   --env FNL_RENDERER=vulkan --frame-times
 ```
 
@@ -196,10 +193,9 @@ Each of them once for each GPU. Write the devices after the machine's
 name in `~/.local/state/fenestal/native-hosts` — `schenker intel nvidia` —
 and a round or a sweep is run on each without being told, or on one as
 `win64-vulkan-native@schenker:intel`; `FNL_GPU=intel` in front does the
-same for one run (`--env FNL_GPU=intel` for the probe). The round prints
-the device it is on. And once for each monitor where there are two:
-`FNL_DRIVE_WIN_OUTPUT=DISPLAY2` puts the window on that one from the
-start, by the name the round's own first lines give it.
+same for one run (`--env FNL_GPU=intel` for the probe). The program's log
+says the device it is on. The window opens on the monitor Windows puts it
+on; where there are two, the library's round moves it to the other and back.
 
 ### Its drivers
 
@@ -219,9 +215,9 @@ its notifications off a machine that is meant to be quiet.
 injected and delivers them as it would real ones, raw input included, but a
 touchpad's driver, a precision touchpad's gestures and a real keyboard's
 quirks are never exercised. It cannot reach an elevated window, which the
-testbed is not. The foreground rule is the same as everywhere: `env.c`
-asks the agent which window has the keyboard before every key and refuses
-otherwise.
+testbed is not. The foreground rule is the same as everywhere: before
+every key `env.c` asks the library whether its window is active, has the agent
+bring it forward where it is not, and sends no key if it still is not.
 
 The agent runs programs it is sent. It connects only to the laptop's own
 loopback, which exists only while the harness's ssh connection forwards it;
@@ -232,16 +228,16 @@ whoever holds the ssh key is whoever it obeys. No password is involved.
 Done on both laptops, each device, with a second monitor on the first.
 What it set out to do:
 
-- `stress.c win64-vulkan-native`, with and without `--capture` (the agent
-  takes the picture). The cross-monitor check runs where the machine has a
-  second output: the first laptop, with its external monitor attached.
+- `stress win64-vulkan-native`, with and without `--capture` (the agent
+  takes the picture). The library's round moves the window between
+  monitors where the machine has two: the first laptop, with its external
+  monitor attached.
 - `pace_sweep.c` has a column for each laptop: Windows with a display. CPU
-  comes from the agent's `cpu`. This is where the spacing's period estimate
+  comes from the port's `process`. This is where the spacing's period estimate
   and the lateness of its hold are read on a real compositor.
 - Vulkan validation, if the Vulkan SDK may be installed on the laptop: the
-  round with the layer's environment in front of it, as on the native Linux
-  targets. These were the first validation runs against a Windows driver.
-  The sanitizers stay impossible: mingw-w64 has no runtime for them.
+  round with `--validation on`, as on the native Linux targets. The sanitizers stay
+  impossible: mingw-w64 has no runtime for them.
 
 ## Phase 4 — what only a laptop has
 

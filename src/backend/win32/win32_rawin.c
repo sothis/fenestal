@@ -14,8 +14,8 @@
  * the message that report becomes much later, which is part of what is
  * measured. Each input message is then matched to its report: a key by its
  * scancode, extended bit and direction, a button or the wheel by its
- * transition, the one alike nearest GetMessageTime()'s age; a WM_MOUSEMOVE
- * takes every movement since the last. DESIGN *Input latency*.
+ * transition, the oldest alike whose age fits GetMessageTime()'s; a
+ * WM_MOUSEMOVE takes every movement since the last. DESIGN *Input latency*.
  *
  * The process has one raw input registration a device, and the last made
  * wins. So the thread takes only a device the program has not registered

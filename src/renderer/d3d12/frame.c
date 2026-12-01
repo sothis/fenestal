@@ -234,8 +234,9 @@ static void scene_pass(App *a, const FnlDrawState *ds)
 	/* The resolve, into this slot's image, mixing in the other slot's: the
 	 * frame before's result. The history is mixed in only where this frame
 	 * follows the one that wrote it: App::presents moved by one and that
-	 * image has been written, so a rest, a pause, a dropped present and a
-	 * rebuilt device all read as no history. The barriers order this write
+	 * image has been written, or nothing has moved since
+	 * (app_taau_follows()), so a dropped present and a rebuilt device read
+	 * as no history. The barriers order this write
 	 * after every earlier read of the image (the fetch and the next frame's
 	 * resolve), as the queue's order carries them across lists. */
 	if (scene_taau(a, ds)) {

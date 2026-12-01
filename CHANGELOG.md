@@ -60,6 +60,14 @@ promised: from 1.0, only additions within a major release.
   scene's animation clock runs from the first frame: `F2` stops and starts
   it, where before it started stopped. A window that wants a still one says
   so with `fnl_set_scene_motion(app, false)`.
+- **On Windows and Wayland a window given no size opens 1280x720 pixels**, as
+  on X11 and the Mac, where it opened that many points: at 150% a default
+  window is two thirds as wide as it was. On every backend a default window
+  is never narrower than 700 points, the floor its titlebar's controls make.
+  A `width_pt` and `height_pt` the caller gives are points as before.
+- **The MSVC build links the Visual C++ runtime statically.** Its DLL and its
+  programs no longer import `VCRUNTIME140.dll`, and its static archive links
+  into a program built with `/MT` or `/MD`.
 
 ## 1.0.0
 

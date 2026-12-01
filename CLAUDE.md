@@ -51,8 +51,9 @@ list; hardware the lab does not have is recorded in `DESIGN.md` *Compatibility*,
   (`CLAUDE.local.md` says where) and pushed to two URLs, the NAS first and
   then the public `sothis/fenestal`, so a bare `git push` sends `main` to
   both (`remote.origin.push` names `main` alone). GitHub gets `main` and
-  nothing else -- never `history`, `--all` or `--mirror`; the local
-  `pre-push` hook refuses any other ref there. GitHub's CI
+  nothing else but a release's `v*` tag -- never `history`, `--all` or
+  `--mirror`; the local `pre-push` hook refuses any ref but `main` there, a tag
+  too, which is the user's word to push (`--no-verify`). GitHub's CI
   (`.github/workflows/ci.yml`) builds each target's release tree on a
   push to `main` and on a pull request -- every Linux-buildable tree on
   the Ubuntu runner, by the cross compiles `./build.sh` runs here, and
@@ -134,7 +135,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   on Windows, Vulkan on Linux and FreeBSD, Metal and Vulkan (on
   MoltenVK) on macOS. A program passes the renderers it has a
   scene for (`FnlInitDesc::renderers`; `FNL_RENDERERS_ANY` for none), and
-  `fnl_init()` tries them in that order on the open window, stepping past
+  `fnl_init()` tries them in the build's order on the open window, stepping past
   one that fails, and logs `renderer: <Name>`; `FNL_RENDERER=vulkan` in its
   environment draws with that one or fails. The harness names one for
   every round, as it names the backend. The old per-renderer target names
@@ -167,13 +168,14 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   compile- and link-time passes needing no runtime. Its `gc` tree also
   carries UBSan in trap mode, which needs none: the one runtime check
   `win32.c` runs under. It refuses `clang` too:
-  clang against mingw-w64 wants a sysroot of its own. **Its compiler must
-  target the Universal CRT** — MSYS2's UCRT64 or llvm-mingw's UCRT release,
-  named by `FNL_MINGW_PREFIX` or probed for; Ubuntu's is msvcrt's and is
-  refused, as is a configure that names one. `tools/check-crt.cmake` then
-  proves the built image imports the UCRT and not `msvcrt.dll`.
-  llvm-mingw links with lld, whose MinGW driver has no relocatable link,
-  so the archive's one object needs binutils' PE `ld` and `objcopy` beside
+  clang against mingw-w64 wants a sysroot of its own. `analyzer` wants a
+  gcc-based UCRT compiler: where the one found is llvm-mingw's clang, the sweep
+  skips it with a line. **Its compiler must target the Universal CRT** — MSYS2's
+  UCRT64 or llvm-mingw's UCRT release, named by `FNL_MINGW_PREFIX` or probed
+  for; Ubuntu's is msvcrt's and is refused, as is a configure that names one.
+  `tools/check-crt.cmake` then proves the built image imports the UCRT and not
+  `msvcrt.dll`. llvm-mingw links with lld, whose MinGW driver has no relocatable
+  link, so the archive's one object needs binutils' PE `ld` and `objcopy` beside
   it (`FNL_MINGW_LD`, `FNL_MINGW_OBJCOPY`, found by `build.sh`), and that
   tree has no LTO: binutils' ld cannot run it.
 - **`win64-msvc` is the same system built by MSVC's own toolchain** -- by
@@ -188,7 +190,9 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   exports the API alone through the same `.def`. Its static archive is
   `libfenestal-static.lib`, its import library `fenestal.lib`. The debug CRT
   is not redistributable and is not in the splat, so **every configuration
-  links the release runtime** (`CMAKE_MSVC_RUNTIME_LIBRARY`), and a cross
+  of the cross tree links the release runtime** (`CMAKE_MSVC_RUNTIME_LIBRARY`),
+  static but for the UCRT, as in a native tree (`FNL_MSVC_RUNTIME`; the
+  objects are `/Zl`, so the archive takes the consumer's runtime), and that
   tree `#embed`s its font and licence stubs rather than run a PE `bin2c`
   (`FNL_EMBED_C`). The SDK's headers and libraries reach clang-cl by
   `INCLUDE`/`LIB` and, for the build itself, through `fenestal_usage`.
@@ -262,10 +266,11 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   the top-level `*.md` go in whole, and
   any other new top-level file is out until it gets a row.
 - **A build that succeeds is followed by `tools/check-layering.c`**, once
-  for a sweep, and a violation fails `build.sh` with the trees built. So is
-  `tools/check-tables.c`: every `FnlKey` in the three key tables and
+  for a sweep, and a violation fails `build.sh` with the trees built. So are
+  `tools/check-tables.c` -- every `FnlKey` in the key tables and
   `KEY_NAMES`, every event, button and cursor named or mapped, and every
-  `FnlDrawState` field compared in `fnl_draw_state_eq()`. Each is a host
+  `FnlDrawState` field compared in `fnl_draw_state_eq()` -- `check-abidump.c`,
+  `check-version-map.c` and `mkapidoc.c` (*Invariants*, below). Each is a host
   tree's tool, built where it runs; a host that built none says so and
   goes unchecked.
 - `./run_all.sh` starts the release testbed twice at once with the same
@@ -280,8 +285,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   the `linux` tree). It is a real X11 window on
   XWayland, so `xwininfo -root -tree` finds it and `import -window <id>`
   captures it. `tools/drive/stress.c` is the round, and it drives every
-  environment rather than one: three builds, and every way of running
-  them (`ALL` in `env.c`), each below; every one names its
+  environment rather than one: the trees this desktop builds, and every way of
+  running them (`CATALOG` in `env.c`), each below; every one names its
   renderer to the program by `FNL_RENDERER`, and every Linux one its
   backend by `FNL_BACKEND`.
   Unlike the native Wayland window this one can be captured directly,
@@ -306,27 +311,23 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   is an environment and as much of `@machine:device` as narrows it. It asks
   first: a laptop a hand was on in the last two minutes
   (`FNL_DRIVE_NATIVE_BUSY`), or one that is off, locked or logged out, is a
-  skipped environment.
-  `round --status <name>` says how a machine is set up and
+  skipped environment. `round --status <name>` says how a machine is set up and
   `--setup <name>` does what can be done from here;
-  `tools/drive/native-windows.md` is the rest. `VK_*` in the environment
-  reaches the program there, so the validation layer goes in front of a
-  round as it does on this desktop -- and the round stops if the layer is
-  not then *in* the program. `FNL_GPU=intel` (or `nvidia`) goes the same
-  way and puts the program on that device, whichever program it is: an
-  index does not, because the order follows the executable. The round
-  says which device it is on and stops if it is not the one named.
-  `FNL_DRIVE_WIN_OUTPUT=DISPLAY2` runs a Windows round or sweep on that
-  monitor of the machine (`FNL_DRIVE_OUTPUT` is this desktop's).
-  `pace_sweep.c` has a column for each laptop, and
+  `tools/drive/native-windows.md` is the rest. `VK_*`, `FNL_VK_*`, `FNL_GPU` and
+  `FNL_FAULT` in the environment reach the program there, so the validation
+  layer goes in front of a round as it does on this desktop. `FNL_GPU=intel` (or
+  `nvidia`) puts the program on that device, whichever program it is: an
+  index does not, because the order follows the executable. Nothing checks the
+  device it drew on, and a round there is pinned to no monitor
+  (`FNL_DRIVE_OUTPUT` is this desktop's alone): `TODO.md`, *Machines, agents and
+  the portal*. `pace_sweep.c` has a column for each laptop, and
   `build/<target>/<variant>/native-run` (tools/probe/native_run.c) runs one
   program there and prints what it says.
 - **And on a Mac, over ssh.** `macos-metal-native`,
   and `macos-vulkan-native` are the macOS tree, told
   each renderer, on schenker
   booted into macOS (`power boot schenker macos`), driven as the laptop
-  is by an
-  agent of their own (`tools/drive/agent.c`, `mac_agent.m`, built
+  is by an agent of their own (`tools/drive/agent.c`, `mac_agent.m`, built
   here by the cross toolchain and copied over each round). ssh is the
   whole way in: a program started from an ssh session reaches the window
   server, so the agent is the last command of one session and the program
@@ -338,9 +339,10 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   environment naming which.
   The machines are `FNL_DRIVE_MAC`'s or `~/.local/state/fenestal/mac-hosts`
   lines; input within two minutes that was not the agent's
-  (`FNL_DRIVE_MAC_BUSY`) is a hand and a skipped environment, and
-  `FNL_DRIVE_MAC_OUTPUT` names the monitor. `pace_sweep.c` has a column for
-  each renderer there (`metal@schenker-mac`, `vulkan@schenker-mac`).
+  (`FNL_DRIVE_MAC_BUSY`) is a hand and a skipped environment. `pace_sweep.c` has
+  a column for each renderer there (`metal@schenker-mac`,
+  `vulkan@schenker-mac`). What this desk's environment hands a Windows program
+  reaches a Mac's too, with `MTL_*` and `MVK_*`.
 - **And on X11 with no window manager, on a Linux machine of its own.**
   `x11-vulkan-bare` is the `linux` binary, under `FNL_BACKEND=x11`,
   copied over ssh to another
@@ -349,59 +351,49 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   reaches them (`tools/drive/bare.c`).
   Xorg is started there as root (`:9`, VT 7, unit `fenestal-xorg`) and left
   up; its socket is forwarded here, so `x11q.c` asks it questions
-  and XTEST drives it. That is the one XTEST in the tree, and it is allowed
-  because it goes to that server and never to `$DISPLAY`. The machines are
+  and warps its pointer, and uinput presses and types (below). The machines are
   `FNL_DRIVE_BARE`'s or `~/.local/state/fenestal/bare-hosts` lines (`name
   user@address`), and a name the variable gives alone takes its address
   from that file; `--setup`, `--status`, `--up` and `--down` take a name.
   Kernel drivers after a machine's address there (`schenker
-  user@schenker nouveau nvidia`), or `FNL_DRIVE_BARE_DRIVER`, are a KMS
-  round each, `kms-vulkan-bare@schenker:nouveau`: the servers stopped, the
-  NVIDIA GPU moved to that driver with no reboot by `tools/gpu-driver.sh`
-  over root ssh (`--driver <name> <driver>` by hand), drawn on, and moved
-  to the other driver and back from the titlebar's GPU box by the round's
-  hands (`FNL_GPU_DRIVER=switch` sent). KMS's
-  alone, as the library's own move (`FNL_GPU_DRIVER`) is; under Xorg or
-  weston the boot entry chooses the driver (DESIGN *Another kernel
-  driver, with the window open*). The keys' nouveau entry puts NVIDIA's
-  Vulkan and layer files aside at boot; a round on a driver puts them
-  back for itself, and every other round first has
-  the GPU and the files as the boot does.
-  A bare round drives it as it drives the laptops, every
-  variant, the checkers' runtimes shipped with the program; one with a
-  console login there active in the last two minutes
+  user@schenker nouveau nvidia`) are a KMS round each,
+  `kms-vulkan-bare@schenker:nouveau` -- a name alone: the round does not move
+  the GPU (`TODO.md`). `round --driver <name> <driver>` does, the servers
+  stopped, by `tools/gpu-driver.sh` over root ssh with no reboot, and puts back
+  NVIDIA's Vulkan and layer files, which the keys' nouveau entry puts aside at
+  boot. The move from a live window is the library's own (`FNL_GPU_DRIVER`),
+  KMS's alone; under Xorg or weston the boot entry chooses the driver (DESIGN
+  *Another kernel driver, with the window open*). A bare round drives it as it
+  drives the laptops, every variant, the checkers' runtimes shipped with the
+  program; one with a console login there active in the last two minutes
   (`FNL_DRIVE_BARE_BUSY`) is a skipped environment. `pace_sweep.c` has a column
   for it (`bare@thinkpad`): lavapipe draws there, so the figures are the
-  pacing's and the CPU's, not a GPU's; `MESA_*`, `LP_*` and `FNL_GPU`
-  reach the program there as `VK_*` does -- the round says which device
-  it is on and stops if it is not the one named, and waits as for a
-  checker tree on a discrete GPU left to runtime-suspend -- and
-  `MESA_VK_WSI_DEBUG=noshm` is the mode to run it in
+  pacing's and the CPU's, not a GPU's. The program is handed the `KEY=VALUE`
+  words of its line in `bare-hosts`, and this desk's environment does not reach
+  it (`TODO.md`); `MESA_VK_WSI_DEBUG=noshm` is the mode to run it in
   (DESIGN *X11*: Mesa's MIT-SHM path leaks; Xorg there is the Intel
-  driver with TearFree, which `noshm` needs); `tools/probe/bare_run.c`
+  driver with TearFree, which `noshm` needs). `tools/probe/bare_run.c`
   runs one program there and prints what it says, on KMS with
   `--kms` or on weston with `--weston` (`tools/probe/heldpresent.sh`
   builds that probe and runs it so), the GPU moved to a kernel driver
   first with `--driver`. Its
   outputs are laid out by the harness, the panel first and the rest to
-  its right (`x_arrange()`), and `FNL_DRIVE_BARE_OUTPUT=HDMI1` runs a
-  round on one. This desktop booted into `fenestal-console` is one more,
-  `FNL_DRIVE_BARE="black user@black" FNL_DRIVE_BARE_BUSY=0` for a round
+  its right (`x_arrange()`). This desktop booted into `fenestal-console` is one
+  more, `FNL_DRIVE_BARE="black user@black" FNL_DRIVE_BARE_BUSY=0` for a round
   (tools/drive/README.md), and never in `bare-hosts`.
   A machine booted from its stick (an Arch ISO for each host that touches
   nothing installed) is driven the same way: `DISTROS` in `bare.c` tells
-  Arch from Debian by `/etc/os-release` -- the package manager, Xorg's and
-  lavapipe's paths -- and nothing else names either. The images the bare
-  machines boot -- the lab hosts' persistent sticks and the Pi's SD card;
-  a new machine is a new host there -- and the tooling that powers,
-  updates and reflashes them are the boot images' repository's, private
-  and no part of this tree; its builds never run under this tree's
-  `build/`. Where it and this tree's checkout are is `CLAUDE.local.md`'s.
-  The Raspberry Pi 4 (`pi4`, Arch Linux ARM, in `bare-hosts`) is one more:
-  `tree_for()` in `bare.c` sends a machine the tree its `uname -m` takes,
-  `linux-arm64` there, and an environment with no tree for it is skipped
-  with the reason. With no
-  monitor, its HDMI-A-1 is forced on by the kernel's line.
+  Arch, FreeBSD and Debian apart by `/etc/os-release` -- the package manager,
+  the packages and Xorg's path. The images the bare machines boot -- the lab
+  hosts' persistent sticks and the Pi's SD card; a new machine is a new host
+  there -- and the tooling that powers, updates and reflashes them are the boot
+  images' repository's, private and no part of this tree; its builds never run
+  under this tree's `build/`. Where it and this tree's checkout are is
+  `CLAUDE.local.md`'s. The Raspberry Pi 4 (`pi4`, Arch Linux ARM, in
+  `bare-hosts`) is one more: `tree_for()` in `bare.c` sends a machine the tree
+  its `uname -m` takes, `linux-arm64` there, and an environment with no tree for
+  it is skipped with the reason. With no monitor, its HDMI-A-1 is forced on by
+  the kernel's line.
 - **And on the same machine with weston, or with nothing.**
   `wayland-vulkan-bare` is the same binary, as `wayland`, on that machine's
   weston, started by root as a login session of the account's on the same
@@ -410,27 +402,24 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   Ironlake GPU there misses every vblank): a compositor that offers less
   than GNOME, so the Wayland backend's fallbacks for a missing global run
   there, and the library says at open which globals it found unbound.
-  Every output is on, where weston's scene graph says it put each
-  (`weston_layout()`), so the round's move between monitors runs there.
+  The round moves between no monitors there: a compositor places the window.
   `kms-vulkan-bare` is the same binary, as `kms`, with neither server up, so
   it opens the DRM node first and has the panel; lavapipe has no display,
   so there it runs the copy path (a headless surface, read back and
   page-flipped), and its picture is the scanned-out framebuffer
   (`kms_grab`, run there by root, `tools/drive/kms_grab.c`). Only one of
   Xorg and weston runs at a time; asking for either stops the other, and the KMS
-  round stops both. Their input is uinput (`uinput_hands.c`, run there as
-  root), devices the kernel offers like any others -- the Wayland and bare
-  display's XTEST, allowed for the same reason: it reaches that machine
-  and nothing of this one. `--weston <name>` starts weston by hand;
-  `--setup` also puts the account in group `input` and, where the
-  distribution has them, `video` and `render` -- an Xorg round's VT switch
-  leaves no active seat session, and logind then takes the DRM nodes' ACLs
-  away -- and loads `uinput` at
-  boot, sends the kernel's messages to VT 12 (`setlogcons`; nouveau on
-  aspire logs a fault each time the GPU wakes), quiets nouveau's bus
-  subdev on a machine with an NVIDIA GPU (`debug=bus=fatal`, by
-  modprobe.d: those faults are a VBIOS script's reads, DESIGN *Drawn
-  across the move*), and fetches the debug info of every installed
+  round stops both. Their input, and the bare Xorg's, is uinput
+  (`uinput_hands.c`, run there as root), devices the kernel offers like any
+  others: it reaches that machine and nothing of this one. `--weston <name>`
+  starts weston (sway on FreeBSD) by hand; `--setup` also puts the account in
+  group `input` and, where the distribution has them, `video` and `render` -- an
+  Xorg round's VT switch leaves no active seat session, and logind then takes
+  the DRM nodes' ACLs away -- and loads `uinput` at boot, sends the kernel's
+  messages to VT 12 (`setlogcons`; nouveau on aspire logs a fault each time the
+  GPU wakes), quiets nouveau's bus subdev on a machine with an NVIDIA GPU
+  (`debug=bus=fatal`, by modprobe.d: those faults are a VBIOS script's reads,
+  DESIGN *Drawn across the move*), and fetches the debug info of every installed
   Vulkan driver and layer by build id (DESIGN: a
   checker then names the driver's frames, which `tsan.supp` keys on).
   The KMS window cannot be resized, so the round's size sections
@@ -450,11 +439,12 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   every key (`guard()` and `ours()`: the X server's focus and
   `_NET_ACTIVE_WINDOW` together on X11, the library's own `active` on
   Wayland) and sends none, with a line, if it cannot show the key is going
-  to the window under test. Do not send keys through `hands.c` directly;
-  that bypasses it. The rounds also overwrite the clipboard, and switch
-  GNOME's keyboard layout to German with dead keys for a few keys and back
-  (`gsettings_set()` and `desk_restore()` in `stress.c`), restored at exit
-  as well.
+  to the window under test; an agent's window is asked the same way, and a bare
+  machine, which has no desktop to type into, is not asked. Do not send keys
+  through `hands.c` directly; that bypasses it. The rounds also overwrite the
+  clipboard, and switch GNOME's keyboard layout to German with dead keys for a
+  few keys and back (`gsettings_set()` and `desk_restore()` in `stress.c`),
+  restored at exit as well.
 - **A round holds the machine's own input** (`tools/drive/input_hold.c`):
   its keyboards, mice and touchpads, from the program's start to the
   round's end however it ends -- grabbed as root by evdev on this desktop
@@ -476,9 +466,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `$XDG_RUNTIME_DIR/fenestal-<pid>.sock` (`socat - UNIX-CONNECT:<path>`
   bridges a stdio client) with `state`, `process`, `events`, `key`, `text`,
   `pointer`, `capture`, `controls`, `window`, `log` and, Debug, `fault`.
-  Input goes
-  in where the backend's would -- KMS's cursor follows it -- so it is no
-  check on the window server's side. One client at a time; what it left
+  Input goes in where the backend's would -- KMS's cursor follows it -- so it is
+  no check on the window server's side. One client at a time; what it left
   pressed is released when it goes. Windows too, on Winsock's `AF_UNIX`
   (`ws2_32`), where `fenestal-mcp` (built in every tree) is the socat.
   `tools/drive/mcp_check.c <env> --socket|--command` is the check, run by
@@ -492,16 +481,15 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `--env` names it in the
   ledger, `--output` pins it to a monitor, `--skip` writes a skipped line and
   exits 3, `--pass NAME=VALUE` hands the program a word (a checker's
-  `LD_PRELOAD`) and not the round a sanitizer, and `--status <machine>` and `--stage <machine> [--variant v]`
-  are a bare machine's facts and the tree's program copied to it
-  (`tools/drive/bare.c`, bare.c's account in C). `stress`
-  (`tools/drive/stress.c`) is that round over every environment, the window
-  server's half in C and round over the same window's port; Linux's two
-  desktops and the three bare machines run it, the bare ones with
-  `uinput-hands` (`tools/drive/uinput_hands.c`) driving them, and the two
-  laptops through their agents (`tools/drive/agent.c`, one line protocol
-  for `windows_agent.ps1` and `mac_agent.m`; round's `--agent` is that code
-  too). DESIGN *Driven from inside*.
+  `LD_PRELOAD`) and not the round a sanitizer, and `--status <machine>` and
+  `--stage <machine> [--variant v]` are a machine's facts and the tree's program
+  copied to it (`tools/drive/bare.c`). `stress` (`tools/drive/stress.c`) is that
+  round over every environment, the window server's half in C and round over the
+  same window's port; Linux's two desktops and the bare machines run it, the
+  bare ones with `uinput-hands` (`tools/drive/uinput_hands.c`) driving them, and
+  the laptops and the Mac through their agents (`tools/drive/agent.c`, one line
+  protocol for `windows_agent.ps1` and `mac_agent.m`; round's `--agent` is that
+  code too). DESIGN *Driven from inside*.
 - **The event echo is the library's** (`src/core/echo.c`, inside
   `fnl_poll_event()`): `FnlInitDesc::echo_events`, or `FNL_ECHO_EVENTS=1` in
   the environment for a program with no flag. The harness sets the variable
@@ -528,16 +516,15 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `tools/drive/stress.c` — one
   round over every environment,
   where a check declares what it *needs*
-  (`server-rect`, `wm-props`, `grab-ring`, `unminimize`, `composited`) and
-  never tests an environment by name. Add checks there, not to a
-  per-environment file.
-  Those need a desktop, which is part of why there is no test target.
-  A `tsan` round runs under `tsan.supp`, which the harness names for it,
-  and every checker round (`asan`, `tsan`, `gc`) under the validation layer,
-  which a check proves is loaded (`--validation off` declines). A round's
-  first two checks are that a Linux program opened the backend its
-  environment named (`backend_check()`) and that every program drew with
-  the renderer it was named (`renderer_check()`).
+  (`CAP_SERVER_RECT`, `CAP_WM_PROPS`, `CAP_UNMINIMIZE` and the rest in `env.h`)
+  and never tests an environment by name. Add checks there, not to a
+  per-environment file. Those need a desktop, which is part of why there is no
+  test target. A `tsan` round runs under `tsan.supp`, which the harness names
+  for it, and every checker round (`asan`, `tsan`, `gc`) under the validation
+  layer, which a check proves is loaded (`--validation off` declines; a release
+  round whose environment named the layer is not stopped without it, `TODO.md`).
+  The library's round first checks that a Linux program opened the backend it
+  was named and that the state names one and a renderer.
   `tools/drive/options_wayland.sh` is beside the round and not in it: the
   Wayland build's options under the checkers, with no portal.
   `/checkers` runs the checker builds with the known false positives accounted
@@ -551,14 +538,12 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `FNL_DRIVE_LEDGER` names another file, and set to nothing writes none.
 - **Performance is `tools/drive/pace_sweep.c`.** It runs `fenestal-dev pace` — a
   caller that asks for its own sizes from a thread of its own, built into
-  every tree —
-  in every desktop environment the harness has a column for — Wayland and
-  X11, each with every renderer it runs — at a sweep of rates and
+  every tree — in every desktop environment the harness has a column for —
+  Wayland and X11, each with every renderer it runs — at a sweep of rates and
   tabulates frames presented and CPU. One instrument across them is the
   point: a pacing figure in one environment alone reads as "this client is
-  fast". Takes a target,
-  `--variant` and `--rates`; a cell is a dozen seconds by default, so a
-  sweep of every column is tens of minutes. A
+  fast". Takes a target, `--variant` and `--rates`; a cell is a dozen seconds by
+  default, so a sweep of every column is tens of minutes. A
   laptop the harness knows is a column more, started and sampled by the agent
   there. Its last row, `border`, is the one the harness drives: a corner of
   `fenestal-testbed`'s window held and carried in and out, since the harness
@@ -585,12 +570,12 @@ formatted with it — treat it as a reference and a check on new code, not as
 something to run over the tree. `.claude/hooks/style-check.sh` checks the
 mechanical part on uncommitted lines only: C, shader and CMake sources, the
 shell scripts, and the scripts under `tools/`. There is no Python in the
-tree. `clang-format` and `clang-tidy` are installed (21.1.8) and each has been run
-once, check-only, and neither run is clean: `clang-format` would rewrite some
-3,900 lines of deliberate alignment, and `clang-tidy` prints 66 findings over
-the three trees, each read at its site and none a defect. Each file's header
-says what its run said, and for `clang-tidy` that list is the baseline: a
-finding not on it is new.
+tree. `clang-format` and `clang-tidy` are installed (21.1.8); each has been run,
+check-only, and neither run is clean: `clang-format` would change some 9,900
+lines, 3,650 of them beyond whitespace, mostly deliberate alignment, and
+`clang-tidy` printed 66 findings over the three trees, each read at its site and
+none a defect. Each file's header says what its run said, and for `clang-tidy`
+that list is the baseline: a finding not on it is new.
 
 - **Tabs indent C, Objective-C, GLSL and the linker script**, a tab four
   columns wide (`.editorconfig`), one tab a level; continuation lines take
@@ -653,19 +638,20 @@ finding not on it is new.
 - **A consumer links `fenestal` plus the system's own libraries, and nothing
   else** — `m`+`pthread` (and `CMAKE_DL_LIBS`, nothing from glibc 2.34) on
   Linux, `user32`+`gdi32`+`ws2_32`+`d3d12`+`dxgi`+`dxguid` (a static library
-  of interface ids) on Windows, AppKit (`-framework Cocoa`)+QuartzCore+Metal on macOS. Every
-  runtime that is not the system's -- the Vulkan loader, `libwayland-client`,
-  `libxcb` -- is opened at run time through `src/core/dynlib.h`, its entry
-  points reached through pointers that a `#define` puts in each name's place
-  (`vk_fns.h`, `wl_dyn.h`, `xcb_dyn.h`), so a machine without one still loads
-  the program and steps past what wanted it. **A new call into one of them wants
-  a row in that list**; missed, it fails the shared object's link
-  (`--no-undefined`) and `fenestal-dev`'s. A caller's own Vulkan scene needs no
-  loader either: it asks `FnlVulkanGpu::get_instance_proc_addr` for its entries,
-  as the examples' do under `VK_NO_PROTOTYPES` (a caller that links one anyway
-  has, in a cross tree, the import library or MoltenVK stub synthesised from the
-  sources). KMS adds nothing: its DRM and evdev are ioctls and its layout is
-  read from xkeyboard-config's files. The X11 entry is *core* xcb and nothing
+  of interface ids) on Windows, AppKit (`-framework Cocoa`)+QuartzCore+Metal on
+  macOS. Every runtime that is not the system's -- the Vulkan loader,
+  `libwayland-client`, `libxcb` -- is opened at run time through
+  `src/core/dynlib.h`, its entry points reached through pointers that a
+  `#define` puts in each name's place (`vk_fns.h`, `wl_dyn.h`, `xcb_dyn.h`), so
+  a machine without one still loads the program and steps past what wanted it.
+  **A new call into one of them wants a row in that list**; missed, it fails the
+  shared object's link (`--no-undefined`) and `fenestal-dev`'s. A caller's own
+  Vulkan scene needs no loader either: it asks
+  `FnlVulkanGpu::get_instance_proc_addr` for its entries, as the examples' do
+  under `VK_NO_PROTOTYPES` (a caller that links one anyway has, in a cross tree,
+  the import library or MoltenVK stub synthesised from the sources). KMS adds
+  nothing: its DRM and evdev are ioctls and its layout is read from
+  xkeyboard-config's files. The X11 entry is *core* xcb and nothing
   beside it, which is why that backend hand-encodes the extension requests it
   needs and lays out two ICCCM structures itself. The Wayland core protocol's
   interface objects are the library's own, generated from the installed
@@ -715,8 +701,9 @@ finding not on it is new.
   `fnl_draw_state_eq()` is a frame that never re-records when that field
   changes. (It is prefixed because `<windows.h>` declares `DrawState`.)
 - Threading: main thread owns the window server and input, render thread owns
-  everything the graphics API touches. They share only what `App::lock` guards
-  plus a few atomics. The Wayland epoll set must stay **level-triggered** —
+  everything the graphics API touches. They share only what `App::lock` guards,
+  the event queue and the long strings (`ev_lock`, `text_lock`) and a few
+  atomics. The Wayland epoll set must stay **level-triggered** —
   `wl_display_read_events()` does one read, not a drain.
 - **The renderer can change under a live window**: a GPU of another
   renderer in the list is a swap on the render thread (`renderer_swap()`),
@@ -738,11 +725,12 @@ finding not on it is new.
   `pc.srgb == 0`. A sampler on an `_SRGB` image returns linear regardless of
   surface format.
 - Client-side decorations are assumed, not negotiated. Known, logged limitation.
-- **On Win32, and on X11 with no window manager, a window opens no larger
-  than its monitor's work area** (`win32_open()`, x11.c's `fit_opening()`):
+- **On Win32, on macOS, and on X11 with no window manager, a window opens no
+  larger than its monitor's work area** (`win32_open()`, `cocoa_open()`, x11.c's
+  `fit_opening()`):
   nothing there declines a size, so the library gives the answer a window
-  manager would have. A round that finds no room around its window takes
-  it in by the border first (`ROOM` in `stress.c`).
+  manager would have. A round that wants room around its window asks for a
+  smaller one through the port first (`set_size()` in `stress.c`).
 - **On Win32 a size is held until its frame is shown** (`size_await()`),
   and the retired swapchain is destroyed on a thread of its own where the
   driver is slow at it (*the reaper*, `swapchain.c`) -- never beside
@@ -754,9 +742,10 @@ finding not on it is new.
   `on_overlay` — and from `on_record` first when input moves the scene, since
   that callback runs earlier in the frame; there is no `on_event`. The same
   stream carries the library's own notifications (resize, scale, window state,
-  antialias, scene size, capture, output, GPU), which are **diffed once a
-  frame** in `events_post_state()` rather than posted per site — add a new one
-  there, not at the site that causes it. Motion coalesces; nothing else does.
+  antialias, scene size, capture, output, the output list, colour, GPU), which
+  are **diffed once a frame** in `events_post_state()` rather than posted per
+  site — add a new one there, not at the site that causes it. Motion and
+  relative motion coalesce; nothing else does.
   `FnlKey`/`FnlButton`/`FnlEventType`/`FnlAntialias`/`FnlCursor` values are
   pinned: append, never insert, never renumber.
 - **Text is a mode, and the layout is ours on three backends of five.**
@@ -802,20 +791,19 @@ finding not on it is new.
   block on another program's descriptor: Wayland's `clip_write()` is
   non-blocking with a bounded wait.
 - **Layout rules are pinned by `tools/verifykeymap.c`**, run in every native
-  build. A change to `keymap.c` or to what `tools/mkkeysyms.c` emits wants a
-  case there; a keysym *name* missing from the table reads as an empty level
-  on Wayland, which is how the keypad once typed nothing.
+  Linux and FreeBSD build. A change to `keymap.c` or to what
+  `tools/mkkeysyms.c` emits wants a case there; a keysym *name* missing from
+  the table reads as an empty level where the keymap is text (Wayland, KMS).
 - **`-fanalyzer` loses a heap pointer stored through a `void *` callback
   argument, and one stored inside a loop.** Both read as leaks at the store.
   The Wayland listeners therefore keep their strings in fixed buffers, and the
   paste reads one chunk per pump turn. Restructure; do not suppress.
 - **A key is a row in four places**: `FnlKey` in `fenestal.h`,
-  `src/backend/evdev_keys.h` (Wayland, X11 and KMS share it; X11 is the same
-  code plus 8), `SC_PLAIN` / `SC_EXTENDED` in `win32.c` and `MAC_KEYS` in
-  `cocoa.m` -- and a name in
-  `KEY_NAMES` in
-  `src/core/echo.c`, or the harness sees "unknown". The held set is sized by
-  `KEY_HELD_WORDS`, and an assert says when it is outgrown.
+  `src/backend/evdev_keys.h` (Wayland, X11 and KMS share it; X11's is the same
+  code plus 8, where the server names no key), `SC_PLAIN` / `SC_EXTENDED` in
+  `win32.c` and `MAC_KEYS` in `cocoa.m` -- and a name in `KEY_NAMES` in
+  `src/core/echo.c`, or the harness sees "unknown". The held set
+  is sized by `KEY_HELD_WORDS`, and an assert says when it is outgrown.
 - **The pointer's shape has one owner per zone.** `deco_cursor()` is the
   precedence for every backend: capture, then a resize edge, then the caller's
   shape where `deco_cursor_is_callers()` says `fnl_set_cursor()` applies. Each
@@ -834,13 +822,13 @@ finding not on it is new.
   backend that grows its own copy of one has started the drift those replaced.
 - **The titlebar's controls are the library's** (`src/core/controls.c`): two
   checkboxes -- one where the window is the output, which leaves out Fs
-  Upsample -- and the antialiasing, output, GPU and size drop-downs, acting
-  through the same public knobs a caller would use, so the event that reports
-  a change comes from the frame's diff either way. The size list is *derived*
-  from the output and the floor, never a shipped table. While a list is
-  open, and the library's bar it drops from is shown, `ctl_modal()` makes
-  every press the controls', which is what lets the dismissing click be
-  consumed.
+  Upsample -- the frame-rate spin box and the antialiasing, output, GPU and size
+  drop-downs, acting through the same public knobs a caller would use, so the
+  event that reports a change comes from the frame's diff either way. The size
+  list is *derived* from the output and the floor, never a shipped table. While
+  a list is open, and the library's bar it drops from is shown, `ctl_modal()`
+  makes every press the controls', which is what lets the dismissing click
+  start nothing.
 - **The titlebar is replaceable, and the split is picture/behaviour.**
   `fnl_titlebar_custom()` hands the drawing to the caller; the library keeps the
   hit test, the drag, the double-click and the resize edges, driven off

@@ -212,9 +212,9 @@ static bool status_panel_fits(FnlApp *app)
 }
 
 /* Whether the keybindings panel has room. It is the one that yields when the
- * two meet -- it is the half F1 turns off, and its background would land on
- * the status text, since every overlay rectangle is drawn before any text
- * (DESIGN *Give-way rules*). Width as well as height: a panel wider than the
+ * two meet -- it is a reminder, and its background would land on the status
+ * text, since every overlay rectangle is drawn before any text (DESIGN
+ * *Give-way rules*). Width as well as height: a panel wider than the
  * area is clipped, and a list with its right-hand column sliced off is worse
  * than none. */
 static bool help_panel_fits(FnlApp *app, bool status_shown)

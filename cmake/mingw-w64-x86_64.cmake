@@ -4,12 +4,12 @@
 # Cross-compile the library and the examples for x86-64 Windows with a
 # mingw-w64 compiler that targets the Universal CRT.
 #
-#   ./build.sh linux                 # the host build first, for the bake
+#   ./build.sh bake                  # the font, where no build has made it
 #   ./build.sh win64                 # which is these two lines, spelled out
 #
 #   cmake -S . -B build/win64/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
-#         -DFNL_GENERATED_DIR=$PWD/build/linux/release/generated \
+#         -DFNL_GENERATED_DIR=$PWD/build/bake/generated \
 #         -DFNL_DXC=$(build/<tree>/<variant>/dxc --path)
 #   cmake --build build/win64/release -j
 #

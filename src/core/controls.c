@@ -160,7 +160,7 @@ static const char *ctl_aspect(int w, int h)
 
 /* The GPU box names the GPU in use by its number, as the startup log and
  * FNL_GPU count them -- a box wide enough for a name would put 112 points
- * more on the floor, past the 640 offered as the smallest area -- and its
+ * more on the floor, past CONTENT_MIN_W's 700 -- and its
  * list names each in full, with its number and its kind, as wide as the
  * widest row, up to CTL_GPU_ROW_MAX bytes. */
 #define CTL_GPU_WIDEST "GPU 8"
@@ -449,11 +449,6 @@ static const struct {
 	CTL_LABEL_OF("Fs Upsample"),
 };
 
-/* Whether a checkbox is in the run. Where the window is the output the size
- * list is of display modes and never sets the scene's pin, so *Fs Upsample*
- * would have nothing to hold the scene at but the size already in force:
- * it is left out, and fnl_set_scene_size_px() is how a program pins one
- * there. */
 /* Whether a control the caller may leave out was asked for: the descriptor's
  * mask, one bit each (FNL_TITLEBAR_*). Every control is gated here, at the
  * width the layout is built from, so drawing, hit-testing and the floor all
@@ -463,6 +458,11 @@ static bool ctl_wanted(const App *a, uint32_t bit)
 	return (a->no_titlebar_controls & bit) == 0;
 }
 
+/* Whether a checkbox is in the run. Where the window is the output the size
+ * list is of display modes and never sets the scene's pin, so *Fs Upsample*
+ * would have nothing to hold the scene at but the size already in force:
+ * it is left out, and fnl_set_scene_size_px() is how a program pins one
+ * there. */
 static bool ctl_check_shown(const App *a, int i)
 {
 	if (!ctl_wanted(a, i == CTL_CHECK_SCALE ? FNL_TITLEBAR_SCALE
@@ -619,8 +619,8 @@ int ctl_run_w(const App *a)
 /* Whether the output box is in the run of a window w wide. Where the window
  * is the output, always, and the floor holds it. Under a window server it
  * is the one control that gives way: with the box the floor would pass
- * CONTENT_MIN_W's 700, and a size list filtered against a floor that high
- * would be empty (DESIGN *The size floor*). So it joins the run where the
+ * CONTENT_MIN_W's 700, the size a caller is told it may ask for (DESIGN
+ * *The size floor*). So it joins the run where the
  * window has room for it beside the rest, and the floor is the run
  * without it. */
 static bool ctl_output_in(const App *a, int w)
@@ -1371,7 +1371,7 @@ static void ctl_fps_begin(App *a)
 	fnl_invalidate(a);
 }
 
-/* A press on an arrow: the cap in force stepped, held to the box's range
+/* A wheel notch over the box: the cap in force stepped, held to the box's range
  * (0 is no cap, and down from it stays there). */
 static void ctl_fps_step(App *a, int d)
 {
@@ -1384,8 +1384,8 @@ static void ctl_fps_step(App *a, int d)
 	fnl_invalidate(a);
 }
 
-/* An arrow while the field is being typed into steps the edit, which the
- * return or the click away settles. */
+/* An arrow key, or a notch, while the field is being typed into steps the
+ * edit, which the return or the click away settles. */
 static void ctl_fps_edit_step(App *a, int d)
 {
 	int v = (int)CTL_FPS_EDIT(a) + d;

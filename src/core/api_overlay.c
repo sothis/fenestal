@@ -828,11 +828,11 @@ bool fnl_claim_focus(FnlApp *app, int x, int y, int w, int h)
 	if (!overlay_here(a))
 		return false;
 	/* A claim that asks for the keyboard: the library moves the focus to it
-	 * on Tab or Shift+Tab from inside a claim that already has it, and the
-	 * caller draws the ring (FNL_EVENT_CLAIM_FOCUS says where the focus
-	 * landed). The claim is an ordinary one for the pointer -- fnl_claim_at()
-	 * answers for it the same way -- so a caller that wants both calls both,
-	 * or this once with the rectangle it drew the control in. */
+	 * on Tab or Shift+Tab, and the caller draws the ring
+	 * (FNL_EVENT_CLAIM_FOCUS says where the focus landed). The claim is an
+	 * ordinary one for the pointer -- fnl_claim_at() answers for it the same
+	 * way -- so a caller that wants both calls both, or this once with the
+	 * rectangle it drew the control in. */
 	const int at = a->claim_count;
 	if (!claim_add(a, x, y, w, h))
 		return false;

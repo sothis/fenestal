@@ -177,7 +177,7 @@ bool bare_driver_move(const char *name, const char *driver)
 #include "mcp_client.h"
 #include "platform.h"
 
-/* What differs between the two distributions a machine may run: the
+/* What differs between the three systems a machine may run: the
  * package names, how one asks whether a package is there and its version,
  * how one installs what is missing, the paths, and where --setup fetches
  * debug info. */
@@ -365,7 +365,7 @@ static bool ssh_stream(const char *dest, const char *script, int timeout_s,
 }
 
 /* What system a machine runs, as the stage names the tree it takes: the
- * three the matrix drives over ssh -- Linux (the bare machines), macOS and
+ * four driven over ssh -- Linux and FreeBSD (the bare machines), macOS and
  * Windows. */
 typedef enum {
 	SYS_UNKNOWN,

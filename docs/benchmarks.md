@@ -14,11 +14,12 @@ again.
 
 ```sh
 build/linux/release/stress                       # every environment
-MESA_VK_WSI_DEBUG=noshm build/linux/release/pace-sweep # bare columns need noshm
-FNL_DRIVE_BARE=schenker,aspire FNL_DRIVE_BARE_DRIVER= FNL_GPU=intel \
-    MESA_VK_WSI_DEBUG=noshm build/linux/release/pace-sweep x11-vulkan-bare \
-    wayland-vulkan-bare kms-vulkan-bare             # then FNL_GPU=nvidia
+build/linux/release/pace-sweep                   # the same
 ```
+
+The bare columns need `MESA_VK_WSI_DEBUG=noshm`, and a GPU named where a
+machine has two: `KEY=VALUE` words of the machine's line in `bare-hosts`,
+since this desk's environment does not reach a bare program.
 
 A Windows laptop's columns are one a GPU, as `native-hosts` lists them;
 `FNL_DRIVE_NATIVE` set to bare names would replace that list with one
@@ -161,7 +162,7 @@ rest*).
 
 The `border` row is measured again (2026-10-31, `1d987ac`, two sweeps):
 `pace_sweep.c` now counts the frames the `--frame-times` lines report under
-the press, over the time they span (`frames_between()`), where it had
+the press, over the time they span (`frames_line()`), where it had
 averaged lines picked by position and taken the drag's resting lines
 with the rest. Its CPU is unchanged; its frames are lower.
 

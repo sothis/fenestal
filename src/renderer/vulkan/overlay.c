@@ -215,7 +215,7 @@ void destroy_overlay_pipelines(App *a)
 
 /* Draw the instances appended since this kind was last flushed. Instance-rate
  * attributes are fetched from firstInstance, so a second flush reads on from
- * where the first stopped -- nothing is copied or rebound. */
+ * where the first stopped -- nothing is copied. */
 static void flush(App *a, VkPipeline pipe, VkDeviceSize offset,
 				  const uint32_t *count, uint32_t *drawn)
 {

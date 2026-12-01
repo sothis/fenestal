@@ -2,12 +2,12 @@
 # Copyright (c) 2026 Janos Sonntag
 #
 # ThreadSanitizer suppressions for a machine that draws with lavapipe, added
-# to tsan.supp's own: tools/drive/bare.c sends the machine both, as
-# one file, and stress hands this desk's rounds both the same way, now
-# that a move to another renderer tears a lavapipe device down with its
-# instance here too (seen on Ubuntu's Mesa 26.0.8: the same two races, in
-# lp_fence_destroy() by the debug info, which GCC's symbolizer does not
-# read from Ubuntu's .dwz-split package, so the frames stay unnamed).
+# to tsan.supp's own: tools/drive/bare.c sends the machine both, as one
+# file. A move to another renderer tears a lavapipe device down with its
+# instance on this desktop too (Ubuntu's Mesa 26.0.8: the same two races, in
+# lp_fence_destroy() by the debug info, which GCC's symbolizer does not read
+# from Ubuntu's .dwz-split package, so the frames stay unnamed); its rounds
+# are not handed this file (TODO.md).
 #
 # ---- lavapipe's device thread ----------------------------------------------
 # Checked against the x11-vulkan-bare round on Debian 13's Mesa 25.0.7: two

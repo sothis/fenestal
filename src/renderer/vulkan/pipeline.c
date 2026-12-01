@@ -551,9 +551,10 @@ bool create_target_image(App *a, uint32_t w, uint32_t h, VkFormat fmt,
 
 /* ---- render passes ------------------------------------------------------- */
 
-/* The renderer's three passes as one shape with four switches: the window's
+/* The renderer's passes as one shape with PassDesc's switches: the window's
  * (depth, cleared, presented), the scene's (depth, cleared, sampled, at one
- * sample or several) and MLAA's (colour only, overwritten, sampled). A
+ * sample or several, the depth kept for TAAU or not), MLAA's and the
+ * resolve's (colour only, overwritten, sampled) and HDR's encode. A
  * pipeline is only compatible with the pass these produce, dependencies
  * included, so the masks below are not to be tidied. A multisampled colour is
  * never stored: the resolve is what leaves the pass.

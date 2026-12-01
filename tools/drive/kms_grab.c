@@ -15,9 +15,10 @@
  * DRM_IOCTL_MODE_GETFB hands another client's buffer to CAP_SYS_ADMIN alone.
  *
  * The ioctls by hand, with the structs as <drm/drm_mode.h> lays them: the
- * machine has no libdrm and this is built here. A framebuffer the CPU may
- * not map -- amdgpu's in VRAM, RADV's scanout images -- is exported and
- * imported into Mesa's EGL, opened by dlopen, and read back by the GPU.
+ * machine has no libdrm, and this is built for it and staged. A framebuffer
+ * the CPU may not map -- amdgpu's in VRAM, RADV's scanout images -- is
+ * exported and imported into Mesa's EGL, opened by dlopen, and read back by
+ * the GPU.
  */
 #include <errno.h>
 #include <dlfcn.h>
@@ -835,9 +836,9 @@ typedef struct {
 } Cursor;
 
 /* The cursor plane on `crtc` -- its place, size, pitch and pixels -- or
- * false when it shows nothing. The KMS backend sets it by the legacy
- * DRM_IOCTL_MODE_CURSOR, which the kernel turns into a framebuffer on the
- * CRTC's cursor plane; that is what is read here, ARGB8888. */
+ * false when it shows nothing. The KMS backend sets it by an atomic commit,
+ * or by the legacy DRM_IOCTL_MODE_CURSOR, which the kernel turns into a
+ * framebuffer on the same plane; that is what is read here, ARGB8888. */
 static bool cursor_of(int fd, uint32_t crtc, Cursor *cur)
 {
 	struct set_client_cap cap = { CAP_ATOMIC, 1 };

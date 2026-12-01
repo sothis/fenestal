@@ -55,7 +55,7 @@
 #define DEVICE_POINTER 1u
 #define PERSIST_UNTIL_REVOKED 2u
 
-/* The state directory the tokens live in, as testbed.STATE_DIR has it:
+/* The state directory the tokens live in:
  * $XDG_STATE_HOME/fenestal, else ~/.local/state/fenestal. */
 static void state_path(char *out, size_t n, const char *file)
 {
@@ -977,8 +977,7 @@ static int do_record(double seconds, const char *dest)
 		return 1;
 	}
 	close(pwfd);
-	/* For `seconds`, then a SIGINT so the muxer writes out: what
-	 * screencast.stop() does with -e. */
+	/* For `seconds`, then a SIGINT so the muxer writes out (-e). */
 	char kill_cmd[256];
 	snprintf(kill_cmd, sizeof kill_cmd,
 			 "sleep %.1f; pkill -INT -f 'pipewiresrc fd=%d'", seconds, pwfd);

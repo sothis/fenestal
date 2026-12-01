@@ -565,12 +565,6 @@ static void crtcs_save(struct BackendHostState *hs, int fd)
 	}
 }
 
-/* [main] At close, every CRTC the open found lit is set back to what it
- * showed, so the console is on screen at once and before this file's
- * framebuffers go, which are then on no plane (scan_free()); the kernel's
- * own restore at the last close then finds it done. The CRTC the window is
- * on is turned off instead where the open found it dark, or where the
- * console will not come back on it, and that restore lights it. */
 /* Whether the console's own state for `crtc` is a framebuffer and a mode the
  * windows close will put back: the plane can then be left as it stands. */
 static bool crtc_restorable(const struct BackendState *p, uint32_t crtc)
@@ -582,6 +576,12 @@ static bool crtc_restorable(const struct BackendState *p, uint32_t crtc)
 	return false;
 }
 
+/* [main] At close, every CRTC the open found lit is set back to what it
+ * showed, so the console is on screen at once and before this file's
+ * framebuffers go, which are then on no plane (scan_free()); the kernel's
+ * own restore at the last close then finds it done. The CRTC the window is
+ * on is turned off instead where the open found it dark, or where the
+ * console will not come back on it, and that restore lights it. */
 static void crtcs_restore(struct BackendState *p)
 {
 	struct BackendHostState *hs = p->host;
@@ -595,7 +595,7 @@ static void crtcs_restore(struct BackendState *p)
 		if (hs->atomic) {
 			/* Atomic where the card has it: the console's mode and frame on
 			 * its CRTC, or the CRTC off. A failure falls through to the
-			 * legacy set, which is what this did before. */
+			 * legacy set. */
 			const bool ok = shown
 				? kms_atomic_set(hs->atomic, s->connector_id, s->crtc_id,
 								 &s->mode, s->fb_id)
@@ -1271,8 +1271,8 @@ static void cursor_show(App *a, KmsGlyph g)
 	 * kms_atomic_cursor_set() cannot do while it waits for a vblank
 	 * (07807f3: a commit of ours left pending is Mesa's flip refused, and a
 	 * lost surface). Measured on schenker's eDP: the pointer's motion is
-	 * 8.2 ms old, mean, against 16.7. A driver that refuses it says so once
-	 * and the synchronous commit answers the moves, as it did before. */
+	 * 8.2 ms old, mean, against 17.2. A driver that refuses it says so once
+	 * and the synchronous commit answers the moves. */
 	if (wait && g != KMS_GLYPH_NONE && g == p->glyph_shown &&
 		crtc == p->cursor_on && !p->cursor_move_refused) {
 		struct drm_mode_cursor mv = {
@@ -1292,9 +1292,9 @@ static void cursor_show(App *a, KmsGlyph g)
 				"its moves are atomic commits",
 				strerror(errno));
 	}
-	/* A move the legacy ioctl would not take goes to the thread, where the
-	 * copy path's moves go: it sends the newest place, and its commit is the
-	 * synchronous one the display path needs. */
+	/* A move the legacy ioctl would not take goes to the thread: it sends the
+	 * newest place, and its commit is the synchronous one the display path
+	 * needs. The copy path's moves are this thread's, NONBLOCK, below. */
 	if (wait && g != KMS_GLYPH_NONE && g == p->glyph_shown &&
 		crtc == p->cursor_on && p->glyph_fb[g] && cursor_atomic(p, crtc) &&
 		cursor_move_post(p, crtc, g, px - GLYPHS[g].hot_x,
@@ -1851,8 +1851,8 @@ static void pointer_to(App *a, KmsInput *d)
 	pointer_route_sized(a, tw, th);
 }
 
-/* A millimetre of finger on a touchpad, in pixels, unaccelerated: about a
- * third of a laptop's panel for the width of its pad. */
+/* A millimetre of finger on a touchpad, in pixels, unaccelerated: a little
+ * under half of a laptop's panel for the width of its pad. */
 #define PAD_PX_PER_MM 8.0
 /* A pad that gives no resolution is taken to be this wide. */
 #define PAD_ASSUMED_MM 100.0
@@ -2007,7 +2007,7 @@ static bool input_open_already(const struct BackendState *p, const char *node)
 /* Whether the node can be anything device_kind() names, asked of the kernel's
  * own record of it before the device is opened. A device that reports none of
  * EV_KEY, EV_REL and EV_ABS is no keyboard, mouse, pad or tablet, and
- * device_kind() would close it unreadened -- but opening it has already cost
+ * device_kind() would close it unread -- but opening it has already cost
  * the driver's probe: the sound card's jack nodes are 4 to 8 ms each to open
  * and to close, ten of them on schenker, some 90 ms of a window's open and of
  * its exit (`open.c`). /sys/class/input/<node>/device/capabilities/ev is the
@@ -2145,13 +2145,13 @@ static void *input_closer(void *arg)
 	}
 }
 
-/* Every device closed, by up to INPUT_CLOSERS threads at once. The kernel's
- * release path is a probe of the device it lets go (a mouse's and a touchpad's
- * are 4 to 8 ms each on schenker), so a dozen of them one after another was
- * most of a window's exit; side by side it is the slowest one's. The pump has
- * gone by the time this runs -- it is the thread closing them -- so no wait
- * on them is left behind. A thread that will not start leaves the rest to
- * this one. */
+/* Every device closed, by up to INPUT_CLOSERS threads and this one. The
+ * kernel's release path is a probe of the device it lets go (a mouse's and a
+ * touchpad's are 4 to 8 ms each on schenker), so a dozen of them one after
+ * another was most of a window's exit; side by side it is a few of them a
+ * thread. The pump has gone by the time this runs -- it is the thread closing
+ * them -- so no wait on them is left behind. A thread that will not start
+ * leaves the rest to this one. */
 #define INPUT_CLOSERS 3
 static void inputs_close(struct BackendHostState *hs)
 {
@@ -2752,12 +2752,11 @@ static bool flip_wait(App *a, int ms)
  * queue holds is nobody's at two points. Before the descriptor is lent to
  * a driver, once the pending flip is waited out: a flip of ours still
  * queued is read by Mesa's wait thread as one of its own images and its
- * user_data -- the window's address, where the driver's is an image's --
+ * user_data -- a token of ours, where the driver's is an image's address --
  * dereferenced: a segfault inside the driver. And after a mode set, which the
  * kernel completes only once every flip before it has: the driver's last,
- * in flight when the display was released and it stopped reading, would
- * otherwise count as the first of ours, and the next flip find the CRTC
- * busy and stay refused for good. */
+ * in flight when the display was released and it stopped reading, is taken
+ * off the queue here (flip_complete() would know it by its token, not ours). */
 static void events_drain(App *a)
 {
 	struct BackendHostState *hs = a->backend_state->host;
@@ -3235,7 +3234,7 @@ static void kms_scan_show(App *a, int back)
 		/* The legacy flip: a card with no atomic, and a CRTC the atomic table
 		 * does not name (a driver whose CRTC has no primary plane to set a
 		 * mode through), which the mode set above already fell back for. The
-		 * window rides on it and comes back in its event (flip_complete());
+		 * token rides on it and comes back in its event (flip_complete());
 		 * the frame index is the window's own, kept until then. */
 		struct drm_mode_crtc_page_flip flip = {
 			.crtc_id = crtc,
@@ -3559,21 +3558,6 @@ static void output_hdr_probe(int fd, KmsOutput *o)
 				o->prop[KMS_PROP_HDR] != 0;
 }
 
-/* [render] The CRTC driving an output the window left goes dark, so the
- * monitor says it has no picture rather than holding the last frame, and
- * the CRTC is free for the output now shown; unless that output is driven
- * by it already. Asked of the kernel, not read from the open's guess:
- * Vulkan's driver picks the CRTC for a display it sets.
- *
- * `unbind`: the CRTC switched off, which also lets the connector go from it
- * -- the copy path's, which chooses its CRTCs itself. Otherwise the
- * connector's DPMS off: the CRTC inactive, no signal, and the connector
- * still bound to it. The display path wants that, since Vulkan's driver
- * takes a connector's bound CRTC next time and keeps the primary plane it
- * chose the first time: Mesa's wsi_display_select_plane() returns the one
- * it cached whatever CRTC it now has (26.2.4, and main), and a connector
- * left unbound got the first free CRTC beside the old one's plane, which
- * the kernel refuses ("Invalid CRTC for plane"), every swapchain after. */
 /* Whether `crtc` scans out nothing or one of this window's pairs. The pump
  * gives an output up as soon as the window leaves it, and the render thread
  * darkens it a frame later; a CRTC another window has set its mode on in
@@ -3595,6 +3579,21 @@ static bool scan_shows_ours(const struct BackendState *p, uint32_t crtc)
 	return false;
 }
 
+/* [render] The CRTC driving an output the window left goes dark, so the
+ * monitor says it has no picture rather than holding the last frame, and
+ * the CRTC is free for the output now shown; unless that output is driven
+ * by it already. Asked of the kernel, not read from the open's guess:
+ * Vulkan's driver picks the CRTC for a display it sets.
+ *
+ * `unbind`: the CRTC switched off, which also lets the connector go from it
+ * -- the copy path's, which chooses its CRTCs itself. Otherwise the
+ * connector's DPMS off: the CRTC inactive, no signal, and the connector
+ * still bound to it. The display path wants that, since Vulkan's driver
+ * takes a connector's bound CRTC next time and keeps the primary plane it
+ * chose the first time: Mesa's wsi_display_select_plane() returns the one
+ * it cached whatever CRTC it now has (26.2.4, and main), and a connector
+ * left unbound got the first free CRTC beside the old one's plane, which
+ * the kernel refuses ("Invalid CRTC for plane"), every swapchain after. */
 void kms_output_off(App *a, int out, int shown, bool unbind)
 {
 	struct BackendState *p   = a->backend_state;
@@ -3760,9 +3759,6 @@ void kms_scanout_take(App *a)
 	p->scan_set_owed = true;
 }
 
-/* Adopted and handed over, the surface asked for again, the size
- * published; the pointer kept where it was on an output it stays on, and
- * put in the middle of one it moves to. */
 /* [main] Output `now` is this window's from here and `was` is no longer: the
  * host's held set follows the selection, after the selection itself, so a
  * reader that sees the new one does not briefly hide the output moved to. */
@@ -3776,6 +3772,9 @@ static void outputs_hold(struct BackendHostState *hs, int was, int now)
 	fnl_atomic_store_u32(&hs->outputs_held, m);
 }
 
+/* Adopted and handed over, the surface asked for again, the size
+ * published; the pointer kept where it was on an output it stays on, and
+ * put in the middle of one it moves to. */
 static void sel_set(App *a, int sel)
 {
 	struct BackendState *p = a->backend_state;
@@ -4581,8 +4580,9 @@ static void kms_window_close(App *a)
 		}
 		fnl_mutex_unlock(&p->host->crtc_lock);
 	}
-	/* A window that never joined the host took the copy path with it: the
-	 * windows that are open get their display path back (surface_kms.c). */
+	/* A window that never joined the host is no second window: the host's
+	 * next surface may take the display again. One already presenting by
+	 * copy stays so (DESIGN *A second window*). */
 	if (!joined && p->force_copy_set &&
 		fnl_atomic_load_u32(&a->host->window_count) == 1) {
 		fnl_atomic_store_bool(&p->host->force_copy, false);
@@ -4682,9 +4682,9 @@ static void kms_pump(App *a, int timeout_ms)
 	 * comment), and the host is shared. An output away is gone once its time is
 	 * up, with or without another uevent to say so, and that clock is the
 	 * host's. */
-	/* A second window taken away leaves the one that remains as a single
-	 * window was before it: the copy path was the pair's, and the display is
-	 * free again (kms_window_close() clears the owner). The count falls in
+	/* A second window taken away frees the display (kms_window_close() clears
+	 * the owner) for the host's next surface; the window that remains stays
+	 * on the copy path (DESIGN *A second window*). The count falls in
 	 * core, after the window's close, so the pump is what sees it; a window
 	 * still opening keeps the path until it joins. */
 	if (fnl_atomic_load_bool(&hs->force_copy) &&

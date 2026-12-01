@@ -102,15 +102,17 @@ endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-# MSVC takes /std:c11 from VS 16.7; CMake passes it itself only from 3.21,
-# and the tree configures from 3.18. Said here so a 3.18 configure is C11
-# too, which every designated initialiser and _Static_assert in it needs.
+# MSVC has C11 from VS 16.8 (19.28); CMake passes the switch itself only from
+# 3.21, and the tree configures from 3.18. Said here so a 3.18 configure is
+# C11 too, which every _Static_assert in it needs.
 if(MSVC)
     add_compile_options(/std:c11)
-    # The testbed's benchmark and the harness's pace mode keep their state in
-    # C11 atomics, which MSVC takes only behind this switch. The library
-    # itself uses compiler.h's _Interlocked* shim and needs nothing. clang's
-    # MSVC front end has them already and does not know the switch.
+    # The testbed, the harness's pace mode and two examples keep state in C11
+    # atomics, which MSVC takes only behind this switch, from 19.35, and a
+    # pointer's from 19.38: the floor (DESIGN *Building Windows with MSVC*).
+    # The library itself uses compiler.h's _Interlocked* shim and needs
+    # nothing. clang's MSVC front end has them already and does not know the
+    # switch.
     if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
         add_compile_options(/experimental:c11atomics)
     endif()
@@ -123,6 +125,34 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(FNL_IS_TOP_LEVEL TRUE)
 else()
     set(FNL_IS_TOP_LEVEL FALSE)
+endif()
+
+# The runtime (MSVC). Visual C++'s own (vcruntime) is linked statically and the
+# Universal CRT, which is a part of Windows, by its DLLs: VCRUNTIME140.dll
+# is the redistributable's, and nothing built here asks a machine for it.
+# /MT is both static; naming the one library in the other's place is the
+# split Microsoft documents as the hybrid CRT. In a tree of its own it is
+# every program's, the demos' too; below another project only the DLL's
+# (fenestal_shared), the programs being that project's. A Debug tree by
+# cl.exe has the debug runtime, the cross one none (its toolchain file).
+if(MSVC)
+    set(_rt_d "$<$<CONFIG:Debug>:Debug>")
+    set(_rt_l "$<$<CONFIG:Debug>:d>")
+    if(CMAKE_CROSSCOMPILING)
+        set(_rt_d "")
+        set(_rt_l "")
+    endif()
+    set(FNL_MSVC_RUNTIME "MultiThreaded${_rt_d}")
+    set(FNL_MSVC_RUNTIME_LINK /NODEFAULTLIB:libucrt${_rt_l}.lib
+                              /DEFAULTLIB:ucrt${_rt_l}.lib)
+    set(FNL_MSVC_RUNTIME_LIBS /DEFAULTLIB:libcmt${_rt_l}.lib
+                              /DEFAULTLIB:oldnames.lib)
+    if(FNL_IS_TOP_LEVEL)
+        if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+            set(CMAKE_MSVC_RUNTIME_LIBRARY "${FNL_MSVC_RUNTIME}")
+        endif()
+        add_link_options(${FNL_MSVC_RUNTIME_LINK})
+    endif()
 endif()
 
 # ---- Backends and renderers ----------------------------------------------
@@ -333,9 +363,9 @@ if(FNL_HAS_MACRO_PREFIX_MAP)
 endif()
 
 # An imported target is visible in the directory that made it and below, not
-# above -- so as a subdirectory, the consumer's target would inherit
-# Vulkan::Vulkan through fenestal_static and be unable to see it. Each
-# dependency handed on is therefore made GLOBAL, but only when this file is
+# above -- so as a subdirectory, the consumer's target would inherit one
+# through fenestal_static and be unable to see it. Each dependency handed on
+# (Threads::Threads) is therefore made GLOBAL, but only when this file is
 # what created it: CMake refuses to promote a target from another directory,
 # and a consumer that already found the package has it in scope anyway.
 macro(fnl_find_global package target)
@@ -530,7 +560,7 @@ exports:
             INTERFACE_LINK_OPTIONS "${_rpaths}")
     endif()
 else()
-    # The loader is opened at run time and never linked (src/core/vk_load.c),
+    # The loader is opened at run time and never linked (vulkan/vk_load.c),
     # so the headers are all a tree needs. A native find that has them and no
     # library -- MSYS2's vulkan-headers with no .lib -- still builds; the
     # header-only target is otherwise the same seam.
@@ -915,6 +945,12 @@ function(fnl_host_tool name)
         target_compile_options(${name} PRIVATE
             $<$<NOT:$<CONFIG:Debug>>:/O2>
             $<$<COMPILE_LANGUAGE:C>:${FNL_WARNINGS}>)
+        # The DLL runtime, CMake's default: a FreeType from a package
+        # manager is built against that one, and none of these is shipped.
+        if(NOT CMAKE_CROSSCOMPILING)
+            set_target_properties(${name} PROPERTIES MSVC_RUNTIME_LIBRARY
+                "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        endif()
     else()
         target_compile_options(${name} PRIVATE -O2
                                $<$<COMPILE_LANGUAGE:C>:${FNL_WARNINGS}>)
@@ -1649,8 +1685,8 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
                                ${FNL_PREFIX_MAP})
     endif()
     # The fetch tools: the pinned downloads and archives of the cross
-    # trees, built where they run, with each one's script for a host that
-    # builds none. The two JSON readers are tools/drive's.
+    # trees, built where they run; build.sh compiles one with cc alone on a
+    # host that has built none. The two JSON readers are tools/drive's.
     add_executable(dxc tools/dxc.c tools/fetchlib.c)
     add_executable(msvc_sdk tools/msvc_sdk.c tools/fetchlib.c)
     add_executable(macos_sdk tools/macos_sdk.c tools/fetchlib.c)
@@ -1782,6 +1818,17 @@ set(FNL_SOURCES
 add_library(fenestal_objects OBJECT ${FNL_SOURCES})
 add_dependencies(fenestal_objects fenestal_font)
 set_target_properties(fenestal_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    # The objects are the DLL's and the archive's. Compiled for the static
+    # runtime they call it by its plain names, which the DLL runtime's import
+    # libraries answer too, and /Zl names neither in the object: the archive
+    # links into a /MD program as into a /MT one, with that program's runtime
+    # and not a second beside it.
+    set_target_properties(fenestal_objects PROPERTIES
+                          MSVC_RUNTIME_LIBRARY "${FNL_MSVC_RUNTIME}")
+    target_compile_options(fenestal_objects PRIVATE
+                           $<$<COMPILE_LANGUAGE:C>:/Zl>)
+endif()
 # FNL_BUILD turns FNL_API into an export, and the visibility preset is what
 # makes that mean something: without it every symbol is exported anyway.
 #
@@ -1988,6 +2035,9 @@ if(MSVC)
     add_library(fenestal_shared SHARED $<TARGET_OBJECTS:fenestal_objects>)
     set_target_properties(fenestal_static fenestal_shared PROPERTIES
                           LINKER_LANGUAGE C)
+    # Its objects name no runtime (/Zl, above), so the link does.
+    target_link_options(fenestal_shared PRIVATE ${FNL_MSVC_RUNTIME_LIBS}
+                        ${FNL_MSVC_RUNTIME_LINK})
 else()
 set(FNL_PARTIAL
     ${CMAKE_CURRENT_BINARY_DIR}/fenestal_partial${CMAKE_C_OUTPUT_EXTENSION})
@@ -2371,8 +2421,21 @@ if(APPLE)
 endif()
 # The UCRT the tree was configured for is the one the images import:
 # msvcrt.dll in an import table is a compiler that slipped through, and
-# tools/check-crt.cmake fails the build. MSVC is UCRT by construction.
-if(MINGW AND CMAKE_OBJDUMP)
+# tools/check-crt.cmake fails the build. MSVC's is the UCRT by construction
+# and the Visual C++ runtime by its DLL unless the link says otherwise, so
+# there the check is that no image imports that one.
+if(MSVC)
+    set(_crt_checked fenestal_shared)
+    if(FNL_IS_TOP_LEVEL AND NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL")
+        list(APPEND _crt_checked fenestal_testbed)
+    endif()
+    foreach(_t IN LISTS _crt_checked)
+        add_custom_command(TARGET ${_t} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -DMSVC=ON -DFILE=$<TARGET_FILE:${_t}>
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-crt.cmake
+            COMMENT "Checking ${_t} imports no Visual C++ runtime")
+    endforeach()
+elseif(MINGW AND CMAKE_OBJDUMP)
     foreach(_t fenestal_testbed fenestal_shared)
         add_custom_command(TARGET ${_t} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -DOBJDUMP=${CMAKE_OBJDUMP}
@@ -2821,7 +2884,7 @@ endif()
 # -fhardened where the compiler has it (gcc 14 and later, glibc targets): one
 # switch for _FORTIFY_SOURCE=3, the stack protector, stack-clash and CET
 # protection, zeroed automatic variables, PIE and a read-only GOT. Where it
-# does not -- mingw's gcc 13, and clang -- the parts that compiler takes, each
+# does not -- mingw's gcc, and clang -- the parts that compiler takes, each
 # checked, and each check links, so a part that would need a library on the
 # link line (mingw's libssp) is left out rather than added: the link line is
 # an invariant.

@@ -310,11 +310,10 @@ static void app_teardown(App *a)
 
 	/* The caller's images first: their GPU objects are the device's, and the
 	 * call below is what destroys it (FnlRendererVtbl::image_free). The
-	 * window's device is entered around them: window_stop() leaves the *last*
-	 * window's context current, so without this a second window's images and
-	 * objects would be deleted by name in the survivor's context, where those
-	 * names are the survivor's. The leave precedes destroy_instance(), which
-	 * frees the renderer state the leave reads. */
+	 * window's device is entered around them, for a renderer whose context
+	 * is current on one thread at a time: without it a second window's would
+	 * be destroyed in the survivor's. The leave precedes destroy_instance(),
+	 * which frees the renderer state the leave reads. */
 	if (a->renderer && a->renderer_ready)
 		RENDERER(a)->thread_enter(a);
 	app_images_free(a);
@@ -485,9 +484,9 @@ static bool key_held_get(const App *a, FnlKey k)
 		   1u;
 }
 
-/* Tab or Shift+Tab from inside a claim that asked for the keyboard: move the
- * focus to the next or previous claim that did, wrapping at the ends, and post
- * FNL_EVENT_CLAIM_FOCUS saying where it landed. A claim that did not ask is
+/* Tab or Shift+Tab: move the focus to the next or previous claim that asked
+ * for the keyboard, wrapping at the ends, and post FNL_EVENT_CLAIM_FOCUS
+ * saying where it landed. A claim that did not ask is
  * never the focus; Tab with none that did leaves the focus where it was.
  *
  * The focus is the library's to move and the caller's to draw: the event is
@@ -3043,7 +3042,7 @@ double fnl_frame_cpu_ms(const App *a)
  * published pointer. Then the whole list said, every entry with its
  * number: the parts joining may have moved the ones said at the pick (the
  * ranking orders across them), and the moves to another kernel driver are
- * said nowhere else -- `GPU 7: <GPU>, on nouveau (discrete, Vulkan)`. */
+ * said nowhere else -- `GPU 4: <GPU>, on nouveau (discrete, Vulkan)`. */
 void app_gpu_list_others(App *a)
 {
 	fnl_mutex_lock(&gpu_list_serial);
@@ -3153,9 +3152,11 @@ static bool header_accepted(uint32_t header)
 
 /* The two fixtures that were descriptor fields, now diagnostics: a test that
  * wants a density this desktop does not have, or a late-latch delay pinned
- * rather than tuned, says so in the environment. Read by fnl_init() and
- * fnl_window_create() alike, so a second window has the first's scale. A
- * value that is not a number in range is a warning and no override. */
+ * rather than tuned, says so in the environment. The scale is read by
+ * fnl_init() and fnl_window_create() alike, so a second window has the
+ * first's; the delay by fnl_init(), and a later window takes its answer. A
+ * value that is no number is a warning and no override, and a scale out of
+ * range is held to it. */
 static int env_scale120(void)
 {
 	const char *v = getenv("FNL_SCALE120");
@@ -3949,12 +3950,11 @@ static void deliver_gpu_lost(App *a)
 static FnlResult window_start(App *a)
 {
 	/* This window's own device, held by this thread for what the callbacks
-	 * and the frame policy ask of it. fnl_init() left the first window's
-	 * current here, but a window created later built its own since -- and
-	 * that one is what the main thread holds now -- so each window enters
-	 * its own: the first's enter changes nothing, and without the second's
-	 * a caller's on_gpu_created would build the second window's objects in
-	 * the first's context, or in none. */
+	 * and the frame policy ask of it. Each window enters its own, for a
+	 * renderer whose context is current on one thread at a time: a window
+	 * created later built its own since the first's, and a caller's
+	 * on_gpu_created would otherwise build one window's objects in the
+	 * other's. No renderer here needs it (renderer.h). */
 	if (a->renderer && a->renderer_ready)
 		RENDERER(a)->thread_enter(a);
 	app_aa_settle(a);

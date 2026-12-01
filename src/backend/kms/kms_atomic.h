@@ -14,8 +14,8 @@
  * One call stays out of it deliberately. The display path darkens an output
  * it leaves by setting the connector's DPMS off, which keeps the connector
  * bound to its CRTC, since Mesa takes a bound connector's CRTC and the
- * primary plane it chose first (kms_output_off()). Atomic cannot leave a
- * connector bound to an inactive CRTC, so that one remains a property set.
+ * primary plane it chose first (kms_output_off()). The atomic unbind lets
+ * the connector go with the CRTC, so that one remains a property set.
  */
 
 #ifndef FNL_KMS_ATOMIC_H

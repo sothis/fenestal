@@ -10,7 +10,7 @@
  * was made to.
  *
  * A portal session is held open for the round (portal --serve): aiming the
- * pointer is a closed loop on the program's own echo, so one key is one
+ * pointer is a closed loop on the program's own report, so one key is one
  * press and one release, and a session for each would cost the round more
  * than the input.
  */

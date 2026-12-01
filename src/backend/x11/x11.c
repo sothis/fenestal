@@ -3205,9 +3205,9 @@ static void x11_host_close(App *a)
 	a->host->backend_host = NULL;
 }
 
-/* The window's half: its own connection to the server, its presentation
- * connection and its window. The host's event loop is already up; this joins
- * the window's connection to it. */
+/* The window's half: its own connection to the server and its window, and the
+ * host's presentation connection borrowed. The host's event loop is already
+ * up; this joins the window's connection to it. */
 static FnlResult x11_window_open(App *a)
 {
 	struct BackendState *p = calloc(1, sizeof *p);

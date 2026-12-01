@@ -167,8 +167,7 @@ static void hold_wait(App *a, double seconds, bool for_configure)
  * it. The schedule is kept where the wait ran a little long, so the rate is
  * the cap's and not a shade under it, and restarted where the loop was held
  * up for longer than a period. Wakes early for shutdown and an urgent change
- * like any hold. 0, from an empty FNL_MAX_FPS or the spin box's own 0, is no
- * cap. */
+ * like any hold. 0, FNL_MAX_FPS's or the spin box's own, is no cap. */
 static void frame_cap_wait(App *a)
 {
 	const uint32_t mhz = fnl_atomic_load_u32(&a->fps_cap_mhz);
@@ -530,7 +529,7 @@ static bool swapchain_stale(const App *a, int w, int h, int s, int m,
  * window is drawn down to black over the last frames before such a move
  * and lifted over the first frames after it, and the gap, whatever its
  * length, is the dark between two halves of one fade rather than a window
- * that went away. One full-window stroke at the end of the overlay
+ * that went away. One box over the window at the end of the overlay
  * (draw_veil() in draw.c); its alpha is in the draw state, so each step
  * re-records as a moving scene does and a veil that stands costs nothing.
  * DESIGN *The veil*. */
@@ -1431,7 +1430,7 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 }
 
 /* What the scene is rendered at, and so whether it needs an image of its
- * own: a pin smaller than the area, or either antialiasing mode at the area's
+ * own: a pin smaller than the area, or an antialiasing mode at the area's
  * size. From the latched numbers, not the built extent, which this decides. */
 static void scene_resolve(const Latch *l, int m, int *scene_w, int *scene_h)
 {

@@ -1617,10 +1617,9 @@ static bool on_composition(App *a, HWND hwnd, LPARAM lp)
 /* The caret (fnl_set_text_rect_pt()) to the input method, in client pixels:
  * the window's points with no ring around them, as on_motion() reads them.
  * A field that never said gets the window's corner, as on Wayland. The
- * composition window's point is client, as Win32 defines it, but the
- * candidate list's point and its exclusion rectangle are screen
- * coordinates, which nothing converts for us: told both in client pixels,
- * the list lands away from the caret by the window's own corner. */
+ * composition window's point is client, as Win32 defines it; the candidate
+ * list's point and its exclusion rectangle are given screen coordinates.
+ * Not driven: other programs give that form the client's (TODO.md). */
 static void imm_place(App *a, HWND hwnd)
 {
 	if (!hwnd || !imm_load())
@@ -1849,7 +1848,8 @@ static void on_capture_lost(App *a)
  *
  * The child is the frames' alone: every hit test is passed to the window
  * under it (HTTRANSPARENT), so the pointer, the cursor, the zones and the
- * focus are the window's as they were, and it is never painted. */
+ * focus are the window's as they were, and nothing paints it but its erase
+ * (present_erase()). */
 static const wchar_t FNL_PRESENT_CLASS[] = L"FenestalPresent";
 
 /* The child's erase, until its first present: the last frame the move read
@@ -2582,7 +2582,8 @@ static FnlResult win32_open(App *a)
 	 * adjustment back with it.
 	 *
 	 * Created at 100%, where a point is a pixel: the density is not knowable
-	 * until there is a window to ask. Corrected below, before it is shown. */
+	 * until there is a window to ask. Asked again below at the window's own,
+	 * before it is shown: the caller's size is points, the default pixels. */
 	int w_pt, h_pt;
 	deco_default_window_pt(a, 120, &w_pt, &h_pt);
 
@@ -2630,12 +2631,13 @@ static FnlResult win32_open(App *a)
 	 * which is why the test is the scale and not the DPI. Before ShowWindow,
 	 * so it is one window at one size. */
 	const int open_s120 = resolve_scale120(a, p->dpi);
+	deco_default_window_pt(a, open_s120, &w_pt, &h_pt);
 	int w_px = scale_pt(w_pt, open_s120), h_px = scale_pt(h_pt, open_s120);
 
 	/* And fitted to the room there is. Nothing on Windows declines a size:
 	 * a window asked for larger than the screen opens larger than the
-	 * screen, its far edges where no pointer reaches -- the default at 150%
-	 * on a 1920x1080 panel, which is 1280x720 points before the taskbar.
+	 * screen, its far edges where no pointer reaches -- 1280x720 points at
+	 * 150% on a 1920x1080 panel, which is all of it before the taskbar.
 	 * So the answer a window manager would have given is given here: the
 	 * work area's size at most, the floor's at least, and moved back inside
 	 * if where it was put now overhangs. Only the opening size; a size

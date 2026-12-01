@@ -261,6 +261,7 @@ static void pick_current_output(App *a)
  *
  *   compositor_scale120()   the density this desktop has
  *   window_scale120()       what the window's point geometry is sized against
+ *   opening_scale120()      the same, before it has entered an output
  *   resolve_scale120()      what is rendered at; the override wins here only
  *   clamp_buffer_scale120() what the surface can express
  *   clamp_device_scale120() what the device will allocate */
@@ -300,6 +301,24 @@ static int compositor_scale120(App *a)
 static int window_scale120(App *a)
 {
 	return clamp_buffer_scale120(a, compositor_scale120(a));
+}
+
+/* The scale the default opening size is divided by, at the first configure:
+ * the compositor's word, which xdg-shell has it say ahead of that configure
+ * (mutter answers for a surface on no output yet with its highest). Where it
+ * said nothing, the highest of the outputs' own, which is the one a window
+ * across two follows. The window has entered no output by then, so
+ * compositor_scale120() alone would read 100% on such a compositor. */
+static int opening_scale120(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	if (p->current_output || (p->fractional && p->preferred_scale120 > 0))
+		return window_scale120(a);
+	int best = 1;
+	for (int i = 0; i < p->host->output_count; i++)
+		if (p->host->outputs[i].scale > best)
+			best = p->host->outputs[i].scale;
+	return clamp_buffer_scale120(a, best * 120);
 }
 
 /* Cut the *scale* to one whose buffer fits the device's maxImageExtent, not
@@ -2380,7 +2399,7 @@ static void xdg_surface_configure(void *data, struct xdg_surface *xs,
 
 	/* Zero is "pick your own": the last floating size, then the opening one. */
 	int def_w, def_h;
-	deco_default_window_pt(a, window_scale120(a), &def_w, &def_h);
+	deco_default_window_pt(a, opening_scale120(a), &def_w, &def_h);
 	int w = p->cfg_w > 0 ? p->cfg_w : (a->win_w > 0 ? a->win_w : def_w);
 	int h = p->cfg_h > 0 ? p->cfg_h : (a->win_h > 0 ? a->win_h : def_h);
 
@@ -2940,10 +2959,8 @@ static FNL_MUST_USE FnlResult create_window(App *a)
 			p->decoration, ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
 	}
 
-	/* Before any configure the scale is 1.0 in practice; the first one
-	 * resizes. */
-	deco_default_window_pt(a, window_scale120(a), &a->win_w, &a->win_h);
-
+	/* No size yet: the first configure takes the opening one, the scale it
+	 * is divided by having come by then (opening_scale120()). */
 	wl_surface_commit(p->surface);
 	while (!a->configured && wl_display_dispatch(hs->display) != -1)
 		;

@@ -174,15 +174,14 @@ static FnlResult build_atlas(App *a, int si)
 
 	/* Decoded into a scratch block and copied in, never straight into the
 	 * mapping: the codec reads back what it has written, and a
-	 * HOST_VISIBLE|HOST_COHERENT type is uncached (19.9 ms against 5.5 at
-	 * scale 1.0, on the render thread at every scale change). HOST_CACHED is
-	 * not guaranteed to exist. DESIGN *The blob*.
+	 * HOST_VISIBLE|HOST_COHERENT type is uncached, at several times the
+	 * decode. HOST_CACHED is not guaranteed to exist. DESIGN *The blob*.
 	 *
 	 * Zeroed: a decode that succeeds has written every byte, which
 	 * -fanalyzer cannot follow through the range decoder. */
-	/* Decoded ahead on a thread of its own where the first build found one
-	 * for this scale (text_atlas_take()); the decode here is what a scale
-	 * change, or a guess that missed, costs. */
+	/* Decoded ahead on a thread of its own, at the first build and at a
+	 * scale change (text_atlas_prefetch()); the decode here is what a guess
+	 * that missed costs. */
 	unsigned char *scratch = text_atlas_take(si, (size_t)bytes);
 	if (!scratch) {
 		scratch = calloc(1, (size_t)bytes);

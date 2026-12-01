@@ -20,11 +20,12 @@
  * program's own scene at the window's size, moving. A frame rate counted
  * would be the display's.
  *
- * Only what is not known is measured: once the list is whole, and again
- * whenever the window is on another display or the list has an entry it
- * had not, the entries with no figure on this display -- all of them on a
- * display new to the program, a GPU's on a GPU new to it -- and only once
- * the window has stayed on that display for RANK_QUIET (quiet()). A
+ * Nothing is measured unasked. The GPU box's last row measures every entry
+ * on this display; FNL_GPU_RANK=calibrate does once the list is whole, and
+ * then, whenever the window is on another display or the list has an entry
+ * it had not, the entries with no figure there -- all of them on a display
+ * new to the program, a GPU's on a GPU new to it -- and only once the
+ * window has stayed on that display for RANK_QUIET (quiet()). A
  * figure for a GPU or a display not here now is kept, and so is an entry
  * that would not draw, at 0, so that neither is measured again when it
  * comes back.
@@ -43,8 +44,7 @@
  * =calibrate, every entry on this display measured again; =keep, a ranking
  * used and never measured; =order, the list ordered by it and nothing else
  * -- the window opens where the pick puts it, and an index is the starting
- * renderer's own; =off, none read. The harness runs with it off, but for a
- * round on a kernel driver, which keeps or orders.
+ * renderer's own; =off, none read. The harness runs with it off.
  */
 #include "core/app.h"
 
@@ -718,7 +718,7 @@ void app_gpu_entry_id(const App *a, const GpuEntry *e, char *out, size_t size)
  * sixteenth. A frame rate says nothing about that, since both reach the
  * panel's rate at any scene a laptop manages (DESIGN *Ranked by measured
  * frame rate*). A GPU named (FNL_GPU, --gpu) is not the ranking's to refuse:
- * the calibration measures that one alone. */
+ * a calibration comes back to it. */
 static bool rank_after(const GpuEntry *before, const GpuEntry *e)
 {
 	if (before->direct != e->direct)

@@ -653,10 +653,10 @@ static void surfaceless_caps(App *a, VkSurfaceCapabilitiesKHR *caps)
 /* The window pass's depth image, kept across sizes while the extent fits
  * inside it and grown a DEPTH_STEP at a time when it does not. One that
  * only covers the window is made again at every size, and allocating it is
- * a third of what a size costs the Pi 4 on weston (6 of 21 ms, DESIGN *At
- * rest*). A framebuffer may be smaller than its attachments, and the pass
- * clears depth over its render area alone, so the larger image is the same
- * attachment.
+ * a third of what a size costs the Pi 4 on weston (6 of 21 ms, DESIGN *A
+ * swapchain larger than the window*). A framebuffer may be smaller than its
+ * attachments, and the pass clears depth over its render area alone, so the
+ * larger image is the same attachment.
  *
  * Every framebuffer since the image was made names it, retired ones
  * included, so one grown out of goes with the newest retired entry, the

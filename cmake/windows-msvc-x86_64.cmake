@@ -5,18 +5,18 @@
 # MSVC tree is built -- Microsoft's runtime, its headers, its linker's
 # flags -- on a Linux machine, with clang-cl rather than cl.
 #
-#   ./build.sh linux                 # the host build first, for the bake
+#   ./build.sh bake                  # the font, where no build has made it
 #   ./build.sh win64-msvc            # which is these two lines, spelled out
 #
 #   cmake -S . -B build/win64-msvc/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/windows-msvc-x86_64.cmake \
-#         -DFNL_GENERATED_DIR=$PWD/build/linux/release/generated \
+#         -DFNL_GENERATED_DIR=$PWD/build/bake/generated \
 #         -DFNL_DXC=$(build/<tree>/<variant>/dxc --path)
 #   cmake --build build/win64-msvc/release -j
 #
 # FNL_MSVC_ROOT is the MSVC CRT and the Windows SDK, laid out by xwin
 # (tools/msvc_sdk.c): crt/ and sdk/ under it. The configure also takes it
-# from the environment, or runs the script, as the FreeBSD sysroot's does.
+# from the environment, or runs the tool, as the FreeBSD sysroot's does.
 # FNL_GENERATED_DIR is the font, as every cross tree takes it.
 #
 # What makes this the MSVC tree and not the mingw one: clang-cl's front end
@@ -131,9 +131,10 @@ set(ENV{INCLUDE} "${_fnl_inc}")
 set(ENV{LIB} "${_fnl_lib}")
 
 # The release runtime in every configuration: the debug CRT is not
-# redistributable, and this SDK has none. Handed to CMake's own probe
+# redistributable, and this SDK has none. Static, as CMakeLists.txt has it
+# of a native tree (*The runtime* there). Handed to CMake's own probe
 # projects, which read this file again and see none of the cache.
-set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CMAKE_MSVC_RUNTIME_LIBRARY)
 
 # Nothing is found in a sysroot here -- there is none, the SDK is the

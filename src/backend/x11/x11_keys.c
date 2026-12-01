@@ -139,7 +139,8 @@ void x11_keys_seed(App *a)
  * What a key types, for FNL_EVENT_TEXT. From the *core* protocol and nothing
  * else: GetKeyboardMapping is the keysym table and GetModifierMapping says
  * which keys are on which modifier bit. An XKB server keeps the core table in
- * step with the layout, and lays it out to a fixed rule:
+ * step with the layout, and lays it out to a rule of its width
+ * (x11_keymap_take()); eight columns wide:
  *
  *     column   0     1     2     3     4     5     6     7
  *     means    G1L1  G1L2  G2L1  G2L2  G1L3  G1L4  G2L3  G2L4

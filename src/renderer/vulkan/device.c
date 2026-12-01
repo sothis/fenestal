@@ -479,7 +479,7 @@ static FnlResult make_instance_locked(App *a, struct VkHost *g)
 		direct_list.driverCount = cross_n;
 		exts[n++] = VK_LUNARG_DIRECT_DRIVER_LOADING_EXTENSION_NAME;
 	}
-	/* The instance is 1.0, where a device's extended features are asked
+	/* Where the instance is a 1.0 one a device's extended features are asked
 	 * through this extension: present wait's, here (create_device()).
 	 * Optional; without it present wait is simply not asked for. */
 	InstanceExts offered = cross ? cross_exts()

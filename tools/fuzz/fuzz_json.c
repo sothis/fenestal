@@ -4,9 +4,9 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The JSON reader (src/core/json.c), on what a client of the MCP port
- * sends: every member the port asks for, looked up and decoded as the port
- * does, at the top and one level down. Malformed input must be refused, not
- * read past the terminator. Terminated here, as the port terminates a line
+ * sends: the members KEYS lists, looked up and decoded as the port does, at
+ * the top and one level down. Malformed input must be refused, not read past
+ * the terminator. Terminated here, as the port terminates a line
  * at its newline; the copy is exactly one byte longer for it.
  */
 

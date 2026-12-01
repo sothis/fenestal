@@ -95,10 +95,11 @@ static struct {
 	Scene s;
 } g_scenes[SCENE_WINDOWS];
 
-/* The table is written on the main thread -- scene_open() and scene_close()
- * run from on_gpu_created and on_gpu_lost -- and read on each window's render
- * thread by scene_slot() (on_record), so one spinlock covers every scan and
- * write, as the testbed's picture table has. */
+/* The table is written where on_gpu_created and on_gpu_lost run
+ * (scene_open(), scene_close()) -- the main thread at a window's first, its
+ * render thread after -- and read on each window's render thread by
+ * scene_slot() (on_record), so one spinlock covers every scan and write, as
+ * the testbed's picture table has. */
 static atomic_flag g_scenes_lock = ATOMIC_FLAG_INIT;
 static void scenes_lock(void)
 {

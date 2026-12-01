@@ -1863,8 +1863,7 @@ static bool tool_capture(Mcp *m, const char *args, Sb *c)
  * the CPU share of one core since the last ask (tenths of a percent, -1
  * where the system will not say or on the first ask, which has nothing to
  * measure from), its resident memory in MiB, and the frames it has drawn
- * in that time. `pace_sweep.c` reads these out of /proc today; this is the same
- * two without a second program's /proc to reach. */
+ * in that time: what a second program's /proc would have to be read for. */
 static bool tool_process(Mcp *m, const char *args, Sb *c)
 {
 	(void)args;

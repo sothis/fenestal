@@ -47,11 +47,22 @@ typedef long ProcId;
 /* The socket and (on Windows) the process, behind two names: the tool's body
  * is one program on both, and only these differ. */
 #if defined(_WIN32)
-static __attribute__((constructor)) void wsa_up(void)
+/* Before main(), since every tool here opens its sockets itself. cl has no
+ * constructor attribute; its own way is a pointer in the C runtime's table
+ * of initialisers, named to the linker, which else drops it. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((constructor))
+#endif
+static void wsa_up(void)
 {
 	WSADATA d;
 	WSAStartup(MAKEWORD(2, 2), &d);
 }
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma section(".CRT$XCU", read)
+__declspec(allocate(".CRT$XCU")) void (*const wsa_up_at)(void) = wsa_up;
+#pragma comment(linker, "/include:wsa_up_at")
+#endif
 #define io_close(fd) closesocket(fd)
 #define io_write(fd, p, n) send((fd), (const char *)(p), (int)(n), 0)
 #define io_read(fd, p, n) recv((fd), (char *)(p), (int)(n), 0)

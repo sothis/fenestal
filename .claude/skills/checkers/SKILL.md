@@ -43,12 +43,11 @@ VK_LAYER_VALIDATE_BEST_PRACTICES=1 FNL_BACKEND=wayland FNL_RENDERER=vulkan \
 ```
 
 A Windows laptop the harness knows takes it too, against that machine's own
-driver: the same environment in front of `stress.c win64-vulkan-native`,
-which hands `VK_*` to the program there and stops if the layer is not then
-loaded in it. So does the bare X server's machine, `stress.c
-x11-vulkan-bare`, against lavapipe; that machine also takes the `asan`,
-`tsan` and `gc` trees, with this desktop's runtimes shipped beside the
-program and `tsan-lavapipe.supp` added to `tsan.supp` there.
+driver: `stress --validation on win64-vulkan-native`, which also checks that
+the layer is in the program. So does the bare X server's machine, `stress
+--validation on x11-vulkan-bare`, against lavapipe; that machine also takes
+the `asan`, `tsan` and `gc` trees, with this desktop's runtimes shipped beside
+the program and `tsan-lavapipe.supp` added to `tsan.supp` there.
 
 Does **not** compose with the Mesa screenshot layer — enable both and no PNG is
 written. Validate and capture in separate runs.
@@ -114,10 +113,11 @@ tool's exit status rather than on anything wrong with the project.
 ## Driving them, rather than sitting in front of them
 
 A checker that only sees startup and teardown checks almost nothing.
-`tools/drive/stress.c` exercises the state space under it — the titlebar hit
-test, maximize, four fullscreen cycles, the resize edges, a pointer capture held
-across fullscreen, the reticle release, keys and scroll — in every environment
-that will run here, in one round:
+`tools/drive/stress.c` exercises the state space under it — the titlebar's
+drag, its boxes and lists, maximize, four fullscreen cycles, the corner's
+resize, the pointer's capture, text entry, the clipboard, a move to another GPU
+and back and, in a Debug tree, the forced faults — in every environment that
+will run here, in one round:
 
 ```sh
 build/linux/release/stress --variant asan
@@ -130,13 +130,12 @@ round on more than one platform is what tells a bug in the shared core from
 one in a backend or a renderer, and it is the default. The harness names
 each environment's platform to the program itself.
 
-Validation has no variant of its own — it runs against `release` — so put the
-layer's environment in front of the round instead:
+Validation has no variant of its own. A checker round (`asan`, `tsan`, `gc`)
+has the layer in front of it, sync and best-practices with it, unless
+`--validation off` declines it; a release round has it where it is asked for:
 
 ```sh
-VK_LOADER_LAYERS_ENABLE='*validation' VK_LAYER_VALIDATE_SYNC=1 \
-VK_LAYER_VALIDATE_BEST_PRACTICES=1 \
-  build/linux/release/stress wayland-vulkan
+build/linux/release/stress --validation on wayland-vulkan
 ```
 
 Under `asan` and `tsan` the round answers more slowly and knows it — it waits
@@ -157,32 +156,9 @@ Both native targets have been held to it -- and `x11-vulkan` is where TSan
 earned its keep, finding a race in `src/core/api_state.c` that neither of the
 other two platforms had ever tripped.
 
-Last held to it whole, from the three targets' trees deleted and rebuilt,
-every checker driven by the round rather than watched at idle:
-
-```
-./build.sh                              13 trees, not one gcc warning
-stress.c --capture                     56 / 74 / 69 / 69,          0 failed
-stress.c --variant asan --capture      56 / 74,                     0 failed
-stress.c --variant tsan --capture      56 / 74,                     0 failed
-validation --capture, native targets    56 / 74,                     0 failed
-```
-
-The four-figure lines are Wayland, X11 and the Windows 10 and 11 guests, in
-that order; the others are the two native targets.
-
-Two things to read from those figures rather than around them. Every round
-takes `--capture`, under the sanitizers and the validation layer as at
-release, so a checker round is the release round's size and one that comes up
-short was run without it. And the sweep has to be from scratch for the
-analyser line to mean anything at all -- an incremental tree recompiles
-nothing it was not made to and therefore warns about nothing there, which
-reads exactly like a clean run.
-
-The cross-monitor section is the newest thing under them, and the one most
-worth having there: it is what writes `want_output` and `want_out_*` under
-`App::lock` from the input thread while the render thread latches the pair.
-TSan had nothing to say about it on either platform.
+What each environment last passed, and how many commits ago, is
+`build/linux/release/status`; what the harness's checks do not cover is
+`TODO.md`, *The rounds' checks and verdicts*.
 
 `src/core/` has a second baseline worth checking when anything moves between
 directories: it must name no Wayland, X11, Win32 or Vulkan symbol at all.

@@ -6,8 +6,7 @@
 
 #version 450
 /*
- * The scene image back onto the window: a bicubic resolve per screen pixel,
- * where this was one bilinear fetch.
+ * The scene image back onto the window: a bicubic resolve per screen pixel.
  *
  * The sampler is LINEAR (see create_scene_objects in
  * src/renderer/vulkan/scene_target.c) and that is what makes a 4x4 cubic
