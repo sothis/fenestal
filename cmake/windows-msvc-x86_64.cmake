@@ -11,11 +11,11 @@
 #   cmake -S . -B build/win64-msvc/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/windows-msvc-x86_64.cmake \
 #         -DFNL_GENERATED_DIR=$PWD/build/linux/release/generated \
-#         -DFNL_DXC=$(python3 tools/dxc.py --path)
+#         -DFNL_DXC=$(build/<tree>/<variant>/dxc --path)
 #   cmake --build build/win64-msvc/release -j
 #
 # FNL_MSVC_ROOT is the MSVC CRT and the Windows SDK, laid out by xwin
-# (tools/msvc_sdk.py): crt/ and sdk/ under it. The configure also takes it
+# (tools/msvc_sdk.c): crt/ and sdk/ under it. The configure also takes it
 # from the environment, or runs the script, as the FreeBSD sysroot's does.
 # FNL_GENERATED_DIR is the font, as every cross tree takes it.
 #
@@ -41,22 +41,27 @@ if(NOT FNL_MSVC_ROOT AND DEFINED ENV{FNL_MSVC_ROOT} AND
     set(FNL_MSVC_ROOT "$ENV{FNL_MSVC_ROOT}")
 endif()
 if(NOT FNL_MSVC_ROOT)
-    execute_process(COMMAND python3
-                    ${CMAKE_CURRENT_LIST_DIR}/../tools/msvc_sdk.py --path
-                    OUTPUT_VARIABLE FNL_MSVC_ROOT
-                    OUTPUT_STRIP_TRAILING_WHITESPACE
-                    RESULT_VARIABLE _fnl_msvc_rc)
+    file(GLOB _fnl_msvc_tools
+         ${CMAKE_CURRENT_LIST_DIR}/../build/*/release/msvc_sdk)
+    if(_fnl_msvc_tools)
+        list(GET _fnl_msvc_tools 0 _fnl_msvc_tool)
+        execute_process(COMMAND ${_fnl_msvc_tool} --path
+                        OUTPUT_VARIABLE FNL_MSVC_ROOT
+                        OUTPUT_STRIP_TRAILING_WHITESPACE
+                        RESULT_VARIABLE _fnl_msvc_rc)
+    endif()
     if(NOT _fnl_msvc_rc EQUAL 0 OR NOT FNL_MSVC_ROOT)
         message(FATAL_ERROR
             "the win64-msvc tree cross-compiles against the MSVC CRT and "
-            "the Windows SDK, and none was named: -DFNL_MSVC_ROOT=$(python3 "
-            "tools/msvc_sdk.py --path)")
+            "the Windows SDK, and none was named: -DFNL_MSVC_ROOT="
+            "$(build/<tree>/<variant>/msvc_sdk --path); ./build.sh linux "
+            "builds it")
     endif()
 endif()
 if(NOT EXISTS ${FNL_MSVC_ROOT}/crt/include/vcruntime.h OR
    NOT EXISTS ${FNL_MSVC_ROOT}/sdk/include/um/windows.h)
     message(FATAL_ERROR "${FNL_MSVC_ROOT} has no crt/ and sdk/: "
-                        "tools/msvc_sdk.py --fetch makes them")
+                        "msvc_sdk --fetch makes them")
 endif()
 # Named for CMakeLists.txt, which hands them to a consumer: the runtime's
 # headers and libraries are the target's, as a sysroot's are.

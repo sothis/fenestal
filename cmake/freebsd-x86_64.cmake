@@ -15,7 +15,7 @@
 #
 # FNL_FREEBSD_SYSROOT is the base system's headers and libraries and the
 # ports' -- Wayland, xcb, libdrm, Vulkan's headers -- fetched once by
-# tools/freebsd_sysroot.py, which build.sh and this file both question. The
+# tools/freebsd_sysroot.c, which build.sh and this file both question. The
 # configure also takes it from the environment, or runs the script, so a
 # hand-run cmake fetches it as `--path` does.
 #
@@ -36,22 +36,25 @@ if(NOT FNL_FREEBSD_SYSROOT AND DEFINED ENV{FNL_FREEBSD_SYSROOT} AND
     set(FNL_FREEBSD_SYSROOT "$ENV{FNL_FREEBSD_SYSROOT}")
 endif()
 if(NOT FNL_FREEBSD_SYSROOT)
-    execute_process(COMMAND python3
-                    ${CMAKE_CURRENT_LIST_DIR}/../tools/freebsd_sysroot.py
-                    --path
-                    OUTPUT_VARIABLE FNL_FREEBSD_SYSROOT
-                    OUTPUT_STRIP_TRAILING_WHITESPACE
-                    RESULT_VARIABLE _fnl_fb_rc)
+    file(GLOB _fnl_fb_tools
+         ${CMAKE_CURRENT_LIST_DIR}/../build/*/release/freebsd_sysroot)
+    if(_fnl_fb_tools)
+        list(GET _fnl_fb_tools 0 _fnl_fb_tool)
+        execute_process(COMMAND ${_fnl_fb_tool} --path
+                        OUTPUT_VARIABLE FNL_FREEBSD_SYSROOT
+                        OUTPUT_STRIP_TRAILING_WHITESPACE
+                        RESULT_VARIABLE _fnl_fb_rc)
+    endif()
     if(NOT _fnl_fb_rc EQUAL 0 OR NOT FNL_FREEBSD_SYSROOT)
         message(FATAL_ERROR
             "the FreeBSD tree links against a FreeBSD sysroot, and none "
-            "was named: -DFNL_FREEBSD_SYSROOT=$(python3 "
-            "tools/freebsd_sysroot.py --path)")
+            "was named: -DFNL_FREEBSD_SYSROOT=$(build/<tree>/<variant>/"
+            "freebsd_sysroot --path); ./build.sh linux builds it")
     endif()
 endif()
 if(NOT EXISTS ${FNL_FREEBSD_SYSROOT}/usr/include/sys/event.h)
     message(FATAL_ERROR "${FNL_FREEBSD_SYSROOT} is not a FreeBSD sysroot: "
-                        "tools/freebsd_sysroot.py --fetch makes one")
+                        "freebsd_sysroot --fetch makes one")
 endif()
 
 set(CMAKE_SYSTEM_NAME FreeBSD)

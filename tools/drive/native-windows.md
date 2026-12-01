@@ -183,11 +183,11 @@ Windows, which the harness does not mind.
 Then, on the harness machine, as for any other target:
 
 ```sh
-python3 tools/drive/stress.py win64-vulkan-native --capture
-python3 tools/drive/pace.py win64-vulkan-native
+build/linux/release/stress win64-vulkan-native --capture
+build/linux/release/pace-sweep win64-vulkan-native
 VK_LOADER_LAYERS_ENABLE='*validation' VK_LAYER_VALIDATE_SYNC=1 \
 VK_LAYER_VALIDATE_BEST_PRACTICES=1 \
-  python3 tools/drive/stress.py win64-vulkan-native
+  build/linux/release/stress win64-vulkan-native
 build/win64/release/native-run build/win64/release/fenestal-testbed.exe 10 \
   --env FNL_RENDERER=vulkan --frame-times
 ```
@@ -232,10 +232,10 @@ whoever holds the ssh key is whoever it obeys. No password is involved.
 Done on both laptops, each device, with a second monitor on the first.
 What it set out to do:
 
-- `stress.py win64-vulkan-native`, with and without `--capture` (the agent
+- `stress.c win64-vulkan-native`, with and without `--capture` (the agent
   takes the picture). The cross-monitor check runs where the machine has a
   second output: the first laptop, with its external monitor attached.
-- `pace.py` has a column for each laptop: Windows with a display. CPU
+- `pace_sweep.c` has a column for each laptop: Windows with a display. CPU
   comes from the agent's `cpu`. This is where the spacing's period estimate
   and the lateness of its hold are read on a real compositor.
 - Vulkan validation, if the Vulkan SDK may be installed on the laptop: the

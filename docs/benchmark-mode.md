@@ -13,7 +13,7 @@ record that can be stored, compared and visualised reproducibly.
 `docs/benchmark-mode.md`, the detailed plan for that mode. No source, build
 file, DESIGN.md, TODO.md or CHANGELOG.md edit (the user: "Do not touch
 anything in this tree, except writing a new document"). `docs/` is packed
-whole by `tools/mkdist.py`, so no manifest row; `.md` is not style-checked
+whole by `tools/mkdist.c`, so no manifest row; `.md` is not style-checked
 but the house style applies: 80 columns, no tabs, British spelling, `/* */`
 in any C shown.
 
@@ -99,7 +99,7 @@ that no longer holds says what does.
   extension the library does not enable, but physical-device queries are
   spec-legal without enabling.
 - Records: ledger JSONL (`tools/drive/ledger.py` `record(instrument, env,
-  variant, **what)`), `status.py`; `pace.py` scrapes fps from log text and
+  variant, **what)`), `status.c`; `pace_sweep.c` scrapes fps from log text and
   samples CPU from /proc; `docs/benchmarks.md` is hand-written; the harness
   reads **stderr only**, stdout is drained to nowhere (testbed.py:160-172);
   the remote drivers fetch only screenshots by scp (native_driver.py:485,
@@ -110,7 +110,7 @@ that no longer holds says what does.
   from `tools/abidump.c` `S()`/`F()` lines) and `.syms` (exports; three
   files: `fenestal-1.syms`, `-metal.syms` and the set-named ones). A new `FNL_API` needs
   a comment above it, a thread tag, and a caller in `examples/`
-  ("Shows: ...") or `build.sh` fails (`tools/mkapidoc.py`).
+  ("Shows: ...") or `build.sh` fails (`tools/mkapidoc.c`).
 
 ## The document: `docs/benchmark-mode.md`
 
@@ -123,12 +123,12 @@ references into the tree as it is today. Roughly 700-900 lines. Sections:
 
 1. **What it is, and is not.** One instrument across the 26 environments,
    with an application in the frame (`fenestal-pace` measures the library's
-   floor, DESIGN *Frame pacing*); not a replacement of `pace.py`/`stress.py`;
+   floor, DESIGN *Frame pacing*); not a replacement of `pace_sweep.c`/`stress.c`;
    a record, not a log line. Reproducible = every option recorded, each run
    a cold lifetime, a run replayable from its own file.
 2. **What exists today.** The inventory above, in prose with references:
    the four getters, the frame-times text and why it cannot be the
-   instrument, pace.c/pace.py, the ledger and benchmarks.md, and the gaps
+   instrument, pace.c/pace_sweep.c, the ledger and benchmarks.md, and the gaps
    (no phase struct, no per-frame history, no process/VRAM figures, no
    present stamps, no public refresh rate, no scene-motion setter, no
    click-through in the content area).
@@ -292,17 +292,17 @@ references into the tree as it is today. Roughly 700-900 lines. Sections:
       rows, DXGI `SyncQPCTime`, Metal `presentedTime`) appended to the
       sample. Not proposed: `FnlInitDesc` affinity fields (the process mask
       suffices).
-11. **Tooling (phase 4).** `tools/drive/bench.py` mirroring pace.py's
+11. **Tooling (phase 4).** `tools/drive/bench_sweep.c` mirroring pace_sweep.c's
     measure/native/bare split, running `--bench-run --bench-quit
     --bench-emit ...` with the environment's RUNNER/environ/stage, cutting
     the document from stderr, validating, writing the file, recording
     `ledger.record("bench", env, variant, file=..., device=...)`;
-    `status.py` learns the row; `tools/bench/report.py` (N files ->
+    `status.c` learns the row; `tools/drive/bench_report.c` (N files ->
     Markdown in benchmarks.md's shape, `--html` with inline SVG, `--csv`,
     `--compare a b`, grouping repeats by `series` with mean ± sd and n = 1
-    flagged "indication"); `tools/bench/check.py` (types, required keys,
+    flagged "indication"); `tools/drive/benchcheck.c` (types, required keys,
     unit suffixes; no dependency); `schema.json`. A latency scenario where
-    bench.py's hands drive the window during measure.
+    bench_sweep.c's hands drive the window during measure.
 12. **Files.** New under testbed/: `bench.h`, `bench.c` (entry,
     lifetimes, driver thread, hooks, write), `bench_options.c`,
     `bench_panel.c`, `bench_json.c` (writer + flat reader), `bench_stats.c`,
@@ -322,13 +322,13 @@ references into the tree as it is today. Roughly 700-900 lines. Sections:
     unchanged; `--custom-titlebar` still works; the snippet by hand with
     `--echo-events` showing no `capture`). 1 the mode on today's getters
     (by hand on X11 and Wayland; `--bench-run --bench-measure-s=5
-    --bench-quit --bench-emit`; `check.py`; replay prints the same options;
+    --bench-quit --bench-emit`; `benchcheck.c`; replay prints the same options;
     asan/tsan trees for the new thread and mutex). 2 `fnl_frame_stats`,
     scene motion (phase means agree with the frame-times lines of the same
-    run; pace.py before/after shows the gates cost nothing). 3 load,
+    run; pace_sweep.c before/after shows the gates cost nothing). 3 load,
     affinity, VRAM, driver identity, re-init, replay (native laptops via
-    `native_run.py`, Mac, the Pi for ARM /proc and affinity; 20 repeats on
-    X11). 4 bench.py/report.py/check.py, ring,
+    `native_run.c`, Mac, the Pi for ARM /proc and affinity; 20 repeats on
+    X11). 4 bench_sweep.c/bench_report.c/benchcheck.c, ring,
     refresh (ruff + mypy clean; three files + ledger lines; the generated
     table becomes a section of benchmarks.md). 5 present stamps (KMS on a
     bare machine first, then Wayland).

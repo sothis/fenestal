@@ -6,7 +6,7 @@
 #
 # No input and no portal: what is stressed here is what the command line
 # reaches -- fractional and clamped surface scales, and both late-latch
-# settings. stress.py is the round that drives the window. Each run lives
+# settings. stress.c is the round that drives the window. Each run lives
 # long enough to settle, then takes a SIGTERM, which is the testbed's own
 # shutdown path (it asks for the handlers).
 #

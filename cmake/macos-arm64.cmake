@@ -11,7 +11,7 @@
 #
 #   cmake -S . -B build/macos-arm64/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/macos-arm64.cmake \
-#         -DFNL_MACOS_SDK=$(python3 tools/macos_sdk.py --path) \
+#         -DFNL_MACOS_SDK=$(build/<tree>/<variant>/macos_sdk --path) \
 #         -DFNL_GENERATED_DIR=$PWD/build/linux/release/generated
 #   cmake --build build/macos-arm64/release -j
 #

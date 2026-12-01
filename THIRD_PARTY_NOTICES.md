@@ -75,7 +75,7 @@ it.
 
 ## 1.3 The keysym table -- `src/backend/keysym_table.h`
 
-`tools/mkkeysyms.py` generates the table from X.Org's `keysymdef.h`: each
+`tools/mkkeysyms.c` generates the table from X.Org's `keysymdef.h`: each
 keysym's name, its value and the code point it stands for. The generator and
 the table's shape are this project's; the correspondence is X.Org's, and
 travels under `keysymdef.h`'s notice, reproduced in full in
@@ -147,7 +147,7 @@ adapted, and it is. The question is recorded as open, not settled.
 
 ## 2.2 Beside the programs
 
-- **MoltenVK** (Apache-2.0). `tools/moltenvk.py` fetches one pinned release,
+- **MoltenVK** (Apache-2.0). `tools/moltenvk.c` fetches one pinned release,
   and `build.sh` puts `libMoltenVK.dylib` into every macOS tree beside the
   programs, with its licence as `MoltenVK-LICENSE.txt`. The library opens it
   at run time; nothing links it.

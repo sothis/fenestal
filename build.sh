@@ -46,11 +46,11 @@
 # (tools/check-layering.c), the tables (tools/check-tables.c), the ABI
 # dump against the headers (tools/check-abidump.c), the version script
 # (tools/check-version-map.c) and the API reference (tools/mkapidoc.c),
-# each a host tree's tool with its script for a host that builds none, any
-# of which fails it -- and leaves
+# each a host tree's tool -- a host that builds none goes unchecked with a
+# line -- any of which fails it -- and leaves
 # build/fenestal.zip and build/fenestal-commented.zip beside them
-# (tools/mkdist.c, or its script where a host has no zlib headers). There
-# is no run step and no clean mode: `rm -rf build` is something to type
+# (tools/mkdist.c, where the host has zlib's headers). There is no run
+# step and no clean mode: `rm -rf build` is something to type
 # deliberately.
 #
 # Arguments are assembled with `set -- ... "$@"` and never by concatenation:
@@ -459,12 +459,12 @@ layering() {
     if [ "${FNL_NO_DIST:-}" = 1 ]; then
         return 0
     fi
-    if [ ! -f tools/check-layering.py ] &&        [ ! -f tools/check-layering.c ]; then
+    if [ ! -f tools/check-layering.c ]; then
         return 0
     fi
-    # A checker built by one of the host's trees, else its script: the
-    # tools are built where they run, and a tree of another processor's
-    # binary cannot be run here.
+    # A checker built by one of the host's trees: the tools are built where
+    # they run, and a tree of another processor's binary cannot be run
+    # here.
     checker() {
         tool="$1"
         shift
@@ -474,11 +474,7 @@ layering() {
                 return $?
             fi
         done
-        if [ -f tools/"$tool.py" ] && command -v python3 >/dev/null 2>&1; then
-            python3 tools/"$tool.py" "$@"
-            return $?
-        fi
-        echo "build.sh: no $tool built and no python3: it went unchecked" >&2
+        echo "build.sh: no $tool built: it went unchecked" >&2
         return 0
     }
     checker check-layering
@@ -496,9 +492,9 @@ layering() {
 
 # ---- the fetch tools --------------------------------------------------------
 # dxc, the MSVC SDK, the FreeBSD and macOS SDKs and MoltenVK: a built tool
-# from one of the host's trees first, else the script, as the checkers and
-# the packer are found. A configure-time question (--path) and a fetch
-# (--fetch, --into) both go through them.
+# from one of the host's trees, as the checkers and the packer are found. A
+# configure-time question (--path) and a fetch (--fetch, --into) both go
+# through them.
 fetchtool() {
     ft_name="$1"
     shift
@@ -509,14 +505,15 @@ fetchtool() {
             return $?
         fi
     done
-    python3 tools/"$ft_name.py" "$@"
+    echo "build.sh: no $ft_name built: ./build.sh linux makes one" >&2
+    return 127
 }
 
 have_fetchtool() {
     for b in build/*/release/"$1" build/*/gc/"$1" build/"$1"; do
         [ -x "$b" ] && return 0
     done
-    command -v python3 >/dev/null 2>&1 && [ -f tools/"$1.py" ]
+    return 1
 }
 
 # ---- the source zip --------------------------------------------------------
@@ -527,18 +524,17 @@ have_fetchtool() {
 # Three ways out. A tree unpacked from the zip is not the top of a git
 # checkout -- it may sit inside one, under build/ -- and the packer's
 # candidates are `git ls-files`, so for that tree silence is right. A
-# machine without a built packer or python3 gets one line and a build that
-# still succeeded. A *failure* from mkdist fails the script: the manifest
-# has gone stale against the tree.
+# machine without a built packer -- a host with no zlib headers -- gets
+# one line and a build that still succeeded. A *failure* from mkdist fails
+# the script: the manifest has gone stale against the tree.
 have_packer() {
     for b in build/*/release/mkdist build/*/gc/mkdist build/mkdist; do
         [ -x "$b" ] && return 0
     done
-    command -v python3 >/dev/null 2>&1
+    return 1
 }
 
-# The packer a host tree built, else the script: where a host has no zlib
-# headers or no python3, this is the script or nothing.
+# The packer a host tree built.
 packer() {
     for b in build/*/release/mkdist build/*/gc/mkdist build/mkdist; do
         if [ -x "$b" ]; then
@@ -546,7 +542,8 @@ packer() {
             return $?
         fi
     done
-    python3 tools/mkdist.py "$@"
+    echo "build.sh: no mkdist built: it went unpacked" >&2
+    return 127
 }
 
 dist() {
@@ -561,8 +558,7 @@ dist() {
         return 0
     fi
     if ! have_packer; then
-        echo "build.sh: no mkdist built and no python3, so no" \
-             "build/fenestal.zip" >&2
+        echo "build.sh: no mkdist built, so no build/fenestal.zip" >&2
         return 0
     fi
     packer || exit $?
@@ -588,7 +584,7 @@ if [ "${1:-}" = dist ]; then
         exit 1
     fi
     if ! have_packer; then
-        echo "build.sh: no mkdist built and no python3, so no dist zips" >&2
+        echo "build.sh: no mkdist built, so no dist zips" >&2
         exit 1
     fi
     packer --worktree || exit $?
@@ -649,19 +645,19 @@ if [ $# -eq 0 ]; then
         win64-msvc)
             have_msvc_x || {
                 printf '\n==> win64-msvc skipped: no cl, and no MSVC SDK'
-                printf ' for clang-cl (tools/msvc_sdk.py --fetch)\n'
+                printf ' for clang-cl (tools/msvc_sdk.c --fetch)\n'
                 continue; } ;;
         freebsd)
             # Native where it is the host, and cross-compiled from a Linux
             # one, which is what the sysroot and clang are for.
             have_freebsd || have_freebsd_x || {
                 printf '\n==> freebsd skipped: not a FreeBSD host and no'
-                printf ' sysroot (tools/freebsd_sysroot.py --fetch)\n'
+                printf ' sysroot (tools/freebsd_sysroot.c --fetch)\n'
                 continue; } ;;
         macos)
             have_macos || {
                 printf '\n==> macos skipped: no macOS SDK or LLVM tools'
-                printf ' (tools/macos_sdk.py --fetch)\n'
+                printf ' (tools/macos_sdk.c --fetch)\n'
                 continue; }
             # The tree takes a bake rather than making one (tools/mkfont
             # runs during the build); a Mac with none is handed one first,
@@ -1038,7 +1034,8 @@ win64-msvc)
             echo "build.sh: $TARGET cross-compiles against the MSVC CRT" \
                  "and the" >&2
             echo "          Windows SDK, and there is none:" >&2
-            echo "          python3 tools/msvc_sdk.py --fetch" >&2
+            echo "          ./build.sh linux, then" \
+                 "build/linux/release/msvc_sdk --fetch" >&2
             exit 1; }
         find_clang >/dev/null 2>&1 || {
             echo "build.sh: the MSVC tree cross-compiles with clang-cl," \
@@ -1082,7 +1079,8 @@ freebsd)
         SYSROOT=$(find_freebsd_sysroot) || {
             echo "build.sh: $TARGET needs a FreeBSD sysroot, and there is" \
                  "none:" >&2
-            echo "          python3 tools/freebsd_sysroot.py --fetch" >&2
+            echo "          ./build.sh linux, then" \
+                 "build/linux/release/freebsd_sysroot --fetch" >&2
             exit 1; }
         OBJCOPY=$(find_llvm_objcopy) || {
             echo "build.sh: the FreeBSD archive needs llvm-objcopy" >&2

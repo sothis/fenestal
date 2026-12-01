@@ -107,7 +107,7 @@ first and `release` first within it. A cross tree takes the shared bake under
 `build/bake` -- or makes one -- so no target waits on another's build; a
 target whose compiler is not installed is skipped with one line. It stops
 at the first failure. A build that succeeds is followed by
-`tools/check-layering.py`, once for a sweep, and a reference that crosses the
+`tools/check-layering.c`, once for a sweep, and a reference that crosses the
 layers fails the script with the trees already built. From clean, the
 thirteen gcc trees this was written on took 125 s on eight cores; the clang
 trees have not been timed.
@@ -138,7 +138,7 @@ doing the build instead, whose binary may not run on an older one; `build.sh`
 passes it `OFF` for release, and a command-line `-D` wins. MSVC has no
 `-march`, so the MSVC trees are the exception: `win64-msvc` is baseline
 x86-64, and `FNL_NATIVE_ARCH` does nothing there. Native was the default,
-and what it bought is nothing that shows: two `pace.py` sweeps each
+and what it bought is nothing that shows: two `pace_sweep.c` sweeps each
 way on this desktop, CPU per environment averaged over the pair, every cell
 at 60 fps in both:
 
@@ -341,7 +341,7 @@ for free.
 
 ```sh
 ./build.sh linux                     # the host tree first, release first
-python3 tools/msvc_sdk.py --fetch    # once: the CRT and the Windows SDK
+build/linux/release/msvc_sdk --fetch    # once: the CRT and the Windows SDK
 ./build.sh win64-msvc                # the MSVC tree, built by clang-cl
 ```
 
@@ -540,7 +540,7 @@ AppKit, QuartzCore and Metal (or MoltenVK) and libSystem.
 
 ```sh
 ./build.sh linux                       # the host tree first, release first
-python3 tools/freebsd_sysroot.py --fetch   # once: base.txz and the ports
+build/linux/release/freebsd_sysroot --fetch   # once: base.txz and the ports
 ./build.sh freebsd                     # Wayland, X11 and KMS, Vulkan
 ```
 
@@ -618,7 +618,7 @@ program would name the stub's directory in this tree.
 The font is taken as the other cross trees take it, and for the same
 reason mkfont and the ABI comparison run in the native tree alone.
 `verifykeymap` and the fuzz harnesses are built for ARM and run by none
-of the build: `tools/probe/bare_checks.py` sends them to the Pi with the
+of the build: `tools/probe/bare_checks.c` sends them to the Pi with the
 corpus and runs the commands the tree wrote to `generated/checks.txt`,
 the build's own arguments and counts. They are worth running there for
 what differs: plain `char` is unsigned on 64-bit ARM, and the layout's
@@ -848,7 +848,7 @@ testbed and the demos are the only programs this API has met.
 
 ### The API reference
 
-`build/api/index.html`, written by `tools/mkapidoc.py` after every build
+`build/api/index.html`, written by `tools/mkapidoc.c` after every build
 that succeeds, is the reference: one page, a section per section of the public
 headers, every declaration with the comment above it and its thread, and
 the examples. It is made from the headers and nothing else, so it says what
@@ -936,7 +936,7 @@ one: a cross build cannot run the dump):
   makes every change a decision, and from 1.0 it allows only additions: every
   baseline size, offset and constant must stand, a new field must start at or
   after its struct's old size, and every export must remain. The dump's lists
-  are written out, so `tools/check-abidump.py` reads the headers and fails
+  are written out, so `tools/check-abidump.c` reads the headers and fails
   the build on a public field, struct or constant it does not name, and
   `tools/abi/types.c` pins every field's type and every function's prototype
   as `_Generic` assertions in the headers' C11 compile. The baseline is named
@@ -946,7 +946,7 @@ one: a cross build cannot run the dump):
   `FNL_API` prototypes, read out of the headers; the shared object's symbols
   are versioned by the release that added them -- `FENESTAL_1_0` for 1.0's,
   each later minor that adds getting a node of its own, with no wildcard and
-  an explicit list (`fenestal.map`). `tools/check-version-map.py` checks the
+  an explicit list (`fenestal.map`). `tools/check-version-map.c` checks the
   map against the headers, and after each ELF link that every exported
   `fnl_*` carries the node the map gives it, and that every name the tree's
   generated map lists is exported. Windows and macOS have no versions, and
@@ -1584,7 +1584,7 @@ X11 figure stayed at `hold 0.00`. Not while rebuilds keep arriving (`PACE_HOLDOV
 drag is held to the size handshake already, and the frame between two
 sizes waiting for the one before cost this desk's XWayland its border
 row, 44 fps where the shown waiter had made it 59; skipped there, 60 --
-figures of `pace.py`'s old count, which averaged lines picked by position;
+figures of `pace_sweep.c`'s old count, which averaged lines picked by position;
 counted over the press (`frames_between()`, 2026-10-31) the row reads 52
 to 57.
 
@@ -1607,12 +1607,12 @@ the callbacks' intervals smooth: Vulkan on weston misses a vblank now and
 then (shown interval p99 33.3 ms), and every stamp was at a vblank.
 
 **The tools around the record** are `tools/bench/`: `schema.json`, the
-record's definition, which `check.py` enforces with a validator of the
-dozen keywords it uses (no dependency, one definition); and `report.py`,
+record's definition, which `benchcheck.c` enforces with a validator of the
+dozen keywords it uses (no dependency, one definition); and `bench_report.c`,
 which reads a directory of records into a table a row a series, mean and
 standard deviation over its complete runs, a run of one marked an
 indication, and with `--html` a page of the same with its charts drawn
-as SVG by the script, nothing loaded. `tools/drive/bench.py` runs the mode
+as SVG by the script, nothing loaded. `tools/drive/bench_sweep.c` runs the mode
 in an environment as a round starts a program and keeps what comes back
 -- on a guest, a laptop or the Mac through the round's own `start()`,
 whose agent relays stderr home -- writing the tree's commit into the
@@ -1625,7 +1625,7 @@ and KMS, XTEST on the bare Xorg, the agents' motion on Windows and the
 Mac, with no hands on this desk, whose portal reaches whatever is
 focused. `--sizes` runs an environment once a presented area -- asked
 for in points and, on KMS, as a display mode, its window being its
-output -- and `report.py --fit` fits a frame's cost against the area it
+output -- and `bench_report.c --fit` fits a frame's cost against the area it
 drew: the fixed milliseconds at no pixels and the milliseconds a
 megapixel adds, which one size cannot separate. A key added after the
 first records is never required, which is
@@ -1662,7 +1662,7 @@ the run to the second frame -- the first is out by then -- and
 `fnl_shutdown()`, once for each of a process's lifetimes. The first is the
 cold one, which loads the loaders and drivers and keeps them for the rest;
 the later ones are what a GPU move or a device rebuild pays. It runs under
-`tools/probe/bare_run.py` and `native_run.py`, and over ssh on a Mac. What
+`tools/probe/bare_run.c` and `native_run.c`, and over ssh on a Mac. What
 the frame costs once the window is up is the benchmark mode's; this is the
 other half, and the one a program's user waits for. Measured 2026-11-27 on
 schenker, 1280x720 points, release.
@@ -1770,7 +1770,7 @@ include/fenestal/fnl_d3d12.h   the Direct3D 12 interop
 include/fenestal/fnl_metal.h   the Metal interop
 
 src/core/      every platform's. Names no window server and no graphics API,
-               which tools/check-layering.py checks rather than asserts, with
+               which tools/check-layering.c checks rather than asserts, with
                no file excused: each backend's and each renderer's state is
                behind an opaque pointer of App's (backend_state,
                renderer_state).
@@ -1901,10 +1901,10 @@ tools/font_charset.h  which code points a size is baked for, shared by both
 tools/font_codec.h    the blob's container format: encoder and decoder
 tools/font_raster.h   FreeType in, coverage out: the one rasteriser the bake
                       and its check both call
-tools/check-layering.py  the layering check
+tools/check-layering.c  the layering check
 tools/drive/          the harnesses that drive a built window with synthetic
                       input; artifacts land in build/drive/
-tools/drive/stress.py    the correctness round, in every environment
+tools/drive/stress.c    the correctness round, in every environment
 tools/drive/environment.py  what a round may ask of a window, per
                             environment
 tools/drive/testbed.py   the process under test and the events it echoes
@@ -1938,11 +1938,11 @@ tools/probe/nap.c       sleep, a timer to wake by, and input once awake
 tools/probe/d3d12ts.c   where a Direct3D 12 list's first timestamp lands
                         against the work submitted ahead of it
 tools/probe/keymapdump.c  the keymap for a layout, from the files or from a
-                          compiled keymap's text; xkbdiff.py runs every
+                          compiled keymap's text; xkbdiff.c runs every
                           layout through both and prints what differs
-tools/probe/native_nap.py  runs it on the laptop's desktop and watches the
+tools/probe/native_nap.c  runs it on the laptop's desktop and watches the
                            machine go and come back
-tools/drive/pace.py   runs it in every environment and tabulates the three
+tools/drive/pace_sweep.c   runs it in every environment and tabulates the three
 tools/mkdist.c        the source distribution: the build, docs/ and tools/
                       whole and the top-level .md, comments stripped, and
                       fenestal-commented.zip, the same with them;
@@ -2944,7 +2944,7 @@ The floor grows once after `open()`: the GPU box joins the run when the
 renderer's first pick publishes its list, and the window server, told the
 floor at open, is told it again then (`apply_size_bounds()` from
 `fnl_init()`); missed, X11's manager held the window to 556. Measured by the
-round (`stress.py`, the corner carried to the window's own left edge): 683
+round (`stress.c`, the corner carried to the window's own left edge): 683
 (644 since the titlebar's antialiasing became one box; `FLOOR_W`) on X11 for
 both renderers and on Win32 on both laptops. Confirmed by a width sweep of
 the testbed's `--width` (2026-11-22):
@@ -3220,7 +3220,7 @@ position from before that happened. Measured from the middle, each of those
 re-counts the whole distance the ones before it already reported: a pump turn
 that collected `n` motion events moves the reticle `(n+1)/2` times too far, and
 `n` is however many that turn happened to collect. At one event per turn — what
-`stress.py` produces, because the harness drives one step and reads back — the
+`stress.c` produces, because the harness drives one step and reads back — the
 factor is exactly 1 and nothing looks wrong. At a 1000 Hz mouse and a 60 Hz
 pump it is around 8, varying turn to turn: mouse-look far too fast, and
 differently so every frame.
@@ -3490,7 +3490,7 @@ motion an enter posts. A round's mean is no figure: it holds the inputs
 around every resize, move and loss the round makes, and the longest is a
 GPU move's.
 
-Motion by kind, on the Raspberry Pi 4 (2026-10-31, `bench.py --hands`, the
+Motion by kind, on the Raspberry Pi 4 (2026-10-31, `bench_sweep.c --hands`, the
 testbed on Vulkan on the V3D, 20 measures of 30 moves each): on Xorg at 60
 Hz 9.2 ms, 7.9 to 10.3; on KMS, its HDMI output forced on at 30 Hz, 16.5
 ms, 15.2 to 17.5. Half a period and a millisecond on each, as on weston:
@@ -3775,7 +3775,7 @@ a key whose first level is empty is taken to have none — so the keypad needs
 take a held accent back, which needs their rows too; and a key with an empty
 level under a full one still prints with Shift.
 
-**What has been driven.** `stress.py` types in all three environments under
+**What has been driven.** `stress.c` types in all three environments under
 any layout: one character a key, Shift for its other case, nothing under Ctrl,
 repeats while held, Escape left to the caller. The input method is driven on
 Wayland through IBus's Unicode entry (`Ctrl+Shift+U`, hex, Space), which needs
@@ -3804,7 +3804,7 @@ input method and U+00B4 from the library — so the check takes either.
 
 The composer as Wayland's fallback is typed through in a window as well:
 GNOME always has an input method, so the round is started with it left
-unbound, `FNL_NO_INPUT_METHOD=1 tools/drive/stress.py wayland-vulkan`. The
+unbound, `FNL_NO_INPUT_METHOD=1 tools/drive/stress.c wayland-vulkan`. The
 desk's dead key is then held by the library, `composing ['´']`, the letter
 after it arrives accented, and an accent and a space type U+00B4 where the
 input method types an apostrophe -- which is the check that says whose
@@ -4396,7 +4396,7 @@ window by title and `_NET_WM_PID` — one process with two windows already makes
 `find_window()`'s own warning true, that a round would drive the wrong one and
 report a full set of plausible failures. `kms_grab.py` reads "the first active
 CRTC with a framebuffer" when not told an output, and would have to be told one
-per window. `pace.py` and `bench.py` measure a program, one window at a time,
+per window. `pace_sweep.c` and `bench_sweep.c` measure a program, one window at a time,
 and stay that way. The ABI baseline gains the new functions and
 `FnlWindowDesc` like any other change; nothing existing moves.
 
@@ -4798,7 +4798,7 @@ each change: a retired swapchain is freed only by submitted frames counting it
 down. And a queued event, as before, where there is a callback to drain it: a
 caller that never drains records every frame, as it always did.
 
-What it is worth, `pace.py` before and after, the same programs on the same
+What it is worth, `pace_sweep.c` before and after, the same programs on the same
 machines: frames presented and per cent of one core. A size request is a
 change, so a rate under the refresh is now drawn at about three frames a
 request -- the one that shows it and `REST_SETTLE` after -- and not at 60.
@@ -4822,16 +4822,16 @@ frame shows a new size and nothing changes; the border rows are as they were.
 frame-rate window at every wake, so a window that draws a size and rests before
 the next one prints no line while it is driven -- at 5 and 15 sizes a second
 everywhere, and at every rate on Windows once its frames were held until shown.
-`pace.py` averaged the lines it had, the settle's, and read 20 or 30 for any of
+`pace_sweep.c` averaged the lines it had, the settle's, and read 20 or 30 for any of
 them, or 10 where the settle left one line. The 5 and 15
 rows above were read that way; counted (`fnl_frame_stats()`, which
-`fenestal-dev pace` prints for its drive and `pace.py` reads), they are 19 to 20
+`fenestal-dev pace` prints for its drive and `pace_sweep.c` reads), they are 19 to 20
 and 45 to 47 on every machine of 2026-10-30, three to four frames a size, as the
 rule says. Cost sampling keeps the window going (`fnl_set_cost_sampling()`), so
 the testbed under `--footprint-log`, which turns it on, prints its lines through
 a drag.
 
-It is also what a key costs. `stress.py` times an unbound key from the
+It is also what a key costs. `stress.c` times an unbound key from the
 portal to the echo, on a still window and then with the scene moving.
 Before, every window drew, and X11 read 32 ms where Wayland read 16: the
 key waited out the X11 turn's spacing, hold and acquire before anything
@@ -4846,7 +4846,7 @@ record, half a frame on average.
 `fnl_fps()` keeps the rate the window last drew at, since a reading of zero
 would be a change and draw a frame to show it. `--frame-times` prints `frame
 at rest: 0 fps, nothing drawn` each half second instead of its usual line,
-which is what `pace.py`'s idle row reads.
+which is what `pace_sweep.c`'s idle row reads.
 
 **What a frame costs is the figure for rendering, not the rate.** A window
 that draws only when something changed draws at whatever rate its input
@@ -4933,7 +4933,7 @@ and 13 % on lavapipe, whose frame is rasterised on the CPU; at 0.2 s, where
 on Wayland Vulkan, 0.4 % on X11 Vulkan and 30 %
 on lavapipe; with the panel down, 0.2 to 0.4 % throughout. `--frame-times`
 keeps a half-second line on a clock of its own (`FRAME_TIMES_WINDOW`),
-each with the frames its window drew: `pace.py`'s border row adds up the
+each with the frames its window drew: `pace_sweep.c`'s border row adds up the
 lines that arrive under the press and divides by the time they span
 (`frames_between()`), so a rest inside a drag counts as time with no
 frames and the lines after the release count for nothing.
@@ -4970,7 +4970,7 @@ beside `wp_presentation`'s own times, the screen's gaps stayed 16.7 and
 33.3 ms while the invitations' slid, 17.3, 18, 20, and 24 to 27 for a
 missed cycle, about the 1.5 periods a miss is read at. Averaged in, the
 slide raised the period and the cap with the hold, which walked past the
-period itself (17.7 ms) and drew `pace.py`'s draw row at 40 fps; a pinned
+period itself (17.7 ms) and drew `pace_sweep.c`'s draw row at 40 fps; a pinned
 8 ms or no hold drew 60. So the gaps are also read as the measured
 controller reads its turns: averaged (`App::late_turn`, the same weight)
 against the period, longer by `LATE_SLIDE` and the hold is cut under its
@@ -5151,7 +5151,7 @@ the extra 21 the bursts of eleven, and nothing else of it shows.
 
 **Nor is a missed cycle taken for the period.** The first sample after
 rest can span two refreshes, and the first settled one replaces the
-estimate whole: one round of `pace.py`'s border row in four on this desk's
+estimate whole: one round of `pace_sweep.c`'s border row in four on this desk's
 `x11-vulkan` (at `ee3e917`) learnt 33.20 ms there and spaced the whole
 drag to it, 32 fps, since a rebuilt swapchain blocks on nothing and no
 sample came to put it right. Where the output reports its refresh, a
@@ -5173,10 +5173,10 @@ backs off from a period it knows.
 
 On the Mac, where Cocoa invites nothing and Metal measures every present,
 the change was expected to alter nothing, and in frames it does not: two
-`pace.py` sweeps on schenker's HD 630, its panel alone (2026-10-28 at
+`pace_sweep.c` sweeps on schenker's HD 630, its panel alone (2026-10-28 at
 `dd53eff`, `docs/benchmarks.md`), draw every row at the rate the sweep of
 2026-10-22 did, Metal and Vulkan alike -- 20 at 5 and 15 sizes a second
-as `pace.py` then read them (45 to 47 at 15, counted: *At rest*), 60
+as `pace_sweep.c` then read them (45 to 47 at 15, counted: *At rest*), 60
 from 30, 60 drawing and at the border. Their CPU agrees between them
 and not with that sweep: Metal's at 30, 60 and 250 sizes a second is 20
 to 36% and 69%, against 18, 25 and 60, while Vulkan's is within a few
@@ -5250,7 +5250,7 @@ measurement is taken flat out, which is every figure here taken under
 those two set it themselves. What
 a frame costs is `fnl_frame_gpu_ms()` and `fnl_frame_cpu_ms()`, vsync or
 not, and the stress round measures the off-screen skip on a vsynced
-window drawing every refresh (`DRAWING_FPS` in `stress.py`).
+window drawing every refresh (`DRAWING_FPS` in `stress.c`).
 
 The mode is chosen at each swapchain build, a rebuild after a loss
 included, from what the surface offers then, so the status line always
@@ -5538,7 +5538,7 @@ them or falls under half of them. A swapchain said suboptimal is always
 made again: weston changes its format feedback for a buffer it cannot
 scan out, Mesa then says suboptimal until a new swapchain, and drawn into
 in place the window rebuilt every frame and drew 30 fps at rest. The Pi
-4 under weston, `pace.py`, frames presented and CPU:
+4 under weston, `pace_sweep.c`, frames presented and CPU:
 
 | sizes/s | before | the depth image kept | and the swapchain |
 |---|---|---|---|
@@ -5551,7 +5551,7 @@ in place the window rebuilt every frame and drew 30 fps at rest. The Pi
 The round passes on weston on the Pi, thinkpad and aspire (56, 46 and 65
 checks). On schenker's HD 630 under weston, which keeps 60 either way,
 it is the CPU that goes: 27.0% of a core from 30 sizes a second and
-44.9% from 250 the commit before, 5.6 and 8.3% with it (`pace.py`,
+44.9% from 250 the commit before, 5.6 and 8.3% with it (`pace_sweep.c`,
 2026-10-31, the two built side by side and run on one boot). It is what
 the benchmarks' weston columns fell by between their sets, the Intel,
 NVIDIA and NVK GPUs alike, and this desktop's GNOME under Vulkan less.
@@ -5698,7 +5698,7 @@ cursor and the zones are the window's as before, and follows its client
 area in `on_size()`, before the size is published. Not from the start:
 everything measured on Windows was measured on the window itself, and a
 window nobody moves keeps presenting there. The sizes after a move are the
-child's (`sizes_after_move()` in `stress.py`, on the first GPU moved to):
+child's (`sizes_after_move()` in `stress.c`, on the first GPU moved to):
 fullscreen and back, maximize and restore, and the border carried out with
 the frame looked at, on both laptops' Windows, Direct3D 12 and Vulkan on
 each GPU, all held.
@@ -5872,7 +5872,7 @@ is up. A rebuild that lands on the same GPU, after a
 loss or a failed move, posts nothing.
 
 **The round moves it where there is a choice** (`gpu_moves()` in
-`stress.py`): the list and the GPU in use off the inventory the library
+`stress.c`): the list and the GPU in use off the inventory the library
 logs at every pick, then the box onto each other GPU and back, each move
 held to its `EV gpu` (the index and the renderer), a `moving to GPU n`
 line with no loss beside it, and the window drawn at its size after.
@@ -6660,7 +6660,7 @@ starts: a round names the GPU it tests -- but for a round on a kernel
 driver, which sends `keep` where the machine keeps a ranking and opens on
 its first entry, and otherwise `FNL_GPU_RANK=order`: the list ordered and
 nothing moved, the window where the round's FNL_GPU puts it, so that the
-round walks the list as it is used (`gpu_every_pair()` in `stress.py`:
+round walks the list as it is used (`gpu_every_pair()` in `stress.c`:
 from every row to every other, each direction once). Naming
 the renderer stays what tests each renderer's start where no ranking is
 used -- a machine that keeps none, and ThreadSanitizer, which NVIDIA's
@@ -6967,7 +6967,7 @@ cover whole, reads it back at the whole cover, which is what was last on
 screen.
 A still window's move dissolves as a moving one's does: a kernel driver
 move on KMS with the scene at rest (`tools/probe/dissolve.c --still`, the
-scanout sampled by `screen_means.py`, 2026-10-31) went red to blue over
+scanout sampled by `screen_means.c`, 2026-10-31) went red to blue over
 1.0 s with no black sample on schenker and on aspire, NVK's first frame
 0.87 and 1.29 s after the request, and back to the Intel GPU over 1.0 and
 1.1 s.
@@ -6992,7 +6992,7 @@ arrive, and the move itself is already a second or more where it is
 slow. It is a knob and not a constant for a caller who disagrees.
 
 **Measured** (2026-10-24, release, this desktop, `tools/probe/dissolve.c`
-under `tools/probe/dissolve.py`: a window whose area is red on the GPU it
+under `tools/probe/dissolve.c`: a window whose area is red on the GPU it
 opened on and blue on any other, a bar walking across it, the window
 captured by `import` some ten times a second across a move and back). On
 X11 with Vulkan, RX 590 to lavapipe at 600 ms: the area's mean went from
@@ -7011,7 +7011,7 @@ in 539 ms, and the event 2.0 s after the request -- two dissolves of a
 second, the cross's and the landing's -- with 78 frames drawn meanwhile;
 back to Intel's display in 1.1 s with 63 frames. The display itself,
 sampled there as root some ten times a second (`kms_grab.py` under
-`tools/probe/screen_means.py`): red through the take-back of Intel's
+`tools/probe/screen_means.c`): red through the take-back of Intel's
 display and the cross -- which is Intel's GPU again, so that dissolve is
 red to red -- then red to blue in eleven steps over 0.96 s as NVK landed,
 and blue to red over 0.98 s on the way back: sixty samples with the
@@ -7096,7 +7096,7 @@ a move. Schenker's Windows the same four, 92 checks each, none failed. The Mac,
 Metal to Vulkan on MoltenVK and back and the other way round, 77 checks each,
 none failed: the drawable blitted into the snapshot and the cover drawn from it
 under Metal, with the layer no longer framebuffer-only. What that costs a Metal
-frame: `pace.py`'s draw row flat out on the Mac, 338 and 332 fps at 27.0 and
+frame: `pace_sweep.c`'s draw row flat out on the Mac, 338 and 332 fps at 27.0 and
 25.8 % of a core with the layer as it is, 333 fps at 27.2 % with it
 framebuffer-only, which is nothing the measurement can tell apart.
 
@@ -7863,7 +7863,7 @@ taken with that copy; the Direct3D 12 and Metal resolves still have it.
 What it costs, measured (2026-11-22) by the same method as the table below:
 a pinned scene against a direct frame of the same pin, uncapped on `MAILBOX`,
 motion off, the figure `frame.gpu_ms`'s p50 over an eight-second measure (the
-benchmark record's own instrument, `tools/drive/bench.py`). The pin is the
+benchmark record's own instrument, `tools/drive/bench_sweep.c`). The pin is the
 new `--bench-scene-scale`, which holds the scene at the area divided by the
 scale so the fetch upscales it -- the case this mode exists for, and one no
 option could put the testbed in before. Two runs of each RX 590 pair agreed to
@@ -8910,7 +8910,7 @@ screen when it comes and not at a refresh, so FIFO paces the frames and
 says nothing about when they are seen. Xorg's `modesetting` driver has no
 `TearFree`; the thinkpad runs the Intel driver instead, SNA with
 `TearFree` on (`/etc/X11/xorg.conf.d/20-intel.conf` there), and the tearing
-is gone. The copy to the shadow buffer is the GPU's: `pace.py` read within
+is gone. The copy to the shadow buffer is the GPU's: `pace_sweep.c` read within
 a sweep's spread of the `modesetting` figures, on the panel and on the
 Samsung at 1920x1080 alike (60 fps from 30 sizes a second up, 98 to 117% of
 a core; the border row 42 to 44 fps at 264 to 272%), and the round is 66
@@ -8978,7 +8978,7 @@ NVIDIA's driver on weston, so the other backends' entries do nothing.
 `FNL_FAULT=stale-swapchain%300` forces it.
 
 Sizes asked faster than that costs, it costs the frame rate. aspire's GTX
-960M on the same driver, `pace.py` under bare X11: 50, 7 and 20 fps at
+960M on the same driver, `pace_sweep.c` under bare X11: 50, 7 and 20 fps at
 45, 60 and 250 sizes a second, where its Intel GPU and NVK on the same
 server held 60 at each, and weston on the same driver 60. At sixty a
 second the loop turns at the display's rate and presents 10 to 20 times
@@ -8986,7 +8986,7 @@ a second: each turn rebuilds (11 ms), most new swapchains are out of
 date at their first acquire, and a run of eight -- a nudge -- comes about
 every five seconds. What answers it is below.
 
-It is what `pace.py`'s bare columns have measured since the laptops'
+It is what `pace_sweep.c`'s bare columns have measured since the laptops'
 keys boot NVIDIA's own driver (the boot images' repository,
 2026-10-18), the library's choice of device landing on it:
 the border row read 60 fps on aspire and schenker that day, on Intel's
@@ -9015,7 +9015,7 @@ owed; a move at the window's own size goes at once. Win32's rule
 program was told is kept, which rebuilding at `currentExtent` would not.
 A manager holds the window to its sync request instead
 (`_NET_WM_SYNC_REQUEST`, *X11: xcb, not Xlib*), so it is the unmanaged
-window's alone. In the library, `pace.py` under bare Xorg, NVIDIA's own driver:
+window's alone. In the library, `pace_sweep.c` under bare Xorg, NVIDIA's own driver:
 schenker 51, 60 and 60 fps at 45, 60 and 250 sizes a second, where it
 was 49, 37 and 0; aspire 53, 56 and 60, where 33, 11 and 20; the border
 row 58 and 49, where 41 and 32. Intel's GPU there is 60 at each rate and
@@ -9131,7 +9131,7 @@ of three.
 **And the wait is a thread's, not the loop's.** Made on the render
 thread, it held the loop until the frame was shown, which comes back some
 4 ms after the refresh, and the frame after it was spaced a period from
-the rebuild before that: a drag lost one refresh in five. `pace.py`'s
+the rebuild before that: a drag lost one refresh in five. `pace_sweep.c`'s
 border row on this desk's `x11-vulkan` read 45 to 48 fps in six rounds,
 against 58 and 59 with no wait at all -- and the artifact back. Two
 cheaper changes were tried and left out, both at 48 to 50: no spacing on
@@ -9155,10 +9155,10 @@ ThreadSanitizer with a clean log, and both bare machines' Xorg do. The
 validation layer, whose thread-safety check names two threads in one
 swapchain's call, said nothing through the `asan` and `tsan` rounds of
 `x11-vulkan` and `wayland-vulkan` (2026-11-28, the layer proved mapped).
-These border figures are `pace.py`'s old count; counted over the press
+These border figures are `pace_sweep.c`'s old count; counted over the press
 (`frames_between()`, 2026-10-31, two sweeps) `x11-vulkan` draws 52 to 57
 fps through the drag.
-Counted again at `7f03aca` (2026-11-28, `pace.py --border`, vsync on by
+Counted again at `7f03aca` (2026-11-28, `pace_sweep.c --border`, vsync on by
 `FNL_VSYNC=1`): `x11-vulkan` 59 -- the gap is gone; with vsync off, as it
 now is, 107.
 Direct3D 12's wait is made the same way (*Measured on Windows itself*).
@@ -9181,7 +9181,7 @@ window, with one line. `x11-sync-at-swap` (a Debug tree's fault site) releases
 at the flush as before. It runs out in `x11-vulkan`'s stress round (2026-11-02,
 release and `gc` alike): once, at the first press of the border drag after the
 window has been sized by other means, the frame there 40 to 53 ms; and never in
-two `pace.py --border` sweeps beside it, 1,390 sizes at 60 fps. Not matched to
+two `pace_sweep.c --border` sweeps beside it, 1,390 sizes at 60 fps. Not matched to
 the wrong frame, not late: completions are taken in order, and
 `FNL_X11_PRESENT_LOG=1` (a line for each frame pushed, answered or taken back,
 and each kept value) shows the queue holding about five frames that are never
@@ -9900,7 +9900,7 @@ the three merges, `:2`, rules with a `$set`, indexed columns and options
 -- and resolves names against it, against the data of the machine it
 builds on where that is there, and against damaged copies of both.
 `tools/probe/keymapdump.c` prints the keymap for a layout either way,
-from the files or from a compiled keymap's text, and `xkbdiff.py` runs
+from the files or from a compiled keymap's text, and `xkbdiff.c` runs
 every layout and variant `rules/evdev.lst` names through both and prints
 each key the two type differently. Run on 2026-10-24 on schenker
 (xkeyboard-config 2.48, libxkbcommon 1.13.2's `xkbcli`): 598 pairs, none
@@ -9919,7 +9919,7 @@ configuration that had found no `xkbcli`) typed its 21 -- the acute and
 grave key as spacing marks, the circumflex key its sign -- with Vulkan,
 driven as a bare machine of the harness's. The round
 types the console's layout where it has a table for it
-(`known-layout`, `LAYOUT_TYPES` in `stress.py`): for `de`, seventeen keys
+(`known-layout`, `LAYOUT_TYPES` in `stress.c`): for `de`, seventeen keys
 and chords -- y and z swapped, ß, the umlauts, the 102nd key's `<>|`,
 AltGr's `@€{\`, Shift's `§/°` -- and six dead-key sequences, the acute
 and grave on one key, the circumflex, an accent alone by Space or by the
@@ -10002,7 +10002,7 @@ the console and mutter's under GNOME, 0.3 s a picture, and whole: the
 copy is one GPU pass, so no flip lands in the middle of it as one can in
 a mapped buffer read row by row.
 
-`pace.py` has the thinkpad's three servers side by side, release, 12 s a
+`pace_sweep.c` has the thinkpad's three servers side by side, release, 12 s a
 cell, CPU over 6 s of it, `MESA_VK_WSI_DEBUG=noshm` for Xorg and
 `repaint-window=10` for weston (below):
 
@@ -10044,7 +10044,7 @@ against Xorg's 70.9% for a smaller window (1280x754 to the output's
 Mesa's `noshm` present into an X server. Most of either is lavapipe's
 frame, and weston's 61.8% is the same frame handed over as `wl_shm`.
 
-**The display path, measured on the laptops (2026-11-05, `bench.py
+**The display path, measured on the laptops (2026-11-05, `bench_sweep.c
 --hands`, three runs a machine, Intel's GPU on its own panel at
 1920x1080):** 60.0 fps with p99 16.8 ms and a 1% low of 59, where the
 copy path's flips read 58.5 to 59.2 with p99 33 and a 1% low of 30;
@@ -10060,7 +10060,7 @@ and the CPU and cadence as the path's.
 
 A column measures the renderer and GPU it names, ranked machine or not:
 the harness drops both for a ranked round on a kernel driver, so
-`pace.py` asks for an unranked one, as `bench.py` does.
+`pace_sweep.c` asks for an unranked one, as `bench_sweep.c` does.
 
 **Vsync off is FIFO on the display path.** Mesa's display WSI offers one
 present mode: `wsi_display_surface_get_present_modes()` appends
@@ -10156,7 +10156,7 @@ So on a display plane the frame's own fence was waited for before the
 present, and the swapchain made three images deep (both since taken out
 again, below).
 That takes the star's lines from seven grabs of eight to none, costs
-nothing `pace.py` can see (60 fps, 6.6% of a core, as on every other
+nothing `pace_sweep.c` can see (60 fps, 6.6% of a core, as on every other
 GPU), and the round is 42 checks, none failed. What it leaves: a row or a
 few of a frame finished before its flip that the display still shows
 without the overlay over it -- the scene's ramp through the stats panel,
@@ -10239,7 +10239,7 @@ image is needed for what reaches the panel. A grab of the CRTC's
 framebuffer (`kms_grab.py`) is a grab of the last commit, which on a
 display plane is the frame on screen only once its fence has signalled.
 
-So both are gone again (2026-10-18). `pace.py` on the display path,
+So both are gone again (2026-10-18). `pace_sweep.c` on the display path,
 before and after: schenker's HD 630 60 fps at 7.0% of a core and 7.1%,
 aspire's HD 530 at 3.3% and 4.1%. KMS rounds with `--capture`, 42 checks,
 none failed: schenker on the HD 630 and the GTX 1050 Ti, aspire on the
@@ -10286,7 +10286,7 @@ and with nothing named (the HD 630, its display path), aspire with
 `FNL_GPU=nvidia` (a GTX 960M, NVK GM107) and the thinkpad (lavapipe);
 under asan, 38 without the pictures, on schenker's NVIDIA and the
 thinkpad. NVK refuses the display with `VK_ERROR_UNKNOWN`, which the log
-now names. `pace.py`'s draw row, release, two sweeps agreeing:
+now names. `pace_sweep.c`'s draw row, release, two sweeps agreeing:
 
 | `kms@` | idle | draw |
 |---|---|---|
@@ -10636,7 +10636,7 @@ the drag paid in frames while the render thread made the wait: the border
 row read 17 and 16 fps on schenker's two GPUs, 19 and 15 on aspire's. It
 is the shown waiter's now, as on X11 (*X11: xcb, not Xlib*), and the
 size still waits for its frame (`size_await()`): 50 and 50, 56 and 49
-(2026-10-29). `pace.py`'s rates say the same, counted (*At rest*): from
+(2026-10-29). `pace_sweep.c`'s rates say the same, counted (*At rest*): from
 30 sizes a second schenker's GTX 1050 Ti drew 16 fps at `8220d5a`, the
 wait on the render thread, and 53 at `a24e42f`, its HD 630 45 and
 aspire's two 50 and 60; a bisect puts the 16 at `a8904e3`, the wait's
@@ -10773,7 +10773,7 @@ grab ring*): before that the round failed three checks on each device and
 stopped at the twenty-second, every one of them a window with its corner
 off the screen. Fitted, the window opens at all the room there is, which
 leaves a round none: so one that finds less than 300 by 220 points around
-its window takes it in by the border first (`ROOM` in `stress.py`), 1280x638
+its window takes it in by the border first (`ROOM` in `stress.c`), 1280x638
 to 980x418 here, and that is a check of its own. 67 on each device, none
 failed; and on the build with it the bare round is what it was everywhere
 else, Wayland 53, X11 74, the guests 66 each and the second laptop 63, with
@@ -10851,7 +10851,7 @@ ignored -- `powercfg /requests` lists the process under SYSTEM alone.
 
 What ends the state is input. `nap` now sends a pointer move of a pixel and
 back once it is awake, and is started on the desktop by the agent
-(`tools/probe/native_nap.py`, through the agent's `spawn`, which leaves a
+(`tools/probe/native_nap.c`, through the agent's `spawn`, which leaves a
 program running when the link goes and logs it to a file). With that and no
 hold at all, the displays came on with the wake, the machine stayed up past
 the two minutes, and the log has no sleep after it. Two things beside it
@@ -10860,7 +10860,7 @@ on, so every resume stopped at the sign-in screen, which the agent cannot
 pass -- now off on mains only; and its firewall drops ping, so only ssh
 says whether it is up.
 
-**And a window across it.** `native_nap.py --testbed` has `fenestal-testbed`
+**And a window across it.** `native_nap.c --testbed` has `fenestal-testbed`
 drawing, with `--frame-times`, before the machine sleeps, and the agent
 asks after the window once it is back. On the first laptop's GTX 1050 Ti,
 a minute asleep: the window was there and presenting at 60 fps, 16.66 ms a
@@ -11310,16 +11310,16 @@ times as wide does not and the window manager clamps it.
 There is no test target and no `install()`. Correctness is checked by the
 checker variants; by what every build runs -- `verifyfont`, `verifykeymap`,
 the fuzz harnesses, the ABI and header checks, `check-layering.py` and
-`check-tables.py`; and by `tools/drive/stress.py`, which drives a real window
+`check-tables.py`; and by `tools/drive/stress.c`, which drives a real window
 with synthetic input in every environment that will run here. It needs a
-desktop, which is part of why there is no test target. `tools/drive/pace.py`
+desktop, which is part of why there is no test target. `tools/drive/pace_sweep.c`
 is the performance half of the same idea.
 
 ```sh
-python3 tools/drive/stress.py                    # every environment
-python3 tools/drive/stress.py x11-vulkan         # one of them
-python3 tools/drive/stress.py --variant tsan     # under a checker
-python3 tools/drive/stress.py --capture          # opt in to pictures
+build/linux/release/stress                    # every environment
+build/linux/release/stress x11-vulkan         # one of them
+build/linux/release/stress --variant tsan     # under a checker
+build/linux/release/stress --capture          # opt in to pictures
 ```
 
 The round, the pace instrument and everything else that drives a window are
@@ -11359,13 +11359,13 @@ FNL_BACKEND=x11 ./build/linux/asan/fenestal-dev lifecycle 20
 # under a checker. A run passes on a clean exit within its bound and a log
 # with no report. 30 runs each, both native platforms, asan and tsan: none
 # failed.
-python3 tools/drive/signals.py x11-vulkan --variant tsan --runs 30
+build/linux/release/signals x11-vulkan --variant tsan --runs 30
 
 # Each checker made to see the bug it exists for, in the Debug trees a
 # round runs here: FNL_SELFTEST=asan|ubsan|tsan|assert commits one at
 # fnl_init(), and this fails on a checker that stays silent. Each Linux
 # tree runs under X11 and under Wayland.
-python3 tools/drive/selftest.py
+build/linux/release/selftest
 
 # Memcheck, for the uninitialised read ASan cannot see. Only on lavapipe:
 # valgrind cannot follow a hardware driver. valgrind.supp holds what is the
@@ -11508,7 +11508,7 @@ offsets into Ubuntu's mesa-vulkan-drivers 26.0.8 libvulkan_nouveau.so
 (BuildId c1f467b9eaf3), which has no debug info here, and read as an
 unknown module until the driver was preloaded: the symbolizer's module
 list is read before the loader opens it. The desktop's `asan` round
-preloads it beside lavapipe (`asan_pins()` in `stress.py`), and
+preloads it beside lavapipe (`asan_pins()` in `stress.c`), and
 `lsan.supp` keys on the module; a `/proc/<pid>/maps` snapshot of the run
 named it first.
 
@@ -11556,7 +11556,7 @@ The sanitizer trees say something only when a round is driven on them, and
 the whole of it was last held from scratch — the three targets' trees
 deleted, thirteen rebuilt in 162 s without a gcc warning — with
 `monitor_work()` in `win32.c` and the `host` entry on the backend seam.
-`stress.py --capture` on the two native targets is 56
+`stress.c --capture` on the two native targets is 56
 checks on Wayland and 74 on X11 under `asan`, under `tsan` and under the
 validation layer with sync and best-practices on, none failed and none of
 the three with a line in any log. `minimal.py` took `--capture` too, for
@@ -11610,7 +11610,7 @@ time, so the sixth reaches the scaled MLAA image.
 | KMS's copy path with no headless surface | `FNL_FAULT=kms-no-display,kms-no-headless` | `KMS: no headless surface for the GPU that will draw; it draws into images of its own`, and the frames by the copy path from the renderer's own images, as NVIDIA's own driver has them without the fault. Run under the fault on both laptops (gc, nouveau): Intel's, NVK and llvmpipe, each move |
 | KMS with a mode or an output that will not show | `FNL_FAULT=kms-mode-refused`, and a mode or an output picked from the titlebar's lists | `KMS: … would not show WxH; back to … at WxH`, the lists' marks and the boxes back on what was, frames resume; on both paths |
 | KMS with a display mode whose swapchain the kernel refuses | `FNL_FAULT=kms-swapchain-refused`, and a mode or an output picked from the titlebar's lists | `the display refused a swapchain on its mode` twice, then `KMS: … would not show WxH; back to …`, frames resume; display path only |
-| X11's sync value released at the flush, not when Present shows the frame | `FNL_FAULT=x11-sync-at-swap`, `x11-vulkan` in a Debug tree, the border dragged | the drag as before the hold: `pace.py --border` falls, frames with tens of ms of `other` |
+| X11's sync value released at the flush, not when Present shows the frame | `FNL_FAULT=x11-sync-at-swap`, `x11-vulkan` in a Debug tree, the border dragged | the drag as before the hold: `pace_sweep.c --border` falls, frames with tens of ms of `other` |
 | no refresh rate known on X11 | `FNL_FAULT=x11-refresh`, a Debug tree, `FNL_BACKEND=x11` | every monitor's rate 0, read as unknown: the frames paced by the measured period alone |
 | no `FNL_STAMP` to take the clipboard's server time from (X11) | `FNL_FAULT=x11-clip-unstamped`, a Debug tree, `FNL_BACKEND=x11`, a copy and a paste | `the clipboard has no server time to stamp with; copy and paste at CurrentTime`, once; the selection taken and asked for at once, and every paste answered as before, none left to the deadline. Run 2026-11-03: `x11-vulkan`, `gc`, the line once and the round's clipboard checks and 107 others clean |
 | a swapchain stuck out of date | `FNL_FAULT=stale-swapchain%300` | `every swapchain at the window's own size is out of date at once (0 in a row); the window's size is nudged` each time; on X11 the window a pixel wider and back, ending at its own size, frames continuing; elsewhere nothing more |
@@ -11766,7 +11766,7 @@ A display that is off or locked -- KDE's idle blank -- sends a window no
 frame callbacks, so nothing is drawn, `capture` and a waiting `events` time out
 with a line that says so, and `state.shown` is still true: the library has no
 way to ask a compositor whether it is drawing, and the port reports what the
-library knows. `stress.py` stays the check on all of that; the port is the
+library knows. `stress.c` stays the check on all of that; the port is the
 check on what the library does with what it is handed, and the oracle beside
 a round that drives from outside.
 
@@ -11774,7 +11774,7 @@ a round that drives from outside.
 takes that side of the seam as its own: the program is started here with the
 socket named, and every section asks the library rather than the desktop --
 `controls` for the titlebar's own rectangles instead of the layout constants
-`stress.py` keeps, `key` and `pointer` for input instead of the portal or
+`stress.c` keeps, `key` and `pointer` for input instead of the portal or
 XTEST, `capture` for the frame instead of the compositor, and, in a Debug
 tree, `fault` to arm a site *while the program runs*. That last is the one
 `FNL_FAULT` cannot do: the recovery paths are forced one after another in
@@ -11786,11 +11786,11 @@ knobs, the pointer and its capture, the frame read back, a move to another
 GPU and another output, the forced faults, a second window through the port
 it opens for itself. Thirty-three checks in about twenty seconds at
 release, and two minutes for both backends and all four trees against
-`stress.py`'s half hour, since nothing waits on a compositor's animation.
+`stress.c`'s half hour, since nothing waits on a compositor's animation.
 
 What it gives up is what the desktop does: a drag on the border, the
 manager's minimize, a paste from another program, the composited picture.
-Those stay in `stress.py`, which is the round for the window server. Three
+Those stay in `stress.c`, which is the round for the window server. Three
 things it had to learn, each of them the port's rather than the library's:
 `key` Tap of F12 is the testbed's own binding and is echoed from the window
 that receives it; a click's press and its release can fall either side of one
@@ -11899,7 +11899,7 @@ Screenshot. That is what `wayland_driver.py`'s injection and the
 `composited` check get, in C, with the restore tokens Python kept so a
 desktop already granted is not asked twice. ScreenCast is `--record`: its
 PipeWire stream, whose descriptor `OpenPipeWireRemote` hands back over the
-bus, read by GStreamer into a Matroska file -- `screencast.py`'s job, in C.
+bus, read by GStreamer into a Matroska file -- `screencast.c`'s job, in C.
 
 The wire format cost the most: an array's byte length is measured from its
 first element and not from the length word; an empty `a{sv}` still carries
@@ -11917,7 +11917,7 @@ the tool writes it where the reports read them.
 
 `pace` (`tools/drive/pacers.c`) is the same seam used for a measurement: the
 program drives itself, and the port answers what it presented and what it
-took of the CPU -- the two figures `pace.py` reads out of a second
+took of the CPU -- the two figures `pace_sweep.c` reads out of a second
 program's `/proc`. One cell a run, in the environment it is started in.
 
 Its port is a unix socket here, or a command that speaks the framing on its
@@ -11952,7 +11952,7 @@ filtered and deflated with fixed Huffman codes and a hash chain (no zlib on
 the link line): a 1080p screen of this library's is under 200 KiB where
 the stored form was 8 MB.
 
-`tools/drive/mcp_check.py` is the check: run against a program started with
+`tools/drive/mcp_check.c` is the check: run against a program started with
 `FNL_MCP=1 --text-input`, over the socket or through `fenestal-mcp` over ssh,
 it drives it as an agent would and says PASS or FAIL for each of nineteen things
 and two more for each GPU it can move to, and writes the ledger a line. It has passed on schenker's
@@ -12004,7 +12004,7 @@ named has the reason.
 * **A field added to `FnlDrawState` is added to `fnl_draw_state_eq()`**, or the
   frame never re-records when it changes — see *Recording*.
 * **`src/core/` names no window server, no DRM or evdev, and no graphics
-  API**, not one file excused; `tools/check-layering.py` checks it — see
+  API**, not one file excused; `tools/check-layering.c` checks it — see
   *Source layout*. A backend's or a renderer's state lives behind
   `App::backend_state` or `App::renderer_state`, never in `App`.
 * **What the backends do alike is written once, in `src/core/`**:

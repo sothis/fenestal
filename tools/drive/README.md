@@ -1,8 +1,8 @@
 # The harness
 
 Everything under `tools/drive/` drives a real window on a real desktop: the
-round (`stress.py`), the pace instrument (`pace.py`), the benchmark
-(`bench.py`), the signal and selftest rounds, and the ways into a
+round (`stress.c`), the pace instrument (`pace_sweep.c`), the benchmark
+(`bench_sweep.c`), the signal and selftest rounds, and the ways into a
 Windows laptop, a Mac and a Linux machine with no
 desktop. The library's own DESIGN is the spec; this is how the measurements
 in it are taken, and what the harness has had to learn about the desks it
@@ -13,15 +13,15 @@ resume, Intel's stall -- stays in DESIGN.md, under *Backend notes*,
 
 A figure here carries the date it was measured, and is the tree's as it was
 that day: counts of checks grow as checks are added, and a rate read before
-a change to the frame loop stays as it was read. `status.py` says what was
+a change to the frame loop stays as it was read. `status.c` says what was
 last run where, and `docs/benchmarks.md` holds the latest full set.
 
 ## The MCP port's check
 
-`python3 tools/drive/mcp_check.py <env> --socket <path>` (or `--command "ssh
+`build/linux/release/mcp-check <env> --socket <path>` (or `--command "ssh
 host fenestal-mcp"`, how Windows and a Mac are reached) drives a testbed that
 was started with `FNL_MCP=1 --text-input` as an agent would, and says PASS or
-FAIL for nineteen things; it is not part of `stress.py`, whose environments
+FAIL for nineteen things; it is not part of `stress.c`, whose environments
 it does not start. What it found and where it has passed is DESIGN *Driven
 from inside*; TODO *The MCP port* has what is owed.
 
@@ -30,8 +30,8 @@ from inside*; TODO *The MCP port* has what is owed.
 `build/linux/<variant>/bench [--seconds 20] [--label name] [--out dir]
 [--] [--bench-<key>=<value> ...]` runs the testbed's benchmark mode with
 `--bench-emit`, so the record arrives on stderr between its two marker
-lines, writes each record where `tools/bench/report.py` reads them (the
-state directory's `bench/`, checked by `tools/bench/check.py` as the Python
+lines, writes each record where `tools/drive/bench_report.c` reads them (the
+state directory's `bench/`, checked by `tools/drive/benchcheck.c` as the Python
 does), and keeps the program's log beside it. One environment a run, with
 whatever `--bench-*` options are passed after `--`.
 
@@ -40,7 +40,7 @@ whatever `--bench-*` options are passed after `--`.
 `build/linux/<variant>/pace [--rates 0,60,250] [--seconds 12] [--settle 4]`
 runs `fenestal-dev pace` for each rate and asks the window itself what it
 did: `state` for the frames it presented a second, `process` for the share
-of one core it took. One cell of `pace.py`'s matrix, in the environment it
+of one core it took. One cell of `pace_sweep.c`'s matrix, in the environment it
 is run in, with no `/proc` of another program.
 
 ## A round through the port, in C
@@ -57,7 +57,7 @@ forced faults in a Debug tree, a move to another output, a second window
 through its own port, and
 the way out -- 29 to 44 checks in under a minute, no window server, no portal, no consent and no
 input taken from the desk. `--env` names the environment in the ledger (an
-`@machine:device` name `status.py` reads), `--output` pins the round to a
+`@machine:device` name `status.c` reads), `--output` pins the round to a
 monitor, and `--skip` writes a skipped line and exits 3 for a machine off or
 busy. `--pass NAME=VALUE` (repeated) is a word for the program alone -- a
 checker's `LD_PRELOAD` and `ASAN_OPTIONS`, which a launcher that set them
@@ -229,7 +229,7 @@ event tap (`hold`, `held`, `release`).
 
 ## Status, in C
 
-`build/linux/release/status [--stale <n>] [<filter>...]` is `status.py` in C:
+`build/linux/release/status [--stale <n>] [<filter>...]` is `status.c` in C:
 what was last run where, read from the rounds' ledger. The rounds already
 write their own lines in C (`round.c` for a round or a skip, `benchc.c` for
 a benchmark), one JSON object a run; this reads them back as a block for
@@ -241,13 +241,13 @@ matrix the stress round uses, so a row nobody has run is printed as `never`;
 the devices each machine was written with, and its kernel drivers, are
 blocks of their own. `--stale` leaves out the rows younger than that many
 commits, and the positional filters keep the environments whose names hold
-any of them. Its output is status.py's line for line, over the same ledger:
+any of them. Its output is status.c's line for line, over the same ledger:
 the Python instrument stays beside it until the rounds that write through
 `ledger.py` are C's too.
 
 ## The selftest, and the instruments, in C
 
-`build/linux/release/selftest` is selftest.py in C: each Debug tree's
+`build/linux/release/selftest` is selftest.c in C: each Debug tree's
 testbed started with `FNL_SELFTEST=<bug>` on both of this desktop's
 backends, its stderr read for the report the checker exists to give -- asan,
 ubsan and the assertion in the asan tree; tsan and the assertion in the tsan
@@ -270,7 +270,7 @@ of this desktop's own environments and send no input.
 
 `build/linux/release/pace-sweep [<target>...] [--variant <v>]
 [--rates <a,b,...>] [--seconds <s>] [--settle <s>] [--window <s>] [--draw]
-[--border] [--no-vsync] [--no-late-latch]` is pace.py in C: every environment a round
+[--border] [--no-vsync] [--no-late-latch]` is pace_sweep.c in C: every environment a round
 would drive, told each rate of sizes to ask for, in one table -- the presents
 a second while the program drove, from the count it prints when it stops,
 and the share of one core over the window inside the drive. A cell is
@@ -283,13 +283,13 @@ sweep with no `--rates`, or one given `--border`, has the `border` row as
 well: the testbed started as a round starts it and left to rest, then its
 bottom-right corner held and carried in and out for `--seconds`, the rate
 the `--frame-times` lines count under the press over the time they span
-and the CPU over the whole gesture -- pace.py's `measure_border()`,
+and the CPU over the whole gesture -- pace_sweep.c's `measure_border()`,
 `env_scrub()` and `logtail.c` in C.
 
 ## The benchmark sweep and its check, in C
 
 `build/linux/release/bench-sweep <target>... [--variant <v>] [--out <dir>]
-[--sizes <WxH[,WxH...]>] [--] [--bench-<key>=<value> ...]` is bench.py in C:
+[--sizes <WxH[,WxH...]>] [--] [--bench-<key>=<value> ...]` is bench_sweep.c in C:
 fenestal-testbed's own benchmark mode started in each environment a round
 would drive, as a round starts its program (`env.c`), told
 `--bench-run --bench-quit --bench-emit` and whatever follows `--`. The
@@ -303,20 +303,20 @@ program's own `bench: measuring,` and `bench: measured` lines, read off the
 log as it is written (`logtail.c`), say when, and the pointer is put over
 the window's middle at each measure's start on a bare X server and a
 laptop. Everywhere but this desk, whose portal reaches whatever is focused
--- bench.py's rule, and its words.
+-- bench_sweep.c's rule, and its words.
 
-`build/linux/release/bench-check <record.json>...` is tools/bench/check.py
+`build/linux/release/bench-check <record.json>...` is tools/drive/benchcheck.c
 in C: a fenestal-bench/1 record against `tools/bench/schema.json`, read as
-data by the JSON Schema keywords check.py reads, with the schema's
+data by the JSON Schema keywords benchcheck.c reads, with the schema's
 `pattern`s searched by a reader of its own. Its verdict and its lines are
-check.py's, over the whole record corpus and over a file of deliberately
+benchcheck.c's, over the whole record corpus and over a file of deliberately
 broken records; a pattern it does not know is a problem said, not one
 ignored.
 
 ## The bench report, in C
 
 `build/linux/release/bench-report [<record or directory>...]` is
-`tools/bench/report.py` in C. Markdown by default, a row a series -- the mean
+`tools/drive/bench_report.c` in C. Markdown by default, a row a series -- the mean
 of its complete runs with the standard deviation beside it, invalid and
 aborted runs counted and left out -- with the presented size, the image a
 second and what a frame cost; `--csv` a line a run with every metric a
@@ -327,13 +327,13 @@ standard errors; `--html` the table or the comparison as one self-contained
 page whose charts are inline SVG (the interval's distribution on the tail
 axis, frame by frame, the run's series, the library's phases). Every record
 is checked first, as `bench-check` checks it, and one that fails is named
-and left out. Its output is report.py's line for line -- Markdown, CSV, the
+and left out. Its output is bench_report.c's line for line -- Markdown, CSV, the
 comparison, the fit and the page.
 
 ## The port's check, in C
 
 `build/linux/release/mcp-check <name> --socket <path>` (or
-`--command "ssh host fenestal-mcp"`) is mcp_check.py in C: the port checked
+`--command "ssh host fenestal-mcp"`) is mcp_check.c in C: the port checked
 against a program started with `FNL_MCP` set and `--text-input`. It drives
 it as an agent would -- state, a key and a modifier, text a character an
 event, the titlebar's controls found by `controls` and clicked (the
@@ -350,10 +350,10 @@ over the same program, check for check, and a line goes to the ledger as
 ## The round
 
 ```sh
-python3 tools/drive/stress.py                    # every environment
-python3 tools/drive/stress.py x11-vulkan         # one of them
-python3 tools/drive/stress.py --variant tsan     # under a checker
-python3 tools/drive/stress.py --capture          # opt in to pictures
+build/linux/release/stress                    # every environment
+build/linux/release/stress x11-vulkan         # one of them
+build/linux/release/stress --variant tsan     # under a checker
+build/linux/release/stress --capture          # opt in to pictures
 ```
 
 **A checker round runs under the validation layer.** `--variant asan`,
@@ -380,7 +380,7 @@ hand there would otherwise land in the middle of a drag. Ctrl+Alt+Escape
 that round; a hold ends after 30 minutes regardless, and `FNL_DRIVE_HOLD=0`
 holds nothing.
 
-**A soak is the long run no round is.** `tools/drive/soak.py` holds
+**A soak is the long run no round is.** `tools/drive/soak.c` holds
 `fenestal-dev pace` resizing at 15 sizes a second for an hour by default and
 samples its resident set; after a two-minute warm-up it must stay within 5%.
 Ten minutes of it on X11 release held at 67,100 to 67,116 KiB, about 7,200
@@ -389,7 +389,7 @@ quarantine climbs to 256 MiB of its own -- and the checker's reports decide
 instead. Opt-in: nothing runs it.
 
 **One round rather than one per environment**, and the reason is the same one
-`pace.py` is written for: a file per environment asks mostly the same questions
+`pace_sweep.c` is written for: a file per environment asks mostly the same questions
 a different way each and answers them to a different depth each, with nobody
 having decided the difference — a per-environment round is how a gap in one of
 them hides. Written once, the differences are declared rather than incidental: a
@@ -436,11 +436,11 @@ the *device*, a different question.
 **A round writes down that it ran.** Each environment's totals go to a ledger
 as one line — the commit, the environment (its name and its machine), the
 variant, whether the validation layer was in front, the GPU the program said
-it was on, the checks and the failures — and a `pace.py` sweep leaves one for
+it was on, the checks and the failures — and a `pace_sweep.c` sweep leaves one for
 each column (`tools/drive/ledger.py`). The file is
 `~/.local/state/fenestal/ledger.jsonl`, beside the portal's token and for the
 same reason: it has to outlive `rm -rf build`, and it is this desk's account
-of its own machines and so not tracked. `python3 tools/drive/status.py` reads
+of its own machines and so not tracked. `build/linux/release/status` reads
 it back as what was last run where and how many commits the tree has moved
 since, with `never` for a round an environment is owed and has not had; a
 laptop's GPUs are a block each, from when they are written down for it
@@ -460,39 +460,39 @@ targets as well.
 
 ```sh
 ./build.sh
-python3 tools/drive/pace.py                  # every target, release
-python3 tools/drive/pace.py x11-vulkan       # one of them
-python3 tools/drive/pace.py --variant tsan   # under a checker
-python3 tools/drive/pace.py --rates 0,15,60 --seconds 8
+build/linux/release/pace-sweep                  # every target, release
+build/linux/release/pace-sweep x11-vulkan       # one of them
+build/linux/release/pace-sweep --variant tsan   # under a checker
+build/linux/release/pace-sweep --rates 0,15,60 --seconds 8
 ```
 
-`bench.py` is the other half: `fenestal-testbed`'s benchmark mode, a frame
+`bench_sweep.c` is the other half: `fenestal-testbed`'s benchmark mode, a frame
 with an application in it, measured under options every one of which the
 record names (DESIGN *Benchmarking*). It runs where a round runs -- this
 desk's environments, the bare machines', the Windows laptops'
 and the Mac's, whose agents relay the program's stderr home -- and keeps
 each `fenestal-bench/1` record in the state directory's `bench/`, with the
-tree's commit written into it; `tools/bench/report.py` makes the tables,
+tree's commit written into it; `tools/drive/bench_report.c` makes the tables,
 and with `--html` a page of them with charts. `--hands` moves the pointer
 round a small circle over the window, a step every 10 ms or as fast as the
 machine's input answers, through each measure, for the record's latency
 rows -- everywhere but this desk, whose portal reaches whatever is focused.
 `--sizes 640x360,1280x720` runs each environment once per area, a record
 a size: the window is asked for it in points and, on KMS, whose window is
-its output, as a display mode. `report.py --fit` reads such records into
+its output, as a display mode. `bench_report.c --fit` reads such records into
 a frame's fixed cost and its cost a megapixel, which one size cannot
 separate.
 
 ```sh
-python3 tools/drive/bench.py kms-vulkan-bare@schenker
-python3 tools/drive/bench.py x11-vulkan-bare -- --bench-repeats=3 \
+build/linux/release/bench-sweep kms-vulkan-bare@schenker
+build/linux/release/bench-sweep x11-vulkan-bare -- --bench-repeats=3 \
     --bench-vsync=off --bench-frames
-python3 tools/drive/bench.py --hands win64-d3d12-native@schenker:nvidia
-python3 tools/drive/bench.py --sizes 640x360,1280x720 x11-vulkan-bare
-python3 tools/bench/report.py                # every record kept, a row a series
-python3 tools/bench/report.py --compare <a> <b>
-python3 tools/bench/report.py --fit
-python3 tools/bench/report.py --html > report.html
+build/linux/release/bench-sweep --hands win64-d3d12-native@schenker:nvidia
+build/linux/release/bench-sweep --sizes 640x360,1280x720 x11-vulkan-bare
+build/linux/release/bench-report                # every record kept, a row a series
+build/linux/release/bench-report --compare <a> <b>
+build/linux/release/bench-report --fit
+build/linux/release/bench-report --html > report.html
 ```
 
 Why a program of its own: the rounds are clicks and keys, timed by what the
@@ -525,7 +525,7 @@ for both of its backends. `wayland_driver.py` is the portal session and the
 aiming;
 `x11_driver.py` is what an X server can be *asked* about a window, and drives
 nothing. `environment.py` is what a round may ask of a window whichever server
-is holding it. `stress.py` is
+is holding it. `stress.c` is
 the round itself, one over every environment, and `options_wayland.sh` sweeps
 the command line under the checkers.
 
@@ -653,7 +653,7 @@ runtime, the laptop had none, and the first "validated" round there
 validated nothing. With it loaded, sync and best-practices on, the round is
 63 checks, none failed, and the log is clean — the first validation run
 against a Windows driver, NVIDIA's 582.78 with Intel's 31.0.101.2145 on the
-panel. `pace.py` has a column for each laptop, the program started by the
+panel. `pace_sweep.c` has a column for each laptop, the program started by the
 agent and its processor time the agent's account of it.
 `build/<target>/<variant>/native-run` (tools/probe/native_run.c) runs one
 program on the laptop and prints what it says.
@@ -663,8 +663,8 @@ name in `native-hosts` go the devices a round is run on there, each by a
 part of its name as `FNL_GPU` takes one — `schenker intel nvidia` — and a
 bare round is then `win64-vulkan-native@schenker:intel` and
 `win64-vulkan-native@schenker:nvidia`, one after the other, with a
-`pace.py` column for each. Written down rather than asked of the machine,
-so that `status.py` knows what a laptop is owed while it is off; a machine
+`pace_sweep.c` column for each. Written down rather than asked of the machine,
+so that `status.c` knows what a laptop is owed while it is off; a machine
 with none written gets one round on the device the library picks. A target
 on the command line is an environment and as much of `@machine:device` as
 narrows it. `FNL_GPU` in the environment is
@@ -675,11 +675,11 @@ named. Once for each of the two, on the build that has the name
 
 | | Intel HD 630 | NVIDIA GTX 1050 Ti |
 |---|---|---|
-| `stress.py --capture` | 66, none failed | 66, none failed |
+| `stress.c --capture` | 66, none failed | 66, none failed |
 | validation, sync and best-practices | 63, none failed, log clean | 63, none failed, log clean |
 
 **A Windows machine's monitor is a variable of its own.**
-`FNL_DRIVE_WIN_OUTPUT=DISPLAY2` runs a round, a sweep or `pace.py` on that
+`FNL_DRIVE_WIN_OUTPUT=DISPLAY2` runs a round, a sweep or `pace_sweep.c` on that
 monitor of a laptop, by the name Windows gives it there, which the
 round's first lines print; unset, the window opens where Windows puts it, on
 the primary. `FNL_DRIVE_OUTPUT` names an output of this desktop and
@@ -687,7 +687,7 @@ the primary. `FNL_DRIVE_OUTPUT` names an output of this desktop and
 none of them is mistaken for another's. A name the machine has no monitor for
 skips the environment, with the names it has.
 
-And `pace.py`, one sweep each, frames presented and CPU of one core
+And `pace_sweep.c`, one sweep each, frames presented and CPU of one core
 (2026-10-13, before a window at rest drew nothing):
 
 | sizes a second | Intel HD 630 | NVIDIA GTX 1050 Ti |
@@ -742,7 +742,7 @@ harness were the first laptop's and not Windows':
 
 | on the Aspire, 2026-10-13 | Intel HD 530 | NVIDIA GTX 960M |
 |---|---|---|
-| `stress.py --capture` | 66, none failed | 66, none failed |
+| `stress.c --capture` | 66, none failed | 66, none failed |
 | validation, sync and best-practices | 63, none failed, log clean | 63, none failed, log clean |
 
 | sizes a second | Intel HD 530 | NVIDIA GTX 960M |
@@ -763,7 +763,7 @@ same driver version.
 
 **A hand on the border, timed.** Every row of a sweep is the caller asking
 for sizes; none was the window server's own resize, which on Win32 is the
-manager's loop from the press to the release. `pace.py` has a last row for
+manager's loop from the press to the release. `pace_sweep.c` has a last row for
 it, `border`: the harness holds the bottom-right corner of a window and
 carries it 200 by 150 points in and back, a third of a second each way, for
 the cell's seconds (`Driver.scrub()`). The window is `fenestal-testbed`'s --
@@ -876,7 +876,7 @@ at 100% (2026-10-22):
 
 | | `macos-metal-native` | `macos-vulkan-native` (MoltenVK) |
 |---|---|---|
-| `stress.py --capture` | 64, none failed | 64, none failed |
+| `stress.c --capture` | 64, none failed | 64, none failed |
 
 | sizes a second | `metal@schenker-mac` | `vulkan@schenker-mac` |
 |---|---|---|
@@ -936,7 +936,7 @@ where the Windows environments are skipped with the reason.
 manager) and no `desk-layout` (GNOME's layout is not that server's). It
 speaks for the X server's behaviour and not for frame rates:
 the first machine is a ThinkPad Edge with an i3 M370, whose Ironlake
-graphics no Vulkan driver covers, so lavapipe draws. `pace.py` has a column
+graphics no Vulkan driver covers, so lavapipe draws. `pace_sweep.c` has a column
 for it all the same, `bare@thinkpad`,
 since what it measures there is the pacing and the CPU, and a lavapipe machine
 is where a loop nothing throttles shows: the column is what found the spacing
@@ -1031,7 +1031,7 @@ entry `fenestal-console` (`grub-reboot fenestal-console`, then
 `systemctl reboot -i`) comes up with no display manager; `~/.ssh/config`
 names it `black` as the account and as root, so
 `FNL_DRIVE_BARE="black user@black" FNL_DRIVE_BARE_BUSY=0 python3
-tools/drive/stress.py kms-vulkan-bare@black` runs a KMS round on it --
+tools/drive/stress.c kms-vulkan-bare@black` runs a KMS round on it --
 `BUSY=0` because the hand that started the round is logged in on tty1,
 and `modprobe uinput` first, which is not persistent there. The DRM node
 is the seat's by logind's ACL. It is not in `bare-hosts`: a bare sweep
@@ -1111,7 +1111,7 @@ its reason beside it — `PARK_BEAT`, `MAP_BEAT`, `SWEEP_BEAT`, `ROW_BEAT`,
 with nothing to wait on. `AIM_BEAT` is the one that looks replaceable and
 is not: polling for the first changed pointer reading from XWayland instead
 lost the window at a resize corner three rounds in ten. Waiting on evidence is
-also the faster harness: the `stress.py` round of three environments it then
+also the faster harness: the `stress.c` round of three environments it then
 was took 143 s on this machine against 185 s on fixed sleeps (2026-10-11).
 
 **Any program built on the library can be driven.** The echo is the
@@ -1147,7 +1147,7 @@ environment's program log there is `<environment>-<variant>.log`, written
 again by its next round, and `<environment>-<program>-<variant>.log` for
 a round of another program (`Environment.log_path()`); a round that failed
 keeps a copy, `<environment>-<variant>.failed-<time>.log`, which the round
-prints and the ledger's `log` field names. `pace.py`'s logs are its own,
+prints and the ledger's `log` field names. `pace_sweep.c`'s logs are its own,
 `pace-<environment>-<variant>-<row>.log`, the border row's among them.
 **The restore token does not live there**:
 
@@ -1171,7 +1171,7 @@ grant there is nothing for the harness to save: whether a picture costs a dialog
 is entirely the desktop's stored permission, which only the desktop can create.
 On this one it is already stored — `~/.local/share/flatpak/db/screenshot`, a
 blanket grant for non-sandboxed callers — and a request is usually answered
-from it. Measured: `stress.py wayland-vulkan --capture` takes six pictures and
+from it. Measured: `stress.c wayland-vulkan --capture` takes six pictures and
 runs in 51 s against 37 s without them, twice over — the pictures and the
 three checks that read them are the fourteen seconds — and the store's mtime
 does not move: nothing asked.
@@ -1187,7 +1187,7 @@ reading as a finding about window management.
 So captures are opt-in, and the reason is that "usually" rather than a figure:
 a machine that has not granted it gets a dialog the harness has no way to
 persist, and this one gets one occasionally, unexplained.
-`stress.py --capture` turns them on; without it the composited checks report
+`stress.c --capture` turns them on; without it the composited checks report
 *skipped* with the reason, which is the same answer a portal that refused would
 get.
 

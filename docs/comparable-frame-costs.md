@@ -425,7 +425,7 @@ What follows is the phase as planned.
   **Run** in part: two calibrations on schenker's console visited the
   entries in different orders (not the opposite) and agree within 1% but
   for Vulkan on the HD 630, 357 against 415.
-- `tools/drive/pace.py` and the stress round are unchanged; the ranking's
+- `tools/drive/pace_sweep.c` and the stress round are unchanged; the ranking's
   rounds on a kernel driver re-measure under v2, and `docs/benchmarks.md`
   gets the before-and-after table.
 

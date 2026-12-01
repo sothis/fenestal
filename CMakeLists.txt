@@ -739,8 +739,8 @@ if(d3d12 IN_LIST FNL_RENDERERS)
     if(NOT FNL_DXC OR NOT EXISTS ${FNL_DXC})
         message(FATAL_ERROR "the Direct3D 12 renderer draws with DXIL that "
                             "dxc compiles, and FNL_DXC names no dxc: "
-                            "-DFNL_DXC=$(build/*/release/dxc --path, or "
-                            "python3 tools/dxc.py --path)")
+                            "-DFNL_DXC=$(build/<tree>/<variant>/dxc "
+                            "--path)")
     endif()
     file(MAKE_DIRECTORY ${FNL_GEN_DIR}/dxil)
 endif()
@@ -1208,7 +1208,7 @@ endif()
 # hostile input. A native Linux tree builds and runs them; a Linux cross
 # tree -- linux-arm64 -- builds them for its processor and runs none, and
 # its machine does, from the commands every tree that builds them writes to
-# generated/checks.txt (tools/probe/bare_checks.py): the same programs,
+# generated/checks.txt (tools/probe/bare_checks.c): the same programs,
 # arguments and counts as the build's, in one place. Not Windows or macOS,
 # whose backends apply no keymap of the library's.
 set(FNL_CHECKS_BUILT FALSE)
@@ -1612,7 +1612,7 @@ embed_shader(taau.frag taau_frag_spv)
 # tools/mkapidoc.c, tools/mkdist.c, tools/mkkeysyms.c), built for the host
 # that runs them: build.sh runs them after a build that succeeds, from
 # build/<tree>/<variant>/, where three levels up is the tree's top. A cross
-# tree builds no host tool, and a Windows host falls back to the scripts.
+# tree and a Windows host build none of them.
 if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
     foreach(_t layering tables abidump)
         add_executable(check_${_t} tools/check-${_t}.c)
@@ -2137,7 +2137,7 @@ if(NOT MSVC)
     # not find (GNU ld does not). So the tree links against the map cut to
     # its own FNL_API_SYMBOLS: the same nodes and order, a line kept only
     # where this tree has the function. The committed map is still the one
-    # tools/check-version-map.py proves against the headers.
+    # tools/check-version-map.c proves against the headers.
     set(_map_src ${CMAKE_CURRENT_SOURCE_DIR}/fenestal.map)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_map_src})
     file(STRINGS ${_map_src} _map_lines)
@@ -2158,8 +2158,8 @@ if(NOT MSVC)
         set_target_properties(fenestal_shared PROPERTIES
             LINK_DEPENDS ${FNL_GEN_DIR}/fenestal.map)
         # The linker applied it: every fnl_* the object exports carries the
-        # node the map puts it in (tools/check-version-map.c, or its script
-        # where a cross or Windows host built neither). ELF only.
+        # node the map puts it in (tools/check-version-map.c). ELF only, and
+        # a host tree's alone: a cross tree builds no tool to run.
         if(NOT WIN32 AND NOT APPLE AND TARGET check_version_map)
             add_dependencies(fenestal_shared check_version_map)
             add_custom_command(TARGET fenestal_shared POST_BUILD
@@ -2169,20 +2169,8 @@ if(NOT MSVC)
                 COMMENT "Checking the shared object's symbol versions"
                 VERBATIM)
         elseif(NOT WIN32 AND NOT APPLE)
-            find_program(_fnl_python NAMES python3 python)
-            find_program(_fnl_readelf NAMES readelf llvm-readelf)
-            if(_fnl_python AND _fnl_readelf)
-                add_custom_command(TARGET fenestal_shared POST_BUILD
-                    COMMAND ${_fnl_python}
-                            ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-version-map.py
-                            --so $<TARGET_FILE:fenestal_shared>
-                            ${FNL_GEN_DIR}/fenestal.map
-                    COMMENT "Checking the shared object's symbol versions"
-                    VERBATIM)
-            else()
-                message(STATUS "No check-version-map and no python3: the "
-                               "symbol versions go unchecked")
-            endif()
+            message(STATUS "Cross-compiled: the shared object's symbol "
+                           "versions go unchecked")
         endif()
     endif()
 endif()

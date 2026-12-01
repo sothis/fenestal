@@ -127,7 +127,7 @@ the 4K list.
 1. **Measure first.** A heavy scene's `fnl_frame_gpu_ms()` on each GPU,
    to know whether there is GPU pressure to relieve at all; the testbed's
    scene has none. Measured at its heaviest (2026-10-31, aspire,
-   `bench.py kms-vulkan-bare@aspire:nvidia` fullscreen at 1080p, MSAA,
+   `bench_sweep.c kms-vulkan-bare@aspire:nvidia` fullscreen at 1080p, MSAA,
    vsync off, the scene moving): the HD 530 6.0 ms of GPU a frame at 60
    fps (the display path holds FIFO), 36% of the period; the GTX 960M 5.1
    ms at 152 fps by the copy path. No pressure with this scene; a

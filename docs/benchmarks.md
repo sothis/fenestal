@@ -1,7 +1,7 @@
 # Benchmarks
 
 The figures that compare the environments with each other, in one place: the
-stress round's result for every environment and device, and `pace.py`'s frame
+stress round's result for every environment and device, and `pace_sweep.c`'s frame
 rates and CPU across every platform the harness reaches. Each table is one
 sweep, so it indicates; two sweeps that agree are a measurement, and those
 go in `DESIGN.md` with their reasoning. Every number below is from
@@ -13,10 +13,10 @@ date of its own, a sweep of one kind of environment run since or not run
 again.
 
 ```sh
-python3 tools/drive/stress.py                       # every environment
-MESA_VK_WSI_DEBUG=noshm python3 tools/drive/pace.py # bare columns need noshm
+build/linux/release/stress                       # every environment
+MESA_VK_WSI_DEBUG=noshm build/linux/release/pace-sweep # bare columns need noshm
 FNL_DRIVE_BARE=schenker,aspire FNL_DRIVE_BARE_DRIVER= FNL_GPU=intel \
-    MESA_VK_WSI_DEBUG=noshm python3 tools/drive/pace.py x11-vulkan-bare \
+    MESA_VK_WSI_DEBUG=noshm build/linux/release/pace-sweep x11-vulkan-bare \
     wayland-vulkan-bare kms-vulkan-bare             # then FNL_GPU=nvidia
 ```
 
@@ -26,10 +26,10 @@ column a machine. The NVK columns are the bare ones run again with the
 key booted on its nouveau entry (as root there, `fenestal-boot once
 fnl-$(uname -r)-plain`, then a reboot). The order to run a sweep in by
 hand is every other machine first and this desktop last, since its rounds
-hold its input; `stress.py`'s own environment order is not that, so name
+hold its input; `stress.c`'s own environment order is not that, so name
 the machines on its command line, or run this desk's round last. The bare
 machines run side by side, one harness each, since each
-round's forwarded display takes a port of its own. `tools/drive/status.py`
+round's forwarded display takes a port of its own. `tools/drive/status.c`
 has the latest of each from the ledger, with how many commits old it is.
 
 ## The machines
@@ -160,7 +160,7 @@ rest*).
 ### This desktop, RX 590
 
 The `border` row is measured again (2026-10-31, `1d987ac`, two sweeps):
-`pace.py` now counts the frames the `--frame-times` lines report under
+`pace_sweep.c` now counts the frames the `--frame-times` lines report under
 the press, over the time they span (`frames_between()`), where it had
 averaged lines picked by position and taken the drag's resting lines
 with the rest. Its CPU is unchanged; its frames are lower.
@@ -202,7 +202,7 @@ The `linux` tree on Xorg, weston and KMS, all drawn by lavapipe. Two
 sweeps; a range is the two. Run as:
 
 ```sh
-FNL_DRIVE_BARE=thinkpad MESA_VK_WSI_DEBUG=noshm python3 tools/drive/pace.py \
+FNL_DRIVE_BARE=thinkpad MESA_VK_WSI_DEBUG=noshm build/linux/release/pace-sweep \
     x11-vulkan-bare@thinkpad wayland-vulkan-bare@thinkpad \
     kms-vulkan-bare@thinkpad
 ```
@@ -336,7 +336,7 @@ The Pi's KMS round carries no stamps, so its latency cells are empty; a
 dash is a figure the round does not have.
 
 ```sh
-python3 tools/drive/bench.py --hands x11-vulkan-bare wayland-vulkan-bare \
+build/linux/release/bench-sweep --hands x11-vulkan-bare wayland-vulkan-bare \
     kms-vulkan-bare win64-vulkan-native win64-d3d12-native \
     macos-metal-native macos-vulkan-native
 ```
@@ -345,7 +345,7 @@ The two KMS rows of an NVIDIA machine are its two kernel drivers,
 `nouveau` first and `nvidia` second; the record does not carry the
 driver, so only the figures tell them apart. This sweep is one size a
 place: `--sizes 640x360,1280x720` runs each once per area -- on KMS as a
-display mode, its window being the output -- and `report.py --fit` reads
+display mode, its window being the output -- and `bench_report.c --fit` reads
 such records into a frame's fixed cost and its cost a megapixel.
 
 | where | run under | n | size px | MP | fps | MP/s | p50 ms | p99 ms | 1% low | GPU ms | GPU ms/MP | CPU ms | CPU ms/MP | CPU % | latch→shown | read→shown |
@@ -386,7 +386,7 @@ run here, their panels listing one mode each. The records are at
 `a3f304a`; the Mac's are from the tree that became `e7e9423`, whose
 Cocoa crash fix the repeats themselves found -- its first attempts died
 in `-[FnlCocoaView mouseExited:]` after a run or two, and were rerun
-with the fix -- and the table is `report.py --fit` at `16c619a`, which
+with the fix -- and the table is `bench_report.c --fit` at `16c619a`, which
 the repeats let carry standard errors. The fit is
 `cost = fixed + slope x area` over the areas the runs recorded: the
 milliseconds a frame costs at no pixels and the milliseconds a megapixel
@@ -529,7 +529,7 @@ reads the device: Intel's 2.7 against NVIDIA's 2.3 to 8.6.
 
 ## From latch to screen, 2026-10-31
 
-The testbed's bench (`tools/drive/bench.py`, `--bench-measure-s=8`, vsync
+The testbed's bench (`tools/drive/bench_sweep.c`, `--bench-measure-s=8`, vsync
 on, the window at rest at 1280x720 points), the median from a frame's
 latch to its shown stamp. The other systems' figures are DESIGN
 *Benchmarking*'s, with the stamps each takes.

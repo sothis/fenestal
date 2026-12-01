@@ -116,7 +116,7 @@ Some changes are a row in several places, and each is listed in one spot:
 
 - **A key** is `FnlKey` in `fenestal.h`, `src/backend/evdev_keys.h`, the two
   tables in `win32.c`, `MAC_KEYS` in `cocoa.m`, and a name in `KEY_NAMES` in
-  `src/core/echo.c`. `tools/check-tables.py` checks them after every build.
+  `src/core/echo.c`. `tools/check-tables.c` checks them after every build.
 - **A new fallback path** gets a fault site, `FNL_FAULT("name")`, and a row in
   `src/core/fault.c`, so it can be forced in a Debug tree.
 - **A new call into a runtime the library opens** (the Vulkan loader,
@@ -173,9 +173,9 @@ ruff check tools                  # if you touched the Python
 A build that succeeds has already run most of what there is to run: the
 `verifyfont` and `verifykeymap` steps, the fuzz harnesses over their corpus,
 the ABI and export-list comparison, the API reference's caller check,
-`tools/check-layering.py` (core names no window server or graphics API, a
+`tools/check-layering.c` (core names no window server or graphics API, a
 backend no graphics API, a renderer no window server outside its bridges)
-and `tools/check-tables.py`. The tree is warning-clean under gcc and clang
+and `tools/check-tables.c`. The tree is warning-clean under gcc and clang
 alike; please keep it so.
 
 There is no test target. For a change in how a window behaves, say which
@@ -184,7 +184,7 @@ desktops you ran it on, and what you looked at.
 ## Generated Files
 
 One generated file is tracked: `src/backend/keysym_table.h`, made by
-`tools/mkkeysyms.py` from X11's `keysymdef.h`. Change the generator and run it
+`tools/mkkeysyms.c` from X11's `keysymdef.h`. Change the generator and run it
 again; a hand edit is lost at the next run.
 
 Everything under `build/<target>/<variant>/generated/` is made by the build

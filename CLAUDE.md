@@ -115,7 +115,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `gc`, and a tree asked for by name says so and exits. It takes the
   shared bake as the other cross trees do. It builds
   `verifykeymap` and the fuzz harnesses for ARM and runs none:
-  `tools/probe/bare_checks.py` runs them on the Pi, from the commands the
+  `tools/probe/bare_checks.c` runs them on the Pi, from the commands the
   tree writes to `generated/checks.txt`. DESIGN *Cross-compiling for ARM
   Linux*.
 
@@ -248,8 +248,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `analyzer` chooses no build type, so it is the one checker tree that is
   optimised.
 - **A build that succeeds packs `build/fenestal.zip`** (`tools/mkdist.c`,
-  run by `build.sh` and not by CMake; its script where a host has no zlib
-  headers), comments stripped, and
+  run by `build.sh` and not by CMake, where the host has zlib's headers;
+  a host without them packs nothing and says so), comments stripped, and
   `build/fenestal-commented.zip`, the same files with them; a pack that
   fails fails the build. Those take the git index's files, read from
   disk; `./build.sh dist` packs both alone, with no build, from the
@@ -263,8 +263,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `tools/check-tables.c`: every `FnlKey` in the three key tables and
   `KEY_NAMES`, every event, button and cursor named or mapped, and every
   `FnlDrawState` field compared in `fnl_draw_state_eq()`. Each is a host
-  tree's tool, built where it runs; the script it replaces is what
-  `build.sh` falls back to where a host built none.
+  tree's tool, built where it runs; a host that built none says so and
+  goes unchecked.
 - `./run_all.sh` starts the release testbed twice at once with the same
   arguments -- the Linux tree on Wayland and X11 -- and builds nothing.
 - Clean means `rm -rf build`. `build/` is one gitignore entry for every tree,
@@ -276,7 +276,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 - **The X11 backend can be run and driven here** (`FNL_BACKEND=x11` on
   the `linux` tree). It is a real X11 window on
   XWayland, so `xwininfo -root -tree` finds it and `import -window <id>`
-  captures it. `tools/drive/stress.py` is the round, and it drives every
+  captures it. `tools/drive/stress.c` is the round, and it drives every
   environment rather than one: three builds, and every way of running
   them (`ALL` in `environment.py`), each below; every one names its
   renderer to the program by `FNL_RENDERER`, and every Linux one its
@@ -315,7 +315,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   says which device it is on and stops if it is not the one named.
   `FNL_DRIVE_WIN_OUTPUT=DISPLAY2` runs a Windows round or sweep on that
   monitor of the machine (`FNL_DRIVE_OUTPUT` is this desktop's).
-  `pace.py` has a column for each laptop, and
+  `pace_sweep.c` has a column for each laptop, and
   `build/<target>/<variant>/native-run` (tools/probe/native_run.c) runs one
   program there and prints what it says.
 - **And on a Mac, over ssh.** `macos-metal-native`,
@@ -337,7 +337,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   The machines are `FNL_DRIVE_MAC`'s or `~/.local/state/fenestal/mac-hosts`
   lines; input within two minutes that was not the agent's
   (`FNL_DRIVE_MAC_BUSY`) is a hand and a skipped environment, and
-  `FNL_DRIVE_MAC_OUTPUT` names the monitor. `pace.py` has a column for
+  `FNL_DRIVE_MAC_OUTPUT` names the monitor. `pace_sweep.c` has a column for
   each renderer there (`metal@schenker-mac`, `vulkan@schenker-mac`).
 - **And on X11 with no window manager, on a Linux machine of its own.**
   `x11-vulkan-bare` is the `linux` binary, under `FNL_BACKEND=x11`,
@@ -368,7 +368,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   A bare round drives it as it drives the laptops, every
   variant, the checkers' runtimes shipped with the program; one with a
   console login there active in the last two minutes
-  (`FNL_DRIVE_BARE_BUSY`) is a skipped environment. `pace.py` has a column
+  (`FNL_DRIVE_BARE_BUSY`) is a skipped environment. `pace_sweep.c` has a column
   for it (`bare@thinkpad`): lavapipe draws there, so the figures are the
   pacing's and the CPU's, not a GPU's; `MESA_*`, `LP_*` and `FNL_GPU`
   reach the program there as `VK_*` does -- the round says which device
@@ -376,7 +376,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   checker tree on a discrete GPU left to runtime-suspend -- and
   `MESA_VK_WSI_DEBUG=noshm` is the mode to run it in
   (DESIGN *X11*: Mesa's MIT-SHM path leaks; Xorg there is the Intel
-  driver with TearFree, which `noshm` needs); `tools/probe/bare_run.py`
+  driver with TearFree, which `noshm` needs); `tools/probe/bare_run.c`
   runs one program there and prints what it says, on KMS with
   `--kms` or on weston with `--weston` (`tools/probe/heldpresent.sh`
   builds that probe and runs it so), the GPU moved to a kernel driver
@@ -432,7 +432,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   Vulkan driver and layer by build id (DESIGN: a
   checker then names the driver's frames, which `tsan.supp` keys on).
   The KMS window cannot be resized, so the round's size sections
-  declare `resizable` and are skipped there. `pace.py` has a column for
+  declare `resizable` and are skipped there. `pace_sweep.c` has a column for
   each, `weston@thinkpad` and `kms@thinkpad`, beside `bare@thinkpad`.
 - **Never use XTEST here — not in the harness, not in a throwaway script.**
   XWayland runs with `-enable-ei-portal`, so each process's first
@@ -479,11 +479,11 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   check on the window server's side. One client at a time; what it left
   pressed is released when it goes. Windows too, on Winsock's `AF_UNIX`
   (`ws2_32`), where `fenestal-mcp` (built in every tree) is the socat.
-  `tools/drive/mcp_check.py <env> --socket|--command` is the check, run by
+  `tools/drive/mcp_check.c <env> --socket|--command` is the check, run by
   hand against a testbed started with `FNL_MCP=1 --text-input`. `round`
   (`tools/drive/round.c`) is the round in C, built in every tree the
   Windows one included: the library's side of the seam, in fifteen seconds,
-  where `stress.py` is the window server's. It takes
+  where `stress.c` is the window server's. It takes
   `--ssh host --remote-dir dir` for a window on another machine,
   `--command` for one reached through a bridge, and `--socket`/`--connect`
   (with `--log` and `--keep-alive`) for a program another program started;
@@ -511,7 +511,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   a one-time consent: `python3 tools/drive/wayland_driver.py --consent`, and
   `--status` to see whether it is held. The token lives in
   `~/.local/state/fenestal/` and survives `rm -rf build`; without it every
-  desktop environment of `stress.py` is skipped with the reason rather than
+  desktop environment of `stress.c` is skipped with the reason rather than
   opening a dialog in the middle of a timed round. Composited captures are a
   *second* portal, and one the client cannot persist — whether it asks is the
   desktop's stored permission. On this machine it is already granted and
@@ -521,9 +521,9 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 - There is no test target and no `install()`. Correctness is the checker
   variants, the in-build `verifyfont` and `verifykeymap` steps, the fuzz
   harnesses in `tools/fuzz/` (replayed over their corpus on every native
-  build, and on the Pi for the ARM tree by `tools/probe/bare_checks.py`;
+  build, and on the Pi for the ARM tree by `tools/probe/bare_checks.c`;
   the clang trees also build them against libFuzzer), and
-  `tools/drive/stress.py` — one
+  `tools/drive/stress.c` — one
   round over every environment,
   where a check declares what it *needs*
   (`server-rect`, `wm-props`, `grab-ring`, `unminimize`, `composited`) and
@@ -540,14 +540,14 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   Wayland build's options under the checkers, with no portal.
   `/checkers` runs the checker builds with the known false positives accounted
   for; `/capture` takes a frame and reads pixel values off it correctly.
-- **What was run where is `tools/drive/status.py`.** Every round and sweep
+- **What was run where is `tools/drive/status.c`.** Every round and sweep
   appends a line to `~/.local/state/fenestal/ledger.jsonl`
   (`tools/drive/ledger.py`): commit, environment, variant, layer, GPU,
-  result. `status.py` prints the latest of each with how many commits old it
+  result. `status.c` prints the latest of each with how many commits old it
   is, and `never` where an environment is owed one. Read it before quoting
   a figure as current; a new instrument records through `ledger.record()`.
   `FNL_DRIVE_LEDGER` names another file, and set to nothing writes none.
-- **Performance is `tools/drive/pace.py`.** It runs `fenestal-dev pace` — a
+- **Performance is `tools/drive/pace_sweep.c`.** It runs `fenestal-dev pace` — a
   caller that asks for its own sizes from a thread of its own, built into
   every tree —
   in every desktop environment the harness has a column for — Wayland and
@@ -562,12 +562,12 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `fenestal-testbed`'s window held and carried in and out, since the harness
   finds a window by its echo and `fenestal-dev` drains no events. The latest
   full set, with the stress round's, is `docs/benchmarks.md`.
-- **A frame with an application in it is `tools/drive/bench.py`**: the
+- **A frame with an application in it is `tools/drive/bench_sweep.c`**: the
   testbed's benchmark mode (`--bench`, DESIGN *Benchmarking*) run in an
   environment as a round starts a program, its `fenestal-bench/1` records
-  brought home on stderr, checked by `tools/bench/check.py` against
+  brought home on stderr, checked by `tools/drive/benchcheck.c` against
   `tools/bench/schema.json`, kept in the state directory's `bench/` and
-  written to the ledger; `tools/bench/report.py` makes the tables,
+  written to the ledger; `tools/drive/bench_report.c` makes the tables,
   `--compare`s two and with `--html` draws them, and `--fit` reads a
   `--sizes` sweep into a frame's fixed cost and its cost a megapixel.
   Every environment: this
@@ -684,8 +684,8 @@ finding not on it is new.
   values are appended, descriptors grow at their end behind `size` and a
   field placed in tail padding is refused. The build compares the ABI and the
   export list against `tools/abi/fenestal-1*` and from 1.0 fails on anything
-  but an addition (`tools/abi/check.cmake`); `tools/check-abidump.py`,
-  `tools/abi/types.c` and `tools/check-version-map.py` make sure the baseline
+  but an addition (`tools/abi/check.cmake`); `tools/check-abidump.c`,
+  `tools/abi/types.c` and `tools/check-version-map.c` make sure the baseline
   covers every field, type, constant and name. A removal or a change waits
   for 2.0 and a deprecation before it. The version lives in the header and
   in `project()`, and configure refuses a mismatch. `CHANGELOG.md` gets a
@@ -745,7 +745,7 @@ finding not on it is new.
   than its monitor's work area** (`win32_open()`, x11.c's `fit_opening()`):
   nothing there declines a size, so the library gives the answer a window
   manager would have. A round that finds no room around its window takes
-  it in by the border first (`ROOM` in `stress.py`).
+  it in by the border first (`ROOM` in `stress.c`).
 - **On Win32 a size is held until its frame is shown** (`size_await()`),
   and the retired swapchain is destroyed on a thread of its own where the
   driver is slow at it (*the reaper*, `swapchain.c`) -- never beside

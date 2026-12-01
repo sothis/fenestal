@@ -320,7 +320,7 @@ fixed.
 `late_latch_fixed` is only in `FnlInitDesc`.
 
 **E6. "The Wayland two-window round has not run" may be stale.**
-`tools/drive/stress.py:4444` runs `two_window()` in the round, and the
+`tools/drive/stress.c:4444` runs `two_window()` in the round, and the
 latest `wayland-vulkan` log (23:13 on `5c1ce69`) contains second-window
 lines. Verify the ledger first.
 
@@ -396,7 +396,7 @@ No API decision is needed for this phase; it should land first.
      `FnlKeyEvent` through `FnlGpuEvent` (A4);
    - update the file's header comment: a missed field no longer always
      fails on its size.
-2. **Add `tools/check-abidump.py`** -- parse the public headers'
+2. **Add `tools/check-abidump.c`** -- parse the public headers'
    `typedef struct` and `typedef enum` bodies (flattening `FnlEvent`'s
    anonymous union) and compare them with `abidump.c`'s `S`/`F`/`E` calls.
    Fail on any public field or constant that is not dumped, or any dump
@@ -426,7 +426,7 @@ No API decision is needed for this phase; it should land first.
    selected files do not exist (A6).
 6. **`fenestal.map`** -- at 1.0 replace the wildcard with an explicit
    `FENESTAL_1_0 { global: <every FNL_API name, all headers>; local: *; };`.
-   Add `tools/check-version-map.py` to prove every `FNL_API` name appears
+   Add `tools/check-version-map.c` to prove every `FNL_API` name appears
    exactly once in the map and nothing else does. Add an ELF-only
    `build.sh` step that reads the built `.so`
    (`readelf --dyn-syms --wide`) and checks every exported `fnl_*` carries
@@ -544,7 +544,7 @@ function is pinned, and a check that fails if it happens again.
     *Compatibility* and the `CHANGELOG.md` 1.0.0 entries.
 19. **Update every consumer** -- examples, testbed, demos, `pace.c`,
     `lifecycle.c`, `headercheck.c`, `abidump.c`, the type manifest and
-    the `.syms`/`.abi` baselines. Run `mkapidoc.py --check`: every new
+    the `.syms`/`.abi` baselines. Run `mkapidoc.c --check`: every new
     function needs a comment, a thread tag and a caller.
 20. **Regenerate the baselines again after the surface settles.**
 
@@ -565,7 +565,7 @@ Do not start these unasked. When asked:
   `win64-d3d12-native`, `macos-metal-native`, `macos-vulkan-native`, the
   bare, KMS and weston environments and the Pi;
   the checker variants `asan`, `tsan` and `gc` under the validation layer;
-  `tools/probe/bare_checks.py` on the Pi. Sweep order: other machines
+  `tools/probe/bare_checks.c` on the Pi. Sweep order: other machines
   first, this desktop and the guests last.
 - HDR: `macos-metal-native` with `FNL_COLOR=linear` and a Windows HDR
   laptop if one is available; read the `colour:` line and capture the
@@ -573,11 +573,11 @@ Do not start these unasked. When asked:
   be reached, mark HDR experimental (D1, B17).
 - 175%: one release build re-bakes the atlases; run `verifyfont` and
   re-measure the blob (D2).
-- TAAU: `bench.py` with `--bench-antialias=taau --bench-scene-motion` on a
+- TAAU: `bench_sweep.c` with `--bench-antialias=taau --bench-scene-motion` on a
   panning scene; check the history and reprojection (D5).
 - MSVC: review the `/W3` warnings on the `win64-msvc` tree; either keep
   `/W3` documented or plan a `/W4` pass (D6).
-- `pace.py` on the desktop environments for regressions from the new
+- `pace_sweep.c` on the desktop environments for regressions from the new
   per-frame checks; they should be negligible.
 
 ### Phase 3 -- freeze 1.0.0

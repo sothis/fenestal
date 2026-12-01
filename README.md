@@ -75,16 +75,16 @@ MSVC), and:
 | Vulkan loader + headers | `find_package(Vulkan)`: the headers, which reach a consumer through `fenestal::static`; nothing links the loader |
 | `glslangValidator` | compiles `shaders/*` to SPIR-V at build time |
 | `spirv-cross` | translates the shaders for Direct3D 12 and Metal; needed by every build but one with Vulkan alone, which is every Linux and FreeBSD build |
-| `dxc` | Direct3D 12 only: Microsoft's shader compiler, fetched once by `tools/dxc.py` (Linux and Windows releases); run at build time |
+| `dxc` | Direct3D 12 only: Microsoft's shader compiler, fetched once by `tools/dxc.c` (Linux and Windows releases); run at build time |
 | `freetype2` | build-time only: bakes the glyph atlases; not linked |
 | pthreads | the render thread |
 | a UCRT mingw-w64 (`FNL_MINGW_PREFIX`) | Windows cross only: MSYS2's UCRT64 or llvm-mingw's UCRT release; Ubuntu's mingw is msvcrt's and is refused |
 | binutils' PE `ld` and `objcopy` | the clang UCRT tree only: llvm-mingw links with lld, which has no relocatable link; Linux's `binutils-mingw-w64`, or MSYS2's `binutils` |
 | MSVC 19.27+ | the MSVC tree on Windows, with the Windows SDK and Ninja (`./build.sh win64-msvc`): `cl.exe` natively, or `clang-cl` and `lld` from Linux |
-| the MSVC CRT and the Windows SDK | the MSVC tree on Linux: fetched once by `tools/msvc_sdk.py` (through xwin, pinned), and the debug CRT is not in it |
+| the MSVC CRT and the Windows SDK | the MSVC tree on Linux: fetched once by `tools/msvc_sdk.c` (through xwin, pinned), and the debug CRT is not in it |
 | `clang-21`, `lld-21` and Apple's SDK | macOS only, cross: the SDK copied once from a Mac by `tools/macos_sdk.py` |
 | `gcc-aarch64-linux-gnu`, `g++-aarch64-linux-gnu` | ARM Linux only, cross (the Raspberry Pi 4); Ubuntu's, with their own glibc |
-| a FreeBSD sysroot | FreeBSD only, cross: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.py`; on FreeBSD itself, its own base system |
+| a FreeBSD sysroot | FreeBSD only, cross: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c`; on FreeBSD itself, its own base system |
 
 ```sh
 ./build.sh linux                  # one target, release: Wayland, X11, KMS
@@ -155,7 +155,7 @@ a Windows shell with the Visual Studio environment set: it produces
 `libfenestal.dll`, its `fenestal.lib` import library,
 `libfenestal-static.lib` and the `.exe` programs. The font is the shared
 bake (`FNL_FONT_DIR`), or FreeType's if the tree bakes its own; dxc comes
-from `tools/dxc.py`'s Windows release. MSVC has no relocatable link and
+from `tools/dxc.c`'s Windows release. MSVC has no relocatable link and
 no objcopy, so the static archive keeps its internal symbols global: the
 DLL still exports the API alone, but the archive's "API only" property is
 the gcc and clang trees'. `DESIGN` *Building* says so.
@@ -164,11 +164,11 @@ The macOS tree is cross-compiled by clang and `ld64.lld` against Apple's
 SDK, once for each processor and then joined by `lipo`. It produces
 `libfenestal.dylib`, `libfenestal.a` and the programs, universal, linking
 AppKit, QuartzCore and Metal, with MoltenVK beside the programs
-(`tools/moltenvk.py`, pinned by SHA-256), which the
+(`tools/moltenvk.c`, pinned by SHA-256), which the
 library opens when it draws with Vulkan and hands to a program's Vulkan
 scene. The two slices are built into `build/macos-x86_64` and
 `build/macos-arm64` and joined into `build/macos/<variant>`
-(`tools/macos_universal.py`). The harness drives `build/macos` on the
+(`tools/macos_universal.c`). The harness drives `build/macos` on the
 Mac with each renderer; `DESIGN.md` *Compatibility*, *Never run on the
 hardware*, records what has not been.
 

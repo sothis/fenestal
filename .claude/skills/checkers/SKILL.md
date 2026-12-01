@@ -43,9 +43,9 @@ VK_LAYER_VALIDATE_BEST_PRACTICES=1 FNL_BACKEND=wayland FNL_RENDERER=vulkan \
 ```
 
 A Windows laptop the harness knows takes it too, against that machine's own
-driver: the same environment in front of `stress.py win64-vulkan-native`,
+driver: the same environment in front of `stress.c win64-vulkan-native`,
 which hands `VK_*` to the program there and stops if the layer is not then
-loaded in it. So does the bare X server's machine, `stress.py
+loaded in it. So does the bare X server's machine, `stress.c
 x11-vulkan-bare`, against lavapipe; that machine also takes the `asan`,
 `tsan` and `gc` trees, with this desktop's runtimes shipped beside the
 program and `tsan-lavapipe.supp` added to `tsan.supp` there.
@@ -114,15 +114,15 @@ tool's exit status rather than on anything wrong with the project.
 ## Driving them, rather than sitting in front of them
 
 A checker that only sees startup and teardown checks almost nothing.
-`tools/drive/stress.py` exercises the state space under it — the titlebar hit
+`tools/drive/stress.c` exercises the state space under it — the titlebar hit
 test, maximize, four fullscreen cycles, the resize edges, a pointer capture held
 across fullscreen, the reticle release, keys and scroll — in every environment
 that will run here, in one round:
 
 ```sh
-python3 tools/drive/stress.py --variant asan
-python3 tools/drive/stress.py --variant tsan     # sets TSAN_OPTIONS itself
-python3 tools/drive/stress.py x11-vulkan --variant asan   # one of them
+build/linux/release/stress --variant asan
+build/linux/release/stress --variant tsan     # sets TSAN_OPTIONS itself
+build/linux/release/stress x11-vulkan --variant asan   # one of them
 ```
 
 Running it in more than one environment is what places a finding: the same
@@ -136,7 +136,7 @@ layer's environment in front of the round instead:
 ```sh
 VK_LOADER_LAYERS_ENABLE='*validation' VK_LAYER_VALIDATE_SYNC=1 \
 VK_LAYER_VALIDATE_BEST_PRACTICES=1 \
-  python3 tools/drive/stress.py wayland-vulkan
+  build/linux/release/stress wayland-vulkan
 ```
 
 Under `asan` and `tsan` the round answers more slowly and knows it — it waits
@@ -162,9 +162,9 @@ every checker driven by the round rather than watched at idle:
 
 ```
 ./build.sh                              13 trees, not one gcc warning
-stress.py --capture                     56 / 74 / 69 / 69,          0 failed
-stress.py --variant asan --capture      56 / 74,                     0 failed
-stress.py --variant tsan --capture      56 / 74,                     0 failed
+stress.c --capture                     56 / 74 / 69 / 69,          0 failed
+stress.c --variant asan --capture      56 / 74,                     0 failed
+stress.c --variant tsan --capture      56 / 74,                     0 failed
 validation --capture, native targets    56 / 74,                     0 failed
 ```
 
@@ -187,7 +187,7 @@ TSan had nothing to say about it on either platform.
 `src/core/` has a second baseline worth checking when anything moves between
 directories: it must name no Wayland, X11, Win32 or Vulkan symbol at all.
 That is what makes the frame policy shareable between platforms, and
-`python3 tools/check-layering.py` is what checks it — it counts every
+`build/linux/release/check-layering` is what checks it — it counts every
 directory's references to every API and exits non-zero on one that should not
 be there.
 

@@ -68,7 +68,7 @@ Each is written with its reproduction and wants the account that files it.
   and the next frame rebuilds the same list to draw it. A geometry-only hit
   test, or the drawn list's rectangle published as the claims are, would
   remove it; it wants a round on the input latency with a menu open, which
-  `pace.py` (a menu shut) does not measure.
+  `pace_sweep.c` (a menu shut) does not measure.
 - **HDR's encode pass samples the whole window's image into the window's
   rectangle** when the swapchain image is larger than the window (a resize
   drag on Wayland's viewport or X11's scaling): the encode framebuffer and
@@ -167,7 +167,7 @@ without.
   `--screenshot` takes the composited picture and `--record` a ScreenCast
   video through GStreamer -- what `wayland_driver.py`'s injection and the
   `composited` check want, in C; `tools/drive/screencast.c` is
-  `screencast.py`'s own tool, the grant and the token its own. Owed: X11
+  `screencast.c`'s own tool, the grant and the token its own. Owed: X11
   keeps
   `x11_driver.py`'s XTEST for its own side, or the unmanaged Xorg round gets
   a portal client of its own; macOS keeps the server's side, so
@@ -176,7 +176,7 @@ without.
   one machine; what `environment.py` and its drivers add is every
   `@machine:device`, the output a round runs on, the target monitor, the
   busy/off/locked and `Unavailable` skips, `--status`/`--setup`, the staging
-  and the ledger line `status.py` reads. Done in C: `round` is built on
+  and the ledger line `status.c` reads. Done in C: `round` is built on
   Windows (its own .exe by CreateProcess, its AF_UNIX port through Winsock)
   and `mcp_round.py` is gone; `--env`, `--output` and `--skip` are the
   launcher's; `--status <machine>` prints what a bare machine has and owes
@@ -204,8 +204,8 @@ without.
   agent (`round --agent <host>`: the agent's `run` on the desktop, its
   stderr down a relayed port, the port through the bridge over one held
   ssh -- `win64-vulkan-native` and `win64-d3d12-native`, 34 checks each,
-  2026-11-29). `--stage` sends either machine its own tree's files. With A and B, `stress.py`,
-  `environment.py`, the drivers, `pace.py`, `bench.py` and `mcp_check.py`
+  2026-11-29). `--stage` sends either machine its own tree's files. With A and B, `stress.c`,
+  `environment.py`, the drivers, `pace_sweep.c`, `bench_sweep.c` and `mcp_check.c`
   are a launcher.
 
   The stress round itself is C's now for both desktops
@@ -330,12 +330,12 @@ without.
   shell running it and never restarts anything (ask the server's pid);
   and a program wedged in Mesa's WSI queue takes the TERM and keeps the
   staged file busy, so the cleanup ends with KILL.
-- **D. What stays whatever A to C say.** `ledger.py` and `status.py` only
+- **D. What stays whatever A to C say.** `ledger.py` and `status.c` only
   while the instruments that write through them are Python's -- the soak's
   line is `ledger.c`'s now (the one writer round.c shares) and the table is
   `status.c`'s, the same output line for line, `--stale` and the filters
   included; the selftest, the signal round and the soak are C's:
-  `selftest.c` (twelve probes, reported as selftest.py's are), `signals.c`
+  `selftest.c` (twelve probes, reported as selftest.c's are), `signals.c`
   (INT, TERM and HUP at random moments, the second into a teardown) and
   `soak.c` (the resident set sampled and the line in the ledger), the last
   two on one of this desktop's environments (2026-11-30); and the pacing
@@ -346,34 +346,34 @@ without.
   runs the testbed's bench mode in each environment as a round starts it,
   brings the records home, `benchcheck.c` checks them against
   `tools/bench/schema.json` (the same verdicts and lines as
-  `tools/bench/check.py`, over the whole record corpus and a set of broken
+  `tools/drive/benchcheck.c`, over the whole record corpus and a set of broken
   ones), `bench-check` is that check by hand, and each record is kept with
   the tree's commit and a line in the ledger. And the tables are C's:
-  `bench_report.c` is `tools/bench/report.py` -- Markdown, `--csv`,
+  `bench_report.c` is `tools/drive/bench_report.c` -- Markdown, `--csv`,
   `--compare`, `--fit` and the `--html` page with its SVG charts -- its
-  output report.py's line for line over the whole record corpus. And the
+  output bench_report.c's line for line over the whole record corpus. And the
   port's own check is C's: `mcp_check.c` -> `mcp-check` (a socket or a
   command's pipes, the same checks, PASS or FAIL, the capture's size read
-  off its PNG and a line in the ledger) -- its verdicts mcp_check.py's,
+  off its PNG and a line in the ledger) -- its verdicts mcp_check.c's,
   check for check, over the same program. And the sweep's `border` row is
   C's: the testbed started as a round starts it, its bottom-right corner
   held by `env_scrub()` for `--seconds`, the rates read off the
-  `--frame-times` lines as they are written (`logtail.c`) -- pace.py's
-  `measure_border()`, and the row a column of the sweep. And bench.py's
+  `--frame-times` lines as they are written (`logtail.c`) -- pace_sweep.c's
+  `measure_border()`, and the row a column of the sweep. And bench_sweep.c's
   `--hands` is C's too: the same reading of the log for the measuring
   markers, the pointer moving round the window through each measure, for
-  the latency rows -- everywhere but this desk, as bench.py says.
+  the latency rows -- everywhere but this desk, as bench_sweep.c says.
   `input_hold.py` stays only while a Python round is what holds the desk's
   devices.
   Under `tools/probe` the three scripts that only read what a program or a
   machine says are C's: `xkbdiff.c` -> `xkbdiff` (keymapdump's reading
   against xkbcli's, or setxkbmap's through xkbcomp, over every pair the
-  data lists: its lines and counts xkbdiff.py's, the full 594 pairs, the
+  data lists: its lines and counts xkbdiff.c's, the full 594 pairs, the
   16 that differ, and the `--verbose` keys), `screen_means.c` ->
-  `screen-means` (kms_grab's PPM sampled: the same rows as screen_means.py
+  `screen-means` (kms_grab's PPM sampled: the same rows as screen_means.c
   over a fake grab, black, changing, a failed grab and none read) and
   `dissolve_means.c` -> `dissolve-means` (the dissolve window captured
-  with `import`, its means, bar and note the same as dissolve.py's against
+  with `import`, its means, bar and note the same as dissolve.c's against
   an xmessage window, with PIL's grey rounding), and the two that run
   things on a bare machine are C's as well: `bare-run` (`bare_run.c`, over
   bare.c's staging, ssh and server bring-up: one program copied over and
@@ -383,7 +383,7 @@ without.
   program's, one outliving its seconds killed by name, the same 255
   through ssh as the script got) and `bare-checks` (`bare_checks.c`: a
   tree's generated/checks.txt run on the machine with the corpus beside
-  it -- the six checks and their lines identical to bare_checks.py's on
+  it -- the six checks and their lines identical to bare_checks.c's on
   the Pi, a planted failing check's FAIL line and listing identical too,
   and a ledger line each). And the two that run on a laptop are C's:
   `native-run` (`native_run.c`, over agent.c's install, `runall` relay,
@@ -398,7 +398,7 @@ without.
   every tree and their no-laptop and not-Windows paths are checked, but
   NOTHING has been run on a laptop with them: schenker was up in Linux
   while they were written. Owed: a Windows boot of schenker, a native-run
-  beside native_run.py's and a native-nap beside native_nap.py's. And
+  beside native_run.c's and a native-nap beside native_nap.c's. And
   tools/drive's last two operational scripts are C's: `power` (`power.c`:
   where, boot, learn and wake -- efibootmgr's next boot from the key,
   `{fwbootmgr} bootsequence` from Windows, a plain restart out of macOS,
@@ -406,7 +406,7 @@ without.
   `learn` checked against power.py's, the boot and wake paths never run)
   and `screencast` (`screencast.c`: the ScreenCast portal, its token and
   GStreamer -- `--status` and the no-token refusal identical to
-  screencast.py's). A recording cannot be checked on this desk yet: GNOME
+  screencast.c's). A recording cannot be checked on this desk yet: GNOME
   50's portal answers SelectSources `org.freedesktop.portal.Error.
   InvalidArgument: Unavailable cursor mode 2`, portal.c's `--record` as
   well, so the composited capture wants asking after -- a defect to
@@ -421,11 +421,10 @@ without.
   sorted diffs, identical on the tree and on a mutated one) and
   `tools/check-version-map.c` (fenestal.map against the headers and, with
   --so, readelf's dyn-syms against the map's nodes -- identical in both
-  modes and on a mutated map). All are built by every host tree (not a
-  cross one, and not a Windows host, which keeps the scripts); build.sh's
-  `checker` prefers a built tool to its script, and the shared object's
-  POST_BUILD check runs the C tool where the tree has one, the script
-  otherwise. `./build.sh linux` passes with no Python in its checks.
+  modes and on a mutated map). All are built by every host tree, and by
+  no cross one nor a Windows host; build.sh's `checker` runs a built tool,
+  and the shared object's POST_BUILD check runs the C tool where the tree
+  has one. `./build.sh linux` passes with no Python in its checks.
   So is the API reference: `tools/mkapidoc.c` parses the headers --
   sections, doc comments, thread tags, the Shows: lists, the four text
   passes and the page -- and its `--check` says the same 146 functions;
@@ -469,11 +468,19 @@ without.
   `macos_universal` identical from lipo down. The layer manifest's
   `json.dump(indent=4)` is tools/drive/json.c's, which needed its pad
   widened for a document 30 levels deep. The fetch tools are host-tree
-  CMake targets, and build.sh's `fetchtool` runs a built one ahead of its
-  script. Owed: a full `vulkan_macos --build` end to end (the cmake
-  lines are the script's, and the extract/fetch half is checked), and
-  the fetch paths that download (everything here is cached).
-  Still Python's: nothing of the tools, once the scripts retire.
+  CMake targets, and build.sh's `fetchtool` runs a built one.
+  `vulkan_macos --build` was then run end to end in a scratch state and
+  its two manifests and licence are Python's byte for byte. Owed: the
+  fetch paths that download (everything here is cached), and
+  `macos_sdk --fetch` over ssh.
+  The scripts are retired (2026-12-01): the thirty whose twins existed
+  are gone, and build.sh, CMake, the toolchain files and CI call the
+  built tools only -- no Python fallback anywhere in a build. The
+  sixteen that remain are the parallel session's FreeBSD files and their
+  import closure (testbed, ledger, the per-backend drivers,
+  native_driver/native_relay, kms_grab, power), plus macos_sdk.py and
+  vulkan_macos.py, which environment.py imports by path; they go when
+  that session lands. `ruff check tools` is over what is left.
   (`kms_grab.py`, `uinput_hands.py` and `input_hold.py` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare

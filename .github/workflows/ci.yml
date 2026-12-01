@@ -29,8 +29,8 @@
 #
 # Every tree a Linux machine can build is built on the Linux runner, by the
 # same cross compiles `./build.sh` runs there: linux, linux-arm64, win64,
-# win64-msvc (clang-cl against the MSVC CRT and SDK tools/msvc_sdk.py
-# fetches) and freebsd (clang-21 and lld against tools/freebsd_sysroot.py's
+# win64-msvc (clang-cl against the MSVC CRT and SDK tools/msvc_sdk.c
+# fetches) and freebsd (clang-21 and lld against tools/freebsd_sysroot.c's
 # sysroot). The fetched halves are cached, keyed on their pins. Because
 # every Windows tree here is cross-compiled, the abidump that compares a
 # tree's ABI layouts against its baseline runs only in a native build: the
@@ -68,12 +68,12 @@ concurrency:
 
 jobs:
     # The toolchains every cross tree draws on -- the MSVC CRT and SDK
-    # (tools/msvc_sdk.py), the FreeBSD sysroot and its packages
-    # (tools/freebsd_sysroot.py) and Microsoft's dxc (tools/dxc.py) --
+    # (tools/msvc_sdk.c), the FreeBSD sysroot and its packages
+    # (tools/freebsd_sysroot.c) and Microsoft's dxc (tools/dxc.c) --
     # downloaded once for the run and handed on through the cache. The key
-    # is the tools' pins, so a pin change is a new cache and never a stale
-    # SDK. The tools skip what is already there, so a warm cache costs this
-    # job seconds.
+    # is the tools' sources, which carry their pins, so a pin change is a
+    # new cache and never a stale SDK. The tools skip what is already
+    # there, so a warm cache costs this job seconds.
     fetch:
         name: fetch
         runs-on: ubuntu-latest
@@ -100,25 +100,16 @@ jobs:
                          2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
-                      git ca-certificates python3 xz-utils zstd curl
+                      git ca-certificates gcc python3 xz-utils zstd curl
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: The fetches' pins
               id: pins
               run: |
-                  key=$(python3 - <<'EOF'
-                  import sys
-                  sys.path.insert(0, "tools")
-                  import dxc, freebsd_sysroot, msvc_sdk
-                  print(msvc_sdk.VERSION, msvc_sdk.SHA256,
-                        msvc_sdk.MANIFEST,
-                        freebsd_sysroot.VERSION,
-                        freebsd_sysroot.BASE_SHA256,
-                        freebsd_sysroot.INDEX_SHA256, dxc.VERSION, dxc.SHA256)
-                  EOF
-                  )
-                  echo "key=$(printf '%s' "$key" | sha256sum | cut -c1-16)" \
-                      >> "$GITHUB_OUTPUT"
+                  key=$(cat tools/dxc.c tools/msvc_sdk.c \
+                            tools/freebsd_sysroot.c tools/fetchlib.c |
+                        sha256sum | cut -c1-16)
+                  echo "key=$key" >> "$GITHUB_OUTPUT"
             - name: The fetched toolchains
               # v6.1.0
               uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -132,15 +123,21 @@ jobs:
                   key: fenestal-fetched-${{ steps.pins.outputs.key }}
             - name: Fetch what the cache missed
               run: |
-                  python3 - <<'EOF'
-                  import sys
-                  sys.path.insert(0, "tools")
-                  import dxc, freebsd_sysroot, msvc_sdk
-                  for tool in (dxc, freebsd_sysroot, msvc_sdk):
-                      if not tool.ready():
-                          tool.fetch()
-                      print("%s ready" % tool.__name__, flush=True)
-                  EOF
+                  mkdir -p build/host
+                  cc -O2 -o build/host/dxc tools/dxc.c tools/fetchlib.c
+                  cc -O2 -o build/host/msvc_sdk tools/msvc_sdk.c \
+                     tools/fetchlib.c
+                  cc -O2 -o build/host/freebsd_sysroot \
+                     tools/freebsd_sysroot.c tools/fetchlib.c \
+                     tools/fetchjson.c tools/drive/json.c -Itools/drive
+                  build/host/dxc --path >/dev/null || build/host/dxc --fetch
+                  build/host/msvc_sdk --path >/dev/null ||
+                      build/host/msvc_sdk --fetch
+                  build/host/freebsd_sysroot --path >/dev/null ||
+                      build/host/freebsd_sysroot --fetch
+                  echo "dxc ready"
+                  echo "msvc_sdk ready"
+                  echo "freebsd_sysroot ready"
 
     # The baked font and nothing else. tools/mkfont links FreeType and runs
     # during the build, so a cross build cannot make it, and the bytes are
@@ -200,7 +197,7 @@ jobs:
             DEBIAN_FRONTEND: noninteractive
         steps:
             # What every Linux tree needs (README *Building*) and git, which
-            # mkdist.py reads the file list from: checked out without it, the
+            # mkdist reads the file list from: checked out without it, the
             # tree is a tarball, and build.sh skips the pack silently.
             - name: Install packages
               run: |
@@ -309,7 +306,9 @@ jobs:
                   touch build/bake/generated/font_verified.stamp
             - name: The API reference and the common files
               run: |
-                  python3 tools/mkapidoc.py --quiet
+                  mkdir -p build/host
+                  cc -O2 -o build/host/mkapidoc tools/mkapidoc.c
+                  build/host/mkapidoc --quiet
                   .github/stage.sh common
             - name: linux-arm64 release
               id: arm64
@@ -395,7 +394,9 @@ jobs:
                   touch build/bake/generated/font_verified.stamp
             - name: The API reference and the common files
               run: |
-                  python3 tools/mkapidoc.py --quiet
+                  mkdir -p build/host
+                  cc -O2 -o build/host/mkapidoc tools/mkapidoc.c
+                  build/host/mkapidoc --quiet
                   .github/stage.sh common
             - name: win64 release
               id: win64
@@ -468,7 +469,9 @@ jobs:
                   touch build/bake/generated/font_verified.stamp
             - name: The API reference and the common files
               run: |
-                  python3 tools/mkapidoc.py --quiet
+                  mkdir -p build/host
+                  cc -O2 -o build/host/mkapidoc tools/mkapidoc.c
+                  build/host/mkapidoc --quiet
                   .github/stage.sh common
             - name: win64-msvc release
               id: msvc
@@ -541,7 +544,9 @@ jobs:
                   touch build/bake/generated/font_verified.stamp
             - name: The API reference and the common files
               run: |
-                  python3 tools/mkapidoc.py --quiet
+                  mkdir -p build/host
+                  cc -O2 -o build/host/mkapidoc tools/mkapidoc.c
+                  build/host/mkapidoc --quiet
                   .github/stage.sh common
             - name: freebsd release
               id: freebsd
@@ -725,8 +730,8 @@ jobs:
                   echo "$(brew --prefix lld@21)/bin" >> "$GITHUB_PATH"
                   echo "FNL_CLANG=$(brew --prefix llvm@21)/bin/clang" \
                       >> "$GITHUB_ENV"
-            # The SDK the tree pins (tools/macos_sdk.py), from whichever
-            # Xcode has it, linked where macos_sdk.py --path looks; none
+            # The SDK the tree pins (tools/macos_sdk.c), from whichever
+            # Xcode has it, linked where macos_sdk --path looks; none
             # with that version is a failure that lists what there is.
             - name: Find the pinned macOS SDK
               run: |
@@ -754,11 +759,13 @@ jobs:
                                               found[macos_sdk.VERSION]))
                   EOF
             # What every target's archive holds. The Mac makes its own: the
-            # API reference is Python over the headers and the same bytes
-            # everywhere, and the source checks are the Linux job's.
+            # API reference is the same bytes everywhere, and the source
+            # checks are the Linux job's.
             - name: The API reference and the common files
               run: |
-                  python3 tools/mkapidoc.py --quiet
+                  mkdir -p build/host
+                  cc -O2 -o build/host/mkapidoc tools/mkapidoc.c
+                  build/host/mkapidoc --quiet
                   .github/stage.sh common
             # Both processors' slices and the universal tree they join, in
             # one target: build.sh makes the archive of universal binaries

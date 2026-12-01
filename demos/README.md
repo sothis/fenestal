@@ -60,7 +60,7 @@ cmake -S demos/motion -B build/motion && cmake --build build/motion
 
 That is a native build. For another platform, pass the toolchain file and
 the tools that `build.sh` passes for that target, and on a Mac put MoltenVK
-beside the programs as it does (`tools/moltenvk.py --into`).
+beside the programs as it does (`tools/moltenvk.c --into`).
 
 ## Running
 
