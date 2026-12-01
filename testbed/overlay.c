@@ -12,10 +12,9 @@
  * asks for, and anything it cannot ask for is an API that is missing.
  *
  * The crosshair's position is this file's own state, moved by
- * FNL_EVENT_RELATIVE. Fenestal has no pointer warp -- Wayland forbids one --
- * so the application owns where its reticle is, which is also the only
- * arrangement that can put it where a click landed.
- */
+ * FNL_EVENT_RELATIVE. Fenestal has no pointer warp -- Wayland's core has none
+ * to ask for -- so the application owns where its reticle is, which is also the
+ * only arrangement that can put it where a click landed. */
 
 #include <fenestal/fenestal.h>
 

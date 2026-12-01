@@ -21,7 +21,7 @@
  * One thread of its own, one client at a time. It never touches what the
  * window's two threads own: the input goes through a mailbox that the pump
  * drains into the backends' own entry points (mcp_drain(), from
- * app_drain_requests()), the capture through fnl_post() and the readback a
+ * app_drain_requests()), the capture through app_post() and the readback a
  * move already takes (App::snap_owed), and the events are the echo's lines
  * (echo.c), handed over as the program polls them. Everything else it reads
  * through the public [any] getters.
@@ -410,7 +410,7 @@ void mcp_frame_declined(const App *a)
 	fnl_mutex_unlock(&m->lock);
 }
 
-/* Posted (fnl_post()) by `capture`: the render thread's own flag, set on
+/* Posted (app_post()) by `capture`: the render thread's own flag, set on
  * the render thread. Outside a move, which owns the readback while its veil
  * is up. Through the App and not the port, which a post outliving it could
  * not reach. */
@@ -1071,7 +1071,8 @@ static const char *submit(Mcp *m, const In *in, int n, const char *text)
 }
 
 /* A client that goes away leaves nothing held: every key and button the
- * port pressed and did not release is released, where it was pressed. */
+ * port pressed and did not release is released, a button where the port last
+ * put the pointer. */
 static void release_all(Mcp *m)
 {
 	In in[MCP_IN_MAX];
@@ -1862,8 +1863,8 @@ static bool tool_capture(Mcp *m, const char *args, Sb *c)
 /* The process's own figures, for a caller measuring rather than watching:
  * the CPU share of one core since the last ask (tenths of a percent, -1
  * where the system will not say or on the first ask, which has nothing to
- * measure from), its resident memory in MiB, and the frames it has drawn
- * in that time: what a second program's /proc would have to be read for. */
+ * measure from), its resident memory in MiB, and the frames the window has
+ * presented: what a second program's /proc would have to be read for. */
 static bool tool_process(Mcp *m, const char *args, Sb *c)
 {
 	(void)args;

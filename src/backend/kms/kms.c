@@ -998,9 +998,9 @@ static bool glyph_make(struct BackendState *p, KmsGlyph g)
 }
 
 /* Whether this window's cursor goes by atomic commits on `crtc`: the driver
- * took the capability, the CRTC has a cursor plane, and none of this window's
- * cursor commits has been refused. A cursor plane is a CRTC's, so a window
- * that moves to another output asks afresh. */
+ * took the capability, the CRTC has a cursor plane, and this window has not had
+ * three cursor commits refused in a row. A cursor plane is a CRTC's, so a
+ * window that moves to another output asks afresh. */
 static bool cursor_atomic(const struct BackendState *p, uint32_t crtc)
 {
 	return p->host->atomic && !p->cursor_legacy &&
@@ -3475,9 +3475,7 @@ static size_t edid_read(int fd, const KmsOutput *o, unsigned char *edid,
 	if (!want)
 		return 0;
 	uint32_t ids[64];
-	/* 64-bit, as the kernel writes them: `values` here was 32-bit once, and
-	 * a connector with more than 32 properties had the kernel write past
-	 * it. Only index 0 would also have read back right. */
+	/* 64-bit, as the kernel writes them, whatever the word is here. */
 	uint64_t values[64];
 	struct drm_mode_obj_get_properties gp = {
 		.props_ptr       = kms_ptr(ids),
@@ -3869,10 +3867,8 @@ static void output_pick(App *a, int o)
 		sel_set(a, KMS_SEL(o, m));
 }
 
-/* The outputs a window other than `a` holds, a bit each: a second window is
- * a second output, never a second card, and no two windows share one
- * (DESIGN *A second window*). */
-/* [any] The outputs other windows hold: the host's held set less `own`, the
+/* [any] The outputs other windows hold, a bit each, no two windows sharing one
+ * (DESIGN *A second window*): the host's held set less `own`, the
  * asking window's output (-1 for a window that holds none yet). The set is
  * the host's, not the registry's: Host::windows is the main thread's to walk,
  * and the titlebar's lists are drawn on the render thread while

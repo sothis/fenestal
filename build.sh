@@ -411,8 +411,8 @@ find_llvm_objcopy() {
 # than they are. mkfont writes the files before verifyfont reads them, and a
 # borrower checks nothing, so a bake whose check failed or was turned off
 # (FNL_VERIFY_FONT) is not lent; nor is a stale one, an old atlas under new
-# sources. The answer then is no: a native tree bakes its own, and the
-# cross tree, which cannot, is refused with the command that makes one.
+# sources. The answer then is no: a native tree bakes its own, and a cross
+# tree, which cannot, takes the one ensure_bake() makes.
 font_ready() {
     for f in font_data.h font_metrics.h font_atlas.bin font_cells.bin; do
         [ -f "$1/$f" ] || return 1

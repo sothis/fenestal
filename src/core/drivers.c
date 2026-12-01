@@ -248,12 +248,9 @@ void app_gpu_drivers_start(App *a)
 		return;
 	}
 	a->gpu_drivers_on = true;
-	/* A driver named is bound now, where the GPU is not on it -- from
-	 * nothing as well, which a move cut short leaves and whose list names
-	 * one other driver of the two. The backend refuses a name that is no
-	 * driver's. */
 	char now[GPU_DRIVER_NAME_MAX];
-	/* From nothing as well, which a move cut short leaves: there the list
+	/* A driver named is bound now, where the GPU is not on it. From nothing
+	 * as well, which a move cut short leaves: there the list
 	 * names one driver of the two and the other is bound on request, the
 	 * helper refusing a name that is no driver's. `switch` is not a name --
 	 * it asks for the move the box makes -- so it is no bind on any GPU. */

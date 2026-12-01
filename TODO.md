@@ -252,28 +252,6 @@ wants a run on a machine, or is a choice.
   named does not narrow `ranked_id()` to it, which costs a move.
 - **Small:** a KMS window's paste does not see another window's copy, where
   Wayland's does.
-- **Comments that say the wrong thing**, each read against the code:
-  `fenestal.h` over `FnlFrame` (MLAA at native size draws the scene offscreen;
-  it is the filter that writes the window), and over `FNL_VSYNC` and
-  `FNL_MAX_FPS` (`fnl_window_create()` reads them too), `fnl_renderer()` (a
-  move changes it) and `fnl_input_latency_ms()`; `app.h` at the
-  `pace_at`/`late_settle` block, `late_base`, the 1.9 MB, `VeilPhase`,
-  and `SCALE120_MIN`; `backend.h`'s header and `host_open()`;
-  `renderer.h`'s cover (33 MB each) and `gpu_memory`; `frame.c` at its head,
-  at 398, 2383 and 2476; `rank.c`'s `check_missing()`; a paragraph twice in
-  `drivers.c`; `controls.c`'s head; `mcp.c` 24, 412, 1074 and 1863;
-  `taau.frag`'s reciprocal and its history copy; `kms_atomic.h`'s `kms_ptr()`;
-  `kms_state.h` 171, 255 and 442; `kms.c` 1000, 3478 and 3872; `surface_kms.c`
-  112 and 283; `x11_state.h` 172 and 339; `x11_clipboard.c`'s "the other"
-  property; `keymap_xkb.c`'s and `keymap_rules.c`'s heads; `win32.c`'s
-  `on_focus()`; `wl_dyn.h` and `.c` (`open()`);
-  `vk_internal.h` 118, `swapchain.c`'s `timing_start()`, `overlay.c`'s head
-  and `device.c`'s `attach_device()`; `metal/device.m` 64; `app.c` 2848, 3623
-  and 3816; `CMakeLists.txt` 1204, 1600 and 1889; `build.sh` 402;
-  `tools/abi/check.cmake` 24; `cmake/macos-arm64.cmake`; `fenestal.map` 20;
-  `mkfont.c`'s `SCALES`; `stretch.c` and `.frag`; `testbed/overlay.c` 15;
-  `x11.c` over `cursor_scaled()` (the hotspot); `shape_boxf()`'s "the int form
-  rounds it"; and `fenestal.h` 24, which gives KMS to Linux alone.
 
 ### The testbed, its benchmark and the demos
 

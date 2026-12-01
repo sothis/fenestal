@@ -201,7 +201,7 @@ void x11_clip_expire(App *a)
 	if (!p->clip_waiting || !clip_in_expired(&p->clip))
 		return;
 	/* An owner asked may yet answer, onto the property it was given: the
-	 * next request is asked for on the other. */
+	 * next request is asked for on the next of the four. */
 	if (p->clip_asked)
 		p->clip_alt = (uint8_t)((p->clip_alt + 1) % CLIP_PROPS);
 	clip_finish(a, NULL, 0);
@@ -322,8 +322,8 @@ void x11_selection_notify(App *a, const xcb_selection_notify_event_t *e)
 	 * which is still taken at its word rather than left to the deadline. */
 	if (e->time != p->clip_time && e->time != XCB_CURRENT_TIME)
 		return;
-	/* And an answer on the other property is a request given up, however
-	 * it is stamped: read, it would end this one with no text. */
+	/* And an answer on another of the properties is a request given up,
+	 * however it is stamped: read, it would end this one with no text. */
 	if (e->property != XCB_ATOM_NONE && e->property != clip_prop(p))
 		return;
 	if (e->property == XCB_ATOM_NONE)

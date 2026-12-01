@@ -3,10 +3,11 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The two overlay primitives that are not text: solid rectangles and
- * antialiased strokes.
+ * The overlay primitives that are not text: solid rectangles, antialiased
+ * strokes and the filled shapes that blend, and the caller's images, which
+ * have a descriptor set of their own.
  *
- * One file because they are one pipeline with different shaders: four
+ * One file because the first two are one pipeline with different shaders: four
  * procedural vertices, one instance per primitive, no descriptor set, one push
  * constant. That is what lets them share a layout and one instance buffer per
  * swapchain image.

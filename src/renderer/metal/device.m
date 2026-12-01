@@ -62,7 +62,7 @@ void mt_wait_idle(App *a)
  * cache, so a second start costs a lookup. */
 /* Every MSL stage built for one device's overlay, kept by the source it came
  * from: the overlay asks for more stages than it has -- the fullscreen
- * vertex stage three times, the blit fragment twice -- and a compile is tens
+ * vertex stage four times, the blit fragment twice -- and a compile is tens
  * of milliseconds. The table is the device's, in RendererState, since a
  * second window's overlay compiles for its own device on its own render
  * thread; mt_functions_forget() empties it at the top, so a rebuild builds

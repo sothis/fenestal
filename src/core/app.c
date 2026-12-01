@@ -2849,18 +2849,18 @@ static void inventory_say(App *a, int k)
  * Published (cost_*_us) and not handed out as they move: the published pair
  * is in the draw state, so a change re-records the frame that shows it,
  * which a caller could not ask for itself -- on_overlay runs only once a
- * frame is being re-recorded. At most once a COST_WINDOW while frames are
- * drawn, as fnl_fps() moves; at once where a figure was unknown, after a
- * start or a move to another GPU; and once more when the window has come to
- * rest, for the last frames' times, which the renderer reads only once they
- * are done (gpu_time_poll). That frame, drawn for the figures alone, does
- * not owe another (App::cost_counts), or a still window would draw five
- * times a second for good; nor are its times in the means, since it is
- * drawn to show them, and so is every frame the metrics panel draws at
- * rest -- unless the caller asks for exactly that while it shows them
- * (fnl_set_cost_sampling()): then a window at rest draws a frame every
- * COST_WINDOW and each counts, so the figures stay measured. Either is
- * drawn with the window left at rest (rest_owed()). */
+ * frame is being re-recorded. With the frame-rate window (FPS_WINDOW) while
+ * frames are drawn, as fnl_fps() moves; at once where a figure was unknown,
+ * after a start or a move to another GPU; and once more when the window has
+ * come to rest, for the last frames' times, which the renderer reads only once
+ * they are done (gpu_time_poll). That frame, drawn for the figures alone, does
+ * not owe another (App::cost_counts), or a still window would draw five times a
+ * second for good; nor are its times in the means, since it is drawn to show
+ * them, and so is every frame the metrics panel draws at rest -- unless the
+ * caller asks for exactly that while it shows them (fnl_set_cost_sampling()):
+ * then a window at rest draws a frame every COST_WINDOW and each counts, so the
+ * figures stay measured. Either is drawn with the window left at rest
+ * (rest_owed()). */
 
 uint64_t app_gpu_timed(App *a)
 {
@@ -3625,12 +3625,12 @@ void fnl_shutdown(App *a)
 /* A second window on the sibling's host. The backend seam is split: host_open()
  * makes the connection and pump, window_open() makes a window on it, and the
  * pump serves every window the host lists. The host's renderer is the first
- * window's (Host::renderer); this window is built on it, its own device and
- * swapchain and render thread. It joins the registry already able to draw:
- * fnl_start() starts its render thread and fnl_pump() serves it, so a caller
- * that creates a window during a run sees its first frame on the next pump
- * turn. A failure unwinds the window and leaves the host and its other windows
- * untouched. */
+ * window's (Host::renderer); this window is built on it, with a swapchain and a
+ * render thread of its own and, but for Vulkan's, which is the host's, a device
+ * of its own. It joins the registry already able to draw: fnl_start() starts
+ * its render thread and fnl_pump() serves it, so a caller that creates a window
+ * during a run sees its first frame on the next pump turn. A failure unwinds
+ * the window and leaves the host and its other windows untouched. */
 FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 							const FnlCallbacks *cb, App **out)
 {
@@ -3818,9 +3818,10 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 
 	FnlResult rc;
 	/* The window is opening, before it joins the host's registry: until the
-	 * link at the end, a GPU move asked for on another window is refused,
-	 * since the device this one is built on may be the host's. Only this
-	 * thread writes the counter; every window's render thread reads it. */
+	 * link at the end, a GPU move asked for on another window is kept for
+	 * later (gpu_switch_owed()), since the device this one is built on may be
+	 * the host's. Only this thread writes the counter; every window's render
+	 * thread reads it. */
 	fnl_atomic_add_u32(&h->opening, 1);
 	/* The window's half of the backend only: the host's connection and pump
 	 * are already up, so this joins a new window to them (x11_window_open()

@@ -21,10 +21,10 @@
 #     indeterminate byte there, and the library would read it as a value.
 #     Give the struct an explicit field to end on instead, or a pointer-sized
 #     one to append;
-#   - FnlEvent is the one struct whose size may not grow: it is the
-#     caller's storage, and a new event's payload must fit its union, or be
-#     fetched by length and getter as the composition and the clipboard are.
-#     Its new union members start inside it by design;
+#   - a frozen struct (_fnl_frozen below) does not change size. FnlEvent is
+#     one: it is the caller's storage, and a new event's payload must fit its
+#     union, or be fetched by length and getter as the composition and the
+#     clipboard are. Its new union members start inside it by design;
 #   - a new struct or constant is allowed, a removed or renamed line is not;
 #   - every exported name is still exported.
 

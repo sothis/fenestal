@@ -5,8 +5,8 @@
  */
 
 /* The render scale's stretch alone, on whatever device is first: a
- * SRC_W x SRC_H image onto a DST_W x DST_H one, as the library draws it (a
- * covering triangle sampling with a LINEAR sampler) and as vkCmdBlitImage
+ * SRC_W x SRC_H image onto a DST_W x DST_H one, by one fetch (a covering
+ * triangle sampling with a LINEAR sampler) and as vkCmdBlitImage
  * with VK_FILTER_LINEAR would, in _SRGB and in _UNORM.
  *
  *   stretch [iterations]

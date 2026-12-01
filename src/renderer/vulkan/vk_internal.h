@@ -114,7 +114,7 @@ typedef struct VkBridge {
 	 * a window server, whose compositor owns what is shown. */
 	void (*scanout_take)(App *a);
 	/* Where the driver makes the flips and nothing else says when a frame
-	 * reached the screen -- Vulkan's own display path -- whether the
+	 * reached the screen -- Vulkan's own display path, MoltenVK -- whether the
 	 * driver is to be asked, by VK_EXT_present_timing (frame.c,
 	 * timing_take()): true once the instance has what the extension
 	 * depends on, the bridge's to enable. NULL elsewhere. */

@@ -19,7 +19,8 @@
  *
  * below this node and leaves it as it is. tools/check-version-map.c proves
  * that the list is the headers' (the interop headers' too, whatever the
- * tree has: a name the object lacks is harmless here) and, after the link,
+ * tree has: a name the object lacks is left out of the map the tree links,
+ * since lld refuses one) and, after the link,
  * that the shared object's exports carry these nodes.
  */
 FENESTAL_1_0 {

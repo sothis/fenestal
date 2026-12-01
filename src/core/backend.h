@@ -19,17 +19,17 @@
  *
  * ---- when an entry can be called -------------------------------------------
  *
- * Every entry except window_close() and wakeup() runs only between a
- * successful host_open() and window_open() and the start of window_close(),
- * so a backend does not test App::backend_state or its window there.
- * window_close() is also the failed-open path out of fnl_init(), and
+ * Every entry except window_close(), host_close() and wakeup() runs only
+ * between a successful host_open() and window_open() and the start of
+ * window_close(), so a backend does not test App::backend_state or its window
+ * there. The two closes are also the failed-open path out of fnl_init(), and
  * wakeup() may arrive from a signal handler or from another thread at any
- * moment, window_close() included; those two test.
+ * moment, window_close() included; those three test.
  *
  * Which thread: the pump's, except the entries the frame makes -- frame_wait,
  * frame_request, frame_cancel, window_on_screen, set_geometry, ack_configure,
  * apply_scale, present_pixels, present_window_renew, present_window_hold and
- * flush are the render thread's, which has been joined before close() runs,
+ * flush are the render thread's, which has been joined before window_close(),
  * and buffer_granularity is asked by whichever thread is building a
  * swapchain. update_scale is called twice from fnl_init() as well, ahead of
  * the first pump turn, so a backend that queues requests flushes for itself
@@ -172,10 +172,7 @@ typedef struct FnlBackendVtbl {
 	 * The host's two and the window's two. host_open() connects to the
 	 * window server and puts what the connection owns in Host::backend_host;
 	 * window_open() makes a window on that connection and puts what the
-	 * window owns in App::backend_state. A host without a window_open() --
-	 * one whose backend opens a window with its connection, as KMS's card
-	 * and its first output do -- may name the same function for both, or
-	 * have window_open() add nothing. */
+	 * window owns in App::backend_state. */
 
 	/* Connect, bind the globals, and put the connection's own state in
 	 * Host::backend_host. Everything this allocates is released by
@@ -516,9 +513,7 @@ bool     backend_frame_wait_shown(App *a, bool break_on_urgent);
 const char *backend_always_present(void);
 
 /* host_open()/host_close() and window_open()/window_close() where a backend
- * has nothing process-wide or nothing per-window to do. A backend not yet
- * split names its one open() as window_open() and leaves host_open() here,
- * so the seam's two halves are filled without a second connection. */
+ * has nothing process-wide or nothing per-window to do. */
 FNL_MUST_USE FnlResult backend_noop_host_open(App *a);
 void     backend_noop_host_close(App *a);
 FNL_MUST_USE FnlResult backend_noop_window_open(App *a);

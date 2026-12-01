@@ -1238,9 +1238,9 @@ else()
 endif()
 
 # verifykeymap and the fuzz harnesses below run the library's own code on
-# hostile input. A native Linux tree builds and runs them; a Linux cross
-# tree -- linux-arm64 -- builds them for its processor and runs none, and
-# its machine does, from the commands every tree that builds them writes to
+# hostile input. A native Linux or FreeBSD tree builds and runs them; a cross
+# tree of either builds them for its target and runs none, and the Pi does
+# run linux-arm64's, from the commands every tree that builds them writes to
 # generated/checks.txt (tools/probe/bare_checks.c): the same programs,
 # arguments and counts as the build's, in one place. Not Windows or macOS,
 # whose backends apply no keymap of the library's.
@@ -1634,8 +1634,8 @@ embed_shader(encode.frag encode_frag_spv)
 # A post-process over the finished scene. See DESIGN.md's *Antialiasing*.
 embed_shader(mlaa.frag mlaa_frag_spv)
 # The scene onto the window, resolved against the frames before it, at the
-# offset each was rasterised at. Vulkan's alone: no other renderer draws
-# FNL_AA_TAAU (FnlRendererVtbl::temporal_upscale says which).
+# offset each was rasterised at: FNL_AA_TAAU, which every renderer draws
+# (FnlRendererVtbl::temporal_upscale).
 embed_shader(taau.frag taau_frag_spv)
 
 # ---- The checkout's own checks ----------------------------------------------
@@ -1934,7 +1934,7 @@ if(NOT FNL_BACKEND MATCHES "^(win32|cocoa)$")
     # PRIVATE because nothing a consumer compiles sees that header. KMS adds
     # nothing beside the render thread: the DRM node and evdev are ioctls
     # against the kernel's UAPI headers on Linux and libdrm's on FreeBSD,
-    # and the layout is a subprocess.
+    # and the layout is read from xkeyboard-config's files.
     target_link_libraries(fenestal_usage INTERFACE Threads::Threads)
     foreach(_p IN LISTS FNL_BACKENDS)
         string(TOUPPER ${_p} _P)

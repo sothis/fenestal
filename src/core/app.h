@@ -666,8 +666,8 @@ void app_gpu_list_publish(App *a, const GpuEntry *list, int n,
 void app_gpu_inventory(const App *a, int i, const char *name,
 					   const char *kind); /* app.c */
 /* A drawn frame's time on the GPU, from its first command to its last, as
- * a renderer read it back from its timestamps: from any thread, folded into
- * the mean on the render thread, by app_frame_cost() after each frame and
+ * a renderer read it back from its timestamps: folded into the mean on the
+ * render thread as it is handed over (app_gpu_time()), after each frame and
  * by app_cost_poll() every turn, which asks the renderer for the times of
  * frames since finished. app_cost_publish() puts the two means where
  * fnl_frame_gpu_ms() and the draw state read them, at its own pace; see
@@ -782,9 +782,11 @@ const char *app_gpu_short(char *out, size_t size, const char *name); /* app.c */
  * with the vendors' marks in it or left out. */
 bool app_name_has(const char *name, const char *part); /* app.c */
 
-/* Where the veil is (App::veil_phase, veil_step() in frame.c): drawn down
- * over the last frames before a move the library makes, black through the
- * rebuild, and lifted over the first frames after it. DESIGN *The veil*. */
+/* Where the veil is (App::veil_phase, veil_step() in frame.c): the last frame
+ * before a move the library makes is read back, stands through the rebuild and
+ * dissolves over the first frames after it; where none could be read back
+ * (App::veil_black) the window fades to black, stands so and lifts. The black
+ * below is that fallback's. DESIGN *The veil*. */
 typedef enum {
 	VEIL_NONE,  /* nothing drawn */
 	VEIL_SNAP,  /* the next frame drawn reads itself back */
@@ -1082,7 +1084,7 @@ _Static_assert(GPU_UNCOUNTED > 2 * OVERLAY_MAX_IMAGES,
  * so they are sized for a caller: the library's own bar spends about 800
  * glyphs, thirty rectangles and twenty strokes. Rectangles get the room they
  * do because a caller spends one per panel, row and cell. The eight images
- * come to 1.9 MB of host-visible memory, in two allocations. */
+ * come to 2.1 MiB of host-visible memory, in two allocations. */
 #define TEXT_MAX_GLYPHS 4096
 #define OVERLAY_MAX_RECTS 1024
 #define OVERLAY_MAX_SHAPES 512
@@ -1111,8 +1113,8 @@ _Static_assert(OVERLAY_SHAPE_OFF % FNL_ALIGNOF(ShapeInstance) == 0,
 /* ---- the scale, bounded ----------------------------------------------------
  * The range a surface scale may take, in 120ths, wherever one arrives from
  * outside: FNL_SCALE120 in the environment, Xft.dpi on X11, the
- * compositor's preference on Wayland, the window's DPI on Win32. Every
- * writer takes this bound.
+ * compositor's preference on Wayland, the window's DPI on Win32, the
+ * backing scale on the Mac. Every writer takes this bound.
  *
  * The ceiling is --scale's own 8.0 (DESIGN *Scale*). The floor is 60 rather
  * than 120 because the library itself may arrive there:
@@ -1632,9 +1634,9 @@ struct FnlApp {
 	 * its timings say nothing about spare time: a rebuild, a tearing frame,
 	 * an uninvited one. A measurement only together with present_block. */
 	double late_held;
-	/* What a turn costs with nothing held -- hold, block and cost summed
-	 * over turns whose hold was zero -- how many have been measured, and
-	 * the same sum averaged over the held ones. The measured controller
+	/* What a turn costs with nothing held -- hold, block and cost summed a
+	 * turn and averaged over those whose hold was zero -- how many have been
+	 * measured, and the same over the held ones. The measured controller
 	 * reads the second against the first; see late_latch_slack(). Where
 	 * frames are invited, late_turn is the invitations' gaps averaged, read
 	 * against late_period; see late_latch_feedback(). Seconds. */
@@ -1647,11 +1649,10 @@ struct FnlApp {
 
 	/* The display period as this loop measures it, when the last rebuild turn
 	 * was let through, and when the last vsynced turn was. Zero until enough
-	 * throttled frames have gone by to have measured one. pace_at is the
-	 * anchor while late_settle says the presentation engine is not
-	 * throttling, rebuild_at the rest of the time. Read only where
-	 * the backend does not invite; see disp_period_sample() and hold_wait()
-	 * in src/core/frame.c. */
+	 * throttled frames have gone by to have measured one. A turn is spaced
+	 * from rebuild_at, and from pace_at where that is later and the rebuild no
+	 * older than PACE_HOLDOVER. Read only where the backend does not invite;
+	 * see disp_period_sample() and pace_space() in src/core/frame.c. */
 	double disp_period;
 	/* The period a new window is spaced by until it has settled: the run of
 	 * early samples that agree, how many there are, and whether disp_period
@@ -1857,7 +1858,7 @@ struct FnlApp {
 	 * during a calibration goes for those alone. The input thread's. */
 	uint32_t buttons_down;
 	/* A pick's inventory lines, held until its list is merged, which is
-	 * what numbers them (app_gpu_inventory()). The thread picking. */
+	 * what numbers them (inventory_say()). The thread picking. */
 	char inv_name[GPU_LIST_MAX][GPU_NAME_MAX];
 	char inv_kind[GPU_LIST_MAX][32];
 	int inv_n;

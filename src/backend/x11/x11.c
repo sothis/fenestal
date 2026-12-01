@@ -512,8 +512,8 @@ static unsigned char *bitmap_scale(const unsigned char *bits, int stride, int w,
 }
 
 /* One shape cut from the font and scaled to `s120`, or XCB_NONE where the
- * server would not render it. The hotspot stays the cell's own corner, which
- * is where Xlib's glyph cursors have always put it. */
+ * server would not render it. The hotspot is the cell's corner, where a
+ * CreateGlyphCursor's, which 100% uses, is the glyph's origin (TODO.md). */
 static xcb_cursor_t cursor_scaled(struct BackendState *p, X11Cursor which,
 								  int s120)
 {
@@ -2397,8 +2397,9 @@ static void sync_await_expire(struct BackendState *p);
 /* One turn over every window on the host. This is also where every request
  * made on the pump's thread is flushed -- before the wait, and at the end --
  * so a handler under dispatch() and a vtable entry spent by
- * app_drain_requests() queue theirs and leave it. recentre_pointer() is the
- * one that cannot wait, and says why. */
+ * app_drain_requests() queue theirs and leave it. recentre_pointer() cannot
+ * wait, and says why, and x11_update_scale() and x11_pointer_warp(), which may
+ * come outside a turn, flush for themselves. */
 static void x11_pump(App *a, int timeout_ms)
 {
 	Host *h = a->host;

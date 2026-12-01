@@ -90,7 +90,7 @@ WL_DYN_FUNCS(WL_DYN_DECLARE)
 
 /* [main] NULL once every entry above is resolved; otherwise why not, one
  * line, the same on every call. The library is opened by the first call
- * and never closed. Called by the backend's open() before anything else,
+ * and never closed. Called by wl_host_open() before anything else,
  * so that its refusal comes before the window exists. */
 const char *wl_dyn_load(void);
 

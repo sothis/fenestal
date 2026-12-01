@@ -180,7 +180,8 @@ void overlay_frame(App *a, int x, int y, int w, int h, const float color[4])
  * the box's opposite corners in physical pixels, the colour, and the kind.
  * p2 is unused by every kind but the stroke, and the shader reads the kind to
  * say what p0..p1 mean. The float corner is the circle's, whose centre a hand
- * put between pixels; the int form rounds it. */
+ * put between pixels; the int form takes its points as they are, unrounded
+ * (TODO.md). */
 static void shape_boxf(App *a, float x, float y, float w, float h, float radius,
 					   const float color[4], const float color2[4], float kind)
 {

@@ -20,8 +20,9 @@
  *     One stream carries both what the user did and what the library did
  *     about it, so the two arrive in an order you can rely on. See
  *     fnl_poll_event().
- *   - Wayland, X11, Win32 and Cocoa (macOS) -- and on Linux a bare display
- *     with no window server at all (KMS), where the window is the output --
+ *   - Wayland, X11, Win32 and Cocoa (macOS) -- and on Linux and FreeBSD a bare
+ *     display with no window server at all (KMS), where the window is the
+ *     output --
  *     drawn with Vulkan, Direct3D 12 or Metal.
  *   - the window wears this library's own titlebar, or one you draw in its
  *     place with fnl_titlebar_custom() -- never the window manager's frame,
@@ -590,10 +591,10 @@ typedef enum {
  * recordings shows one on later frames too: neither is a clock the picture
  * follows. Anything that moves goes by scene_time, or by fnl_invalidate().
  *
- * `target` names the pass the callback records into. Under FNL_AA_MLAA at
- * the window's own size the scene is drawn straight into the window while
- * this reads FNL_TARGET_OFFSCREEN: the target is the size the scene was
- * asked for, and MLAA at native size is the one mode that draws it direct. */
+ * `target` names the pass the callback records into. It is
+ * FNL_TARGET_OFFSCREEN under FNL_AA_MLAA and FNL_AA_TAAU at the window's own
+ * size as well: the scene is drawn into an image, and the filter or the fetch
+ * after it is what writes the window. */
 typedef struct {
 	uint64_t index; /* presents, all time */
 	double time;    /* seconds since the window opened */
@@ -2002,7 +2003,7 @@ FNL_API double fnl_frame_cpu_ms(const FnlApp *app); /* [any] */
  * stamp on it, or the device's, where the library shares its clock, and
  * from when the library read it where not -- to when fnl_poll_event()
  * hands it over. The mean over the inputs handed over since it was last
- * refreshed -- a third of a second while frames are drawn, and longer at
+ * refreshed -- a third of a second while frames are drawn, and a fifth at
  * rest -- in milliseconds, kept while none are; -1 before the first. A
  * motion that coalesced counts each movement in it, and a repeat, a
  * character typed or a notification none. Refreshed as fnl_frame_gpu_ms()
@@ -2349,15 +2350,15 @@ FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
  * it, so read fnl_vsync() for that.
  *
  * A window presents without vsync until asked otherwise: FNL_VSYNC=1 in the
- * environment starts it vsynced, a diagnostic as FNL_ECHO_EVENTS is, read at
- * fnl_init(), and fnl_set_vsync() changes it later. Off asks for the fastest
- * present the surface offers -- MAILBOX, then IMMEDIATE, under Vulkan; a swap
- * or sync interval of 0 elsewhere -- and may still be paced by the refresh
- * where nothing else is on offer (DESIGN *Vsync and present modes*). The
- * frames of a window without vsync are capped at 360 a second; FNL_MAX_FPS
- * names another figure, 0 for none, read at fnl_init() as well, and the
- * library's own titlebar carries a spin box that changes it at run time
- * (*The titlebar's controls* in DESIGN). */
+ * environment starts it vsynced, a diagnostic as FNL_ECHO_EVENTS is, read as
+ * the window is made, and fnl_set_vsync() changes it later. Off asks for the
+ * fastest present the surface offers -- MAILBOX, then IMMEDIATE, under Vulkan;
+ * a swap or sync interval of 0 elsewhere -- and may still be paced by the
+ * refresh where nothing else is on offer (DESIGN *Vsync and present modes*).
+ * The frames of a window without vsync are capped at 360 a second; FNL_MAX_FPS
+ * names another figure, 0 for none, read as the window is made as well, and the
+ * library's own titlebar carries a spin box that changes it at run time (*The
+ * titlebar's controls* in DESIGN). */
 FNL_API const char *fnl_output_name(const FnlApp *app);  /* [any] */
 FNL_API const char *fnl_present_mode(const FnlApp *app); /* [any] */
 
@@ -2384,8 +2385,10 @@ FNL_API bool fnl_vsync(const FnlApp *app);        /* [any] */
  * where DISPLAY is, KMS where neither is -- or the one FNL_BACKEND names
  * in the environment ("wayland", "x11", "kms"), which it opens or fails.
  * For showing rather than branching on: fnl_backend() is the value for
- * that. fnl_gpu_name() is the *device*. Neither changes over a window's life, so
- * the pointer keeps. Empty before there is a window. */
+ * that. fnl_gpu_name() is the *device*. The backend's name does not change over
+ * a window's life; the renderer's does with a move to another renderer's GPU,
+ * and each name is a constant, so the pointer keeps. Empty before there is a
+ * window. */
 FNL_API const char *fnl_backend_name(const FnlApp *app); /* [any] */
 /* The same backend as a value, to branch on: FNL_BACKEND_DEFAULT with no
  * window. Fixed for the window's life. */

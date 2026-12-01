@@ -172,7 +172,8 @@ struct BackendState {
 	 * polls for input while it waits to send, moving what has arrived into
 	 * the decoded queue, so whoever writes on `conn` off the pump -- the
 	 * sync counter, from x11_flush() on the render thread, x11_ack_release()
-	 * on the renderer's waiter, x11_frame_cancel() -- wakes the pump
+	 * on the renderer's waiter, x11_frame_cancel() and x11_frame_request(),
+	 * whose two values the pump's flush sends -- wakes the pump
 	 * afterwards (loop_wake()), and the pump's own flush comes ahead of its
 	 * queued pass, never between that and the wait. Resource ids are
 	 * the server's rather than a connection's, so `gfx` presents into a
@@ -219,8 +220,8 @@ struct BackendState {
 	uint32_t render_argb;
 
 	/* ---- extensions ----------------------------------------------------
-	 * Either being absent is a degradation rather than a failure, so both
-	 * are flags and every use is guarded. See x11_ext.c. */
+	 * Any being absent is a degradation rather than a failure, so each is a
+	 * flag and every use is guarded. See x11_ext.c. */
 	bool have_randr;
 	uint8_t randr_first_event;
 	bool detectable_repeat;
@@ -336,7 +337,8 @@ struct BackendState {
 	/* FNL_X11_PRESENT_LOG=1, read at open: a line for each frame pushed,
 	 * answered or taken back, each value kept for its frame and each wait
 	 * for one run out -- a diagnostic for which completion answers which
-	 * frame, the queue being matched in order (x11_present_event()). */
+	 * frame, the queue being matched by the presenter's serial
+	 * (x11_present_event()). */
 	bool present_log;
 	/* [main] The last completion's stamp and counter (ust in µs, msc in
 	 * refreshes), and the refresh period the two give between completions,

@@ -83,19 +83,19 @@ void main()
 								 max(max(dl, dr), max(ul, ur))));
 
 	/* The depth at this pixel, which the resolve carries out in its alpha:
-	 * the history copy takes the whole image, and alpha is the one channel
+	 * the next frame reads this whole image, and alpha is the one channel
 	 * an _SRGB target does not transform, so the depth it reads back next
 	 * frame is the depth it wrote. The fetch reads .rgb and ignores it. */
 	const float dep = textureLod(u_depth, uv, 0.0).r;
 	const vec4 prev = texture(u_history, huv);
 	/* The depth's reciprocal, a relative step in which is the test: on a
 	 * reverse-Z buffer it is proportional to eye distance, and on the
-	 * standard [0,1] depth the tree's own scenes use it rises with it and
+	 * standard [0,1] depth the tree's own scenes use it falls with it and
 	 * saturates far away -- a step there is coarser than a step in metres.
-	 * A history sample further than the threshold behind this frame is the
-	 * picture having moved across a discontinuity, and is dropped rather
-	 * than smeared; at nought the compare is off, which is every renderer
-	 * that has no depth to compare. */
+	 * A history sample further than the threshold from this frame, either
+	 * way, is the picture having moved across a discontinuity, and is dropped
+	 * rather than smeared; at nought the compare is off, which is every
+	 * renderer that has no depth to compare. */
 	/* |1/h - 1/c| > k / c is |c - h| > k * h for positive c and h: the same
 	 * test with the two reciprocals gone. */
 	const float ec = max(dep, 1e-5);
@@ -104,7 +104,7 @@ void main()
 		pc.jitter.w > 0.0 && abs(ec - eh) > pc.jitter.w * eh;
 
 	/* At weight nought the history holds nothing worth having -- a slot's
-	 * image before its first copy, or the frame after a rest -- and is not
+	 * image before it is first written, or the frame after a rest -- and is not
 	 * read at all, rather than mixed in where a value from unwritten memory
 	 * would decide the result. */
 	const vec3 hist = pc.jitter.z > 0.0 && !moved_on

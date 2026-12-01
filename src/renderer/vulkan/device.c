@@ -839,7 +839,7 @@ static FnlResult pick_device(App *a)
 	int chosen_q = -1, seen = 0;
 	const bool by_name = a->gpu_want[0] != '\0';
 	/* The same list, for fnl_gpu_count() and the titlebar: entry i is
-	 * gpu_index i + 1. */
+	 * App::gpu_index i + 1. */
 	GpuEntry *list = VK(a)->pick_list;
 	int best_i = -1, chosen_i = -1;
 	for (uint32_t i = 0; i < n; i++) {
@@ -1851,7 +1851,7 @@ static FnlResult attach_device(App *a, struct VkHost *h)
 	VK(a)->phys_vram_unkept = h->phys_vram_unkept;
 	VK(a)->generation       = h->generation;
 	/* The host's list: the GPU is the host's, and a move is refused while a
-	 * second window is open (fnl_request_gpu()), but the window left when
+	 * second window is open (gpu_switch_owed()), but the window left when
 	 * the other closes must be able to make one. */
 	memcpy(VK(a)->pick_list, h->pick_list, sizeof h->pick_list);
 	VK(a)->pick_n       = h->pick_n;

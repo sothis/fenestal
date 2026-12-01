@@ -690,8 +690,8 @@ static void raw_follow(App *a)
 	}
 	if (!raw_point(a, want))
 		fnl_log(FNL_LOG_WARN,
-				"raw mouse input unavailable to the window in "
-				"front (%lu)",
+				"raw mouse input unavailable to the window "
+				"capturing the pointer (%lu)",
 				GetLastError());
 }
 
@@ -1384,8 +1384,8 @@ static void on_focus(App *a, bool in)
 		capture_apply(a, in);
 	app_publish_focus(a, in);
 	app_post_focus(a, in);
-	/* The registration follows the focus, the capturing window outranking
-	 * it. */
+	/* The registration is the capturing window's, which a focus change may
+	 * have made another. */
 	raw_follow(a);
 }
 

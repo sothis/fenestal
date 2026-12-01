@@ -5,14 +5,14 @@
 # processors, on Linux: cmake/macos-x86_64.cmake with the architecture
 # changed, and nothing else.
 #
-#   ./build.sh linux                 # the host build first, for the bake
+#   ./build.sh bake                  # the font, where no build has made it
 #   ./build.sh macos                 # builds both slices and joins them;
 #                                    # this is the arm64 slice, spelled out:
 #
 #   cmake -S . -B build/macos-arm64/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/macos-arm64.cmake \
 #         -DFNL_MACOS_SDK=$(build/<tree>/<variant>/macos_sdk --path) \
-#         -DFNL_GENERATED_DIR=$PWD/build/linux/release/generated
+#         -DFNL_GENERATED_DIR=$PWD/build/bake/generated
 #   cmake --build build/macos-arm64/release -j
 #
 # CMake's probe projects read this file again, so the architecture is set

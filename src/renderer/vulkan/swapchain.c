@@ -422,8 +422,9 @@ static bool timing_surface(App *a)
 }
 
 /* The new swapchain's timing queue, and the id of its CLOCK_MONOTONIC
- * domain, now_seconds()'s clock, so no stamp is converted. False where
- * either is not had, with why in `why`: the frames then go unstamped. */
+ * domain, now_seconds()'s clock, whose stamps want no converting; else the
+ * present stage's own, calibrated onto it (vk_timing_calibrate()). False where
+ * neither is had, with why in `why`: the frames then go unstamped. */
 static bool timing_start(App *a, VkSwapchainKHR sc, char *why, size_t n)
 {
 #ifdef VK_EXT_present_timing

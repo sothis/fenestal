@@ -121,7 +121,7 @@ static inline bool fnl_cond_wait_for(FnlCond *c, FnlMutex *m, double seconds)
 		r = WaitForMultipleObjects(n, h, FALSE, ms);
 	} else {
 		/* No event could be made. The wait is still a wait, deaf to its
-		 * signal; none here is longer than FRAME_WAIT_S. */
+		 * signal; none here is longer than a second. */
 		Sleep(ms == INFINITE ? (DWORD)(seconds * 1e3 + 0.5) : ms);
 		r = WAIT_TIMEOUT;
 	}

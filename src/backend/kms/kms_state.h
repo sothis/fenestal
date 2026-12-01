@@ -168,9 +168,10 @@ typedef enum {
  * window borrows them. The window's own -- its selection, its cursor plane,
  * its scanout -- is in BackendState. See DESIGN *A second window*. */
 struct BackendHostState {
-	/* The card and its outputs, read once at open. [any] after that: the
-	 * bridge reads them on the render thread while building a surface, and
-	 * nothing writes them again. card_fd is master, and what the bridge
+	/* The card and its outputs, read at open, and a slot more for each monitor
+	 * plugged in after (outputs_rescan()). [any] after that: the bridge reads
+	 * them on the render thread while building a surface, and a slot published
+	 * is not written again. card_fd is master, and what the bridge
 	 * lends Vulkan is a dup of it -- one open file, so one master. */
 	int          card_fd, card_index;
 	KmsOutput    outputs[KMS_MAX_OUTPUTS];
@@ -252,7 +253,7 @@ struct BackendHostState {
 	uint64_t flip_token_last;
 
 	/* The windows whose flips this host routes (BackendState::flip_next):
-	 * the event names a window by its App's address, and the walk is a
+	 * the event names a window by its token (flip_token), and the walk is a
 	 * render thread's, where Host::windows -- the main thread's alone --
 	 * could be freed under it. Linked at a window's open and unlinked at
 	 * its close, under flip_lock, before its state is freed. */
@@ -439,7 +440,7 @@ struct BackendState {
 	int          scan_front;
 	bool         scan_set_owed, flip_pending, scan_failed;
 	/* When scan_failed last gave up, and whether the refusal was already
-	 * said: a retry after KMS_SCAN_RETRY is made silently, and the line is
+	 * said: a retry after KMS_SCAN_RETRY_S is made silently, and the line is
 	 * said again only once a frame has reached the output since. */
 	double       scan_failed_at;
 	bool         scan_said;

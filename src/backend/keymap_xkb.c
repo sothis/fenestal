@@ -126,11 +126,11 @@ uint32_t keysym_from_name(const char *name, size_t len)
  * rules write uses. `|` is `augment`, which fills only what is empty.
  * A key's NoSymbol leaves the level it was given alone under either, which
  * is how `eurosign(e)` adds a third level and keeps the two below it. `:2`
- * on a piece puts its keys in the second group. Of a key's type only its
- * level count is read, and only to cut the levels a shorter type drops;
- * actions and virtual modifiers are skipped as they are in a compositor's
- * text, and the four levels are taken as plain, Shift, AltGr and
- * AltGr+Shift.
+ * on a piece puts its keys in the second group. Of a key's type its level
+ * count is read, to cut the levels a shorter type drops, and which modifier
+ * selects a group key's second level (type_select()); actions and virtual
+ * modifiers are skipped as they are in a compositor's text, and the four levels
+ * are taken as plain, Shift, AltGr and AltGr+Shift.
  *
  * The text is another process's, or root's files read as if they were
  * not: nothing below reads past `end`, no token is assumed terminated, a

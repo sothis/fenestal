@@ -238,7 +238,7 @@ static FnlResult choose_adapter(App *a)
 	int hw_rank      = INT_MAX;
 	int n            = 0;
 	/* The same list, for fnl_gpu_count() and the titlebar: entry i is
-	 * gpu_index i + 1. DXGI does not say which hardware is integrated, so
+	 * App::gpu_index i + 1. DXGI does not say which hardware is integrated, so
 	 * that is left unknown rather than guessed from the memory it reports.
 	 * And where in it each candidate is, for the one in use. */
 	static FNL_THREAD_LOCAL GpuEntry list[GPU_LIST_MAX];

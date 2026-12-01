@@ -28,8 +28,8 @@ struct drm_mode_modeinfo;
 
 /* A pointer as the ioctl structs' `__u64` field takes it. The kernel's
  * address is 64-bit whatever the machine's word is, so the conversion is to
- * `uint64_t` directly: through `uintptr_t` it is a narrowing to 32 bits on
- * the ARM tree, which gcc names at every site.
+ * `uint64_t` directly, in one place. DESIGN *Cross-compiling for ARM Linux* has
+ * the warnings a host's headers made of a `uintptr_t` here.
  *
  * `void *` and not `const void *`, though every caller has a `const` array:
  * clang reads the qualifier through the call into the caller's object and

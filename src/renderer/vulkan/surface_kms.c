@@ -110,13 +110,13 @@ static VkPhysicalDevice wanted_device(App *a, const VkPhysicalDevice *devs,
  * name: a surface on a device's display is that device's alone, so the
  * display taken by another would leave the name nothing to choose. When
  * the named one will not take it -- NVK on a GPU with no panel -- the frames
- * go by the copy path, whose headless surface every device presents to,
- * and pick_device() finds it there. An index is read as the list counts:
- * the devices that can draw this window, the one holding the display and
- * the rest, which reach the output by the copy path (can_draw()), in the
- * enumeration's order (wanted_device()). An index past the end chooses
- * nothing, and the display goes as it would with none. An index beside a
- * name is the name's, as pick_device() reads them.
+ * go by the copy path, whose headless surface every device but NVIDIA's own
+ * driver presents to (copy_surface()), and pick_device() finds it there. An
+ * index is read as the list counts: the devices that can draw this window, the
+ * one holding the display and the rest, which reach the output by the copy path
+ * (can_draw()), in the enumeration's order (wanted_device()). An index past the
+ * end chooses nothing, and the display goes as it would with none. An index
+ * beside a name is the name's, as pick_device() reads them.
  *
  * False with the reason in `why`, and nothing recorded: a refusal is the
  * copy path's cue where there is one, and create_surface() decides whether
@@ -280,10 +280,11 @@ static bool take_display(App *a, struct BackendState *p, int out)
 	return false;
 }
 
-/* The copy path's surface: a headless one, which every device presents to
- * and nothing shows. The frames are read back and handed to the backend
- * (RendererState::present_copy), so the swapchain, its rebuilds and its
- * losses are the same code as on every other backend. */
+/* The copy path's surface: a headless one, which every device presents to but
+ * NVIDIA's own driver's (copy_surface()), and nothing shows. The frames are
+ * read back and handed to the backend (RendererState::present_copy), so the
+ * swapchain, its rebuilds and its losses are the same code as on every other
+ * backend. */
 static FnlResult create_headless(App *a)
 {
 	PFN_vkCreateHeadlessSurfaceEXT make = (PFN_vkCreateHeadlessSurfaceEXT)

@@ -1160,11 +1160,10 @@ static double time_left(const App *a, double now);
 /* Whether to calibrate, asked once the list is whole and again whenever
  * the window is on another display or the list has entries it had not.
  *
- * Only where the caller asked for it: an entry with no figure for this
- * display used to be measured as soon as the window was up, which is some
- * four seconds an entry with the window taking no input meanwhile -- not
- * what a program somebody opened to use should do on its first start. The
- * figures are used where they are kept, the window opens on the automatic
+ * Only where the caller asked for it: each entry measured takes up to
+ * CAL_SETTLE and CAL_SAMPLE with the window taking no input meanwhile, which
+ * is not what a program somebody opened to use should do on its first start.
+ * The figures are used where they are kept, the window opens on the automatic
  * pick where they are not, and the box's last row measures on demand
  * (app_rank_recalibrate()). */
 static void check_missing(App *a, const char *display)

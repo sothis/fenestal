@@ -21,7 +21,7 @@ WL_DYN_FUNCS(WL_DYN_DEFINE)
 
 #define WL_LIB_NAME "libwayland-client.so.0"
 
-/* [main] fnl_init()'s thread, and open() is its only caller, so a plain
+/* [main] fnl_init()'s thread, and wl_host_open() is its only caller, so a plain
  * static remembers the answer: no two opens run at once. */
 const char *wl_dyn_load(void)
 {

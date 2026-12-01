@@ -22,8 +22,8 @@
  *
  *   late_latch_feedback()  frames are invited: the delay is probed for,
  *                          walked up until a frame misses its cycle.
- *   late_latch_slack()     they are not (X11, Win32): how long the present
- *                          blocks is the spare time, measured. */
+ *   late_latch_slack()     they are not (every backend but Wayland): how long
+ *                          the present blocks is the spare time, measured. */
 
 /* The fraction of a turn's idle the hold may take; the rest is headroom. */
 #define LATE_SLACK_SPEND 0.75
@@ -33,7 +33,7 @@
 #define LATE_SLACK_MAX 0.05
 /* Frames after a swapchain rebuild that say nothing about the period: FIFO
  * does not throttle a new swapchain until its queue has filled. An image
- * count, above any this builds. */
+ * count, the most one here may have (OVERLAY_MAX_IMAGES). */
 #define LATE_SLACK_SETTLE 8
 /* Unheld turns measured before anything is held: what a held turn is read
  * against has to exist first. */
@@ -395,9 +395,9 @@ static void late_slack_forget(App *a)
 /* ---- the display period, where nothing announces it -----------------------
  *
  * What pace_space() spaces by, on a backend told nothing about the display.
- * Measured from four figures that partition a throttled turn: what it held,
- * what it waited on the device's fences, what its present blocked for, and
- * what the frame cost.
+ * Measured from five figures that partition a throttled turn: what it held,
+ * what the display held it, what it waited on the device's fences, what its
+ * present blocked for, and what the frame cost.
  *
  * The fence wait is in it although it is no spare time, because where a
  * FIFO swapchain is held to the display is the driver's choice and one
@@ -2391,7 +2391,7 @@ void *render_loop(void *arg)
 			continue;
 		}
 
-		/* The scene's image first. Both rebuilds drain the queue (see
+		/* The scene's image first. Both rebuilds drain the window's frames (see
 		 * scene_set_size), so together they cost one drain. */
 		const double t_rebuild = a->timing ? now_seconds() : 0.0;
 		if (rebuild || scene_rebuild) {
@@ -2484,8 +2484,7 @@ void *render_loop(void *arg)
 		 * hold was run and a sample delays nothing that is paced. A
 		 * drawing window takes its sample after the present, below: here
 		 * it would be past the hold and outside late_cost, a part of the
-		 * frame the pacing never budgets for (NVML's query is half a
-		 * millisecond). */
+		 * frame the pacing never budgets for. */
 		if (a->resting)
 			app_metrics_sample(a, a->latch_time);
 

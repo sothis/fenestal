@@ -28,7 +28,8 @@
  *
  * The spin box is the one control typed into rather than clicked: a digit
  * edits it, a wheel notch over it steps it (there are no arrows), and
- * Backspace, Return and Escape are the field's while it holds the keyboard.
+ * Backspace, Up, Down, Return and Escape are the field's while it holds the
+ * keyboard; Tab commits it and goes on.
  * app_key() and app_text() route the keys and characters here, and
  * app_pointer_scroll() the wheel (ctl_fps_key(), ctl_fps_text(),
  * ctl_scroll()), so it works on every backend whether or not the caller

@@ -27,7 +27,8 @@
  * component its value goes to. A cell is a literal, a $set or *. In a
  * value %m, %l and %v are the names, %(v) the variant in parentheses or
  * nothing, %l[N] the Nth; a value beginning with + or | is appended to the
- * component, one that does not is the component while it is still empty.
+ * component, one that does not is the component while it is still empty, or
+ * goes ahead of one that begins with + or | (component_add()).
  * A set's first matching row ends the set, except where it matches
  * options, every one of which may have a row. Columns without an index
  * are for one layout and indexed ones for several, never both. That is

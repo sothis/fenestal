@@ -208,10 +208,9 @@ typedef struct FnlRendererVtbl {
 	const char *(*device_name)(const App *a);
 	const char *(*present_mode_name)(const App *a);
 	/* The GPU memory this process holds on the device, in MiB, for the
-	 * metrics panel (src/core/metrics.c): the API's own figure where it
-	 * keeps one, the system's where it does not; false where neither
-	 * says. Render thread, at most once a METRICS_WINDOW, and only while
-	 * the panel is shown. */
+	 * metrics panel (src/core/metrics.c): the API's own figure; false where
+	 * it keeps none. Render thread, at most once a METRICS_WINDOW, and only
+	 * while the panel is shown. */
 	bool (*gpu_memory)(App *a, double *mib);
 
 	/* ---- the overlay ---------------------------------------------------- */
@@ -252,7 +251,7 @@ typedef struct FnlRendererVtbl {
 	bool (*overlay_cover)(App *a, float alpha);
 	/* Let go of the cover and of the buffer a frame was read back into for
 	 * App::snap, once the veil is down (VEIL_NONE): kept, they are some
-	 * 33 MB at 4K for the device's life. Asked after every submit while it
+	 * 33 MB each at 4K for the device's life. Asked after every submit while it
 	 * is, so nothing at all where neither is held; where one is, after
 	 * whatever in flight still reads it. Render thread, outside a
 	 * recording. */
