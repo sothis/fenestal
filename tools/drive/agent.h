@@ -115,6 +115,11 @@ bool laptop_is(const char *name, bool bare);
  * False where it could not be reached or a part did not run. */
 bool laptop_setup(const char *name, bool setup);
 
+/* What a figure from the laptop is read against, a line each on standard
+ * output: the Windows build, every GPU and its driver, the panel's mode, the
+ * power source and plan, the display's scale. Nothing for a Mac. */
+void agent_facts(Agent *a);
+
 /* The cmd.exe line that runs a PowerShell script, encoded (UTF-16LE,
  * base64) so that nothing in it is cmd.exe's to quote. False where it is
  * longer than cmd.exe takes. */

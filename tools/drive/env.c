@@ -121,60 +121,94 @@ static const char *state_dir(char *out, size_t n)
 	return out;
 }
 
-/* The entries of `var`, or else the lines of `file` in the state directory.
- * A bare line is `name user@address [drivers...] [KEY=VALUE...]`; a Windows
- * laptop's is `name [devices...]`; the Mac's is `name`. */
-static int hosts_read(const char *var, const char *file, bool with_dest,
-					  Host *out, int max)
+/* The machines `text` names into `out`. A machine an entry, comma or line
+ * between, and `#` a comment to its line's end. A bare entry is `name
+ * user@address [drivers...] [KEY=VALUE...]`; a Windows laptop's is `name
+ * [devices...]`, or `name:device`; the Mac's is `name`. One named twice is
+ * one machine with the devices of both. */
+static int hosts_parse(const char *text, bool with_dest, Host *out, int max)
 {
-	int         count = 0;
-	const char *val   = getenv(var);
-	char        text[8192] = "";
-	if (!val || !*val) {
-		char path[512];
-		snprintf(path, sizeof path, "%s/%s", state_dir(text, sizeof text),
-				 file);
-		FILE *f = fopen(path, "r");
-		if (!f)
-			return 0;
-		const size_t got = fread(text, 1, sizeof text - 1, f);
-		text[got]        = '\0';
-		fclose(f);
-		val = text;
-	}
-	/* A machine an entry each, comma-separated. */
-	char *copy = strdup(val);
+	char *copy = strdup(text);
 	if (!copy)
 		return 0;
-	char *save = NULL;
-	for (char *ent = strtok_r(copy, ",\n", &save); ent && count < max;
-		 ent = strtok_r(NULL, ",\n", &save)) {
+	/* Comments first: one may have the comma an entry ends at. */
+	for (char *h = copy; (h = strchr(h, '#'));)
+		memset(h, ' ', strcspn(h, "\n"));
+	const char *between = with_dest ? " \t\r" : ": \t\r";
+	int         count   = 0;
+	char       *save    = NULL;
+	for (char *ent = strtok_r(copy, ",\n", &save); ent;
+		 ent       = strtok_r(NULL, ",\n", &save)) {
 		char *words[16];
-		int   n = 0;
-		for (char *w = strtok(ent, " \t\r\n"); w && n < 16;
-			 w = strtok(NULL, " \t\r\n"))
+		char *in = NULL;
+		int   n  = 0;
+		for (char *w = strtok_r(ent, between, &in); w && n < 16;
+			 w       = strtok_r(NULL, between, &in))
 			words[n++] = w;
 		if (n < 1)
 			continue;
-		Host *h = &out[count];
-		memset(h, 0, sizeof *h);
-		snprintf(h->name, sizeof h->name, "%s", words[0]);
+		Host *h = NULL;
+		for (int i = 0; i < count && !h; i++)
+			if (!strcmp(out[i].name, words[0]))
+				h = &out[i];
+		if (!h) {
+			if (count >= max)
+				continue;
+			h = &out[count++];
+			memset(h, 0, sizeof *h);
+			snprintf(h->name, sizeof h->name, "%s", words[0]);
+		}
 		int at = 1;
 		if (with_dest && n > 1) {
-			snprintf(h->dest, sizeof h->dest, "%s", words[1]);
+			if (!h->dest[0])
+				snprintf(h->dest, sizeof h->dest, "%s", words[1]);
 			at = 2;
 		}
 		/* The devices, and the KEY=VALUE words after them: a device is a
 		 * word with no '=' in it. */
 		for (int i = at; i < n && h->ndevice < DEVS_MAX; i++) {
-			if (strchr(words[i], '='))
-				continue;
-			snprintf(h->device[h->ndevice++], sizeof h->device[0], "%s",
-					 words[i]);
+			bool known = strchr(words[i], '=') != NULL;
+			for (int k = 0; k < h->ndevice && !known; k++)
+				known = !strcmp(h->device[k], words[i]);
+			if (!known)
+				snprintf(h->device[h->ndevice++], sizeof h->device[0], "%s",
+						 words[i]);
 		}
-		count++;
 	}
 	free(copy);
+	return count;
+}
+
+/* The entries of `var`, or else the lines of `file` in the state directory.
+ * A laptop the variable names without a device takes the ones the file has
+ * for it, so that FNL_DRIVE_NATIVE=schenker is every round owed to that
+ * machine and not one on whichever GPU the library picks. */
+static int hosts_read(const char *var, const char *file, bool with_dest,
+					  Host *out, int max)
+{
+	char path[512], dir[400], text[8192] = "";
+	snprintf(path, sizeof path, "%s/%s", state_dir(dir, sizeof dir), file);
+	FILE *f = fopen(path, "r");
+	if (f) {
+		const size_t got = fread(text, 1, sizeof text - 1, f);
+		text[got]        = '\0';
+		fclose(f);
+	}
+	const char *val = getenv(var);
+	if (!val || !*val)
+		return hosts_parse(text, with_dest, out, max);
+	const int count = hosts_parse(val, with_dest, out, max);
+	if (!with_dest) {
+		Host      filed[HOSTS_MAX];
+		const int nf = hosts_parse(text, with_dest, filed, HOSTS_MAX);
+		for (int i = 0; i < count; i++)
+			for (int k = 0; k < nf && !out[i].ndevice; k++)
+				if (!strcmp(out[i].name, filed[k].name)) {
+					memcpy(out[i].device, filed[k].device,
+						   sizeof out[i].device);
+					out[i].ndevice = filed[k].ndevice;
+				}
+	}
 	return count;
 }
 
@@ -1534,6 +1568,10 @@ static bool agent_start(Env *e, const char *variant)
 		snprintf(e->skip, sizeof e->skip, "%.255s", why);
 		return false;
 	}
+	/* Once an environment: a sweep starts its program at every rate. */
+	if (!e->facts_said)
+		agent_facts(e->agent);
+	e->facts_said = true;
 	if (!bare_stage_dest(host, variant, e->there, sizeof e->there)) {
 		snprintf(e->skip, sizeof e->skip, "the tree could not be staged");
 		return false;
@@ -1548,7 +1586,8 @@ static bool agent_start(Env *e, const char *variant)
 	const bool checker = !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
 						 !strcmp(variant, "gc");
 	static char er[128], eg[128];
-	const char *envs[10];
+	/* Six of its own, sixteen of the sweep's and the end. */
+	const char *envs[24];
 	int         ne = 0;
 	envs[ne++] = "FNL_MCP=1";
 	snprintf(er, sizeof er, "FNL_RENDERER=%.60s", e->renderer);
@@ -1582,7 +1621,7 @@ static bool agent_start(Env *e, const char *variant)
 	} else {
 		snprintf(prog_there, sizeof prog_there, "%s", e->there);
 	}
-	if (e->penv && ne < 18) {
+	if (e->penv) {
 		static char pstore[16][64];
 		const char *p = e->penv;
 		for (int i = 0; i < 16 && p && *p; i++) {

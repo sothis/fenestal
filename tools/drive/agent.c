@@ -48,6 +48,7 @@ struct Agent {
 	char  said[4096];
 	int   timeout_ms;
 	bool  iso;
+	int   dpi; /* the Windows desktop's, as the agent greeted with it */
 	char  dir[300];
 };
 
@@ -187,11 +188,19 @@ bool agent_ask(Agent *a, char *said, size_t n, const char *fmt, ...)
 
 bool agent_ssh(Agent *a, const char *cmd, Str *out, int *rc)
 {
-	char q[4000], run[4600];
-	shell_quote(q, sizeof q, cmd);
-	snprintf(run, sizeof run, "ssh -o BatchMode=yes -S '%.500s' %.200s %.3800s",
-			 a->ctl, a->host, q);
-	return sh_run(run, out, rc);
+	/* Whole whatever its length: a command cut short is another command. */
+	const size_t qn = 4 * strlen(cmd) + 3;
+	char        *q  = malloc(qn);
+	if (!q)
+		return false;
+	shell_quote(q, qn, cmd);
+	Str run = { 0 };
+	str_addf(&run, "ssh -o BatchMode=yes -S '%.500s' %.200s ", a->ctl, a->host);
+	str_adds(&run, q);
+	free(q);
+	const bool ok = sh_run(run.p, out, rc);
+	str_free(&run);
+	return ok;
 }
 
 static Agent *agent_windows_conn(const char *host, const char *script,
@@ -490,6 +499,8 @@ static Agent *agent_windows_conn(const char *host, const char *script,
 		agent_close(a);
 		return NULL;
 	}
+	if (sscanf(said, "ok dpi %d", &a->dpi) != 1)
+		a->dpi = 0;
 	/* A round that died left its window behind for this one to find. */
 	if (!keep)
 		agent_ask(a, NULL, 0, "kill fenestal-testbed fenestal-dev");
@@ -626,7 +637,7 @@ bool agent_first(char *host, size_t n)
 		const char *p = env;
 		while (*p == ' ' || *p == '\t')
 			p++;
-		const size_t l = strcspn(p, ", \t");
+		const size_t l = strcspn(p, ":, \t");
 		if (l) {
 			snprintf(host, n, "%.*s", (int)l, p);
 			return true;
@@ -1235,6 +1246,20 @@ bool ps_command(const char *script, Str *out)
 	return out->n < 8191;
 }
 
+static void print_lines(Str *o)
+{
+	char *save = NULL;
+	for (char *ln = o->p ? strtok_r(o->p, "\n", &save) : NULL; ln;
+		 ln       = strtok_r(NULL, "\n", &save)) {
+		size_t l = strlen(ln);
+		while (l && (ln[l - 1] == '\r' || ln[l - 1] == ' '))
+			ln[--l] = '\0';
+		if (l)
+			printf("  %s\n", ln);
+	}
+	fflush(stdout);
+}
+
 /* A PowerShell script run there, over a connection of its own, its output
  * printed a line at a time. False where it could not
  * be run; what a script could not do is its own lines' to say. */
@@ -1255,16 +1280,7 @@ static bool laptop_script(const char *host, const char *script)
 		str_adds(&run, "' 2>/dev/null");
 		ok = sh_run(run.p, &o, &rc) && rc == 0;
 	}
-	char *save = NULL;
-	for (char *ln = o.p ? strtok_r(o.p, "\n", &save) : NULL; ln;
-		 ln       = strtok_r(NULL, "\n", &save)) {
-		size_t l = strlen(ln);
-		while (l && (ln[l - 1] == '\r' || ln[l - 1] == ' '))
-			ln[--l] = '\0';
-		if (l)
-			printf("  %s\n", ln);
-	}
-	fflush(stdout);
+	print_lines(&o);
 	str_free(&ps);
 	str_free(&run);
 	str_free(&o);
@@ -1369,8 +1385,10 @@ static const char LAPTOP_SETUP[] =
 	"exit 0\n";
 
 /* Whether `text` -- the variable's entries, or the file's lines -- has the
- * machine, and the devices after its name, ", " between: read as env.c's
- * hosts_read() reads them, so that what is said here is what a round does. */
+ * machine, and the devices after its name, ", " between. An entry is a name
+ * and its devices, by spaces or colons, and one given twice has both's: read
+ * as env.c's hosts_read() reads them, so that what is said here is what a
+ * round does. */
 static bool native_entry(const char *text, const char *name, char *devs,
 						 size_t n)
 {
@@ -1380,15 +1398,17 @@ static bool native_entry(const char *text, const char *name, char *devs,
 	bool  found = false;
 	char *save  = NULL;
 	devs[0]     = '\0';
+	/* Comments first: one may have the comma an entry ends at. */
+	for (char *h = copy; (h = strchr(h, '#'));)
+		memset(h, ' ', strcspn(h, "\n"));
 	for (char *ent = strtok_r(copy, ",\n", &save); ent;
 		 ent       = strtok_r(NULL, ",\n", &save)) {
-		ent[strcspn(ent, "#")] = '\0';
-		char *in               = NULL;
-		char *w                = strtok_r(ent, " \t\r", &in);
+		char *in = NULL;
+		char *w  = strtok_r(ent, ": \t\r", &in);
 		if (!w || strcmp(w, name))
 			continue;
 		found = true;
-		while ((w = strtok_r(NULL, " \t\r", &in))) {
+		while ((w = strtok_r(NULL, ": \t\r", &in))) {
 			const size_t l = strlen(devs);
 			if (l + strlen(w) + 3 < n)
 				snprintf(devs + l, n - l, "%s%s", l ? ", " : "", w);
@@ -1414,13 +1434,34 @@ static bool native_filed(const char *name, char *devs, size_t n)
 }
 
 /* Whether a round drives the machine without being told, and on which of
- * its devices: the variable's list where it is set, or else the file's. */
+ * its devices: the variable's list where it is set, or else the file's. One
+ * the variable gives no devices takes the ones the file has for it. */
 static bool native_listed(const char *name, char *devs, size_t n)
 {
 	const char *env = getenv("FNL_DRIVE_NATIVE");
 	if (!env || !*env)
 		return native_filed(name, devs, n);
-	return native_entry(env, name, devs, n);
+	if (!native_entry(env, name, devs, n))
+		return false;
+	if (!devs[0])
+		(void)native_filed(name, devs, n);
+	return true;
+}
+
+void agent_facts(Agent *a)
+{
+	if (!a->windows)
+		return;
+	Str ps = { 0 }, o = { 0 };
+	int rc = -1;
+	/* A round is not lost for want of them: what answered is said. */
+	if (ps_command(LAPTOP_FACTS, &ps) && agent_ssh(a, ps.p, &o, &rc))
+		print_lines(&o);
+	if (a->dpi)
+		printf("  display at %d%%\n", (a->dpi * 100 + 48) / 96);
+	fflush(stdout);
+	str_free(&ps);
+	str_free(&o);
 }
 
 bool laptop_is(const char *name, bool bare)

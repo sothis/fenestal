@@ -85,6 +85,7 @@ typedef struct Env {
 	const char *pargs;     /* the program's words, space-separated */
 	const char *penv;      /* KEY=VALUE words, space-separated */
 	bool        need_hands;
+	bool        facts_said; /* the machine's facts, once */
 
 	/* A started round. */
 	bool   started;
