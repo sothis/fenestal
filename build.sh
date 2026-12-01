@@ -489,6 +489,36 @@ ensure_bake() {
 # A property of the checkout as the zip is, so the sweep's children skip it
 # on the same variable and the sweep asks once. The same two quiet ways out
 # as dist(), for the same reasons; a violation fails the script.
+# The newest build of a host tool, in any tree of this host's, the top of build
+# and build/host; nothing where that is older than the source named: it is
+# stale, and run as it stands would check, pack or fetch by an old rule.
+newest_tool() {
+    nt=$(ls -t build/*/release/"$1" build/*/gc/"$1" build/*/clang/"$1" \
+             build/*/asan/"$1" build/*/tsan/"$1" build/"$1" \
+             build/host/"$1" 2>/dev/null | head -n 1)
+    [ -n "$nt" ] && [ -x "$nt" ] || return 0
+    if [ -f "tools/$2" ] && [ "tools/$2" -nt "$nt" ]; then
+        return 0
+    fi
+    printf '%s\n' "$nt"
+}
+
+# Where the DXIL compiler is: the one FNL_DXC names, or tools/dxc.c's, which
+# fetches a Linux host's. A Windows host has no asset of that tool's to fetch,
+# so it names its own, and is told so here rather than by a failed link.
+dxc_path() {
+    if [ -n "${FNL_DXC:-}" ]; then
+        printf '%s\n' "$FNL_DXC"
+        return 0
+    fi
+    if host_windows; then
+        echo "build.sh: a Windows build names its own dxc: set FNL_DXC to" >&2
+        echo "          dxc.exe's path (tools/dxc.c fetches a Linux host's)" >&2
+        return 1
+    fi
+    fetchtool dxc --path
+}
+
 layering() {
     if [ "${FNL_NO_DIST:-}" = 1 ]; then
         return 0
@@ -502,12 +532,11 @@ layering() {
     checker() {
         tool="$1"
         shift
-        for b in build/*/release/"$tool" build/*/gc/"$tool" build/"$tool"; do
-            if [ -x "$b" ]; then
-                "$b" "$@"
-                return $?
-            fi
-        done
+        b=$(newest_tool "$tool" "$tool.c")
+        if [ -n "$b" ]; then
+            "$b" "$@"
+            return $?
+        fi
         echo "build.sh: no $tool built: it went unchecked" >&2
         return 0
     }
@@ -548,13 +577,14 @@ fetchtool_sources() {
 fetchtool() {
     ft_name="$1"
     shift
-    for b in build/*/release/"$ft_name" build/*/gc/"$ft_name" \
-             build/"$ft_name" build/host/"$ft_name"; do
-        if [ -x "$b" ]; then
-            "$b" "$@"
-            return $?
-        fi
-    done
+    # The newest of the trees' and the one kept in build/host; one older than
+    # its source has moved on without it, a pin in it above all, and is made
+    # again.
+    b=$(newest_tool "$ft_name" "$ft_name.c")
+    if [ -n "$b" ]; then
+        "$b" "$@"
+        return $?
+    fi
     # None built: made here, as the gather job makes it, where a C compiler
     # is -- the other way to a fetch tool is a script, and there is none.
     ft_src=$(fetchtool_sources "$ft_name") || {
@@ -589,20 +619,16 @@ have_fetchtool() {
 # one line and a build that still succeeded. A *failure* from mkdist fails
 # the script: the manifest has gone stale against the tree.
 have_packer() {
-    for b in build/*/release/mkdist build/*/gc/mkdist build/mkdist; do
-        [ -x "$b" ] && return 0
-    done
-    return 1
+    [ -n "$(newest_tool mkdist mkdist.c)" ]
 }
 
 # The packer a host tree built.
 packer() {
-    for b in build/*/release/mkdist build/*/gc/mkdist build/mkdist; do
-        if [ -x "$b" ]; then
-            "$b" "$@"
-            return $?
-        fi
-    done
+    b=$(newest_tool mkdist mkdist.c)
+    if [ -n "$b" ]; then
+        "$b" "$@"
+        return $?
+    fi
     echo "build.sh: no mkdist built: it went unpacked" >&2
     return 127
 }
@@ -1058,7 +1084,7 @@ win64)
             UCRT=$(cygpath -w "$UCRT")
         fi
         if want_d3d12 "$@"; then
-            DXC=${FNL_DXC:-$(fetchtool dxc --path)}
+            DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
         if ucrt_is_clang; then
@@ -1092,7 +1118,7 @@ win64)
         # and signs; tools/dxc.c fetches the pinned release once, for a
         # set that has the renderer.
         if want_d3d12 "$@"; then
-            DXC=${FNL_DXC:-$(fetchtool dxc --path)}
+            DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
         if ucrt_is_clang; then
@@ -1118,7 +1144,7 @@ win64-msvc)
             exit 1
         fi
         if want_d3d12 "$@"; then
-            DXC=${FNL_DXC:-$(fetchtool dxc --path)}
+            DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
         set -- -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl \
@@ -1141,7 +1167,7 @@ win64-msvc)
         ensure_bake
         HOST_GEN="$BAKE_GEN"
         if want_d3d12 "$@"; then
-            DXC=${FNL_DXC:-$(fetchtool dxc --path)}
+            DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
         set -- -DCMAKE_TOOLCHAIN_FILE=cmake/windows-msvc-x86_64.cmake \

@@ -877,9 +877,19 @@ static char *dest_common(const char *root, const char *name,
 		return NULL;
 	}
 	/* The existing prefix resolved, as realpath would: a link placed
-	 * earlier must not take a later member outside by surprise. */
-	char real[4096];
-	if (realpath(joined, real)) {
+	 * earlier must not take a later member outside by surprise. A path that is
+	 * not there yet is asked of the nearest directory above it that is. */
+	char real[4096], part[4096];
+	snprintf(part, sizeof part, "%s", joined);
+	bool found = realpath(part, real) != NULL;
+	while (!found) {
+		char *slash = strrchr(part, '/');
+		if (!slash || slash == part || strlen(part) <= strlen(root))
+			break;
+		*slash = '\0';
+		found  = realpath(part, real) != NULL;
+	}
+	if (found) {
 		char  cwd[4096];
 		char *rroot = realpath(root, cwd);
 		if (rroot && (strncmp(real, rroot, strlen(rroot)) != 0 ||

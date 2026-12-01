@@ -811,8 +811,10 @@ int main(int argc, char **argv)
 		}
 	}
 
-	for (int i = 0; i < nproblems; i++)
+	for (int i = 0; i < nproblems && i < 2048; i++)
 		fprintf(stderr, "check-abidump: %s\n", problems[i]);
+	if (nproblems > 2048)
+		fprintf(stderr, "check-abidump: and %d more\n", nproblems - 2048);
 	if (nproblems)
 		return 1;
 	printf("abidump agrees: %d structs, %d fields, %d constants named.\n",

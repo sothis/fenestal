@@ -229,9 +229,6 @@ wants a run on a machine, or is a choice.
   block moves, a copy and its first-touch faults land in one measured
   frame, an outlier in the interval's maximum and the 0.1 % low a few
   times a run. Reserved before the measure, from the warm-up's rate. And
-  `bench_json.c`'s `quoted()` copies bytes above 0x7f as they are, so a
-  host name or a label that is not UTF-8 (Windows' ANSI ones), or one a
-  `%.*s` cut inside a character, makes a record that is not UTF-8;
   `bench_panel.c` cuts a value from the left by bytes.
 - **The demos' Direct3D 12 scenes pass 21 root constants** (84 bytes) for
   a block HLSL pads to 96 (`texture2`, `motion2`), where the testbed's is
@@ -242,34 +239,10 @@ wants a run on a machine, or is a choice.
 
 ### The build and its tools
 
-- **build.sh runs whichever copy of a tool the glob finds first.**
-  `checker`, `packer` and `fetchtool` take the first of
-  `build/*/release/<tool>`, then of `build/*/gc/<tool>`, never the tree just
-  built, and `build/host/` is compiled once: an edit to `check-tables.c` or to
-  mkdist's manifest, then `./build.sh linux gc`, runs the stale release binary
-  and passes; a pin moved in `dxc.c` hands CMake the old compiler; and
-  `./build.sh linux asan` on a clean checkout says no checker was built. The
-  tree's own first, and none older than its source.
-- **A Windows host cannot fetch dxc, and is not told so.** `dxc.c` is a Linux
-  host's tool and says a Windows build names its own by `FNL_DXC`; `build.sh`
-  asks `fetchtool dxc` there all the same, which compiles `dxc.c` against a
-  `fetchlib.c` that under `_WIN32` has `fetch_download` alone, and the link
-  fails with nothing said about why. `FNL_DXC` required there and said in one
-  line, or the Windows asset in `dxc.c`.
-- **The fetchers:** `fetchlib.c`'s check that a member stays under the root
-  asks `realpath()` of a path that does not exist yet, which fails, so a member
-  under a link placed earlier is written outside (pinned inputs today); and
-  `freebsd_sysroot.c` writes an empty file for a hard link whose target was not
-  unpacked, and its `ready()` is five markers a fetch that died on the last two
-  packages leaves standing.
-- **The checkers and the packing:** `check-version-map.c`'s `llvm-readelf`
-  fallback is never tried, since `popen()` succeeds with no `readelf`; three
-  checkers' problem lists stop storing at their size and are then printed past
-  it (512 in `check-tables.c` and `check-version-map.c`, 2048 in
-  `check-abidump.c`); `macos_universal.c`'s argument and name lists are written
-  with no test of their sizes (1024, and 64 more than the directory holds); and
-  `.github/stage.sh` skips a library that is missing from a Linux, Windows or
-  FreeBSD tree, where it fails for a program.
+- **`freebsd_sysroot.c` writes an empty file for a hard link whose target was
+  not unpacked** (X11's locale files among them, in the sysroot here), and its
+  `ready()` is five markers a fetch that died on the last two packages leaves
+  standing.
 - **Tools: verifyfont does not ask whether the size's own face has the
   glyph**, so a code point the sans face lacks bakes as its `.notdef` with
   every check passing (none does today but U+FFFD, which is meant to); mkapidoc

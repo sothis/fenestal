@@ -293,6 +293,9 @@ static bool merge_archive(const char *lipo, const char *ar, const char *x86,
 		argv[k++] = (char *)ar;
 		argv[k++] = (char *)"rcs";
 		argv[k++] = tmp_out;
+		if (nm > (int)(sizeof argv / sizeof argv[0]) - 4)
+			die("macos_universal: more members than its list of %d holds",
+				(int)(sizeof argv / sizeof argv[0]) - 4);
 		for (int i = 0; i < nm; i++)
 			argv[k++] = members[i];
 		argv[k] = NULL;
@@ -484,6 +487,10 @@ int main(int argc, char **argv)
 	if (fetch_isdir(snip)) {
 		char   **sn = NULL;
 		const int nsn = listdir(snip, &sn);
+		names = realloc(names, (size_t)(nn + (nsn > 0 ? nsn : 0) + 64) *
+								   sizeof *names);
+		if (!names)
+			die("macos_universal: out of memory");
 		for (int i = 0; i < nsn; i++) {
 			char p[8300];
 			struct stat st;

@@ -503,8 +503,10 @@ int main(int argc, char **argv)
 	}
 	free(app_h);
 
-	for (int i = 0; i < nproblems; i++)
+	for (int i = 0; i < nproblems && i < 512; i++)
 		fprintf(stderr, "check-tables: %s\n", problems[i]);
+	if (nproblems > 512)
+		fprintf(stderr, "check-tables: and %d more\n", nproblems - 512);
 	if (nproblems)
 		return 1;
 	printf("tables agree: %d keys on five backends, every event, button, "

@@ -360,13 +360,21 @@ static int check_so(const char *path, const Node *nodes, int nn,
 					int wildcard, char (*expected)[96], int nexpected,
 					bool has_expected)
 {
-	char cmd[4200];
-	snprintf(cmd, sizeof cmd, "readelf --dyn-syms --wide '%.1000s' "
-							  "2>/dev/null", path);
-	FILE *f = popen(cmd, "r");
-	if (!f) {
-		snprintf(cmd, sizeof cmd, "llvm-readelf --dyn-syms --wide "
-								  "'%.1000s' 2>/dev/null", path);
+	/* Which readelf there is asked first: popen() succeeds with none, the shell
+	 * being what it starts. */
+	static const char *const READELF[] = { "readelf", "llvm-readelf",
+										   "llvm-readelf-21" };
+	const char *tool = NULL;
+	char        cmd[4200];
+	for (size_t i = 0; i < sizeof READELF / sizeof READELF[0] && !tool; i++) {
+		snprintf(cmd, sizeof cmd, "command -v %s >/dev/null 2>&1", READELF[i]);
+		if (system(cmd) == 0)
+			tool = READELF[i];
+	}
+	FILE *f = NULL;
+	if (tool) {
+		snprintf(cmd, sizeof cmd, "%s --dyn-syms --wide '%.1000s' "
+								  "2>/dev/null", tool, path);
 		f = popen(cmd, "r");
 	}
 	if (!f) {
@@ -550,8 +558,10 @@ int main(int argc, char **argv)
 		seen = check_so(so, nodes, nn, wildcard, expected, nexpected,
 						generated != NULL);
 	}
-	for (int i = 0; i < nproblems; i++)
+	for (int i = 0; i < nproblems && i < 512; i++)
 		fprintf(stderr, "check-version-map: %s\n", problems[i]);
+	if (nproblems > 512)
+		fprintf(stderr, "check-version-map: and %d more\n", nproblems - 512);
 	if (nproblems)
 		return 1;
 	if (so)

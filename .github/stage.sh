@@ -180,18 +180,18 @@ fi
 # archive and the DLL's import library are .lib, and named apart from each
 # other (CMakeLists.txt).
 if [ "$TARGET" = win64-msvc ]; then
-    for f in "$TREE"/libfenestal.dll "$TREE"/fenestal.lib \
-             "$TREE"/libfenestal-static.lib; do
-        if [ -e "$f" ]; then
-            cp "$f" "$DIR/lib/"
-        fi
+    # A library a tree lacks is a failed pack, as a program is below.
+    for f in libfenestal.dll fenestal.lib libfenestal-static.lib; do
+        cp "$TREE/$f" "$DIR/lib/"
+    done
+elif [ "$TARGET" = win64 ]; then
+    for f in libfenestal.a libfenestal.dll libfenestal.dll.a; do
+        cp -P "$TREE/$f" "$DIR/lib/"
     done
 else
-    for f in "$TREE"/libfenestal.a "$TREE"/libfenestal.so* \
-             "$TREE"/libfenestal.dll "$TREE"/libfenestal.dll.a; do
-        if [ -e "$f" ]; then
-            cp -P "$f" "$DIR/lib/"
-        fi
+    cp -P "$TREE/libfenestal.a" "$DIR/lib/"
+    for f in "$TREE"/libfenestal.so*; do
+        cp -P "$f" "$DIR/lib/"
     done
 fi
 

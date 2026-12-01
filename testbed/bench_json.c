@@ -78,6 +78,28 @@ static void indent(BenchJson *j)
 		put(j, "  ", 2);
 }
 
+/* How long the UTF-8 sequence at `p` is, or 0 where it is none: a host name in
+ * a Windows code page, or a label a `%.*s` cut inside a character. */
+static size_t utf8_len(const unsigned char *p)
+{
+	size_t n = 0;
+	if (p[0] < 0x80)
+		n = 1;
+	else if (p[0] >= 0xc2 && p[0] < 0xe0)
+		n = 2;
+	else if (p[0] >= 0xe0 && p[0] < 0xf0)
+		n = 3;
+	else if (p[0] >= 0xf0 && p[0] < 0xf5)
+		n = 4;
+	for (size_t i = 1; i < n; i++)
+		if ((p[i] & 0xc0) != 0x80)
+			return 0;
+	if ((p[0] == 0xe0 && p[1] < 0xa0) || (p[0] == 0xed && p[1] >= 0xa0) ||
+		(p[0] == 0xf0 && p[1] < 0x90) || (p[0] == 0xf4 && p[1] >= 0x90))
+		return 0;
+	return n;
+}
+
 static void quoted(BenchJson *j, const char *s)
 {
 	put(j, "\"", 1);
@@ -94,7 +116,13 @@ static void quoted(BenchJson *j, const char *s)
 		} else if (*p < 0x20) {
 			putf(j, "\\u%04x", *p);
 		} else {
-			put(j, (const char *)p, 1);
+			const size_t n = utf8_len(p);
+			if (n == 0) {
+				put(j, "\xef\xbf\xbd", 3);
+				continue;
+			}
+			put(j, (const char *)p, n);
+			p += n - 1;
 		}
 	}
 	put(j, "\"", 1);
