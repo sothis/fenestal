@@ -628,7 +628,7 @@ finding not on it is new.
   public domain.` in its place. Documentation (`docs/`, the Markdown) is CC
   BY 4.0 by directory and carries no tag. A file holding material this
   project did not write adds an `SPDX-FileComment` naming whose it is
-  (`keysym_table.h`, from `mkkeysyms.py`), and the material gets a section
+  (`keysym_table.h`, from `mkkeysyms.c`), and the material gets a section
   in `THIRD_PARTY_NOTICES.md`. `mkdist` puts the licence lines back
   into every file it strips.
 - The tree is **warning-clean** under the shared set in `CMakeLists.txt`
@@ -805,7 +805,7 @@ finding not on it is new.
   block on another program's descriptor: Wayland's `clip_write()` is
   non-blocking with a bounded wait.
 - **Layout rules are pinned by `tools/verifykeymap.c`**, run in every native
-  build. A change to `keymap.c` or to what `tools/mkkeysyms.py` emits wants a
+  build. A change to `keymap.c` or to what `tools/mkkeysyms.c` emits wants a
   case there; a keysym *name* missing from the table reads as an empty level
   on Wayland, which is how the keypad once typed nothing.
 - **`-fanalyzer` loses a heap pointer stored through a `void *` callback
@@ -910,7 +910,7 @@ Includes are paths from `src/`: `#include "core/app.h"`.
 ## Generated files — never edit
 
 One generated file is tracked: `src/backend/keysym_table.h`, made by
-`tools/mkkeysyms.py` from X11's `keysymdef.h` and run by hand. Regenerate it;
+`tools/mkkeysyms.c` from X11's `keysymdef.h` and run by hand. Regenerate it;
 `keysym_notice.txt` beside it is the notice it travels under.
 
 Everything in `build/<target>/<variant>/generated/` is generated and untracked:

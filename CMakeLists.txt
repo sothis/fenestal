@@ -1605,13 +1605,13 @@ embed_shader(mlaa.frag mlaa_frag_spv)
 embed_shader(taau.frag taau_frag_spv)
 
 # ---- The checkout's own checks ----------------------------------------------
-# The layering, the tables, the API reference and the source zips no
-# compiler compares (tools/check-layering.c, tools/check-tables.c,
-# tools/check-abidump.c, tools/check-version-map.c, tools/mkapidoc.c,
-# tools/mkdist.c), built for the host that runs them: build.sh runs them
-# after a build that succeeds, from build/<tree>/<variant>/, where three
-# levels up is the tree's top. A cross tree builds no host tool, and a
-# Windows host falls back to the scripts.
+# The layering, the tables, the API reference, the source zips and the
+# keysym table no compiler compares (tools/check-layering.c,
+# tools/check-tables.c, tools/check-abidump.c, tools/check-version-map.c,
+# tools/mkapidoc.c, tools/mkdist.c, tools/mkkeysyms.c), built for the host
+# that runs them: build.sh runs them after a build that succeeds, from
+# build/<tree>/<variant>/, where three levels up is the tree's top. A cross
+# tree builds no host tool, and a Windows host falls back to the scripts.
 if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
     foreach(_t layering tables abidump)
         add_executable(check_${_t} tools/check-${_t}.c)
@@ -1629,6 +1629,10 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
                            ${FNL_PREFIX_MAP})
     add_executable(mkapidoc tools/mkapidoc.c)
     target_compile_options(mkapidoc PRIVATE ${FNL_WARNINGS}
+                           ${FNL_PREFIX_MAP})
+    # Run by hand, a few times a decade, to regenerate the tracked table.
+    add_executable(mkkeysyms tools/mkkeysyms.c)
+    target_compile_options(mkkeysyms PRIVATE ${FNL_WARNINGS}
                            ${FNL_PREFIX_MAP})
     # The packs are zlib's deflate, fed as zipfile feeds it; a host without
     # the headers keeps the script's.

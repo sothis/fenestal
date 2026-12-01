@@ -1948,7 +1948,7 @@ tools/mkdist.c        the source distribution: the build, docs/ and tools/
                       fenestal-commented.zip, the same with them;
                       --worktree (`./build.sh dist`) packs the working
                       tree as it stands, untracked files included
-tools/mkkeysyms.py    regenerates src/backend/keysym_table.h from X11's
+tools/mkkeysyms.c     regenerates src/backend/keysym_table.h from X11's
                       keysymdef.h; run by hand, a few times a decade
 shaders/       Shader sources the library owns: the three overlay pipelines, the
                covering triangle, the fetch and the MLAA filter
@@ -3672,7 +3672,7 @@ three:
   what the number alone cannot answer: Latin-1 and Unicode keysyms are
   numbered as themselves, and the function block, where every Shift and arrow
   lives, prints nothing outside the keypad and is answered without looking —
-  `tools/mkkeysyms.py` refuses to make a table those shortcuts are untrue of.
+  `tools/mkkeysyms.c` refuses to make a table those shortcuts are untrue of.
   The *names* are wanted only where a keymap arrives as text, so only
   `src/backend/keymap_xkb.c` includes them and an X11 build carries none:
   one pooled string, and rows of two 16-bit fields, an offset into it and
@@ -3727,7 +3727,7 @@ read with `fnl_compose_text()`, and ends as ordinary `FNL_EVENT_TEXT`.
   is held in a `KeyCompose` and joined to the letter that follows; a space, or
   the accent again, types the accent itself; a letter it does not go on
   arrives bare. The table is generated from Unicode's canonical
-  compositions by `tools/mkkeysyms.py` — not from a Compose file, which is a
+  compositions by `tools/mkkeysyms.c` — not from a Compose file, which is a
   list per locale with no derivation. This is all of composing on X11 and
   KMS, and on Wayland it is the fallback for a compositor with no input method.
   `FNL_NO_INPUT_METHOD=1` in the environment makes any compositor one of
@@ -9890,7 +9890,7 @@ the thinkpad (`de`, lavapipe) at the first run, and on `black` (`de`,
 RADV and radeonsi) in four console rounds.
 
 `ISO_Level3_Shift` prints nothing, so the keysym name table
-(`tools/mkkeysyms.py`) had left it out, and `keymap_xkb.c` read right Alt
+(`tools/mkkeysyms.c`) had left it out, and `keymap_xkb.c` read right Alt
 as an empty key: AltGr was Alt, a shortcut, and typed nothing. The table
 keeps the name now and `verifykeymap` holds the symbols files' spelling
 of the key (`level3(ralt_switch)`) to it. `verifykeymap` also writes a
