@@ -1274,6 +1274,22 @@ static void section_output(Port *p, const char *backend)
 			sleep_s(0.05);
 	}
 	check("the window moves to another output", moved, other);
+	/* A monitor that leaves the bus as it wakes sends the window back for a
+	 * moment, and the library takes it there again: the move is one that has
+	 * held. */
+	const double hold_end = now_s() + 15.0 * patience();
+	double       since    = -1.0;
+	bool         held     = false;
+	while (now_s() < hold_end && !held) {
+		if (!output_is(other))
+			since = -1.0;
+		else if (since < 0.0)
+			since = now_s();
+		else
+			held = now_s() - since >= 2.0;
+		sleep_s(0.05);
+	}
+	check("and stays there", held, other);
 	check("and draws there", until(drawn_is, NULL, 10.0), "");
 	check("and a frame reads back from it",
 		  ask(p, "capture", "{\"max_width\":200}") && p->image.n > 0, "");

@@ -3992,9 +3992,19 @@ static void kms_set_output(App *a, const char *name)
 	const uint32_t gone    = fnl_atomic_load_u32(&p->host->outputs_gone);
 	const uint32_t held    = held_by_others(a, p->out_cur);
 	for (int o = 0; o < count; o++) {
-		if (strcmp(p->host->outputs[o].name, name) != 0 || o == p->out_cur ||
-			((gone >> o) & 1u))
+		if (strcmp(p->host->outputs[o].name, name) != 0 || ((gone >> o) & 1u))
 			continue;
+		/* The output it is on is asked for: a move of its own that is owed
+		 * is not wanted any longer. */
+		if (o == p->out_cur) {
+			if (p->host->away_owed_app == a) {
+				fnl_log(FNL_LOG_INFO, "KMS: the window stays on %s",
+						p->host->outputs[o].name);
+				p->host->away_owed     = -1;
+				p->host->away_owed_app = NULL;
+			}
+			return;
+		}
 		if ((held >> o) & 1u) {
 			fnl_log(FNL_LOG_INFO,
 					"KMS: %s is another window's; the window stays on %s",

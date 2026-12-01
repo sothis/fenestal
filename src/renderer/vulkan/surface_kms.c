@@ -380,6 +380,20 @@ static FnlResult display_fns(App *a, DisplayFns *d)
 	return FNL_OK;
 }
 
+/* A selection tried that did not work: said once by the pump
+ * (sel_refused_seen()), which knows whether the monitor had left, and here with
+ * the reason at the level of a fact. The last one that showed is no trial, and
+ * its failure is an error as any other. */
+static FnlResult trial_fail(App *a, int which, FnlResult code, const char *why)
+{
+	const struct BackendState *p = a->backend_state;
+	if (which == (int)fnl_atomic_load_u32(&p->sel_good))
+		return fnl_fail(code, "%s", why);
+	const FnlResult rc = fnl_fail_quiet(code, "%s", why);
+	fnl_log(FNL_LOG_INFO, "%s", why);
+	return rc;
+}
+
 /* The mode a selection names, as Vulkan lists it on the display held: the
  * same size, and of those the refresh nearest. The backend publishes that
  * size, and a surface of another would be a window that is not the size it
@@ -394,9 +408,12 @@ static FnlResult pick_mode(App *a, const DisplayFns *d, int which,
 	uint32_t n = 0;
 	VK_TRY(d->modes(VK(a)->surface_phys, VK(a)->vk_display, &n, NULL));
 	VkDisplayModePropertiesKHR *modes = n ? calloc(n, sizeof *modes) : NULL;
-	if (!modes)
-		return fnl_fail(FNL_ERR_NO_DISPLAY, "%s lists no modes to Vulkan",
-						kms_name(p, which));
+	char why[128];
+	if (!modes) {
+		snprintf(why, sizeof why, "%s lists no modes to Vulkan",
+				 kms_name(p, which));
+		return trial_fail(a, which, FNL_ERR_NO_DISPLAY, why);
+	}
 	FnlResult rc = VKR(d->modes(VK(a)->surface_phys, VK(a)->vk_display, &n,
 								modes));
 	int best = -1;
@@ -414,9 +431,11 @@ static FnlResult pick_mode(App *a, const DisplayFns *d, int which,
 			best_off = off;
 		}
 	}
-	if (rc == FNL_OK && best < 0)
-		rc = fnl_fail(FNL_ERR_NO_DISPLAY, "Vulkan lists no %dx%d mode for %s",
-					  want_w, want_h, kms_name(p, which));
+	if (rc == FNL_OK && best < 0) {
+		snprintf(why, sizeof why, "Vulkan lists no %dx%d mode for %s", want_w,
+				 want_h, kms_name(p, which));
+		rc = trial_fail(a, which, FNL_ERR_NO_DISPLAY, why);
+	}
 	if (rc == FNL_OK)
 		*out = modes[best].displayMode;
 	free(modes);
@@ -424,8 +443,8 @@ static FnlResult pick_mode(App *a, const DisplayFns *d, int which,
 }
 
 /* A plane that can show this display and is not showing another. */
-static FnlResult pick_plane(App *a, const DisplayFns *d, uint32_t *plane,
-							uint32_t *stack)
+static FnlResult pick_plane(App *a, const DisplayFns *d, int which,
+							uint32_t *plane, uint32_t *stack)
 {
 	uint32_t n = 0;
 	VK_TRY(d->planes(VK(a)->surface_phys, &n, NULL));
@@ -457,10 +476,12 @@ static FnlResult pick_plane(App *a, const DisplayFns *d, uint32_t *plane,
 		free(ds);
 	}
 	free(props);
-	if (rc == FNL_OK && !found)
-		rc = fnl_fail(
-			FNL_ERR_NO_DISPLAY, "no display plane can show %s",
-			app_backend_host(a)->outputs[a->backend_state->disp_out].name);
+	if (rc == FNL_OK && !found) {
+		char why[128];
+		snprintf(why, sizeof why, "no display plane can show %s",
+				 app_backend_host(a)->outputs[a->backend_state->disp_out].name);
+		rc = trial_fail(a, which, FNL_ERR_NO_DISPLAY, why);
+	}
 	return rc;
 }
 
@@ -598,7 +619,7 @@ static FnlResult create_surface(App *a)
 		show != (int)fnl_atomic_load_u32(&p->sel_good);
 	if (left >= 0 && left != p->disp_out)
 		kms_output_off(a, left, show, false);
-	FNL_TRY(pick_plane(a, &d, &plane, &stack));
+	FNL_TRY(pick_plane(a, &d, show, &plane, &stack));
 
 	VkDisplayPlaneCapabilitiesKHR caps;
 	VK_TRY(d.plane_caps(VK(a)->surface_phys, mode, plane, &caps));

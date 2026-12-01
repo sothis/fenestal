@@ -554,10 +554,12 @@ do not make yet.
   out.
 - **A ranking with a direct entry that has no figure** (2026-12-01, not run):
   the measured entries come first and the window goes to one.
-- **KMS: a move to a monitor that drops off the bus as it wakes** (2026-12-01):
-  waited out since (`output_dropped()`, DESIGN *KMS: no window server*) and not
-  run: `kms-vulkan-bare@black`, whose second move to HDMI-A-1 met it in three
-  rounds of four, and the fault site `kms-output-dropped` with two outputs.
+- **KMS: a move to a monitor that drops off the bus as it wakes, landing**
+  (2026-12-01): `kms-vulkan-bare@black`'s second move to HDMI-A-1 met the drop
+  in three rounds of three and the window waited for it (`output_dropped()`),
+  with no warning; that it then lands there is not seen, since the round moved
+  on. `round` now asks that the move holds, and the fault site
+  `kms-output-dropped` lands it, with its best mode, in an asan tree.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on
   Vulkan (2026-12-01, not run): the history starts again (`frame_skip()`), and
   a swapchain made without the scaling chain leaves `present_scale` alone
