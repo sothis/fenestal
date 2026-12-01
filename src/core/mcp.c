@@ -200,14 +200,14 @@ static void sock_down(void) {}
 
 #endif
 
-/* Whether the peer has hung up: a byte peeked at, or none, on the socket
- * that is not blocking. For a request whose work is wasted on a client that
- * is gone. */
+/* Whether the peer has hung up. For a request whose work is wasted on a
+ * client that is gone. Asked of the side written to: a client that has only
+ * finished asking -- the bridge at its input's end shuts its writing half
+ * and still reads -- reads as end of input here, and is owed its answer. */
 static bool sock_gone(Sock s)
 {
-	char c;
-	const long r = (long)recv(s, &c, 1, MSG_PEEK);
-	return r == 0 || (r < 0 && !sock_again(sock_err()));
+	struct pollfd pf = { .fd = s, .events = POLLOUT };
+	return sock_poll(&pf, 1, 0) > 0 && (pf.revents & (POLLHUP | POLLERR));
 }
 
 /* Where FNL_MCP=1 puts the socket: a directory of the user's alone where
@@ -1052,7 +1052,18 @@ static const char *submit(Mcp *m, const In *in, int n, const char *text)
 			break;
 		(void)fnl_cond_wait_for(&m->cond, &m->lock, left);
 	}
-	const bool taken = m->in_done != gen;
+	bool taken = m->in_done != gen;
+	/* Not taken is withdrawn: an error is then input the window never saw,
+	 * which is what every caller takes it to mean -- nothing is recorded as
+	 * held for it, and the client may send it again. A batch the pump has
+	 * copied out is the pump's, and is waited for: it is being delivered. */
+	if (!taken && m->in_n) {
+		m->in_n = 0;
+	} else if (!taken) {
+		while (m->in_done == gen && !stopping(m))
+			(void)fnl_cond_wait_for(&m->cond, &m->lock, 0.05);
+		taken = m->in_done != gen;
+	}
 	fnl_mutex_unlock(&m->lock);
 	return taken ? NULL
 				 : "the window's thread did not take the input within 2 s: "
@@ -1514,6 +1525,11 @@ static bool tool_text(Mcp *m, const char *args, Sb *c)
 		uint32_t cp;
 		bool ok;
 		p = utf8_decode(p, &cp, &ok);
+		/* What app_text() drops -- a sequence that is not UTF-8, the C1
+		 * controls -- is refused here, or it would be counted as typed. */
+		if (!ok || (cp >= 0x7f && cp < 0xa0))
+			return say(c, "text: UTF-8 with no control characters (Enter, "
+						  "Tab and Backspace are keys)");
 		total++;
 	}
 	for (const char *p = text; *p;) {
@@ -1547,6 +1563,24 @@ static bool tool_text(Mcp *m, const char *args, Sb *c)
 		typed += cps;
 	}
 	return note(c, "typed %zu characters", typed);
+}
+
+/* A drag given up part way: the button and the modifiers that went down
+ * with it, let go in one batch at (x, y). Untracked where the batch was
+ * delivered; left tracked where it was not. */
+static void drag_let_go(Mcp *m, int button, double x, double y,
+						const FnlKey *mods, int nm)
+{
+	In in[MCP_IN_MAX];
+	int n   = 0;
+	in[n++] = (In){ .kind = IN_BUTTON, .code = button, .x = x, .y = y };
+	for (int i = nm - 1; i >= 0; i--)
+		in[n++] = (In){ .kind = IN_KEY, .code = (int)mods[i] };
+	if (submit(m, in, n, NULL))
+		return;
+	m->button_held &= ~(1u << (unsigned)button);
+	for (int i = 0; i < nm; i++)
+		held_set(m, mods[i], false);
 }
 
 /* ---- the pointer --------------------------------------------------------- */
@@ -1648,22 +1682,23 @@ static bool tool_pointer(Mcp *m, const char *args, Sb *c)
 		if ((err = submit(m, in, n, NULL)))
 			return say(c, "%s", err);
 		m->button_held |= 1u << (unsigned)b;
+		/* Its modifiers are down from here to the release, and tracked
+		 * as a key call's are, so a client that goes mid-drag leaves
+		 * none of them held (release_all()). */
+		for (int i = 0; i < nm; i++)
+			held_set(m, mods[i], true);
 		pause_s(m, 0.05);
 		for (int i = 1; i <= steps && !stopping(m); i++) {
 			const In mv = { .kind = IN_MOTION,
 							.x = x + (tx - x) * i / steps,
 							.y = y + (ty - y) * i / steps };
 			if ((err = submit(m, &mv, 1, NULL))) {
-				/* The press was delivered: let go of it before the error
-				 * goes back, or the program holds it while the client
-				 * stays connected. One that could not be let go is left
-				 * tracked, for release_all() when the client goes. */
-				const In up = { .kind = IN_BUTTON,
-								.code = (int)b,
-								.x = x,
-								.y = y };
-				if (!submit(m, &up, 1, NULL))
-					m->button_held &= ~(1u << (unsigned)b);
+				/* The press was delivered: let go of it, and of the
+				 * modifiers it went down with, before the error goes
+				 * back, or the program holds them while the client stays
+				 * connected. What could not be let go is left tracked,
+				 * for release_all() when the client goes. */
+				drag_let_go(m, (int)b, x, y, mods, nm);
 				return say(c, "%s", err);
 			}
 			pause_s(m, 0.017);
@@ -1674,13 +1709,12 @@ static bool tool_pointer(Mcp *m, const char *args, Sb *c)
 			in[n++] = (In){ .kind = IN_KEY, .code = (int)mods[i] };
 		if ((err = submit(m, in, n, NULL))) {
 			/* As above: the press went, the release did not. */
-			const In up = { .kind = IN_BUTTON, .code = (int)b, .x = tx,
-							.y = ty };
-			if (!submit(m, &up, 1, NULL))
-				m->button_held &= ~(1u << (unsigned)b);
+			drag_let_go(m, (int)b, tx, ty, mods, nm);
 			return say(c, "%s", err);
 		}
 		m->button_held &= ~(1u << (unsigned)b);
+		for (int i = 0; i < nm; i++)
+			held_set(m, mods[i], false);
 		m->press_s = now_seconds();
 		m->ptr_x = tx;
 		m->ptr_y = ty;
@@ -1829,7 +1863,7 @@ static bool tool_capture(Mcp *m, const char *args, Sb *c)
  * the CPU share of one core since the last ask (tenths of a percent, -1
  * where the system will not say or on the first ask, which has nothing to
  * measure from), its resident memory in MiB, and the frames it has drawn
- * in that time. `pace.py` reads these out of /proc today; this is the same
+ * in that time. `pace_sweep.c` reads these out of /proc today; this is the same
  * two without a second program's /proc to reach. */
 static bool tool_process(Mcp *m, const char *args, Sb *c)
 {
@@ -1937,10 +1971,9 @@ static bool tool_controls(Mcp *m, const char *args, Sb *c)
 
 /* The knobs a caller has, acted on as the titlebar acts on them: asked for,
  * and what came of it is in `state` a frame or two on. */
-static bool tool_window(Mcp *m, const char *args, Sb *c)
+static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 {
 	App *a = m->app;
-	Sb done = { 0 };
 	bool bv;
 	const char *v;
 	char buf[TITLE_MAX];
@@ -1949,20 +1982,20 @@ static bool tool_window(Mcp *m, const char *args, Sb *c)
 		if (!json_bool(v, &bv))
 			return say(c, "fullscreen: true or false");
 		fnl_set_fullscreen(a, bv);
-		sb_s(&done, " fullscreen");
+		sb_s(done, " fullscreen");
 	}
 	if ((v = json_get(args, "maximized"))) {
 		if (!json_bool(v, &bv))
 			return say(c, "maximized: true or false");
 		fnl_set_maximized(a, bv);
-		sb_s(&done, " maximized");
+		sb_s(done, " maximized");
 	}
 	if ((v = json_get(args, "minimize"))) {
 		if (!json_bool(v, &bv))
 			return say(c, "minimize: true");
 		if (bv)
 			fnl_minimize(a);
-		sb_s(&done, " minimize");
+		sb_s(done, " minimize");
 	}
 	if ((v = json_get(args, "antialias"))) {
 		int k = -1;
@@ -1974,32 +2007,32 @@ static bool tool_window(Mcp *m, const char *args, Sb *c)
 		if (k < 0)
 			return say(c, "antialias '%s': none, fsaa, mlaa or taau", buf);
 		fnl_set_antialias(a, (FnlAntialias)k);
-		sb_s(&done, " antialias");
+		sb_s(done, " antialias");
 	}
 	if ((v = json_get(args, "title"))) {
 		if (!json_str(v, buf, sizeof buf))
 			return say(c, "title: a string of fewer than %d bytes",
 					   (int)sizeof buf);
 		fnl_set_title(a, buf);
-		sb_s(&done, " title");
+		sb_s(done, " title");
 	}
 	if ((v = json_get(args, "vsync"))) {
 		if (!json_bool(v, &bv))
 			return say(c, "vsync: true or false");
 		fnl_set_vsync(a, bv);
-		sb_s(&done, " vsync");
+		sb_s(done, " vsync");
 	}
 	if ((v = json_get(args, "metrics_panel"))) {
 		if (!json_bool(v, &bv))
 			return say(c, "metrics_panel: true or false");
 		fnl_set_metrics_panel(a, bv);
-		sb_s(&done, " metrics_panel");
+		sb_s(done, " metrics_panel");
 	}
 	if ((v = json_get(args, "text_input"))) {
 		if (!json_bool(v, &bv))
 			return say(c, "text_input: true or false");
 		fnl_set_text_input(a, bv);
-		sb_s(&done, " text_input");
+		sb_s(done, " text_input");
 	}
 	if ((v = json_get(args, "gpu"))) {
 		double d;
@@ -2022,13 +2055,13 @@ static bool tool_window(Mcp *m, const char *args, Sb *c)
 			return say(c, "gpu: an index into state's gpus, or part of a "
 						  "name");
 		fnl_request_gpu(a, k);
-		sb_s(&done, " gpu");
+		sb_s(done, " gpu");
 	}
 	if ((v = json_get(args, "output"))) {
 		if (!json_str(v, buf, sizeof buf))
 			return say(c, "output: a name from state's outputs");
 		fnl_request_output(a, buf);
-		sb_s(&done, " output");
+		sb_s(done, " output");
 	}
 	if ((v = json_get(args, "mode"))) {
 		int w = 0, h = 0;
@@ -2048,7 +2081,7 @@ static bool tool_window(Mcp *m, const char *args, Sb *c)
 		if (!pick.refresh_mhz)
 			return say(c, "mode: no %dx%d in state's modes", w, h);
 		fnl_request_mode(a, &pick);
-		sb_s(&done, " mode");
+		sb_s(done, " mode");
 	}
 	if ((v = json_get(args, "size"))) {
 		int w = 0, h = 0;
@@ -2056,24 +2089,24 @@ static bool tool_window(Mcp *m, const char *args, Sb *c)
 			!w || !h)
 			return say(c, "size: {w, h} in window points");
 		fnl_request_size_pt(a, w, h);
-		sb_s(&done, " size");
+		sb_s(done, " size");
 	}
 	if ((v = json_get(args, "release_pointer"))) {
 		if (!json_bool(v, &bv))
 			return say(c, "release_pointer: true");
 		if (bv)
 			fnl_release_pointer(a);
-		sb_s(&done, " release_pointer");
+		sb_s(done, " release_pointer");
 	}
 	if ((v = json_get(args, "close"))) {
 		if (!json_bool(v, &bv))
 			return say(c, "close: true");
 		if (bv)
 			fnl_quit(a);
-		sb_s(&done, " close");
+		sb_s(done, " close");
 	}
-	const bool none = !done.n;
-	const bool ok   = !done.bad;
+	const bool none = !done->n;
+	const bool ok   = !done->bad;
 	bool bad = true;
 	if (none)
 		say(c, "window: none of fullscreen, maximized, minimize, antialias, "
@@ -2082,7 +2115,16 @@ static bool tool_window(Mcp *m, const char *args, Sb *c)
 	else if (!ok)
 		say(c, "out of memory");
 	else
-		bad = note(c, "requested:%s; state has what came of it", done.p);
+		bad = note(c, "requested:%s; state has what came of it", done->p);
+	return bad;
+}
+
+/* The words of what was asked are freed on every way out of it, a refusal
+ * part way through included. */
+static bool tool_window(Mcp *m, const char *args, Sb *c)
+{
+	Sb done        = { 0 };
+	const bool bad = window_asked(m, args, c, &done);
 	free(done.p);
 	return bad;
 }
@@ -2244,6 +2286,11 @@ static bool send_all(Mcp *m, Sock fd, const char *p, size_t n)
 	 * window's close ended, with the line that did it -- for a second, and
 	 * no longer: the teardown waits on this thread. */
 	double grace = 0.0;
+	/* And one that stopped reading is a client lost, after as long as an
+	 * idle one is given (MCP_IDLE_S): the wait for a turn is session()'s,
+	 * and a write that waited for ever here would hold the port, and what
+	 * the client left pressed, for the window's life. */
+	double moved = now_seconds();
 	while (n) {
 		if (stopping(m)) {
 			if (grace == 0.0)
@@ -2251,6 +2298,8 @@ static bool send_all(Mcp *m, Sock fd, const char *p, size_t n)
 			if (now_seconds() > grace)
 				return false;
 		}
+		if (now_seconds() - moved > MCP_IDLE_S)
+			return false;
 		struct pollfd pf = { .fd = fd, .events = POLLOUT };
 		const int r = sock_poll(&pf, 1, 50);
 		if (r < 0 && !sock_again(sock_err()))
@@ -2265,6 +2314,7 @@ static bool send_all(Mcp *m, Sock fd, const char *p, size_t n)
 		}
 		p += w;
 		n -= (size_t)w;
+		moved = now_seconds();
 	}
 	return true;
 }
@@ -2356,12 +2406,20 @@ static void tools_call(Mcp *m, Sb *o, const char *params)
 		if (strcmp(name, TOOLS[i].name) != 0)
 			continue;
 		Sb c = { 0 };
-		const bool bad = TOOLS[i].fn(m, args, &c);
+		bool bad = TOOLS[i].fn(m, args, &c);
+		/* Content that ran out of memory is a prefix and not a value --
+		 * an image whose data never got its closing quote -- so it is
+		 * dropped whole and said, rather than spliced in. */
+		if (c.bad) {
+			c.n   = 0;
+			c.bad = false;
+			text_item(&c, "out of memory");
+			bad = true;
+		}
 		sb_s(o, ",\"result\":{\"content\":[");
-		if (c.p)
+		if (c.p && !c.bad)
 			sb_put(o, c.p, c.n);
-		sb_s(o, bad || c.bad ? "],\"isError\":true}}"
-							 : "],\"isError\":false}}");
+		sb_s(o, bad ? "],\"isError\":true}}" : "],\"isError\":false}}");
 		free(c.p);
 		return;
 	}
@@ -2479,6 +2537,8 @@ static bool handle(Mcp *m, Sock fd, char *line)
 					sb_s(&o, ",");
 				sb_put(&o, one.p, one.n);
 			}
+			/* An element cut short cuts the batch: it is no value. */
+			o.bad |= one.bad;
 			free(one.p);
 			*e = sv;
 			q  = e;
@@ -2548,8 +2608,10 @@ static void session(Mcp *m, Sock fd, char *line)
 						now_seconds() - last);
 				break;
 			}
-			/* Somebody waiting is no reason to spin on it. */
-			pause_s(m, 0.05);
+			/* Somebody waiting is no reason to spin on it, nor to make
+			 * the client served wait: its bytes end this, where a pause
+			 * on the port's condition would sit out its whole length. */
+			(void)sock_poll(pf, 1, 50);
 			continue;
 		}
 		const long got = sock_recv(fd, line + n, MCP_LINE_MAX - n);
@@ -2611,11 +2673,20 @@ static void *serve(void *arg)
 	}
 	while (!stopping(m)) {
 		struct pollfd pf = { .fd = m->listen_fd, .events = POLLIN };
-		if (sock_poll(&pf, 1, MCP_POLL_MS) <= 0)
+		const int pr = sock_poll(&pf, 1, MCP_POLL_MS);
+		/* A poll or an accept that fails -- no descriptor to be had -- leaves
+		 * the connection pending and the next poll answering at once: a
+		 * pause, or the thread spins until one frees. */
+		if (pr < 0 && !sock_again(sock_err()))
+			pause_s(m, 0.05);
+		if (pr <= 0)
 			continue;
 		const Sock fd = accept(m->listen_fd, NULL, NULL);
-		if (fd == SOCK_NONE)
+		if (fd == SOCK_NONE) {
+			if (!sock_again(sock_err()))
+				pause_s(m, 0.05);
 			continue;
+		}
 		/* Not blocking: a client that stops reading would otherwise hold
 		 * a write, and the window's teardown waits on this thread. */
 		sock_flags(fd);

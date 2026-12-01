@@ -69,6 +69,9 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 					fnl_image_destroy(s->img);
 					s->img = NULL;
 				}
+				/* Not wanted again, or the test below makes it anew in
+				 * this same call. */
+				s->want = false;
 				fnl_quit(app);
 			}
 			else if (ev.key.key == FNL_KEY_I)

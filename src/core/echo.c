@@ -250,8 +250,10 @@ static void echo(const App *app, const char *fmt, ...)
 		fwrite(line, 1, n, stderr);
 		fflush(stderr);
 	}
-	/* The same line to the MCP port, which is the same reader inside. */
-	if (app->mcp)
+	/* The same line to the MCP port, which is the same reader inside --
+	 * where a client is attached: a ring nobody reads is cleared at the
+	 * next connect, and each line into it is a lock, a copy and a signal. */
+	if (mcp_attached(app))
 		mcp_event_line(app, line, n);
 }
 
