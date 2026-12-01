@@ -421,9 +421,11 @@ static uint32_t connector_crtc(int fd, KmsOutput *o)
 		return 0;
 	const uint32_t ncrtc =
 		r.count_crtcs < KMS_MAX_CRTCS ? r.count_crtcs : KMS_MAX_CRTCS;
-	const uint32_t nenc = c.count_encoders < KMS_MAX_ENCODERS
-							  ? c.count_encoders
-							  : KMS_MAX_ENCODERS;
+	/* All of the list or none of it: the kernel copies the encoders only
+	 * where the room given holds every one, and writes the real count back
+	 * either way. More than the room is none read, not the first few. */
+	const uint32_t nenc =
+		c.count_encoders <= KMS_MAX_ENCODERS ? c.count_encoders : 0;
 	for (uint32_t i = 0; i < nenc; i++) {
 		struct drm_mode_get_encoder e = { .encoder_id = enc[i] };
 		if (drm_ioctl(fd, DRM_IOCTL_MODE_GETENCODER, &e) < 0)
@@ -450,9 +452,11 @@ static uint32_t connector_possible_crtcs(int fd, const KmsOutput *o)
 	};
 	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) < 0)
 		return 0;
-	const uint32_t nenc = c.count_encoders < KMS_MAX_ENCODERS
-							  ? c.count_encoders
-							  : KMS_MAX_ENCODERS;
+	/* All of the list or none of it: the kernel copies the encoders only
+	 * where the room given holds every one, and writes the real count back
+	 * either way. More than the room is none read, not the first few. */
+	const uint32_t nenc =
+		c.count_encoders <= KMS_MAX_ENCODERS ? c.count_encoders : 0;
 	uint32_t mask = 0;
 	for (uint32_t i = 0; i < nenc; i++) {
 		struct drm_mode_get_encoder e = { .encoder_id = enc[i] };
@@ -1017,10 +1021,17 @@ static bool cursor_atomic_send(struct BackendState *p, uint32_t crtc,
 				  : kms_atomic_cursor_set(p->host->atomic, crtc,
 										  p->glyph_fb[g], x, y, p->cursor_w,
 										  p->cursor_h, wait);
+	/* A commit the CRTC is busy for -- a flip or a cursor commit still
+	 * pending there, until its vblank -- is no word about the plane, and
+	 * a fast mouse meets three inside one frame: answered by the legacy
+	 * ioctl this once, and not counted. */
+	const bool busy = !ok && errno == EBUSY;
 	/* The plane refusing, forced (DESIGN *Forcing the paths that never
 	 * run*): three in a row and the legacy ioctl is the window's. */
 	if (FNL_FAULT("kms-cursor-legacy"))
 		ok = false;
+	else if (busy)
+		return false;
 	if (ok)
 		p->cursor_refused = 0;
 	else if (++p->cursor_refused >= 3) {
@@ -1892,10 +1903,17 @@ static void on_button(App *a, KmsInput *d, unsigned code, int value,
 		}
 		/* A new contact lands where it lands: from the last one's point it
 		 * is no motion, and captured it would move the view by the gap.
-		 * Ahead of report_motion(), whichever of the touch and its place
-		 * the kernel sends first. */
-		if (d->kind & KMS_TABLET)
-			d->have_last = false;
+		 * And the press is held to the report's end (touch_flush()): the
+		 * kernel's pointer emulation sends the touch ahead of its place,
+		 * and delivered here it would press where the last contact was,
+		 * in the window that one was over, and then drag to the finger. */
+		if (d->kind & KMS_TABLET) {
+			d->have_last   = false;
+			d->touch_owed  = true;
+			d->touch_value = value != 0;
+			d->touch_ms    = ms;
+			return;
+		}
 		b = FNL_BUTTON_LEFT;
 		break;
 	default: return;
@@ -1903,6 +1921,17 @@ static void on_button(App *a, KmsInput *d, unsigned code, int value,
 	report_motion(a, d);
 	App *win = kms_focus(a);
 	app_pointer_button(win, b, value != 0, win->ptr_x, win->ptr_y, ms);
+}
+
+/* At a report's end, after its motion: the touch on_button() held. */
+static void touch_flush(App *a, KmsInput *d)
+{
+	if (!d->touch_owed)
+		return;
+	d->touch_owed = false;
+	App *win      = kms_focus(a);
+	app_pointer_button(win, FNL_BUTTON_LEFT, d->touch_value, win->ptr_x,
+					   win->ptr_y, d->touch_ms);
 }
 
 /* The wheel's detents: positive is towards the user, which is down. */
@@ -2289,6 +2318,7 @@ static bool input_read(App *a, KmsInput *d)
 				d->dropped = false;
 				d->dx = d->dy = 0.0;
 				d->have_last  = false;
+				d->touch_owed = false; /* read afresh below, with the rest */
 				if (d->kind & KMS_KEYBOARD) {
 					memset(app_backend_host(a)->down, 0,
 						   sizeof app_backend_host(a)->down);
@@ -2300,6 +2330,7 @@ static bool input_read(App *a, KmsInput *d)
 					(void)buttons_resync(a, d);
 			} else if (e->code == SYN_REPORT) {
 				report_motion(a, d);
+				touch_flush(a, d);
 			}
 			continue;
 		}
@@ -2311,6 +2342,17 @@ static bool input_read(App *a, KmsInput *d)
 				on_button(a, d, e->code, e->value, ms);
 			else if (e->code == BTN_TOUCH)
 				on_button(a, d, e->code, e->value, ms);
+			else if ((d->kind & KMS_PAD) &&
+					 (e->code == BTN_TOOL_FINGER ||
+					  e->code == BTN_TOOL_DOUBLETAP ||
+					  e->code == BTN_TOOL_TRIPLETAP ||
+					  e->code == BTN_TOOL_QUADTAP ||
+					  e->code == BTN_TOOL_QUINTTAP))
+				/* The fingers on a pad counted again: its emulated
+				 * position follows the oldest contact, and jumps to
+				 * another finger when that one lifts with the touch still
+				 * down. No motion from the last point, as at a touch. */
+				d->have_last = false;
 			else if ((d->kind & KMS_KEYBOARD) && e->code < BTN_MISC)
 				on_key(a, e->code, e->value);
 			break;
@@ -4260,8 +4302,7 @@ static void outputs_rescan(App *a)
 		}
 		if ((((was_gone | revived) >> out) & 1u) &&
 			!((gone >> out) & 1u)) {
-			fnl_atomic_store_u32(&q->scan_resets,
-								 fnl_atomic_load_u32(&q->scan_resets) + 1);
+			(void)fnl_atomic_add_u32(&q->scan_resets, 1);
 			app_surface_remake(w);
 			cursor_moved(w);
 			publish_mode(w);
@@ -4610,8 +4651,7 @@ static void kms_host_close(App *a)
 static void kms_present_window_renew(App *a)
 {
 	struct BackendState *p = a->backend_state;
-	fnl_atomic_store_u32(&p->scan_resets,
-						 fnl_atomic_load_u32(&p->scan_resets) + 1);
+	(void)fnl_atomic_add_u32(&p->scan_resets, 1);
 	if (!flip_wait(a, FLIP_DRAIN_MS))
 		fnl_log(FNL_LOG_WARN,
 				"KMS: a flip's event did not come in %d ms; "
@@ -4932,7 +4972,6 @@ const FnlBackendVtbl fnl_backend_kms = {
 	/* The window is the mode: no minimize or maximize, and its size is the
 	 * output's mode, chosen with set_mode and set_output. */
 	.is_output            = true,
-	/* Not split yet: one open() takes the card and its first output. */
 	/* The process's: the card and its outputs, the event loop, the inputs
 	 * and the layout, made once; a window is a selection of one output and
 	 * its own scanout on them. */

@@ -144,6 +144,10 @@ typedef struct {
 	/* A pad's finger, or a captured tablet's report: where it was at the
 	 * last, in the device's units, while there is one. */
 	bool     touching, have_last;
+	/* A direct device's BTN_TOUCH, held to its report's end so that the
+	 * press goes where the report put the pointer (touch_flush()). */
+	bool     touch_owed, touch_value;
+	uint32_t touch_ms;
 	int      last_x, last_y;
 	/* SYN_DROPPED: everything to the next SYN_REPORT is a partial report. */
 	bool     dropped;
@@ -318,8 +322,9 @@ struct BackendState {
 
 	/* Bumped by the pump when the output the window is on comes back, and by
 	 * the render thread at a move to another GPU: the copy path's next frame
-	 * sets the mode afresh (scan_resets_seen). A load and a store, not an
-	 * atomic add: two bumps that meet still leave it moved. */
+	 * sets the mode afresh (scan_resets_seen). An atomic add: with a load
+	 * and a store, a bump the frame read between another's two halves is
+	 * stored over, and that reset is lost. */
 	FnlAtomicU32 scan_resets;
 
 	/* The selection the window is, and its mode's figures: what is
