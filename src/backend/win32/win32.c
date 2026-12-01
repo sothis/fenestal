@@ -959,7 +959,10 @@ static void enforce_size_floor(App *a, HWND hwnd)
 	/* Still holding a button: a drag in progress, or one paused mid-way. Grow
 	 * the window under a pointer that is still resizing it and the two fight;
 	 * the timer keeps running and asks again. */
-	if (GetAsyncKeyState(VK_LBUTTON) & ASYNC_KEY_DOWN)
+	/* The physical button, which GetAsyncKeyState reads: the right one
+	 * where the user swapped them. */
+	const int drag = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+	if (GetAsyncKeyState(drag) & ASYNC_KEY_DOWN)
 		return;
 
 	KillTimer(hwnd, FLOOR_TIMER_ID);
@@ -1397,6 +1400,22 @@ static void on_key_down(App *a, LPARAM lp)
 		app_key_repeat(a, key_from_scancode(lp));
 }
 
+/* WM_KEYUP and WM_SYSKEYUP. With both Shift keys held Windows sends no
+ * key-up for the first one let go, only for the second: the other Shift
+ * goes with this one where the library still holds it and the system says
+ * it is up, or it would read as held until the focus next left. */
+static void on_key_up(App *a, LPARAM lp)
+{
+	const FnlKey k = key_from_scancode(lp);
+	app_key(a, k, false);
+	if (k != FNL_KEY_LSHIFT && k != FNL_KEY_RSHIFT)
+		return;
+	const FnlKey other = k == FNL_KEY_LSHIFT ? FNL_KEY_RSHIFT : FNL_KEY_LSHIFT;
+	const int vk       = k == FNL_KEY_LSHIFT ? VK_RSHIFT : VK_LSHIFT;
+	if (fnl_key_down(a, other) && !(GetKeyState(vk) & 0x8000))
+		app_key(a, other, false);
+}
+
 /* WM_CHAR: what the key typed. The system has already applied the layout, the
  * dead keys, AltGr and an input method's committed string, which
  * DefWindowProc turns into these. TranslateMessage posts it from the
@@ -1692,7 +1711,12 @@ static void raw_motion(App *a, const RAWMOUSE *m)
  * what frees the report (rawin_proc() does the same). */
 static void on_raw_input(App *a, LPARAM lp)
 {
-	if (!a->pointer_captured)
+	/* Only while this window is in front, as raw_forwarded() asks: a
+	 * registration naming the window still delivers while another window
+	 * of the process is, and a capture suspended behind a dialog would
+	 * turn the view with the pointer moved there. */
+	if (!a->pointer_captured ||
+		GetForegroundWindow() != a->backend_state->hwnd)
 		return;
 	RAWINPUT ri;
 	UINT size = sizeof ri;
@@ -1904,12 +1928,15 @@ static void present_renew(App *a, HWND hwnd)
 				.hInstance     = hs->instance,
 				.lpszClassName = FNL_PRESENT_CLASS,
 			};
+			/* Asked into a structure: with nowhere to answer,
+			 * GetClassInfoExW fails for a class that exists. */
+			WNDCLASSEXW found = { .cbSize = sizeof found };
 			hs->present_class = RegisterClassExW(&pc);
 			if (hs->present_class) {
 				hs->present_class_ours = true;
 			} else if (GetLastError() == ERROR_CLASS_ALREADY_EXISTS &&
 					   GetClassInfoExW(hs->instance, FNL_PRESENT_CLASS,
-									   NULL)) {
+									   &found)) {
 				/* Made by an earlier Fenestal in this process: the class
 				 * exists and a child is made from it, but it is not this
 				 * host's to unregister, so no atom is kept. */
@@ -2321,13 +2348,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	 * to DefWindowProc, which turns it into SC_CLOSE and so WM_CLOSE. */
 	case WM_KEYDOWN:
 	case WM_SYSKEYDOWN:
+		/* A key the input method took: it composes with it, and it is
+		 * not a key press as well -- the Enter that commits a
+		 * composition is not the caller's Enter. */
+		if (wp == VK_PROCESSKEY)
+			return 0;
 		on_key_down(a, lp);
 		if (msg == WM_SYSKEYDOWN && wp == VK_F4)
 			break;
 		return 0;
 
 	case WM_KEYUP:
-	case WM_SYSKEYUP: app_key(a, key_from_scancode(lp), false); return 0;
+	case WM_SYSKEYUP: on_key_up(a, lp); return 0;
 
 	case WM_CHAR: on_char(a, wp); return 0;
 
@@ -2524,8 +2556,9 @@ static FnlResult win32_open(App *a)
 	/* The class is the host's to have made, or to have found already made;
 	 * what this refuses is a host with none at all, which host_open() does
 	 * not leave behind. */
+	WNDCLASSEXW found = { .cbSize = sizeof found };
 	if (!hs->wndclass_ours &&
-		!GetClassInfoExW(hs->instance, FNL_WNDCLASS, NULL)) {
+		!GetClassInfoExW(hs->instance, FNL_WNDCLASS, &found)) {
 		rc = fnl_fail(FNL_ERR_NO_DISPLAY, "no window class to make a window "
 										 "from");
 		goto fail;
@@ -2973,9 +3006,9 @@ static void win32_apply_size_bounds(App *a)
  * taking nothing off its queue -- size_await()'s idiom, and for its reason: a
  * wait on this thread that dispatched nothing would be a window that stopped
  * answering for the length of it, and one that dispatched posted messages
- * would take a drag's release away from the loop holding it. WM_SIZE is
- * posted, so QS_SENDMESSAGE is what keeps it out: the case the review left
- * open is not reachable from here.
+ * would take a drag's release away from the loop holding it. A size another
+ * thread sends -- the shell's snap -- is dispatched by this wait and runs
+ * its handler inside it, which is safe for the reason below.
  *
  * Nothing of ours is held across it. clipboard_open() waits before the
  * clipboard is open, so a handler that runs is not re-entering a half-taken

@@ -45,9 +45,9 @@ struct BackendHostState {
 	 * make a window from, but is not this host's to remove. */
 	ATOM wndclass;
 	bool wndclass_ours;
-	/* FNL_PRESENT_CLASS, and whether it is this host's to remove. The atom
-	 * is kept for the case where the class is someone else's: registering
-	 * a name that exists returns 0, so the atom is looked up instead. */
+	/* FNL_PRESENT_CLASS, and whether it is this host's to remove. Non-zero
+	 * is "there is one": registering a name that exists returns 0, so a
+	 * class someone else made is asked for by name and marked with 1. */
 	ATOM present_class;
 	bool present_class_ours;
 	struct RawIn *rawin; /* the process's raw-input thread, or NULL */
