@@ -3366,7 +3366,9 @@ of a gesture and keeps its end, which is how a release arrives for a press
 nobody saw. The count comes back as one `FNL_EVENT_LOST` in the stream, so a gap
 is reported rather than inferred. The ring holds 255 (256 slots, one kept
 free), which is many frames of
-everything that does not coalesce.
+everything that does not coalesce. A notification is never in that count: one
+that finds no room, or a gap not yet reported, is not dropped -- its diff
+stands and a later frame posts it (`state_push()`).
 
 The queue has a mutex of its own rather than sharing `App::lock`. That one is
 held across the frame's whole latch, and an input burst waiting on it would put
@@ -3610,7 +3612,8 @@ reaches the caller as `FNL_EVENT_KEY` with `repeat` set. Where each comes from:
 Win32 has them, marked by bit 30 of the message; X11 asks for XKB's detectable
 auto-repeat, after which a repeat is a press with no release before it; and
 Wayland sends none at all, so the backend makes them from
-`wl_keyboard.repeat_info` with a timerfd in its epoll set. Where an X server
+`wl_keyboard.repeat_info` with a deadline its pump folds into its wait. Where
+an X server
 refuses the detectable flag, the release/press pair is caught by the timestamp
 they share, which costs exactly one spurious release event per repeat interval
 reaching the caller — no binding re-fires and the held set stays right.
@@ -4777,7 +4780,9 @@ before anything is acquired, whether there is a change -- a rebuild, a
 configure to acknowledge, something urgent, a recording no submitted frame
 has drawn -- and a turn with none draws nothing. The window keeps what it
 shows; nothing about a presented image is withdrawn by not presenting the
-next.
+next. The one server that does withdraw it is an X server nobody composites,
+which keeps no window's contents and paints the background over what was
+covered: there an `Expose` is an `fnl_invalidate()` (`x11.c`).
 
 **The loop waits for a signal, or one period.** Every change a frame shows
 signals `App::cond`: a size, a scale, a state flip and quit did already, and
@@ -5465,13 +5470,16 @@ each image to a thread of its own, and a swapchain destroyed before that
 thread had attached the pixmap made Xorg answer `ShmAttach` and `DRI3
 FenceFromFD` errors over two hundred rapid resizes on fpbox, with the SHM
 path on (2026-11-30). So where the device has VK_EXT/KHR_swapchain_maintenance1
-the extension is enabled for its present fences -- even where no swapchain is
-scaled, which is the other thing it is for -- and every present names a fence
+and the instance the surface maintenance extension it requires -- which the
+X11 bridge names, and no other -- the extension is enabled for its present
+fences, even where no swapchain is scaled, which is the other thing it is
+for, and every present names a fence
 from a per-frame-slot array (`VkSwapchainPresentFenceInfoKHR`). A retired
 swapchain's handle is destroyed only once the fence its last present was
 given has signalled: on the frame's thread where the destroy is made in
 line, on the reaper where it is deferred. `FNL_FAULT("no-present-fence")`
-turns it off, and a driver without the feature falls back to the countdown
+turns it off, and a driver without the feature, or a bridge whose instance
+has no surface maintenance, falls back to the countdown
 and the queue idle.
 
 The entry owns that fence from the hand-over on. Its slot in the array is
@@ -11176,7 +11184,8 @@ press is the one the move is handed. Paid at a drag, the titlebar moved
 nothing: the press was gone by the time the slop was passed.
 
 **AppKit is the main thread's.** `fnl_init()` is refused on any other with
-`FNL_ERR_NO_DISPLAY`, which the seam's rule already implies for the pump.
+`FNL_ERR_INVALID_ARGUMENT`, which the seam's rule already implies for the
+pump.
 The render thread touches no AppKit object: what it asks of the window is two
 atomics the delegate keeps (`on_screen`, and `occluded` from the occlusion
 state), and what it presents into is the view's `CAMetalLayer`, which any
@@ -11989,11 +11998,10 @@ not one that has since taken its place. On Windows the socket is Winsock's
 `AF_UNIX`, there since 1803 and so on every Windows this runs on, which is
 why `ws2_32` is on a consumer's link line; the file has no mode there,
 `%TEMP%`, the default directory, is the user's by its ACL, and the exit's
-check is that something is at the path. One per `fnl_init()`, on the window
-it made: a program that opens a window for each run (`--bench`) has a port
-for each, a client reconnects between them, and a capture during a run
-costs the run what a readback does. A window from `fnl_window_create()` has
-none.
+check is that something is at the path. One per window, on the window it
+was opened for: a program that opens a window for each run (`--bench`) has a
+port for each, a client reconnects between them, and a capture during a run
+costs the run what a readback does.
 
 ## Invariants
 

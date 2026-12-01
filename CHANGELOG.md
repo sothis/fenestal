@@ -6,8 +6,41 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
-- **A retired Vulkan swapchain waits for its last present.** Where the
-  device has `VK_EXT`/`VK_KHR_swapchain_maintenance1`, every present is given
+- **A signal the program was started ignoring stays ignored.** With
+  `FnlInitDesc::install_signal_handlers` the library took SIGINT, SIGTERM
+  and SIGHUP whatever they were, so a program under `nohup` quit at the
+  hangup it had been told to survive; a disposition that is `SIG_IGN` is now
+  left alone.
+- **`fnl_is_shown()` is false through a minimize on Windows and macOS**, as
+  the header says and as it was on X11; it had kept the last drawn frame's
+  answer. The frame rate no longer reads low for a second after the
+  restore.
+- **`FNL_EVENT_LOST` counts dropped input alone.** A notification that
+  found the ring full was counted and then delivered by a later frame
+  anyway.
+- **`FnlFrameStats::period_ms` is the display period on Wayland too**,
+  where it read 0.
+- **A resting X11 window is redrawn when the server exposes it.** On a
+  server with no compositor, a window uncovered while at rest showed its
+  background until something else caused a frame.
+- **A Wayland output turned a quarter reports its room the right way up**
+  in `FNL_EVENT_OUTPUT` and the titlebar's size list, where the compositor
+  gives no bounds.
+- **On Windows a key the input method takes is no longer also a key
+  event** (`VK_PROCESSKEY`), and a Shift let go while the other is held is
+  released with it: Windows sends no key-up for the first of two.
+- **The MCP port: input it says failed was not delivered.** A batch the
+  window's thread had not taken within two seconds was reported as an error
+  and then delivered late, leaving a key or a button down that the port did
+  not know to release; it is now withdrawn. A drag given up lets go of its
+  modifiers too, a client that only finished asking (the bridge at the end
+  of its input) still gets its last answer, a client that stops reading is
+  dropped after 30 s, and `text` refuses what would not be typed rather
+  than counting it.
+- **`FNL_GPU` set to a number below 1 warns** instead of reading as the
+  automatic choice with nothing in the log.
+- **A retired Vulkan swapchain waits for its last present.** On X11, where
+  the device has `VK_EXT`/`VK_KHR_swapchain_maintenance1`, every present is given
   a fence and a swapchain replaced by a resize is destroyed only once the
   presentation engine has signalled it, so a driver that presents from a
   thread of its own -- Mesa's X11 present -- no longer touches an image of a

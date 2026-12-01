@@ -87,6 +87,310 @@ Each is written with its reproduction and wants the account that files it.
   otherwise draws a cursor at a scale other than 100% mirrored or garbled;
   every server measured is LSBFirst and 32.
 
+### From the read of 2026-12-01
+
+Found by reading the whole tree, each checked against the code, and left
+because the fix changes what is drawn or paced, wants a run on a machine,
+or is a choice. None has been run.
+
+- **Cocoa: a logout, restart or shutdown hangs on the program.**
+  `applicationShouldTerminate:` answers `NSTerminateLater` for a session
+  that is ending, and AppKit then runs the run loop in the modal panel mode
+  until it is replied to; the reply is `cocoa_host_close()`'s, reached only
+  once `cocoa_pump()` has returned, which it cannot from inside that loop.
+  And the reply, were it reached, finishes `terminate:`, which `exit()`s
+  under the caller. Either every quit is `NSTerminateCancel` (the logout is
+  cancelled, the windows close), or the quit Apple event is taken ahead of
+  AppKit, suspended, and resumed from `cocoa_host_close()`.
+- **Cocoa: a key the input method takes is a key press as well.**
+  `keyDown:` posts the key and then calls `interpretKeyEvents:`, so the
+  Enter that commits a composition is the caller's Enter; Win32 drops its
+  `VK_PROCESSKEY` and Wayland never delivers one. With a composition up,
+  interpret first and post the key only where `doCommandBySelector:` hands
+  it back.
+- **Cocoa: `mouseMoved:` is not bounded by the window.** With
+  `acceptsMouseMovedEvents` the key window's first responder may be sent
+  moves from anywhere, so `FNL_EVENT_MOTION` follows a leave and
+  `deco_hit()` reads the outside as a resize edge. Unconfirmed on the Mac
+  here: `FNL_ECHO_EVENTS=1`, leave the key window, look for `motion`.
+- **Metal: a failed command buffer logs every frame**, where the comment in
+  `device.m` says it is said once; a latch as `drawable_late` is.
+- **Win32: the input method stays associated with text entry off**, so a
+  CJK input method composes a game's keys (`ImmAssociateContextEx` at
+  `win32_text_input_changed()`); its candidate form is given screen
+  coordinates where Chromium, Firefox and SDL give the client's, the
+  comment at the site reading as a measurement DESIGN says was never made;
+  and a commit longer than 255 UTF-16 units loses its tail
+  (`imm_string()`'s cut is the preedit's).
+- **Win32: a maximized window under an auto-hide taskbar covers the whole
+  monitor**, so the bar cannot be summoned (`max_client_rect()`; one pixel
+  left on the bar's edge, by `ABM_GETAUTOHIDEBAREX`).
+- **Direct3D 12, HDR (never run):** `colour_probe()` searches the drawing
+  adapter's outputs alone, which on a hybrid laptop is not the adapter the
+  panel is wired to; the SDR fallback in `d3d_bridge_swapchain()` changes
+  the formats on a live vsync remake, under pipelines built for the others;
+  and a caller's image and the cover are not multiplied by `sdr_scale`.
+- **Direct3D 12: every SRV table is three descriptors wide** and the two
+  beside the one read are often unwritten or stale, which Resource Binding
+  Tier 1 (Haswell and Broadwell) does not allow; null views at
+  `d3d_make_heaps()` and wherever a view's resource is released.
+- **Direct3D 12: TAAU's depth view is R32_FLOAT over a resource typed
+  D32_FLOAT**, which Direct3D 11 refuses and 12's rule here is unsettled;
+  `R32_TYPELESS` with a D32 clear value is valid under either. The
+  snapshot's fence wait sits ahead of the present, where Vulkan presents
+  first; and `SetDescriptorHeaps` is set two to five times a frame.
+- **Vulkan: the present fence's waits are unbounded** (`frame_present()`,
+  the reaper, `retired_destroy()`). Where a driver signals the fence only
+  once the image has left the screen, a window that stops being latched
+  parks the render thread and the teardown; `ACQUIRE_TIMEOUT_NS` and
+  `vkGetFenceStatus()` would bound them. And the wait is booked into
+  `late_cost`, which `frame_record()` keeps its own fence wait out of.
+- **Vulkan: a second window derives the device's features again**, and
+  three fault sites sit in the derivation, so a counted `no-dual-src@1` or
+  `no-present-fence@1` gives the second window a feature the device was
+  made without. Debug trees only; record the five on `VkHost`.
+- **Vulkan: the surface format's fallback takes `formats[0]`** whatever its
+  colour space, which with `VK_EXT_swapchain_colorspace` on may be an HDR
+  pair; and a scene that chains one of the feature structs the library
+  chains puts one `sType` in the chain twice (`fnl_vulkan.h` lists neither
+  `VK_KHR_present_id2` nor `VK_GOOGLE_display_timing`).
+- **Vulkan: TAAU's depth rejection is quantised by an 8-bit history**
+  (the depth is the history's alpha), which rejects most of a reverse-Z
+  scene; one build asks the surface's capabilities three times with
+  surface maintenance on; and `resize_in_place()` allocates and frees the
+  image command buffers each size.
+- **KMS: a cursor commit and the frame's flip refuse each other.** On the
+  copy path each pointer move is a non-blocking atomic commit, pending on
+  the CRTC until the vblank, and the flip that meets it is `EBUSY` and its
+  frame dropped; a move-only legacy ioctl leaves nothing pending. Wants a
+  `--hands` copy-path round with `drm.debug`'s atomic messages: the 33 ms
+  p99 recorded there may be this.
+- **KMS: the copy path is one-way in the code and two-way in DESIGN**
+  (*A second window*, twice): the two `app_surface_remake()` loops at a
+  second window's close do nothing for a window presenting by copy. On
+  FreeBSD the rescan opens every rejected input node and probes every
+  connector each two seconds, on the thread that reads input; and the two
+  returns in `kms_scan_flip()` that skip the flip skip its throttle too.
+- **Wayland: a text input enabled for one window is taken by another with
+  no leave** (`ti_apply()`), and the first window's preedit is never wiped;
+  the captured pointer's hint is one request a socket read, not a frame.
+- **X11: `_NET_SUPPORTING_WM_CHECK` is read on the root alone**, so a
+  manager that died leaves the window acting managed, and it cannot be
+  moved; keys let go under a manager's keyboard grab stay held (both
+  focus events of the grab are filtered); under PointerRoot the window
+  never hears it has the keyboard; the frame's position is taken as the
+  root's under a manager that nests; and an over-limit clipboard property
+  is not deleted.
+- **Core: a size asked for beside `fnl_set_fullscreen(app, false)` is
+  dropped on Wayland and X11**, where the state flips at the configure and
+  `app_request_size()` still reads fullscreen; it wants the size kept owed
+  until the state is published. `backend.h` says core closes a host whose
+  `host_open()` failed, and the backends close themselves.
+- **Core: the shape stream's int forms do not round as `overlay_rect()`
+  does**, so a wash or a gradient at a fractional scale is a pixel off the
+  rectangle beside it; an urgent frame that is no rebuild takes the whole
+  late-latch hold, which `app.h` and DESIGN say it never does; a metrics
+  panel that does not fit still samples; glyphs and shapes outside the
+  window take a slot; and `fnl_overlay_stroke`, `_elbow`, `_box` and the
+  gradient's angle take a NaN the circle clamps.
+- **Core: the titlebar's labels are cut by bytes for columns**
+  (`ctl_draw_combo()`), which cuts a non-ASCII output name short and may
+  end it inside a character; a list longer than the window draws rows that
+  cannot be reached; `CtlInfo::label` cuts a GPU row at 63 bytes, the
+  figure a round reads; `FNL_GPU_RANK=calibrate` does not aim again at a
+  display already measured; and `app_rank_tick()` and `ctl_draw()` take
+  `App::lock` three and four times a turn with nothing owed.
+- **The MCP port: a request's `id` that is no JSON value is echoed as it
+  came** (`1x` passes `json_skip()`), so the answer is not JSON either; the
+  `state` tool's description says the pointer is where the port last put
+  it, and it is the pump's, a device's motion included; `fuzz_json.c`'s
+  keys are not every member the port asks for, and neither `mods_parse()`
+  nor the batch splitter is under a harness. On Windows, whether a
+  non-blocking `connect()` to a socket file nobody listens on answers
+  `WSAEWOULDBLOCK` is not settled: if it does, `path_live()` takes a stale
+  file for a program, and a fixed `FNL_MCP=<path>` stays shut until the
+  file is deleted. Kill a program started with one, and start it again.
+- **Core: `FNL_MAX_FPS` and `FNL_LATE_LATCH_MS` are read with `strtod()`**,
+  whose decimal point is the locale's, as the echo's `%.1f` is: a program
+  that called `setlocale()` under a comma locale ignores `59.94` and
+  prints lines the harness does not parse. `json.c` avoids it for this
+  reason. `examples/scene_vulkan.c` lists `FnlVulkanSetup` in its `Shows:`
+  and passes none.
+- **The benchmark grows its series inside the measured interval.**
+  `bench_series_add()` doubles from 1024 with `realloc()` in `on_record`
+  and `on_overlay`, and the per-frame ones reach megabytes: where the
+  block moves, a copy and its first-touch faults land in one measured
+  frame, an outlier in the interval's maximum and the 0.1 % low a few
+  times a run. Reserved before the measure, from the warm-up's rate. And
+  `bench_json.c`'s `quoted()` copies bytes above 0x7f as they are, so a
+  host name or a label that is not UTF-8 (Windows' ANSI ones), or one a
+  `%.*s` cut inside a character, makes a record that is not UTF-8;
+  `bench_panel.c` cuts a label from the left by bytes.
+- **The demos' Direct3D 12 scenes pass 21 root constants** (84 bytes) for
+  a block HLSL pads to 96 (`texture2`, `motion2`), where the testbed's is
+  padded to 80 on purpose; whether the debug layer objects is not known.
+  The three testbed scene files say the callback table is written on the
+  main thread, and every `on_gpu_created` but the first is the render
+  thread's.
+- **build.sh runs whichever copy of a tool the glob finds first.**
+  `checker`, `packer` and `fetchtool` take the first of
+  `build/*/release/<tool>`, never the tree just built, and `build/host/` is
+  compiled once: an edit to `check-tables.c` or to mkdist's manifest, then
+  `./build.sh linux gc`, runs the stale release binary and passes; a pin
+  moved in `dxc.c` hands CMake the old compiler; and `./build.sh linux
+  asan` on a clean checkout says no checker was built. The tree's own
+  first, and none older than its source. And `have_msvc_x` and
+  `have_freebsd_x` ask `--path`, which fetches: a bare sweep on a machine
+  without the SDK or the sysroot downloads both with the output thrown
+  away, where CLAUDE.md says it skips them with a line (`--status` asks).
+- **A Windows host cannot fetch dxc.** `dxc.c` says the Windows asset is
+  the script's, which is gone; `fetchtool` there compiles `dxc.c` against a
+  `fetchlib.c` that under `_WIN32` has `fetch_download` alone, and the
+  link fails with nothing said about why. `FNL_DXC` by hand, required and
+  said in one line, or the Windows asset in `dxc.c`.
+- **The fetchers:** `fetchlib.c`'s check that a member stays under the
+  root asks `realpath()` of a path that does not exist yet, which fails,
+  so a member under a link placed earlier is written outside (pinned
+  inputs today); `freebsd_sysroot.c` writes an empty file for a hard link
+  whose target was not unpacked, and its `ready()` is five markers a fetch
+  that died on the last two packages leaves standing;
+  `check-version-map.c`'s `llvm-readelf` fallback is never tried, since
+  `popen()` succeeds with no `readelf`; `macos_universal.c` and the three
+  checkers' problem lists are written past their fixed sizes; and
+  `.github/stage.sh` skips a library that is missing where it fails for a
+  program.
+- **The C stress round cannot fail on what the Python's failed on.** Four
+  things, each a port's omission, and until they are back a clean sweep
+  says less than `stress.py`'s did:
+  - a start that failed is a skip (`stress.c`'s `one()`, `round.c`'s tail):
+    a checker tree that dies in `fnl_init()` prints "0 checks, 0 failed" and
+    exits 0, where the Python failed "the program started" and kept skip for
+    what was unavailable, with 77 when nothing ran (README still says 77);
+  - round runs `--keep-alive` under stress, so the leaving section's "no
+    sanitizer report in the log" and the exit status are never looked at: a
+    TSan warning, a UBSan runtime error or an LSan report at exit in a
+    `--variant` round is no failure. After `run_round()`: Escape, wait for
+    the exit, its status, and `sanitizer_report()` over the log;
+  - no handler for INT, TERM or HUP: a round killed leaves GNOME's layout on
+    `de`, keycode 97 remapped, the program up, the ssh forwards, and the
+    input held. A flag `one()` reads between sections, then `env_stop()`;
+  - `--validation` is not parsed, and nothing sets
+    `VK_LAYER_VALIDATE_SYNC` or `VK_LAYER_VALIDATE_BEST_PRACTICES` any more,
+    so a checker round is core validation alone.
+- **The stress round's "not applicable" is a counted pass**
+  (`check(name, true, reason)`), and three of them pass on a real failure:
+  the keymap that would not take a spare key, the layout that would not
+  load, the pointer that does not follow the hand. A `na()` in `harness.c`
+  counted apart. And stress writes no ledger line of its own, so `status`
+  shows the nested round's counts for an environment whose drags or
+  clipboard failed, and nothing for one skipped.
+- **Checks `stress.py` made and `stress.c` does not:** the long paste (640
+  KB; `agent_clip_put()` cuts at about 1195 bytes and `agent_say()` reads
+  4096), the wheel, the size floor, the grab-ring drags, the frame filling
+  the window after a resize, the move to another monitor, F12's views and
+  the second window's close. `CAP_GRAB_RING`, `CAP_COMPOSITED`,
+  `CAP_MULTI_OUTPUT`, `CAP_OUTPUT_PICK`, `CAP_READ_PIXELS` and
+  `CAP_SECOND_WINDOW` are set and read by no check, and eight `env_*()`
+  functions have no caller.
+- **The harness on a bare machine:** `bare_busy()` reads the fifth word of
+  `who`'s line as the idle time, which with a three-word date is the
+  login's, does not skip its own weston login and takes a line it cannot
+  read as idle; `guard()` sends keys through uinput with no test that the
+  program has the keyboard or is alive, and on KMS a dead testbed's keys
+  go to the VT, a root shell on schenker; the log's refresh truncates the
+  file round is reading, once a second, over a new ssh connection each
+  time; and the scanout's picture is written by root to a name the account
+  cannot remove.
+- **The harness's agents:** one timeout in `agent_say()` or `rpc()` leaves
+  the late answer queued, and every question after it reads the one
+  before's; the relay always exits 0, so a Windows program's exit code is
+  not seen; `LetGo()` in `windows_agent.ps1` releases no mouse button; the
+  kill of the testbed is sent before the question whether somebody is at
+  the machine; and `g_timeout_s = 15`, set for a laptop's bridge, triples
+  every pause of every round through `patience()`.
+- **The harness's ssh has no bound, no `-n` and no shared connection**
+  (`ssh_capture()` in `bare.c`, `remote_gone()`, `remote_log()`): the
+  Python's had a 60 s timeout, a closed stdin and a control master. A
+  remote command that hangs hangs the harness; ssh reads the harness's own
+  stdin; and every poll of `bare_up()` and `bare_weston()` is a connection.
+  ssh's own 255 reads as "the program is gone", with the local log
+  truncated by then. `shq()` and `str_addf()` cut at 8 KiB and 1 KiB with
+  nothing said, and `dest` and the account's name go unquoted into shells.
+- **`rpc()` never compares the reply's id** (`mcp_client.c`, and
+  `mcp_check.c`'s `rpc_call()`): after one timeout the late answer is the
+  next call's, and each check after it is judged on the question before;
+  what follows the first newline of a chunk is thrown away.
+- **`dict_find()` in `dbus.c` cannot step over an array value**
+  (`sig[8]` against `a(ua{sv})`, and no `'a'` case in
+  `dcur_skip_value()`): if ScreenCast's `streams` is written ahead of
+  `restore_token`, the token is never found and never saved. The order
+  this desktop's portal writes them in is not known.
+- **As root on a bare machine:** the Xorg and sway pidfiles are killed by
+  number, and the files outlive a reboot (FreeBSD's `pkill -L -F`, or the
+  `pkill -x` beside them alone); a debug file is moved across filesystems
+  into `/usr/lib/debug`, and one cut off is taken for present from then
+  on; `bare_setup()` has no FreeBSD branch though that system's status
+  says to run it; and Arch's package list still asks for `python`.
+- **Verdicts that cannot be wrong:** `soak.c` drops the program's exit
+  status, so one that crashed with no sanitizer line after the warm-up is
+  "held"; `signals.c` prints a run killed by another signal as status 0;
+  `lifecycle.c` takes -1 from a `/proc` that is not there as within
+  bounds; `status.c`'s `jskip()` cannot step over a non-empty object; and
+  the ledger's strings are written unescaped, its directory made by an
+  unquoted `mkdir -p`, and its line written after a read on an `a+`
+  stream with no seek between (the Windows CRT refuses that).
+- **The portal tool:** the token is written with the umask's mode where
+  the Python wrote 0600 and exclusively; `--forget`, which the README has,
+  is no option; `--record` is a second copy of `screencast.c`'s, started
+  by `system()` whose result says nothing and stopped by a `pkill -f` on a
+  pattern another recording matches; `x11q.c` reads a `WM_CLASS` with no
+  NUL past its copy and interns an atom per property read.
+- **A pace cell and a benchmark cell report a run that failed.**
+  `pace_sweep.c` never looks at the program's exit status, which
+  `alive_prog()` reaps and drops: a checker cell whose program printed its
+  drive count and then exited on a leak or a race is tabulated, written to
+  the ledger, and the sweep exits 0 (`pace.py` returned "exit N"). The
+  status kept in `Prog`, an `env_exit()`, and for a machine an `exit $?`
+  on the remote log.
+- **`bench` keeps each run twice.** `benchc.c` starts the testbed with no
+  `--bench-out`, so the testbed's own copy lands in the state directory's
+  `bench/` beside the one benchc writes, and `bench_report` reads the run
+  as n = 2 with a deviation of nothing; its kept file is named by the
+  second, so `--bench-repeats` overwrites all but the last; and it neither
+  checks the record nor writes the ledger, both of which its header and
+  the README say. `bench_sweep.c` hands this desk's output path to every
+  machine, where a bare one grows a stray tree and the Mac cannot write;
+  its words after `--` are cut at sixteen of 255 bytes.
+- **`pacers.c` reads the library's display-window rate**, which `pace.c`
+  says is not the rate of a window resting between sizes, where its
+  header says what it presented a second (the `process` tool's frames over
+  the span); `--settle` is slept but not passed; and every cell waits ten
+  idle seconds for a program it then kills. `pace_sweep.c` sends its
+  seconds as `%.0f`, so 0.5 is 0 and refused; its ledger lines put the
+  driver and the device inside the cells' block, so a skipped
+  `:nouveau` column is the bare environment's; and it reads
+  `FNL_DRIVE_NATIVE_OUTPUT`, a name nothing else has.
+- **`bench_report.c` stops at 4096 records and 1024 series with nothing
+  said**, the newest dropped first (965 are kept after five weeks), holds
+  1.5 GB of rows for `--csv`, labels a tail's marks by position so an
+  unknown minimum shifts every name, and insertion-sorts every frame of
+  every chart.
+- **The probes:** `wsidrag.c`'s resizer polls the connection the main
+  thread disconnects and remakes for its escape, a crash exactly where the
+  NVIDIA report's question is asked; `heldpresent.c` counts a frame the
+  feedback called presented as missed when its fence was not seen to
+  signal, which may be the case it exists for; `wsisw.c` counts segments
+  with no round trip after the destroy; `nvkatlas.c` copies its target in
+  the pass's own command buffer with no dependency for the read;
+  `native_nap.c` splits its logs into 1024 lines, which a drawing testbed
+  passes in eight and a half minutes of a ten-minute hold;
+  `bare_checks.c` does not run a line of more than eight words and does
+  not say so; and `options_wayland.sh` exports no `LSAN_OPTIONS`.
+- **Tools: verifyfont does not ask whether the size's own face has the
+  glyph**, so a code point the sans face lacks bakes as its `.notdef` with
+  every check passing (none does today); mkapidoc takes a function's name
+  inside a string literal for a call.
+
 ## Checks that can be run here and have not been
 
 - **The titlebar's widths with the frame-rate spin box.** The run grew 42
