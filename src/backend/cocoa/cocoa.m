@@ -944,7 +944,17 @@ static void compose_discard(App *a)
 		p->marked_len = 0;
 		app_compose_set(app, NULL);
 	}
-	const char *u = plain(s).UTF8String;
+	NSString *t = plain(s);
+	/* A key with no binding comes here with the event's characters, and a
+	 * function key's is one of AppKit's own private-use codes
+	 * (NSF1FunctionKey and its neighbours, U+F700 to U+F8FF): a key the
+	 * caller already has, and nothing typed. */
+	if (t.length == 1) {
+		const unichar ch = [t characterAtIndex:0];
+		if (ch >= 0xF700 && ch <= 0xF8FF)
+			return;
+	}
+	const char *u = t.UTF8String;
 	if (u)
 		app_text_utf8(app, u);
 }
@@ -1743,14 +1753,23 @@ static FnlResult cocoa_open(App *a)
 		/* A position puts the window on the screen that point lands on, and
 		 * the size is fitted to that screen's room, as Win32 fits to the
 		 * monitor of the point; without one, to the main screen's. The
-		 * position itself is still measured from the primary's corner, which
-		 * is the main screen's, where AppKit puts its global origin. */
-		NSScreen *fit = screen;
-		if (a->init_positioned && screen) {
-			const NSRect sc = screen.frame;
-			const NSPoint at = NSMakePoint(from_pt(a, a->init_x_pt),
-										   sc.origin.y + sc.size.height -
-											   from_pt(a, a->init_y_pt));
+		 * position itself is measured from the primary's corner, where
+		 * AppKit puts its global origin: the first of the screens, and not
+		 * the main one, which is the key window's and another monitor
+		 * while the focus is there. The point tested is the one the
+		 * window is then put at, a point's breadth inside it:
+		 * NSPointInRect leaves a rectangle's top edge out, and a position
+		 * at a screen's top would match none. */
+		NSScreen *fit     = screen;
+		NSScreen *primary = NSScreen.screens.firstObject;
+		if (!primary)
+			primary = screen;
+		if (a->init_positioned && primary) {
+			const NSRect sc = primary.frame;
+			const NSPoint at =
+				NSMakePoint(sc.origin.x + from_pt(a, a->init_x_pt),
+							sc.origin.y + sc.size.height -
+								from_pt(a, a->init_y_pt) - 1.0);
 			NSArray<NSScreen *> *screens = NSScreen.screens;
 			for (NSUInteger i = 0; i < screens.count; i++)
 				if (NSPointInRect(at, screens[i].frame)) {
@@ -1863,7 +1882,9 @@ static FnlResult cocoa_open(App *a)
 		 * its bottom. Centred otherwise, which is the answer a window
 		 * server would give. */
 		if (a->init_positioned) {
-			NSScreen *on = screen ? screen : NSScreen.mainScreen;
+			NSScreen *on = NSScreen.screens.firstObject;
+			if (!on)
+				on = screen;
 			NSRect sc = on.frame;
 			NSRect f  = w.frame;
 			f.origin.x = sc.origin.x + from_pt(a, a->init_x_pt);
@@ -2206,9 +2227,6 @@ static void cocoa_minimize(App *a)
 
 /* ---- the seam's move and resize ------------------------------------------ */
 
-/* AppKit's own drag, which snaps and tiles as a titlebar's does, handed the
- * press that is still held: the move is asked for past the slop, a turn or
- * more after the mouse-down, and AppKit takes that one as late as this. */
 /* The MCP port asks (FNL_MCP_WARP=1) for the desktop's cursor to be put at a
  * point of the window, in the display space's coordinates, whose origin is
  * the top left of the main display. The move comes back as a mouseMoved like
@@ -2229,6 +2247,9 @@ static void cocoa_pointer_warp(App *a, double x_pt, double y_pt)
 	}
 }
 
+/* AppKit's own drag, which snaps and tiles as a titlebar's does, handed the
+ * press that is still held: the move is asked for past the slop, a turn or
+ * more after the mouse-down, and AppKit takes that one as late as this. */
 static void cocoa_begin_move(App *a)
 {
 	struct BackendState *p = a->backend_state;
