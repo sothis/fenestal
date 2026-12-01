@@ -2411,7 +2411,8 @@ target_compile_options(fenestal_dev PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 # --ssh and --command are POSIX's (a remote machine is reached by ssh); a
 # Windows round drives its own.
 add_executable(round tools/drive/round.c tools/drive/mcp_client.c
-                     tools/drive/bare.c tools/drive/ledger.c)
+                     tools/drive/bare.c tools/drive/ledger.c
+                     tools/fetchlib.c)
 if(NOT WIN32)
     # The agent on a Windows laptop, over ssh (tools/drive/agent.c): POSIX's,
     # as ssh is; a Windows round drives its own window.
@@ -2463,6 +2464,7 @@ else()
                        tools/drive/hands.c tools/drive/shot.c
                        tools/drive/harness.c tools/drive/x11q.c
                        tools/drive/bare.c tools/drive/agent.c
+                       tools/fetchlib.c
                        tools/drive/mcp_client.c)
         target_link_libraries(stress PRIVATE PkgConfig::XCB m)
         target_compile_options(stress PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
@@ -2474,6 +2476,7 @@ else()
         add_executable(status tools/drive/status.c tools/drive/env.c
                        tools/drive/hands.c tools/drive/x11q.c
                        tools/drive/bare.c tools/drive/agent.c
+                       tools/fetchlib.c
                        tools/drive/mcp_client.c)
         target_link_libraries(status PRIVATE PkgConfig::XCB m)
         target_compile_options(status PRIVATE ${FNL_WARNINGS}
@@ -2495,6 +2498,7 @@ else()
             add_executable(${_t} tools/drive/${_t}.c tools/drive/env.c
                            tools/drive/hands.c tools/drive/x11q.c
                            tools/drive/bare.c tools/drive/agent.c
+                           tools/fetchlib.c
                            tools/drive/mcp_client.c tools/drive/ledger.c)
             target_link_libraries(${_t} PRIVATE PkgConfig::XCB m)
             target_compile_options(${_t} PRIVATE ${FNL_WARNINGS}
@@ -2508,6 +2512,7 @@ else()
         add_executable(pace_sweep tools/drive/pace_sweep.c tools/drive/env.c
                        tools/drive/hands.c tools/drive/x11q.c
                        tools/drive/bare.c tools/drive/agent.c
+                       tools/fetchlib.c
                        tools/drive/mcp_client.c tools/drive/ledger.c
                        tools/drive/logtail.c)
         set_target_properties(pace_sweep PROPERTIES OUTPUT_NAME pace-sweep)
@@ -2533,6 +2538,7 @@ else()
         add_executable(bench_sweep tools/drive/bench_sweep.c
                        tools/drive/env.c tools/drive/hands.c
                        tools/drive/x11q.c tools/drive/bare.c
+                       tools/fetchlib.c
                        tools/drive/agent.c tools/drive/mcp_client.c
                        tools/drive/ledger.c tools/drive/logtail.c
                        tools/drive/benchcheck.c tools/drive/json.c)
@@ -2579,10 +2585,12 @@ else()
         # (bare.c's staging and ssh), the part of bare_driver.py the probes
         # used.
         add_executable(bare_run tools/probe/bare_run.c tools/drive/bare.c
+                       tools/fetchlib.c
                        tools/drive/mcp_client.c)
         set_target_properties(bare_run PROPERTIES OUTPUT_NAME bare-run)
         target_include_directories(bare_run PRIVATE
-                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools)
         # native-run and nap: a program run on a laptop's desktop through
         # its agent, and the suspend-and-wake probe (agent.c's install,
         # `runall` relay, spawn, find and close).
@@ -2613,11 +2621,12 @@ else()
         target_include_directories(native_nap PRIVATE
                                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
         add_executable(bare_checks tools/probe/bare_checks.c
-                       tools/drive/bare.c tools/drive/mcp_client.c
-                       tools/drive/ledger.c)
+                       tools/drive/bare.c tools/fetchlib.c
+                       tools/drive/mcp_client.c tools/drive/ledger.c)
         set_target_properties(bare_checks PROPERTIES OUTPUT_NAME bare-checks)
         target_include_directories(bare_checks PRIVATE
-                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive)
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/tools)
         add_executable(dissolve_means tools/probe/dissolve_means.c
                        tools/drive/shot.c)
         set_target_properties(dissolve_means PROPERTIES OUTPUT_NAME
@@ -2654,6 +2663,16 @@ else()
         list(APPEND _drive_tools input_hold)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # build-ids: a bare machine's Vulkan drivers and layers with their
+        # build ids and whether each one's debug info is there, read by the
+        # machine itself (tools/drive/buildids.c) -- the harness prints
+        # what a checker lacks and fetches the rest from a debuginfod
+        # server with fetchlib, so no Python runs there.
+        add_executable(build_ids tools/drive/buildids.c)
+        set_target_properties(build_ids PROPERTIES OUTPUT_NAME build-ids)
+        target_compile_options(build_ids PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools build_ids)
         # kms-grab: what a bare display is scanning out, read by root there
         # (tools/drive/kms_grab.c): with no compositor nobody else can take
         # the picture the KMS round's "composited" checks read. Linux's DRM
@@ -2668,6 +2687,11 @@ endif()
 target_compile_options(round PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 target_compile_options(pace PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 target_compile_options(bench PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
+# The fetches a bare machine's debug info take: tools/fetchlib.h, one
+# directory above the drive tools'.
+foreach(_t ${_drive_tools})
+    target_include_directories(${_t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+endforeach()
 if(FNL_HAS_NO_SANITIZE)
     # They run during a round, not inside the program under test.
     foreach(_t ${_drive_tools})

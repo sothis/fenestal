@@ -203,7 +203,7 @@ cd "$OUT"
 case $TARGET in
 win64|win64-msvc)
     rm -f "$NAME-$COMMIT.zip"
-    python3 -m zipfile -c "$NAME-$COMMIT.zip" "$NAME" ;;
+    zip -qry "$NAME-$COMMIT.zip" "$NAME" ;;
 *)
     tar -cJf "$NAME-$COMMIT.tar.xz" "$NAME" ;;
 esac

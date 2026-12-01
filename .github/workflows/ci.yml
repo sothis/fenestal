@@ -100,7 +100,7 @@ jobs:
                          2>/dev/null || true
                   apt-get update -q
                   apt-get install -qy \
-                      git ca-certificates gcc python3 xz-utils zstd curl
+                      git ca-certificates gcc xz-utils zstd curl
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: The fetches' pins
@@ -168,7 +168,7 @@ jobs:
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
-                      python3 linux-libc-dev libvulkan-dev \
+                      linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data
             # v7.0.1
@@ -215,7 +215,7 @@ jobs:
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
-                      python3 linux-libc-dev libvulkan-dev \
+                      linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       xz-utils
@@ -283,7 +283,7 @@ jobs:
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
-                      python3 linux-libc-dev libvulkan-dev \
+                      linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils
@@ -352,10 +352,10 @@ jobs:
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
-                      python3 linux-libc-dev libvulkan-dev \
+                      linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      xz-utils zstd curl binutils-mingw-w64-x86-64
+                      xz-utils zstd curl zip binutils-mingw-w64-x86-64
             # mingw-w64's Ubuntu packaging is built for msvcrt, and the tree
             # links the Universal CRT. llvm-mingw's UCRT release is the cross
             # compiler the win64 tree takes; build.sh refuses any other.
@@ -440,10 +440,10 @@ jobs:
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
-                      python3 linux-libc-dev libvulkan-dev \
+                      linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      clang-21 lld-21 llvm-21 zstd
+                      clang-21 lld-21 llvm-21 zstd zip
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             - name: Take the fetched toolchains
@@ -515,7 +515,7 @@ jobs:
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
-                      python3 linux-libc-dev libvulkan-dev \
+                      linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       clang-21 lld-21 llvm-21 xz-utils zstd
@@ -603,7 +603,7 @@ jobs:
                   apt-get update -q
                   apt-get install -qy \
                       git ca-certificates cmake make gcc g++ pkgconf \
-                      python3 linux-libc-dev libvulkan-dev \
+                      linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       xz-utils zstd clang-21 curl binutils-mingw-w64-x86-64 \
@@ -736,28 +736,23 @@ jobs:
             - name: Find the pinned macOS SDK
               run: |
                   echo "XDG_STATE_HOME=$RUNNER_TEMP/state" >> "$GITHUB_ENV"
-                  XDG_STATE_HOME=$RUNNER_TEMP/state python3 - <<'EOF'
-                  import glob, os, sys
-                  sys.path.insert(0, "tools")
-                  import macos_sdk
-                  found = {}
-                  for sdk in sorted(glob.glob(
-                          "/Applications/Xcode*.app/Contents/Developer/"
-                          "Platforms/MacOSX.platform/Developer/SDKs/"
-                          "MacOSX*.sdk")
-                          + glob.glob("/Library/Developer/CommandLineTools/"
-                                      "SDKs/MacOSX*.sdk")):
-                      found.setdefault(macos_sdk.version(sdk), sdk)
-                  if macos_sdk.VERSION not in found:
-                      sys.exit("no macOS SDK %s here; there are %s"
-                               % (macos_sdk.VERSION,
-                                  ", ".join(sorted(map(str, found)))))
-                  os.makedirs(macos_sdk.HOME, exist_ok=True)
-                  os.symlink(os.path.realpath(found[macos_sdk.VERSION]),
-                             macos_sdk.SDK)
-                  print("macOS SDK %s: %s" % (macos_sdk.VERSION,
-                                              found[macos_sdk.VERSION]))
-                  EOF
+                  state="$RUNNER_TEMP/state/fenestal/macos-sdk"
+                  sdk=""
+                  for d in \
+                      /Applications/Xcode*.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX*.sdk \
+                      /Library/Developer/CommandLineTools/SDKs/MacOSX*.sdk; do
+                      [ -f "$d/SDKSettings.json" ] || continue
+                      v=$(sed -n 's/.*"Version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+                          "$d/SDKSettings.json" | head -1)
+                      if [ "$v" = "26.5" ]; then sdk=$d; break; fi
+                  done
+                  if [ -z "$sdk" ]; then
+                      echo "no macOS SDK 26.5 here" >&2
+                      exit 1
+                  fi
+                  mkdir -p "$state"
+                  ln -sfn "$(cd "$sdk" && pwd -P)" "$state/MacOSX26.5.sdk"
+                  echo "macOS SDK 26.5: $sdk"
             # What every target's archive holds. The Mac makes its own: the
             # API reference is the same bytes everywhere, and the source
             # checks are the Linux job's.

@@ -491,10 +491,16 @@ without.
   Python start() made has no C twin yet); the Mac's `--status`/`--setup`
   (which grants the agent holds, and raising Accessibility's dialog),
   which were mac_driver.py's, are a hand in System Settings now. Python
-  is still run by two things that are not scripts: bare.c's debug-info
-  helper on a machine (its python3 is in the machines' package lists),
-  and CI's .github/stage.sh packing a bundle with `python3 -m zipfile`;
-  mkdist's Python syntax check stays for a tree that has one again.
+  is run nowhere any more either: bare.c's debug-info pass is a staged C
+  helper (tools/drive/buildids.c, `build-ids`, which reads the machines'
+  manifests and ELF build ids and whether each one's info is there) and a
+  host-side download through fetchlib into /usr/lib/debug; its check-mode
+  lines are the old script's byte for byte on this desktop, and the
+  staging and the run are exercised by `round --status json@localhost`.
+  Owed: the fetch half under `--setup` (needs root's mv on a machine). CI
+  packs Windows bundles with `zip`, finds the Mac's SDK with sed over its
+  SDKSettings.json, and installs no python3. mkdist's Python syntax check
+  stays for a tree that has one again.
   (`kms_grab.c`, `uinput_hands.c` and `input_hold.c` have C twins now:
   `kms_grab.c`, `uinput_hands.c` and `input_hold.c`, the last started by
   the round before the program -- as root by ssh on this desk and on a bare

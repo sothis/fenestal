@@ -9,6 +9,7 @@
  */
 #include "bare.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -172,6 +173,7 @@ bool bare_driver_move(const char *name, const char *driver)
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "fetchlib.h"
 #include "mcp_client.h"
 #include "platform.h"
 
@@ -197,7 +199,7 @@ static const Distro DISTROS[] = {
 	  { "xserver-xorg-core", "weston", "mesa-vulkan-drivers" },
 	  "xserver-xorg-core xauth x11-xserver-utils libvulkan1 "
 	  "mesa-vulkan-drivers vulkan-tools vulkan-validationlayers xclip weston "
-	  "xkb-data python3",
+	  "xkb-data",
 	  "DEBIAN_FRONTEND=noninteractive apt-get install -y "
 	  "--no-install-recommends",
 	  "/usr/lib/xorg/Xorg",
@@ -313,6 +315,9 @@ typedef enum {
 	SYS_MAC,
 	SYS_WINDOWS
 } System;
+
+/* The tree a processor's programs come from, defined with the staging. */
+static const char *tree_for(System sys, const char *arch, unsigned *machine);
 
 static System system_of(const char *dest)
 {
@@ -644,67 +649,7 @@ bool bare_listed(const char *name)
 	" none\"\n" \
 	"fi\n" \
 
-/* bare_driver.py's DEBUGINFO: a build id from each Vulkan driver, layer and
- * glvnd EGL vendor, and whether its debug info is where a checker looks. */
-static const char *DEBUGINFO =
-	"import glob, json, os, struct, sys, urllib.request\n"
-	"mode, server = sys.argv[1], sys.argv[2]\n"
-	"CLOSED = (\"libGLX_nvidia.\", \"libEGL_nvidia.\")\n"
-	"DIRS = (\"/usr/lib\", \"/usr/lib/x86_64-linux-gnu\","
-	" \"/usr/lib/aarch64-linux-gnu\")\n"
-	"def build_id(path):\n"
-	"    f = open(path, \"rb\"); d = f.read(); f.close()\n"
-	"    i = d.find(b\"GNU\\0\")\n"
-	"    while i >= 12:\n"
-	"        namesz, descsz, typ = struct.unpack(\"<III\", d[i - 12:i])\n"
-	"        if typ == 3 and namesz == 4:\n"
-	"            return d[i + 4:i + 4 + descsz].hex()\n"
-	"        i = d.find(b\"GNU\\0\", i + 1)\n"
-	"    return None\n"
-	"libs = set()\n"
-	"for pattern, key in ((\"/usr/share/vulkan/icd.d/*.json\", \"ICD\"),\n"
-	"                     (\"/usr/share/vulkan/explicit_layer.d/*.json\","
-	" \"layer\"),\n"
-	"                     (\"/usr/share/glvnd/egl_vendor.d/*.json\", \"ICD\")):\n"
-	"    for manifest in glob.glob(pattern):\n"
-	"        try: lib = json.load(open(manifest))[key][\"library_path\"]\n"
-	"        except Exception: continue\n"
-	"        for d in (\"\",) + DIRS:\n"
-	"            p = os.path.join(d, lib) if d else lib\n"
-	"            if os.path.isabs(p) and os.path.exists(p):\n"
-	"                libs.add(os.path.realpath(p)); break\n"
-	"for d in DIRS:\n"
-	"    libs.update(os.path.realpath(p) for p in glob.glob(os.path.join(d,"
-	" \"libgallium*.so\")))\n"
-	"for lib in sorted(libs):\n"
-	"    if os.path.basename(lib).startswith(CLOSED):\n"
-	"        if mode == \"check\":\n"
-	"            print(\"%s is closed: no debug info anywhere, so a checker"
-	" names no frame in it\" % os.path.basename(lib))\n"
-	"        continue\n"
-	"    bid = build_id(lib)\n"
-	"    if not bid: continue\n"
-	"    dst = \"/usr/lib/debug/.build-id/%s/%s.debug\" % (bid[:2], bid[2:])\n"
-	"    if os.path.exists(dst): continue\n"
-	"    if mode == \"check\":\n"
-	"        print(\"no debug info for %s, so a checker names no frame in it --"
-	" --setup\" % os.path.basename(lib))\n"
-	"        continue\n"
-	"    try:\n"
-	"        os.makedirs(os.path.dirname(dst), exist_ok=True)\n"
-	"        url = \"%s/buildid/%s/debuginfo\" % (server, bid)\n"
-	"        with urllib.request.urlopen(url, timeout=600) as r, \\\n"
-	"                open(dst + \".part\", \"wb\") as f:\n"
-	"            while True:\n"
-	"                b = r.read(1 << 20)\n"
-	"                if not b:\n"
-	"                    break\n"
-	"                f.write(b)\n"
-	"        os.rename(dst + \".part\", dst)\n"
-	"        print(\"debug info for %s\" % os.path.basename(lib))\n"
-	"    except OSError as e:\n"
-	"        print(\"no debug info for %s: %s\" % "
-	"(os.path.basename(lib), e))\n";
+
 
 /* Print `text` one indented line a line, skipping blank ones, as
  * bare_driver.py prints a script's answer. */
@@ -732,44 +677,151 @@ static const char *trimmed(const char *text, char *out, size_t n)
 	return out;
 }
 
-/* The debug-info script above, piped to python3 on the machine: mode "check"
- * prints what a checker would lack, "fetch" downloads it by build id, as root
- * by --setup and as the account by --status. */
-static void run_debuginfo(const char *dest, const char *server,
-						  const char *mode, int timeout_s, bool indent)
+/* The machine's driver libraries read by the staged helper
+ * (tools/drive/buildids.c, built beside the round): `closed <name>` and
+ * `info <build id> <name> <have|miss>` lines. False where the helper for
+ * the machine's processor is not built. */
+static bool buildids_run(const char *dest, Str *out, int timeout_s)
 {
-	char tmp[] = "/tmp/fnl-debuginfo-XXXXXX";
-	const int fd = mkstemp(tmp);
-	if (fd < 0)
-		return;
-	FILE *f = fdopen(fd, "w");
-	if (!f) {
-		close(fd);
-		remove(tmp);
-		return;
+	Str arch = { 0 };
+	int rc   = -1;
+	if (!ssh_capture(dest, "uname -m", &arch, &rc) || rc != 0) {
+		str_free(&arch);
+		return false;
 	}
-	fputs(DEBUGINFO, f);
-	fclose(f);
+	char  o[128] = "";
+	trimmed(arch.p ? arch.p : "", o, sizeof o);
+	str_free(&arch);
+	unsigned    machine = 0;
+	const char *tree    = tree_for(system_of(dest), o, &machine);
+	if (!tree)
+		return false;
+	char self[1024], root[1024], tool[1200];
+	if (!pf_self_dir(self, sizeof self))
+		return false;
+	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	snprintf(tool, sizeof tool, "%s/build/%s/release/build-ids", root, tree);
+	struct stat st;
+	if (stat(tool, &st) != 0)
+		return false;
+	char there[200];
+	snprintf(there, sizeof there, "/tmp/fnl-build-ids-%ld", (long)getpid());
+	char o_s[2400];
+	snprintf(o_s, sizeof o_s,
+			 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
+			 "'%.500s:%s'",
+			 tool, dest, there);
+	Str oo = { 0 };
+	bool sent = sh_run(o_s, &oo, &rc) && rc == 0;
+	str_free(&oo);
+	if (!sent)
+		return false;
 	char tmo[32] = "";
 	if (timeout_s > 0)
 		snprintf(tmo, sizeof tmo, "timeout %d ", timeout_s);
-	char cmd[1400];
+	char cmd[2400];
 	snprintf(cmd, sizeof cmd,
 			 "%sssh -o BatchMode=yes -o ConnectTimeout=5 %.500s "
-			 "'python3 - %s %.200s' < %s 2>/dev/null",
-			 tmo, dest, mode, server, tmp);
-	FILE *pr = popen(cmd, "r");
-	if (pr) {
-		char line[1024];
-		while (fgets(line, sizeof line, pr)) {
-			if (indent)
-				print_indented(line);
-			else
-				fputs(line, stdout);
-		}
-		pclose(pr);
+			 "'chmod +x %s; %s; rm -f %s' 2>/dev/null",
+			 tmo, dest, there, there, there);
+	return sh_run(cmd, out, &rc) && rc == 0;
+}
+
+/* One line of the harness's, indented under a status or not. */
+static void debugline(bool indent, const char *fmt, ...)
+{
+	char    buf[1024];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof buf, fmt, ap);
+	va_end(ap);
+	if (indent)
+		print_indented(buf);
+	else
+		printf("%s\n", buf);
+}
+
+/* What a checker would lack of the machine's debug info, and, fetching,
+ * each piece from the debuginfod server by build id -- the download is
+ * this side's and the file's place is the machine's. As root by --setup,
+ * as the account by --status. */
+static void run_debuginfo(const char *dest, const char *server,
+						  const char *mode, int timeout_s, bool indent)
+{
+	if (!server || !server[0])
+		return;
+	Str lines = { 0 };
+	if (!buildids_run(dest, &lines, timeout_s)) {
+		str_free(&lines);
+		return;
 	}
-	remove(tmp);
+	const bool check = !strcmp(mode, "check");
+	long       seq   = 0;
+	for (const char *p = lines.p; p && *p;) {
+		const char  *e = strchr(p, '\n');
+		const size_t l = e ? (size_t)(e - p) : strlen(p);
+		char         line[1024];
+		snprintf(line, sizeof line, "%.*s", (int)(l < sizeof line - 1
+													 ? l
+													 : sizeof line - 1),
+				 p);
+		char kind[16], v1[256], v2[128], have[16];
+		const int got = sscanf(line, "%15s %255s %127s %15s", kind, v1,
+							   v2, have);
+		/* `closed <name>`; `info <build id> <name> <have|miss>`. */
+		const char *base = got == 4 ? v2 : v1;
+		const char *bid  = v1;
+		if (got == 2 && !strcmp(kind, "closed")) {
+			if (check)
+				debugline(indent,
+						  "%s is closed: no debug info anywhere, so a "
+						  "checker names no frame in it",
+						  base);
+		} else if (got == 4 && !strcmp(kind, "info") &&
+				   strcmp(have, "have")) {
+			if (check) {
+				debugline(indent,
+						  "no debug info for %s, so a checker names no "
+						  "frame in it -- --setup",
+						  base);
+			} else {
+				char url[4096], tmp[256];
+				snprintf(url, sizeof url, "%s/buildid/%s/debuginfo",
+						 server, bid);
+				snprintf(tmp, sizeof tmp, "/tmp/fnl-debug-%ld-%ld",
+						 (long)getpid(), seq++);
+				bool ok = false;
+				if (fetch_download(url, tmp)) {
+					char there[256], mv[1200];
+					snprintf(there, sizeof there,
+							 "/tmp/fnl-debug-%ld-%ld", (long)getpid(),
+							 seq);
+					snprintf(mv, sizeof mv,
+							 "scp -q -o BatchMode=yes "
+							 "-o ConnectTimeout=5 '%s' '%.500s:%s' && "
+							 "ssh -o BatchMode=yes -o ConnectTimeout=5 "
+							 "%.500s 'd=/usr/lib/debug/.build-id/%.2s; "
+							 "mkdir -p $d && mv -f %s "
+							 "$d/%.96s.debug' 2>/dev/null",
+							 tmp, dest, there, dest, bid, there, bid + 2);
+					Str oo = { 0 };
+					int rc = -1;
+					ok     = sh_run(mv, &oo, &rc) && rc == 0;
+					str_free(&oo);
+					unlink(tmp);
+				}
+				if (ok)
+					debugline(indent, "debug info for %s", base);
+				else
+					debugline(indent,
+							  "no debug info for %s: the download or "
+							  "the copy failed",
+							  base);
+			}
+		}
+		p = e ? e + 1 : p + l;
+	}
+	str_free(&lines);
 }
 
 bool bare_status(const char *name)
