@@ -687,15 +687,16 @@ bool dbus_call_with(Dbus *b, const char *dest, const char *path,
 		return false;
 	DMsg got = { 0 };
 	if (!dbus_reply(b, serial, &got, 10.0)) {
-		/* The bytes stay in b->last for dbus_error_name(): the caller may
-		 * say what the bus or the service refused. */
 		dbus_msg_free(&got);
 		return false;
 	}
+	/* Kept either way, for dbus_error_name(): the caller may say what the
+	 * bus or the service refused. And an error is false, as dbus.h says:
+	 * answered true, a refused NotifyKeyboardKeycode was a key sent. */
 	dbus_msg_free(&b->last);
 	b->last = got;
 	b->has  = true;
-	return true;
+	return got.type != MSG_ERROR;
 }
 
 bool dbus_call(Dbus *b, const char *dest, const char *path, const char *iface,

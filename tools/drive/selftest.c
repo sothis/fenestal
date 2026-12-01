@@ -173,6 +173,13 @@ static bool run(const char *backend, const char *variant, const char *test,
 			}
 		}
 	}
+	/* Ahead of the drain, which reads to the pipe's end: a program still
+	 * alive at the bound holds the other end and says nothing, and the
+	 * read would wait on it for ever -- the hang this is here to report. */
+	if (!ended) {
+		kill(pid, SIGKILL);
+		waitpid(pid, &status, 0);
+	}
 	/* What the program wrote as it died, and a killed one's end. */
 	for (;;) {
 		char buf[4096];
@@ -185,10 +192,6 @@ static bool run(const char *backend, const char *variant, const char *test,
 		str_adds(&log, tmp);
 	}
 	close(to[0]);
-	if (!ended) {
-		kill(pid, SIGKILL);
-		waitpid(pid, &status, 0);
-	}
 	child       = 0;
 	const bool seen = ci_contains(log.p ? log.p : "", expect_of(test));
 	str_free(&log);

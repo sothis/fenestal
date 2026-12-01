@@ -242,9 +242,14 @@ static int add(Env **out, int max, int have, const char *name,
 			   EnvKind kind, unsigned caps, const char *machine,
 			   const char *device, const char *dest)
 {
-	if (have < max)
-		out[have] = mk(name, tree, backend, renderer, kind, caps, machine,
-					   device, dest);
+	/* The count is of what was written: a caller walks its array by it. */
+	if (have >= max) {
+		fprintf(stderr, "env: more than %d environments; %s is left out\n",
+				max, name);
+		return have;
+	}
+	out[have] = mk(name, tree, backend, renderer, kind, caps, machine, device,
+				   dest);
 	return have + 1;
 }
 
@@ -300,17 +305,17 @@ int env_select(const char *spec, Env **out, int max)
 								  bare ? "bare-hosts"
 									   : win ? "native-hosts" : "mac-hosts",
 								  bare, host, HOSTS_MAX);
-		if (nh == 0) {
-			if (!want_machine)
-				have = add(out, max, have, CATALOG[c].name, CATALOG[c].tree,
-						   CATALOG[c].backend, CATALOG[c].renderer,
-						   CATALOG[c].kind, CATALOG[c].caps, NULL, NULL, NULL);
 		/* FNL_GPU is one device for this run, whatever is written down. */
 		const char *gpu = getenv("FNL_GPU");
 		for (int h = 0; win && gpu && *gpu && h < nh; h++) {
 			snprintf(host[h].device[0], sizeof host[h].device[0], "%s", gpu);
 			host[h].ndevice = 1;
 		}
+		if (nh == 0) {
+			if (!want_machine)
+				have = add(out, max, have, CATALOG[c].name, CATALOG[c].tree,
+						   CATALOG[c].backend, CATALOG[c].renderer,
+						   CATALOG[c].kind, CATALOG[c].caps, NULL, NULL, NULL);
 			continue;
 		}
 		for (int h = 0; h < nh; h++) {
@@ -566,6 +571,13 @@ static void hold_spawn(Env *e, char *const argv[], const char *where)
 	}
 	close(to[0]);
 	close(back[1]);
+	/* This process's alone, as the port's descriptor is: inherited, the
+	 * helper's stdin stays open in every program started after it, so
+	 * closing it here ends nothing -- hold_end() waits its whole bound
+	 * each round, and a harness that died leaves the machine's input held
+	 * by the program it started. */
+	(void)fcntl(to[1], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(back[0], F_SETFD, FD_CLOEXEC);
 	char   line[512] = "";
 	size_t got       = 0;
 	const double end = mono() + 15.0;
@@ -780,8 +792,13 @@ void env_stop(Env *e)
 		bare_sh(e->dest, cmd, &out, &rc);
 		free(out);
 		e->remote_pid = 0;
-	} else if (e->started) {
+	} else if (e->prog.pid > 0) {
+		/* By the process and not by `started`, which a start sets last:
+		 * one that failed after the program was up -- no portal session,
+		 * no window -- would leave it on the desk. Forgotten once it is
+		 * gone, so a second stop signals nobody. */
 		kill_prog(&e->prog);
+		e->prog.pid = 0;
 	}
 	e->started = false;
 }
@@ -944,7 +961,11 @@ static bool start_local(Env *e, const char *variant)
 	{
 		Str  o = { 0 };
 		int  st = -1;
-		sh_run("pkill -x fenestal-testbed 2>/dev/null; pkill -x fenestal-dev 2>/dev/null", &o, &st);
+		/* By the fifteen characters Linux keeps of a name, which the
+		 * whole one never matches there, and this account's alone. */
+		sh_run("pkill -u \"$(id -u)\" -x fenestal-testbe 2>/dev/null; "
+			   "pkill -u \"$(id -u)\" -x fenestal-dev 2>/dev/null",
+			   &o, &st);
 		str_free(&o);
 	}
 	/* The environment: the port on, the backend and renderer named, the
@@ -1308,6 +1329,7 @@ static bool bare_start(Env *e, const char *variant)
 				"pkill -x fenestal-testbe 2>/dev/null; "
 				"pkill -x fenestal-testbed 2>/dev/null; "
 				"pkill -x fenestal-dev 2>/dev/null; sleep 0.5; "
+				"pkill -9 -x fenestal-testbe 2>/dev/null; "
 				"pkill -9 -x fenestal-testbed 2>/dev/null; true");
 	/* The machine's system, known before its server is started: what it
 	 * cannot answer here is taken off the round's capabilities. */
@@ -1445,13 +1467,15 @@ static bool bare_start(Env *e, const char *variant)
 			str_addf(&cmd, "FNL_KMS_LAYOUT='%s' ", spec);
 		}
 	}
+	/* Each checker's own suppressions under its own variable, as
+	 * start_local() gives them: LSan's file under TSAN_OPTIONS is read by
+	 * nothing. */
 	if (checker)
-		str_adds(&cmd,
-				 "FNL_VK_VALIDATION=1 TSAN_OPTIONS=suppressions=");
+		str_adds(&cmd, "FNL_VK_VALIDATION=1 ");
 	if (!strcmp(variant, "tsan"))
-		str_addf(&cmd, "'%s/tsan.supp' ", dir);
-	else if (checker)
-		str_addf(&cmd, "'%s/lsan.supp' ", dir);
+		str_addf(&cmd, "TSAN_OPTIONS=suppressions='%s/tsan.supp' ", dir);
+	else if (!strcmp(variant, "asan"))
+		str_addf(&cmd, "LSAN_OPTIONS=suppressions='%s/lsan.supp' ", dir);
 	str_addf(&cmd, "nohup ./%s %s < /dev/null > %s 2>&1 & echo $!",
 			 program_of(e), pargs_of(e), e->remote_log);
 	char *out = NULL;
@@ -1546,30 +1570,6 @@ static bool bare_start(Env *e, const char *variant)
 
 /* ---- the laptops --------------------------------------------------------- */
 
-static bool agent_start(Env *e, const char *variant)
-{
-	const bool win =
-		e->kind == EK_WIN64_VULKAN || e->kind == EK_WIN64_D3D12;
-	char host[256];
-	snprintf(host, sizeof host, "%s", e->dest[0] ? e->dest : e->machine);
-	snprintf(e->dest, sizeof e->dest, "%s", host);
-	char self[1024], root[1024], why[400] = "";
-	if (!self_dir(self, sizeof self)) {
-		snprintf(e->skip, sizeof e->skip,
-				 "cannot find this program's directory");
-		return false;
-	}
-	snprintf(root, sizeof root, "%.900s/../../..", self);
-	if (win) {
-		char script[1200];
-		snprintf(script, sizeof script, "%s/tools/drive/windows_agent.ps1",
-				 root);
-		e->agent = agent_windows(host, script, why, sizeof why);
-	} else {
-		char source[1200];
-		snprintf(source, sizeof source, "%s/tools/drive/mac_agent.m", root);
-		e->agent = agent_mac(host, source, why, sizeof why);
-	}
 /* This desk's variables a program on a laptop is handed, by how they begin:
  * the Vulkan loader's and the layers', so that what validates a round here
  * validates one there, the device, and a Debug tree's fault sites. The
@@ -1612,6 +1612,30 @@ static int forwarded(const char *const *prefixes, const char **out, int max)
 	return n;
 }
 
+static bool agent_start(Env *e, const char *variant)
+{
+	const bool win =
+		e->kind == EK_WIN64_VULKAN || e->kind == EK_WIN64_D3D12;
+	char host[256];
+	snprintf(host, sizeof host, "%s", e->dest[0] ? e->dest : e->machine);
+	snprintf(e->dest, sizeof e->dest, "%s", host);
+	char self[1024], root[1024], why[400] = "";
+	if (!self_dir(self, sizeof self)) {
+		snprintf(e->skip, sizeof e->skip,
+				 "cannot find this program's directory");
+		return false;
+	}
+	snprintf(root, sizeof root, "%.900s/../../..", self);
+	if (win) {
+		char script[1200];
+		snprintf(script, sizeof script, "%s/tools/drive/windows_agent.ps1",
+				 root);
+		e->agent = agent_windows(host, script, why, sizeof why);
+	} else {
+		char source[1200];
+		snprintf(source, sizeof source, "%s/tools/drive/mac_agent.m", root);
+		e->agent = agent_mac(host, source, why, sizeof why);
+	}
 	if (!e->agent) {
 		snprintf(e->skip, sizeof e->skip, "%.255s", why);
 		return false;
@@ -1719,6 +1743,18 @@ static int forwarded(const char *const *prefixes, const char **out, int max)
 		snprintf(e->remote_log, sizeof e->remote_log,
 				 "/tmp/fenestal-stress-%.80s-%s.log", e->name, variant);
 		Str cmd = { 0 };
+		str_addf(&cmd, "cd %.700s; ", dir);
+		for (int i = 0; i < nf; i++) {
+			const char *eq = strchr(envs[i], '=');
+			str_add(&cmd, envs[i], (size_t)(eq - envs[i]) + 1);
+			str_addc(&cmd, '\'');
+			for (const char *p = eq + 1; *p; p++)
+				if (*p == '\'')
+					str_adds(&cmd, "'\\''");
+				else
+					str_addc(&cmd, *p);
+			str_adds(&cmd, "' ");
+		}
 		str_addf(&cmd,
 				 "FNL_MCP=1 FNL_RENDERER=%.60s FNL_ECHO_EVENTS=1 "
 				 "FNL_GPU_RANK=off ",
@@ -1742,18 +1778,6 @@ static int forwarded(const char *const *prefixes, const char **out, int max)
 						 "VK_ADD_LAYER_PATH=. ");
 			else
 				str_adds(&cmd, "FNL_VK_VALIDATION=0 ");
-		}
-		str_addf(&cmd, "cd %.700s; ", dir);
-		for (int i = 0; i < nf; i++) {
-			const char *eq = strchr(envs[i], '=');
-			str_add(&cmd, envs[i], (size_t)(eq - envs[i]) + 1);
-			str_addc(&cmd, '\'');
-			for (const char *p = eq + 1; *p; p++)
-				if (*p == '\'')
-					str_adds(&cmd, "'\\''");
-				else
-					str_addc(&cmd, *p);
-			str_adds(&cmd, "' ");
 		}
 		str_addf(&cmd, "nohup ./%s %s < /dev/null > %.200s 2>&1 & echo $!",
 				 program_of(e), pargs_of(e), e->remote_log);

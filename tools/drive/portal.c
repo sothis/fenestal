@@ -163,6 +163,9 @@ typedef struct {
 	int  code;
 	DMsg msg;
 	bool had_body;
+	/* The code is a D-Bus error's and not a Response's: the call was not
+	 * taken, which says nothing about a saved grant. */
+	bool from_error;
 	char error[288];
 } Answer;
 
@@ -171,6 +174,9 @@ static bool request(Dbus *b, Answer *a, double timeout, const char *token,
 					const char *sig, const DBuf *body)
 {
 	char req[512];
+	/* Before anything can return: the callers free the answer's message
+	 * whatever came back. */
+	memset(a, 0, sizeof *a);
 	request_path(b, token, req, sizeof req);
 	/* The call, written before the Response is waited for, its own answer
 	 * expected too: a portal emits the Response of a call it takes --
@@ -212,7 +218,8 @@ static bool request(Dbus *b, Answer *a, double timeout, const char *token,
 					 detail[0] ? ": " : "", detail);
 			fprintf(stderr, "portal: %s refused: %s\n", member,
 					a->error);
-			a->code = 1;
+			a->code       = 1;
+			a->from_error = true;
 			dbus_msg_free(&m);
 			return true;
 		}
@@ -341,14 +348,17 @@ static bool rd_start(RD *rd, bool prompt)
 	dbus_msg_free(&a.msg);
 	if (a.code != 0) {
 		/* A refused restore token is the grant gone: forget it, and let a
-		 * caller with no prompt skip. */
-		if (rd->have_saved) {
+		 * caller with no prompt skip. A D-Bus error is not that -- a
+		 * portal restarting, a call it would not take -- and the token a
+		 * hand clicked for is kept. */
+		const bool gone = rd->have_saved && !a.from_error;
+		if (gone) {
 			char path[512];
 			state_path(path, sizeof path, "portal-token.json");
 			remove(path);
 		}
 		fprintf(stderr, "portal: SelectDevices refused (code %d)%s\n",
-				a.code, rd->have_saved ? " -- the saved grant is gone" : "");
+				a.code, gone ? " -- the saved grant is gone" : "");
 		goto fail;
 	}
 

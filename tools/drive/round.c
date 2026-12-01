@@ -542,11 +542,14 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 #endif
 	/* A program on another machine keeps its log there, fetched at the
 	 * round's end: the state names the backend meanwhile. */
-	if (!g_ssh)
-		check("the backend named is the one opened",
-			  want ? has_line(pr, want) || has_line(pr, "backend: ")
-				   : has_line(pr, "backend: "),
+	if (!g_ssh) {
+		/* The library's line with the name in it: any `backend: ` line
+		 * would pass whichever was opened. */
+		char line[48];
+		snprintf(line, sizeof line, "backend: %s", want ? want : "");
+		check("the backend named is the one opened", has_line(pr, line),
 			  want ? want : "its own");
+	}
 	State st;
 	state_read(&st, state_json());
 	check("state names the backend and the renderer",
@@ -1758,7 +1761,9 @@ static int round_one(const char *variant, const char *backend,
 		check("exits on Escape", gone, gone ? "" : "still there");
 		remote_log(g_ssh, remote_log_path, log_path);
 		lines_read(&pr);
-		const char *bad = pr.lines.p ? strstr(pr.lines.p, "ERROR:") : NULL;
+		/* Every checker's word, not AddressSanitizer's alone: TSan's is a
+		 * WARNING and UBSan's a runtime error. */
+		const char *bad = pr.lines.p ? sanitizer_report(pr.lines.p) : NULL;
 		check("no sanitizer report in the log", bad == NULL, "");
 		if (!gone)
 			remote_kill(g_ssh, pid);

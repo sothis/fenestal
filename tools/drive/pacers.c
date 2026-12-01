@@ -131,7 +131,10 @@ static bool cell(const char *variant, const char *backend, const char *rate,
 	char run_for[32];
 	snprintf(run_for, sizeof run_for, "%.0f",
 			 seconds_of(settle, 4.0) + seconds_of(seconds, 12.0) + 10.0);
-	argv[an++] = (char *)rate;
+	/* --draw's row is named "draw" and asks for no sizes: the word is the
+	 * table's, and the program reads its first argument as a number. */
+	static char zero_w[] = "0";
+	argv[an++] = draw ? zero_w : (char *)rate;
 	argv[an++] = run_for;
 	/* --frame-times is always on in this mode, and naming it is an unknown
 	 * option there. */

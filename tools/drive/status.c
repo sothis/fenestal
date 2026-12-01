@@ -792,11 +792,12 @@ int main(int argc, char **argv)
 	ledger_path_set();
 	{
 		char own[1024];
-		if (!readlink("/proc/self/exe", own, sizeof own - 1))
+		const ssize_t got = readlink("/proc/self/exe", own, sizeof own - 1);
+		if (got <= 0)
 			own[0] = '\0';
 		else {
-			own[sizeof own - 1] = '\0';
-			char *slash         = strrchr(own, '/');
+			own[got]    = '\0';
+			char *slash = strrchr(own, '/');
 			if (slash)
 				*slash = '\0';
 		}

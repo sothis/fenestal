@@ -444,7 +444,9 @@ int main(int argc, char **argv)
 	char       *passed[MAX_PASSED];
 	int         np = 0;
 
-	if (argc > 1) {
+	/* With no argument too -- every environment, the default: the schema
+	 * and the records' directory are found from here either way. */
+	{
 		char self[1024];
 		const ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
 		if (sl > 0) {
@@ -602,10 +604,12 @@ int main(int argc, char **argv)
 					bad++;
 				continue;
 			}
-			Str recs[16];
+			/* A record a repeat, and --bench-repeats goes to 100: room for
+			 * them all, or the ones past it are measured and not kept. */
+			Str recs[128];
 			memset(recs, 0, sizeof recs);
 			const int nrec =
-				records_of(log.p ? log.p : "", recs, 16);
+				records_of(log.p ? log.p : "", recs, 128);
 			str_free(&log);
 			if (!nrec) {
 				printf("  no record; see %s\n", "the log");

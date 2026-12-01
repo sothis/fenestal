@@ -2030,8 +2030,9 @@ bool bare_driver_move(const char *name, const char *driver)
 		return false;
 	}
 	const char *at = strstr(said, "fenestal-gpu-driver: ");
-	printf("%s\n", at ? at + strlen("fenestal-gpu-driver: kernel driver: ")
-					  : said);
+	/* The helper's line with its prefix exchanged for this tool's. */
+	printf("kernel driver: %s\n",
+		   at ? at + strlen("fenestal-gpu-driver: ") : said);
 	/* NVIDIA's userspace back, as nvidia_userspace(True) does: the stash
 	 * emptied into place, whether the boot's unit is there or not. */
 	{
@@ -2068,7 +2069,7 @@ bool bare_driver_move(const char *name, const char *driver)
 	"if [ -z \"$missing\" ]; then\n" \
 	"    echo \"every package is there\"\n" \
 	"else\n" \
-	"    %s \"$missing\"\n" \
+	"    %s $missing\n" \
 	"fi\n"
 
 /* As root, after the packages: the account into group input, which the KMS

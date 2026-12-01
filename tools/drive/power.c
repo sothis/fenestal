@@ -578,15 +578,22 @@ static int firmware_apps(const char *text, char ids[][128],
 				continue;
 			}
 		}
-		char *sp = strchr(s, ' ');
+		/* "name    value": the value is what follows the column's
+		 * padding -- an entry's first line gives its identifier, the
+		 * {guid} and not the word before it, and the description is the
+		 * text without the padding ahead of it, which a name is matched
+		 * against from its first character. */
+		char *sp  = strchr(s, ' ');
+		char *val = sp;
+		while (val && (*val == ' ' || *val == '\t'))
+			val++;
 		if (fresh && sp) {
-			*sp = '\0';
-			snprintf(ident, sizeof ident, "%.127s", s);
+			snprintf(ident, sizeof ident, "%.127s", val);
 			fresh = false;
 		} else if (sp && !strncmp(s, "description ", 12) && ident[0] &&
 				   n < max) {
 			snprintf(ids[n], 128, "%s", ident);
-			snprintf(desc[n], 256, "%s", sp + 1);
+			snprintf(desc[n], 256, "%s", val);
 			n++;
 		}
 		p = nl ? nl + 1 : p + l;

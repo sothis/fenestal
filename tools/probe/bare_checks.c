@@ -174,14 +174,20 @@ int main(int argc, char **argv)
 				variant);
 		return 1;
 	}
-	char  cmds[MAX_CMDS][MAX_WORD][WORD_LEN];
+	/* Zeroed, and each slot cleared before its line: a command's end is
+	 * its first empty word, and words the stack or a refused line left
+	 * would run as arguments. */
+	static char cmds[MAX_CMDS][MAX_WORD][WORD_LEN];
 	int   ncmds = 0;
 	char  line[1024];
 	while (fgets(line, sizeof line, f) && ncmds < MAX_CMDS) {
 		int n = 0;
+		memset(cmds[ncmds], 0, sizeof cmds[ncmds]);
 		if (line_words(line, cmds[ncmds], MAX_WORD, &n))
 			ncmds++;
 	}
+	if (ncmds < MAX_CMDS)
+		memset(cmds[ncmds], 0, sizeof cmds[ncmds]);
 	fclose(f);
 	printf("%s, %s: %s/%s, %d checks\n", machine, arch, mine, variant,
 		   ncmds);

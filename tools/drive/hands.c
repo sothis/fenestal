@@ -7,6 +7,7 @@
  * many small moves. See hands.h.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -166,11 +167,15 @@ Hands *hands_command(char *const argv[])
 	h->in  = to[1];
 	h->out = back[0];
 	h->pid = pid;
+	/* This process's alone: inherited by a program started later, the
+	 * helper's stdin would stay open past hands_close(). */
+	(void)fcntl(h->in, F_SETFD, FD_CLOEXEC);
+	(void)fcntl(h->out, F_SETFD, FD_CLOEXEC);
 	/* The helper says `ready` once it can take commands: a uinput device
 	 * is not found for a second after it is made, and the portal's session
 	 * is not started before its bus answers. A helper that never says it
 	 * is one that could not start. */
-	char buf[256];
+	char buf[256] = ""; /* read_line() that fails terminates nothing */
 	if (!read_line(h, buf, sizeof buf, 30000) || strncmp(buf, "ready", 5)) {
 		fprintf(stderr, "hands: the helper did not start: %s\n",
 				buf[0] ? buf : "no answer");

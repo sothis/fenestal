@@ -103,6 +103,8 @@ static int command_words(const char *command, char *store[], int max)
 		store[n]    = words[n];
 		n++;
 	}
+	/* An argv's end, which the caller's array has a place for. */
+	store[n] = NULL;
 	return n;
 }
 
@@ -338,7 +340,7 @@ static void check(const char *what, bool ok, const char *info)
 		g_passed++;
 	else {
 		g_failed++;
-		if (g_nfails < 64 && info && *info)
+		if (g_nfails < 64)
 			snprintf(g_fails[g_nfails++], sizeof g_fails[0],
 					 "%.180s", what);
 	}
@@ -424,13 +426,15 @@ typedef struct {
 
 static bool state_now(Conn *c, State *s)
 {
+	/* Cleared first: a reply that is no JSON leaves it so, not as the
+	 * caller's stack had it. */
+	memset(s, 0, sizeof *s);
 	Str  t = { 0 };
 	text_json(c, "state", "{}", &t);
 	JVal *doc = doc_of(&t);
 	str_free(&t);
 	if (!doc)
 		return false;
-	memset(s, 0, sizeof *s);
 	const JVal *v;
 	s->has_keys = true;
 	static const char *const NEEDED[] = { "backend",    "renderer",
@@ -829,7 +833,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	Conn  c;
-	char *words[32];
+	char *words[33] = { NULL };
 	const int nw = cmd ? command_words(cmd, words, 32) : 0;
 	if (!conn_open(&c, sock, nw ? words : NULL)) {
 		fprintf(stderr, "mcp-check: no port\n");
@@ -849,8 +853,12 @@ int main(int argc, char **argv)
 	close_conn(&c);
 	printf("%d of %d passed\n", g_passed, g_passed + g_failed);
 	Str extra = { 0 };
-	str_addf(&extra, "\"result\": \"%s\", \"checks\": %d, \"failed\": [",
-			 g_failed ? "fail" : "pass", g_passed + g_failed);
+	/* The ledger's fields as ledger.h has them and status.c reads them:
+	 * `failed` a count, `fails` the names. */
+	str_addf(&extra,
+			 "\"result\": \"%s\", \"checks\": %d, \"failed\": %d, "
+			 "\"fails\": [",
+			 g_failed ? "fail" : "pass", g_passed + g_failed, g_failed);
 	for (int i = 0; i < g_nfails; i++) {
 		if (i)
 			str_adds(&extra, ", ");

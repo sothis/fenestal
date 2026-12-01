@@ -366,7 +366,10 @@ const char *mcp_call(Port *p, const char *tool, const char *args_json)
 		 * may follow does not disturb. */
 	}
 	json_str_at(reply.p, "data", &p->image);
-	p->err = json_bool_at(reply.p, "isError", false);
+	/* A JSON-RPC error object has no result and no isError: an answer
+	 * with neither is no success with nothing to say. */
+	p->err = !strstr(reply.p, "\"result\":") ||
+			 json_bool_at(reply.p, "isError", false);
 	str_free(&reply);
 	return p->err ? NULL : p->text.p;
 }

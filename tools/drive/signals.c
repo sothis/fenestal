@@ -173,6 +173,13 @@ static const char *one(const char *exe, int sig, double delay, double second,
 			}
 		}
 	}
+	/* Ahead of the drain, which reads to the pipe's end: a program still
+	 * alive at the bound holds the other end and says nothing, and the
+	 * read would wait on it for ever -- the hang this is here to report. */
+	if (!ended) {
+		kill(pid, SIGKILL);
+		waitpid(pid, &status, 0);
+	}
 	for (;;) {
 		char buf[4096];
 		const ssize_t n = read(to[0], buf, sizeof buf);
@@ -184,10 +191,6 @@ static const char *one(const char *exe, int sig, double delay, double second,
 		str_adds(&log, tmp);
 	}
 	close(to[0]);
-	if (!ended) {
-		kill(pid, SIGKILL);
-		waitpid(pid, &status, 0);
-	}
 	if (log_out)
 		str_adds(log_out, log.p ? log.p : "");
 	const char *why = NULL;

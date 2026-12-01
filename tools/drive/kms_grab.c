@@ -1008,7 +1008,13 @@ static bool grab(int fd, const char *card, const uint32_t *among, int n)
 			mod   = MOD_LINEAR;
 			gpu   = true;
 		}
-		unsigned char *row = malloc((size_t)w * 4 + 16);
+		/* The pitch's worth, where that is more than the width's: the
+		 * tiled paths copy whole tiles into it, and the last tile's tail
+		 * lies past the width at any mode whose row is not a whole number
+		 * of them. */
+		const size_t row_bytes =
+			(size_t)pitch > (size_t)w * 4 ? (size_t)pitch : (size_t)w * 4;
+		unsigned char *row = malloc(row_bytes + 16);
 		unsigned char *rgb = malloc((size_t)w * (size_t)h * 3);
 		if (!row || !rgb) {
 			free(row);

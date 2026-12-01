@@ -715,7 +715,9 @@ int main(int argc, char **argv)
 		char row[MAX_COL][64];
 		for (int i = 0; i < ncols; i++) {
 			Col *c = &cols[i];
-			if (c->skipped) {
+			/* Interrupted, too: the columns left would each be started
+			 * on its machine and stopped again. */
+			if (c->skipped || g_sig) {
 				snprintf(row[i], sizeof row[i], "-");
 				continue;
 			}
@@ -760,7 +762,7 @@ int main(int argc, char **argv)
 		char brow[MAX_COL][64];
 		for (int i = 0; i < ncols; i++) {
 			Col *c = &cols[i];
-			if (c->skipped) {
+			if (c->skipped || g_sig) {
 				snprintf(brow[i], sizeof brow[i], "-");
 				continue;
 			}
