@@ -1732,6 +1732,9 @@ struct FnlApp {
 	FnlAtomicU32 gpu_hotplug_gen;
 	uint32_t gpu_hotplug_seen_gen, gpu_hotplug_done;
 	bool gpu_hotplug_relist;
+	/* The poll is bringing the veil down for its rebuild, which is what
+	 * lets it lift that veil if the rebuild is then deferred. */
+	bool gpu_hotplug_veiled;
 	double gpu_hotplug_seen; /* render thread's, 0: none */
 	/* The renderer fnl_init() tries first where nothing named one: the
 	 * ranked first entry's (app_rank_start()), FNL_RENDERER_DEFAULT for
@@ -2542,8 +2545,8 @@ struct FnlApp {
 	 * pump's hit test; the rectangle is recomputed on both sides from this
 	 * and the window width. */
 	FnlAtomicU32 titlebar_reserved;
-	/* Off unless FNL_VSYNC says otherwise, set once in fnl_init() before
-	 * any thread reads it. */
+	/* Off unless FNL_VSYNC says otherwise at fnl_init(); fnl_set_vsync()
+	 * and the titlebar's box store it after, which is why it is atomic. */
 	FnlAtomicBool vsync;
 	/* The frame rate cap, in millihertz, for a frame drawn without vsync;
 	 * 0 for none. fnl_init() sets it from the environment and the titlebar's
@@ -2632,7 +2635,7 @@ struct FnlApp {
 	 * another's. */
 	FnlAtomicU32 present_mode;
 	/* Presents per second, as fnl_fps() reports it from [any]; the render
-	 * thread recomputes it once a COST_WINDOW. */
+	 * thread recomputes it once an FPS_WINDOW (frame.c). */
 	FnlAtomicU32 fps_display;
 	/* What a drawn frame costs, in microseconds, as fnl_frame_gpu_ms() and
 	 * fnl_frame_cpu_ms() report it from [any] and the draw state latches
@@ -3182,7 +3185,7 @@ bool events_pending(App *a);
 void echo_event(const App *a, const FnlEvent *ev);
 bool echo_wanted_by_env(void);
 /* Whether `k` is one of FnlKey's values other than FNL_KEY_UNKNOWN, by
- * echo.c's KEY_NAMES, which tools/check-tables.py holds to every key: the
+ * echo.c's KEY_NAMES, which tools/check-tables.c holds to every key: the
  * range check for a key a caller hands in, which no list here has to
  * follow the enum for. Any thread. */
 bool echo_key_known(FnlKey k);
@@ -3347,6 +3350,10 @@ void ctl_press(App *a, int win_w, int x, int y, int row) FNL_NONNULL;
 /* Put an open list away and act on nothing: a right or middle press, which
  * is not the controls' to open or swap with (app_pointer_button()). */
 void ctl_dismiss(App *a);
+/* The spin box's edit committed by a press elsewhere: deco_press() for
+ * every zone but the controls', whose ctl_press() does it, and a press of
+ * another button. */
+void ctl_settle(App *a);
 void ctl_motion(App *a, int win_w, int x, int y);
 
 /* The frame-rate spin box's keyboard, routed from app_key() and app_text():
@@ -3567,6 +3574,9 @@ void *render_loop(void *arg);
  * way, and the caller asks again each turn until it answers yes. Takes
  * App::lock, so never asked with it held. */
 bool app_veil_gate(App *a);
+/* [render] The veil back up for a move the gate let through and that is not
+ * made after all, from the level its fade had reached. */
+void app_veil_lift(App *a);
 /* [render] The renderer's answer to App::snap_owed: `px` the frame it just
  * drew, `pitch` bytes a row, `bgra` its byte order, copied and kept as
  * App::snap, BGRA; or a decline, where no frame can be read back here. */

@@ -607,8 +607,37 @@ void app_gpu_hotplug_poll(App *a)
 	}
 	if (now - a->gpu_hotplug_seen < GPU_HOTPLUG_WAIT)
 		return;
+	/* Guarded as a move to a GPU is (gpu_switch_owed()), and for its
+	 * reasons: the rebuild unbuilds the host's renderer, which a second
+	 * window draws with and one opening is being built on -- and the
+	 * hotplug is every window's, so each would rebuild it under the
+	 * other. Owed until the host is one window again. */
+	if (fnl_atomic_load_u32(&a->host->window_count) > 1 ||
+		fnl_atomic_load_u32(&a->host->opening) > 0) {
+		/* The gate takes turns, and a window that opens during them stops
+		 * it being asked again: a veil this poll began would stay down
+		 * for as long as the rebuild is owed. Only this poll's -- one a
+		 * wish brought down is gpu_switch_owed()'s to lift. */
+		if (a->gpu_hotplug_veiled) {
+			a->gpu_hotplug_veiled = false;
+			app_veil_lift(a);
+		}
+		return;
+	}
+	a->gpu_hotplug_veiled = true;
 	if (!app_veil_gate(a))
 		return;
+	a->gpu_hotplug_veiled = false;
+	/* Stored before the openers are counted again, as a move's is, so the
+	 * two sees are sequenced; renderer_swap() clears it. A window that
+	 * began opening while the veil came down defers the rebuild, and the
+	 * veil that came down for it lifts. */
+	fnl_atomic_store_u32(&a->host->renderer_moving, 1);
+	if (fnl_atomic_load_u32(&a->host->opening) > 0) {
+		fnl_atomic_store_u32(&a->host->renderer_moving, 0);
+		app_veil_lift(a);
+		return;
+	}
 	a->gpu_hotplug_seen = 0.0;
 	/* Up to the one waited for: any heard since is owed a turn of its own. */
 	a->gpu_hotplug_done = a->gpu_hotplug_seen_gen;

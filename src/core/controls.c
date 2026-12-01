@@ -1579,6 +1579,14 @@ static void ctl_select(App *a, int win_w, int item)
 	ctl_set_open(a, CTL_SHUT);
 }
 
+/* A press that is not a control's settles an open edit all the same: the
+ * field holds the keyboard until it is left, and left in the content it
+ * would go on taking the caller's digits, its Backspace and its Escape. */
+void ctl_settle(App *a)
+{
+	ctl_fps_commit(a);
+}
+
 /* An open list put away, whatever the press landed on: a right or middle
  * button is not one the controls act with, so it may not open or swap a
  * list of its own on the way to dismissing one. */

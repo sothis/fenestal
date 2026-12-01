@@ -458,13 +458,17 @@ void fnl_set_scene_motion_px(FnlApp *app, float dx_px, float dy_px)
 	/* Under the lock and as a pair, for the reason fnl_set_scene_size_px()
 	 * gives: the two halves of a vector have to cross to the render thread
 	 * together, and a reprojection pointed by half of one is worse than none.
-	 * Signalled only for a change, as the size is -- the vector is in the draw
-	 * state, so a change is what makes the frame re-record. */
+	 * Signalled only for a change, and only into the rest wait, as
+	 * fnl_invalidate() is: the vector reaches the draw state of a moving
+	 * scene alone, whose loop is not at rest and latches it at its next
+	 * turn, and a caller sets it every frame -- a wake into the late-latch
+	 * hold or the display wait each time, for nothing. */
 	fnl_mutex_lock(&a->lock);
 	if (a->want_motion_x != dx_px || a->want_motion_y != dy_px) {
 		a->want_motion_x = dx_px;
 		a->want_motion_y = dy_px;
-		fnl_cond_signal(&a->cond);
+		if (a->rest_waiting)
+			fnl_cond_signal(&a->cond);
 	}
 	fnl_mutex_unlock(&a->lock);
 }

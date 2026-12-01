@@ -320,6 +320,10 @@ void deco_press(App *a, double px, double py, uint32_t time_ms)
 	 * is no half of one. */
 	if (z != ZONE_TITLEBAR)
 		a->last_titlebar_click_ms = 0;
+	/* And a press anywhere but a control leaves the spin box's field;
+	 * ctl_press() does the same for one on another control. */
+	if (z != ZONE_CONTROL)
+		ctl_settle(a);
 	switch (z) {
 	case ZONE_BUTTON_CLOSE:
 		app_close_requested(a);

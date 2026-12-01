@@ -332,7 +332,8 @@ typedef struct {
 
 	/* Install handlers for SIGINT/SIGTERM/SIGHUP, so that a captured pointer
 	 * can never outlive the process. Off by default: a library that takes
-	 * them unasked has stolen its host's shutdown. */
+	 * them unasked has stolen its host's shutdown. One the program was
+	 * started ignoring (nohup's SIGHUP, a shell's `&`) stays ignored. */
 	bool install_signal_handlers;
 
 	/* Which graphics API: that one, or FNL_ERR_UNSUPPORTED. DEFAULT is

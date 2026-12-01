@@ -6,9 +6,10 @@
  * The backend seam: everything the core asks of a window server. One of two
  * dispatch tables; see DESIGN *Two dispatch tables*.
  *
- * The core never asks for a native handle, for where the window is on screen,
- * or to move the pointer: Wayland cannot answer any of the three, and a seam
- * entry one backend cannot fill is one to renegotiate.
+ * The core never asks for a native handle or for where the window is on
+ * screen: Wayland cannot answer either, and a seam entry one backend cannot
+ * fill is one to renegotiate. The pointer is moved for the MCP port alone
+ * (pointer_warp), where the window server lets a client move it.
  *
  * Every entry takes the App; the window's own state hangs off it as
  * App::backend_state, and the host's as Host::backend_host. The seam splits
@@ -246,9 +247,9 @@ typedef struct FnlBackendVtbl {
 	/* A pointer put at (x_pt, y_pt) in the window, window points, by a caller
 	 * that is not the window server: the MCP port. A backend that keeps a
 	 * pointer of its own -- KMS, which draws the cursor -- moves it there, so
-	 * that what is on screen is where the program acts; where the window
-	 * server owns the pointer it cannot be moved from here, and this is
-	 * backend_noop_pointer_warp. Pump thread. */
+	 * that what is on screen is where the program acts; a window server
+	 * that lets a client move its pointer is asked to, and where none
+	 * does this is backend_noop_pointer_warp. Pump thread. */
 	void (*pointer_warp)(App *a, double x_pt, double y_pt);
 
 	/* A frame's pixels, for a backend that shows them itself: the copy

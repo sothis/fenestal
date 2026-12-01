@@ -282,6 +282,19 @@ void app_event_post(App *a, FnlEvent *ev)
  * public setters, and all they share is that the change shows up in the
  * figures the render thread publishes. So a change is reported on the frame
  * after the one that made it. */
+
+/* A notification that finds no room -- a gap not yet reported, or a full
+ * ring -- is not dropped: its diff stands and a later frame posts it. So it
+ * is refused here and never counted, or FNL_EVENT_LOST would count an event
+ * the caller then receives. */
+static bool state_push(App *a, const FnlEvent *ev) FNL_REQUIRES(a->ev_lock)
+{
+	if (a->ev_lost || queue_count(a) >= EVENT_QUEUE_MAX - 1)
+		return false;
+	const EvBorn none = { 0 };
+	return queue_push(a, ev, &none);
+}
+
 void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 					   int area_h_pt, int area_w_px, int area_h_px)
 {
@@ -378,7 +391,6 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		return;
 
 	FnlEvent ev;
-	const EvBorn born0 = { 0 };
 	const double t = now_seconds() - a->started_at;
 
 	fnl_mutex_lock(&a->ev_lock);
@@ -388,7 +400,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		ev = e;
 		ev.resize.w_pt = area_w_pt;    ev.resize.h_pt = area_h_pt;
 		ev.resize.w_px = area_w_px;    ev.resize.h_px = area_h_px;
-		if (queue_push(a, &ev, &born0)) {
+		if (state_push(a, &ev)) {
 			a->ev_last_w_pt = area_w_pt;   a->ev_last_h_pt = area_h_pt;
 			a->ev_last_w_px = area_w_px;   a->ev_last_h_px = area_h_px;
 		}
@@ -398,7 +410,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		const FnlEvent e = { .type = FNL_EVENT_SCALE, .time = t };
 		ev = e;
 		ev.scale.scale120 = s120;
-		if (queue_push(a, &ev, &born0)) {
+		if (state_push(a, &ev)) {
 			a->ev_last_scale120 = s120;
 		}
 	}
@@ -408,7 +420,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		ev = e;
 		ev.window.fullscreen = ds->is_fullscreen;
 		ev.window.maximized  = ds->is_maximized;
-		if (queue_push(a, &ev, &born0)) {
+		if (state_push(a, &ev)) {
 			a->ev_last_fullscreen = ds->is_fullscreen;
 			a->ev_last_maximized  = ds->is_maximized;
 		}
@@ -418,7 +430,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		const FnlEvent e = { .type = FNL_EVENT_ANTIALIAS, .time = t };
 		ev = e;
 		ev.antialias.aa = ds->aa;
-		if (queue_push(a, &ev, &born0)) {
+		if (state_push(a, &ev)) {
 			a->ev_last_aa = ds->aa;
 		}
 	}
@@ -428,7 +440,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		ev = e;
 		ev.scene.w_px = ds->scene_w;
 		ev.scene.h_px = ds->scene_h;
-		if (queue_push(a, &ev, &born0)) {
+		if (state_push(a, &ev)) {
 			a->ev_last_scene_w = ds->scene_w;
 			a->ev_last_scene_h = ds->scene_h;
 		}
@@ -438,7 +450,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		const FnlEvent e = { .type = FNL_EVENT_CAPTURE, .time = t };
 		ev = e;
 		ev.capture.captured = ds->pointer_captured;
-		if (queue_push(a, &ev, &born0)) {
+		if (state_push(a, &ev)) {
 			a->ev_last_captured = ds->pointer_captured;
 		}
 	}
@@ -448,7 +460,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		ev = e;
 		ev.output.w_pt = ds->out_w_pt;
 		ev.output.h_pt = ds->out_h_pt;
-		if (queue_push(a, &ev, &born0)) {
+		if (state_push(a, &ev)) {
 			memcpy(a->ev_last_output, ds->output, sizeof a->ev_last_output);
 			a->ev_last_out_w_pt = ds->out_w_pt;
 			a->ev_last_out_h_pt = ds->out_h_pt;
@@ -459,7 +471,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		const FnlEvent e = { .type = FNL_EVENT_OUTPUT_LIST, .time = t };
 		ev = e;
 		ev.output_list.count = out_list_n;
-		if (queue_push(a, &ev, &born0))
+		if (state_push(a, &ev))
 			a->ev_last_out_list_gen = out_list_gen;
 	}
 
@@ -468,7 +480,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		ev = e;
 		ev.gpu.index = gpu_cur;
 		ev.gpu.renderer = fnl_renderer(a);
-		if (queue_push(a, &ev, &born0)) {
+		if (state_push(a, &ev)) {
 			memcpy(a->ev_last_gpu, gpu_now, sizeof a->ev_last_gpu);
 			a->ev_last_gpu_renderer = gpu_rnd;
 			a->ev_last_gpu_n = gpu_n;
@@ -480,7 +492,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		const FnlEvent e = { .type = FNL_EVENT_COLOR, .time = t };
 		ev = e;
 		ev.color.color = color;
-		if (queue_push(a, &ev, &born0)) {
+		if (state_push(a, &ev)) {
 			a->ev_last_color_space = (int)color.space;
 			a->ev_last_sdr_scale   = color.sdr_scale;
 		}

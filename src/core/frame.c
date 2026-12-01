@@ -113,7 +113,7 @@
  * step by a window's worth of frames. The cost figures are published with
  * it, so the three move in one re-record. Seconds. */
 #define FPS_WINDOW 0.333
-/* The --frame-times line's, a clock of its own: pace.py's border row
+/* The --frame-times line's, a clock of its own: pace_sweep.c's border row
  * counts the lines a drag of so many seconds yields. Seconds. */
 #define FRAME_TIMES_WINDOW 0.5
 /* The longest wait while the window has no usable size; a size published
@@ -678,6 +678,11 @@ static void veil_lift(App *a)
 	a->veil_t0    = now - (1.0 - v) * in;
 }
 
+void app_veil_lift(App *a)
+{
+	veil_lift(a);
+}
+
 bool app_veil_gate(App *a)
 {
 	const double now = now_seconds();
@@ -1208,7 +1213,7 @@ static bool pace_space(App *a, double period, bool every)
  * frames drawn one after the other: a turn after rest waits for nothing
  * that could miss. And not while rebuilds keep arriving (PACE_HOLDOVER):
  * a drag is held to the size handshake, whose frame between two sizes
- * waited for the one before on this desk's XWayland, 44 fps in pace.py's
+ * waited for the one before on this desk's XWayland, 44 fps in pace_sweep.c's
  * border row where it was 59. */
 #define DISPLAY_AHEAD 1
 #define DISPLAY_AHEAD_SLOW 2
@@ -1585,11 +1590,19 @@ static void gpu_late_fold(App *a) FNL_REQUIRES(a->lock)
 	a->gpu_late_n = 0;
 }
 
+/* The display period as this backend learns it, 0 while none is: from the
+ * invitations' gaps where the window server invites frames -- nothing there
+ * writes disp_period -- and from the presents' elsewhere. */
+static double period_learnt(const App *a)
+{
+	return BACKEND(a)->invites ? a->inst_period : a->disp_period;
+}
+
 /* The running totals copied out for fnl_frame_stats(), with the two
  * figures that are now's rather than sums. Once a drawn frame. */
 static void stats_publish(App *a, bool vsync, const FnlFrameSample *drawn)
 {
-	a->st.period_ms = a->disp_period * 1e3;
+	a->st.period_ms = period_learnt(a) * 1e3;
 	a->st.hold_ms   = (a->late_latch && vsync ? late_hold(a) : 0.0) * 1e3;
 	fnl_mutex_lock(&a->lock);
 	a->pub_st = a->st;
@@ -1632,7 +1645,7 @@ static void frame_times_log(App *a, double dt, bool vsync)
 			other * 1e3 / n, a->fc_draw_sum * 1e3 / n,
 			(a->late_latch && vsync ? late_hold(a) : 0.0) * 1e3,
 			(int)fnl_atomic_load_u32(&a->fps_display), a->fc_idle, a->fc_frames,
-			a->inst_miss, a->inst_frames, a->disp_period * 1e3);
+			a->inst_miss, a->inst_frames, period_learnt(a) * 1e3);
 	parts_log(a);
 	a->inst_miss = a->inst_frames = 0;
 	a->fc_pace_sum = a->fc_wait_sum = a->fc_record_sum = 0.0;
@@ -2171,6 +2184,12 @@ void *render_loop(void *arg)
 		if (w == 0 || h == 0) {
 			/* Minimized, on Win32 and Cocoa: no lift is seen. */
 			veil_unseen(a);
+			/* And not shown, with the frame-rate window restarted, as the
+			 * park below does both for a window off screen: this turn
+			 * never reaches it, and fnl_is_shown() would answer for the
+			 * last frame built and the rate climb out of the minimize. */
+			fnl_atomic_store_bool(&a->pub_shown, false);
+			fps_restart(a, now_seconds());
 			/* On the condition, not a sleep: the size a restore publishes
 			 * signals it (and Win32's size_await() is waiting on that
 			 * frame), where a sleep would turn the loop a hundred times a
@@ -2299,6 +2318,7 @@ void *render_loop(void *arg)
 			if (urgent)
 				app_mark_urgent(a);
 			veil_unseen(a);
+			fnl_atomic_store_bool(&a->pub_shown, false);
 			continue;
 		}
 

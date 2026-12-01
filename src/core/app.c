@@ -105,12 +105,25 @@ static void install_signal_handlers(App *a)
 {
 	fnl_atomic_store_ptr(&signal_app, a);
 
+	/* A signal the program was started ignoring -- nohup's SIGHUP, the
+	 * SIGINT of a shell's `&` -- stays ignored: taking it would end a
+	 * program its parent asked to survive it. Saved all the same, so the
+	 * restore puts back what was there. */
 	for (size_t i = 0; i < sizeof SIGS / sizeof SIGS[0]; i++) {
 #if defined(_WIN32)
 		void (*old)(int) = signal(SIGS[i], on_terminate);
+		if (old == SIG_IGN)
+			signal(SIGS[i], SIG_IGN);
 		if (!signals_taken)
 			prev_sig[i] = old;
 #else
+		struct sigaction old;
+		if (sigaction(SIGS[i], NULL, &old) == 0 &&
+			old.sa_handler == SIG_IGN) {
+			if (!signals_taken)
+				prev_sig[i] = old;
+			continue;
+		}
 		struct sigaction sa = { .sa_handler = on_terminate };
 		sigemptyset(&sa.sa_mask);
 		sigaction(SIGS[i], &sa, signals_taken ? NULL : &prev_sig[i]);
@@ -572,12 +585,19 @@ static void publish_size(App *a, int w_pt, int h_pt, int s120, bool has_serial,
 	fnl_cond_signal(&a->cond);
 	fnl_mutex_unlock(&a->lock);
 
+	/* A size is a display fact, and one the last publish already said is
+	 * not a new one: X11 republishes the same size on purpose, at every
+	 * step of a window carried about, and a stamp moved for each would
+	 * have the ranking derive its display and hash its list on every turn
+	 * of the drag (app_publish_refresh()'s reason). */
+	const bool moved = !a->configured || w_pt != a->cur_w || h_pt != a->cur_h;
 	a->cur_w      = w_pt;
 	a->cur_h      = h_pt;
 	a->win_w      = w_pt;
 	a->win_h      = h_pt;
 	a->configured = true;
-	display_gen_bump(a); /* a size is a display fact */
+	if (moved)
+		display_gen_bump(a);
 
 	/* After cur_* and the scale, which the area is measured from. */
 	app_reticle_clamp(a);
@@ -2122,8 +2142,11 @@ void app_pointer_presence(App *a, bool entered, double x_pt, double y_pt)
 	ev.presence.x = x_pt;
 	ev.presence.y = y_pt;
 	app_event(a, &ev);
-	if (!entered)
+	if (!entered) {
 		deco_publish_hover(a, ZONE_CONTENT);
+		/* And an open list's lit row, which is the controls' own hover. */
+		ctl_motion(a, a->cur_w, -1, -1);
+	}
 }
 
 /* [render] The present just made did not commit, by the graphics API's
@@ -2217,8 +2240,10 @@ void app_pointer_button(App *a, FnlButton b, bool pressed, double x_pt,
 		 * right or middle press would otherwise land under a list the
 		 * library still treats as modal. It dismisses and does nothing
 		 * else, where a left press on another box opens that one. */
-		if (pressed)
+		if (pressed) {
 			ctl_dismiss(a);
+			ctl_settle(a);
+		}
 		return;
 	}
 	if (pressed)
@@ -3171,6 +3196,29 @@ static double env_late_latch_s(void)
  * comes first because a program that chose a device has a reason the person
  * starting it may not know; FNL_GPU is for the program that chose nothing,
  * which is every one a harness has to put on a laptop's second GPU. */
+
+/* FNL_GPU, where the descriptor named no device. A small number all the way
+ * through is an index and anything else a name: no device is called "2", and
+ * plenty are called "1050". A number below 1 is neither, and says so rather
+ * than read as the automatic choice with nothing in the log. */
+static void gpu_env_choice(App *a)
+{
+	const char *v = getenv("FNL_GPU");
+	if (!v || !v[0])
+		return;
+	char *end;
+	const long n = strtol(v, &end, 10);
+	if (*end || n > 8)
+		text_copy(a->gpu_want, sizeof a->gpu_want, v);
+	else if (n >= 1)
+		a->gpu_index = (int)n;
+	else
+		fnl_log(FNL_LOG_WARN,
+				"FNL_GPU=%s is neither an index (1 to 8) nor a name; "
+				"the choice is automatic",
+				v);
+}
+
 static void gpu_choice(App *a, const FnlInitDesc *d)
 {
 	/* No GPU is in use until a renderer has picked one. */
@@ -3187,17 +3235,7 @@ static void gpu_choice(App *a, const FnlInitDesc *d)
 		text_copy(a->gpu_want, sizeof a->gpu_want, d->gpu_name);
 		return;
 	}
-	const char *v = getenv("FNL_GPU");
-	if (!v || !v[0])
-		return;
-	/* A small number all the way through is an index and anything else a
-	 * name: no device is called "2", and plenty are called "1050". */
-	char *end;
-	long n = strtol(v, &end, 10);
-	if (!*end && n >= 1 && n <= 8)
-		a->gpu_index = (int)n;
-	else if (*end || n > 8)
-		text_copy(a->gpu_want, sizeof a->gpu_want, v);
+	gpu_env_choice(a);
 }
 
 /* The output's colour a program asks for: FnlInitDesc::want_color, then
@@ -3743,15 +3781,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 		/* On a character boundary, as every descriptor string is. */
 		text_copy(a->gpu_want, sizeof a->gpu_want, d.gpu_name);
 	} else {
-		const char *v = getenv("FNL_GPU");
-		if (v && v[0]) {
-			char *end;
-			long n = strtol(v, &end, 10);
-			if (!*end && n >= 1 && n <= 8)
-				a->gpu_index = (int)n;
-			else if (*end || n > 8)
-				text_copy(a->gpu_want, sizeof a->gpu_want, v);
-		}
+		gpu_env_choice(a);
 	}
 	app_frame_cost_reset(a);
 	fnl_atomic_store_u32(&a->cost_cpu_us, COST_UNKNOWN);

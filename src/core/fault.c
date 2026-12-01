@@ -104,7 +104,7 @@ static int site_index(const char *name, size_t len)
  *
  * Silence from a checker is worth something only if it was on (DESIGN
  * *Checking it*), so each tree can be made to commit the one bug its
- * checker exists for, and tools/drive/selftest.py asks it to:
+ * checker exists for, and tools/drive/selftest.c asks it to:
  *
  *   asan    a read one byte past a heap block
  *   ubsan   a signed overflow

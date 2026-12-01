@@ -15,7 +15,7 @@
 
 #define KEYSYM_UCS_ROWS (sizeof KEYSYM_UCS / sizeof KEYSYM_UCS[0])
 
-/* keysymdef.h's blocks, by number. tools/mkkeysyms.py tests the same ranges
+/* keysymdef.h's blocks, by number. tools/mkkeysyms.c tests the same ranges
  * and refuses to make a table that the shortcuts below are untrue of. */
 #define KEYSYM_FUNC_FIRST 0xfd00u
 #define KEYSYM_FUNC_LAST  0xffffu
