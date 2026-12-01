@@ -399,23 +399,14 @@ without.
   by nap's own timer 45.0 s later, the frame lines continuing past the
   wake -- under a `native-nap` built with ASan, which found a
   heap-use-after-free in its log reading (the tail's lines pointed into a
-  buffer it had freed) and is fixed. Owed: its post-wake window check reads
-  "the window is gone" where the log's own frame lines say the testbed drew
-  on to that moment. Measured on schenker (2026-12-01): with the check
-  skipped the testbed survives, still running minutes later; with it, the
-  process is alive as the check starts and gone by the fresh agent's
-  "hello"; `schtasks /end` of the task, `schtasks /run`, an ssh master with
-  the same forwards and the scp by hand each leave it alive. So the loss is
-  in the fresh agent's start and not in ending the task -- `agent.c` grew
-  `agent_windows_keep`, which waits a running task out instead of ending
-  it, and the loss remains. Marked from inside the agent (2026-12-01), the
-  testbed is alive one second before the new agent's script enters `Run`
-  and gone by the next poll, before the agent has read its first line;
-  starting the same task by hand leaves it alive. `look()` now says the
-  testbed's own last line beside the find, so the frame rate at that
-  moment is on record. The window wants asking of from a channel that
-  starts no second agent (the testbed's own MCP port, or the log alone),
-  or the start's cause found. And
+  buffer it had freed) and is fixed. Its post-wake check read "the window
+  is gone" because the agent's connection killed the window:
+  `agent_windows_conn()` sent `kill fenestal-testbed fenestal-dev` after
+  the greeting whether or not it was asked to keep what was running, a
+  kill the Python driver left to its callers. `agent_windows_keep()` no
+  longer sends it, and the run on schenker's Windows (2026-12-01, 45.0 s
+  asleep) finds the window there, the process the one it started, drawing
+  at 120 fps. And
   tools/drive's last two operational scripts are C's: `power` (`power.c`:
   where, boot, learn and wake -- efibootmgr's next boot from the key,
   `{fwbootmgr} bootsequence` from Windows, a plain restart out of macOS,
@@ -507,7 +498,14 @@ without.
   `macos-vulkan-native` `gc` round on schenker-mac, 2026-12-01, 80 checks
   none failed, "the validation layer is in the program" among them, with
   Khronos' loader and layer from `vulkan_macos --build` beside the program.
-  The Mac's `--status`/`--setup` are C's too (`agent.c`'s mac_grants):
+  The Windows laptops' `--status`/`--setup` are not: native_driver.py's
+  went with it (`af0946f`; the facts, the scheduled task, Defender's
+  exclusion, no sleep on mains, the native-hosts line), and `round
+  --setup <laptop>` takes the name for a bare machine's. Owed: both in
+  agent.c as the Mac's are, `round` telling a laptop by native-hosts or
+  by its `ver`, and native-windows.md's and tools/drive/README.md's
+  commands, which name an `agent` program that no tree builds.
+  The Mac's `--status`/`--setup` are C's (`agent.c`'s mac_grants):
   `round --status schenker-mac` reads both grants, `--setup` raises the
   dialogs for a missing one and writes the machine into mac-hosts. Python
   is run nowhere any more either: bare.c's debug-info pass is a staged C

@@ -255,11 +255,10 @@ static bool ssh_master(Agent *a, const char *forward)
 	return up;
 }
 
-/* `keep` reads what the task's processes are doing without ending it
- * first: a task still counted as running is waited out instead of ended,
- * because `schtasks /end` is the one step that can take a spawned
- * program with the task's tree, and a post-suspend check must not risk
- * the window it is there to ask about. */
+/* `keep` leaves what is running on the desktop running: no stale program
+ * is killed, and a task still counted as running is waited out and not
+ * ended, since a check made after a suspend must not take the window it
+ * is there to ask about. */
 static Agent *agent_windows_conn(const char *host, const char *script,
 								 bool keep, char *why, size_t n)
 {
@@ -489,7 +488,9 @@ static Agent *agent_windows_conn(const char *host, const char *script,
 		agent_close(a);
 		return NULL;
 	}
-	agent_ask(a, NULL, 0, "kill fenestal-testbed fenestal-dev");
+	/* A round that died left its window behind for this one to find. */
+	if (!keep)
+		agent_ask(a, NULL, 0, "kill fenestal-testbed fenestal-dev");
 	/* Asked now and not met mid-round: behind the lock screen the agent
 	 * runs and answers, and no input it sends arrives anywhere. */
 	if (!agent_ask(a, said, sizeof said, "ptr")) {

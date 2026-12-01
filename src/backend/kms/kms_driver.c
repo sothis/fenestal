@@ -20,7 +20,7 @@
  * account is not yet in its group, through `sudo -n`, which a sudoers
  * rule allows and which fails at once where none does rather than asking
  * for a password; root without the socket runs the helper itself. Both
- * are installed by `bare_driver.py --setup`. FNL_GPU_DRIVER_SOCKET and
+ * are installed by `round --setup`. FNL_GPU_DRIVER_SOCKET and
  * FNL_GPU_DRIVER_HELPER name others.
  *
  * What the list needs is sysfs's, which anyone may read, so the list is
@@ -360,8 +360,8 @@ int gpu_driver_list(const App *a, GpuDriver *out, int max)
 	if (access(socket_path(), F_OK) != 0 && access(helper_path(), X_OK) != 0) {
 		fnl_log(FNL_LOG_WARN,
 				"FNL_GPU_DRIVER: neither %s nor %s, so no "
-				"GPU moves to another kernel driver -- bare_driver.py "
-				"--setup installs both",
+				"GPU moves to another kernel driver -- round --setup "
+				"installs both",
 				socket_path(), helper_path());
 		return 0;
 	}
@@ -459,7 +459,7 @@ bool gpu_driver_bind(const App *a, const GpuDriver *g, const char *driver)
 			fnl_log(FNL_LOG_WARN, "GPU driver: %s did not run%s", helper_path(),
 					root ? ""
 						 : " through sudo -n, which "
-						   "wants the rule bare_driver.py --setup writes");
+						   "wants the rule round --setup writes");
 			return false;
 		}
 	}

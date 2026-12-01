@@ -267,10 +267,10 @@ static bool held_sections(const char *host, int *found)
 	return true;
 }
 
-/* After the wake: whether the window is there, and the screens. The log
- * is read beside it: a fresh agent's start has been seen to cost the very
- * window it is asked about, and the frame lines are what the testbed
- * itself says it was doing. */
+/* After the wake: whether the window is there, and the screens. The agent
+ * is one that keeps what is running (agent_windows() kills a testbed as it
+ * connects), and where the window is gone the log's last line says what the
+ * testbed itself was doing. */
 static void look(const char *host, const char *image, const char *root,
 				 const char *tb_log)
 {
@@ -411,7 +411,7 @@ int main(int argc, char **argv)
 	char host[200];
 	if (!agent_first(host, sizeof host)) {
 		fprintf(stderr, "no laptop is named: FNL_DRIVE_NATIVE, or "
-						"native_driver.py --setup <name>\n");
+						"a line in native-hosts\n");
 		return 1;
 	}
 	char image[300] = "";

@@ -132,7 +132,7 @@ int main(int argc, char **argv)
 	char host[200];
 	if (!agent_first(host, sizeof host)) {
 		fprintf(stderr, "no laptop is named: FNL_DRIVE_NATIVE, or "
-						"native_driver.py --setup <name>\n");
+						"a line in native-hosts\n");
 		return 1;
 	}
 	char root[1024] = "";

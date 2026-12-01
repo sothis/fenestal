@@ -133,7 +133,7 @@ static void sdk_path(char *outp, size_t on)
 	}
 	if (!ok)
 		die("vulkan_macos: macos_sdk: no macOS SDK 26.5 here; "
-			"tools/macos_sdk.py --fetch");
+			"macos_sdk --fetch");
 	snprintf(outp, on, "%s", dir);
 	free(state);
 }

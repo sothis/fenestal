@@ -31,11 +31,11 @@ typedef struct Agent Agent;
 Agent *agent_windows(const char *host, const char *script, char *why,
 					 size_t n);
 
-/* The same, without ending a task that is still counted as running: for a
- * check made after a suspend, where the window it asks about was started
- * by the task and `schtasks /end` is the one step that could take it with
- * the task's tree. NULL, with `why`, where the task will not finish and
- * so no agent can be started beside it. */
+/* The same, leaving what is running there running: agent_windows() kills a
+ * fenestal-testbed or fenestal-dev it finds and ends the task, and this
+ * does neither, for a check made after a suspend, whose window an earlier
+ * agent started. NULL, with `why`, where the task will not finish and so
+ * no agent can be started beside it. */
 Agent *agent_windows_keep(const char *host, const char *script, char *why,
 						  size_t n);
 
