@@ -269,6 +269,66 @@ static void shq(char *out, size_t n, const char *s)
 	out[at] = '\0';
 }
 
+/* sway stopped, as root, `%s` the staging directory quoted: sway first, and
+ * its supervisor given three seconds to go by itself before it is told to.
+ * seatd-launch ends the seatd it made when sway exits; a TERM that reaches
+ * it sooner leaves that seatd -- root's, which the account cannot signal --
+ * holding the supervisor's log pipe, so daemon(8) never exits, its pidfile
+ * stays locked and the next start is refused with "process already running"
+ * (fpbox, 2026-12-01: a round a day later still met it). What is left of
+ * that seatd goes last, by the arguments seatd-launch gives it and no other
+ * seatd has. The pidfile outlives a reboot, so the pid is signalled only
+ * while it is still a daemon(8). */
+#define SWAY_STOP                                                          \
+	"pkill -x sway 2>/dev/null; "                                          \
+	"sp=$(cat %s/sway-super.pid 2>/dev/null); "                            \
+	"if [ -n \"$sp\" ] && "                                                \
+	"[ \"$(ps -o comm= -p $sp 2>/dev/null)\" = daemon ]; then "            \
+	"i=0; while kill -0 $sp 2>/dev/null && [ $i -lt 30 ]; do "             \
+	"sleep 0.1; i=$((i+1)); done; kill $sp 2>/dev/null; fi; "              \
+	"pkill -f '^seatd -n ' 2>/dev/null; true"
+
+/* tsan.supp and tsan-lavapipe.supp as one file, under tsan.supp's name in
+ * build/drive: TSAN_OPTIONS takes one, and a bare machine's ThreadSanitizer
+ * is told both -- the second is what lavapipe and Mesa's own threads do
+ * there, which this desk's GPU never shows. The joined file's path, or the
+ * plain tsan.supp's where it could not be written. */
+static void tsan_supp_joined(const char *root, char *path, size_t n)
+{
+	char dir[1100], a[1100], b[1100];
+	snprintf(dir, sizeof dir, "%.1000s/build/drive", root);
+	snprintf(a, sizeof a, "%.1000s/tsan.supp", root);
+	snprintf(b, sizeof b, "%.1000s/tsan-lavapipe.supp", root);
+	snprintf(path, n, "%s", a);
+	mkdir(dir, S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH);
+	char joined[1200];
+	snprintf(joined, sizeof joined, "%s/tsan.supp", dir);
+	FILE *out = fopen(joined, "wb");
+	if (!out)
+		return;
+	bool ok = true;
+	const char *const src[2] = { a, b };
+	for (int i = 0; i < 2 && ok; i++) {
+		FILE *in = fopen(src[i], "rb");
+		if (!in) {
+			ok = false;
+			break;
+		}
+		char   buf[4096];
+		size_t got;
+		while ((got = fread(buf, 1, sizeof buf, in)) > 0)
+			if (fwrite(buf, 1, got, out) != got)
+				ok = false;
+		fclose(in);
+		if (fputc('\n', out) == EOF)
+			ok = false;
+	}
+	if (fclose(out) != 0)
+		ok = false;
+	if (ok)
+		snprintf(path, n, "%s", joined);
+}
+
 /* A command run on the machine over ssh, its standard output into `out`
  * (grown), the exit status out. False where ssh could not be run. */
 static bool ssh_capture(const char *dest, const char *script, Str *out,
@@ -1380,10 +1440,7 @@ bool bare_down(const char *name)
 		snprintf(script, sizeof script,
 				 "p=$(cat %s/xorg.pid 2>/dev/null); "
 				 "[ -n \"$p\" ] && kill $p 2>/dev/null; "
-				 "pkill -x Xorg 2>/dev/null; "
-				 "pkill -x sway 2>/dev/null; "
-				 "sp=$(cat %s/sway-super.pid 2>/dev/null); "
-				 "[ -n \"$sp\" ] && kill $sp 2>/dev/null; true",
+				 "pkill -x Xorg 2>/dev/null; " SWAY_STOP,
 				 q, q);
 		Str o = { 0 };
 		int r = -1;
@@ -1681,12 +1738,9 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 	int r = -1;
 	ssh_capture(root, stop, &o, &r);
 	str_free(&o);
-	snprintf(stop, sizeof stop,
-			 "pkill -x sway 2>/dev/null; sp=$(cat %s/sway-super.pid "
-			 "2>/dev/null); [ -n \"$sp\" ] && kill $sp 2>/dev/null; true",
-			 qthere);
+	snprintf(stop, sizeof stop, SWAY_STOP, qthere);
 	o = (Str){ 0 };
-	ssh_capture(dest, stop, &o, &r);
+	ssh_capture(root, stop, &o, &r);
 	str_free(&o);
 	/* The VT taken and saved, as bare_driver.py's _vt_take(): vidcontrol
 	 * wants a console's descriptor, and the number it reports is what -s
@@ -2689,7 +2743,7 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	char supp[2][1200];
 	int  ns = 0;
 	snprintf(supp[ns++], sizeof supp[0], "%.1000s/lsan.supp", root);
-	snprintf(supp[ns++], sizeof supp[0], "%.1000s/tsan.supp", root);
+	tsan_supp_joined(root, supp[ns++], sizeof supp[0]);
 	char scp_supp[4400];
 	snprintf(scp_supp, sizeof scp_supp,
 			 "scp -q -o BatchMode=yes -o ConnectTimeout=5 "
@@ -2905,12 +2959,14 @@ bool bare_send(const char *name, const char *local, const char *label,
 	}
 	/* The program and the two suppressions: a checker reads them, and a
 	 * program that is not one does not. */
-	char scp[4800];
+	char tsan_supp[1200];
+	tsan_supp_joined(root, tsan_supp, sizeof tsan_supp);
+	char scp[5200];
 	snprintf(scp, sizeof scp,
 			 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1100s' "
-			 "'%.1000s/lsan.supp' '%.1000s/tsan.supp' '%.500s:%.1100s/' "
+			 "'%.1000s/lsan.supp' '%.1150s' '%.500s:%.1100s/' "
 			 "2>/dev/null",
-			 local, root, root, dest, dst);
+			 local, root, tsan_supp, dest, dst);
 	str_free(&o);
 	rc = -1;
 	const bool sent = sh_run(scp, &o, &rc) && rc == 0;

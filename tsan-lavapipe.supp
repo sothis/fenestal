@@ -35,3 +35,18 @@
 # and no lavapipe would want them of its own.
 race_top:pthread_mutex_destroy
 race_top:pthread_cond_destroy
+
+# ---- V3DV's device, used by its own thread after vkDestroyDevice -----------
+# A device rebuilt while the window lives -- the round's loss sections --
+# on the Pi's V3DV (Mesa 26.2.5, Arch Linux ARM): "use of an invalid mutex"
+# and "unlock of an unlocked mutex" at pthread_mutex_lock and _unlock, both
+# from libvulkan_broadcom.so+0x169250 and +0x169290 on a thread the driver
+# started, on the 8744-byte block vkCreateDevice allocated, after
+# vkDestroyDevice destroyed that mutex (the race at pthread_mutex_destroy
+# above is the same pair's first report). Checked against the x11, weston
+# and KMS tsan rounds there of 2026-12-01: six to eight reports a round,
+# every frame the driver's or TSan's own, none of this project's -- the
+# device is idled and its swapchain destroyed before it goes
+# (destroy_device_objects()), and no thread of ours is in the driver then.
+# Arch Linux ARM serves no debug info, so the module is the narrowest key.
+mutex:libvulkan_broadcom.so

@@ -265,19 +265,25 @@ or is a choice. None has been run.
   it; and
   `.github/stage.sh` skips a library that is missing where it fails for a
   program.
-- **A checker round on a bare machine fails on its driver's reports.**
-  The stress round reads the program's exit and its whole log again
-  (`section_leaving()`, 2026-12-01), and what the Python kept quiet for a
-  bare machine is not ported: `Bare.run_argv()`'s `LD_PRELOAD` of the
-  drivers a round meets late -- unloaded at exit, their frames are an
-  unknown module's and `lsan.supp`'s module keys cannot match -- its
-  `GALLIUM_THREAD=0` and `fast_unwind_on_malloc=0`, and `tsan.supp` joined
-  with `tsan-lavapipe.supp`. On the Pi: `kms-vulkan-bare` under asan
-  reports Mesa's display WSI formats (the leak `lsan.supp` has under
-  `libvulkan_broadcom.so`), and all three under tsan a race in V3DV's
-  device destroy (`tsan-lavapipe.supp`'s). This desk's asan and tsan
-  rounds are clean in both. Until it is ported, a bare checker round's
-  one failure is that check.
+- **FreeBSD's Wayland round is sway's, and sway maximizes nothing.**
+  `wayland-vulkan-bare@fpbox` runs on sway (FreeBSD has no weston), and
+  the library's round fails "maximized" and "and back to the one it had"
+  there: asked to maximize, sway gives the window the output's width and
+  sets no maximized state, and gives no size back. The stress round's own
+  26 checks pass. The round wants to hear that the place has no maximize
+  -- what a check needs, not the place's name -- as KMS's sections do by
+  the backend.
+- **ThreadSanitizer and NVIDIA's driver on schenker: the program dies at
+  its start.** `x11-vulkan-bare@schenker` and `wayland-vulkan-bare@schenker`
+  under tsan fail "the program started": a SEGV on address 0x1048 in a
+  thread made after the GPUs are listed, with no stack (TSan's "nested
+  bug"). By hand on Xorg there the same program draws on `FNL_GPU=intel`
+  and on llvmpipe and dies on the automatic pick and on `FNL_GPU=nvidia`,
+  with the drivers preloaded or not, the layer on or off. The last tsan
+  rounds there in the ledger passed (2026-11-29, 39 checks); whether the
+  driver's update or the tree since is what changed is not known. asan
+  passes all four rounds there. The KMS round on nouveau under tsan
+  starts, and loses its program at the move to the other GPU.
 - **Seen in the rounds of 2026-12-01 and not run down:** the Mac's agent
   did not greet a round started straight after another's end (the second
   try did); the first start after a Windows boot answers no initialize

@@ -1357,6 +1357,96 @@ static bool x11_forward(Env *e, const char *dest)
 	return false;
 }
 
+/* What a checker's program is started with on a bare machine beside its
+ * suppressions, as bare_driver.Bare.run_argv() had it, asked of the machine
+ * in one script since the paths are its own:
+ *
+ *   the sanitizer's runtime first in LD_PRELOAD, which AddressSanitizer
+ *   insists on -- the copy sent, or the machine's by soname;
+ *
+ *   under asan the drivers a round meets, kept loaded: the loader unloads
+ *   one at vkDestroyInstance, and what its globals still held is then a
+ *   leak from an unknown module, which lsan.supp's module keys cannot
+ *   match. Lavapipe; NVIDIA's ICD where its kernel driver is up, or
+ *   libdbus and Mesa's EGL where the round moves the GPU between drivers
+ *   (kept loaded, NVIDIA's userspace would hold the device the move takes
+ *   away); V3DV, RADV and ANV where the machine has that GPU. The slow
+ *   unwinder where NVIDIA's leaks are made inside libxcb, where the fast
+ *   one stops short of the driver; and no leak looked for in a round that
+ *   starts on NVIDIA's driver and moves off it, whose blocks are all in
+ *   modules gone by the exit;
+ *
+ *   under tsan Mesa's drivers loaded before the program starts: GCC's
+ *   sanitizers read the list of loaded libraries once, at the first frame
+ *   they name, and a driver opened after that is <null> for the rest of
+ *   the process, so an entry of tsan.supp keyed on one of its functions
+ *   never matches. And no gallium threaded context, whose hand-over is a
+ *   futex ThreadSanitizer does not see.
+ *
+ * `moves` is the kernel driver a KMS round starts on where it moves the
+ * GPU, or "". Empty where the machine did not answer or links no runtime:
+ * the round then runs as it did, and its log check says what that costs. */
+static void bare_checker_env(const char *dest, const char *variant,
+							 const char *dir, const char *prog,
+							 const char *moves, char *out, size_t n)
+{
+	out[0] = '\0';
+	static const char SCRIPT[] =
+		"v='%s'; d='%s'; p='%s'; mv='%s'\n"
+		"ld=/usr/lib\n"
+		"for c in /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu "
+		"/usr/lib /usr/local/lib; do\n"
+		"  [ -e \"$c/libvulkan_lvp.so\" ] && { ld=$c; break; }\n"
+		"done\n"
+		"rt() {\n"
+		"  s=$(LD_LIBRARY_PATH=\"$d\" ldd \"$d/$p\" 2>/dev/null | "
+		"awk -v n=\"$1\" 'index($1, \"lib\" n \".so\") == 1 "
+		"{ print $1; exit }')\n"
+		"  [ -n \"$s\" ] || return 0\n"
+		"  if [ -e \"$d/$s\" ]; then echo \"$d/$s\"; else echo \"$s\"; fi\n"
+		"}\n"
+		"has() { [ -e \"$1\" ] && pre=\"$pre:$1\"; return 0; }\n"
+		"if [ \"$v\" = tsan ]; then\n"
+		"  pre=$(rt tsan); [ -n \"$pre\" ] || exit 0\n"
+		"  for f in \"$ld\"/libvulkan_*.so \"$ld\"/libgallium*.so "
+		"\"$ld\"/libEGL_mesa.so.0; do has \"$f\"; done\n"
+		"  echo \"GALLIUM_THREAD=0 LD_PRELOAD='$pre'\"\n"
+		"else\n"
+		"  pre=$(rt asan); [ -n \"$pre\" ] || exit 0\n"
+		"  opts=\n"
+		"  has \"$ld/libvulkan_lvp.so\"\n"
+		"  if [ -n \"$mv\" ]; then\n"
+		"    if [ -e \"$ld/libGLX_nvidia.so.0\" ]; then\n"
+		"      [ -e \"$ld/libdbus-1.so.3\" ] && opts=fast_unwind_on_malloc=0\n"
+		"      has \"$ld/libdbus-1.so.3\"; has \"$ld/libEGL_mesa.so.0\"\n"
+		"    fi\n"
+		"  elif [ -e /proc/driver/nvidia/version ] && "
+		"[ -e \"$ld/libGLX_nvidia.so.0\" ]; then\n"
+		"    has \"$ld/libGLX_nvidia.so.0\"; opts=fast_unwind_on_malloc=0\n"
+		"  fi\n"
+		"  has \"$ld/libvulkan_broadcom.so\"\n"
+		"  grep -qs 0x1002 /sys/bus/pci/devices/*/vendor && "
+		"has \"$ld/libvulkan_radeon.so\"\n"
+		"  grep -qs 0x8086 /sys/bus/pci/devices/*/vendor && "
+		"has \"$ld/libvulkan_intel.so\"\n"
+		"  [ \"$mv\" = nvidia ] && opts=\"${opts:+$opts:}detect_leaks=0\"\n"
+		"  echo \"LD_PRELOAD='$pre'${opts:+ ASAN_OPTIONS='$opts'}\"\n"
+		"fi\n";
+	char script[4096];
+	const int len = snprintf(script, sizeof script, SCRIPT, variant, dir,
+							 prog, moves);
+	if (len < 0 || (size_t)len >= sizeof script)
+		return;
+	char *said = NULL;
+	int   rc   = -1;
+	if (bare_sh(dest, script, &said, &rc) && rc == 0 && said) {
+		const size_t l = strcspn(said, "\r\n");
+		if (l && l < n)
+			snprintf(out, n, "%.*s", (int)l, said);
+	}
+	free(said);
+}
+
 static bool bare_start(Env *e, const char *variant)
 {
 	const char *name = e->machine;
@@ -1530,6 +1620,28 @@ static bool bare_start(Env *e, const char *variant)
 		str_addf(&cmd, "TSAN_OPTIONS=suppressions='%s/tsan.supp' ", dir);
 	else if (!strcmp(variant, "asan"))
 		str_addf(&cmd, "LSAN_OPTIONS=suppressions='%s/lsan.supp' ", dir);
+	if (!strcmp(variant, "tsan") || !strcmp(variant, "asan")) {
+		/* A KMS round on a kernel driver moves the GPU to the other and
+		 * back: the driver it starts on is its device's word. */
+		const char *moves = e->kind == EK_KMS_BARE && e->device ? e->device
+															   : "";
+		char pins[1800];
+		bare_checker_env(dest, variant, dir, program_of(e), moves, pins,
+						 sizeof pins);
+		/* Whole: a list of drivers is longer than str_addf() formats. And
+		 * said, as the round's other facts are: a round whose checker
+		 * ran without them reads differently, and the log should show
+		 * which it was. */
+		if (pins[0]) {
+			str_adds(&cmd, pins);
+			str_adds(&cmd, " ");
+			printf("  %s\n", pins);
+		} else {
+			printf("  no checker environment from %s: the program runs "
+				   "without its drivers kept loaded\n", name);
+		}
+		fflush(stdout);
+	}
 	str_addf(&cmd, "nohup ./%s %s < /dev/null > %s 2>&1 & echo $!",
 			 program_of(e), pargs_of(e), e->remote_log);
 	char *out = NULL;
