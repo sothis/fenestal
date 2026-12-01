@@ -3544,8 +3544,9 @@ ring is drained and it is reported. The ring holds 255 (256 slots, one kept
 free), which is many frames of everything that does not coalesce. A diffed
 notification is never in that count: one that finds no room, or a gap not yet
 reported, is not dropped -- its diff stands and a later frame posts it
-(`state_push()`). A clipboard's answer is counted and still comes, after the
-report (`App::ev_clip_owed`): nothing re-asks for it.
+(`state_push()`). A clipboard's answer and `FNL_EVENT_IMAGE_LOST` are counted
+and still come, after the report (`App::ev_clip_owed`, `ev_image_owed`): nothing
+re-asks for either.
 
 The queue has a mutex of its own rather than sharing `App::lock`. That one is
 held across the frame's whole latch, and an input burst waiting on it would put

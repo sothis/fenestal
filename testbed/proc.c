@@ -45,6 +45,10 @@
 #  if defined(__APPLE__)
 #    include <mach/mach.h>
 #    include <sys/sysctl.h>
+#  elif defined(__FreeBSD__)
+#    include <sys/types.h>
+#    include <sys/sysctl.h>
+#    include <sys/user.h>
 #  endif
 #endif
 
@@ -95,6 +99,16 @@ double testbed_proc_rss_mib(void)
 				  (task_info_t)&info, &n) != KERN_SUCCESS)
 		return -1.0;
 	return (double)info.resident_size / (1024.0 * 1024.0);
+#elif defined(__FreeBSD__)
+	struct kinfo_proc kp;
+	size_t len = sizeof kp;
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)getpid() };
+	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof kp)
+		return -1.0;
+	const long page = sysconf(_SC_PAGESIZE);
+	if (page <= 0)
+		return -1.0;
+	return (double)kp.ki_rssize * (double)page / (1024.0 * 1024.0);
 #else
 	FILE *f = fopen("/proc/self/statm", "r");
 	if (!f)

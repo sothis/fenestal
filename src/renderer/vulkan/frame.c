@@ -667,6 +667,15 @@ static bool ensure_snap_buf(App *a)
 	return true;
 }
 
+/* A turn that drew nothing, its slot's image not written: the next turn is
+ * the other slot's, whose resolve reads this one's as the frame before it, and
+ * would mix the image from two frames back under one frame's motion vector
+ * (taau_follows()). */
+static void frame_skip(App *a, uint32_t frame)
+{
+	VK(a)->taau_hist_ok[frame] = false;
+}
+
 /* Unwind a frame that acquired an image and will not present it. Answers
  * false.
  *
@@ -692,7 +701,7 @@ static bool frame_bail(App *a, uint32_t frame, bool fence_reset)
 	/* The recorded frame never reaches the queue, so the resolve that
 	 * defines this slot's image never runs: the slot must not claim one
 	 * (taau_follows()). */
-	VK(a)->taau_hist_ok[frame] = false;
+	frame_skip(a, frame);
 	/* The image stays acquired: nothing presents it, and Vulkan 1.0 has no
 	 * other way to hand one back. A few bails in a row would hold every
 	 * image and the acquire would never return one, so the swapchain is
@@ -1042,7 +1051,7 @@ void shown_stop(App *a)
  * FNL_FAULT is the constant false. */
 static void scale_check(App *a, VkResult r)
 {
-	if (!VK(a)->present_scale || VK(a)->swap_agreed)
+	if (!VK(a)->present_scale || !VK(a)->swap_scaled || VK(a)->swap_agreed)
 		return;
 	const bool fault =
 		VK(a)->swap_fresh && FNL_FAULT("swapchain-scale-refused");
@@ -1267,6 +1276,7 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 							   (presented > copy_work ? presented - copy_work
 													  : 0.0);
 			a->device_block += copy_work;
+			a->device_copy = copy_work;
 		}
 	}
 	/* A configure the window server must see answered only once its frame
@@ -1423,13 +1433,16 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	/* Timed out with no image available: img_available[frame] is left
 	 * unsignalled (the spec guarantees this), and the bail lets the loop
 	 * re-check quit. */
-	if (r == VK_TIMEOUT || r == VK_NOT_READY)
+	if (r == VK_TIMEOUT || r == VK_NOT_READY) {
+		frame_skip(a, frame);
 		return false;
+	}
 	/* Before swap_stale_note(), which clears swap_fresh. */
 	scale_check(a, r);
 	if (r == VK_ERROR_OUT_OF_DATE_KHR) {
 		swap_stale_note(a, true);
 		a->resized = VK(a)->swap_spent = true;
+		frame_skip(a, frame);
 		return false;
 	}
 	/* Suboptimal still hands over an image, so this frame goes ahead and the

@@ -1629,6 +1629,15 @@ static void stats_publish(App *a, bool vsync, const FnlFrameSample *drawn)
 	fnl_mutex_unlock(&a->lock);
 }
 
+static void frame_sums_reset(App *a)
+{
+	a->fc_pace_sum = a->fc_wait_sum = a->fc_record_sum = 0.0;
+	a->fc_fence_sum                                    = 0.0;
+	a->fc_submit_sum = a->fc_present_sum = a->fc_draw_sum = 0.0;
+	a->fc_rebuild_sum                                     = 0.0;
+	a->fc_frames = a->fc_idle = 0;
+}
+
 /* One --frame-times line per FRAME_TIMES_WINDOW. The first figure is the whole
  * iteration and the seven after it are its parts; `fence` and `acquire` are
  * the two parts of the wait; `rebuild` is what making and
@@ -1659,11 +1668,15 @@ static void frame_times_log(App *a, double dt, bool vsync)
 			a->inst_miss, a->inst_frames, period_learnt(a) * 1e3);
 	parts_log(a);
 	a->inst_miss = a->inst_frames = 0;
-	a->fc_pace_sum = a->fc_wait_sum = a->fc_record_sum = 0.0;
-	a->fc_fence_sum                                    = 0.0;
-	a->fc_submit_sum = a->fc_present_sum = a->fc_draw_sum = 0.0;
-	a->fc_rebuild_sum                                     = 0.0;
-	a->fc_frames = a->fc_idle = 0;
+	frame_sums_reset(a);
+}
+
+/* How long the turn waited on the device's fences, for the line and the frame
+ * statistics: bounded by the whole wait it is a part of. */
+static double fence_share(const App *a)
+{
+	const double f = a->device_block - a->device_copy;
+	return f < a->fc_wait ? f : a->fc_wait;
 }
 
 /* The frame-rate window starts here: its first point, and no CPU reading to
@@ -1676,6 +1689,9 @@ static void fps_restart(App *a, double t)
 	a->fps_pt[0].presents        = a->presents;
 	a->fps_pt_n                  = 1;
 	a->turn_cpu_t0               = -1.0;
+	/* The line's clock moved, and what it divides goes with it: a park's turns
+	 * are no part of the first line after it. */
+	frame_sums_reset(a);
 }
 
 /* Frames that reached the screen, not turns of this loop. `now` is the
@@ -1976,11 +1992,7 @@ static bool rest_owed(App *a, bool changed, bool figures, double latched,
 			a->pace_at     = latched;
 			if (!sampling)
 				fps_restart(a, latched);
-			a->fc_pace_sum = a->fc_wait_sum = a->fc_record_sum = 0.0;
-			a->fc_fence_sum                                    = 0.0;
-			a->fc_submit_sum = a->fc_present_sum = a->fc_draw_sum = 0.0;
-			a->fc_rebuild_sum                                     = 0.0;
-			a->fc_frames = a->fc_idle = 0;
+			frame_sums_reset(a);
 			parts_reset(a);
 		}
 		return true;
@@ -2537,6 +2549,7 @@ void *render_loop(void *arg)
 		/* Each renderer sets it early in draw_frame(); zeroed so a frame that
 		 * stops before then adds no other frame's wait to `fence`. */
 		a->device_block = 0.0;
+		a->device_copy  = 0.0;
 		a->gpu_timed    = false;
 		a->present_idle = 0.0;
 		/* The frame's index is the presents before it, and it was presented
@@ -2554,8 +2567,7 @@ void *render_loop(void *arg)
 			a->fc_wait_sum += a->fc_wait;
 			/* The fence share of `wait`, which the line reports apart from
 			 * the rest of it. Bounded by it: `wait` is the whole span. */
-			a->fc_fence_sum +=
-				a->device_block < a->fc_wait ? a->device_block : a->fc_wait;
+			a->fc_fence_sum += fence_share(a);
 			a->fc_record_sum += a->fc_record;
 			a->fc_submit_sum += a->fc_submit;
 			a->fc_present_sum += a->fc_present;
@@ -2563,8 +2575,7 @@ void *render_loop(void *arg)
 		}
 		if (a->counting) {
 			FnlFrameStats *st = &a->st;
-			const double fence =
-				a->device_block < a->fc_wait ? a->device_block : a->fc_wait;
+			const double fence = fence_share(a);
 			st->frames++;
 			st->presents += presented;
 			st->draw_us += stats_us(now_seconds() - t_draw);

@@ -237,9 +237,6 @@ wants a run on a machine, or is a choice.
   that called `setlocale()` under a comma locale ignores `59.94` and
   prints lines the harness does not parse. `json.c` avoids it for this
   reason.
-- **`FNL_EVENT_IMAGE_LOST` is dropped for good where the event ring is full**:
-  `app_event_post()` neither diffs it nor owes it, as a clipboard's answer is
-  owed.
 - **X11: the present ordinals start again at 1 with each swapchain**, and
   `x11_present_event()` matches by number alone, so a late completion of the
   retired chain's first frame can be taken for the new one's: the sync value
@@ -250,29 +247,11 @@ wants a run on a machine, or is a choice.
   and the scan-out is not taken first where `crtc_restorable()`; amdgpu
   answered that with a `remove_fb` WARNING before. The CRTCs restored ahead of
   the renderer, or a console round on black that shows the log clean.
-- **FreeBSD: the process's memory reads as unknown.** `metrics.c` and
-  `testbed/proc.c` read `/proc/self/statm`, which FreeBSD has not.
-- **Vulkan: `scale_check()` does not ask whether the swapchain was scaled.**
-  One made without the scaling chain, its extent not the surface's own -- a
-  drag on X11 -- that comes back out of date gives `present_scale` up for the
-  renderer's life, under a line about a swapchain larger than the window.
-- **Vulkan: TAAU after a turn that drew nothing.** An acquire that returned no
-  image still moves the frame slot on, and the next turn's other slot holds
-  the image from two frames back, marked good, under one frame's motion
-  vector. Direct3D 12 and Metal clear the other slot's flag as they resolve.
-- **`--frame-times` and `fnl_frame_stats()`:** `fps_restart()` moves the line's
-  clock and leaves its sums, so the first line after a covered or off-screen
-  spell has the parked turns' `pace` in it; and the copy path's readback is
-  added to `device_block`, so on a headless swapchain `fence` takes from
-  `acquire` what is already in `present`.
-- **The GPU list, small:** a hotplug rebuild that fails never lists again; an
-  unmeasured direct entry sorts above a measured copied one, and the ranking's
-  move then goes nowhere; a start with a renderer named does not narrow
-  `ranked_id()` to it, which costs a move.
+- **The GPU list, small:** an unmeasured direct entry sorts above a measured
+  copied one, and the ranking's move then goes nowhere; a start with a renderer
+  named does not narrow `ranked_id()` to it, which costs a move.
 - **Small:** a KMS window's paste does not see another window's copy, where
-  Wayland's does; `kms_atomic_enable()` leaves its mutex on failure;
-  `fault.c`'s `arm_list()` reads nothing after a count (`device-lost@5x` is
-  `@5`).
+  Wayland's does.
 - **Comments that say the wrong thing**, each read against the code:
   `fenestal.h` over `FnlFrame` (MLAA at native size draws the scene offscreen;
   it is the filter that writes the window), and over `FNL_VSYNC` and
@@ -312,9 +291,8 @@ wants a run on a machine, or is a choice.
   a block HLSL pads to 96 (`texture2`, `motion2`), where the testbed's is
   padded to 80 on purpose; whether the debug layer objects is not known.
 - **The testbed:** the status line names a refused MLAA or TAAU as if it were
-  in force; `scene_d3d12.c` never asks for feature level 12_2; and in
-  `bench.c` a frame-loop error is `aborted`, so `run_once()`'s invalid reason
-  never decides.
+  in force; and in `bench.c` a frame-loop error is `aborted`, so `run_once()`'s
+  invalid reason never decides.
 
 ### The build and its tools
 

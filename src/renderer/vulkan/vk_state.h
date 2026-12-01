@@ -302,6 +302,9 @@ struct RendererState {
 	 * their first acquire, and whether this run has asked for a nudge. */
 	bool                  swap_fresh;
 	bool                  swap_agreed;
+	/* Made with one-to-one presentation chained (scale_extent()): the only
+	 * kind scale_check() judges. */
+	bool                  swap_scaled;
 	int                   swap_stale_run;
 	bool                  swap_nudged;
 	/* The live swapchain was said suboptimal or out of date, which only a

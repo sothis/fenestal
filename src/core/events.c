@@ -74,6 +74,15 @@ static float input_age(double time, const EvBorn *in)
 	return (float)(time - in->oldest);
 }
 
+/* An event that goes no further than the count of what was lost, and what
+ * nothing says again, owed past the report of the gap. */
+static void queue_drop(App *a, const FnlEvent *ev) FNL_REQUIRES(a->ev_lock)
+{
+	a->ev_lost++;
+	a->ev_clip_owed |= ev->type == FNL_EVENT_CLIPBOARD;
+	a->ev_image_owed |= ev->type == FNL_EVENT_IMAGE_LOST;
+}
+
 /* `in` is the inputs in `ev`, none for a notification (app_event()). */
 static bool queue_push(App *a, const FnlEvent *ev, const EvBorn *in)
 	FNL_REQUIRES(a->ev_lock)
@@ -91,8 +100,7 @@ static bool queue_push(App *a, const FnlEvent *ev, const EvBorn *in)
 	 * into one from before it. fnl_poll_event() clears the count only from
 	 * an empty ring. */
 	if (a->ev_lost) {
-		a->ev_lost++;
-		a->ev_clip_owed |= ev->type == FNL_EVENT_CLIPBOARD;
+		queue_drop(a, ev);
 		return false;
 	}
 
@@ -120,8 +128,7 @@ static bool queue_push(App *a, const FnlEvent *ev, const EvBorn *in)
 	/* One slot is always left free, which is what makes head == tail mean
 	 * empty rather than ambiguous. */
 	if (queue_count(a) >= EVENT_QUEUE_MAX - 1) {
-		a->ev_lost++;
-		a->ev_clip_owed |= ev->type == FNL_EVENT_CLIPBOARD;
+		queue_drop(a, ev);
 		return false;
 	}
 
@@ -510,7 +517,8 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 bool events_pending(App *a)
 {
 	fnl_mutex_lock(&a->ev_lock);
-	const bool any = !queue_empty(a) || a->ev_lost > 0 || a->ev_clip_owed;
+	const bool any = !queue_empty(a) || a->ev_lost > 0 ||
+					 a->ev_clip_owed || a->ev_image_owed;
 	fnl_mutex_unlock(&a->ev_lock);
 	return any;
 }
@@ -538,6 +546,19 @@ bool fnl_poll_event(App *a, FnlEvent *out)
 			*out = lost;
 			out->lost.count = a->ev_lost;
 			a->ev_lost = 0;
+			fnl_mutex_unlock(&a->ev_lock);
+			if (a->echo_events || a->mcp)
+				echo_event(a, out);
+			return true;
+		}
+		/* The caller's images went with the device, which no later event says
+		 * again: as the clipboard's answer below, and ahead of it. */
+		if (a->ev_image_owed) {
+			a->ev_image_owed = false;
+			FnlEvent gone = { .type = FNL_EVENT_IMAGE_LOST,
+							  .time = now_seconds() - a->started_at };
+			gone.image_lost.lost = true;
+			*out = gone;
 			fnl_mutex_unlock(&a->ev_lock);
 			if (a->echo_events || a->mcp)
 				echo_event(a, out);

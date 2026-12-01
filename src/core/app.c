@@ -1594,7 +1594,8 @@ void renderer_swap(App *a)
 	/* Owed until it is done: a swap that stayed drops nothing, so the next
 	 * one -- the move tried again, or the next successful swap -- clears
 	 * what this turn could not. */
-	if (!stayed && relist)
+	const bool hotplug = !stayed && a->gpu_hotplug_relist;
+	if (hotplug)
 		a->gpu_hotplug_relist = false;
 	if (stayed)
 		rc = fnl_fail(FNL_ERR_NO_DEVICE, "the GPU did not move");
@@ -1645,6 +1646,10 @@ void renderer_swap(App *a)
 	fnl_log(FNL_LOG_WARN, "%s would not draw here (%s); back to %s", to->name,
 			fnl_last_error(), from->name);
 	app_gpu_driver_undo(a);
+	/* A GPU that came or went is still to be listed, though the rebuild it
+	 * owed has failed. */
+	if (hotplug)
+		a->gpu_others_listed = false;
 	a->gpu_index = a->gpu_back_index;
 	memcpy(a->gpu_want, a->gpu_back_want, sizeof a->gpu_want);
 	a->gpu_switch_back = true;

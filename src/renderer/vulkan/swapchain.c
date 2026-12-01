@@ -589,6 +589,7 @@ static FnlResult swapchain_make(App *a, const VkSurfaceCapabilitiesKHR *caps,
 	 * is for a swapchain made at the window's own size. */
 	VK(a)->swap_agreed = e.width == caps->currentExtent.width &&
 						 e.height == caps->currentExtent.height;
+	VK(a)->swap_scaled = scale;
 	if (scale && !VK(a)->scale_said) {
 		fnl_log(FNL_LOG_INFO, "Vulkan: the swapchain presents one to one "
 							  "from its corner, so a resize keeps it");
@@ -627,6 +628,7 @@ static FnlResult own_images_make(App *a, VkExtent2D e, uint32_t n)
 	}
 	VK(a)->swap_fresh  = true;
 	VK(a)->swap_agreed = true;
+	VK(a)->swap_scaled = false;
 	return FNL_OK;
 }
 

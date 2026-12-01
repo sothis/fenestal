@@ -304,6 +304,7 @@ struct KmsAtomic *kms_atomic_enable(int fd)
 			at->crtcs[at->count++] = c;
 	}
 	if (!at->count) {
+		fnl_mutex_destroy(&at->lock);
 		free(at);
 		return NULL;
 	}

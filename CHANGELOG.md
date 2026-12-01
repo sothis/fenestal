@@ -63,6 +63,12 @@ promised: from 1.0, only additions within a major release.
 - **A second window opens after a move to another GPU** of the same renderer.
   `fnl_window_create()` was refused from such a move on, for as long as the
   program ran: on Linux, every move.
+- **`FNL_EVENT_IMAGE_LOST` is no longer lost to a full event queue**: one
+  dropped in a gap comes after `FNL_EVENT_LOST`, as a clipboard's answer does.
+- **TAAU on Vulkan starts its accumulation again after a turn that drew
+  nothing**, where it mixed the image of two frames before in under one frame's
+  motion vector.
+- **The metrics panel's memory figure reads on FreeBSD.**
 - **On Windows and Wayland a window given no size opens 1280x720 pixels**, as
   on X11 and the Mac, where it opened that many points: at 150% a default
   window is two thirds as wide as it was. On every backend a default window

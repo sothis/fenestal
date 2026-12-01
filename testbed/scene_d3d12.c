@@ -410,6 +410,7 @@ bool scene_d3d12_driver(FnlApp *app, TestbedDriver *d)
 		D3D_FEATURE_LEVEL_11_1,
 		D3D_FEATURE_LEVEL_12_0,
 		D3D_FEATURE_LEVEL_12_1,
+		D3D_FEATURE_LEVEL_12_2,
 	};
 	D3D12_FEATURE_DATA_FEATURE_LEVELS fl = {
 		.NumFeatureLevels        = (UINT)(sizeof LEVELS / sizeof LEVELS[0]),

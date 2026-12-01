@@ -182,13 +182,15 @@ static bool arm_list(const char *spec, bool dry)
 			name_len = len;
 
 		const int i = site_index(spec, name_len);
-		const long v = name_len < len ? strtol(spec + name_len + 1, NULL, 10)
-									  : 1;
+		char *after  = NULL;
+		const long v = name_len < len
+						   ? strtol(spec + name_len + 1, &after, 10)
+						   : 1;
 		if (i < 0) {
 			fnl_log(FNL_LOG_WARN, "FNL_FAULT: no fault site '%.*s'",
 					(int)name_len, spec);
 			all = false;
-		} else if (v < 1 || v > 1000000) {
+		} else if (v < 1 || v > 1000000 || (after && after != spec + len)) {
 			fnl_log(FNL_LOG_WARN, "FNL_FAULT: '%.*s' wants a count of 1 to "
 								  "1000000", (int)len, spec);
 			all = false;
