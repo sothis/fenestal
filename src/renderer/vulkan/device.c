@@ -2076,9 +2076,13 @@ static void recover_from_loss(App *a)
 	if (remake)
 		fnl_log(FNL_LOG_INFO, "the surface is made again for the output's "
 				"new mode");
+	else if (VK(a)->surface_tried && !a->device_lost)
+		fnl_log(FNL_LOG_INFO, "the surface tried is not to be had; made "
+							  "again");
 	else if (!a->gpu_switching)
 		fnl_log(FNL_LOG_ERROR, "%s lost -- rebuilding",
 				a->surface_lost ? "surface" : "device");
+	VK(a)->surface_tried = false;
 
 	/* The gap's picture under the swapchain before it goes
 	 * (FnlBackendVtbl::present_window_hold). */

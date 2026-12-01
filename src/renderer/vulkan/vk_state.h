@@ -200,6 +200,10 @@ struct RendererState {
 	 * again and the selection given up (surface_kms.c); a retry of the
 	 * same swapchain each turn would hold the window there for good. */
 	bool                  swapchain_refusal_lost;
+	/* The surface was refused as one tried on another output, whose bridge has
+	 * said so and gone back from it (surface_kms.c): the recovery that follows
+	 * is no loss to report. */
+	bool                  surface_tried;
 	VkImage               sc_images[OVERLAY_MAX_IMAGES];
 	/* The live swapchain's images: App::extent, or larger where the
 	 * window shows part of them (App::buffer, resize_in_place()). */

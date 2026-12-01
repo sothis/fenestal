@@ -554,12 +554,11 @@ do not make yet.
   out.
 - **A ranking with a direct entry that has no figure** (2026-12-01, not run):
   the measured entries come first and the window goes to one.
-- **KMS: a move to a monitor that drops off the bus as it wakes, landing**
-  (2026-12-01): `kms-vulkan-bare@black`'s second move to HDMI-A-1 met the drop
-  in three rounds of three and the window waited for it (`output_dropped()`),
-  with no warning; that it then lands there is not seen, since the round moved
-  on. `round` now asks that the move holds, and the fault site
-  `kms-output-dropped` lands it, with its best mode, in an asan tree.
+- **KMS: `kms-vulkan-bare@black` with the drop handled** (2026-12-01, at
+  268f994): three rounds of three met the monitor's drop, and the move waited,
+  landed on HDMI-A-1 and held; each failed on one line, "surface lost --
+  rebuilding", said of the surface tried, which is said as a fact since
+  (`RendererState::surface_tried`). A round with that is owed.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on
   Vulkan (2026-12-01, not run): the history starts again (`frame_skip()`), and
   a swapchain made without the scaling chain leaves `present_scale` alone

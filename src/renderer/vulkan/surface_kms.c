@@ -481,6 +481,8 @@ static FnlResult pick_plane(App *a, const DisplayFns *d, int which,
 		snprintf(why, sizeof why, "no display plane can show %s",
 				 app_backend_host(a)->outputs[a->backend_state->disp_out].name);
 		rc = trial_fail(a, which, FNL_ERR_NO_DISPLAY, why);
+		VK(a)->surface_tried =
+			which != (int)fnl_atomic_load_u32(&a->backend_state->sel_good);
 	}
 	return rc;
 }

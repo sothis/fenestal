@@ -9740,7 +9740,8 @@ the monitor is there (`outputs_rescan()`, as one asked for while it is away), or
 made again at once where it is back already -- twice a move asked for
 (`KMS_DROP_TRIES`), and then it is refused. Met on `black` (2026-12-01): a move
 back to HDMI-A-1 some 18 s after it went dark, three rounds of four, RADV
-listing no mode where the leave came ahead of the new surface.
+listing no mode where the leave came ahead of the new surface; waited out, three
+rounds of three landed there and stayed.
 `FNL_FAULT=kms-mode-refused` forces a refusal, `kms-output-dropped` that the
 monitor left, and `kms-swapchain-refused` the swapchain's refusal: on schenker's
 HDMI output (2026-10-18, `asan`), a mode and then the panel, each refused twice
