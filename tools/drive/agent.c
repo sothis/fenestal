@@ -106,6 +106,18 @@ static void b64_line(const char *text, char *out, size_t n)
 	b64_enc(text, strlen(text), out, n);
 }
 
+/* The same onto a string's end, whole whatever its length. */
+static void b64_str(Str *s, const char *text)
+{
+	const size_t len = strlen(text), cap = len / 3 * 4 + 9;
+	char        *out = malloc(cap);
+	if (!out)
+		return;
+	b64_enc(text, len, out, cap);
+	str_adds(s, out);
+	free(out);
+}
+
 /* A listening socket on the loopback, its port out. */
 static int listen_loop(unsigned short *port)
 {
@@ -133,18 +145,33 @@ static int listen_loop(unsigned short *port)
 	return fd;
 }
 
+static bool agent_say(Agent *a, char *line, size_t len, char *said, size_t n);
+
 /* The last line the agent answered, read only where a caller parses it. */
 bool agent_ask(Agent *a, char *said, size_t n, const char *fmt, ...)
 {
-	char    line[2048];
+	/* Whole whatever its length: a program's environment goes in one. */
 	va_list ap;
 	va_start(ap, fmt);
-	vsnprintf(line, sizeof line - 2, fmt, ap);
+	const int want = vsnprintf(NULL, 0, fmt, ap);
 	va_end(ap);
-	const size_t len = strlen(line);
-	line[len]        = '\n';
-	line[len + 1]    = '\0';
-	size_t off       = 0;
+	char *line = want >= 0 ? malloc((size_t)want + 2) : NULL;
+	if (!line)
+		return false;
+	va_start(ap, fmt);
+	vsnprintf(line, (size_t)want + 1, fmt, ap);
+	va_end(ap);
+	const bool ok = agent_say(a, line, (size_t)want, said, n);
+	free(line);
+	return ok;
+}
+
+/* `line`, `len` long with room for its end, sent and answered. */
+static bool agent_say(Agent *a, char *line, size_t len, char *said, size_t n)
+{
+	line[len]     = '\n';
+	line[len + 1] = '\0';
+	size_t off    = 0;
 	while (off < len + 1) {
 		const ssize_t w = write(a->fd, line + off, len + 1 - off);
 		if (w < 0) {
@@ -541,14 +568,14 @@ bool agent_run(Agent *a, const char *exe, const char *args,
 {
 	if (!a->windows)
 		return false;
-	char e_b[1600], a_b[1200], w_b[1200];
+	char e_b[1600], a_b[1200];
 	b64_line(exe, e_b, sizeof e_b);
 	b64_line(args ? args : "", a_b, sizeof a_b);
 	Str call = { 0 };
 	str_addf(&call, "run %u %s %s", (unsigned)a->port_r, e_b, a_b);
 	for (int i = 0; i < nenv; i++) {
-		b64_line(env[i], w_b, sizeof w_b);
-		str_addf(&call, " %s", w_b);
+		str_addc(&call, ' ');
+		b64_str(&call, env[i]);
 	}
 	/* The program's stderr comes down the second port, and the agent's own
 	 * start is what dials it: the relay listens before `run` is asked. */
@@ -717,15 +744,15 @@ bool agent_run_all(Agent *a, const char *exe, const char *args,
 {
 	if (!a->windows)
 		return false;
-	char e_b[1600], a_b[2400], w_b[1200];
+	char e_b[1600], a_b[2400];
 	b64_line(exe, e_b, sizeof e_b);
 	b64_line(args ? args : "", a_b, sizeof a_b);
 	Str call = { 0 };
 	str_addf(&call, "runall %u %s %s", (unsigned)a->port_r, e_b,
 			 a_b[0] ? a_b : "-");
 	for (int i = 0; i < nenv; i++) {
-		b64_line(env[i], w_b, sizeof w_b);
-		str_addf(&call, " %s", w_b);
+		str_addc(&call, ' ');
+		b64_str(&call, env[i]);
 	}
 	*relay = fork();
 	if (*relay == 0) {

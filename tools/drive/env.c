@@ -305,6 +305,12 @@ int env_select(const char *spec, Env **out, int max)
 				have = add(out, max, have, CATALOG[c].name, CATALOG[c].tree,
 						   CATALOG[c].backend, CATALOG[c].renderer,
 						   CATALOG[c].kind, CATALOG[c].caps, NULL, NULL, NULL);
+		/* FNL_GPU is one device for this run, whatever is written down. */
+		const char *gpu = getenv("FNL_GPU");
+		for (int h = 0; win && gpu && *gpu && h < nh; h++) {
+			snprintf(host[h].device[0], sizeof host[h].device[0], "%s", gpu);
+			host[h].ndevice = 1;
+		}
 			continue;
 		}
 		for (int h = 0; h < nh; h++) {
@@ -1564,6 +1570,48 @@ static bool agent_start(Env *e, const char *variant)
 		snprintf(source, sizeof source, "%s/tools/drive/mac_agent.m", root);
 		e->agent = agent_mac(host, source, why, sizeof why);
 	}
+/* This desk's variables a program on a laptop is handed, by how they begin:
+ * the Vulkan loader's and the layers', so that what validates a round here
+ * validates one there, the device, and a Debug tree's fault sites. The
+ * program's renderer and backend are never of them: the environment's, and
+ * not the desk's. */
+static const char *const FORWARD_WIN[] = {
+	"VK_", "FNL_GPU", "FNL_FAULT", "FNL_VK_", NULL,
+};
+/* A Mac's: those, and Metal's and MoltenVK's own. */
+static const char *const FORWARD_MAC[] = {
+	"VK_", "FNL_GPU", "FNL_FAULT", "FNL_VK_", "MTL_", "MVK_", NULL,
+};
+#define FORWARD_MAX 64
+
+/* The variables of `prefixes` into `out`, each one's NAME=VALUE in the
+ * environment. One whose name is not a shell's is left out: the Mac's go
+ * in a command line. */
+static int forwarded(const char *const *prefixes, const char **out, int max)
+{
+	int n = 0;
+	for (char **v = environ_of(); *v; v++) {
+		const char *eq   = strchr(*v, '=');
+		bool        mine = false;
+		for (int i = 0; prefixes[i] && !mine; i++)
+			mine = !strncmp(*v, prefixes[i], strlen(prefixes[i]));
+		if (!mine || !eq)
+			continue;
+		const size_t name = strspn(*v, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+									   "abcdefghijklmnopqrstuvwxyz"
+									   "0123456789_");
+		if (*v + name != eq)
+			continue;
+		if (n < max)
+			out[n++] = *v;
+		else
+			fprintf(stderr, "stress: more than %d variables to hand on: "
+							"%.*s is left here\n",
+					max, (int)name, *v);
+	}
+	return n;
+}
+
 	if (!e->agent) {
 		snprintf(e->skip, sizeof e->skip, "%.255s", why);
 		return false;
@@ -1586,9 +1634,12 @@ static bool agent_start(Env *e, const char *variant)
 	const bool checker = !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
 						 !strcmp(variant, "gc");
 	static char er[128], eg[128];
-	/* Six of its own, sixteen of the sweep's and the end. */
-	const char *envs[24];
-	int         ne = 0;
+	/* The desk's, six of its own, sixteen of the sweep's and the end. A
+	 * name given twice is the later's, so the desk's come first. */
+	const char *envs[FORWARD_MAX + 24];
+	int         ne = forwarded(win ? FORWARD_WIN : FORWARD_MAC, envs,
+							   FORWARD_MAX);
+	const int   nf = ne;
 	envs[ne++] = "FNL_MCP=1";
 	snprintf(er, sizeof er, "FNL_RENDERER=%.60s", e->renderer);
 	envs[ne++] = er;
@@ -1669,9 +1720,9 @@ static bool agent_start(Env *e, const char *variant)
 				 "/tmp/fenestal-stress-%.80s-%s.log", e->name, variant);
 		Str cmd = { 0 };
 		str_addf(&cmd,
-				 "cd %.700s; FNL_MCP=1 FNL_RENDERER=%.60s FNL_ECHO_EVENTS=1 "
+				 "FNL_MCP=1 FNL_RENDERER=%.60s FNL_ECHO_EVENTS=1 "
 				 "FNL_GPU_RANK=off ",
-				 dir, e->renderer);
+				 e->renderer);
 		if (e->penv)
 			str_addf(&cmd, "%s ", e->penv);
 		if (e->device && *e->device)
@@ -1691,6 +1742,18 @@ static bool agent_start(Env *e, const char *variant)
 						 "VK_ADD_LAYER_PATH=. ");
 			else
 				str_adds(&cmd, "FNL_VK_VALIDATION=0 ");
+		}
+		str_addf(&cmd, "cd %.700s; ", dir);
+		for (int i = 0; i < nf; i++) {
+			const char *eq = strchr(envs[i], '=');
+			str_add(&cmd, envs[i], (size_t)(eq - envs[i]) + 1);
+			str_addc(&cmd, '\'');
+			for (const char *p = eq + 1; *p; p++)
+				if (*p == '\'')
+					str_adds(&cmd, "'\\''");
+				else
+					str_addc(&cmd, *p);
+			str_adds(&cmd, "' ");
 		}
 		str_addf(&cmd, "nohup ./%s %s < /dev/null > %.200s 2>&1 & echo $!",
 				 program_of(e), pargs_of(e), e->remote_log);

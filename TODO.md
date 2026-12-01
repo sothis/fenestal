@@ -511,10 +511,18 @@ without.
   without devices taking native-hosts' for it, and `schenker:intel` --
   select as the script did. Owed: what the Python drivers did and no C
   round does, the bare machines' and the Mac's
-  opening facts (bare.c's FACTS is `--status`'s alone), and the harness's
-  own `VK_*`, `FNL_GPU` and `FNL_FAULT` handed to a laptop's program
-  (environment.py's FORWARD), which agent_start() leaves out and CLAUDE.md
-  and tools/drive/README.md promise. schenker's first testbed
+  opening facts (bare.c's FACTS is `--status`'s alone), and this desk's
+  `VK_*`, `MESA_*`, `LP_*` and `FNL_GPU` handed to a bare machine's
+  program, which has its line's words alone (CLAUDE.md promises them). A
+  laptop's and a Mac's program is handed `VK_*`, `FNL_VK_*`, `FNL_GPU` and
+  `FNL_FAULT`, and a Mac's `MTL_*` and `MVK_*` (`forwarded()`), and
+  `FNL_GPU` is the one device of a Windows run: built and not run. Owed,
+  on schenker's Windows, warm: `win64-vulkan-native@schenker:intel` with
+  `VK_LOADER_LAYERS_ENABLE='*validation'`, which shows the variables
+  arriving, and one more run as `FNL_GPU=nvidia`; and the check the Python
+  drivers had and stress has not, that a release round which asked for the
+  layer by the environment stops where the layer's library is not in the
+  program (the agent's `module`). schenker's first testbed
   after a boot opens its window 24 to 29 s after its start with
   C:\fenestal excluded from Defender, so a scan of it there is not the
   cause native_nap.c's comment supposes. The first start through
@@ -522,7 +530,8 @@ without.
   the testbed drew for some ten seconds while the bridge, also launched for
   the first time, answered no initialize in the client's 5 s
   (`g_timeout_s`), and the start after it could not copy a fenestal-mcp.exe
-  still in use. Owed: that start again on a warm machine, and the cause.
+  still in use. Owed: that start again on a warm machine, which the
+  round above is, and the cause.
   The Mac's `--status`/`--setup` are C's (`agent.c`'s mac_grants):
   `round --status schenker-mac` reads both grants, `--setup` raises the
   dialogs for a missing one and writes the machine into mac-hosts. Python
