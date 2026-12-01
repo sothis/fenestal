@@ -137,10 +137,8 @@ wants a run on a machine, or is a choice.
   three fault sites sit in the derivation, so a counted `no-dual-src@1` or
   `no-present-fence@1` gives the second window a feature the device was
   made without. Debug trees only; record the five on `VkHost`.
-- **Vulkan: the surface format's fallback takes `formats[0]`** whatever its
-  colour space, which with `VK_EXT_swapchain_colorspace` on may be an HDR
-  pair; and a scene that chains one of the feature structs the library
-  chains puts one `sType` in the chain twice (`fnl_vulkan.h` lists neither
+- **Vulkan: a scene that chains one of the feature structs the library
+  chains** puts one `sType` in the chain twice (`fnl_vulkan.h` lists neither
   `VK_KHR_present_id2` nor `VK_GOOGLE_display_timing`).
 - **TAAU's depth rejection is quantised by an 8-bit history** outside HDR
   (the depth is the history's alpha, on all three renderers), which rejects most
@@ -148,10 +146,6 @@ wants a run on a machine, or is a choice.
 - **Vulkan: one swapchain build asks the surface's capabilities three times**
   with surface maintenance on; and `resize_in_place()` allocates and frees the
   image command buffers each size.
-- **TAAU mixes a history from before a gap.** `app_taau_follows()` asks
-  whether `App::presents` moved by one, and it does not move while nothing is
-  presented: a moving scene minimized and brought back accumulates onto the
-  image it had, where a gap should start the accumulation again.
 - **The ranking: two faults.** The GPU box's *Recalibrate* drops the figures
   of every other display connected, and with `FNL_GPU_RANK` unset nothing
   measures them again (`check_missing()` returns), though the row says
@@ -190,8 +184,7 @@ wants a run on a machine, or is a choice.
   moved; keys let go under a manager's keyboard grab stay held (both
   focus events of the grab are filtered); under PointerRoot the window
   never hears it has the keyboard; the frame's position is taken as the
-  root's under a manager that nests; and an over-limit clipboard property
-  is not deleted.
+  root's under a manager that nests.
 - **Core: a size asked for beside `fnl_set_fullscreen(app, false)` or
   `fnl_set_maximized(app, false)` is dropped on Wayland and on X11 under a
   manager**, where the state flips only as the server answers and
@@ -239,10 +232,6 @@ wants a run on a machine, or is a choice.
 
 ### The build and its tools
 
-- **`freebsd_sysroot.c` writes an empty file for a hard link whose target was
-  not unpacked** (X11's locale files among them, in the sysroot here), and its
-  `ready()` is five markers a fetch that died on the last two packages leaves
-  standing.
 - **Tools: verifyfont does not ask whether the size's own face has the
   glyph**, so a code point the sans face lacks bakes as its `.notdef` with
   every check passing (none does today but U+FFFD, which is meant to); mkapidoc

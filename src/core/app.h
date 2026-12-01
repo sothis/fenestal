@@ -965,6 +965,10 @@ _Static_assert(offsetof(TaauPush, texel) == 16, "TaauPush layout drifted");
  * image it had converged on. Renderers hold the two numbers; the rule is one
  * function, in frame.c, so it reads the same on all three. */
 bool app_taau_follows(const App *a, uint64_t last, bool written);
+/* What a renderer keeps of the frame that wrote the history, for `last`: one
+ * more at the next present, and further on where the window went unseen
+ * between. */
+uint64_t app_frame_seq(const App *a);
 
 /* The metrics panel (fnl_set_metrics_panel()). The process's figures -- CPU,
  * resident memory, GPU memory, the GPU's share -- sampled on the render thread
@@ -1502,6 +1506,10 @@ struct FnlApp {
 	double transition_at;
 
 	uint64_t presents; /* successful presents, all time */
+	/* Times the render loop turned without a frame because the window was not
+	 * seen: what makes `presents` alone no measure of whether the frame before
+	 * this one was the one before (app_frame_seq()). */
+	uint64_t unseen_turns;
 	/* Presents made, whatever they returned, raised by the renderer
 	 * once the call is back: what a backend's ack that must follow the
 	 * present compares against, since app_surface_sync() can flush before

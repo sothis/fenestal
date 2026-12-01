@@ -114,6 +114,10 @@ static void clip_read(App *a)
 	const char *data = xcb_get_property_value(r);
 	const size_t len = (size_t)xcb_get_property_value_length(r);
 	clip_in_renew(&p->clip);
+	/* A read that left some of it deletes nothing, and an owner sending by
+	 * INCR would wait on this one for good. */
+	if (r->bytes_after)
+		xcb_delete_property(p->conn, p->window, clip_prop(p));
 
 	if (r->type == p->atom[FNL_ATOM_INCR]) {
 		p->clip_incr = true;

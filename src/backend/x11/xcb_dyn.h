@@ -59,6 +59,7 @@
 	X(xcb_create_glyph_cursor)                  \
 	X(xcb_create_pixmap)                        \
 	X(xcb_create_window)                        \
+	X(xcb_delete_property)                     \
 	X(xcb_depth_next)                           \
 	X(xcb_depth_visuals_iterator)               \
 	X(xcb_destroy_window)                       \
@@ -152,6 +153,7 @@ X11_XCB_FUNCS(X11_XCB_DECLARE)
 #define xcb_create_glyph_cursor                  (*fnl_xcb_create_glyph_cursor)
 #define xcb_create_pixmap                        (*fnl_xcb_create_pixmap)
 #define xcb_create_window                        (*fnl_xcb_create_window)
+#define xcb_delete_property                      (*fnl_xcb_delete_property)
 #define xcb_depth_next                           (*fnl_xcb_depth_next)
 #define xcb_depth_visuals_iterator \
 	(*fnl_xcb_depth_visuals_iterator)

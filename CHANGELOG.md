@@ -93,6 +93,13 @@ promised: from 1.0, only additions within a major release.
 - **The MSVC build links the Visual C++ runtime statically.** Its DLL and its
   programs no longer import `VCRUNTIME140.dll`, and its static archive links
   into a program built with `/MT` or `/MD`.
+- **TAAU starts its accumulation again after the window went unseen.** A
+  moving scene minimized or covered and brought back was mixed with the image
+  from before.
+- **Vulkan: a surface with no `_SRGB` format is drawn in an sRGB pair** where
+  it offers one, and not in its first, which may be an HDR one.
+- **X11: a paste over the size limit no longer leaves an owner sending it in
+  pieces waiting**, the property it was read from being deleted.
 
 ## 1.0.0
 

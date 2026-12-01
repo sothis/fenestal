@@ -8157,8 +8157,10 @@ history is mixed in only where `App::presents` moved by exactly one
 (`app_taau_follows()`), so a pause whose frames were presented from their
 recordings, a dropped present and a rebuilt device each start the accumulation
 again rather than blending across the gap. The count does not move while nothing
-is presented, so a window that only stopped drawing goes on with the history it
-had; and a still scene's is mixed in whatever the count, since a window redrawn
+is presented, so the turns a window is not seen in -- minimized, covered, left
+uninvited -- are counted beside it (`app_frame_seq()`) and end the run as well;
+a window at rest that is seen is not one of them, and goes on with the history
+it had. A still scene's is mixed in whatever the count, since a window redrawn
 for its figures would otherwise throw away the image it had converged on.
 
 The resolve is two images, one a frame slot, and the pass writes its slot's

@@ -247,7 +247,7 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 		 * its resolve must not leave it to be read as the one before. */
 		g->taau_hist_ok[a->frame]      = true;
 		g->taau_hist_ok[a->frame ^ 1u] = false;
-		g->taau_present                = a->presents;
+		g->taau_present                = app_frame_seq(a);
 	}
 	return true;
 }

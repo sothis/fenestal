@@ -1647,8 +1647,16 @@ static FnlResult query_surface_info(App *a)
 		return fr;
 	}
 
-	/* The first _SRGB format on offer, else the surface's first. */
+	/* The first _SRGB format on offer, else the surface's first that is
+	 * shown as sRGB: with VK_EXT_swapchain_colorspace on, the first of all
+	 * may be an HDR pair, which the SDR path would draw into as if it were
+	 * not one. */
 	VK(a)->surf_format = formats[0];
+	for (uint32_t i = 0; i < fn; i++)
+		if (formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+			VK(a)->surf_format = formats[i];
+			break;
+		}
 	for (size_t w = 0; w < sizeof SRGB_FORMATS / sizeof SRGB_FORMATS[0]; w++) {
 		bool done = false;
 		for (uint32_t i = 0; i < fn && !done; i++)
@@ -1663,7 +1671,8 @@ static FnlResult query_surface_info(App *a)
 	/* The UNORM colour path, where the surface offers one to take. */
 	if (FNL_FAULT("unorm-surface"))
 		for (uint32_t i = 0; i < fn; i++)
-			if (!is_srgb_format(formats[i].format)) {
+			if (!is_srgb_format(formats[i].format) &&
+				formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
 				VK(a)->surf_format = formats[i];
 				break;
 			}

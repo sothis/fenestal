@@ -306,7 +306,7 @@ static void record_taau_pass(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 	}
 
 	VK(a)->taau_hist_ok[a->frame] = true;
-	VK(a)->taau_present           = a->presents;
+	VK(a)->taau_present           = app_frame_seq(a);
 }
 
 /* The scene onto the window, inside the window's pass and under the overlay:

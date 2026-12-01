@@ -59,6 +59,11 @@ static const char *const MARKERS[] = {
 
 static char *home;
 static char  root[4096], cache[4096];
+/* Stands from a fetch's first unpacking to its last: the markers are there
+ * before the last packages are, and a fetch that died between them left a root
+ * that looks whole. A mark of the unfinished rather than of the finished, so
+ * that a root with neither is still one. */
+static char  fetching[4200];
 
 static void paths(void)
 {
@@ -71,11 +76,15 @@ static void paths(void)
 	snprintf(home, 4096, "%s/freebsd-sysroot/%s", state, VERSION);
 	snprintf(root, sizeof root, "%s/root", home);
 	snprintf(cache, sizeof cache, "%s/cache", home);
+	snprintf(fetching, sizeof fetching, "%.4000s/fetching", home);
 	free(state);
 }
 
 static bool ready(void)
 {
+	struct stat mark;
+	if (lstat(fetching, &mark) == 0)
+		return false;
 	for (size_t i = 0; i < sizeof MARKERS / sizeof MARKERS[0]; i++) {
 		char p[4200];
 		struct stat st;
@@ -152,9 +161,17 @@ static void place(Tar *t)
 		char *target = fetch_dest(root, fetch_tar_link(t), &tunder);
 		fetch_mkdir_p(dir);
 		unlink(dest);
-		/* A link that came before its target is written from the data
-		 * the archive holds for it. */
+		/* A link whose target is not there is written from the data the
+		 * archive holds for it, and where it holds none is an error: an
+		 * empty file in its place is found by a link step much later. */
 		if (!tunder || !target || link(target, dest) != 0) {
+			if (fetch_tar_size(t) == 0) {
+				fprintf(stderr,
+						"freebsd_sysroot: %s links to %s, which is not "
+						"there\n",
+						dest, fetch_tar_link(t));
+				exit(1);
+			}
 			FILE *f = fopen(dest, "wb");
 			bool  ok = f && fetch_tar_to_file(t, f);
 			if (f)
@@ -438,6 +455,12 @@ static void fetch(void)
 		snprintf(url, sizeof url, "%s/%s", REPO, INDEX);
 		get(url, index, INDEX_SHA256);
 	}
+	FILE *mark = fopen(fetching, "wb");
+	if (!mark) {
+		fprintf(stderr, "freebsd_sysroot: %s: cannot write it\n", fetching);
+		exit(1);
+	}
+	fclose(mark);
 	unpack_base(base);
 	read_index(index);
 
@@ -510,7 +533,7 @@ static void fetch(void)
 		fflush(stderr);
 		unpack_package(archive);
 	}
-	if (!ready()) {
+	if (unlink(fetching) != 0 || !ready()) {
 		fprintf(stderr,
 				"freebsd_sysroot: %s is not whole after unpacking\n",
 				root);

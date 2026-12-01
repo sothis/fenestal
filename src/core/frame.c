@@ -562,9 +562,11 @@ static void snapshot_drop(App *a)
  * one, which a hidden window does not make. Its frames come back without
  * the cover, and FNL_EVENT_GPU, which follows the lift, with the first
  * turn shown. A move asked for meanwhile is made at once
- * (app_veil_gate()). */
+ * (app_veil_gate()). The turn is counted whatever the phase, for the gap it
+ * is in the frames (app_frame_seq()). */
 static void veil_unseen(App *a)
 {
+	a->unseen_turns++;
 	if (a->veil_phase != VEIL_ARMED && a->veil_phase != VEIL_IN)
 		return;
 	a->veil_phase = VEIL_NONE;
@@ -1763,6 +1765,13 @@ static const float TAAU_JITTER[8][2] = {
 
 #define TAAU_JITTER_STEPS ((int)(sizeof TAAU_JITTER / sizeof TAAU_JITTER[0]))
 
+/* A frame's number for app_taau_follows(): by two a turn unseen, so that no gap
+ * and present together read as one present. */
+uint64_t app_frame_seq(const App *a)
+{
+	return a->presents + 2 * a->unseen_turns;
+}
+
 /* Whether a temporal accumulation may mix its history in this frame, for every
  * renderer that draws one: the frame slot's history has been written, and this
  * frame's scene is the scene that history holds. The present before this one
@@ -1773,7 +1782,7 @@ bool app_taau_follows(const App *a, uint64_t last, bool written)
 {
 	const bool moved = fnl_atomic_load_bool(&a->scene_motion) ||
 					   fnl_atomic_load_bool(&a->calibrating);
-	return written && (a->presents == last + 1 || !moved);
+	return written && (app_frame_seq(a) == last + 1 || !moved);
 }
 
 static bool draw_state_update(App *a, const Latch *l, bool *stale)

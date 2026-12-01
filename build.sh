@@ -489,17 +489,21 @@ ensure_bake() {
 # A property of the checkout as the zip is, so the sweep's children skip it
 # on the same variable and the sweep asks once. The same two quiet ways out
 # as dist(), for the same reasons; a violation fails the script.
-# The newest build of a host tool, in any tree of this host's, the top of build
-# and build/host; nothing where that is older than the source named: it is
-# stale, and run as it stands would check, pack or fetch by an old rule.
+# The newest build of the host tool $1, in any tree of this host's, the top of
+# build and build/host; nothing where that is older than one of the sources
+# that follow: it is stale, and run as it stands would check, pack or fetch by
+# an old rule.
 newest_tool() {
     nt=$(ls -t build/*/release/"$1" build/*/gc/"$1" build/*/clang/"$1" \
              build/*/asan/"$1" build/*/tsan/"$1" build/"$1" \
              build/host/"$1" 2>/dev/null | head -n 1)
     [ -n "$nt" ] && [ -x "$nt" ] || return 0
-    if [ -f "tools/$2" ] && [ "tools/$2" -nt "$nt" ]; then
-        return 0
-    fi
+    shift
+    for nt_src; do
+        case $nt_src in
+        *.c) if [ "$nt_src" -nt "$nt" ]; then return 0; fi ;;
+        esac
+    done
     printf '%s\n' "$nt"
 }
 
@@ -532,7 +536,7 @@ layering() {
     checker() {
         tool="$1"
         shift
-        b=$(newest_tool "$tool" "$tool.c")
+        b=$(newest_tool "$tool" "tools/$tool.c")
         if [ -n "$b" ]; then
             "$b" "$@"
             return $?
@@ -580,7 +584,8 @@ fetchtool() {
     # The newest of the trees' and the one kept in build/host; one older than
     # its source has moved on without it, a pin in it above all, and is made
     # again.
-    b=$(newest_tool "$ft_name" "$ft_name.c")
+    # shellcheck disable=SC2046
+    b=$(newest_tool "$ft_name" $(fetchtool_sources "$ft_name"))
     if [ -n "$b" ]; then
         "$b" "$@"
         return $?
@@ -619,12 +624,12 @@ have_fetchtool() {
 # one line and a build that still succeeded. A *failure* from mkdist fails
 # the script: the manifest has gone stale against the tree.
 have_packer() {
-    [ -n "$(newest_tool mkdist mkdist.c)" ]
+    [ -n "$(newest_tool mkdist tools/mkdist.c)" ]
 }
 
 # The packer a host tree built.
 packer() {
-    b=$(newest_tool mkdist mkdist.c)
+    b=$(newest_tool mkdist tools/mkdist.c)
     if [ -n "$b" ]; then
         "$b" "$@"
         return $?

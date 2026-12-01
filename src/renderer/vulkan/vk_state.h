@@ -449,7 +449,7 @@ struct RendererState {
 	TargetImage taau_hist[MAX_FRAMES_IN_FLIGHT];
 	bool taau_hist_ok[MAX_FRAMES_IN_FLIGHT];
 	bool taau_refused;
-	/* App::presents when a frame last recorded with TAAU: what
+	/* app_frame_seq() when a frame last recorded with TAAU: what
 	 * app_taau_follows() reads to say whether this frame's history is the one
 	 * before it. */
 	uint64_t taau_present;
