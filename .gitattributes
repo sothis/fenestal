@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Janos Sonntag
+#
+# The fuzz harnesses' inputs are no source: GitHub reads a .spec as Python.
+tools/fuzz/corpus/** linguist-vendored
