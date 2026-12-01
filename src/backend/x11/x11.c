@@ -512,8 +512,8 @@ static unsigned char *bitmap_scale(const unsigned char *bits, int stride, int w,
 }
 
 /* One shape cut from the font and scaled to `s120`, or XCB_NONE where the
- * server would not render it. The hotspot is the cell's corner, where a
- * CreateGlyphCursor's, which 100% uses, is the glyph's origin (TODO.md). */
+ * server would not render it. The hotspot is the glyph's origin, as a
+ * CreateGlyphCursor's is, which 100% uses. */
 static xcb_cursor_t cursor_scaled(struct BackendState *p, X11Cursor which,
 								  int s120)
 {
@@ -568,9 +568,16 @@ static xcb_cursor_t cursor_scaled(struct BackendState *p, X11Cursor which,
 	xcb_put_image(p->conn, XCB_IMAGE_FORMAT_XY_BITMAP, dmp, gc,
 				  (uint16_t)dw, (uint16_t)dh, 0, 0, 0, 1, mds * dh, dm);
 	cur = xcb_generate_id(p->conn);
+	/* Where the cell's glyphs were drawn from, scaled, and inside the picture,
+	 * or the server refuses the cursor. */
+	int hx = (p->cell_left * dw + p->cell_w / 2) / p->cell_w;
+	int hy = (p->cell_ascent * dh + p->cell_h / 2) / p->cell_h;
+	hx     = hx < 0 ? 0 : hx < dw ? hx : dw - 1;
+	hy     = hy < 0 ? 0 : hy < dh ? hy : dh - 1;
 	xcb_generic_error_t *e3 = xcb_request_check(
 		p->conn, xcb_create_cursor_checked(p->conn, cur, dsp, dmp, 0, 0, 0,
-										   0xffff, 0xffff, 0xffff, 0, 0));
+										   0xffff, 0xffff, 0xffff,
+										   (uint16_t)hx, (uint16_t)hy));
 	if (e3) {
 		free(e3);
 		cur = XCB_NONE;

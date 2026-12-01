@@ -872,6 +872,24 @@ static void ctl_draw_check(App *a, int i, int x, int y, int h, bool ticked,
 			  CTL_LABEL[i].text);
 }
 
+/* `label` cut to `cols` characters, whole ones: the body face is one advance a
+ * character, so a column is a character and not a byte. */
+static void ctl_cut(char *out, size_t size, const char *label, int cols)
+{
+	size_t n = 0;
+	while (*label && cols-- > 0) {
+		uint32_t cp;
+		const char *next = utf8_next(label, &cp);
+		const size_t k   = (size_t)(next - label);
+		if (n + k >= size)
+			break;
+		memcpy(out + n, label, k);
+		n += k;
+		label = next;
+	}
+	out[n] = '\0';
+}
+
 /* A box. What it drops down is ctl_draw_popup() below, and the two are
  * drawn at opposite ends of the frame -- see the note there. The label is
  * cut to the box: an output's name is the kernel's, and could be long. */
@@ -887,7 +905,7 @@ static void ctl_draw_combo(App *a, int x, int y, int w, int h,
 	char cut[CTL_SIZE_MAX];
 	const int fits =
 		(w - 3 * CTL_COMBO_PAD - CTL_COMBO_ARROW_W) / text_advance(TEXT_BODY);
-	snprintf(cut, sizeof cut, "%.*s", fits > 0 ? fits : 0, label);
+	ctl_cut(cut, sizeof cut, label, fits);
 	text_draw(a, x + CTL_COMBO_PAD, y + (h - text_height(TEXT_BODY)) / 2,
 			  TEXT_BODY, ink, cut);
 

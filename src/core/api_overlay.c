@@ -472,6 +472,15 @@ void fnl_overlay_rect_round(FnlApp *app, int x, int y, int w, int h,
 	overlay_rect_round(a, clamp_pt(x), clamp_pt(y), w, h, radius, col);
 }
 
+/* A caller's coordinate, in the bound every position is held to. Not
+ * `v < -lim` for the low end: that leaves a NaN through, and a NaN corner is a
+ * shape that vanishes or covers the window by driver. */
+static float clamp_ptf(float v)
+{
+	const float lim = (float)OVERLAY_COORD_MAX;
+	return !(v >= -lim) ? -lim : v > lim ? lim : v;
+}
+
 void fnl_overlay_circle(FnlApp *app, float cx, float cy, float r, FnlColor c)
 {
 	App *a = (App *)app;
@@ -495,10 +504,8 @@ void fnl_overlay_circle(FnlApp *app, float cx, float cy, float r, FnlColor c)
 					(double)r, OVERLAY_COORD_MAX);
 		return;
 	}
-	/* Not `cx < -lim` for the low end: that leaves a NaN centre through, and a
-	 * NaN rectangle is a disc that vanishes or covers the window by driver. */
-	cx = !(cx >= -lim) ? -lim : cx > lim ? lim : cx;
-	cy = !(cy >= -lim) ? -lim : cy > lim ? lim : cy;
+	cx = clamp_ptf(cx);
+	cy = clamp_ptf(cy);
 	float col[4];
 	to_surface(a, c, col);
 	overlay_circle(a, cx, cy, r, col);
@@ -511,6 +518,8 @@ void fnl_overlay_gradient(FnlApp *app, int x, int y, int w, int h, float angle,
 	if (!overlay_here(a) ||
 	    a->shape_count >= OVERLAY_MAX_SHAPES)
 		return;
+	if (!isfinite(angle))
+		angle = 0.0f;
 	float col[4], col2[4];
 	to_surface(a, c, col);
 	to_surface(a, c2, col2);
@@ -525,9 +534,12 @@ void fnl_overlay_stroke(FnlApp *app, float x0, float y0, float x1, float y1,
 	if (!overlay_here(a) ||
 	    a->shape_count >= OVERLAY_MAX_SHAPES)
 		return;
+	if (!(width >= 0.0f))
+		return;
 	float col[4];
 	to_surface(a, c, col);
-	overlay_stroke(a, x0, y0, x1, y1, width, col);
+	overlay_stroke(a, clamp_ptf(x0), clamp_ptf(y0), clamp_ptf(x1),
+				   clamp_ptf(y1), clamp_ptf(width), col);
 }
 
 void fnl_overlay_elbow(FnlApp *app, float x0, float y0, float x1, float y1,
@@ -537,6 +549,17 @@ void fnl_overlay_elbow(FnlApp *app, float x0, float y0, float x1, float y1,
 	if (!overlay_here(a) ||
 	    a->shape_count >= OVERLAY_MAX_SHAPES)
 		return;
+
+	if (!(width >= 0.0f))
+		return;
+	/* Clamped ahead of the comparison below, which two points clamped to one
+	 * would otherwise meet. */
+	x0 = clamp_ptf(x0);
+	y0 = clamp_ptf(y0);
+	x1 = clamp_ptf(x1);
+	y1 = clamp_ptf(y1);
+	x2 = clamp_ptf(x2);
+	y2 = clamp_ptf(y2);
 
 	/* p2 == p0 is how overlay_box() spells a rectangle to the shader (see
 	 * shape.frag), and a polyline computed from data reaches it the moment
@@ -551,7 +574,7 @@ void fnl_overlay_elbow(FnlApp *app, float x0, float y0, float x1, float y1,
 
 	float col[4];
 	to_surface(a, c, col);
-	overlay_elbow(a, x0, y0, x1, y1, x2, y2, width, col);
+	overlay_elbow(a, x0, y0, x1, y1, x2, y2, clamp_ptf(width), col);
 }
 
 void fnl_overlay_box(FnlApp *app, float x0, float y0, float x1, float y1,
@@ -561,9 +584,12 @@ void fnl_overlay_box(FnlApp *app, float x0, float y0, float x1, float y1,
 	if (!overlay_here(a) ||
 	    a->shape_count >= OVERLAY_MAX_SHAPES)
 		return;
+	if (!(width >= 0.0f))
+		return;
 	float col[4];
 	to_surface(a, c, col);
-	overlay_box(a, x0, y0, x1, y1, width, col);
+	overlay_box(a, clamp_ptf(x0), clamp_ptf(y0), clamp_ptf(x1), clamp_ptf(y1),
+				clamp_ptf(width), col);
 }
 
 /* Both streams, in the order the invariant requires. Not text: it is one draw

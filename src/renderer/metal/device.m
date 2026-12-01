@@ -32,8 +32,10 @@ bool mt_cb_lost(App *a, id<MTLCommandBuffer> cb)
 	/* Any other failure -- NotPermitted among them, which is a permission
 	 * or background failure and not a GPU gone -- is that frame's, said
 	 * once and drawn again. */
-	fnl_log(FNL_LOG_WARN, "a frame's command buffer failed: %s",
-			cb.error.localizedDescription.UTF8String ?: "(no reason)");
+	if (!MT(a)->cb_failed_said)
+		fnl_log(FNL_LOG_WARN, "a frame's command buffer failed: %s",
+				cb.error.localizedDescription.UTF8String ?: "(no reason)");
+	MT(a)->cb_failed_said = true;
 	return false;
 }
 

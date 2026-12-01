@@ -3557,12 +3557,13 @@ static bool edid_hdr_ok(const unsigned char *e, size_t n, unsigned *max_lum)
 			if (tag == 7 && len >= 2 && p[0] == 0x06) {
 				/* Extended tag 6, HDR static metadata: p[1]'s EOTF
 				 * flags carry ST 2084 at bit 2, and p[3], where it is
-				 * given, the desired content's peak in units of
-				 * 50 cd/m². */
+				 * given, the desired content's peak, coded as
+				 * 50 * 2^(p[3] / 32) cd/m². */
 				if (!(p[1] & 0x04))
 					return false;
 				if (len >= 4 && p[3])
-					*max_lum = p[3] * 50u;
+					*max_lum =
+						(unsigned)(50.0 * exp2((double)p[3] / 32.0) + 0.5);
 				return true;
 			}
 			i += 1 + len;

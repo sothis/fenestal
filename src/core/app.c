@@ -3194,14 +3194,31 @@ static int env_scale120(void)
 	return s;
 }
 
+/* A number of the environment's, "59.94" and all of it: not strtod()'s, whose
+ * decimal point is the locale's, which a program that called setlocale() has
+ * made a comma. */
+static bool env_number(const char *v, double *out)
+{
+	double x = 0.0, scale = 0.1;
+	bool any = false;
+	for (; *v >= '0' && *v <= '9'; v++, any = true)
+		x = x * 10.0 + (double)(*v - '0');
+	if (*v == '.')
+		for (v++; *v >= '0' && *v <= '9'; v++, any = true, scale *= 0.1)
+			x += (double)(*v - '0') * scale;
+	if (!any || *v)
+		return false;
+	*out = x;
+	return true;
+}
+
 static double env_late_latch_s(void)
 {
 	const char *v = getenv("FNL_LATE_LATCH_MS");
 	if (!v || !v[0])
 		return 0.0;
-	char *end;
-	double ms = strtod(v, &end);
-	if (*end || !(ms > 0.0) || ms >= 1000.0) {
+	double ms = 0.0;
+	if (!env_number(v, &ms) || !(ms > 0.0) || ms >= 1000.0) {
 		fnl_log(FNL_LOG_WARN,
 				"FNL_LATE_LATCH_MS is \"%s\", not a delay in milliseconds "
 				"above 0 and under 1000; ignored", v);
@@ -3304,11 +3321,10 @@ static uint32_t fps_cap_mhz(void)
 	double hz       = FRAME_CAP_HZ;
 	const char *cap = getenv("FNL_MAX_FPS");
 	if (cap && cap[0]) {
-		char *end        = NULL;
-		const double got = strtod(cap, &end);
+		double got = 0.0;
 		/* Past this the millhertz figure would not fit the atomic, and no
 		 * display is within four orders of it. */
-		if (end && !*end && got >= 0.0 && got <= 4294967.0)
+		if (env_number(cap, &got) && got <= 4294967.0)
 			hz = got;
 	}
 	return hz > 0.0 ? (uint32_t)(hz * 1000.0 + 0.5) : 0;

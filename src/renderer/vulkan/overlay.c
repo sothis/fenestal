@@ -346,6 +346,24 @@ void vk_uploads_drain(App *a)
 	VK(a)->uploads_n = 0;
 }
 
+/* The memory type a caller's image goes in, as the atlas's and for its reason
+ * (atlas_memory_type()): uploaded once and only read, it is out of VRAM where
+ * the device's VRAM does not keep it across a runtime suspend. */
+static FnlResult image_memory_type(App *a, uint32_t bits, uint32_t *out)
+{
+	if (VK(a)->phys_vram_unkept) {
+		const VkPhysicalDeviceMemoryProperties *mp = &VK(a)->mem_props;
+		for (uint32_t i = 0; i < mp->memoryTypeCount; i++)
+			if ((bits & (1u << i)) &&
+				!(mp->memoryTypes[i].propertyFlags &
+				  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+				*out = i;
+				return FNL_OK;
+			}
+	}
+	return find_memory_type(a, bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out);
+}
+
 /* One image's device object, from the copy the library kept. False where
  * anything failed, with *out left null: the draw is skipped and the caller's
  * picture does not appear, which is what fnl_image_supported() promised. */
@@ -386,8 +404,7 @@ static bool image_upload(App *a, FnlImage *img, VkImageObj **out)
 	VkMemoryRequirements req;
 	vkGetImageMemoryRequirements(VK(a)->device, o->image, &req);
 	uint32_t type;
-	if (find_memory_type(a, req.memoryTypeBits,
-						 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &type) < 0)
+	if (image_memory_type(a, req.memoryTypeBits, &type) < 0)
 		goto fail;
 	VkMemoryAllocateInfo mai = {
 		.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,

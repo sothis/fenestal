@@ -66,6 +66,13 @@ promised: from 1.0, only additions within a major release.
 - **On KMS a move to a monitor that leaves the bus as it wakes is made once it
   is back**, where the window went back with a warning and kept off that
   monitor's mode from then on.
+- **`FNL_MAX_FPS` and `FNL_LATE_LATCH_MS` are read the same in every locale**,
+  with a point, where a comma locale made one ignored.
+- **A caller's `fnl_overlay_stroke()`, `_elbow()`, `_box()` or gradient with a
+  NaN draws within the bound**, as the circle does, and a NaN or negative width
+  draws nothing.
+- **On X11 a scaled cursor points where it is drawn**, and an HDR monitor's peak
+  is read in KMS as CTA-861 codes it.
 - **On KMS a paste is what any window of the program copied last**, where it
   was what the window that asked for it had.
 - **The GPU list's entries with no figure come after every measured one**, and

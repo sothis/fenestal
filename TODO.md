@@ -84,12 +84,6 @@ wants a run on a machine, or is a choice.
   with is the reply's own length), so a server reporting otherwise draws a
   cursor at a scale other than 100% mirrored or garbled; every server measured
   is LSBFirst and 32.
-- **X11's scaled cursor has its hotspot at the cell's corner.**
-  `cursor_scaled()` draws each glyph with its origin at (`cell_left`,
-  `cell_ascent`) and makes the cursor with hotspot (0, 0), where
-  CreateGlyphCursor's, which 100% uses, is the glyph's origin: at any other
-  scale the picture stands down and right of the point clicked. The hotspot
-  wants those two, scaled, and a look at 150% and 200%.
 - **Cocoa: a logout, restart or shutdown hangs on the program.**
   `applicationShouldTerminate:` answers `NSTerminateLater` for a session
   that is ending, and AppKit then runs the run loop in the modal panel mode
@@ -110,8 +104,6 @@ wants a run on a machine, or is a choice.
   moves from anywhere, so `FNL_EVENT_MOTION` follows a leave and
   `deco_hit()` reads the outside as a resize edge. Unconfirmed on the Mac
   here: `FNL_ECHO_EVENTS=1`, leave the key window, look for `motion`.
-- **Metal: a failed command buffer logs every frame**, where the comment in
-  `device.m` says it is said once; a latch as `drawable_late` is.
 - **Win32: the input method stays associated with text entry off**, so a
   CJK input method composes a game's keys (`ImmAssociateContextEx` at
   `win32_text_input_changed()`); its candidate form is given screen
@@ -156,11 +148,6 @@ wants a run on a machine, or is a choice.
 - **Vulkan: one swapchain build asks the surface's capabilities three times**
   with surface maintenance on; and `resize_in_place()` allocates and frees the
   image command buffers each size.
-- **Vulkan: a caller's image goes in VRAM on a device that does not keep
-  it.** `image_upload()` asks for `DEVICE_LOCAL` whatever
-  `phys_vram_unkept` says, which only the atlas reads (`text.c`): on NVK
-  before Turing an `fnl_image_create()` texture is uploaded once and may
-  garble after an idle, as the atlas did.
 - **TAAU mixes a history from before a gap.** `app_taau_follows()` asks
   whether `App::presents` moved by one, and it does not move while nothing is
   presented: a moving scene minimized and brought back accumulates onto the
@@ -189,19 +176,15 @@ wants a run on a machine, or is a choice.
   rejected input node and probes every connector each two seconds, on the thread
   that reads input; and the returns in `kms_scan_show()` that skip the flip skip
   its throttle too.
-- **KMS: the HDR peak an EDID names is read in units of 50 cd/m².**
-  `edid_hdr_ok()` takes the desired content's peak as byte * 50, where
-  CTA-861 codes it as 50 * 2^(byte / 32): a 400-nit panel (96) reads as 4800,
-  in the infoframe and in the peak published. And an async flip the atomic
-  commit refuses with `EINVAL` turns async off until the next mode set
-  without the legacy async flip being tried, which a kernel may take.
+- **KMS: an async flip the atomic commit refuses with `EINVAL`** turns async off
+  until the next mode set without the legacy async flip being tried, which a
+  kernel may take.
 - **A second lit output costs a KMS open about 200 ms** (343 to 368 ms warm
   against 126 to 150 with HDMI off), all of it in the open: `open_output()`
   reads every connector and `crtcs_save()` every lit CRTC. Which outputs a KMS
   window lights is a policy question (DESIGN *KMS: no window server*).
-- **Wayland: a text input enabled for one window is taken by another with no
-  leave** (`ti_apply()`), and the first window's preedit is never wiped; the
-  captured pointer's hint is one request a socket read, not a frame.
+- **Wayland: the captured pointer's hint is one request a socket read**, not a
+  frame.
 - **X11: `_NET_SUPPORTING_WM_CHECK` is read on the root alone**, so a
   manager that died leaves the window acting managed, and it cannot be
   moved; keys let go under a manager's keyboard grab stay held (both
@@ -222,21 +205,15 @@ wants a run on a machine, or is a choice.
   rectangle beside it ends, and a gradient's on a half pixel is one pixel off;
   an urgent frame that is no rebuild takes the whole late-latch hold
   (`pace_turn()`), where `app.h` calls such a frame never paced; a metrics panel
-  that does not fit still samples; glyphs and shapes outside the window take a
-  slot; and `fnl_overlay_stroke`, `_elbow`, `_box` and the gradient's angle take
-  a NaN the circle clamps.
-- **Core: the titlebar's labels are cut by bytes for columns**
-  (`ctl_draw_combo()`), which cuts a non-ASCII output name short and may
-  end it inside a character; a list longer than the window draws rows that
-  cannot be reached; `CtlInfo::label` cuts a GPU row at 63 bytes, the
+  that does not fit still samples; and glyphs and shapes outside the window take
+  a slot.
+- **Core: the titlebar's lists and locks:** a list longer than the window draws
+  rows that cannot be reached; `CtlInfo::label` cuts a GPU row at 63 bytes, the
   figure a round reads; `FNL_GPU_RANK=calibrate` does not aim again at a
   display already measured; and `app_rank_tick()` and `ctl_draw()` take
   `App::lock` three and four times a turn with nothing owed.
-- **Core: `FNL_MAX_FPS` and `FNL_LATE_LATCH_MS` are read with `strtod()`**,
-  whose decimal point is the locale's, as the echo's `%.1f` is: a program
-  that called `setlocale()` under a comma locale ignores `59.94` and
-  prints lines the harness does not parse. `json.c` avoids it for this
-  reason.
+- **Core: the echo prints `%.1f` by the locale**, so a program that called
+  `setlocale()` under a comma one prints lines the harness does not parse.
 - **X11: the present ordinals start again at 1 with each swapchain**, and
   `x11_present_event()` matches by number alone, so a late completion of the
   retired chain's first frame can be taken for the new one's: the sync value
@@ -552,6 +529,12 @@ do not make yet.
   one is not counted twice): the testbed's `EV scroll` echo against a hi-res
   and a notched wheel, on GNOME and weston -- whole notches in, whole notches
   out.
+- **Eight fixes by reading** (2026-12-01, not run): X11's scaled cursor at 150%
+  and 200%, its hotspot the glyph's origin; a caller's image on NVK before
+  Turing after an idle; an input method's preedit in two Wayland windows; a
+  non-ASCII output name in the titlebar; `FNL_MAX_FPS=59.94` under a comma
+  locale; a NaN in an overlay call; and the HDR peak and Metal's failed command
+  buffer, which want an HDR panel and a Mac.
 - **A ranking with a direct entry that has no figure** (2026-12-01, not run):
   the measured entries come first and the window goes to one.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on

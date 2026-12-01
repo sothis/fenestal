@@ -53,6 +53,8 @@ struct RendererState {
 	/* ---- the device ---------------------------------------------------- */
 	__strong id<MTLDevice>       device;
 	__strong id<MTLCommandQueue> queue;
+	/* A frame's command buffer failed, and it has been said (mt_cb_lost()). */
+	bool cb_failed_said;
 	/* The layer the frame is presented into: the window's, which the
 	 * backend made and keeps, taken by the bridge (surface_cocoa.m). */
 	__strong CAMetalLayer       *layer;

@@ -1468,6 +1468,18 @@ static void ti_apply(struct BackendHostState *hs)
 	App *want = hs->kb_window;
 	const bool on = hs->ti_focus && want && app_text_input(want);
 
+	/* Another window's with no leave between: its composition ends with it,
+	 * and the input is enabled again, which resets what was said for that one.
+	 * Not for the caret's own moves, where the window is the same. */
+	if (on && hs->ti_enabled && hs->ti_enabled_for &&
+		hs->ti_enabled_for != want) {
+		zwp_text_input_v3_disable(hs->ti);
+		zwp_text_input_v3_commit(hs->ti);
+		hs->ti_enabled = false;
+		ti_drop(hs);
+		app_compose_set(hs->ti_enabled_for, NULL);
+		hs->ti_enabled_for = NULL;
+	}
 	if (on && !hs->ti_enabled) {
 		/* enable resets everything said before it, so the content type goes
 		 * with the first one and the rectangle goes every time. */
