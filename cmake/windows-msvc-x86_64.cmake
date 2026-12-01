@@ -41,8 +41,11 @@ if(NOT FNL_MSVC_ROOT AND DEFINED ENV{FNL_MSVC_ROOT} AND
     set(FNL_MSVC_ROOT "$ENV{FNL_MSVC_ROOT}")
 endif()
 if(NOT FNL_MSVC_ROOT)
+    # A tree's tool, or the one build.sh made on demand in build/host: a
+    # job that has not built a Linux tree has only the second.
     file(GLOB _fnl_msvc_tools
-         ${CMAKE_CURRENT_LIST_DIR}/../build/*/release/msvc_sdk)
+         ${CMAKE_CURRENT_LIST_DIR}/../build/*/release/msvc_sdk
+         ${CMAKE_CURRENT_LIST_DIR}/../build/host/msvc_sdk)
     if(_fnl_msvc_tools)
         list(GET _fnl_msvc_tools 0 _fnl_msvc_tool)
         execute_process(COMMAND ${_fnl_msvc_tool} --path
@@ -58,6 +61,9 @@ if(NOT FNL_MSVC_ROOT)
             "builds it")
     endif()
 endif()
+# The test project try_compile makes re-runs this file and does not
+# inherit the caller's cache, so the root is carried to it by name.
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES FNL_MSVC_ROOT)
 if(NOT EXISTS ${FNL_MSVC_ROOT}/crt/include/vcruntime.h OR
    NOT EXISTS ${FNL_MSVC_ROOT}/sdk/include/um/windows.h)
     message(FATAL_ERROR "${FNL_MSVC_ROOT} has no crt/ and sdk/: "

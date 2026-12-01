@@ -36,8 +36,11 @@ if(NOT FNL_FREEBSD_SYSROOT AND DEFINED ENV{FNL_FREEBSD_SYSROOT} AND
     set(FNL_FREEBSD_SYSROOT "$ENV{FNL_FREEBSD_SYSROOT}")
 endif()
 if(NOT FNL_FREEBSD_SYSROOT)
+    # A tree's tool, or the one build.sh made on demand in build/host: a
+    # job that has not built a Linux tree has only the second.
     file(GLOB _fnl_fb_tools
-         ${CMAKE_CURRENT_LIST_DIR}/../build/*/release/freebsd_sysroot)
+         ${CMAKE_CURRENT_LIST_DIR}/../build/*/release/freebsd_sysroot
+         ${CMAKE_CURRENT_LIST_DIR}/../build/host/freebsd_sysroot)
     if(_fnl_fb_tools)
         list(GET _fnl_fb_tools 0 _fnl_fb_tool)
         execute_process(COMMAND ${_fnl_fb_tool} --path
@@ -52,6 +55,7 @@ if(NOT FNL_FREEBSD_SYSROOT)
             "freebsd_sysroot --path); ./build.sh linux builds it")
     endif()
 endif()
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES FNL_FREEBSD_SYSROOT)
 if(NOT EXISTS ${FNL_FREEBSD_SYSROOT}/usr/include/sys/event.h)
     message(FATAL_ERROR "${FNL_FREEBSD_SYSROOT} is not a FreeBSD sysroot: "
                         "freebsd_sysroot --fetch makes one")
