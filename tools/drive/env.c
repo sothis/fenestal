@@ -877,6 +877,14 @@ bool env_alive(const Env *e)
 	return alive_prog(&e->prog);
 }
 
+bool env_exit_status(const Env *e, int *rc)
+{
+	if (!e->started || e->agent || e->remote || !e->prog.ended)
+		return false;
+	*rc = e->prog.rc;
+	return true;
+}
+
 static int state_read_pairs(const char *json, const char *key, double *v,
 							int n)
 {
@@ -1503,6 +1511,15 @@ static void bare_checker_env(const char *dest, const char *variant,
 	free(said);
 }
 
+/* This desk's variables a bare machine's program is handed, by how they
+ * begin: a laptop's (FORWARD_WIN, below), and Mesa's and llvmpipe's, which
+ * draw there. */
+static const char *const FORWARD_BARE[] = {
+	"VK_", "FNL_GPU", "FNL_FAULT", "FNL_VK_", "MESA_", "LP_", NULL,
+};
+#define FORWARD_MAX 64
+static int forwarded(const char *const *prefixes, const char **out, int max);
+
 static bool bare_start(Env *e, const char *variant)
 {
 	const char *name = e->machine;
@@ -1649,6 +1666,25 @@ static bool bare_start(Env *e, const char *variant)
 		char extra[600];
 		if (bare_line_env(name, extra, sizeof extra) && extra[0])
 			str_adds(&cmd, extra);
+	}
+	/* This desk's own for the run, after the machine's line: a layer, a
+	 * driver's option or a device named for one run is that run's to name.
+	 * Each value quoted, as the shell there reads it. */
+	{
+		const char *fw[FORWARD_MAX];
+		const int   nf = forwarded(FORWARD_BARE, fw, FORWARD_MAX);
+		for (int i = 0; i < nf; i++) {
+			const char *eq = strchr(fw[i], '=');
+			const size_t qn = 4 * strlen(eq + 1) + 3;
+			char        *q  = malloc(qn);
+			if (!q)
+				continue;
+			sh_word(q, qn, eq + 1);
+			str_addf(&cmd, "%.*s=", (int)(eq - fw[i]), fw[i]);
+			str_adds(&cmd, q);
+			str_adds(&cmd, " ");
+			free(q);
+		}
 	}
 	if (e->kind == EK_KMS_BARE) {
 		/* The layout the program is given: the console's own as group 1,
@@ -1803,7 +1839,6 @@ static const char *const FORWARD_WIN[] = {
 static const char *const FORWARD_MAC[] = {
 	"VK_", "FNL_GPU", "FNL_FAULT", "FNL_VK_", "MTL_", "MVK_", NULL,
 };
-#define FORWARD_MAX 64
 
 /* The variables of `prefixes` into `out`, each one's NAME=VALUE in the
  * environment. One whose name is not a shell's is left out: the Mac's go

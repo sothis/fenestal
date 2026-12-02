@@ -252,6 +252,8 @@ static const char *g_connect; /* a command whose stdio is the port's */
 static const char *g_log_path;
 static bool        g_keep_alive;
 static int         g_validation = -1; /* -1 the variant's, 0 off, 1 on */
+/* Whether the program's state said the layer was in it: -1 never read. */
+static int         g_layer_seen = -1;
 
 /* The NAME=VALUE words a launcher gave for the program alone (--pass): a
  * checker's LD_PRELOAD and options are the program's, and a launcher that set
@@ -580,6 +582,7 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 	check("the window draws", until(drawn_is, NULL, 5.0), "");
 	const bool checker = !strcmp(variant, "asan") ||
 						 !strcmp(variant, "tsan") || !strcmp(variant, "gc");
+	g_layer_seen = st.validation;
 	if (g_validation < 0 ? checker : g_validation == 1)
 		check("the validation layer is in the program", st.validation, "");
 
@@ -1534,6 +1537,12 @@ static void ledger_record(const char *env, const char *variant, double secs,
 				 g_checks, g_failed);
 		fails_json(&extra);
 		str_addf(&extra, ", \"seconds\": %.1f", secs);
+		/* What the program said, which is what a checker round's line is
+		 * about: the harness puts the layer in the program's environment,
+		 * not its own, where ledger.c would look. */
+		if (g_layer_seen >= 0)
+			str_addf(&extra, ", \"layer\": %s",
+					 g_layer_seen ? "true" : "false");
 	}
 	(void)ledger_append("round", env, variant, extra.p ? extra.p : NULL);
 	str_free(&extra);

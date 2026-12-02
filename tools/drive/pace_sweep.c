@@ -315,7 +315,9 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 
 	if (!env_start(e, variant)) {
 		snprintf(c->why, sizeof c->why, "%s", env_skip(e));
-		c->failed = false;
+		/* Launched and not come up is a cell that broke, not a place that
+		 * cannot run it. */
+		*failed = env_start_failed(e);
 		env_stop(e);
 		return false;
 	}
@@ -349,7 +351,18 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 	}
 	Str log = { 0 };
 	(void)env_log(e, &log);
+	/* Before the stop, which forgets the program: one that printed its count
+	 * and then exited on a leak or a race is no cell. Known for this desk's
+	 * program, the one this process reaped. */
+	int rc = 0;
+	const bool known = !alive && env_exit_status(e, &rc);
 	env_stop(e);
+	if (known && rc != 0) {
+		snprintf(c->why, sizeof c->why, "the program exited %d", rc);
+		*failed = true;
+		str_free(&log);
+		return false;
+	}
 	if (alive) {
 		snprintf(c->why, sizeof c->why, "no exit in %.0f s", seconds + 30.0);
 		*failed = true;

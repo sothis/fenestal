@@ -227,7 +227,11 @@ bool ledger_append(const char *instrument, const char *env, const char *variant,
 	put_json(f, env);
 	fputs(", \"instrument\": ", f);
 	put_json(f, instrument);
-	fprintf(f, ", \"layer\": %s", layer() ? "true" : "false");
+	/* An instrument that saw whether the layer was in the program says so in
+	 * its own words, and that is the line's; this environment's is the
+	 * guess for one that did not. */
+	if (!extra || !strstr(extra, "\"layer\":"))
+		fprintf(f, ", \"layer\": %s", layer() ? "true" : "false");
 	if (extra && *extra)
 		fprintf(f, ", %s", extra);
 	fputs(", \"variant\": ", f);

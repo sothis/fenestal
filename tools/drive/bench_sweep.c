@@ -373,6 +373,9 @@ static bool run_place(const Place *p, const char *variant,
 	e->need_hands = g_hands; /* a round's window found, its input held */
 	if (!env_start(e, variant)) {
 		snprintf(why, wn, "%s", env_skip(e));
+		/* Launched and not come up is a run that failed, not a place that
+		 * cannot run it. */
+		*failed = env_start_failed(e);
 		env_stop(e);
 		return false;
 	}
@@ -401,7 +404,16 @@ static bool run_place(const Place *p, const char *variant,
 	}
 	logtail_close(&tail);
 	(void)env_log(e, log);
+	/* Before the stop, which forgets the program: records and then an exit on
+	 * a leak or a race is no run. Known for this desk's program alone. */
+	int rc = 0;
+	const bool known = !timed_out && env_exit_status(e, &rc);
 	env_stop(e);
+	if (known && rc != 0) {
+		snprintf(why, wn, "the program exited %d", rc);
+		*failed = true;
+		return false;
+	}
 	if (g_sig) {
 		snprintf(why, wn, "stopped");
 		return false;
@@ -616,8 +628,10 @@ int main(int argc, char **argv)
 				char *colon = strchr(place, ':');
 				if (colon)
 					*colon = '\0';
+				/* Counted as a failure above, and recorded as one. */
 				Str ex = { 0 };
-				str_adds(&ex, "\"skipped\": \"no record came back\"");
+				str_adds(&ex, "\"status\": \"failed\", \"why\": \"no record "
+							  "came back\"");
 				(void)ledger_append("bench", place, variant,
 									ex.p ? ex.p : NULL);
 				str_free(&ex);

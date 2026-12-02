@@ -302,9 +302,9 @@ do not make yet.
 - **A verdict that cannot be wrong:** `round.c`'s "F2 is the library's: the
   scene's clock runs" is `check(..., true, "")`, whatever F2 did.
 - **The ledger's `layer` is the harness's own environment's** (`layer()` in
-  `ledger.c`), so a checker round, whose layer the harness puts in the
-  program's, is recorded as without it and `status` shows no `+validation`
-  (every checker round of 2026-12-01).
+  `ledger.c`) for every instrument but `round`, which records what the program
+  said: a pace, bench or soak cell of a checker variant, whose layer the harness
+  puts in the program's, is recorded as without it.
 - **A checker round on this desk runs without its drivers kept loaded.**
   `bare_checker_env()` is a bare machine's: `start_local()` preloads no
   lavapipe under asan and hands tsan `tsan.supp` without
@@ -312,16 +312,13 @@ do not make yet.
   sends `FNL_VK_VALIDATION=0` and no `MTL_DEBUG_LAYER`, then fails the check
   for the layer where it should be skipped; nothing checks that Metal's layer
   came up, and its `failed assertion` lines match no report looked for.
-- **A pace cell and a benchmark cell report a run that failed.** `pace_sweep.c`
-  never looks at the program's exit status, and `bench_sweep.c` judges the
-  record's own `status` alone: a checker cell whose program printed its drive
-  count and then exited on a leak or a race is tabulated, written to the
-  ledger, and the sweep exits 0. `alive_prog()` keeps the status in `Prog`, and
-  `env_end()` hands it to stress; owed are the sweeps reading it, and for a
-  machine an `exit $?` on the remote log, where `env_end()` has none.
-  A program that did not come up is a skip in both, and exit 0: neither asks
-  `env_start_failed()`, and `failed_after_start()` knows none of `env.c`'s
-  reasons. `bench_sweep.c` writes a run with no record as skipped too.
+- **A machine's pace or benchmark cell that failed is reported by its record
+  alone.** The sweeps read this desk's program's exit status
+  (`env_exit_status()`), and a program launched that did not come up is a
+  failure; a machine's program has no exit status brought home (`exit $?` on the
+  remote log is owed, where `env_end()` has none), so a checker cell there whose
+  program printed its count and then exited on a leak or a race is tabulated.
+  `failed_after_start()` knows none of `env.c`'s reasons.
 
 ### Machines, agents and the portal
 
@@ -355,11 +352,9 @@ do not make yet.
 - **A round on another machine is pinned to no monitor.** `env.c` reads
   `FNL_DRIVE_OUTPUT`, this desktop's, alone; `FNL_DRIVE_BARE_OUTPUT` is read by
   `pace_sweep.c`'s ledger line and moves no window.
-- **A bare machine's program is not handed this desk's environment.** It
-  has its host line's words alone (`bare_line_env()`), and a sweep's: owed are
-  `VK_*`, `MESA_*`, `LP_*` and `FNL_GPU`, so that a layer, a driver's option or
-  a device is one run's to name. What a laptop's and a Mac's program is handed
-  is `forwarded()`'s in `env.c`, which has no `MESA_*` or `LP_*`.
+- **A laptop's and a Mac's program is handed no `MESA_*` or `LP_*`**
+  (`forwarded()`'s lists in `env.c`), where a bare machine's now is, with
+  `VK_*`, `FNL_GPU`, `FNL_FAULT` and `FNL_VK_*`, after its host line's words.
 - **A bare machine's and a Mac's round print no opening facts.** `bare.c`'s
   `FACTS` is `--status`'s alone; a Windows round has `agent_facts()`.
 - **The first start after a Windows boot is lost.** schenker's first

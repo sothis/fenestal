@@ -153,6 +153,10 @@ int         env_end(Env *e, double bound_s, int *rc);
 void        env_stop(Env *e);
 void        env_port_close(Env *e);
 bool        env_alive(const Env *e);
+/* A program that ended by itself, as env_alive() found it: true with `*rc` its
+ * exit status where this process started it and reaped it; false where that
+ * is not known here -- a machine's program, or one still there. */
+bool        env_exit_status(const Env *e, int *rc);
 /* Whether a hand took the machine's input back with the chord during the
  * round, which stops the sweep after it. */
 bool        env_held_by_hand(const Env *e);
