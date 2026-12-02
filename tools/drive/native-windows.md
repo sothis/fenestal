@@ -71,7 +71,8 @@ The harness needs three things of the machine: a program started on the
 desktop (the agent's `run`), what only that desktop knows (the agent), and
 keys and pointer (the agent's `SendInput`).
 
-So it is one path, the agent (`windows_agent.ps1`), and
+So it is one path, the agent (`windows_agent.c`, built as
+`fenestal-agent.exe` in the `win64` tree), and
 `win64-vulkan-native` in `env.c`. `agent.c` is what it asks by and the
 laptop's way in. tools/drive/README.md *Driving a window* has how it works
 and why.

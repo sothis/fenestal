@@ -257,9 +257,8 @@ static void look(const char *host, const char *image, const char *root,
 {
 	/* The last input there is nap's, not a hand's. */
 	setenv("FNL_DRIVE_NATIVE_BUSY", "0", 1);
-	char script[1200], why[400] = "";
-	snprintf(script, sizeof script, "%s/tools/drive/windows_agent.ps1", root);
-	Agent *a = agent_windows_keep(host, script, why, sizeof why);
+	char why[400] = "";
+	Agent *a = agent_windows_keep(host, why, sizeof why);
 	if (!a) {
 		say("the agent is not reached: %s", why);
 		return;
@@ -398,9 +397,8 @@ int main(int argc, char **argv)
 	char image[300] = "";
 	image_of(testbed ? testbed_exe : "", image, sizeof image);
 
-	char script[1200], why[400] = "";
-	snprintf(script, sizeof script, "%s/tools/drive/windows_agent.ps1", root);
-	Agent *desk = agent_windows(host, script, why, sizeof why);
+	char why[400] = "";
+	Agent *desk = agent_windows(host, why, sizeof why);
 	if (!desk) {
 		fprintf(stderr, "%s\n", why);
 		return 1;

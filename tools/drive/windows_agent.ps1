@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Janos Sonntag
 #
+# Ported to C as windows_agent.c (fenestal-agent.exe), which the harness
+# copies and starts in its place; this one is started only where
+# FNL_DRIVE_AGENT=ps1 asks for it, and goes once the program has passed a
+# round on every laptop (TODO.md). A change to the protocol is made there.
+#
 # What a Windows desktop can be *asked* about a window, for a harness that is
 # not on it, and on a machine with no devices of its own to borrow, what it
 # can be *made to do*. The harness copies this in and starts it there; it

@@ -2326,10 +2326,7 @@ static bool agent_start(Env *e, const char *variant)
 	}
 	snprintf(root, sizeof root, "%.900s/../../..", self);
 	if (win) {
-		char script[1200];
-		snprintf(script, sizeof script, "%s/tools/drive/windows_agent.ps1",
-				 root);
-		e->agent = agent_windows(host, script, why, sizeof why);
+		e->agent = agent_windows(host, why, sizeof why);
 	} else {
 		char source[1200];
 		snprintf(source, sizeof source, "%s/tools/drive/mac_agent.m", root);

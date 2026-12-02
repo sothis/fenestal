@@ -71,7 +71,7 @@ portal, no consent and no input taken from the desk.
   (`<dir>/fenestal-testbed`, its port over `ssh host <dir>/fenestal-mcp
   <socket>`).
 - `--agent <host>` is a Windows desktop: the program staged there is started
-  by its agent (`windows_agent.ps1`, by the scheduled task, because a program
+  by its agent (`fenestal-agent.exe`, by the scheduled task, because a program
   started from a service session has no window), its stderr comes back down a
   relayed port to the round's log, and the port is driven through the bridge
   over one held ssh.
@@ -536,9 +536,11 @@ pointer is, the port's `state`, where no server answers.
 **The Win32 build is driven on Windows itself.** `win64-vulkan-native` and
 `win64-d3d12-native` are the one `win64` tree on a Windows laptop reached over
 ssh. What only that desktop knows -- the rectangle, the foreground window, the
-monitor, the pointer, the clipboard -- is answered by `windows_agent.ps1`,
-which the harness copies in and which connects *out* to it, because Windows'
-firewall lets a connection out unasked; the same agent starts the program and
+monitor, the pointer, the clipboard -- is answered by `fenestal-agent.exe`
+(`windows_agent.c`, built in the Windows trees beside `fenestal-mcp`, so the
+laptop compiles nothing and needs no runtime but the system's), which the
+harness copies in and which connects *out* to it, because Windows' firewall
+lets a connection out unasked; the same agent starts the program and
 sends the input. `env.c` is what is done with an answer, and `agent.c` the
 asking and the way in. Input is the agent's `SendInput` -- scancodes, absolute
 moves over the virtual desktop, and relative ones for a captured pointer, since

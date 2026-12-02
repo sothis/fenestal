@@ -2027,7 +2027,7 @@ tools/drive/portal.c    the desktop's portals, RemoteDesktop first: the one way
 tools/drive/x11q.c      what an X server can be asked about a window;
                                it drives nothing
 tools/drive/bare.c      the bare machines, and agent.c the laptops and the Mac
-                        (windows_agent.ps1, mac_agent.m)
+                        (windows_agent.c, mac_agent.m)
 tools/drive/uinput_hands.c  the bare machines' keyboard and mouse; kms_grab.c
                         what a display there scans out, input_hold.c a
                         machine's own input held through a round, buildids.c

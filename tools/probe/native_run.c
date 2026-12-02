@@ -133,23 +133,8 @@ int main(int argc, char **argv)
 						"round --setup <name>\n");
 		return 1;
 	}
-	char root[1024] = "";
-	{
-		char self[1024];
-		const ssize_t l = readlink("/proc/self/exe", self, sizeof self - 1);
-		if (l > 0) {
-			self[l]     = '\0';
-			char *slash = strrchr(self, '/');
-			for (int k = 0; k < 4 && slash; k++) {
-				*slash = '\0';
-				slash  = strrchr(self, '/');
-			}
-			snprintf(root, sizeof root, "%s", self);
-		}
-	}
-	char script[1200], why[400] = "";
-	snprintf(script, sizeof script, "%s/tools/drive/windows_agent.ps1", root);
-	Agent *a = agent_windows(host, script, why, sizeof why);
+	char   why[400] = "";
+	Agent *a        = agent_windows(host, why, sizeof why);
 	if (!a) {
 		fprintf(stderr, "%s\n", why);
 		return 1;

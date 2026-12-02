@@ -27,6 +27,7 @@
 
 #define AGENT_TASK "fenestal-agent"
 #define AGENT_PS "windows_agent.ps1"
+#define AGENT_EXE "fenestal-agent.exe"
 #define AGENT_DRIVE "C:\\fenestal\\drive"
 #define AGENT_CMD "agent.cmd"
 #define POWERSHELL                                                          \
@@ -318,8 +319,8 @@ bool agent_ssh(Agent *a, const char *cmd, Str *out, int *rc)
 	return ok;
 }
 
-static Agent *agent_windows_conn(const char *host, const char *script,
-								 bool keep, char *why, size_t n);
+static Agent *agent_windows_conn(const char *host, bool keep, char *why,
+								 size_t n);
 
 /* Whether Windows answers there, `why` saying what does instead. A laptop
  * that boots more than one system may be up in another under the same name,
@@ -365,15 +366,14 @@ bool agent_windows_p(Agent *a)
 	return a && a->windows;
 }
 
-Agent *agent_windows(const char *host, const char *script, char *why, size_t n)
+Agent *agent_windows(const char *host, char *why, size_t n)
 {
-	return agent_windows_conn(host, script, false, why, n);
+	return agent_windows_conn(host, false, why, n);
 }
 
-Agent *agent_windows_keep(const char *host, const char *script, char *why,
-						  size_t n)
+Agent *agent_windows_keep(const char *host, char *why, size_t n)
 {
-	return agent_windows_conn(host, script, true, why, n);
+	return agent_windows_conn(host, true, why, n);
 }
 
 /* ---- the Windows agent --------------------------------------------------- */
@@ -419,12 +419,34 @@ static bool ssh_master(Agent *a, const char *forward)
 	return up;
 }
 
+/* The agent program as a Windows tree here built it, the newest of the
+ * trees that have one: it is the same program in each, and a round's
+ * variant is the testbed's, not the agent's. */
+static bool agent_exe(const char *root, char *out, size_t n)
+{
+	static const char *const TREES[] = { "win64/release",
+										 "win64-msvc/release", "win64/gc",
+										 "win64-msvc/gc" };
+	time_t newest = 0;
+	out[0]        = '\0';
+	for (size_t i = 0; i < sizeof TREES / sizeof TREES[0]; i++) {
+		char        p[1200];
+		struct stat st;
+		snprintf(p, sizeof p, "%.1000s/build/%s/" AGENT_EXE, root, TREES[i]);
+		if (stat(p, &st) == 0 && (!out[0] || st.st_mtime > newest)) {
+			newest = st.st_mtime;
+			snprintf(out, n, "%s", p);
+		}
+	}
+	return out[0] != '\0';
+}
+
 /* `keep` leaves what is running on the desktop running: no stale program
  * is killed, and a task still counted as running is waited out and not
  * ended, since a check made after a suspend must not take the window it
  * is there to ask about. */
-static Agent *agent_windows_conn(const char *host, const char *script,
-								 bool keep, char *why, size_t n)
+static Agent *agent_windows_conn(const char *host, bool keep, char *why,
+								 size_t n)
 {
 	if (!laptop_in_windows(host, why, n))
 		return NULL;
@@ -490,16 +512,43 @@ static Agent *agent_windows_conn(const char *host, const char *script,
 		return NULL;
 	}
 	snprintf(root, sizeof root, "%.1000s/../../..", self);
-	(void)script;
-	char agent_ps[1200];
-	snprintf(agent_ps, sizeof agent_ps, "%s/tools/drive/%s", root, AGENT_PS);
-	FILE *probe = fopen(agent_ps, "rb");
+	/* The program from a Windows tree; FNL_DRIVE_AGENT=ps1 the script it
+	 * was ported from, kept until the program has passed a round on every
+	 * laptop (TODO.md). */
+	const char *pick = getenv("FNL_DRIVE_AGENT");
+	const bool  ps   = pick && !strcmp(pick, "ps1");
+	char        agent_src[1200];
+	if (ps)
+		snprintf(agent_src, sizeof agent_src, "%s/tools/drive/%s", root,
+				 AGENT_PS);
+	else if (!agent_exe(root, agent_src, sizeof agent_src)) {
+		snprintf(why, n,
+				 "no %s is built here -- ./build.sh win64 builds it",
+				 AGENT_EXE);
+		agent_close(a);
+		return NULL;
+	}
+	FILE *probe = fopen(agent_src, "rb");
 	if (!probe) {
-		snprintf(why, n, "no %s", agent_ps);
+		snprintf(why, n, "no %s", agent_src);
 		agent_close(a);
 		return NULL;
 	}
 	fclose(probe);
+	/* Windows will not write over an image a process still runs -- the
+	 * last round's agent, not yet gone -- and does rename one: moved
+	 * aside, and the one moved aside last time deleted where nothing runs
+	 * it any more. */
+	if (!ps) {
+		agent_ssh(a,
+				  "if exist " AGENT_DRIVE "\\" AGENT_EXE " (del /f /q "
+				  AGENT_DRIVE "\\" AGENT_EXE ".old 2>nul & move /y "
+				  AGENT_DRIVE "\\" AGENT_EXE " " AGENT_DRIVE "\\" AGENT_EXE
+				  ".old >nul)",
+				  &o, &rc);
+		str_free(&o);
+		o = (Str){ 0 };
+	}
 	const int tfd = mkstemp(tmp);
 	if (tfd < 0) {
 		snprintf(why, n, "no temporary file");
@@ -513,16 +562,24 @@ static Agent *agent_windows_conn(const char *host, const char *script,
 		agent_close(a);
 		return NULL;
 	}
-	fprintf(lf,
-			"@start \"\" conhost.exe --headless \"%s\" -NoProfile "
-			"-ExecutionPolicy Bypass -File \"%s\\%s\" %u 127.0.0.1\r\n",
-			POWERSHELL, AGENT_DRIVE, AGENT_PS, (unsigned)a->port_a);
+	/* conhost --headless: a console the agent and its programs share,
+	 * with no window on the desktop under test. */
+	if (ps)
+		fprintf(lf,
+				"@start \"\" conhost.exe --headless \"%s\" -NoProfile "
+				"-ExecutionPolicy Bypass -File \"%s\\%s\" %u 127.0.0.1\r\n",
+				POWERSHELL, AGENT_DRIVE, AGENT_PS, (unsigned)a->port_a);
+	else
+		fprintf(lf,
+				"@start \"\" conhost.exe --headless \"%s\\%s\" %u "
+				"127.0.0.1\r\n",
+				AGENT_DRIVE, AGENT_EXE, (unsigned)a->port_a);
 	fclose(lf);
 	char script_s[3000];
 	snprintf(script_s, sizeof script_s,
 			 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.700s' "
-			 "'%.1000s' '%.500s:" AGENT_DRIVE "/'",
-			 a->ctl, agent_ps, tmp, host);
+			 "'%.500s:" AGENT_DRIVE "/'",
+			 a->ctl, agent_src, host);
 	o = (Str){ 0 };
 	bool sent = sh_run(script_s, &o, &rc) && rc == 0;
 	if (sent) {

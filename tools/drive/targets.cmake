@@ -37,6 +37,17 @@ if(WIN32)
     target_link_libraries(round PRIVATE ws2_32)
     target_link_libraries(pace PRIVATE ws2_32)
     target_link_libraries(bench PRIVATE ws2_32)
+    # fenestal-agent: what a Windows desktop is asked by a harness on another
+    # machine, and the hands there (tools/drive/windows_agent.c). agent.c
+    # copies it from this tree to the laptop each round and the scheduled
+    # task starts it on the desktop.
+    add_executable(fenestal_agent tools/drive/windows_agent.c)
+    set_target_properties(fenestal_agent PROPERTIES
+                          OUTPUT_NAME fenestal-agent)
+    target_link_libraries(fenestal_agent PRIVATE ws2_32 user32 gdi32)
+    target_compile_options(fenestal_agent PRIVATE ${FNL_WARNINGS}
+                           ${FNL_PREFIX_MAP})
+    list(APPEND _drive_tools fenestal_agent)
     if(MSVC AND FNL_MSVC_CRT AND FNL_MSVC_SDK)
         # The CRT's and the SDK's own headers and libraries, which
         # fenestal_usage hands the library's targets: a drive tool is this

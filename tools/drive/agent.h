@@ -3,12 +3,12 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The agents on the laptops: a Windows desktop's `windows_agent.ps1`,
- * registered there as a scheduled task and asked to run, and a Mac's
- * `mac_agent.m`, built here and ssh's last command. Both answer the same
- * line protocol -- a command a line, `ok ...` or `err ...` back -- so a
- * round asks either one through this, and what a desktop can be asked is
- * one seam.
+ * The agents on the laptops: a Windows desktop's `windows_agent.c`, built
+ * in the Windows trees as fenestal-agent.exe and started there by a
+ * scheduled task, and a Mac's `mac_agent.m`, built here and ssh's last
+ * command. Both answer the same line protocol -- a command a line, `ok ...`
+ * or `err ...` back -- so a round asks either one through this, and what a
+ * desktop can be asked is one seam.
  *
  * round drove the Windows agent before the stress round needed it; this is
  * that code, and the Mac's beside it.
@@ -23,21 +23,20 @@
 
 typedef struct Agent Agent;
 
-/* The Windows agent on `host`, `script` being windows_agent.ps1's local
- * path: the master ssh with its two reverse ports, the agent and its
- * launcher copied, the scheduled task run, and the agent's connection
- * taken, greeted and found answering (a locked desktop is why). NULL, with
- * `why` filled, where it could not be driven. */
-Agent *agent_windows(const char *host, const char *script, char *why,
-					 size_t n);
+/* The Windows agent on `host`: the master ssh with its two reverse ports,
+ * fenestal-agent.exe from a Windows tree here (FNL_DRIVE_AGENT=ps1: the
+ * windows_agent.ps1 it was ported from) and its launcher copied, the
+ * scheduled task run, and the agent's connection taken, greeted and found
+ * answering (a locked desktop is why). NULL, with `why` filled, where it
+ * could not be driven. */
+Agent *agent_windows(const char *host, char *why, size_t n);
 
 /* The same, leaving what is running there running: agent_windows() kills a
  * fenestal-testbed or fenestal-dev it finds and ends the task, and this
  * does neither, for a check made after a suspend, whose window an earlier
  * agent started. NULL, with `why`, where the task will not finish and so
  * no agent can be started beside it. */
-Agent *agent_windows_keep(const char *host, const char *script, char *why,
-						  size_t n);
+Agent *agent_windows_keep(const char *host, char *why, size_t n);
 
 /* The Mac's: the agent built here if it is older than its source, copied
  * over, and started as the last command of a held ssh connection, its

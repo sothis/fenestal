@@ -496,7 +496,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   same window's port; Linux's two desktops and the bare machines run it, the
   bare ones with `uinput-hands` (`tools/drive/uinput_hands.c`) driving them, and
   the laptops and the Mac through their agents (`tools/drive/agent.c`, one line
-  protocol for `windows_agent.ps1` and `mac_agent.m`; round's `--agent` is that
+  protocol for `windows_agent.c` -- `fenestal-agent.exe`, built in the Windows
+  trees -- and `mac_agent.m`; round's `--agent` is that
   code too). DESIGN *Driven from inside*.
 - **The event echo is the library's** (`src/core/echo.c`, inside
   `fnl_poll_event()`): `FnlInitDesc::echo_events`, or `FNL_ECHO_EVENTS=1` in

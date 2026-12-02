@@ -17,7 +17,7 @@
  *                        none for a tree with one backend of its own
  *     --renderer <r>     FNL_RENDERER (vulkan)
  *     --agent <host>     a Windows desktop reached through its agent
- *                        (tools/drive/windows_agent.ps1): the program is
+ *                        (tools/drive/windows_agent.c): the program is
  *                        started on the desktop and driven through the port
  *     --socket <path>    a program another program started: its port, and
  *                        no program of this one's (the stress round's shape)
@@ -1972,7 +1972,7 @@ static int round_one(const char *variant, const char *backend,
 		 * through the bridge over the same held connection. The tree is
 		 * staged separately (`--stage`); the program is the testbed there. */
 		char  why[400] = "";
-		Agent *ag      = agent_windows(g_agent, NULL, why, sizeof why);
+		Agent *ag      = agent_windows(g_agent, why, sizeof why);
 		if (!ag) {
 			fprintf(stderr, "round: %s\n", why);
 			return 2;

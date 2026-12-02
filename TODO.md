@@ -102,6 +102,17 @@ do not make yet.
   - Windows staging after a boot: each program moved aside to `.old`
     before its copy, so a bridge still ending does not stop the next
     environment's stage; the `.old` files deleted at the stage after.
+- **The Windows agent in C** (2026-12-02, built in every tree, not run):
+  `tools/drive/windows_agent.c`, built in the Windows trees as
+  `fenestal-agent.exe`, answers every verb `windows_agent.ps1` did, and
+  `agent.c` copies it from the newest Windows tree here and starts it from
+  the same scheduled task (`agent.cmd`); it builds warning-free in `win64`
+  and `win64-msvc`. The checks: a stress round of both Windows environments
+  on schenker, intel and nvidia, against the last round with the script
+  (`FNL_DRIVE_AGENT=ps1`); then the time from `schtasks /run` to the agent's
+  greeting either way, which is the C# compiler's start the program no
+  longer pays. Where those pass, `windows_agent.ps1` and the `ps1` switch
+  go.
 - **The fifth round of fixes by reading of 2026-12-02** (built in every
   tree of `./build.sh all`, not run), what the sections above owed in code:
   - The cursor image on KMS, Win32 and Cocoa: the testbed's
