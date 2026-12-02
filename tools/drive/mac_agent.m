@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * What a Mac's desktop can be asked about a window, and what it can be made
- * to do, for a harness that is not on it: windows_agent.ps1's questions, put
+ * to do, for a harness that is not on it: windows_agent.c's questions, put
  * to macOS, one line in and one line out until told to go.
  *
  * It is run over ssh as the logged-in user, and a process started that way
@@ -833,7 +833,7 @@ static bool shot_srgb(NSString *path)
 
 /* ---- the input source ---------------------------------------------------- *
  *
- * windows_agent.ps1's layout questions, put to the Text Input Sources: a
+ * windows_agent.c's layout questions, put to the Text Input Sources: a
  * layout is named by its source ID (`com.apple.keylayout.US`), and the
  * selection is the session's, so the window types through the one selected
  * here. A source that is not enabled cannot be selected, and enabling one

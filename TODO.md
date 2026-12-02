@@ -49,30 +49,22 @@ do not make yet.
 
 ### Machines, agents and the portal
 
-- **The first start after a Windows boot is slow.** schenker's first
-  testbed after a boot opens its window 24 to 29 s after its start, with
-  `C:\fenestal` excluded from Defender, so a scan of it is not the cause
-  `native_nap.c`'s comment supposes. Through `env_start()` after a boot
-  (2026-12-01) the bridge, also launched for the first time, answered no
-  initialize within the client's timeout (`g_timeout_s`); the two
-  environments after it, which could not be staged over a `fenestal-mcp.exe`
-  still in use, now move each program aside first (`stage_other()`). The
-  same four environments on the warm machine pass, 70 checks each. Owed: the
-  cause of the 24 to 29 s.
-- **mutter's portal takes a relative pointer motion and moves nothing**, on
-  this desk, at times: for an hour on 2026-11-30 and again on 2026-12-01,
-  the keys still arriving. The desk's drag checks and its fullscreen size
-  fail while it lasts -- a fact about the session, not the library (DESIGN
-  *Driven from inside*) -- and what wedges it has not been run down. While
-  it lasted `wayland-vulkan` under tsan also failed "and as wide as the
-  output", 1920 of 3840 pt, once. That is another thing: the log has the window
-  maximized at 1920x1166 on the second monitor with the surface entered on both
-  (`DP-1 + HDMI-1`), and left on one only at the resize after it. Whether mutter
-  held the first monitor's leave back or the window did touch it has not been
-  seen.
+- **A maximized window as wide as one monitor of two**: `wayland-vulkan`
+  under tsan failed "and as wide as the output", 1920 of 3840 pt, once
+  (2026-12-01). The log has the window maximized at 1920x1166 on the second
+  monitor with the surface entered on both (`DP-1 + HDMI-1`), and left on
+  one only at the resize after it. Whether mutter held the first monitor's
+  leave back or the window did touch it has not been seen.
 
 ## Checks that can be run here and have not been
 
+- **A Windows program's port dialled again** (2026-12-02, not run): the
+  first environment after a fresh build's copy failed "the port answered no
+  initialize" on schenker, its bridge finding no socket yet, as on
+  2026-12-01; the same environment straight after passed, 89 checks.
+  `env_start()` now dials the bridge again for up to a minute while the
+  program lives. The check is the first Windows round after a build that
+  changed the testbed.
 - **The sixth round of fixes by reading of 2026-12-02** (built in every
   tree of `./build.sh all`, not run), the rounds' last owed code:
   - The second window's close from the window server, in `stress.c`'s
@@ -102,17 +94,6 @@ do not make yet.
   - Windows staging after a boot: each program moved aside to `.old`
     before its copy, so a bridge still ending does not stop the next
     environment's stage; the `.old` files deleted at the stage after.
-- **The Windows agent in C** (2026-12-02, built in every tree, not run):
-  `tools/drive/windows_agent.c`, built in the Windows trees as
-  `fenestal-agent.exe`, answers every verb `windows_agent.ps1` did, and
-  `agent.c` copies it from the newest Windows tree here and starts it from
-  the same scheduled task (`agent.cmd`); it builds warning-free in `win64`
-  and `win64-msvc`. The checks: a stress round of both Windows environments
-  on schenker, intel and nvidia, against the last round with the script
-  (`FNL_DRIVE_AGENT=ps1`); then the time from `schtasks /run` to the agent's
-  greeting either way, which is the C# compiler's start the program no
-  longer pays. Where those pass, `windows_agent.ps1` and the `ps1` switch
-  go.
 - **The fifth round of fixes by reading of 2026-12-02** (built in every
   tree of `./build.sh all`, not run), what the sections above owed in code:
   - The cursor image on KMS, Win32 and Cocoa: the testbed's

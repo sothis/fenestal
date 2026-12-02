@@ -99,6 +99,12 @@ const char *json_unescape(const char *p, Str *out);
 bool json_str_at(const char *obj, const char *key, Str *out);
 double json_num_at(const char *obj, const char *key, double dflt);
 bool json_bool_at(const char *obj, const char *key, bool dflt);
+/* Whether an output the library names (`said`, `n` bytes) is `name`: the
+ * whole of it, or its leading words, so DP-1 is not eDP-1 or DP-10. Wayland
+ * names an output by its description ("DP-1 (iiyama ...)"), which begins
+ * with the connector the output list gives, and the Mac by AppKit's name,
+ * spaces and all. */
+bool output_name_is(const char *said, size_t n, const char *name);
 bool rpc(Port *p, const char *method, const char *params, Str *reply);
 const char *mcp_call(Port *p, const char *tool, const char *args_json);
 const char *ask(Port *p, const char *tool, const char *fmt, ...)

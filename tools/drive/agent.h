@@ -24,8 +24,7 @@
 typedef struct Agent Agent;
 
 /* The Windows agent on `host`: the master ssh with its two reverse ports,
- * fenestal-agent.exe from a Windows tree here (FNL_DRIVE_AGENT=ps1: the
- * windows_agent.ps1 it was ported from) and its launcher copied, the
+ * fenestal-agent.exe from a Windows tree here and its launcher copied, the
  * scheduled task run, and the agent's connection taken, greeted and found
  * answering (a locked desktop is why). NULL, with `why` filled, where it
  * could not be driven. */

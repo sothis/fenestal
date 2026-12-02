@@ -466,22 +466,33 @@ static void shot_arm(void *ud)
 	a->record_gen++;
 }
 
-/* The pointer put at a point, as a device's motion is: where the backend
- * keeps a pointer of its own it follows (KMS's cursor), the program is told,
- * and the titlebar's drag sees it. */
+/* The pointer put at a window point, as a device's motion is: where the
+ * backend keeps a pointer of its own it follows (KMS's cursor), the program
+ * is told, and the titlebar's drag sees it. App::ptr_x is a surface point,
+ * the grab ring included, as every backend writes it; the port speaks window
+ * points, so the ring is added here and taken off wherever it is read. */
 static void pointer_to(App *a, double x, double y)
 {
 	if (a->pointer_captured)
 		return;
-	a->ptr_x = x;
-	a->ptr_y = y;
+	const int ring = deco_margin(a, a->is_fullscreen);
+	a->ptr_x       = x + ring;
+	a->ptr_y       = y + ring;
 	/* Where the window is the output the cursor is the program's own, and
 	 * follows; under a window server it is a person's, and moves only for
 	 * FNL_MCP_WARP=1. */
 	if (a->mcp->warp || BACKEND(a)->is_output)
 		BACKEND(a)->pointer_warp(a, x, y);
 	app_pointer_motion(a, x, y);
-	deco_drag(a, a->ptr_x, a->ptr_y);
+	deco_drag(a, x, y);
+}
+
+/* App::ptr_x as the port says it: in window points. */
+static void pointer_pt(const App *a, double *x, double *y)
+{
+	const int ring = deco_margin(a, a->is_fullscreen);
+	*x             = a->ptr_x - ring;
+	*y             = a->ptr_y - ring;
 }
 
 void mcp_drain(App *a)
@@ -492,8 +503,7 @@ void mcp_drain(App *a)
 	fnl_mutex_lock(&m->lock);
 	/* The pointer wherever it came from -- a device's motion too -- is the
 	 * pump's own field, read here where it is written. */
-	m->pub_x = a->ptr_x;
-	m->pub_y = a->ptr_y;
+	pointer_pt(a, &m->pub_x, &m->pub_y);
 	const int n = m->in_n;
 	if (n) {
 		memcpy(run, m->in, (size_t)n * sizeof run[0]);
@@ -521,7 +531,9 @@ void mcp_drain(App *a)
 				app_pointer_relative(a, in->dx, in->dy);
 				app_reticle_move(a, in->dx * s, in->dy * s);
 			} else {
-				pointer_to(a, a->ptr_x + in->dx, a->ptr_y + in->dy);
+				double px, py;
+				pointer_pt(a, &px, &py);
+				pointer_to(a, px + in->dx, py + in->dy);
 			}
 			break;
 		case IN_BUTTON:
@@ -536,8 +548,7 @@ void mcp_drain(App *a)
 	}
 
 	fnl_mutex_lock(&m->lock);
-	m->pub_x = a->ptr_x;
-	m->pub_y = a->ptr_y;
+	pointer_pt(a, &m->pub_x, &m->pub_y);
 	m->in_done++;
 	fnl_cond_signal(&m->cond);
 	fnl_mutex_unlock(&m->lock);

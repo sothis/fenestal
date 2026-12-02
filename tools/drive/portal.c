@@ -463,7 +463,7 @@ static void write_button(DBuf *b, void *ud)
 }
 
 /* A wheel's notch on an axis: the axis is an unsigned, the steps a signed
- * count. NotifyPointerAxisDiscrete's `iu`. */
+ * count, NotifyPointerAxisDiscrete's `ui`. */
 static void write_axis(DBuf *b, void *ud)
 {
 	const int *v = ud;
@@ -677,7 +677,7 @@ static int do_serve(void)
 		} else if (!strcmp(what, "scroll")) {
 			/* No notch is left held, so nothing to release. */
 			int v[2] = { (int)a, (int)b };
-			ok = notify(&rd, "NotifyPointerAxisDiscrete", "oa{sv}iu",
+			ok = notify(&rd, "NotifyPointerAxisDiscrete", "oa{sv}ui",
 						write_axis, v);
 		}
 		puts(ok ? "ok" : "err refused");

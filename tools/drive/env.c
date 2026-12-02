@@ -2526,7 +2526,17 @@ static bool agent_start(Env *e, const char *variant)
 					   &wpid);
 		}
 	}
-	{
+	char init[256];
+	snprintf(init, sizeof init,
+			 "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
+			 "\"clientInfo\":{\"name\":\"stress\",\"version\":\"1\"}}");
+	/* A Windows program's socket is not waited for, as the Mac's is: the
+	 * agent can say only that the window is up, and the first start of a
+	 * fresh copy has outrun the find (2026-12-01 and 12-02), its bridge
+	 * then finding no socket and going. So the bridge is dialled again
+	 * until the program has had the minute native_nap gives one. */
+	const double init_end = mono() + (win ? 60.0 : 0.0);
+	for (;;) {
 		char *copy = strdup(e->bridge);
 		char *argv[16];
 		if (!copy) {
@@ -2536,15 +2546,19 @@ static bool agent_start(Env *e, const char *variant)
 		words(copy, argv, 15);
 		port_spawn(&e->port, argv);
 		free(copy);
-	}
-	char init[256];
-	snprintf(init, sizeof init,
-			 "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
-			 "\"clientInfo\":{\"name\":\"stress\",\"version\":\"1\"}}");
-	if (!rpc(&e->port, "initialize", init, NULL)) {
-		snprintf(e->skip, sizeof e->skip,
-				 "the port answered no initialize");
-		return false;
+		if (rpc(&e->port, "initialize", init, NULL))
+			break;
+		port_close(&e->port);
+		/* As new: the next bridge's first answer is to a first call. */
+		e->port.next_id = 0;
+		e->port.buf.n   = 0;
+		e->port.err     = false;
+		if (mono() >= init_end || (win && !agent_alive(e->agent))) {
+			snprintf(e->skip, sizeof e->skip,
+					 "the port answered no initialize");
+			return false;
+		}
+		nap(1.0);
 	}
 	if (!pin_output(e))
 		return false;
@@ -3644,10 +3658,83 @@ static bool pointer_now(Env *e, double *x, double *y)
 	return true;
 }
 
+static bool aim_at(Env *e, double wx, double wy);
+
+/* Whether a step of the hand's put the pointer on the window: its echo says
+ * it was entered or moved over. */
+static bool hand_landed(Env *e, double dx, double dy)
+{
+	const long m = env_mark(e);
+	if (!hands_move(e->hands, dx, dy))
+		return false;
+	const double end = mono() + 0.06;
+	while (mono() < end) {
+		env_events(e, 20, NULL);
+		const char *since = env_since(e, m);
+		if (strstr(since, "EV enter") || strstr(since, "EV motion"))
+			return true;
+	}
+	return false;
+}
+
+/* The pointer brought back onto the window from wherever it went. A window
+ * hears of the pointer only while it is over it, so once the pointer has
+ * left -- for the other monitor, the top bar, or where an earlier round left
+ * it -- an aim by the last place reported moves a pointer nothing reports.
+ * mutter clamps a motion whose end is on no monitor to the monitor the
+ * pointer is on, so a long one up and left is a known corner; from it, rows
+ * across the layout in steps of half the window's width, each step one
+ * motion, find it wherever it is: a step ending on another monitor crosses
+ * to it. A row's step down is a quarter of the window's height, since a row
+ * ending on a shorter monitor is clamped to its bottom. False where a time
+ * bound passed and the window never said. */
+static bool find_window(Env *e)
+{
+	Str s = { 0 };
+	if (!e->hands || !state_json_of(e, &s)) {
+		str_free(&s);
+		return false;
+	}
+	double win[2] = { 0, 0 }, out[2] = { 0, 0 };
+	const bool sized =
+		state_read_pairs(s.p ? s.p : "", "window_pt", win, 2) == 2 &&
+		state_read_pairs(s.p ? s.p : "", "output_pt", out, 2) == 2;
+	str_free(&s);
+	if (!sized || win[0] < 8 || win[1] < 8 || out[0] < 8 || out[1] < 8)
+		return false;
+	const double sx = win[0] / 2 * e->gain, sy = win[1] / 4 * e->gain;
+	const double reach = (2 * out[0] + 2000) * e->gain;
+	const int    cols  = (int)(reach / sx) + 1;
+	const int    rows  = (int)(out[1] * e->gain / sy) + 1;
+	if (hand_landed(e, -20000, -20000))
+		return true;
+	const double end = mono() + 40.0;
+	for (int r = 0; r < rows && mono() < end; r++) {
+		const double way = r % 2 ? -1.0 : 1.0;
+		for (int c = 0; c < cols && mono() < end; c++)
+			if (hand_landed(e, way * sx, 0))
+				return true;
+		if (hand_landed(e, 0, sy))
+			return true;
+	}
+	return false;
+}
+
 /* Put the pointer at a window point: the X server reads back both, so an X
  * window aims by arithmetic; a Wayland one steers by the application's own
- * report, which is all it has and needs nothing else. */
+ * report, which is all it has and needs nothing else. An aim that the
+ * window does not answer has lost the pointer, which find_window() brings
+ * back once before the aim is taken again. */
 bool env_move_to(Env *e, double wx, double wy)
+{
+	if (e->agent || !e->hands)
+		return aim_at(e, wx, wy);
+	if (aim_at(e, wx, wy))
+		return true;
+	return find_window(e) && aim_at(e, wx, wy);
+}
+
+static bool aim_at(Env *e, double wx, double wy)
 {
 	if (e->agent) {
 		int      x = 0, y = 0;

@@ -455,9 +455,9 @@ int main(int argc, char **argv)
 			return 1;
 		}
 		long wpid = 0;
-		/* A minute: a freshly copied binary's first launch waits on the
-		 * machine's own scan of it, which after a boot has been seen to
-		 * take 20 s more than the copy. */
+		/* A minute: the first launch after a boot has once taken 29 s to
+		 * its window with C:\fenestal excluded from Defender, so not for
+		 * a scan, and since has taken 4 s (DESIGN *Driven from inside*). */
 		if (!agent_find(desk, image, "Fenestal", 60.0, &wpid)) {
 			char *kill_names[] = { image };
 			(void)agent_kill(desk, kill_names, 1);

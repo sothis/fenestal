@@ -12370,9 +12370,17 @@ read back by Mesa's EGL through `dlopen`, with the cursor plane blended in
 by its ARGB. That is what `drawn-pointer` needs: the arrow's 119 pixels
 where the echo says the pointer is and none at the other spot, seen on the
 Pi (102) and schenker (119), 50 and 48 checks, none failed. On this desk
-mutter's portal at times takes a relative pointer motion and moves nothing
-(2026-11-30; the keyboard still arrives), so a desk round's titlebar drag
-fails until it moves again -- a fact about the session, not the library.
+a round's drags, grab ring and wheel failed for stretches of 2026-11-30 and
+12-01 as though mutter's portal took a relative motion and moved nothing.
+It moved the pointer every time it was tried alone; the aim was wrong. The
+port's `pointer_pt` was `App::ptr_x` as it stands, a surface point with
+Wayland's grab ring in it, so the harness, which aims by it since the round
+became C that day, put the pointer 6 pt inside where it meant to: a press
+meant for the ring landed in the scene and captured the pointer, and every
+motion after it went to the lock. The port speaks window points both ways
+now (`pointer_to()`, `pointer_pt()` in `mcp.c`), and on 2026-12-02 -- the
+failures there on every run before it -- the desk's two rounds pass, 80
+and 110 checks. Why it came and went in those stretches was not seen.
 FreeBSD is the same round with the system's own pieces: Xorg by daemon(8)
 and a pidfile, `rc.conf`'s keymap as the XKB names, `vidcontrol` for the
 VT, sway for weston (seatd-launch, a literal config, `grim` for the
@@ -12406,6 +12414,22 @@ its own, so the agent's note is written at its exit, or the next round
 skips the machine it just drove; and a Windows agent's `alive` can refuse
 the process it names, where a port that still answers cannot. round's own
 `--agent` uses that code now, rather than a copy of it.
+
+The Windows agent is C (`windows_agent.c`), built in both Windows trees as
+`fenestal-agent.exe` and copied from the newest built here at each connection,
+the last one moved aside to `.old` first: Windows renames an image a
+process still runs and will not write over it. It replaced a PowerShell
+script whose C# `Add-Type` compiled at every start. From `schtasks /run` it
+greets in under a second, against 2.6 s for the script, and the testbed it
+starts after a cold boot no longer shares the CPU with that compile: its
+backend line 0.85 s after the task and its window 4.0 s, against 3.7 and
+7.5 s (schenker, 2026-12-02, a cold boot each). The 24 to 29 s a first
+testbed took to its window after a boot on 2026-12-01, with `C:\fenestal`
+excluded from Defender, did not come back in either, and its cause is not
+known. Set side by side on `win64-vulkan-native` the two agents failed the
+same two checks, both the round's own: its size floor asked through the
+port's `size`, which sizes the area under the bar, with the window's height
+(`set_size()` in `stress.c` takes the bar off now).
 
 Beside them is the compositor's side, which nothing inside the window can reach:
 `portal` (`tools/drive/portal.c`) speaks the session bus through a client of

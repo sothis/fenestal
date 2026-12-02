@@ -176,7 +176,9 @@ int main(int argc, char **argv)
 			char image[300];
 			image_of(exe, image, sizeof image);
 			long wpid = 0;
-			if (agent_find(a, image, image, 1.0, &wpid) &&
+			/* Any window of the image's: the title is the program's to
+			 * choose, and the testbed's is not its image name. */
+			if (agent_find(a, image, "", 1.0, &wpid) &&
 				agent_close_window(a)) {
 				const double end2 = mono() + 10.0;
 				while (mono() < end2) {

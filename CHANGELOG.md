@@ -36,6 +36,10 @@ promised: from 1.0, only additions within a major release.
 - **On Windows a key the input method takes is no longer also a key
   event** (`VK_PROCESSKEY`), and a Shift let go while the other is held is
   released with it: Windows sends no key-up for the first of two.
+- **The MCP port's pointer is in window points on Wayland too.** `state`'s
+  `pointer_pt` was the grab ring's width off, and so was a relative
+  `pointer` move, so a press aimed by them landed that far inside the
+  window: in the scene where it was meant for the ring.
 - **The MCP port: input it says failed was not delivered.** A batch the
   window's thread had not taken within two seconds was reported as an error
   and then delivered late, leaving a key or a button down that the port did

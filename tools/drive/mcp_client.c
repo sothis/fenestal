@@ -334,6 +334,13 @@ bool json_str_at(const char *obj, const char *key, Str *out)
 	return json_unescape(at, out) != NULL;
 }
 
+bool output_name_is(const char *said, size_t n, const char *name)
+{
+	const size_t k = strlen(name);
+	return k && n >= k && !strncmp(said, name, k) &&
+		   (n == k || said[k] == ' ');
+}
+
 /* A number's text for `"key":` -- an integer, a float or -1. */
 double json_num_at(const char *obj, const char *key, double dflt)
 {

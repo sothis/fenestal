@@ -390,8 +390,12 @@ static bool drag_at(Env *e, double x0, double y0, double x1, double y1,
 		return false;
 	nap(0.05);
 	for (int i = 1; i <= steps; i++) {
-		if (!env_rel(e, (x1 - x0) / steps, (y1 - y0) / steps))
+		if (!env_rel(e, (x1 - x0) / steps, (y1 - y0) / steps)) {
+			/* Let go: a button left down holds the window server's drag
+			 * through every section after this one. */
+			(void)env_press(e, false);
 			return false;
+		}
 		nap(0.02);
 	}
 	nap(0.05);
@@ -419,12 +423,19 @@ static double caption_x(double w)
 }
 
 /* The window's size asked through the port's knob, in window points, and
- * waited for. */
+ * waited for. The knob is fnl_request_size_pt()'s, which sizes the area
+ * under the titlebar: the bar the library draws is taken off first, read as
+ * the window less its content, so the window comes out at `w` x `h`. */
 static void set_size(Env *e, double w, double h)
 {
+	const State now = st_of(e);
+	const double bar_w =
+		now.content_w > 0 ? fmax(0.0, now.window_w - now.content_w) : 0.0;
+	const double bar_h =
+		now.content_h > 0 ? fmax(0.0, now.window_h - now.content_h) : 0.0;
 	char args[96];
-	snprintf(args, sizeof args, "{\"size\":{\"w\":%d,\"h\":%d}}", (int)w,
-			 (int)h);
+	snprintf(args, sizeof args, "{\"size\":{\"w\":%d,\"h\":%d}}",
+			 (int)lround(w - bar_w), (int)lround(h - bar_h));
 	ask(env_port(e), "window", "%s", args);
 	const double end = mono() + 5.0 * patience();
 	State        s   = st_of(e);
@@ -1813,23 +1824,12 @@ static long log_len(Env *e)
 	return n;
 }
 
-/* Whether an output the library names is `name`: the whole of it, or its
- * leading words, so DP-1 is not eDP-1 or DP-10. Wayland names an output by
- * its description ("DP-1 (iiyama ...)"), which begins with the connector a
- * monitor list gives, and the Mac by AppKit's name, spaces and all. */
-static bool name_is(const char *said, size_t n, const char *name)
-{
-	const size_t k = strlen(name);
-	return k && n >= k && !strncmp(said, name, k) &&
-		   (n == k || said[k] == ' ');
-}
-
 static bool output_named(Env *e, const char *name)
 {
 	const char *t = mcp_call(env_port(e), "state", "{}");
 	Str         v = { 0 };
 	const bool  ok = t && json_str_at(t, "output", &v) && v.p &&
-					name_is(v.p, strlen(v.p), name);
+					output_name_is(v.p, strlen(v.p), name);
 	str_free(&v);
 	return ok;
 }
@@ -1857,7 +1857,7 @@ static bool output_event_named(Env *e, long mark, const char *name)
 				size_t n = (size_t)(stop - pt);
 				while (n && pt[n - 1] == ' ')
 					n--;
-				if (name_is(pt, n, name))
+				if (output_name_is(pt, n, name))
 					return true;
 			}
 		}

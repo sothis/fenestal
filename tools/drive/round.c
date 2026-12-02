@@ -1369,7 +1369,7 @@ static bool output_is(const char *name)
 	state_read(&s, state_json());
 	Str v = { 0 };
 	const bool same = json_str_at(s.raw, "output", &v) && v.p &&
-					  !strcmp(v.p, name);
+					  output_name_is(v.p, v.n, name);
 	str_free(&v);
 	return same;
 }
@@ -1388,12 +1388,16 @@ static void section_output(Port *p, const char *backend)
 		check("another output to move to", true, "one connected");
 		return;
 	}
-	const char *other = NULL;
+	/* The window's output as the list names it, which is what a move takes:
+	 * the state may say more of it (output_name_is()). */
+	const char *home = NULL, *other = NULL;
 	for (int i = 0; i < n; i++)
-		if (strcmp(names[i], cur) != 0)
+		if (!home && output_name_is(cur, strlen(cur), names[i]))
+			home = names[i];
+		else
 			other = names[i];
-	check("another output to move to", other != NULL, cur);
-	if (!other)
+	check("another output to move to", home && other, cur);
+	if (!home || !other)
 		return;
 	/* A Wayland client places no window: the one output it names is the one
 	 * a fullscreen window fills (wl_set_output()), so there the move is a
@@ -1439,16 +1443,16 @@ static void section_output(Port *p, const char *backend)
 	check("and draws there", until(drawn_is, NULL, 10.0), "");
 	check("and a frame reads back from it",
 		  ask(p, "capture", "{\"max_width\":200}") && p->image.n > 0, "");
-	snprintf(args, sizeof args, "{\"output\":\"%s\"}", cur);
+	snprintf(args, sizeof args, "{\"output\":\"%s\"}", home);
 	ask(p, "window", "%s", args);
 	const double back_end = now_s() + 20.0 * patience();
 	bool         back     = false;
 	while (now_s() < back_end && !back) {
-		back = output_is(cur);
+		back = output_is(home);
 		if (!back)
 			sleep_s(0.05);
 	}
-	check("and back to the one it opened on", back, cur);
+	check("and back to the one it opened on", back, home);
 	if (fs) {
 		bool on = false;
 		ask(p, "window", "{\"fullscreen\":false}");
