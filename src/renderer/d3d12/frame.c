@@ -188,6 +188,7 @@ static void record_scene(App *a, const FnlDrawState *ds,
 	g->scene_rect_now = rect;
 	a->cb.on_record(a->cb.ud, a, &f);
 	g->scene_list_now = NULL;
+	g->heaps_bound    = false;
 }
 
 /* The offscreen scene: rendered at its own resolution, resolved where it was
@@ -248,8 +249,12 @@ static void scene_pass(App *a, const FnlDrawState *ds)
 			.texel  = { 1.0f / (float)w, 1.0f / (float)h, ds->motion_x,
 							ds->motion_y },
 		};
-		const D3D12_CPU_DESCRIPTOR_HANDLE trtv =
-			d3d_rtv(a, (int)(RTV_TAAU + a->frame));
+		/* The colour and, beside it, the depth the next frame compares
+		 * against. */
+		const D3D12_CPU_DESCRIPTOR_HANDLE trtv[2] = {
+			d3d_rtv(a, (int)(RTV_TAAU + a->frame)),
+			d3d_rtv(a, (int)(RTV_TAAU_D + a->frame)),
+		};
 		const int pair = a->frame ? SRV_PAIR1 : SRV_PAIR0;
 
 		/* The resolve reads the depth the scene pass wrote, and the next
@@ -260,12 +265,19 @@ static void scene_pass(App *a, const FnlDrawState *ds)
 					   DEPTH_SAMPLED);
 		target_to(a, &g->taau_hist[a->frame],
 				  D3D12_RESOURCE_STATE_RENDER_TARGET);
-		begin_target(a, &trtv, NULL, w, h, false);
+		target_to(a, &g->taau_depth[a->frame],
+				  D3D12_RESOURCE_STATE_RENDER_TARGET);
+		begin_target(a, trtv, NULL, w, h, false);
+		/* begin_target() binds the one; the resolve writes both. */
+		ID3D12GraphicsCommandList_OMSetRenderTargets(g->list, 2, trtv, FALSE,
+													 NULL);
 		d3d_fetch2(a, g->pso_taau, pair, &pc);
 		if (!ms)
 			depth_to(a, &g->scene, DEPTH_SAMPLED,
 					   D3D12_RESOURCE_STATE_DEPTH_WRITE);
 		target_to(a, &g->taau_hist[a->frame],
+				  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		target_to(a, &g->taau_depth[a->frame],
 				  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 		/* The other slot's image is the older frame's: a turn that fails before
 		 * its resolve must not leave it to be read as the one before. */
@@ -940,6 +952,7 @@ bool d3d_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 		return false;
 	}
 	g->recording = true;
+	g->heaps_bound = false;
 	gpu_time_read(a, slot);
 	if (g->ts_heap)
 		ID3D12GraphicsCommandList_EndQuery(
@@ -980,9 +993,6 @@ bool d3d_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	g->ts_unread[slot] = g->ts_heap != NULL;
 	if (g->ts_unread[slot])
 		g->ts_index[slot] = app_gpu_timed(a);
-	if (snap)
-		snapshot_take(a, slot);
-
 	/* What rides on the present's commit is requested immediately before
 	 * it, as on Vulkan (app_surface_sync()); the ack after the waiter has
 	 * released the last, whose word must not carry this one out. */
@@ -1036,6 +1046,11 @@ bool d3d_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 			shown_begin(a);
 	}
 	BACKEND(a)->flush(a);
+	/* After the present, as Vulkan takes its readback: the wait for the
+	 * list is the move's cost, and ahead of the present it was the
+	 * frame's too, late on the screen by however long the list ran. */
+	if (snap)
+		snapshot_take(a, slot);
 
 	if (!shown) {
 		if (FAILED(hr) && !d3d_hr_lost(a, hr)) {

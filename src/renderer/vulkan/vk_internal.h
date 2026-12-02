@@ -199,11 +199,20 @@ typedef struct {
 									 * rather than presented                 */
 	bool depth_sampled;             /* the depth is kept and read by a later
 							 * pass (FNL_AA_TAAU)                    */
+	/* A second colour attachment's format, after the first and on its
+	 * terms, or VK_FORMAT_UNDEFINED (zero) for none: TAAU's resolve writes
+	 * its depth beside its colour. Single-sampled passes only. */
+	VkFormat second;
 } PassDesc;
 
 /* How much of the frame before a TAAU resolve keeps -- and its `Push` block,
  * which every renderer that draws the mode binds: both are in app.h, with the
  * draw state the offset comes from. */
+
+/* The format of the depth TAAU's resolve writes beside its colour: half
+ * float, which every device renders to and filters (shaders/taau.frag says
+ * why it is enough). */
+#define TAAU_DEPTH_FORMAT VK_FORMAT_R16_SFLOAT
 
 /* Push constants for the overlay pipelines: what a frame's primitives share,
  * everything per primitive being an instance attribute. Each must match its
@@ -239,11 +248,13 @@ _Static_assert(offsetof(TextPush, texel_u) == 12, "TextPush layout drifted");
 typedef struct {
 	float rect[4];      /* x, y, w, h -- pixels */
 	float screen[2];    /* framebuffer size, pixels */
-	float pad[2];       /* the block's size rounds to the vec4's alignment */
+	float scale;        /* SDR white in the target's units */
+	float pad;          /* the block's size rounds to the vec4's alignment */
 } ImagePush;
 
 _Static_assert(sizeof(ImagePush) == 32, "ImagePush must match shaders/image.*");
 _Static_assert(offsetof(ImagePush, screen) == 16, "ImagePush layout drifted");
+_Static_assert(offsetof(ImagePush, scale) == 24, "ImagePush layout drifted");
 
 /* App::msaa_samples, typed. */
 static inline VkSampleCountFlagBits scene_samples(const App *a)
@@ -322,6 +333,12 @@ VkPipeline make_overlay_pipeline(App *a, VkRenderPass pass, VkShaderModule vert,
 								 uint32_t stride,
 								 const VkVertexInputAttributeDescription *va,
 								 uint32_t n_va, OverlayBlend blend);
+/* The covering triangle into a pass of `n_color` colour attachments (one
+ * or two), writing each and blending none: TAAU's resolve, whose pass is
+ * PassDesc::second's. */
+VkPipeline make_post_pipeline(App *a, VkRenderPass pass, VkShaderModule vert,
+							  VkShaderModule frag, VkPipelineLayout layout,
+							  uint32_t n_color);
 
 FNL_MUST_USE FnlResult find_memory_type(App *a, uint32_t bits,
 										VkMemoryPropertyFlags props,

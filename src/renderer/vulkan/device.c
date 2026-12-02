@@ -2082,6 +2082,7 @@ static void destroy_device_objects(App *a, bool save_cache)
 	VK(a)->device         = VK_NULL_HANDLE;
 	VK(a)->queue          = VK_NULL_HANDLE;
 	VK(a)->cmd_pool       = VK_NULL_HANDLE;
+	VK(a)->cmd_spare_n    = 0; /* freed with the pool */
 	VK(a)->pipeline_cache = VK_NULL_HANDLE;
 	VK(a)->render_pass    = VK_NULL_HANDLE;
 	VK(a)->swapchain      = VK_NULL_HANDLE;

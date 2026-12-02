@@ -263,10 +263,70 @@ static void x11_publish_size(App *a)
 static void bring_on_screen(App *a);
 static void set_size_hints(App *a);
 static void cursors_rebuild(App *a, int s120);
+static void wm_state_settle(App *a);
+
+/* The manager's window watched, so its end is heard as a DestroyNotify:
+ * StructureNotify on another client's window is any client's to select. */
+static void wm_watch(struct BackendState *p, xcb_window_t w)
+{
+	p->wm_check = w;
+	if (w == XCB_NONE)
+		return;
+	const uint32_t mask = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+	xcb_change_window_attributes(p->conn, w, XCB_CW_EVENT_MASK, &mask);
+}
+
+/* The manager the window has now, after the open: the root's
+ * _NET_SUPPORTING_WM_CHECK and the window it names naming itself. Two
+ * round trips, on a manager's start or end alone. */
+static void wm_check_read(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	xcb_get_property_reply_t *r = xcb_get_property_reply(
+		p->conn,
+		xcb_get_property(p->conn, 0, p->root,
+						 p->atom[FNL_ATOM_NET_SUPPORTING_WM_CHECK],
+						 XCB_ATOM_WINDOW, 0, 1),
+		NULL);
+	xcb_window_t child = XCB_NONE, named = XCB_NONE;
+	if (x11_prop_words(r) >= 1)
+		memcpy(&child, xcb_get_property_value(r), sizeof child);
+	free(r);
+	if (child != XCB_NONE) {
+		r = xcb_get_property_reply(
+			p->conn,
+			xcb_get_property(p->conn, 0, child,
+							 p->atom[FNL_ATOM_NET_SUPPORTING_WM_CHECK],
+							 XCB_ATOM_WINDOW, 0, 1),
+			NULL);
+		if (x11_prop_words(r) >= 1)
+			memcpy(&named, xcb_get_property_value(r), sizeof named);
+		free(r);
+	}
+	const bool ewmh = child != XCB_NONE && named == child;
+	if (ewmh && child == p->wm_check)
+		return;
+	if (ewmh != p->ewmh)
+		fnl_log(FNL_LOG_INFO, "%s",
+				ewmh ? "an EWMH window manager started; it moves and "
+					   "resizes the window"
+					 : "the EWMH window manager is gone; the titlebar "
+					   "moves and resizes the window itself");
+	p->ewmh     = ewmh;
+	p->fs_asked = false;
+	wm_watch(p, ewmh ? child : XCB_NONE);
+	p->publish_pending = true;
+}
 
 static void outputs_flush(App *a)
 {
 	struct BackendState *p = a->backend_state;
+	/* The manager first: what follows is laid out on its paths or ours. */
+	if (p->wm_stale) {
+		p->wm_stale = false;
+		wm_check_read(a);
+	}
+	wm_state_settle(a);
 	/* The desktop's density, once for a burst of RESOURCE_MANAGER edits:
 	 * reading it is a round trip through the server, and a theme change or a
 	 * GTK program merging its resources sends several in a row. */
@@ -1824,6 +1884,17 @@ static void read_wm_state(App *a)
 	app_mark_urgent(a);
 }
 
+/* The read a run of _NET_WM_STATE notifies asked for (BackendState::
+ * wm_state_stale), once. */
+static void wm_state_settle(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	if (!p->wm_state_stale)
+		return;
+	p->wm_state_stale = false;
+	read_wm_state(a);
+}
+
 /* ---- the event handlers -------------------------------------------------- */
 
 /* win_* kept as the window's restored rectangle while it is in neither
@@ -1853,6 +1924,15 @@ static void on_configure(App *a, const xcb_configure_notify_event_t *e,
 		if (synthetic) {
 			p->win_x = e->x;
 			p->win_y = e->y;
+			/* The frame's corner follows, and with it how far its parent
+			 * is from the root: an outer window of a nesting manager moved
+			 * without the frame hearing of it. */
+			if (p->parent != p->root && p->parent != XCB_NONE) {
+				p->parent_x = e->x - p->child_x;
+				p->parent_y = e->y - p->child_y;
+				p->nest_x   = p->parent_x - p->parent_rel_x;
+				p->nest_y   = p->parent_y - p->parent_rel_y;
+			}
 		} else {
 			p->child_x = e->x;
 			p->child_y = e->y;
@@ -1885,10 +1965,12 @@ static void on_configure(App *a, const xcb_configure_notify_event_t *e,
 	}
 
 	if (e->window == p->parent && p->parent != p->root) {
-		p->parent_x = e->x;
-		p->parent_y = e->y;
-		p->win_x    = e->x + p->child_x;
-		p->win_y    = e->y + p->child_y;
+		p->parent_rel_x = e->x + e->border_width;
+		p->parent_rel_y = e->y + e->border_width;
+		p->parent_x     = p->parent_rel_x + p->nest_x;
+		p->parent_y     = p->parent_rel_y + p->nest_y;
+		p->win_x        = p->parent_x + p->child_x;
+		p->win_y        = p->parent_y + p->child_y;
 		note_normal(a, p);
 		/* Only the position moved, so only the output can have changed. Not
 		 * the size, and therefore not the swapchain. */
@@ -1902,10 +1984,12 @@ static void on_reparent(App *a, const xcb_reparent_notify_event_t *e)
 	if (e->window != p->window)
 		return;
 
-	p->parent   = e->parent;
-	p->parent_x = p->parent_y = 0;
-	p->child_x                = e->x;
-	p->child_y                = e->y;
+	p->parent       = e->parent;
+	p->parent_x     = p->parent_y = 0;
+	p->parent_rel_x = p->parent_rel_y = 0;
+	p->nest_x       = p->nest_y = 0;
+	p->child_x      = e->x;
+	p->child_y      = e->y;
 
 	/* Watch the frame the manager just put around us, so its moves arrive as
 	 * events rather than as a TranslateCoordinates round trip per drag step.
@@ -1915,14 +1999,28 @@ static void on_reparent(App *a, const xcb_reparent_notify_event_t *e)
 		const uint32_t mask = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
 		xcb_change_window_attributes(p->conn, p->parent, XCB_CW_EVENT_MASK,
 									 &mask);
-		/* And where it is now, which no event will restate. */
-		xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(
-			p->conn, xcb_get_geometry(p->conn, p->parent), NULL);
+		/* And where it is now, which no event will restate: in its parent,
+		 * and on the root, which differ under a manager that nests. Both
+		 * asked before either is taken, one wait. */
+		const xcb_get_geometry_cookie_t gc =
+			xcb_get_geometry(p->conn, p->parent);
+		const xcb_translate_coordinates_cookie_t tc =
+			xcb_translate_coordinates(p->conn, p->parent, p->root, 0, 0);
+		xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(p->conn, gc, NULL);
+		xcb_translate_coordinates_reply_t *t =
+			xcb_translate_coordinates_reply(p->conn, tc, NULL);
 		if (g) {
-			p->parent_x = g->x;
-			p->parent_y = g->y;
-			free(g);
+			p->parent_rel_x = g->x + g->border_width;
+			p->parent_rel_y = g->y + g->border_width;
 		}
+		p->parent_x = t ? t->dst_x : p->parent_rel_x;
+		p->parent_y = t ? t->dst_y : p->parent_rel_y;
+		if (g && t) {
+			p->nest_x = p->parent_x - p->parent_rel_x;
+			p->nest_y = p->parent_y - p->parent_rel_y;
+		}
+		free(g);
+		free(t);
 	}
 	p->win_x = p->parent_x + p->child_x;
 	p->win_y = p->parent_y + p->child_y;
@@ -1930,18 +2028,44 @@ static void on_reparent(App *a, const xcb_reparent_notify_event_t *e)
 	p->publish_pending = true;
 }
 
-/* A grab -- ours, a manager's, a menu's -- moves the focus without the window
- * having gained or lost anything, and NotifyPointer is not a focus change at
- * all. Both are filtered, or a titlebar would go grey every time the pointer
- * was captured. */
+/* Every key held let go of, unheard: the releases go to another client. */
+static void keys_drop(App *a)
+{
+	app_keys_clear(a);
+	memset(a->backend_state->key_down, 0, sizeof a->backend_state->key_down);
+}
+
+/* A grab -- a manager's, a menu's -- moves the focus without the window
+ * having gained or lost anything, and is filtered as a focus change, or a
+ * titlebar would go grey at every Alt+Tab begun. The keys are not: what is
+ * let go during another client's keyboard grab is the grabber's to hear, so
+ * the keys held are dropped as it begins and read afresh as it ends.
+ *
+ * NotifyPointer is the keyboard reaching the window because the pointer is
+ * in it, the focus being an ancestor's or PointerRoot. Under a manager it
+ * is filtered too: the manager names the focused window, and a NotifyPointer
+ * there is the pointer resting on a window while the focus is between two.
+ * With none -- an X server's default focus is PointerRoot -- it is the only
+ * word the window ever has that the keys are its. */
 static void on_focus(App *a, const xcb_focus_in_event_t *e, bool in)
 {
+	struct BackendState *p = a->backend_state;
 	/* A manager's keyboard grab ending with the focus ours: the pointer grab
 	 * it refused at the focus-in can be had now. */
 	if (in && e->mode == XCB_NOTIFY_MODE_UNGRAB)
 		capture_resume(a);
-	if (e->mode == XCB_NOTIFY_MODE_GRAB || e->mode == XCB_NOTIFY_MODE_UNGRAB ||
-		e->detail == XCB_NOTIFY_DETAIL_POINTER)
+	if (e->mode == XCB_NOTIFY_MODE_GRAB || e->mode == XCB_NOTIFY_MODE_UNGRAB) {
+		if (e->detail != XCB_NOTIFY_DETAIL_POINTER) {
+			if (!in)
+				keys_drop(a);
+			else if (p->focus_in) {
+				app_keys_clear(a);
+				x11_keys_seed(a);
+			}
+		}
+		return;
+	}
+	if (e->detail == XCB_NOTIFY_DETAIL_POINTER && p->ewmh)
 		return;
 
 	if (in) {
@@ -1952,9 +2076,7 @@ static void on_focus(App *a, const xcb_focus_in_event_t *e, bool in)
 	} else {
 		/* Focus loss never delivers the matching releases: drop every held key
 		 * so the character does not run off on its own. */
-		app_keys_clear(a);
-		memset(a->backend_state->key_down, 0,
-			   sizeof a->backend_state->key_down);
+		keys_drop(a);
 		/* And an accent waiting for its letter: the letter is somebody
 		 * else's now. */
 		a->backend_state->compose.dead = 0;
@@ -2215,7 +2337,7 @@ static void on_property(App *a, const xcb_property_notify_event_t *e)
 
 	if (e->window == p->window) {
 		if (e->atom == p->atom[FNL_ATOM_NET_WM_STATE])
-			read_wm_state(a);
+			p->wm_state_stale = true;
 		else
 			x11_clip_property(a, e);
 		return;
@@ -2234,6 +2356,8 @@ static void on_property(App *a, const xcb_property_notify_event_t *e)
 	if (e->atom == p->atom[FNL_ATOM_NET_WORKAREA] ||
 		e->atom == p->atom[FNL_ATOM_NET_CURRENT_DESKTOP])
 		p->work_area_stale = true;
+	if (e->atom == p->atom[FNL_ATOM_NET_SUPPORTING_WM_CHECK])
+		p->wm_stale = true;
 }
 
 /* One X error, which arrives long after the request that caused it. Capped:
@@ -2264,7 +2388,17 @@ static void dispatch(App *a, const xcb_generic_event_t *ev)
 	const bool synthetic = (ev->response_type & X11_EVENT_SENT) != 0;
 	const uint8_t type   = ev->response_type & (uint8_t)X11_EVENT_TYPE_MASK;
 
-	if (x11_present_event(a, ev) || x11_ext_event(a->backend_state, ev))
+	/* Any event but another _NET_WM_STATE notify reads what the run before
+	 * it asked for, ahead of its own handler. */
+	struct BackendState *p = a->backend_state;
+	if (p->wm_state_stale &&
+		!(type == XCB_PROPERTY_NOTIFY &&
+		  ((const xcb_property_notify_event_t *)ev)->window == p->window &&
+		  ((const xcb_property_notify_event_t *)ev)->atom ==
+			  p->atom[FNL_ATOM_NET_WM_STATE]))
+		wm_state_settle(a);
+
+	if (x11_present_event(a, ev) || x11_ext_event(p, ev))
 		return;
 
 	switch (type) {
@@ -2289,13 +2423,20 @@ static void dispatch(App *a, const xcb_generic_event_t *ev)
 		if (((const xcb_expose_event_t *)ev)->count == 0)
 			fnl_invalidate(a);
 		break;
-	case XCB_DESTROY_NOTIFY:
+	case XCB_DESTROY_NOTIFY: {
 		/* Ours and not the frame's, or the window would close every time a
-		 * manager reparented it back. */
-		if (((const xcb_destroy_notify_event_t *)ev)->window ==
-			a->backend_state->window)
+		 * manager reparented it back. The manager's own check window is the
+		 * manager gone, which leaves the root's property standing: asked
+		 * again at the turn's end, it names a window that is not there. */
+		const xcb_window_t w = ((const xcb_destroy_notify_event_t *)ev)->window;
+		if (w == a->backend_state->window)
 			fnl_atomic_store_bool(&a->should_close, true);
+		else if (w != XCB_NONE && w == a->backend_state->wm_check) {
+			a->backend_state->wm_check = XCB_NONE;
+			a->backend_state->wm_stale = true;
+		}
 		break;
+	}
 
 	/* Each input stamped with the server's time first, for
 	 * fnl_input_latency_ms(). */
@@ -2721,6 +2862,10 @@ static void x11_frame_request(App *a)
 				purged_hw = p->present_q[at];
 		}
 		purged                = p->present_n > 0;
+		p->present_old_hi     = purged ? p->present_ord_next : 0;
+		p->present_old_lo =
+			purged ? p->present_ord_next + 1u - (uint32_t)p->present_n : 0;
+		p->present_old_last   = 0;
 		p->present_head       = 0;
 		p->present_n          = 0;
 		p->present_chain_seen = a->present_chain;
@@ -3041,18 +3186,45 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 	const X11WorkAreaAsk area_ask                    = x11_work_area_ask(p);
 
 	/* _NET_SUPPORTING_WM_CHECK is EWMH's own answer to whether anybody is
-	 * managing; everything asked of a manager has a manual path behind it. */
+	 * managing; everything asked of a manager has a manual path behind it.
+	 * The root's names a window of the manager's, which must name itself
+	 * the same way: a manager that died leaves the root's behind, naming a
+	 * window gone (an error, no reply) or another client's since. Asked
+	 * here and taken after the replies already owed, so the opening's
+	 * waits stay three. */
 	xcb_get_property_reply_t *wm =
 		xcb_get_property_reply(p->conn, wm_cookie, NULL);
-	p->ewmh = x11_prop_words(wm) >= 1;
+	xcb_window_t wm_child = XCB_NONE;
+	if (x11_prop_words(wm) >= 1)
+		memcpy(&wm_child, xcb_get_property_value(wm), sizeof wm_child);
 	free(wm);
-	if (!p->ewmh)
-		fnl_log(FNL_LOG_WARN, "no EWMH window manager is running; the "
-							  "titlebar moves and resizes the window itself");
+	xcb_get_property_cookie_t child_cookie = { 0 };
+	if (wm_child != XCB_NONE)
+		child_cookie = xcb_get_property(
+			p->conn, 0, wm_child, p->atom[FNL_ATOM_NET_SUPPORTING_WM_CHECK],
+			XCB_ATOM_WINDOW, 0, 1);
 
 	p->xft_scale120 = scale_from_resource_manager(p, resources_cookie);
 	x11_work_area_take(p, area_ask);
 	x11_keymap_take(p, keymap_ask);
+
+	p->ewmh = false;
+	if (wm_child != XCB_NONE) {
+		xcb_get_property_reply_t *own =
+			xcb_get_property_reply(p->conn, child_cookie, NULL);
+		xcb_window_t named = XCB_NONE;
+		if (x11_prop_words(own) >= 1)
+			memcpy(&named, xcb_get_property_value(own), sizeof named);
+		free(own);
+		p->ewmh = named == wm_child;
+	}
+	wm_watch(p, p->ewmh ? wm_child : XCB_NONE);
+	if (!p->ewmh)
+		fnl_log(FNL_LOG_WARN,
+				"no EWMH window manager is running%s; the titlebar "
+				"moves and resizes the window itself",
+				wm_child != XCB_NONE ? " (the root names one that is gone)"
+									 : "");
 
 	/* Final before there is a window: no scale here depends on the monitor. */
 	const int s120 = x11_resolve_scale120(a);
@@ -3095,7 +3267,12 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 	 * the counter. */
 	x11_sync_open(p);
 	x11_present_open(p);
-	set_cursor(a, X11_CURSOR_DEFAULT);
+	/* At 100% the arrow is the font's own glyph and costs no wait. At another
+	 * scale it is cut from the font, three round trips (cursor_scaled()),
+	 * which wait for the pointer instead: until it enters, the window shows
+	 * its parent's cursor, and the enter sets the shape (on_enter()). */
+	if (x11_resolve_scale120(a) == 120)
+		set_cursor(a, X11_CURSOR_DEFAULT);
 	/* Whether RENDER is there, its reply prefetched with the rest; whether
 	 * it makes a cursor is asked on the first image. */
 	fnl_atomic_store_bool(&a->cursor_image_ok, x11_render_present(p));

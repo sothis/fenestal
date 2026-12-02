@@ -215,7 +215,22 @@ static bool rank_figure(const char *s, double *out, size_t *used)
 /* The ranking file: one line a figure, "<fps>\t<display>\t<key>", 0 for an
  * entry that would not draw there, after a line saying what it is and its
  * version. A line of another shape is skipped, which is how a file from
- * before the displays is read: as nothing measured. */
+ * before the displays is read: as nothing measured. A figure whose frames
+ * were copied onto the display is followed by "#copy\t<display>\t<key>":
+ * a comment to a reader from before the mark, so a file written now reads
+ * there as it did, and one from before reads here as every entry direct. */
+#define RANK_COPY_MARK "#copy\t"
+
+/* The kept row for `display` and `id`, or NULL. */
+static RankRow *row_of(App *a, int n, const char *display, const char *id)
+{
+	for (int i = n - 1; i >= 0; i--)
+		if (strcmp(a->rank[i].id, id) == 0 &&
+			strcmp(a->rank[i].display, display) == 0)
+			return &a->rank[i];
+	return NULL;
+}
+
 static void rank_load(App *a)
 {
 	FILE *f = fopen(a->rank_path, "r");
@@ -235,6 +250,17 @@ static void rank_load(App *a)
 	int n = 0;
 	while (n < RANK_MAX && fgets(line, sizeof line, f)) {
 		line[strcspn(line, "\r\n")] = '\0';
+		if (strncmp(line, RANK_COPY_MARK, strlen(RANK_COPY_MARK)) == 0) {
+			char *d = line + strlen(RANK_COPY_MARK);
+			char *t = strchr(d, '\t');
+			RankRow *r;
+			if (t) {
+				*t = '\0';
+				if ((r = row_of(a, n, d, t + 1)) != NULL)
+					r->copied = true;
+			}
+			continue;
+		}
 		if (line[0] == '#')
 			continue;
 		char *t1 = strchr(line, '\t');
@@ -262,7 +288,8 @@ static void rank_load(App *a)
 		RankRow *r = &a->rank[n++];
 		snprintf(r->display, sizeof r->display, "%s", t1 + 1);
 		snprintf(r->id, sizeof r->id, "%s", t2 + 1);
-		r->fps = fps;
+		r->fps    = fps;
+		r->copied = false;
 	}
 	fclose(f);
 	a->rank_n = n;
@@ -293,9 +320,13 @@ static bool rank_save(const App *a)
 			RANK_HEAD " %s, last measured %s; <fps> "
 					  "<display> <entry>, 0 where it would not draw\n",
 			BACKEND(a)->name, when);
-	for (int i = 0; i < a->rank_n; i++)
+	for (int i = 0; i < a->rank_n; i++) {
 		fprintf(f, "%.1f\t%s\t%s\n", a->rank[i].fps, a->rank[i].display,
 				a->rank[i].id);
+		if (a->rank[i].copied)
+			fprintf(f, RANK_COPY_MARK "%s\t%s\n", a->rank[i].display,
+					a->rank[i].id);
+	}
 	/* A write that failed midway -- a full disk -- sets the stream's error
 	 * and may leave fclose() nothing to fail on: renamed, the short file
 	 * would stand for the whole ranking. */
@@ -537,10 +568,24 @@ static bool makeable(const App *a, const char *id, bool offered,
 	return true;
 }
 
+/* Whether entry `id`'s frames reached `display` by a copy, as last
+ * measured there; false where it was not measured there. */
+static bool copied_on(const App *a, const char *display, const char *id)
+{
+	for (int i = 0; i < a->rank_n; i++)
+		if (strcmp(a->rank[i].id, id) == 0 &&
+			strcmp(a->rank[i].display, display) == 0)
+			return a->rank[i].copied;
+	return false;
+}
+
 /* The k-th best entry known that this run can make -- of the named renderer's
- * alone, where one is named -- from 1, on the
- * display the window opened on as order_figure() orders them, into `out`;
- * false where there are fewer with a figure. */
+ * alone, where one is named -- from 1, on the display the window opened on,
+ * into `out`; false where there are fewer with a figure. Ordered as the list
+ * is (rank_after()), before there is one: an entry whose frames reached the
+ * display directly ahead of one whose were copied onto it, and then by
+ * order_figure(). By the rate alone a KMS start would open on the copy
+ * path's GPU, and move once the list is whole. */
 static bool ranked_id(App *a, const char *display, int k, char *out,
 					  size_t size)
 {
@@ -548,6 +593,7 @@ static bool ranked_id(App *a, const char *display, int k, char *out,
 	const bool offered = app_gpu_driver_offered(a, &g);
 	char seen[RANK_MAX][RANK_ID_MAX];
 	double fps[RANK_MAX];
+	bool copied[RANK_MAX];
 	int n = 0;
 	for (int i = 0; i < a->rank_n; i++) {
 		bool dup = false;
@@ -562,14 +608,17 @@ static bool ranked_id(App *a, const char *display, int k, char *out,
 		const double f = order_figure(a, display, a->rank[i].id);
 		if (!(f > 0.0))
 			continue;
-		int j = n++;
-		while (j > 0 && fps[j - 1] < f) {
+		const bool c = copied_on(a, display, a->rank[i].id);
+		int j        = n++;
+		while (j > 0 && (copied[j - 1] != c ? copied[j - 1] : fps[j - 1] < f)) {
 			memcpy(seen[j], seen[j - 1], sizeof seen[j]);
-			fps[j] = fps[j - 1];
+			fps[j]    = fps[j - 1];
+			copied[j] = copied[j - 1];
 			j--;
 		}
 		snprintf(seen[j], sizeof seen[j], "%s", a->rank[i].id);
-		fps[j] = f;
+		fps[j]    = f;
+		copied[j] = c;
 	}
 	if (k > n)
 		return false;
@@ -999,10 +1048,22 @@ static void keep(App *a, const char *display, const char *id, double fps)
 		}
 	}
 	if (at >= 0) {
+		/* The list is the one measured on this display: whether the
+		 * entry's frames were copied there is its word. */
+		bool copied = false;
+		for (int i = 0; i < a->gpu_list_n; i++) {
+			char k[RANK_ID_MAX];
+			app_gpu_entry_id(a, &a->gpu_list[i], k, sizeof k);
+			if (strcmp(k, id) == 0) {
+				copied = !a->gpu_list[i].direct;
+				break;
+			}
+		}
 		RankRow *r = &a->rank[at];
 		snprintf(r->display, sizeof r->display, "%s", display);
 		snprintf(r->id, sizeof r->id, "%s", id);
-		r->fps = fps;
+		r->fps    = fps;
+		r->copied = copied;
 	}
 	fnl_mutex_unlock(&a->lock);
 	if (at < 0)
@@ -1167,10 +1228,25 @@ static void enter(App *a, int state, double now)
 
 static double time_left(const App *a, double now);
 
+/* The owed display (App::rank_owed) that display key `display` is on, or
+ * -1. A key is "<name> WxH@R" and a name may hold spaces (Cocoa's): the
+ * name is what comes before the last. */
+static int owed_at(const App *a, const char *display)
+{
+	const char *sp   = strrchr(display, ' ');
+	const size_t len = sp ? (size_t)(sp - display) : strlen(display);
+	for (int i = 0; i < a->rank_owed_n; i++)
+		if (strlen(a->rank_owed[i]) == len &&
+			strncmp(a->rank_owed[i], display, len) == 0)
+			return i;
+	return -1;
+}
+
 /* Whether to calibrate, asked once the list is whole and again whenever
  * the window is on another display or the list has entries it had not.
  *
- * Only where the caller asked for it: each entry measured takes up to
+ * Only where the caller asked for it, or on a display the GPU box's
+ * recalibration owes (App::rank_owed): each entry measured takes up to
  * CAL_SETTLE and CAL_SAMPLE with the window taking no input meanwhile, which
  * is not what a program somebody opened to use should do on its first start.
  * The figures are used where they are kept, the window opens on the automatic
@@ -1179,7 +1255,8 @@ static double time_left(const App *a, double now);
 static void check_missing(App *a, const char *display)
 {
 	a->rank_dirty = false;
-	if (a->rank_mode != RANK_CALIBRATE)
+	const int owed = owed_at(a, display);
+	if (a->rank_mode != RANK_CALIBRATE && owed < 0)
 		return;
 	/* A calibration moves the window between GPUs, which gpu_switch_owed()
 	 * refuses while a second window is open or opening. Asked again when the
@@ -1198,8 +1275,17 @@ static void check_missing(App *a, const char *display)
 	 * enters one. */
 	if (!display[0] || strncmp(display, "- ", 2) == 0)
 		return;
-	const bool all = !a->rank_forced;
-	a->rank_forced = true;
+	if (owed >= 0) {
+		const int last = --a->rank_owed_n;
+		if (owed != last)
+			memcpy(a->rank_owed[owed], a->rank_owed[last],
+				   sizeof a->rank_owed[owed]);
+	}
+	/* An owed display had every figure dropped, so what is missing there
+	 * is all of it. */
+	const bool all = a->rank_mode == RANK_CALIBRATE && !a->rank_forced;
+	if (a->rank_mode == RANK_CALIBRATE)
+		a->rank_forced = true;
 	plan(a, display, all);
 	if (a->cal.n == 0)
 		return;
@@ -1260,6 +1346,18 @@ static void recalibrate(App *a, const char *display)
 	const int dropped = a->rank_n - n;
 	a->rank_n         = n;
 	fnl_mutex_unlock(&a->lock);
+	/* The other displays connected are owed their measure, taken when the
+	 * window is next on each (check_missing()), the mode whatever it is:
+	 * dropped and left, they would be measured again only under
+	 * FNL_GPU_RANK=calibrate. */
+	a->rank_owed_n = 0;
+	for (int j = 0; j < k && a->rank_owed_n < OUTPUTS_MAX; j++) {
+		const size_t len = output_name_len(names[j]);
+		if (!len || (len == here && strncmp(names[j], display, here) == 0))
+			continue;
+		snprintf(a->rank_owed[a->rank_owed_n++], OUTPUT_NAME_MAX, "%.*s",
+				 (int)len, names[j]);
+	}
 	fnl_log(FNL_LOG_INFO,
 			"GPU rank: %d figures of the displays connected "
 			"dropped, asked for from the GPU box",
@@ -1359,13 +1457,17 @@ void app_rank_tick(App *a)
 				 * entry, or the caller's index, as the start would be -- once
 				 * anything missing there is measured, after which the
 				 * calibration sends it anyway; left where it is on a GPU the
-				 * caller named. Not where the ranking is only kept, as a
-				 * harness round's is, whose own moves between displays are
-				 * checked as such. */
+				 * caller named. Under FNL_GPU_RANK=calibrate as unset: a
+				 * display measured already plans nothing, and only this sends
+				 * the window to its first. Not where the ranking is only kept,
+				 * as a harness round's is, whose own moves between displays
+				 * are checked as such. */
 				/* An aim the calibration just set is not overwritten: the
 				 * move to it waits until the window is settled here. */
-				if (moved && a->rank_mode == RANK_AUTO && !a->rank_land[0] &&
-					a->rank_target == 0)
+				if (moved &&
+					(a->rank_mode == RANK_AUTO ||
+					 a->rank_mode == RANK_CALIBRATE) &&
+					!a->rank_land[0] && a->rank_target == 0)
 					aim(a, "");
 				fnl_mutex_lock(&a->lock);
 				snprintf(a->rank_display, sizeof a->rank_display, "%s",
@@ -1383,11 +1485,10 @@ void app_rank_tick(App *a)
 					app_gpu_list_say(a);
 			}
 		} else {
-			/* The display the last derivation settled on: the recalibration
-			 * below is the only reader that runs with the gate closed. */
-			fnl_mutex_lock(&a->lock);
+			/* The display the last derivation settled on. No lock: this
+			 * thread is the field's one writer, and the lock is for the
+			 * readers on others. */
 			snprintf(display, sizeof display, "%s", a->rank_display);
-			fnl_mutex_unlock(&a->lock);
 		}
 		if (fnl_atomic_load_bool(&a->rank_recal_owed) &&
 			fnl_atomic_load_u32(&a->host->window_count) <= 1 &&
@@ -1397,6 +1498,11 @@ void app_rank_tick(App *a)
 			if (fnl_atomic_load_bool(&a->calibrating))
 				return;
 		}
+		/* Nothing to measure and nowhere to move: the stay below is not
+		 * asked about, which costs a lock a turn. A move to another display
+		 * sets rank_dirty, so the stay is timed from the turn that sees it. */
+		if (!a->rank_dirty && !a->rank_land[0] && a->rank_target == 0)
+			return;
 		/* Ordered for the display at once, above; measured there, and moved
 		 * to its first entry, once the window has stayed on it. A
 		 * recalibration asked for by hand does not wait. */

@@ -272,6 +272,19 @@ static int resolve_scale120(const App *a, double backing)
 	return clamp_scale120((int)(backing * 120.0 + 0.5));
 }
 
+/* A backing that changed, as AppKit says it: once for the view and once for
+ * the window for one change, and for a colour space's change as well. The
+ * scale is answered (FnlBackendVtbl::update_scale, which a caller's
+ * override also calls and which always publishes) where the factor moved,
+ * and not twice for one move. */
+static void backing_changed(App *a)
+{
+	const double b = WIN(a->backend_state).backingScaleFactor;
+	if (b > 0.0 && b == a->backend_state->backing)
+		return;
+	BACKEND(a)->update_scale(a);
+}
+
 /* AppKit points to the library's, unrounded. */
 static double to_pt(const App *a, double v)
 {
@@ -312,17 +325,23 @@ static uint32_t screen_id(NSScreen *s)
 /* The screens by AppKit's names for them, in NSScreen.screens' order. A
  * name two screens share -- two monitors of one model -- is told apart by
  * its count, "DELL U2720Q (2)", or a move to it by name could not say
- * which. */
+ * which. Each name asked of AppKit once: localizedName is made afresh on
+ * every read, and the count compares each with those before it. */
 static int screens_named(NSArray<NSScreen *> *screens,
 						 char (*names)[OUTPUT_NAME_MAX], int max)
 {
-	const int n = screens.count < (NSUInteger)max ? (int)screens.count : max;
+	int n = screens.count < (NSUInteger)max ? (int)screens.count : max;
+	if (n > OUTPUTS_MAX)
+		n = OUTPUTS_MAX;
+	NSString *said[OUTPUTS_MAX];
+	for (int i = 0; i < n; i++)
+		said[i] = screens[i].localizedName;
 	for (int i = 0; i < n; i++) {
-		NSString *ln = screens[i].localizedName;
+		NSString *ln = said[i];
 		const char *u = ln ? ln.UTF8String : NULL;
 		int same = 0;
 		for (int j = 0; j < i && ln; j++)
-			if ([screens[j].localizedName isEqualToString:ln])
+			if ([said[j] isEqualToString:ln])
 				same++;
 		if (same)
 			snprintf(names[i], OUTPUT_NAME_MAX, "%s (%d)", u ? u : "",
@@ -719,7 +738,7 @@ static void left_release(App *a, NSPoint pt)
 {
 	[super viewDidChangeBackingProperties];
 	if (app && app->backend_state)
-		BACKEND(app)->update_scale(app);
+		backing_changed(app);
 }
 
 /* ---- the pointer --------------------------------------------------------- */
@@ -1175,7 +1194,7 @@ static void fs_settle(App *a);
 	(void)n;
 	if (!app)
 		return;
-	BACKEND(app)->update_scale(app);
+	backing_changed(app);
 }
 
 - (void)windowDidMiniaturize:(NSNotification *)n
@@ -1439,10 +1458,8 @@ static void fs_settle(App *a)
  * spelt out as the Carbon headers are not included). A system ending its
  * session asks every application to quit, and cancelling that answer holds
  * the logout or restart up for a window the caller is closing anyway. */
-static bool session_is_ending(void)
+static bool session_is_ending(NSAppleEventDescriptor *e)
 {
-	NSAppleEventDescriptor *e =
-		NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
 	if (!e || e.eventID != (OSType)'quit')
 		return false;
 	const OSType why =
@@ -1451,25 +1468,52 @@ static bool session_is_ending(void)
 		   why == (OSType)'rest' || why == (OSType)'rlgo';
 }
 
+/* Command-Q: a close of the front window, and the quit cancelled, since the
+ * caller's loop is what ends the program. A session's end comes as the quit
+ * Apple event, which quit_event:withReply: takes ahead of AppKit; one that
+ * reaches here regardless closes every window and is cancelled all the
+ * same, the logout then asked again by the user, rather than answered
+ * "later": AppKit would run a modal loop until the reply, which the pump
+ * cannot give from inside it, and the reply exit()s under the caller. */
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)s
 {
 	(void)s;
 	App *a = [self front];
 	if (!a)
 		return NSTerminateCancel;
-	if (session_is_ending()) {
-		/* Every window is asked to close, and the reply is given when the
-		 * last one is gone (cocoa_host_close): the caller's own teardown
-		 * runs first, as it does for any close. */
-		struct BackendHostState *hs = app_backend_host(a);
-		if (hs)
-			hs->quit_later = true;
+	if (session_is_ending(NSAppleEventManager.sharedAppleEventManager
+							  .currentAppleEvent)) {
 		for (App *w = a->host->windows; w; w = w->next)
 			app_close_requested(w);
-		return NSTerminateLater;
+		return NSTerminateCancel;
 	}
 	app_close_requested(a);
 	return NSTerminateCancel;
+}
+
+/* The quit Apple event -- a logout's, a restart's, a shutdown's, the Dock's
+ * Quit -- in AppKit's place (cocoa_host_open()). A session's end is held
+ * (suspended) while every window is asked to close, and answered by
+ * cocoa_host_close() once the last is gone: the caller's teardown runs, its
+ * loop returns, and the process ends as it would at any close. Any other
+ * quit is Command-Q's, a close of the front window. */
+- (void)quitEvent:(NSAppleEventDescriptor *)e
+		withReply:(NSAppleEventDescriptor *)reply
+{
+	(void)reply;
+	App *a = host ? [self front] : NULL;
+	if (!a)
+		return;
+	if (!session_is_ending(e)) {
+		app_close_requested(a);
+		return;
+	}
+	struct BackendHostState *hs = app_backend_host(a);
+	if (hs && !hs->quit_held)
+		hs->quit_held = (const void *)[NSAppleEventManager
+			.sharedAppleEventManager suspendCurrentAppleEvent];
+	for (App *w = host->windows; w; w = w->next)
+		app_close_requested(w);
 }
 
 /* Hiding is the application's, so it is every window's -- as didWake: and
@@ -1725,6 +1769,13 @@ static FnlResult cocoa_host_open(App *a)
 			addObserver:ad selector:@selector(screensChanged:)
 				   name:NSApplicationDidChangeScreenParametersNotification
 				 object:nil];
+		/* After finishLaunching (app_launch()), which installs AppKit's own
+		 * handler: this one replaces it (quitEvent:withReply:). */
+		[NSAppleEventManager.sharedAppleEventManager
+			setEventHandler:ad
+				andSelector:@selector(quitEvent:withReply:)
+			  forEventClass:(AEEventClass)'aevt'
+				 andEventID:(AEEventID)'quit'];
 	}
 	return FNL_OK;
 }
@@ -1738,10 +1789,16 @@ static void cocoa_host_close(App *a)
 	if (!hs)
 		return;
 	/* The last window is gone, and a system quit is waiting for it: the
-	 * answer that lets the session end (applicationShouldTerminate:). */
-	const bool answer = hs->quit_later;
-	hs->quit_later    = false;
+	 * answer that lets the session end (quitEvent:withReply:), no error in
+	 * its reply. */
+	const void *held = hs->quit_held;
+	hs->quit_held    = NULL;
 	@autoreleasepool {
+		/* Before the delegate it names goes: AppKit's own handler is not
+		 * put back, and the next host installs this one again. */
+		NSAppleEventManager *aem = NSAppleEventManager.sharedAppleEventManager;
+		[aem removeEventHandlerForEventClass:(AEEventClass)'aevt'
+								  andEventID:(AEEventID)'quit'];
 		if (hs->app_delegate) {
 			FnlCocoaAppDelegate *ad = CFBridgingRelease(hs->app_delegate);
 			hs->app_delegate = NULL;
@@ -1753,8 +1810,8 @@ static void cocoa_host_close(App *a)
 				NSApp.delegate = nil;
 		}
 		wake_close(a);
-		if (answer)
-			[NSApp replyToApplicationShouldTerminate:YES];
+		if (held)
+			[aem resumeWithSuspensionID:(NSAppleEventManagerSuspensionID)held];
 	}
 	free(hs);
 	a->host->backend_host = NULL;

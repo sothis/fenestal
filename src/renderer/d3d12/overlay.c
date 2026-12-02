@@ -69,12 +69,15 @@ _Static_assert(offsetof(D3dTextPush, texel_u) == 12,
 typedef struct {
 	float rect[4];
 	float screen[2];
-	float pad[2]; /* the block's size rounds to the vec4's alignment */
+	float scale; /* SDR white in the target's units: sdr_scale on scRGB */
+	float pad;   /* the block's size rounds to the vec4's alignment */
 } D3dImagePush;
 
 _Static_assert(sizeof(D3dImagePush) == (size_t)PUSH_WORDS * 4,
 			   "D3dImagePush must match shaders/image.* and PUSH_WORDS");
 _Static_assert(offsetof(D3dImagePush, screen) == 16,
+			   "D3dImagePush layout drifted");
+_Static_assert(offsetof(D3dImagePush, scale) == 24,
 			   "D3dImagePush layout drifted");
 
 /* The device object behind FnlImage::gpu: the texture, and which descriptor
@@ -117,21 +120,20 @@ static HRESULT root_make(ID3D12Device *dev, ID3D12RootSignature **out)
 {
 	const D3D12_DESCRIPTOR_RANGE srv = {
 		.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-		/* Three, because TAAU's resolve reads three images in one draw
+		/* Four, because TAAU's resolve reads four images in one draw
 		 * and a table reads consecutive descriptors; a shader that
 		 * declares one (every other pipeline here) reads the first and
 		 * ignores the rest. */
-		.NumDescriptors = 3,
+		.NumDescriptors = 4,
 		.OffsetInDescriptorsFromTableStart =
 			D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
 	};
 	const D3D12_DESCRIPTOR_RANGE smp = {
 		.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
-		/* Three, for the resolve's second and third textures' samplers:
-		 * s0, s1 and s2 are registers of their own, and all three want
-		 * the scene's linear filter (SMP_LINEAR, SMP_LINEAR2 and
-		 * SMP_LINEAR3). */
-		.NumDescriptors = 3,
+		/* Four, for the resolve's other textures' samplers: s0 to s3
+		 * are registers of their own, and all four want the scene's
+		 * linear filter (SMP_LINEAR to SMP_LINEAR4). */
+		.NumDescriptors = 4,
 		.OffsetInDescriptorsFromTableStart =
 			D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
 	};
@@ -200,6 +202,9 @@ typedef struct {
 	const size_t *offsets; /* per-instance vec4s, or NULL */
 	int n_inputs;
 	Blend blend;
+	/* A second render target's format, written as the first, or
+	 * DXGI_FORMAT_UNKNOWN (zero) for none: TAAU's resolve's depth. */
+	DXGI_FORMAT second;
 } PsoDesc;
 
 #define BYTES(x) (x), sizeof(x)
@@ -278,12 +283,13 @@ static ID3D12PipelineState *pso_make(ID3D12Device *dev,
 		},
 		.InputLayout = { s->n_inputs ? in : NULL, (UINT)s->n_inputs },
 		.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
-		.NumRenderTargets = 1,
-		.RTVFormats = { color },
+		.NumRenderTargets = s->second != DXGI_FORMAT_UNKNOWN ? 2 : 1,
+		.RTVFormats = { color, s->second },
 		.DSVFormat = DXGI_FORMAT_UNKNOWN,
 		.SampleDesc = { 1, 0 },
 	};
 	d.BlendState.RenderTarget[0] = b;
+	d.BlendState.RenderTarget[1] = b;
 	ID3D12PipelineState *p       = NULL;
 	const HRESULT hr             = ID3D12Device_CreateGraphicsPipelineState(
 		dev, &d, &IID_ID3D12PipelineState, (void **)&p);
@@ -556,29 +562,32 @@ FnlResult d3d_create_overlay(App *a)
 							   offsetof(GlyphInstance, color) };
 	const PsoDesc descs[8] = {
 		{ "rectangle", BYTES(rect_vert_dxil), BYTES(rect_frag_dxil), rect, 2,
-		  BLEND_NONE },
+		  BLEND_NONE, DXGI_FORMAT_UNKNOWN },
 		{ "stroke", BYTES(shape_vert_dxil), BYTES(shape_frag_dxil), shape, 5,
-		  BLEND_ALPHA },
+		  BLEND_ALPHA, DXGI_FORMAT_UNKNOWN },
 		/* A caller's picture: one quad at the rectangle the push block names
 		 * and no vertex input at all, so the corner is the vertex index. */
 		{ "image", BYTES(image_vert_dxil), BYTES(image_frag_dxil), NULL, 0,
-		  BLEND_ALPHA },
+		  BLEND_ALPHA, DXGI_FORMAT_UNKNOWN },
 		/* The subpixel variant always: dual-source blending is core in
 		 * Direct3D 12, where Vulkan has it as an optional feature. */
 		{ "text", BYTES(text_vert_dxil), BYTES(text_lcd_frag_dxil), text, 3,
-		  BLEND_DUAL_SRC },
+		  BLEND_DUAL_SRC, DXGI_FORMAT_UNKNOWN },
 		{ "fetch", BYTES(fullscreen_vert_dxil), BYTES(blit_frag_dxil), NULL, 0,
-		  BLEND_NONE },
+		  BLEND_NONE, DXGI_FORMAT_UNKNOWN },
 		{ "MLAA", BYTES(fullscreen_vert_dxil), BYTES(mlaa_frag_dxil), NULL, 0,
-		  BLEND_NONE },
+		  BLEND_NONE, DXGI_FORMAT_UNKNOWN },
 		/* The resolve: the fetch's vertex stage with a fragment stage that
-		 * reads two images. */
+		 * reads four images and writes two. */
 		{ "TAAU", BYTES(fullscreen_vert_dxil), BYTES(taau_frag_dxil), NULL, 0,
-		  BLEND_NONE },
-		/* The cover: the fetch once more, blended by a constant, for the
-		 * frame read back before a move (d3d_overlay_cover()). */
-		{ "cover", BYTES(fullscreen_vert_dxil), BYTES(blit_frag_dxil), NULL, 0,
-		  BLEND_CONSTANT },
+		  BLEND_NONE, TAAU_DEPTH_FORMAT },
+		/* The cover: a caller's picture's shaders, blended by a constant,
+		 * for the frame read back before a move (d3d_overlay_cover()) --
+		 * the image's and not the fetch's, for its scale: the frame was
+		 * read back from an SDR swapchain, and a move onto a scRGB one
+		 * would otherwise show it at 80 nits. */
+		{ "cover", BYTES(image_vert_dxil), BYTES(image_frag_dxil), NULL, 0,
+		  BLEND_CONSTANT, DXGI_FORMAT_UNKNOWN },
 	};
 	ID3D12PipelineState **out[8] = { &g->pso_rect, &g->pso_shape, &g->pso_image,
 									 &g->pso_text, &g->pso_blit,  &g->pso_mlaa,
@@ -669,8 +678,11 @@ void d3d_own_state(App *a)
 {
 	struct RendererState *g        = D3D(a);
 	ID3D12GraphicsCommandList *l   = g->list;
-	ID3D12DescriptorHeap *heaps[2] = { g->srv_heap, g->smp_heap };
-	ID3D12GraphicsCommandList_SetDescriptorHeaps(l, 2, heaps);
+	if (!g->heaps_bound) {
+		ID3D12DescriptorHeap *heaps[2] = { g->srv_heap, g->smp_heap };
+		ID3D12GraphicsCommandList_SetDescriptorHeaps(l, 2, heaps);
+		g->heaps_bound = true;
+	}
 	ID3D12GraphicsCommandList_SetGraphicsRootSignature(l, g->root);
 	ID3D12GraphicsCommandList_IASetPrimitiveTopology(
 		l, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
@@ -691,10 +703,11 @@ void d3d_fetch(App *a, ID3D12PipelineState *pso, int srv)
 	ID3D12GraphicsCommandList_DrawInstanced(l, 3, 1, 0, 0);
 }
 
-/* TAAU's resolve: both tables three descriptors wide, from the pair `srv` names
- * -- the scene, the history, the depth -- and the three linear samplers, and the
- * frame's offset and weight pushed as the eight words the shader's `Push` block
- * is (shaders/taau.frag, and TaauPush's asserts). */
+/* TAAU's resolve: both tables four descriptors wide, from the run `srv` names
+ * -- the scene, the history, the depth and the history's -- and the four
+ * linear samplers, and the frame's offset and weight pushed as the eight
+ * words the shader's `Push` block is (shaders/taau.frag, and TaauPush's
+ * asserts). */
 void d3d_fetch2(App *a, ID3D12PipelineState *pso, int srv, const TaauPush *pc)
 {
 	ID3D12GraphicsCommandList *l = D3D(a)->list;
@@ -912,8 +925,26 @@ bool d3d_overlay_cover(App *a, float alpha)
 	 * its alpha (make_pso()). With the weight in the alpha alone the cover
 	 * drew nothing, on both laptops and on WARP, and every move cut. */
 	const FLOAT k[4] = { alpha, alpha, alpha, alpha };
-	ID3D12GraphicsCommandList_OMSetBlendFactor(g->list, k);
-	d3d_fetch(a, g->pso_cover, SRV_COVER);
+	ID3D12GraphicsCommandList *l = g->list;
+	ID3D12GraphicsCommandList_OMSetBlendFactor(l, k);
+	/* Over the whole window, as a picture is drawn (d3d_overlay_image()). */
+	ID3D12GraphicsCommandList_SetPipelineState(l, g->pso_cover);
+	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
+		l, ROOT_SRV, d3d_srv_gpu(a, SRV_COVER));
+	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
+		l, ROOT_SAMPLER, d3d_smp_gpu(a, SMP_LINEAR));
+	ID3D12GraphicsCommandList_IASetPrimitiveTopology(
+		l, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	const D3dImagePush push = {
+		.rect   = { 0.0f, 0.0f, (float)a->extent.w, (float)a->extent.h },
+		.screen = { (float)a->extent.w, (float)a->extent.h },
+		.scale  = a->draw_color.sdr_scale,
+	};
+	ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
+		l, ROOT_PUSH, sizeof push / 4, &push, 0);
+	ID3D12GraphicsCommandList_DrawInstanced(l, 6, 1, 0, 0);
+	ID3D12GraphicsCommandList_IASetPrimitiveTopology(
+		l, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 	return true;
 }
 
@@ -1240,6 +1271,7 @@ void d3d_overlay_image(App *a, FnlImage *img, int x, int y, int w, int h)
 	const D3dImagePush push = {
 		.rect   = { (float)x, (float)y, (float)w, (float)h },
 		.screen = { (float)a->extent.w, (float)a->extent.h },
+		.scale  = a->draw_color.sdr_scale,
 	};
 	ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
 		l, ROOT_PUSH, sizeof push / 4, &push, 0);

@@ -237,9 +237,14 @@ struct BackendState {
 	bool key_names;
 	bool key_names_stale;
 
-	/* An EWMH window manager is running (_NET_SUPPORTING_WM_CHECK is set).
-	 * Without one this backend moves and sizes the window itself. */
+	/* An EWMH window manager is running (_NET_SUPPORTING_WM_CHECK is set,
+	 * on the root and on the window it names). Without one this backend
+	 * moves and sizes the window itself. Followed for the window's life:
+	 * wm_check is the manager's window, watched for its DestroyNotify,
+	 * which is the manager gone; a new one sets the root's property again
+	 * (wm_stale). XCB_NONE where there is none. */
 	bool ewmh;
+	xcb_window_t wm_check;
 	/* The fullscreen state last asked of an EWMH manager, and whether one
 	 * is in flight: the window's own moves only when the property change
 	 * comes back, and a request that reverses one still in flight must not
@@ -312,6 +317,18 @@ struct BackendState {
 	uint32_t present_ord[X11_PRESENT_Q];
 	uint32_t present_ord_next;
 	uint32_t present_chain_seen;
+	/* The retired chain's numbers still unanswered when its queue was
+	 * purged, present_old_lo to present_old_hi (0 for none), and the last
+	 * of them a completion was dropped for. The server answers a window's
+	 * presents in order, so every completion of the retired chain comes
+	 * before the new one's: one in the range, above the last dropped, is
+	 * the old chain's and answers no frame, and the first that is not ends
+	 * the range. Wrong only where the old chain's presents were never sent
+	 * and the new chain's first numbers fall in its range, which leaves a
+	 * frame unanswered and the next one's completion covering it -- where
+	 * taking the old one's answer for a new frame lets the sync value or
+	 * the display hold go a present early. Under present_lock. */
+	uint32_t present_old_lo, present_old_hi, present_old_last;
 	/* The presenter the chain seen was begun by (renderer_any() at the
 	 * purge), so a latch below is cleared on a move to another renderer and
 	 * not on a same-renderer rebuild. Under present_lock. */
@@ -379,7 +396,15 @@ struct BackendState {
 	FnlAtomicBool held_wake;
 	uint64_t flush_presents;
 	xcb_window_t parent; /* the frame, or the root             */
+	/* The frame's inside corner on the root; where it is in its own parent,
+	 * as its ConfigureNotify says (corner plus border); and the difference,
+	 * which is not 0 under a manager that nests its frames -- the frame's
+	 * parent being one of the manager's windows and not the root. The
+	 * difference moves when an outer window does, which no event on the
+	 * frame says and ICCCM's synthetic ConfigureNotify does. */
 	int parent_x, parent_y;
+	int parent_rel_x, parent_rel_y;
+	int nest_x, nest_y;
 	int child_x, child_y; /* us, inside the frame          */
 
 	bool mapped;
@@ -397,6 +422,12 @@ struct BackendState {
 	bool work_area_stale; /* _NET_WORKAREA or the desktop  */
 	bool refresh_stale;   /* the monitors' refresh rates   */
 	bool scale_stale;     /* Xft.dpi in DIST's resources   */
+	bool wm_stale;        /* _NET_SUPPORTING_WM_CHECK      */
+	/* _NET_WM_STATE on the window: read before the next event that is not
+	 * another of its notifies, so a run of them is one round trip and every
+	 * other handler sees the state as a read per notify would have shown it
+	 * (wm_state_settle()). */
+	bool wm_state_stale;
 
 	/* ---- pointer capture ------------------------------------------------
 	 * A grab that confines the pointer to the window, plus a warp back to the

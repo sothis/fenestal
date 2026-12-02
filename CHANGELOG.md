@@ -132,6 +132,68 @@ promised: from 1.0, only additions within a major release.
 - **A consumer's build no longer defines the development harness**: below the
   top level the drive and probe programs, the fetch tools and the source
   checks are not targets, so their names are the consumer's again.
+- **A size asked for beside leaving fullscreen or maximized is kept** on
+  Wayland and on X11 under a window manager, where the state changes only
+  as the server answers: the size is applied once the state is left, and
+  dropped if that takes more than a second. It had been dropped always.
+- **A logout, restart or shutdown on macOS no longer waits on the program**:
+  the session's quit closes every window, and is answered once the program
+  has closed its host. Cmd+Q and the Dock's Quit close the front window, as
+  before.
+- **On Windows the input method's candidate list is placed by the window's
+  own coordinates**, beside the caret, where it had been offset by the
+  window's place on the screen.
+- **KMS: an output that is busy or away no longer spins a core**, and on
+  FreeBSD the outputs are probed only when a connector's state changed and
+  an input node refused once is not opened again.
+- **A wash or a gradient beside an opaque rectangle meets it on the same
+  pixel** at a fractional scale. Text and shapes wholly outside the window
+  take no room in the frame's streams, so a long line past the edge no
+  longer refuses the glyphs after it.
+- **The metrics panel takes no samples where the window cannot hold it**,
+  and a titlebar list is cut to the rows the window can show.
+- **The GPU box's *Recalibrate* measures the other displays when the window
+  is next on each**, as the row says, with `FNL_GPU_RANK` unset too; and
+  under `FNL_GPU_RANK=calibrate` a move to a display already measured goes
+  to its first entry.
+- **HDR on Vulkan keeps the picture at its size through a resize drag**,
+  where the swapchain image is larger than the window.
+- **A KMS start opens on the GPU that owns the output** where the ranking
+  measured another reaching it by a copy, as the GPU list orders them, rather
+  than on the best rate and then moving. The ranking file marks such a figure
+  on a line of its own, which an older library reads as a comment.
+- **X11 follows the window manager for the window's life**: one that exits,
+  or had exited before the program started, leaves the window moving and
+  sizing itself, and one that starts takes it back. Keys let go during
+  another program's keyboard grab (Alt+Tab) are no longer held after it;
+  with no window manager, the keyboard reaching the window under the pointer
+  is reported as the focus; and the window's place is right under a manager
+  that nests its frames.
+- **Wayland follows a seat or a cursor-shape manager the compositor replaces**:
+  a replaced seat had left the window with no input for its life.
+- **KMS: on the copy path the pointer no longer costs frames**: its moves no
+  longer leave a commit pending that the frame's flip is refused on.
+- **Direct3D 12 HDR finds the panel on a hybrid laptop**, whose output is the
+  integrated GPU's when the discrete one draws; and a vsync change where the
+  swapchain refuses scRGB rebuilds rather than drawing in the wrong format.
+- **`fnl_antialias()` reads `FNL_AA_NONE` where the renderer had no room for
+  the mode at the scene's size**, with an `FNL_EVENT_ANTIALIAS`, as for a GPU
+  that cannot draw it, and the mode comes back at a size that fits; the
+  titlebar's box says the same. It had named the mode as drawn.
+- **TAAU keeps its history on a reverse-Z scene**: the depth it compares is
+  kept in a half-float image beside the history rather than in the history's
+  8-bit alpha, which dropped nearly every sample. Two bytes a pixel more for
+  each of the two history images.
+- **A KMS window opens some 200 ms sooner with a second monitor lit**: the
+  outputs are read as the kernel last probed them, and only the one the window
+  opens on is probed afresh.
+- **Wayland follows a presentation global the compositor replaces**, so the
+  frame statistics keep their presentation times.
+- **Direct3D 12 HDR draws a caller's picture, and the frame shown across a
+  move, at the desktop's SDR white**, where they were at 80 nits.
+- **X11 opens without cutting the default cursor on a scaled desktop**, which
+  waits for the pointer to enter, and reads a run of window-state changes
+  once.
 
 ## 1.0.0
 

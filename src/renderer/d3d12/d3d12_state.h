@@ -51,12 +51,15 @@ enum {
 	RTV_MLAA,
 	RTV_TAAU,
 	RTV_TAAU1, /* one a frame slot: RTV_TAAU + a->frame */
+	RTV_TAAU_D,
+	RTV_TAAU_D1, /* the depth beside each: RTV_TAAU_D + a->frame */
 	RTV_COUNT
 };
 enum { DSV_WINDOW = 0, DSV_SCENE, DSV_SCENE_MS, DSV_COUNT };
-/* TAAU's resolve reads two images in one draw, and a descriptor table reads
- * *consecutive* descriptors: so the pairs it hands the table are reserved as
- * pairs -- {scene, the slot's other image} -- rather than copied
+/* TAAU's resolve reads four images in one draw, and a descriptor table reads
+ * *consecutive* descriptors: so the runs it hands the table are reserved as
+ * runs -- {scene, the slot's other image, the scene's depth, the other
+ * image's depth} -- rather than copied
  * into place each frame, which would be work in the recording for a view
  * that never changes. The scene's views in those pairs are made again
  * wherever the scene's image is (d3d_scene_set_size()). */
@@ -69,30 +72,42 @@ enum {
 	SRV_TAAU1, /* one a frame slot: SRV_TAAU + a->frame */
 	SRV_PAIR0,
 	SRV_PAIR0_H,
-	/* FNL_AA_TAAU's resolve reads three images in one draw -- the scene,
-	 * the history, and the scene's depth -- so the depth's view sits right
-	 * after each pair, where a three-descriptor table starting at the pair
-	 * reaches it. */
+	/* FNL_AA_TAAU's resolve reads four images in one draw -- the scene,
+	 * the history, the scene's depth and the history's -- so the depths'
+	 * views sit right after each pair, where a four-descriptor table
+	 * starting at the pair reaches them. */
 	SRV_PAIR0_D,
+	SRV_PAIR0_DH,
 	SRV_PAIR1,
 	SRV_PAIR1_H,
 	SRV_PAIR1_D,
+	SRV_PAIR1_DH,
 	SRV_COUNT
 };
-/* The resolve's two samplers are told apart by register, and both want the
- * scene's linear filter: the second is an identical sampler, not the
+/* The resolve's four samplers are told apart by register, and all want the
+ * scene's linear filter: the rest are identical samplers, not the
  * atlas's. */
-enum { SMP_NEAREST = 0, SMP_LINEAR, SMP_LINEAR2, SMP_LINEAR3, SMP_COUNT };
+enum {
+	SMP_NEAREST = 0,
+	SMP_LINEAR,
+	SMP_LINEAR2,
+	SMP_LINEAR3,
+	SMP_LINEAR4,
+	SMP_COUNT
+};
+/* The format of the depth TAAU's resolve writes beside its colour
+ * (shaders/taau.frag says why it is half float). */
+#define TAAU_DEPTH_FORMAT DXGI_FORMAT_R16_FLOAT
 
 /* Caller images (fnl_image_create()) take a descriptor each from the srv
  * heap, after the fixed slots above, which name the library's resources and
  * are never handed on. RendererState::image_used is a bit a slot, so this is
  * a word -- the bound Vulkan's descriptor pool has, and for its reason.
  *
- * Two past the last image slot: the one root signature declares a
- * three-descriptor srv range (the TAAU resolve reads three images in one
+ * Three past the last image slot: the one root signature declares a
+ * four-descriptor srv range (the TAAU resolve reads four images in one
  * draw), and a descriptor table must lie inside its heap. An image in the
- * last slot starts a table whose other two descriptors are past its view
+ * last slot starts a table whose other three descriptors are past its view
  * (d3d12/overlay.c, image_srv_gpu); only t0 is read by the image shader, so
  * the range is otherwise wasted, but it has to exist.
  *
@@ -101,7 +116,7 @@ enum { SMP_NEAREST = 0, SMP_LINEAR, SMP_LINEAR2, SMP_LINEAR3, SMP_COUNT };
  * of the frame's list fail with E_INVALIDARG on a real driver. */
 #define IMAGE_SETS_MAX 64
 _Static_assert(IMAGE_SETS_MAX <= 64, "image_used is one word of slots");
-#define SRV_HEAP_COUNT (SRV_COUNT + IMAGE_SETS_MAX + 2)
+#define SRV_HEAP_COUNT (SRV_COUNT + IMAGE_SETS_MAX + 3)
 
 /* An image the GPU draws into, with its depth where it has one. Null
  * together when there is none. `state` is the colour image's resource state
@@ -169,6 +184,12 @@ struct RendererState {
 	ID3D12GraphicsCommandList *list;
 	/* Whether `list` is open for recording. */
 	bool recording;
+	/* Whether this recording of `list` has the library's descriptor heaps
+	 * bound: set by d3d_own_state(), cleared at the list's reset and after
+	 * on_record, which may bind its own. A change of heaps can flush the
+	 * GPU's descriptor state, and the overlay's passes set them again two
+	 * to five times a frame with nothing between. */
+	bool heaps_bound;
 
 	/* ---- the swapchain -------------------------------------------------- */
 	IDXGISwapChain3 *swapchain;
@@ -248,6 +269,9 @@ struct RendererState {
 	 * is whether slot s's image is the newest frame recorded: a pass clears
 	 * the other slot's. */
 	D3dTarget taau_hist[MAX_FRAMES_IN_FLIGHT];
+	/* The depth each slot's resolve compared against, written beside its
+	 * colour and read as the next slot's depth history. */
+	D3dTarget taau_depth[MAX_FRAMES_IN_FLIGHT];
 	bool taau_hist_ok[MAX_FRAMES_IN_FLIGHT];
 	bool taau_refused;
 	uint64_t taau_present;

@@ -2240,8 +2240,10 @@ FNL_API void fnl_set_maximized(FnlApp *app, bool on); /* [any] */
  * The request is kept across devices, and fnl_antialias() reports what the
  * device drawing now makes of it: a move to a GPU that cannot draw FSAA
  * reads FNL_AA_NONE there, with an FNL_EVENT_ANTIALIAS, and a move back to
- * one that can draws it again, with another. A value that is not an
- * FnlAntialias is taken as FNL_AA_NONE, which turns antialiasing off. */
+ * one that can draws it again, with another. A mode the device has no room
+ * for at the scene's size reads FNL_AA_NONE the same way, and comes back at
+ * a size it fits. A value that is not an FnlAntialias is taken as
+ * FNL_AA_NONE, which turns antialiasing off. */
 FNL_API void fnl_set_antialias(FnlApp *app, FnlAntialias aa); /* [any] */
 
 /* The pointer's shape over what the caller draws. Values are pinned for

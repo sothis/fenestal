@@ -2187,13 +2187,15 @@ static void feedback_request(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	p->feedback_cur        = -1;
-	if (!p->host->presentation || !fnl_atomic_load_bool(&a->stats_on))
+	struct wp_presentation *pres =
+		fnl_atomic_load_ptr(&p->host->presentation);
+	if (!pres || !fnl_atomic_load_bool(&a->stats_on))
 		return;
 	for (int i = 0; i < WL_FEEDBACK_SLOTS; i++) {
 		WlFeedback *f = &p->feedback[i];
 		if (f->live)
 			continue;
-		f->fb = wp_presentation_feedback(p->host->presentation, p->present);
+		f->fb = wp_presentation_feedback(pres, p->present);
 		if (!f->fb)
 			return;
 		f->a         = a;
@@ -2237,11 +2239,16 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 		 * leaks a proxy whose listener still runs against this App. */
 		struct wl_seat *seat = BIND(wl_seat, 5);
 		if (seat) {
-			hs->seat = seat;
+			hs->seat        = seat;
+			hs->seat_global = name;
 			wl_seat_add_listener(seat, &seat_listener, data);
 		}
-	} else if (IS(wp_cursor_shape_manager_v1)) {
+	} else if (IS(wp_cursor_shape_manager_v1) && !hs->cursor_shape_manager) {
+		/* One at a time, as the seat: a second bound over the first would
+		 * leave the device made from the first (seat_extras()). */
 		hs->cursor_shape_manager = BIND(wp_cursor_shape_manager_v1, 1);
+		if (hs->cursor_shape_manager)
+			hs->cursor_shape_global = name;
 	} else if (IS(zxdg_decoration_manager_v1)) {
 		hs->decoration_manager = BIND(zxdg_decoration_manager_v1, 1);
 	} else if (IS(zwp_relative_pointer_manager_v1)) {
@@ -2252,11 +2259,15 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 		hs->pointer_warp = BIND(wp_pointer_warp_v1, 1);
 	} else if (IS(wp_viewporter) && !FNL_FAULT("no-viewporter")) {
 		hs->viewporter = BIND(wp_viewporter, 1);
-	} else if (IS(wp_presentation) && !hs->presentation) {
+	} else if (IS(wp_presentation) && !fnl_atomic_load_ptr(&hs->presentation) &&
+			   hs->presentation_retired_n < PRESENTATION_RETIRED_MAX) {
 		struct wp_presentation *pres = BIND(wp_presentation, 1);
 		if (pres) {
-			hs->presentation = pres;
+			/* The listener first: the clock comes after the bind, and the
+			 * render thread may ask for feedback once the store is seen. */
 			wp_presentation_add_listener(pres, &presentation_listener, data);
+			hs->presentation_global = name;
+			fnl_atomic_store_ptr(&hs->presentation, pres);
 		}
 	} else if (IS(wp_fractional_scale_manager_v1)) {
 		hs->fractional_manager = BIND(wp_fractional_scale_manager_v1, 1);
@@ -2286,12 +2297,80 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 #undef IS
 #undef BIND
 
+/* The seat taken away: its keyboard and pointer as when its capabilities
+ * go (seat_caps()), then what else was made from it -- the input method's
+ * object and the clipboard's device, whose offers are the seat's selection
+ * -- and the seat itself, so the next one advertised is bound
+ * (registry_global()) and seat_extras() makes them again from it. The
+ * protocol keeps the old objects valid and ignores their requests: kept,
+ * the window would have no input for its life. */
+static void seat_gone(struct Host *h)
+{
+	struct BackendHostState *hs = hs_of(h);
+	seat_caps(h, hs->seat, 0);
+	/* The keyboard gone, ti_apply() has ended a composition already; the
+	 * object goes with what it entered. */
+	if (hs->ti) {
+		hs->ti_focus = false;
+		ti_apply(hs);
+		zwp_text_input_v3_destroy(hs->ti);
+		hs->ti = NULL;
+	}
+	if (hs->offer_new)
+		wl_data_offer_destroy(hs->offer_new);
+	if (hs->offer_sel)
+		wl_data_offer_destroy(hs->offer_sel);
+	hs->offer_new      = hs->offer_sel = NULL;
+	hs->offer_new_kind = hs->offer_sel_kind = 0;
+	hs->offer_new_ours = hs->offer_sel_ours = false;
+	if (hs->dd) {
+		wl_data_device_destroy(hs->dd);
+		hs->dd = NULL;
+	}
+	wl_seat_destroy(hs->seat);
+	hs->seat        = NULL;
+	hs->seat_global = 0;
+	fnl_log(FNL_LOG_INFO, "the compositor took the seat away; the next one "
+						  "it offers is bound");
+}
+
 static void registry_remove(void *d, struct wl_registry *r, uint32_t name)
 {
 	(void)r;
 	struct BackendHostState *hs = hs_of(d);
 	if (!hs)
 		return;
+	if (hs->seat && name == hs->seat_global) {
+		seat_gone(d);
+		return;
+	}
+	if (fnl_atomic_load_ptr(&hs->presentation) &&
+		name == hs->presentation_global) {
+		/* Retired, not destroyed: a render thread may be inside a feedback
+		 * request on it (BackendHostState::presentation). Feedback asked of
+		 * it answers nothing, and the frames it was asked for are counted
+		 * as unreported, as on a compositor with none. */
+		hs->presentation_retired[hs->presentation_retired_n++] =
+			fnl_atomic_load_ptr(&hs->presentation);
+		fnl_atomic_store_ptr(&hs->presentation, NULL);
+		hs->presentation_global = 0;
+		hs->presentation_mono   = false;
+		return;
+	}
+	if (hs->cursor_shape_manager && name == hs->cursor_shape_global) {
+		/* The device was made from the manager: both go, and the next
+		 * manager's device is made by seat_extras() as it arrives. The
+		 * shape set under this enter is set again through the new one. */
+		if (hs->cursor_device) {
+			wp_cursor_shape_device_v1_destroy(hs->cursor_device);
+			hs->cursor_device = NULL;
+		}
+		wp_cursor_shape_manager_v1_destroy(hs->cursor_shape_manager);
+		hs->cursor_shape_manager = NULL;
+		hs->cursor_shape_global  = 0;
+		hs->current_shape        = 0;
+		return;
+	}
 	for (int i = 0; i < hs->output_count; i++) {
 		if (hs->outputs[i].global != name)
 			continue;
@@ -2861,7 +2940,8 @@ static void log_unbound_globals(struct BackendHostState *hs)
 		{ hs->relative_manager != NULL, "relative-pointer" },
 		{ hs->pointer_constraints != NULL, "pointer-constraints" },
 		{ hs->viewporter != NULL, "viewporter" },
-		{ hs->presentation != NULL, "presentation-time" },
+		{ fnl_atomic_load_ptr(&hs->presentation) != NULL,
+		  "presentation-time" },
 		{ hs->fractional_manager != NULL, "fractional-scale" },
 		{ hs->ddm != NULL, "data-device" },
 		{ hs->ti_manager != NULL || ti_refused(), "text-input-v3" },
@@ -3672,8 +3752,10 @@ static void wl_host_close(App *a)
 		wp_viewporter_destroy(hs->viewporter);
 	if (hs->pointer_warp)
 		wp_pointer_warp_v1_destroy(hs->pointer_warp);
-	if (hs->presentation)
-		wp_presentation_destroy(hs->presentation);
+	if (fnl_atomic_load_ptr(&hs->presentation))
+		wp_presentation_destroy(fnl_atomic_load_ptr(&hs->presentation));
+	for (int i = 0; i < hs->presentation_retired_n; i++)
+		wp_presentation_destroy(hs->presentation_retired[i]);
 	if (hs->cursor_device)
 		wp_cursor_shape_device_v1_destroy(hs->cursor_device);
 	if (hs->cursor_viewport)

@@ -35,128 +35,10 @@ faults of their own (*The probes*, below).
 
 ## Defects found by reading, not yet fixed
 
-Each was checked against the code. Most are from the read of the whole tree
-of 2026-12-01, and are left because the fix changes what is drawn or paced,
-wants a run on a machine, or is a choice.
-
-### The library
-
-- **Small costs, seen and not measured:** Win32's `seed_held_keys()` asks about
-  some 94 keys per focus gain; Cocoa runs `update_scale()` twice for one
-  backing change and `screens_named()` is O(n^2) per forced publish; KMS lists
-  the CRTCs afresh in each of `scan_crtc_pick()`, `scan_dark_elsewhere()` and
-  `scan_shown_on()`, some five times a mode set; X11 re-reads `_NET_WM_STATE`
-  inside dispatch, and on a scaled desktop its open pays three round trips for
-  the default cursor (`cursor_scaled()`) beside its own.
-- **An open titlebar drop-down rebuilds its rows on every pointer motion.**
-  `ctl_popup_hit()` (controls.c) calls `ctl_list()`, which makes every row of
-  the open list -- the GPU box's copies the GPU list and formats it, the output
-  box's copies the outputs -- to learn a rectangle the hit test
-  needs; the input thread pays two or three `App::lock` acquisitions and a
-  few kilobytes of copies and `snprintf` per motion while a list is open,
-  and the next frame rebuilds the same list to draw it. A geometry-only hit
-  test, or the drawn list's rectangle published as the claims are, would
-  remove it; it wants a round on the input latency with a menu open, which
-  `pace_sweep.c` (a menu shut) does not measure.
-- **HDR's encode pass samples the whole window's image into the window's
-  rectangle** when the swapchain image is larger than the window (a resize
-  drag on Wayland's viewport or X11's scaling): the encode framebuffer and
-  viewport are the window's extent, the image is the buffer's, and the
-  covering triangle's uv runs over all of it. HDR only, and only while
-  `sc_extent != a->extent`; the uv wants scaling by the two extents' ratio,
-  through a push block the encode's layout does not have yet.
-- **Wayland's `registry_remove()` answers for outputs alone.** The protocol
-  keeps a removed global's object valid and its requests ignored, so nothing is
-  dropped; but a compositor that takes a seat or the presentation away and
-  offers another is not followed. `registry_global()` binds either only where
-  none is held, so a replaced seat leaves the window with no input for its
-  life, and a replaced cursor-shape manager leaves the device made from the
-  first. Following one wants the seat's teardown, which is a different thing
-  from an output's. Rare on a desktop.
-- **Cocoa: a logout, restart or shutdown hangs on the program.**
-  `applicationShouldTerminate:` answers `NSTerminateLater` for a session
-  that is ending, and AppKit then runs the run loop in the modal panel mode
-  until it is replied to; the reply is `cocoa_host_close()`'s, reached only
-  once `cocoa_pump()` has returned, which it cannot from inside that loop.
-  And the reply, were it reached, finishes `terminate:`, which `exit()`s
-  under the caller. Either every quit is `NSTerminateCancel` (the logout is
-  cancelled, the windows close), or the quit Apple event is taken ahead of
-  AppKit, suspended, and resumed from `cocoa_host_close()`.
-- **Win32: the input method's candidate form is given screen coordinates**
-  where Chromium, Firefox and SDL give the client's, which has not been driven.
-- **Direct3D 12, HDR (never run):** `colour_probe()` searches the drawing
-  adapter's outputs alone, which on a hybrid laptop is not the adapter the
-  panel is wired to; the SDR fallback in `d3d_bridge_swapchain()` changes
-  the formats on a live vsync remake, under pipelines built for the others;
-  and a caller's image and the cover are not multiplied by `sdr_scale`.
-- **Direct3D 12: the snapshot's fence wait sits ahead of the present**, where
-  Vulkan presents first; and `SetDescriptorHeaps` is set two to five times a
-  frame.
-- **TAAU's depth rejection is quantised by an 8-bit history** outside HDR
-  (the depth is the history's alpha, on all three renderers), which rejects most
-  of a reverse-Z scene.
-- **Vulkan: `resize_in_place()` allocates and frees the image command
-  buffers each size.**
-- **The ranking: two faults.** The GPU box's *Recalibrate* drops the figures
-  of every other display connected, and with `FNL_GPU_RANK` unset nothing
-  measures them again (`check_missing()` returns), though the row says
-  "the others when shown"; and `ranked_id()` sorts by the rate alone, without
-  the list's test of which GPU owns the output, so a KMS start opens on the
-  best rate and moves, and a second window stays there.
-- **KMS: a cursor commit and the frame's flip refuse each other.** On the
-  copy path each motion report that moves the pointer a pixel is a
-  non-blocking atomic commit, up to 1 kHz of them, pending on the CRTC until
-  the vblank, and the flip that meets it is `EBUSY` and its frame dropped. A
-  move-only legacy ioctl leaves nothing pending, as on the display path;
-  coalescing to one commit a read batch would leave fewer. The mover thread
-  is no answer as it stands: `cursor_show()` hands it the display path's moves
-  alone. Wants a `--hands` copy-path round on schenker, on each kernel driver,
-  with `drm.debug`'s atomic messages: the 33 ms p99 recorded there (*The copy
-  path's 33 ms hiccup*, below) may be this.
-- **KMS: the rescan and the throttle.** On FreeBSD the rescan opens every
-  rejected input node and probes every connector each two seconds, on the thread
-  that reads input; and the returns in `kms_scan_show()` that skip the flip skip
-  its throttle too.
-- **A second lit output costs a KMS open about 200 ms** (343 to 368 ms warm
-  against 126 to 150 with HDMI off), all of it in the open: `open_output()`
-  reads every connector and `crtcs_save()` every lit CRTC. Which outputs a KMS
-  window lights is a policy question (DESIGN *KMS: no window server*).
-- **X11: `_NET_SUPPORTING_WM_CHECK` is read on the root alone**, so a
-  manager that died leaves the window acting managed, and it cannot be
-  moved; keys let go under a manager's keyboard grab stay held (both
-  focus events of the grab are filtered); under PointerRoot the window
-  never hears it has the keyboard; the frame's position is taken as the
-  root's under a manager that nests.
-- **Core: a size asked for beside `fnl_set_fullscreen(app, false)` or
-  `fnl_set_maximized(app, false)` is dropped on Wayland and on X11 under a
-  manager**, where the state flips only as the server answers and
-  `app_request_size()` still reads the old one; it wants the size kept owed
-  until the state is published.
-- **Core: the shape stream's int forms do not round as `overlay_rect()` does**,
-  so at a fractional scale a wash's edge is blended across the pixel where the
-  rectangle beside it ends, and a gradient's on a half pixel is one pixel off;
-  an urgent frame that is no rebuild takes the whole late-latch hold
-  (`pace_turn()`), where `app.h` calls such a frame never paced; a metrics panel
-  that does not fit still samples; and glyphs and shapes outside the window take
-  a slot.
-- **Core: the titlebar's lists and locks:** a list longer than the window draws
-  rows that cannot be reached; `FNL_GPU_RANK=calibrate` does not aim again at a
-  display already measured; and `app_rank_tick()` and `ctl_draw()` take
-  `App::lock` three and four times a turn with nothing owed.
-- **X11: the present ordinals start again at 1 with each swapchain**, and
-  `x11_present_event()` matches by number alone, so a late completion of the
-  retired chain's first frame can be taken for the new one's: the sync value
-  or the display hold goes a present early. Not seen: which of the retired
-  chain's presents were sent is not known, and a completion names no chain.
-  `FNL_X11_PRESENT_LOG=1` through a resize drag would show one.
-
-### The testbed, its benchmark and the demos
-
-- **The testbed's status line names a refused MLAA or TAAU as if it were in
-  force**: `fnl_antialias()` returns the mode asked for (`App::want_aa`), where
-  its header says a renderer that cannot draw TAAU leaves it at `FNL_AA_NONE`,
-  so the program has nothing to read the refusal from. Which of the two is to
-  change is the API's question.
+None is open: the read of the whole tree of 2026-12-01 found them, and four
+rounds of fixes by reading on 2026-12-02 took the last of them. Each round is
+owed its check (*Checks that can be run here and have not been*, below); a
+defect a read finds next goes here, checked against the code.
 
 ## The MCP port and the harness in C
 
@@ -329,7 +211,7 @@ do not make yet.
   non-ASCII output name in the titlebar; `FNL_MAX_FPS=59.94` under a comma
   locale; a NaN in an overlay call; and the HDR peak and Metal's failed command
   buffer, which want an HDR panel and a Mac.
-- **The fixes by reading of 2026-12-02** (neither built nor run):
+- **The fixes by reading of 2026-12-02** (built, not run):
   - Vulkan: a second window's features with `no-dual-src@1` and
     `no-present-fence@1` counted (the device's, not derived again); a scene
     whose `feature_chain` carries present id, wait, id 2, timing or swapchain
@@ -359,6 +241,82 @@ do not make yet.
   - `round`'s F2 check through the port's `scene_motion`; `pace_sweep.c` and
     `bench_sweep.c` lines of a checker variant record the layer; `round
     --setup fpbox` on FreeBSD.
+- **The second round of fixes by reading of 2026-12-02** (neither built nor
+  run):
+  - Vulkan: a resize drag reuses the image command buffers (no allocation a
+    size, `cmd_spare`), under the validation layer.
+  - Direct3D 12: a snapshot (`--capture` through the port) after the
+    present, under the debug layer; the overlay's descriptor heaps set once
+    a recording unless a caller's `on_record` set its own (PIX).
+  - Win32: the candidate list beside the caret with a CJK input method, on
+    a window not at the screen's origin.
+  - Core: `fnl_set_fullscreen(app, false)` or `fnl_set_maximized(app, false)`
+    with a size beside it, on Wayland and on X11 under a manager -- the size
+    arrives once the state is left, and not if a second passes first; a wash
+    beside an opaque rectangle and a gradient at 125 % and 150 %; text and
+    shapes past the window's edge take no slot; an urgent frame is not held
+    by the late latch (`pace` with `--late-latch`); a metrics panel too large
+    for the window samples nothing; a drop-down longer than the window
+    lists the rows that fit; the GPU box's *Recalibrate* with two displays,
+    `FNL_GPU_RANK` unset, then the window on the second; `=calibrate` moving
+    to a display already measured goes to its first entry.
+  - HDR on Vulkan: a resize drag on Wayland's viewport and X11's scaling
+    keeps the picture at its size (`shaders/encode.frag`'s `texelFetch()`).
+  - Cocoa: a logout and a restart with the testbed open; Cmd+Q and the
+    Dock's Quit close the window as before.
+  - X11: a resize drag with `FNL_X11_PRESENT_LOG=1`, a dropped completion of
+    the retired chain logged and none taken for the new one's; an open after
+    a window manager was killed reports none.
+  - KMS: on fpbox, the rescan no longer probes the connectors every two
+    seconds (a hotplug still seen within one rescan), and no rejected input
+    node opened again; a busy or away output does not spin a core.
+- **The fourth round of fixes by reading of 2026-12-02** (neither built nor
+  run):
+  - Antialiasing refused at a size (no room for MLAA's or TAAU's images, or a
+    lazy depth on Vulkan): `fnl_antialias()`, `FNL_EVENT_ANTIALIAS`, the
+    titlebar's box and the testbed's status line read "none", and the mode
+    comes back at a size that fits (`FNL_FAULT=scene-mlaa`, `scene-taau` in
+    a Debug tree).
+  - TAAU's depth history in a half-float image of its own, on all three
+    renderers: a reverse-Z scene keeps its history where it did not; the
+    validation layer on Vulkan, the debug layer on Direct3D 12 (a fourth
+    descriptor and sampler in the root signature's tables), and Metal's
+    second colour attachment on the Mac.
+  - KMS: an open with two monitors lit about 200 ms faster, each output's
+    modes as before (black's two, and a connector never probed).
+  - Wayland: a presentation global taken away and offered again.
+  - Direct3D 12, HDR: a caller's picture and the cover at the desktop's SDR
+    white in scRGB (the cover after a move from an SDR monitor to an HDR one,
+    now drawn through the image's shaders).
+  - X11: a run of `_NET_WM_STATE` notifies read once; on a scaled desktop the
+    default cursor cut as the pointer first enters, not at the open.
+  - Win32: the held keys at focus with each layout's codes kept, a layout
+    switch while the window is away included.
+- **The third round of fixes by reading of 2026-12-02** (neither built nor
+  run):
+  - Core: the titlebar drawn with one `App::lock` for its measurements, the
+    GPU in use and the published outputs (clang's `-Wthread-safety` on
+    `backend_published_outputs_held()`); an open drop-down's hover from the
+    drawn rectangle, a press still on the rows (the GPU and output lists, a
+    1 kHz mouse, the input latency with a menu open).
+  - The ranking: a KMS start with a ranking measured on the copy path opens
+    on the GPU that owns the output (`#copy` lines in the file, which a
+    library from before reads as comments).
+  - X11: a window manager killed and started again under a live window
+    (on fpbox's bare Xorg with one started by hand); Alt+Tab begun and
+    cancelled with a key held; keys under PointerRoot with no manager; the
+    window's place under a manager that nests its frames.
+  - Wayland: a seat and a cursor-shape manager taken away and offered again
+    (weston's `--modules` or a nested compositor).
+  - Direct3D 12, HDR: the output found on a hybrid laptop's integrated
+    adapter; a vsync toggle where scRGB is refused rebuilds rather than
+    drawing in the other format.
+  - KMS: the copy path's cursor by the legacy move with a `--hands` round on
+    schenker, on each kernel driver -- no `EBUSY` flips under motion, which
+    may be *The copy path's 33 ms hiccup* (below); the CRTC list read once
+    a card.
+  - Cocoa: one scale publish a backing change; two monitors of one model
+    named apart.
 - **A ranking with a direct entry that has no figure** (2026-12-01, not run):
   the measured entries come first and the window goes to one.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on

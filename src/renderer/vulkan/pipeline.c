@@ -255,11 +255,12 @@ VkShaderModule make_shader(App *a, const uint32_t *code, size_t bytes)
 /* All three overlay pipelines (solid rectangles, antialiased strokes, text)
  * want exactly the same fixed-function state and differ only in their shaders,
  * their instance stream and how they blend, so the state lives here once. */
-VkPipeline make_overlay_pipeline(App *a, VkRenderPass pass,
-								 VkShaderModule vert, VkShaderModule frag,
-								 VkPipelineLayout layout, uint32_t stride,
-								 const VkVertexInputAttributeDescription *va,
-								 uint32_t n_va, OverlayBlend blend)
+static VkPipeline overlay_pipeline(App *a, VkRenderPass pass,
+								   VkShaderModule vert, VkShaderModule frag,
+								   VkPipelineLayout layout, uint32_t stride,
+								   const VkVertexInputAttributeDescription *va,
+								   uint32_t n_va, OverlayBlend blend,
+								   uint32_t n_color)
 {
 	/* make_shader() reports failure as VK_NULL_HANDLE, and passing one on is
 	 * invalid usage (VUID-VkPipelineShaderStageCreateInfo-module-parameter)
@@ -352,9 +353,13 @@ VkPipeline make_overlay_pipeline(App *a, VkRenderPass pass,
 		.alphaBlendOp = VK_BLEND_OP_ADD,
 		.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
 						  VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT };
+	/* A second attachment is written as the first: only BLEND_NONE has
+	 * one (make_post_pipeline()), and a blend state differing per
+	 * attachment would want independentBlend. */
+	const VkPipelineColorBlendAttachmentState cbas[2] = { cba, cba };
 	VkPipelineColorBlendStateCreateInfo cb = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-		.attachmentCount = 1, .pAttachments = &cba };
+		.attachmentCount = n_color == 2 ? 2u : 1u, .pAttachments = cbas };
 
 	VkDynamicState dyn_states[3] = { VK_DYNAMIC_STATE_VIEWPORT,
 									 VK_DYNAMIC_STATE_SCISSOR,
@@ -383,6 +388,24 @@ VkPipeline make_overlay_pipeline(App *a, VkRenderPass pass,
 	VK_TRY_NULL(vkCreateGraphicsPipelines(VK(a)->device, VK(a)->pipeline_cache,
 										  1, &gci, NULL, &pipeline));
 	return pipeline;
+}
+
+VkPipeline make_overlay_pipeline(App *a, VkRenderPass pass,
+								 VkShaderModule vert, VkShaderModule frag,
+								 VkPipelineLayout layout, uint32_t stride,
+								 const VkVertexInputAttributeDescription *va,
+								 uint32_t n_va, OverlayBlend blend)
+{
+	return overlay_pipeline(a, pass, vert, frag, layout, stride, va, n_va,
+							blend, 1);
+}
+
+VkPipeline make_post_pipeline(App *a, VkRenderPass pass, VkShaderModule vert,
+							  VkShaderModule frag, VkPipelineLayout layout,
+							  uint32_t n_color)
+{
+	return overlay_pipeline(a, pass, vert, frag, layout, 0, NULL, 0,
+							OVERLAY_BLEND_NONE, n_color);
 }
 
 /* ---- memory ------------------------------------------------------------- */
@@ -582,8 +605,10 @@ VkRenderPass make_render_pass(App *a, const PassDesc *d)
 								? d->format
 								: VK(a)->surf_format.format;
 
-	VkAttachmentDescription attachments[3];
+	VkAttachmentDescription attachments[4];
 	uint32_t n = 0;
+	/* The second colour attachment is the single-sampled pass's alone. */
+	const bool two = d->second != VK_FORMAT_UNDEFINED && !ms;
 
 	const VkAttachmentDescription colour_att = {
 		.format = colour,
@@ -598,10 +623,15 @@ VkRenderPass make_render_pass(App *a, const PassDesc *d)
 		.finalLayout = ms ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : result,
 	};
 	attachments[n++] = colour_att;
-	VkAttachmentReference color_ref = {
-		.attachment = 0,
-		.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+	VkAttachmentReference color_ref[2] = {
+		{ .attachment = 0, .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
+		{ .attachment = 1, .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
 	};
+	if (two) {
+		VkAttachmentDescription second_att = colour_att;
+		second_att.format                  = d->second;
+		attachments[n++]                   = second_att;
+	}
 
 	VkAttachmentReference depth_ref = {
 		.attachment = n,
@@ -648,8 +678,8 @@ VkRenderPass make_render_pass(App *a, const PassDesc *d)
 
 	VkSubpassDescription subpass = {
 		.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-		.colorAttachmentCount = 1,
-		.pColorAttachments = &color_ref,
+		.colorAttachmentCount = two ? 2u : 1u,
+		.pColorAttachments = color_ref,
 		.pResolveAttachments = ms ? &resolve_ref : NULL,
 		.pDepthStencilAttachment = d->depth ? &depth_ref : NULL,
 	};

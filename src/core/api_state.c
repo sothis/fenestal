@@ -122,7 +122,20 @@ FnlAntialias fnl_antialias(const FnlApp *app)
 	fnl_mutex_lock(&a->lock);
 	const FnlAntialias aa = a->want_aa;
 	fnl_mutex_unlock(&a->lock);
-	return aa;
+	return app_aa_in_force(a, aa);
+}
+
+FnlAntialias app_aa_in_force(const App *a, FnlAntialias aa)
+{
+	const uint32_t refused = fnl_atomic_load_u32(&a->aa_refused);
+	return aa != FNL_AA_NONE && refused == (uint32_t)aa ? FNL_AA_NONE : aa;
+}
+
+/* Written before the frame records, so the FNL_EVENT_ANTIALIAS that reports
+ * it is diffed at the same frame's end (events_post_state()). */
+void app_aa_refused(App *a, FnlAntialias refused)
+{
+	fnl_atomic_store_u32(&a->aa_refused, (uint32_t)refused);
 }
 
 /* What exists, not what was asked for. With nothing pinned, a pin larger

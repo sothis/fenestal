@@ -1358,9 +1358,14 @@ static bool pace_turn(App *a, bool rebuild, bool urgent, bool vsync,
 		(vsync || rebuild) && !probe)
 		*spaced = pace_space(a, period, every);
 
-	/* Not a rebuild, which is answering the compositor, and not on top of the
-	 * spacing, which has already spent the period. */
-	if (invited && !*spaced && a->late_latch && !rebuild && vsync) {
+	/* Not a rebuild, which is answering the compositor, not on top of the
+	 * spacing, which has already spent the period, and not an urgent turn,
+	 * which is never paced (App::want_urgent): the hold gives way to an
+	 * urgent change that lands during it, and one known before it is not
+	 * waited for either. Such a turn measures no hold (late_held stays
+	 * -1). */
+	if (invited && !*spaced && a->late_latch && !rebuild && !urgent &&
+		vsync) {
 		double d = late_hold(a);
 		/* Zero is still a measurement: it is where the slack controller
 		 * starts. */

@@ -176,30 +176,42 @@ void overlay_frame(App *a, int x, int y, int w, int h, const float color[4])
 	overlay_rect(a, x + w - 1, y, 1, h, color);
 }
 
-/* One instance of the shape stream's filled forms, from the caller's points:
- * the box's opposite corners in physical pixels, the colour, and the kind.
- * p2 is unused by every kind but the stroke, and the shader reads the kind to
- * say what p0..p1 mean. The float corner is the circle's, whose centre a hand
- * put between pixels; the int form takes its points as they are, unrounded
- * (TODO.md). */
-static void shape_boxf(App *a, float x, float y, float w, float h, float radius,
-					   const float color[4], const float color2[4], float kind)
+/* Whether a pixel box, widened by `pad` either way, misses the image: the
+ * box's instance would take a slot and draw nothing. */
+static bool px_outside(const App *a, float x0, float y0, float x1, float y1,
+					   float pad)
+{
+	const float lo_x = (x0 < x1 ? x0 : x1) - pad;
+	const float hi_x = (x0 < x1 ? x1 : x0) + pad;
+	const float lo_y = (y0 < y1 ? y0 : y1) - pad;
+	const float hi_y = (y0 < y1 ? y1 : y0) + pad;
+	return hi_x <= 0.0f || hi_y <= 0.0f || lo_x >= (float)a->extent.w ||
+		   lo_y >= (float)a->extent.h;
+}
+
+/* One instance of the shape stream's filled forms, its box's opposite
+ * corners in physical pixels, the colour, and the kind. p2 is unused by every
+ * kind but the stroke, and the shader reads the kind to say what p0..p1 mean.
+ * A box wholly outside the image takes no slot. */
+static void shape_put(App *a, float p0x, float p0y, float p1x, float p1y,
+					  float radius, const float color[4], const float color2[4],
+					  float kind)
 {
 	if (!a->overlay_open || a->shape_count >= OVERLAY_MAX_SHAPES ||
-		!a->ovl_map[a->ovl_img])
+		!a->ovl_map[a->ovl_img] ||
+		px_outside(a, p0x, p0y, p1x, p1y, STROKE_FEATHER_PX))
 		return;
 
 	const int s120 = scale120(a);
 	ShapeInstance *o =
 		(ShapeInstance *)(a->ovl_map[a->ovl_img] + OVERLAY_SHAPE_OFF) +
 		a->shape_count++;
-	/* Locals, stored once: the arena may be write-combined, and a read of
-	 * what was just written is not one the compiler is bound to forward. */
-	const float p0x = surf_ptf(a, x, s120), p0y = surf_ptf(a, y, s120);
+	/* Stored once: the arena may be write-combined, and a read of what was
+	 * just written is not one the compiler is bound to forward. */
 	o->p0[0] = p0x;
 	o->p0[1] = p0y;
-	o->p1[0] = surf_ptf(a, x + w, s120);
-	o->p1[1] = surf_ptf(a, y + h, s120);
+	o->p1[0] = p1x;
+	o->p1[1] = p1y;
 	o->p2[0] = p0x;
 	o->p2[1] = p0y;
 	/* The corner radius is points and scales with everything else; the
@@ -216,11 +228,28 @@ static void shape_boxf(App *a, float x, float y, float w, float h, float radius,
 	o->pad[0] = o->pad[1] = o->pad[2] = 0.0f;
 }
 
+/* From the caller's points unrounded: the circle's, whose centre a hand put
+ * between pixels. */
+static void shape_boxf(App *a, float x, float y, float w, float h, float radius,
+					   const float color[4], const float color2[4], float kind)
+{
+	const int s120 = scale120(a);
+	shape_put(a, surf_ptf(a, x, s120), surf_ptf(a, y, s120),
+			  surf_ptf(a, x + w, s120), surf_ptf(a, y + h, s120), radius, color,
+			  color2, kind);
+}
+
+/* From whole points, each edge rounded to the pixel as overlay_rect()
+ * rounds it (surf_pt()): a wash beside an opaque rectangle meets it on the
+ * same pixel edge at a fractional scale, where an unrounded edge blends
+ * across the pixel the rectangle ends in. */
 static void shape_box(App *a, int x, int y, int w, int h, float radius,
 					  const float color[4], const float color2[4], float kind)
 {
-	shape_boxf(a, (float)x, (float)y, (float)w, (float)h, radius, color, color2,
-			   kind);
+	const int s120 = scale120(a);
+	shape_put(a, (float)surf_pt(a, x, s120), (float)surf_pt(a, y, s120),
+			  (float)surf_pt(a, x + w, s120), (float)surf_pt(a, y + h, s120),
+			  radius, color, color2, kind);
 }
 
 /* A rectangle whose colour blends over what is under it rather than replacing
@@ -268,16 +297,28 @@ void overlay_elbow(App *a, float x0, float y0, float x1, float y1, float x2,
 		return;
 
 	const int s120 = scale120(a);
+	const float q0x = surf_ptf(a, x0, s120), q0y = surf_ptf(a, y0, s120);
+	const float q1x = surf_ptf(a, x1, s120), q1y = surf_ptf(a, y1, s120);
+	const float q2x = surf_ptf(a, x2, s120), q2y = surf_ptf(a, y2, s120);
+	const float half = width * (float)s120 / 120.0f * 0.5f;
+	/* The three points' box, widened by the stroke: wholly outside the
+	 * image, it takes no slot. */
+	const float mx0 = q0x < q1x ? q0x : q1x, mx1 = q0x < q1x ? q1x : q0x;
+	const float my0 = q0y < q1y ? q0y : q1y, my1 = q0y < q1y ? q1y : q0y;
+	if (px_outside(a, mx0 < q2x ? mx0 : q2x, my0 < q2y ? my0 : q2y,
+				   mx1 > q2x ? mx1 : q2x, my1 > q2y ? my1 : q2y,
+				   half + STROKE_FEATHER_PX))
+		return;
 	ShapeInstance *o =
 		(ShapeInstance *)(a->ovl_map[a->ovl_img] + OVERLAY_SHAPE_OFF) +
 		a->shape_count++;
-	o->p0[0]   = surf_ptf(a, x0, s120);
-	o->p0[1]   = surf_ptf(a, y0, s120);
-	o->p1[0]   = surf_ptf(a, x1, s120);
-	o->p1[1]   = surf_ptf(a, y1, s120);
-	o->p2[0]   = surf_ptf(a, x2, s120);
-	o->p2[1]   = surf_ptf(a, y2, s120);
-	o->half_w  = width * (float)s120 / 120.0f * 0.5f;
+	o->p0[0]   = q0x;
+	o->p0[1]   = q0y;
+	o->p1[0]   = q1x;
+	o->p1[1]   = q1y;
+	o->p2[0]   = q2x;
+	o->p2[1]   = q2y;
+	o->half_w  = half;
 	o->feather = STROKE_FEATHER_PX;
 	memcpy(o->color, color, sizeof o->color);
 	memcpy(o->color2, color, sizeof o->color2);
@@ -403,14 +444,23 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 		if (a->text_count >= TEXT_MAX_GLYPHS)
 			break;
 
-		GlyphInstance *o = &out[a->text_count++];
 		/* The offsets scale with the box: they are the bitmap's placement
 		 * relative to the pen, in the grid it was baked for. The pen itself
 		 * does not -- it was computed at the true scale to begin with. */
-		o->rect[0] = (float)pen_px + (float)cl->left * qf;
-		o->rect[1] = (float)base_px + (float)cl->top * qf;
-		o->rect[2] = (float)cl->w * qf;
-		o->rect[3] = (float)cl->h * qf;
+		const float gx = (float)pen_px + (float)cl->left * qf;
+		const float gy = (float)base_px + (float)cl->top * qf;
+		const float gw = (float)cl->w * qf, gh = (float)cl->h * qf;
+		/* A glyph wholly outside the image takes no slot: a long line
+		 * cut by the window's edge would fill the stream with ink nobody
+		 * sees and refuse the glyphs after it. */
+		if (px_outside(a, gx, gy, gx + gw, gy + gh, 0.0f))
+			continue;
+
+		GlyphInstance *o = &out[a->text_count++];
+		o->rect[0]       = gx;
+		o->rect[1]       = gy;
+		o->rect[2]       = gw;
+		o->rect[3]       = gh;
 		/* Three texels to the pixel across, one row to the pixel down. Spanning
 		 * the cell's full texel width means the interpolated coordinate lands
 		 * on the middle of each pixel's three -- the green emitter -- and the

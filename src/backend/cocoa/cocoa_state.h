@@ -29,9 +29,11 @@
  * view, layer and delegates -- is in BackendState. See DESIGN *A second
  * window*. */
 struct BackendHostState {
-	/* A system quit (logout, restart, shutdown) was answered "later": the
-	 * reply is given when the host's last window has closed. Main thread. */
-	bool quit_later;
+	/* A system quit (logout, restart, shutdown), its Apple event suspended
+	 * (an NSAppleEventManagerSuspensionID) while the windows close, and
+	 * resumed -- answered -- when the host's last window has closed
+	 * (cocoa_host_close()). NULL where none is held. Main thread. */
+	const void *quit_held;
 	/* The wakeup: a pipe whose read end is a run-loop source, so a write --
 	 * the one thing a signal handler may do -- wakes the pump in every
 	 * run-loop mode, the tracking loops of a drag and a resize included.

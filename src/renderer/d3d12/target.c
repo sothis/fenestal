@@ -77,9 +77,9 @@ D3D12_GPU_DESCRIPTOR_HANDLE d3d_smp_gpu(App *a, int slot)
 	return h;
 }
 
-/* Every table of the root signature is three descriptors wide (overlay.c,
+/* Every table of the root signature is four descriptors wide (overlay.c,
  * root_make()), and a one-image shader reads the first: Resource Binding
- * Tier 1 (Haswell and Broadwell) still wants the other two valid, which a
+ * Tier 1 (Haswell and Broadwell) still wants the other three valid, which a
  * slot never written, or one naming a resource let go, is not. A null view
  * is. */
 void d3d_srv_null(App *a, int slot)
@@ -138,6 +138,7 @@ FnlResult d3d_make_heaps(App *a)
 		[SMP_LINEAR]  = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
 		[SMP_LINEAR2] = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
 		[SMP_LINEAR3] = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+		[SMP_LINEAR4] = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
 	};
 	for (int i = 0; i < SMP_COUNT; i++) {
 		const D3D12_SAMPLER_DESC s = {
@@ -221,10 +222,11 @@ static void depth_view(App *a, ID3D12Resource *r, int slot, int samples)
 										d3d_dsv(a, slot));
 }
 
-static void color_view(App *a, ID3D12Resource *r, int slot, int samples)
+static void color_view_as(App *a, ID3D12Resource *r, int slot, int samples,
+						  DXGI_FORMAT fmt)
 {
 	const D3D12_RENDER_TARGET_VIEW_DESC v = {
-		.Format        = D3D(a)->color_format,
+		.Format        = fmt,
 		.ViewDimension = samples > 1 ? D3D12_RTV_DIMENSION_TEXTURE2DMS
 									 : D3D12_RTV_DIMENSION_TEXTURE2D,
 	};
@@ -232,16 +234,27 @@ static void color_view(App *a, ID3D12Resource *r, int slot, int samples)
 										d3d_rtv(a, slot));
 }
 
-static void sampled_view(App *a, ID3D12Resource *r, int slot)
+static void color_view(App *a, ID3D12Resource *r, int slot, int samples)
+{
+	color_view_as(a, r, slot, samples, D3D(a)->color_format);
+}
+
+static void sampled_view_as(App *a, ID3D12Resource *r, int slot,
+							DXGI_FORMAT fmt)
 {
 	const D3D12_SHADER_RESOURCE_VIEW_DESC v = {
-		.Format                  = D3D(a)->color_format,
+		.Format                  = fmt,
 		.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
 		.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
 		.Texture2D               = { .MipLevels = 1 },
 	};
 	ID3D12Device_CreateShaderResourceView(D3D(a)->device, r, &v,
 										  d3d_srv_cpu(a, slot));
+}
+
+static void sampled_view(App *a, ID3D12Resource *r, int slot)
+{
+	sampled_view_as(a, r, slot, D3D(a)->color_format);
 }
 
 /* A depth image as a shader resource: R32_FLOAT over the R32_TYPELESS
@@ -448,6 +461,19 @@ static bool make_target(App *a, D3dTarget *t, int w, int h, int samples,
 	return true;
 }
 
+/* TAAU's depth beside its colour: a render target of `fmt` with no depth of
+ * its own, sampled through the resolve's runs alone. */
+static bool make_colour_as(App *a, D3dTarget *t, int w, int h, int rtv,
+						   DXGI_FORMAT fmt)
+{
+	t->state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	t->color = make_image(a, fmt, w, h, 1, false, t->state);
+	if (!t->color)
+		return false;
+	color_view_as(a, t->color, rtv, 1, fmt);
+	return true;
+}
+
 static void destroy_scene_target(App *a)
 {
 	destroy_target(&D3D(a)->scene);
@@ -455,6 +481,7 @@ static void destroy_scene_target(App *a)
 	destroy_target(&D3D(a)->mlaa);
 	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 		destroy_target(&D3D(a)->taau_hist[i]);
+		destroy_target(&D3D(a)->taau_depth[i]);
 		D3D(a)->taau_hist_ok[i] = false;
 	}
 	D3D(a)->scene_ms_refused = false;
@@ -511,15 +538,22 @@ bool d3d_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 			all = true;
 			for (int i = 0; all && i < MAX_FRAMES_IN_FLIGHT; i++)
 				all = make_target(a, &g->taau_hist[i], w, h, 1, RTV_TAAU + i, -1,
-								  SRV_TAAU + i);
+								  SRV_TAAU + i) &&
+					  make_colour_as(a, &g->taau_depth[i], w, h,
+									 RTV_TAAU_D + i, TAAU_DEPTH_FORMAT);
 			if (all) {
-				/* The resolve's two-descriptor table reads consecutive
-				 * descriptors, so the pairs are: {scene, the other slot's
-				 * image} for each slot. */
+				/* The resolve's four-descriptor table reads consecutive
+				 * descriptors, so the runs are: {scene, the other slot's
+				 * image, the scene's depth (d3d_scene_set_size()), the
+				 * other slot's depth} for each slot. */
 				sampled_view(a, g->scene.color, SRV_PAIR0);
 				sampled_view(a, g->taau_hist[1].color, SRV_PAIR0_H);
+				sampled_view_as(a, g->taau_depth[1].color, SRV_PAIR0_DH,
+								TAAU_DEPTH_FORMAT);
 				sampled_view(a, g->scene.color, SRV_PAIR1);
 				sampled_view(a, g->taau_hist[0].color, SRV_PAIR1_H);
+				sampled_view_as(a, g->taau_depth[0].color, SRV_PAIR1_DH,
+								TAAU_DEPTH_FORMAT);
 			}
 		}
 		if (all) {
@@ -527,6 +561,7 @@ bool d3d_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 		} else {
 			for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 				destroy_target(&g->taau_hist[i]);
+				destroy_target(&g->taau_depth[i]);
 				d3d_srv_null(a, SRV_TAAU + i);
 			}
 			g->taau_refused = true;
@@ -535,6 +570,12 @@ bool d3d_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 					"this size");
 		}
 	}
+	/* The mode asked of this size that has no images, for fnl_antialias()
+	 * and FNL_EVENT_ANTIALIAS to read: drawn as no antialiasing. */
+	app_aa_refused(a, want_ms && g->scene_ms_refused ? FNL_AA_MSAA
+				   : want_mlaa && g->mlaa_refused ? FNL_AA_MLAA
+				   : want_taau && g->taau_refused ? FNL_AA_TAAU
+												: FNL_AA_NONE);
 	return built;
 }
 
@@ -563,7 +604,7 @@ void d3d_scene_set_size(App *a, int w, int h)
 				w, h);
 		return;
 	}
-	/* The pairs the resolve's three-descriptor table reads: the scene's view
+	/* The runs the resolve's four-descriptor table reads: the scene's view
 	 * in each, made wherever the image is, and the depth after it -- the same
 	 * depth in both, since the image is one and the slots are per frame. */
 	sampled_view(a, D3D(a)->scene.color, SRV_PAIR0);

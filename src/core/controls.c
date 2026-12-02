@@ -229,21 +229,34 @@ static void ctl_set_open(App *a, int which)
 /* The window's measurements, taken together under App::lock: read apart, the
  * scale and the output could come from two frames. The floor is read inside
  * it too, because deco_min_window() reads fields deco_apply_custom() writes
- * under this lock from the pump's thread. */
+ * under this lock from the pump's thread. The GPU in use comes along: one
+ * read of the lock where the draw would take it again for the label. */
 typedef struct {
-	int s120, out_w, out_h, bar, min_w, min_h;
+	int s120, out_w, out_h, win_h, bar, min_w, min_h;
+	int gpu_cur;
 } CtlEnv;
 
-static CtlEnv ctl_env(const App *a)
+/* The measurements, and where `names` is given and the backend lists the
+ * outputs it published, those too under the same lock (`*got` -1 where it
+ * keeps its own, to be asked through FnlBackendVtbl::outputs). */
+static CtlEnv ctl_env_with(const App *a, char (*names)[OUTPUT_NAME_MAX],
+						   int *got, int *cur)
 {
 	App *m = (App *)a; /* the lock is not const */
 	CtlEnv e;
 	fnl_mutex_lock(&m->lock);
-	e.s120  = a->pub_scale120 > 0 ? a->pub_scale120 : 120;
-	e.out_w = a->pub_out_w_pt;
-	e.out_h = a->pub_out_h_pt;
-	e.bar   = a->pub_bar_h;
+	e.s120    = a->pub_scale120 > 0 ? a->pub_scale120 : 120;
+	e.out_w   = a->pub_out_w_pt;
+	e.out_h   = a->pub_out_h_pt;
+	e.win_h   = a->pub_win_h;
+	e.bar     = a->pub_bar_h;
+	e.gpu_cur = a->gpu_list_cur;
 	deco_min_window(a, false, &e.min_w, &e.min_h);
+	if (names) {
+		*got = -1;
+		if (BACKEND(a)->outputs == backend_published_outputs)
+			*got = backend_published_outputs_held(m, names, OUTPUTS_MAX, cur);
+	}
 	fnl_mutex_unlock(&m->lock);
 	/* Before the first frame is published there is nothing to filter against
 	 * yet; the bar's own height is the honest stand-in and the output bound
@@ -253,15 +266,24 @@ static CtlEnv ctl_env(const App *a)
 	return e;
 }
 
-/* How many rows of a list fit below the bar in a window of the output's
- * height: an output's modes run to thirty, and a 720x400 mode has room for
- * nineteen. Both threads work from the published height, so both cut the
- * list alike. */
+static CtlEnv ctl_env(const App *a)
+{
+	return ctl_env_with(a, NULL, NULL, NULL);
+}
+
+/* How many rows of a list fit below the bar: in the window, or in a window
+ * of the output's height where that is less -- an output's modes run to
+ * thirty, and a 720x400 mode has room for nineteen. A row past the window's
+ * bottom is drawn where no press reaches it. Both threads work from the
+ * published heights, so both cut the list alike. */
 static int ctl_rows_fit(const CtlEnv *e)
 {
-	if (e->out_h <= 0)
+	int h = e->out_h;
+	if (e->win_h > 0 && (h <= 0 || e->win_h < h))
+		h = e->win_h;
+	if (h <= 0)
 		return CTL_MAX_ITEMS;
-	const int room = (e->out_h - e->bar) / CTL_ITEM_H;
+	const int room = (h - e->bar) / CTL_ITEM_H;
 	return room < 1 ? 1 : room < CTL_MAX_ITEMS ? room : CTL_MAX_ITEMS;
 }
 
@@ -394,15 +416,11 @@ static int ctl_gpu_count(const App *a)
 	return (int)fnl_atomic_load_u32(&a->gpu_count);
 }
 
-/* What the box reads: the GPU in use by its number, whose name the list
- * beneath gives -- or no number where none of the list is in use (WARP
- * taken where Direct3D 12 listed nothing). */
-static void ctl_gpu_label(const App *a, char *buf, size_t n)
+/* What the box reads: the GPU in use by its number (CtlEnv::gpu_cur), whose
+ * name the list beneath gives -- or no number where none of the list is in
+ * use (WARP taken where Direct3D 12 listed nothing). */
+static void ctl_gpu_label(int cur, char *buf, size_t n)
 {
-	App *m = (App *)a; /* the lock is not const */
-	fnl_mutex_lock(&m->lock);
-	const int cur = a->gpu_list_cur;
-	fnl_mutex_unlock(&m->lock);
 	if (cur >= 0)
 		snprintf(buf, n, "GPU %d", cur + 1);
 	else
@@ -412,9 +430,10 @@ static void ctl_gpu_label(const App *a, char *buf, size_t n)
 /* Bounded by the room the output has and by the published floor. The floor
  * is stated on the *area* and the output on the *window*, so the bar's height
  * is added for one comparison and not the other. */
-static int ctl_options(const App *a, CtlRes *out, int max, int *now)
+static int ctl_options_in(const App *a, const CtlEnv *env, CtlRes *out,
+						  int max, int *now)
 {
-	const CtlEnv e = ctl_env(a);
+	const CtlEnv e = *env;
 	*now           = -1;
 	if (BACKEND(a)->is_output)
 		return ctl_modes(a, &e, out, max, now);
@@ -435,6 +454,12 @@ static int ctl_options(const App *a, CtlRes *out, int max, int *now)
 		n++;
 	}
 	return n;
+}
+
+static int ctl_options(const App *a, CtlRes *out, int max, int *now)
+{
+	const CtlEnv e = ctl_env(a);
+	return ctl_options_in(a, &e, out, max, now);
 }
 
 /* ---- layout ---------------------------------------------------------------
@@ -954,9 +979,15 @@ void ctl_draw(App *a, const FnlDrawState *ds, int win_w, int area_w, int area_h)
 	if (!ctl_run_rect(a, win_w, &rx, &ry, &rw, &rh))
 		return;
 
+	/* The measurements, the GPU in use and the published outputs at once:
+	 * each read apart is App::lock. */
+	const bool outs = ctl_output_w(a, win_w) > 0;
+	char names[OUTPUTS_MAX][OUTPUT_NAME_MAX];
+	int got = -1, cur = -1;
+	const CtlEnv e = ctl_env_with(a, outs ? names : NULL, &got, &cur);
 	CtlRes opts[CTL_MAX_ITEMS];
 	int now;
-	const int n = ctl_options(a, opts, CTL_MAX_ITEMS, &now);
+	const int n = ctl_options_in(a, &e, opts, CTL_MAX_ITEMS, &now);
 
 	int x = rx;
 	for (int i = 0; i < CTL_CHECK_COUNT; i++) {
@@ -968,22 +999,21 @@ void ctl_draw(App *a, const FnlDrawState *ds, int win_w, int area_w, int area_h)
 	}
 	if (ctl_fps_w(a) > 0)
 		ctl_draw_fps(a, ctl_fps_x(a, rx), ry, ctl_fps_w(a), rh, ds->is_active);
-	/* The antialiasing mode the frame was latched with, whoever set it: a
-	 * mode the caller chose with fnl_set_antialias() reads here too. */
+	/* The antialiasing mode the frame was latched with, whoever set it -- a
+	 * mode the caller chose with fnl_set_antialias() reads here too -- and
+	 * "No AA" where the renderer refused it at this size. */
+	const int aa = (int)app_aa_in_force(a, ds->aa);
 	if (ctl_aa_w(a) > 0)
 		ctl_draw_combo(a, ctl_aa_x(a, rx), ry, ctl_aa_w(a), rh,
-					   CTL_AA_NAME[(int)ds->aa >= 0 && (int)ds->aa < CTL_AA_COUNT
-									   ? (int)ds->aa
-									   : 0],
+					   CTL_AA_NAME[aa >= 0 && aa < CTL_AA_COUNT ? aa : 0],
 					   ds->is_active && ctl_aa_count(a) > 0);
-	if (ctl_output_w(a, win_w) > 0) {
+	if (outs) {
 		/* The list once, for the name and for the count: the backend's
 		 * answer is a lock and up to OUTPUTS_MAX names copied, and the
-		 * frame path asked for it twice. */
-		const CtlEnv e = ctl_env(a);
-		char names[OUTPUTS_MAX][OUTPUT_NAME_MAX];
-		int cur;
-		const int got = BACKEND(a)->outputs(a, names, OUTPUTS_MAX, &cur);
+		 * frame path asked for it twice; taken with the measurements
+		 * where the backend lists what it published. */
+		if (got < 0)
+			got = BACKEND(a)->outputs(a, names, OUTPUTS_MAX, &cur);
 		char on[OUTPUT_NAME_MAX];
 		ctl_output_label(a, names, got, cur, on, sizeof on);
 		const int rows =
@@ -993,7 +1023,7 @@ void ctl_draw(App *a, const FnlDrawState *ds, int win_w, int area_w, int area_h)
 	}
 	if (ctl_gpu_w(a) > 0) {
 		char gpu[CTL_SIZE_MAX];
-		ctl_gpu_label(a, gpu, sizeof gpu);
+		ctl_gpu_label(e.gpu_cur, gpu, sizeof gpu);
 		ctl_draw_combo(a, ctl_gpu_x(a, win_w, rx), ry, ctl_gpu_w(a), rh, gpu,
 					   ds->is_active && ctl_gpu_count(a) > 1);
 	}
@@ -1045,6 +1075,13 @@ static void ctl_list_hang(CtlList *l, int win_w, int box_x, int box_w,
 		if (l->w > win_w)
 			l->w = win_w;
 	}
+}
+
+/* The key the drawn list is published under (App::ctl_pop_key): the list
+ * and the window's width, never 0 for an open list. */
+static uint32_t ctl_pop_key(int which, int win_w)
+{
+	return (uint32_t)which | (uint32_t)win_w << 4;
 }
 
 static bool ctl_list(const App *a, int win_w, CtlList *l)
@@ -1106,7 +1143,20 @@ static bool ctl_list(const App *a, int win_w, CtlList *l)
 			return false;
 		l->x = ctl_size_x(a, win_w, rx);
 		l->w = ctl_combo_w(a);
-		l->n = ctl_options(a, l->size, CTL_MAX_ITEMS, &l->now);
+		const CtlEnv e = ctl_env(a);
+		l->n = ctl_options_in(a, &e, l->size, CTL_MAX_ITEMS, &l->now);
+		/* A window too short for every size: the largest that fit are
+		 * kept, the run a short window is most likely to want, and the
+		 * rows are all where a press reaches them. A display mode list is
+		 * cut already (ctl_modes()). */
+		const int fit = ctl_rows_fit(&e);
+		if (!BACKEND(a)->is_output && l->n > fit) {
+			const int cut = l->n - fit;
+			memmove(l->size, l->size + cut, sizeof l->size[0] * (size_t)fit);
+			l->n = fit;
+			if (l->now >= 0)
+				l->now = l->now >= cut ? l->now - cut : -1;
+		}
 	}
 	return l->n > 0;
 }
@@ -1128,6 +1178,9 @@ FnlResult ctl_draw_popup(App *a, const FnlDrawState *ds, int win_w)
 	 * than coming back with the bar: nothing could be pressed on it while
 	 * it was gone, so nothing races the store. No re-record: the frame
 	 * already draws no list. */
+	/* No list drawn until the one below is: the hover reads the rows
+	 * themselves meanwhile (ctl_popup_hover()). */
+	fnl_atomic_store_u32(&a->ctl_pop_key, 0);
 	if (ds->custom_bar || !deco_client(ds->is_fullscreen)) {
 		if (CTL_OPEN(a) != CTL_SHUT) {
 			fnl_atomic_store_u32(&a->ctl_combo_open, (uint32_t)CTL_SHUT);
@@ -1154,6 +1207,14 @@ FnlResult ctl_draw_popup(App *a, const FnlDrawState *ds, int win_w)
 
 	const int x = l.x, w = l.w, ly = l.y, n = l.n;
 	const float *line = a->pal[COL_LINE_ON];
+	if (x >= 0 && w >= 0 && ly >= 0 && x <= 0xffff && w <= 0xffff &&
+		ly <= 0xffff && n <= 0xffff && win_w > 0) {
+		fnl_atomic_store_u32(&a->ctl_pop_xw,
+							 (uint32_t)x | (uint32_t)w << 16);
+		fnl_atomic_store_u32(&a->ctl_pop_yn,
+							 (uint32_t)ly | (uint32_t)n << 16);
+		fnl_atomic_store_u32(&a->ctl_pop_key, ctl_pop_key(l.which, win_w));
+	}
 
 	overlay_flush_rects(a);
 	overlay_flush_shapes(a);
@@ -1676,12 +1737,38 @@ void ctl_press(App *a, int win_w, int x, int y, int row)
 	ctl_toggle(a, what);
 }
 
+/* The row under a point for the hover: from the list the last frame drew,
+ * where it drew the one open at this width, and otherwise the rows built as
+ * a press builds them. Building them is the GPU list copied and formatted,
+ * or the outputs copied, and two or three of App::lock -- per motion report,
+ * up to a mouse's 1 kHz, for a rectangle. A highlight is what the frame
+ * shows, so the frame's rectangle is the right one; a read that straddles
+ * the frame's store reads one of two of the same list's, and the next
+ * motion reads it again. */
+static int ctl_popup_hover(const App *a, int win_w, int x, int y)
+{
+	if (!ctl_modal(a))
+		return -1;
+	const uint32_t key = ctl_pop_key(CTL_OPEN(a), win_w);
+	if (fnl_atomic_load_u32(&a->ctl_pop_key) != key)
+		return ctl_popup_hit(a, win_w, x, y);
+	const uint32_t xw = fnl_atomic_load_u32(&a->ctl_pop_xw);
+	const uint32_t yn = fnl_atomic_load_u32(&a->ctl_pop_yn);
+	if (fnl_atomic_load_u32(&a->ctl_pop_key) != key)
+		return ctl_popup_hit(a, win_w, x, y);
+	const int lx = (int)(xw & 0xffffu), lw = (int)(xw >> 16);
+	const int ly = (int)(yn & 0xffffu), n = (int)(yn >> 16);
+	if (x < lx || x >= lx + lw || y < ly || y >= ly + n * CTL_ITEM_H)
+		return -1;
+	return (y - ly) / CTL_ITEM_H;
+}
+
 /* The pointer moved. Only the open list has anything to follow, and only when
  * the row actually changed -- invalidating on every motion event would
  * re-record the frame for a highlight that has not moved. */
 void ctl_motion(App *a, int win_w, int x, int y)
 {
-	const int row = ctl_popup_hit(a, win_w, x, y);
+	const int row = ctl_popup_hover(a, win_w, x, y);
 	if (row != CTL_HOVER(a)) {
 		ctl_set_hover(a, row);
 		fnl_invalidate(a);

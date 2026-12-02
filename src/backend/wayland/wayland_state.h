@@ -33,6 +33,11 @@
 
 #define WL_MAX_OUTPUTS 16
 
+/* How many presentation globals a host outlives (BackendHostState::
+ * presentation): a compositor that takes it away and offers it again is
+ * rare, and one that does so without end is not followed. */
+#define PRESENTATION_RETIRED_MAX 4
+
 /* Frames whose presentation feedback is still to come: a compositor
  * answers one when it next shows something, a frame or two after the
  * commit, so a handful are ever pending. A frame finding none free goes
@@ -91,6 +96,10 @@ struct BackendHostState {
 	struct wl_subcompositor *subcompositor;
 	struct wl_shm *shm;
 	struct wl_seat *seat;
+	/* The registry's names for the seat and the cursor-shape manager bound:
+	 * a global_remove naming one takes down what was made from it, and the
+	 * next of its kind is bound in its place (registry_remove()). */
+	uint32_t seat_global, cursor_shape_global;
 	struct wl_keyboard *keyboard;
 	/* Between the keyboard's enter and its leave: the one FNL_EVENT_FOCUS
 	 * owed when the keyboard goes with the capability, and no leave comes. */
@@ -146,8 +155,17 @@ struct BackendHostState {
 	 * port's request for the pointer to be put somewhere in the window. */
 	struct wp_pointer_warp_v1 *pointer_warp;
 	/* Presentation time: bound, and its clock CLOCK_MONOTONIC, the frame
-	 * clock's, which is the one a stamp is taken from as it comes. */
-	struct wp_presentation *presentation;
+	 * clock's, which is the one a stamp is taken from as it comes. A
+	 * struct wp_presentation *, atomic because the render thread asks it for
+	 * feedback (feedback_request()) while the pump may swap it: a global the
+	 * compositor takes away is retired, not destroyed, since a render
+	 * thread may be inside a request on it, and the next one advertised is
+	 * bound in its place -- PRESENTATION_RETIRED_MAX times, past which the
+	 * window goes without. The retired go at teardown. */
+	FnlAtomicPtr presentation;
+	uint32_t presentation_global;
+	struct wp_presentation *presentation_retired[PRESENTATION_RETIRED_MAX];
+	int presentation_retired_n;
 	bool presentation_mono;
 	struct wp_fractional_scale_manager_v1 *fractional_manager;
 

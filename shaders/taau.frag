@@ -30,6 +30,14 @@
  * decodes before filtering and re-encodes on write: the mix is in linear
  * light, as every resolve here is (DESIGN *Colour*).
  *
+ * The depth the pass compares against goes out beside the colour, into a
+ * half-float image of its own (u_depth_history next frame): in the colour
+ * image's alpha it would be 8 bits outside HDR, and a reverse-Z scene's
+ * depths are all near nought, where 8 bits step by more than the test's
+ * threshold and drop nearly every history sample. Half float steps by
+ * some 1/2000 of a depth down to 6e-5, and by less than a third of the
+ * threshold at the 1e-5 the test floors at.
+ *
  * The vertex stage is shaders/fullscreen.vert, and the viewport places the
  * triangle over the rectangle the scene lands on.
  */
@@ -37,6 +45,7 @@
 layout(set = 0, binding = 0) uniform sampler2D u_scene;
 layout(set = 0, binding = 1) uniform sampler2D u_history;
 layout(set = 0, binding = 2) uniform sampler2D u_depth;
+layout(set = 0, binding = 3) uniform sampler2D u_depth_history;
 
 layout(push_constant) uniform Push {
 	vec4 jitter;  /* xy: this frame's offset in scene pixels; z: history weight */
@@ -45,6 +54,7 @@ layout(push_constant) uniform Push {
 
 layout(location = 0) in  vec2 v_uv;
 layout(location = 0) out vec4 out_color;
+layout(location = 1) out float out_depth;
 
 void main()
 {
@@ -82,12 +92,11 @@ void main()
 	const vec3 hi = max(now, max(max(max(l, r), max(d, u)),
 								 max(max(dl, dr), max(ul, ur))));
 
-	/* The depth at this pixel, which the resolve carries out in its alpha:
-	 * the next frame reads this whole image, and alpha is the one channel
-	 * an _SRGB target does not transform, so the depth it reads back next
-	 * frame is the depth it wrote. The fetch reads .rgb and ignores it. */
+	/* The depth at this pixel, which the resolve carries out for the next
+	 * frame to compare with, read where it reads the history's colour. */
 	const float dep = textureLod(u_depth, uv, 0.0).r;
-	const vec4 prev = texture(u_history, huv);
+	const vec3 prev = texture(u_history, huv).rgb;
+	const float pdep = texture(u_depth_history, huv).r;
 	/* The depth's reciprocal, a relative step in which is the test: on a
 	 * reverse-Z buffer it is proportional to eye distance, and on the
 	 * standard [0,1] depth the tree's own scenes use it falls with it and
@@ -99,7 +108,7 @@ void main()
 	/* |1/h - 1/c| > k / c is |c - h| > k * h for positive c and h: the same
 	 * test with the two reciprocals gone. */
 	const float ec = max(dep, 1e-5);
-	const float eh = max(prev.w, 1e-5);
+	const float eh = max(pdep, 1e-5);
 	const bool moved_on =
 		pc.jitter.w > 0.0 && abs(ec - eh) > pc.jitter.w * eh;
 
@@ -108,8 +117,10 @@ void main()
 	 * read at all, rather than mixed in where a value from unwritten memory
 	 * would decide the result. */
 	const vec3 hist = pc.jitter.z > 0.0 && !moved_on
-		? clamp(prev.rgb, lo, hi)
+		? clamp(prev, lo, hi)
 		: now;
 
-	out_color = vec4(mix(now, hist, pc.jitter.z), dep);
+	/* Opaque: the fetch writes alpha 1 whatever it reads. */
+	out_color = vec4(mix(now, hist, pc.jitter.z), 1.0);
+	out_depth = dep;
 }

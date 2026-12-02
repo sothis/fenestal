@@ -246,19 +246,37 @@ static bool seedable(size_t sc, bool ext)
 /* The keys already down as focus arrives, which fenestal.h promises and
  * Windows tells nobody: asked per physical key, through the scancode.
  * MapVirtualKey turns each into the layout's virtual-key code, which is the
- * layout being used to look a key up and not to decide what it means. */
+ * layout being used to look a key up and not to decide what it means.
+ *
+ * The codes are the layout's, so they are worked out once a layout and kept
+ * for the thread, whose layout MapVirtualKey reads: a focus gain then asks
+ * the layout's handle and each key's state, not each key's code as well. */
+static FNL_THREAD_LOCAL HKL seed_hkl;
+static FNL_THREAD_LOCAL bool seed_mapped;
+static FNL_THREAD_LOCAL uint8_t seed_vk_plain[sizeof SC_PLAIN];
+static FNL_THREAD_LOCAL uint8_t seed_vk_ext[sizeof SC_EXTENDED];
+
 static void seed_held_keys(App *a)
 {
+	const HKL hkl = GetKeyboardLayout(0);
+	const bool remap = !seed_mapped || hkl != seed_hkl;
+	seed_hkl         = hkl;
+	seed_mapped      = true;
 	for (int ext = 0; ext < 2; ext++) {
 		const uint8_t *t = ext ? SC_EXTENDED : SC_PLAIN;
 		const size_t n   = ext ? sizeof SC_EXTENDED : sizeof SC_PLAIN;
+		uint8_t *vks     = ext ? seed_vk_ext : seed_vk_plain;
 
 		for (size_t sc = 0; sc < n; sc++) {
 			if (!t[sc] || !seedable(sc, ext != 0))
 				continue;
-			const UINT code = ext ? (SC_EXT_PREFIX | (UINT)sc) : (UINT)sc;
-			const UINT vk   = MapVirtualKeyW(code, MAPVK_VSC_TO_VK_EX);
-			if (vk && (GetAsyncKeyState((int)vk) & ASYNC_KEY_DOWN))
+			if (remap) {
+				const UINT code = ext ? (SC_EXT_PREFIX | (UINT)sc) : (UINT)sc;
+				const UINT vk   = MapVirtualKeyW(code, MAPVK_VSC_TO_VK_EX);
+				/* A virtual-key code is a byte; anything else is none. */
+				vks[sc] = vk <= 0xffu ? (uint8_t)vk : 0;
+			}
+			if (vks[sc] && (GetAsyncKeyState((int)vks[sc]) & ASYNC_KEY_DOWN))
 				app_key_seed(a, (FnlKey)t[sc]);
 		}
 	}
@@ -1701,10 +1719,11 @@ static bool on_composition(App *a, HWND hwnd, LPARAM lp)
 
 /* The caret (fnl_set_text_rect_pt()) to the input method, in client pixels:
  * the window's points with no ring around them, as on_motion() reads them.
- * A field that never said gets the window's corner, as on Wayland. The
- * composition window's point is client, as Win32 defines it; the candidate
- * list's point and its exclusion rectangle are given screen coordinates.
- * Not driven: other programs give that form the client's (TODO.md). */
+ * A field that never said gets the window's corner, as on Wayland. Both
+ * forms are the client's, as the input method manager defines them and as
+ * Chromium and SDL give them; an input method that turns them into the
+ * screen's when they are set is told again when the window moves
+ * (on_move()). */
 static void imm_place(App *a, HWND hwnd)
 {
 	if (!hwnd || !imm_load())
@@ -1720,17 +1739,11 @@ static void imm_place(App *a, HWND hwnd)
 	const HIMC c = imm.get(hwnd);
 	if (!c)
 		return;
-	POINT cpt = { l, t };
-	POINT a0  = { l, t };
-	POINT a1  = { r, b };
-	ClientToScreen(hwnd, &cpt);
-	ClientToScreen(hwnd, &a0);
-	ClientToScreen(hwnd, &a1);
 	COMPOSITIONFORM cf = { .dwStyle = CFS_POINT, .ptCurrentPos = { l, t } };
 	CANDIDATEFORM cand = { .dwIndex      = 0,
 						   .dwStyle      = CFS_EXCLUDE,
-						   .ptCurrentPos = { cpt.x, cpt.y },
-						   .rcArea       = { a0.x, a0.y, a1.x, a1.y } };
+						   .ptCurrentPos = { l, t },
+						   .rcArea       = { l, t, r, b } };
 	imm.place_composition(c, &cf);
 	imm.place_candidates(c, &cand);
 	imm.release(hwnd, c);

@@ -365,6 +365,50 @@ void app_request_size_nudge(App *a)
 	app_wakeup(a);
 }
 
+/* How long a size asked for beside leaving fullscreen or maximized waits for
+ * the server to say the state is left (App::size_owed): a configure is a
+ * frame or two, and one that never comes is a refusal. */
+#define SIZE_OWED_S 1.0
+
+/* The size asked for, or owed: after the toggles, so that it is answered
+ * against the state they leave. */
+static void drain_size(App *a, const PendingReq *r)
+{
+	const double now = now_seconds();
+	if ((r->fullscreen && !r->fullscreen_val) ||
+		(r->maximized && !r->maximized_val))
+		a->size_leave_at = now;
+	const bool entering = (r->fullscreen && r->fullscreen_val) ||
+						  (r->maximized && r->maximized_val);
+	if (entering)
+		a->size_leave_at = 0.0;
+	const bool leaving =
+		a->size_leave_at > 0.0 && now - a->size_leave_at <= SIZE_OWED_S;
+	if (r->size || entering)
+		a->size_owed = false;
+	if (r->size && leaving && (a->is_fullscreen || a->is_maximized)) {
+		a->size_owed    = true;
+		a->size_owed_w  = r->size_w;
+		a->size_owed_h  = r->size_h;
+		a->size_owed_at = now;
+		return;
+	}
+	if (r->size) {
+		app_request_size(a, r->size_w, r->size_h);
+		return;
+	}
+	if (!a->size_owed)
+		return;
+	/* The deadline first: a state left later is the user's, by the
+	 * titlebar or the server, and no answer to this ask. */
+	if (now - a->size_owed_at > SIZE_OWED_S) {
+		a->size_owed = false;
+	} else if (!a->is_fullscreen && !a->is_maximized) {
+		a->size_owed = false;
+		app_request_size(a, a->size_owed_w, a->size_owed_h);
+	}
+}
+
 /* Spend what the [any]-thread knobs recorded, on the pump's thread; see
  * App::req. The block is taken under one lock and released before anything
  * is spent: the backend calls below reach back into state this lock guards,
@@ -399,8 +443,7 @@ void app_drain_requests(App *a)
 		BACKEND(a)->minimize(a);
 	if (r.bar)
 		deco_apply_custom(a, r.bar_h, r.bar_min_w);
-	if (r.size)
-		app_request_size(a, r.size_w, r.size_h);
+	drain_size(a, &r);
 	/* Not beside a size: a new size is what the nudge is for, and the
 	 * nudge's way back would be to the size before it. */
 	if (r.nudge_size && !r.size)
@@ -1999,14 +2042,22 @@ int backend_noop_outputs(const App *a, char (*names)[OUTPUT_NAME_MAX], int max,
 	return 0;
 }
 
+int backend_published_outputs_held(const App *a,
+								   char (*names)[OUTPUT_NAME_MAX], int max,
+								   int *current)
+{
+	const int n = a->out_count < max ? a->out_count : max;
+	memcpy(names, a->out_names, (size_t)(n > 0 ? n : 0) * OUTPUT_NAME_MAX);
+	*current = a->out_current < n ? a->out_current : -1;
+	return n;
+}
+
 int backend_published_outputs(const App *a, char (*names)[OUTPUT_NAME_MAX],
 							  int max, int *current)
 {
 	App *m = (App *)a; /* the lock is not const */
 	fnl_mutex_lock(&m->lock);
-	const int n = a->out_count < max ? a->out_count : max;
-	memcpy(names, a->out_names, (size_t)(n > 0 ? n : 0) * OUTPUT_NAME_MAX);
-	*current = a->out_current < n ? a->out_current : -1;
+	const int n = backend_published_outputs_held(m, names, max, current);
 	fnl_mutex_unlock(&m->lock);
 	return n;
 }

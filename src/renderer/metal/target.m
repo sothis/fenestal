@@ -102,6 +102,7 @@ static void destroy_scene_target(App *a)
 	g->mlaa = nil;
 	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 		g->taau_hist[i] = nil;
+		g->taau_depth[i] = nil;
 		g->taau_hist_ok[i] = false;
 	}
 	g->scene_ms_refused = false;
@@ -157,20 +158,31 @@ bool mt_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 			for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 				g->taau_hist[i] = make_image(a, MT(a)->color_format, w, h, 1,
 											 true);
-				all = all && g->taau_hist[i] != nil;
+				g->taau_depth[i] = make_image(a, MT_TAAU_DEPTH_FORMAT, w, h,
+											  1, true);
+				all = all && g->taau_hist[i] != nil &&
+					  g->taau_depth[i] != nil;
 			}
 		}
 		if (all) {
 			built = true;
 		} else {
-			for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
-				g->taau_hist[i] = nil;
+			for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+				g->taau_hist[i]  = nil;
+				g->taau_depth[i] = nil;
+			}
 			g->taau_refused = true;
 			fnl_log(FNL_LOG_WARN,
 					"no room for the resolved scene images; TAAU is off at "
 					"this size");
 		}
 	}
+	/* The mode asked of this size that has no images, for fnl_antialias()
+	 * and FNL_EVENT_ANTIALIAS to read: drawn as no antialiasing. */
+	app_aa_refused(a, want_ms && g->scene_ms_refused ? FNL_AA_MSAA
+				   : want_mlaa && g->mlaa_refused ? FNL_AA_MLAA
+				   : want_taau && g->taau_refused ? FNL_AA_TAAU
+												: FNL_AA_NONE);
 	return built;
 }
 

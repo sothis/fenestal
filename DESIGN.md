@@ -6818,13 +6818,17 @@ The figures are kept per program and backend, in the user's cache
 `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows), one line a
 figure, `<fps> <display> <entry>`, read at every start, and written
 beside itself under a name with the process's id and renamed over: two
-instances of a program share the file. A display is
-the output the window is on as the backend names it and the mode it
-shows, `HDMI-A-1 3840x2160@30` -- KMS's mode, or a window server's output
-size and rate as published: a frame's cost is its size's (the copy path
-at 4K is four times 1080p's), and a monitor swapped on a cable is the
-same connector at another mode, which the connector alone would have
-given the old monitor's figures. So another mode, picked from the
+instances of a program share the file. A figure whose frames were copied
+onto the display (KMS's copy path) is followed by `#copy <display>
+<entry>`, a comment to a reader from before it, so the order taken at the
+start puts the direct entries first, as the list does once it is whole;
+by the rate alone a KMS start would open on the copy path's GPU and
+move. A display is the output the window is on as the backend names it
+and the mode it shows, `HDMI-A-1 3840x2160@30` -- KMS's mode, or a window
+server's output size and rate as published: a frame's cost is its size's
+(the copy path at 4K is four times 1080p's), and a monitor swapped on a
+cable is the same connector at another mode, which the connector alone
+would have given the old monitor's figures. So another mode, picked from the
 titlebar or a monitor's own, is measured once, and a monitor swapped for
 one at the same mode keeps the figures, which still hold.
 
@@ -8123,29 +8127,36 @@ with a reprojection of the history's lookup and not of the picture; it is not a
 reprojecting upscale, and what moves fast is resolved at the scene's
 resolution and no better.
 
-**Where the scene's depth is kept**, the clamp has a second input: a history
-sample whose *eye depth* is further from the pixel's own than
-`TAAU_DEPTH_REJECT`, relative to it, is dropped as having moved across a
-discontinuity. The eye depth is the reciprocal of the buffer's value, which on a
-reverse-Z buffer is proportional to distance, so that the step is one in metres;
-on the standard [0,1] depth the tree's own scenes use it falls with distance and
-saturates far away, where the step is the coarser one. The resolve writes the
-depth it compared against into its own alpha, which the history carries with
-the colour while an `_SRGB` target transforms the RGB channels only -- so the
-depth it reads back next frame is the depth it wrote, to an SDR target's eight
-bits of alpha (TODO *The library*), and the fetch reads `.rgb`
-and never sees it. Every renderer keeps the depth for it: Vulkan stores it and
-leaves it in the read-only layout its descriptor names, Direct3D 12 views it as
-an SRV beside the pair, and Metal gives it `MTLTextureUsageShaderRead`. On those
-two the depth was already an object a shader could read, so nothing extra is
-allocated. On Vulkan it is otherwise a transient attachment -- stored by
-nothing, costing no memory -- so it is resident **only where the mode is in
-force**: a size change builds the target resident when the render thread's last
-draw says the mode is on, so a TAAU resize costs one build and one drain; the
-first frame that wants the mode on a target built without it rebuilds once, the
-one place this needs a drain; and a window that never asks for the mode pays
-nothing. The single-sampled offscreen pass exists twice for the same reason,
-differing only in whether the depth is stored -- see *A pipeline per target*.
+**Where the scene's depth is kept**, the clamp has a second input: a
+history sample whose *eye depth* is further from the pixel's own than
+`TAAU_DEPTH_REJECT`, relative to it, is dropped as having moved across
+a discontinuity. The eye depth is the reciprocal of the buffer's value,
+which on a reverse-Z buffer is proportional to distance, so that the step
+is one in metres; on the standard [0,1] depth the tree's own scenes use it
+falls with distance and saturates far away, where the step is the coarser
+one. The resolve writes the depth it compared against into a second colour
+target beside its own, one a frame slot, which the next frame reads as the
+depth history: half float (`R16_SFLOAT`, `R16_FLOAT`, `R16Float`), which
+every device renders to and filters, and 2 bytes a pixel more for each of
+the two slots. The colour's alpha would hold it for nothing and is rejected:
+outside HDR it is eight bits, and a reverse-Z scene's depths all sit near
+nought, where an eight-bit step is larger than the threshold and drops
+nearly every history sample. Half float steps by some 1/2000 of a depth
+down to 6e-5 and by under a third of the threshold at the 1e-5 the test
+floors at. The colour's alpha is written 1, as the fetch writes it whatever
+it reads. Every renderer keeps the depth for it: Vulkan stores it and leaves
+it in the read-only layout its descriptor names, Direct3D 12 views it as an
+SRV in the resolve's run, and Metal gives it `MTLTextureUsageShaderRead`. On
+those two the depth was already an object a shader could read, so nothing
+extra is allocated. On Vulkan it is otherwise a transient attachment --
+stored by nothing, costing no memory -- so it is resident **only where
+the mode is in force**: a size change builds the target resident when the
+render thread's last draw says the mode is on, so a TAAU resize costs one
+build and one drain; the first frame that wants the mode on a target built
+without it rebuilds once, the one place this needs a drain; and a window
+that never asks for the mode pays nothing. The single-sampled offscreen
+pass exists twice for the same reason, differing only in whether the depth
+is stored -- see *A pipeline per target*.
 
 FSR 2's and DLSS's answer -- motion vectors, depth *and* a jittered projection
 handed back by the caller, through an interop entry per renderer -- is the
@@ -9432,12 +9443,13 @@ arrived. Two things are shaped by it: RandR's events are selected on the root
 window, which is known before there is a window of this client's, and
 `_NET_WORKAREA` is read for a fixed number of desktops, so its length does not
 have to be asked first. That is at 100%, where the arrow is the font's own glyph
-and costs no wait (`cursor_load()`); at another scale it is cut from the font as
-the window is made, three more: the font's cell, the glyphs read back, and the
-cursor confirmed (`cursor_scaled()`). The three end at the map: the two
-connections' own setup, the wait for the map and the `_NET_WM_STATE` read after
-it (`wait_for_map()`) are beside them, and the monitors' refresh rates are read
-on the pump's turn.
+and costs no wait (`cursor_load()`); at another scale it is cut from the font --
+three round trips: the font's cell, the glyphs read back, and the cursor
+confirmed (`cursor_scaled()`) -- when the pointer first enters, and not at the
+open, the window showing its parent's cursor until then. The three end at the
+map: the two connections' own setup, the wait for the map and the
+`_NET_WM_STATE` read after it (`wait_for_map()`) are beside them, and the
+monitors' refresh rates are read on the pump's turn.
 
 **The pump spends once a turn what events ask for many times.** A RandR
 notification or a `_NET_WORKAREA` change only marks the monitor list or the
@@ -9648,7 +9660,13 @@ be wrong where it matters most.
 
 **Its size is a mode, and its output one of the card's.** Every connected
 output of the card the program takes is read at open
-(`card_read_outputs()`), each with its modes (`modes_read()`):
+(`card_read_outputs()`) as the kernel last probed it, at boot or at its
+last hotplug, and only the one the window opens on is probed afresh, as
+is one whose state the kernel does not know or that it holds connected
+with no modes. A probe is an EDID read over DDC, and one of every
+connector cost the open some 200 ms with a second monitor lit (343 to
+368 ms warm, against 126 to 150 with HDMI off), for lists the kernel
+already held. Each comes with its modes (`modes_read()`):
 every one, largest first and of a size the fastest first, but two a list
 would name alike -- one size, one refresh to the hundredth -- once, and
 interlaced and doubled modes not at all, past 32 the smallest going but

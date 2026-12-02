@@ -87,10 +87,30 @@ static float sdr_white_scale(const WCHAR *gdi)
 	return scale;
 }
 
+/* The output of adapter `ad` that shows monitor `mon`, held, or NULL. */
+static IDXGIOutput *output_showing(IDXGIAdapter *ad, HMONITOR mon)
+{
+	for (UINT32 i = 0;; i++) {
+		IDXGIOutput *cand = NULL;
+		if (FAILED(IDXGIAdapter_EnumOutputs(ad, i, &cand)) || !cand)
+			return NULL;
+		DXGI_OUTPUT_DESC d = { 0 };
+		if (SUCCEEDED(IDXGIOutput_GetDesc(cand, &d)) && d.Monitor == mon)
+			return cand;
+		IDXGIOutput_Release(cand);
+	}
+}
+
 /* Whether the window's output is in an advanced colour mode, with the figures
  * read on the way: `true` leaves the output in `*out` for the caller to
  * release, the SDR white scale in `*scale` and the peak in `*peak`, both in
- * scRGB's units. False leaves nothing held. */
+ * scRGB's units. False leaves nothing held.
+ *
+ * The output is looked for on the drawing adapter first and then on every
+ * other: on a hybrid laptop the panel is wired to the integrated GPU, and
+ * the discrete one that draws lists no output, its frames shown through the
+ * other's. The colour mode and the peak are the monitor's, whichever
+ * adapter lists it. */
 static bool colour_probe(App *a, IDXGIOutput **out, float *scale, float *peak)
 {
 	struct RendererState *g = D3D(a);
@@ -98,22 +118,17 @@ static bool colour_probe(App *a, IDXGIOutput **out, float *scale, float *peak)
 	const HMONITOR mon =
 		MonitorFromWindow(win32_present_hwnd(a->backend_state),
 						  MONITOR_DEFAULTTOPRIMARY);
-	IDXGIAdapter *ad = (IDXGIAdapter *)(void *)g->adapter;
-	IDXGIOutput *o   = NULL;
-	for (UINT32 i = 0;; i++) {
-		IDXGIOutput *cand = NULL;
-		if (FAILED(IDXGIAdapter_EnumOutputs(ad, i, &cand)) || !cand)
-			return false;
-		DXGI_OUTPUT_DESC d = { 0 };
-		const bool mine = SUCCEEDED(IDXGIOutput_GetDesc(cand, &d)) &&
-						  d.Monitor == mon;
-		if (!mine) {
-			IDXGIOutput_Release(cand);
-			continue;
-		}
-		o = cand;
-		break;
+	IDXGIOutput *o = output_showing((IDXGIAdapter *)(void *)g->adapter, mon);
+	for (UINT32 i = 0; !o; i++) {
+		IDXGIAdapter1 *other = NULL;
+		if (FAILED(IDXGIFactory4_EnumAdapters1(g->factory, i, &other)) ||
+			!other)
+			break;
+		o = output_showing((IDXGIAdapter *)(void *)other, mon);
+		IDXGIAdapter1_Release(other);
 	}
+	if (!o)
+		return false;
 
 	IDXGIOutput6 *o6 = NULL;
 	DXGI_OUTPUT_DESC1 d1 = { 0 };
@@ -278,6 +293,15 @@ FnlResult d3d_bridge_swapchain(App *a, bool recolour)
 			(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) &&
 			SUCCEEDED(IDXGISwapChain3_SetColorSpace1(
 				g->swapchain, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
+		if (!ok && !recolour) {
+			/* A remake (a live vsync change) builds under pipelines and
+			 * targets made for the float format, which SDR's would not
+			 * match: the device is built again instead, as after a loss,
+			 * and that build's own probe lands on SDR below. */
+			D3D_RELEASE(g->swapchain);
+			return fnl_fail(FNL_ERR_DEVICE_LOST,
+							"the remade swapchain will not present in scRGB");
+		}
 		if (!ok) {
 			/* The output is in an advanced mode and the surface will still
 			 * not present scRGB: SDR, and the swapchain made again in its

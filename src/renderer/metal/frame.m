@@ -137,6 +137,31 @@ static id<MTLRenderCommandEncoder> begin_pass(App *a, id<MTLCommandBuffer> cb,
 	return enc;
 }
 
+/* TAAU's resolve: its colour and, beside it, the depth the next frame
+ * compares against, both written in full by the covering triangle -- no
+ * clear -- and no depth attachment, since the resolve samples the scene's. */
+static id<MTLRenderCommandEncoder> begin_resolve(App *a,
+												 id<MTLCommandBuffer> cb,
+												 id<MTLTexture> color,
+												 id<MTLTexture> depth_out)
+{
+	MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor
+									   renderPassDescriptor];
+	rp.colorAttachments[0].texture     = color;
+	rp.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
+	rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+	rp.colorAttachments[1].texture     = depth_out;
+	rp.colorAttachments[1].loadAction  = MTLLoadActionDontCare;
+	rp.colorAttachments[1].storeAction = MTLStoreActionStore;
+	id<MTLRenderCommandEncoder> enc =
+		[cb renderCommandEncoderWithDescriptor:rp];
+	if (enc) {
+		mt_own_state(a, enc);
+		set_rect(enc, 0, 0, (int)color.width, (int)color.height);
+	}
+	return enc;
+}
+
 /* The seam: the encoder, its target bound and cleared, the viewport on the
  * rectangle, and what is drawn the caller's -- stashed for
  * fnl_metal_scene(), as Vulkan stashes its command buffer. */
@@ -225,8 +250,8 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 	if (scene_taau(a, ds)) {
 		/* No depth attachment: the resolve samples the scene's depth at unit
 		 * 2, and a pass may not both attach and sample one texture. */
-		enc = begin_pass(a, cb, g->taau_hist[a->frame], nil, nil, false, true,
-					   false);
+		enc = begin_resolve(a, cb, g->taau_hist[a->frame],
+							g->taau_depth[a->frame]);
 		if (!enc)
 			return false;
 		const bool prev = app_taau_follows(a, g->taau_present,
@@ -240,7 +265,8 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 							ds->motion_y },
 		};
 		mt_fetch2(a, enc, g->pso_taau, g->scene.color,
-				  g->taau_hist[a->frame ^ 1u], g->scene.depth, &pc);
+				  g->taau_hist[a->frame ^ 1u], g->scene.depth,
+				  g->taau_depth[a->frame ^ 1u], &pc);
 		[enc endEncoding];
 
 		/* The other slot's image is the older frame's: a turn that fails before

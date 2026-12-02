@@ -456,6 +456,21 @@ bool x11_present_event(App *a, const xcb_generic_event_t *ev)
 	double pushed = 0.0;
 	int dropped = 0;
 	fnl_mutex_lock(&p->present_lock);
+	/* The retired chain's late completion (BackendState::present_old_lo):
+	 * only where the presenter's serials are known to be the numbers. */
+	if (p->present_old_hi && p->present_by_serial) {
+		if (serial >= p->present_old_lo && serial <= p->present_old_hi &&
+			serial > p->present_old_last) {
+			p->present_old_last = serial;
+			fnl_mutex_unlock(&p->present_lock);
+			if (p->present_log)
+				fnl_log(FNL_LOG_INFO, "X11 present: completion serial %u "
+						"is the retired chain's, and answers no frame",
+						(unsigned)serial);
+			return true;
+		}
+		p->present_old_lo = p->present_old_hi = 0;
+	}
 	/* The oldest queued frame of this serial's number, the frames ahead of
 	 * it never sent (BackendState::present_ord); none of that number -- a
 	 * presenter that counts otherwise -- is the oldest, in order. */

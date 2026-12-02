@@ -152,8 +152,9 @@ struct BackendState {
 	HANDLE size_event;
 	uint32_t size_serial;
 	/* An input method's composition is up (WM_IME_STARTCOMPOSITION to
-	 * its end): its candidate list is in screen coordinates and is placed
-	 * again where the window moves. Window thread. */
+	 * its end): its windows are placed again where the window moves, for an
+	 * input method that took the client's coordinates to the screen's
+	 * when they were set (imm_place()). Window thread. */
 	bool ime_composing;
 	FnlAtomicU32 size_shown;
 	FnlAtomicBool size_live;

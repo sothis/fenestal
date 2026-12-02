@@ -70,12 +70,15 @@ _Static_assert(offsetof(MtTextPush, texel_u) == 12,
 typedef struct {
 	float rect[4];
 	float screen[2];
-	float pad[2];       /* the block's size rounds to the vec4's alignment */
+	float scale;        /* SDR white in the target's units */
+	float pad;          /* the block's size rounds to the vec4's alignment */
 } MtImagePush;
 
 _Static_assert(sizeof(MtImagePush) == 32,
 			   "MtImagePush must match shaders/image.*");
 _Static_assert(offsetof(MtImagePush, screen) == 16,
+			   "MtImagePush layout drifted");
+_Static_assert(offsetof(MtImagePush, scale) == 24,
 			   "MtImagePush layout drifted");
 
 /* Let an image's texture go, which is the whole of FnlImage::gpu here: the
@@ -107,6 +110,9 @@ typedef struct {
 	int           n_inputs;
 	size_t        stride;
 	Blend         blend;
+	/* A second colour attachment's format, written as the first, or
+	 * MTLPixelFormatInvalid (zero) for none: TAAU's resolve's depth. */
+	MTLPixelFormat second;
 } PsoDesc;
 
 static id<MTLRenderPipelineState> make_pso(App *a, const PsoDesc *s)
@@ -166,6 +172,9 @@ static id<MTLRenderPipelineState> make_pso(App *a, const PsoDesc *s)
 		c.sourceAlphaBlendFactor = MTLBlendFactorZero;
 		c.destinationAlphaBlendFactor = MTLBlendFactorOne;
 	}
+
+	if (s->second != MTLPixelFormatInvalid)
+		d.colorAttachments[1].pixelFormat = s->second;
 
 	NSError *err = nil;
 	id<MTLRenderPipelineState> p =
@@ -318,31 +327,32 @@ FnlResult mt_create_overlay(App *a)
 							 offsetof(GlyphInstance, color) };
 	const PsoDesc descs[8] = {
 		{ "rectangle", rect_vert_msl, rect_frag_msl, rect, 2,
-		  sizeof(RectInstance), BLEND_NONE },
+		  sizeof(RectInstance), BLEND_NONE, MTLPixelFormatInvalid },
 		{ "stroke", shape_vert_msl, shape_frag_msl, shape, 5,
-		  sizeof(ShapeInstance), BLEND_ALPHA },
+		  sizeof(ShapeInstance), BLEND_ALPHA, MTLPixelFormatInvalid },
 		/* A caller's picture: one quad at the rectangle the push block names
 		 * and no vertex input at all, so the corner is the vertex index. */
 		{ "image", image_vert_msl, image_frag_msl, NULL, 0, 0,
-		  BLEND_ALPHA },
+		  BLEND_ALPHA, MTLPixelFormatInvalid },
 		/* The subpixel variant always: dual-source blending is in every
 		 * Mac's Metal, where Vulkan has it as an optional feature. */
 		{ "text", text_vert_msl, text_lcd_frag_msl, text, 3,
-		  sizeof(GlyphInstance), BLEND_DUAL_SRC },
+		  sizeof(GlyphInstance), BLEND_DUAL_SRC, MTLPixelFormatInvalid },
 		{ "fetch", fullscreen_vert_msl, blit_frag_msl, NULL, 0, 0,
-		  BLEND_NONE },
+		  BLEND_NONE, MTLPixelFormatInvalid },
 		{ "MLAA", fullscreen_vert_msl, mlaa_frag_msl, NULL, 0, 0,
-		  BLEND_NONE },
-		/* The resolve: the fetch's shaders with three images read (the
-		 * scene, the history and the scene's depth). Colour only, as
-		 * Vulkan's resolve is: it samples the depth, so the pass it draws
-		 * in binds no depth attachment. */
+		  BLEND_NONE, MTLPixelFormatInvalid },
+		/* The resolve: the fetch's shaders with four images read (the
+		 * scene, the history and the two depths) and two written, the
+		 * colour and its depth. No depth attachment, as Vulkan's resolve
+		 * has none: it samples the scene's depth, so the pass it draws in
+		 * binds none. */
 		{ "TAAU", fullscreen_vert_msl, taau_frag_msl, NULL, 0, 0,
-		  BLEND_NONE },
+		  BLEND_NONE, MT_TAAU_DEPTH_FORMAT },
 		/* The cover: the fetch once more, blended by a constant, for the
 		 * frame read back before a move (mt_overlay_cover()). */
 		{ "cover", fullscreen_vert_msl, blit_frag_msl, NULL, 0, 0,
-		  BLEND_CONSTANT },
+		  BLEND_CONSTANT, MTLPixelFormatInvalid },
 	};
 	__strong id<MTLRenderPipelineState> *out[8] = {
 		&g->pso_rect, &g->pso_shape, &g->pso_image, &g->pso_text,
@@ -449,16 +459,18 @@ void mt_fetch(App *a, id<MTLRenderCommandEncoder> enc,
 void mt_fetch2(App *a, id<MTLRenderCommandEncoder> enc,
 			   id<MTLRenderPipelineState> pso, id<MTLTexture> combined,
 			   id<MTLTexture> history, id<MTLTexture> depth,
-			   const TaauPush *pc)
+			   id<MTLTexture> depth_history, const TaauPush *pc)
 {
 	/* As mt_fetch(): the pass owns the state these draws need. */
 	[enc setRenderPipelineState:pso];
 	[enc setFragmentTexture:combined atIndex:0];
 	[enc setFragmentTexture:history atIndex:1];
 	[enc setFragmentTexture:depth atIndex:2];
+	[enc setFragmentTexture:depth_history atIndex:3];
 	[enc setFragmentSamplerState:MT(a)->smp_linear atIndex:0];
 	[enc setFragmentSamplerState:MT(a)->smp_linear atIndex:1];
 	[enc setFragmentSamplerState:MT(a)->smp_linear atIndex:2];
+	[enc setFragmentSamplerState:MT(a)->smp_linear atIndex:3];
 	[enc setFragmentBytes:pc length:sizeof *pc atIndex:0];
 	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0
 			vertexCount:3];
@@ -679,6 +691,7 @@ void mt_overlay_image(App *a, FnlImage *img, int x, int y, int w, int h)
 	const MtImagePush push = {
 		.rect   = { (float)x, (float)y, (float)w, (float)h },
 		.screen = { (float)a->extent.w, (float)a->extent.h },
+		.scale  = a->draw_color.sdr_scale,
 	};
 	[enc setVertexBytes:&push length:sizeof push atIndex:MT_BUF_PUSH];
 	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0

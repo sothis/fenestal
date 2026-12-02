@@ -39,6 +39,9 @@
  * (RendererState::color_format), which holds linear light as written. */
 #define MT_COLOR_FORMAT MTLPixelFormatBGRA8Unorm_sRGB
 #define MT_DEPTH_FORMAT MTLPixelFormatDepth32Float
+/* The depth TAAU's resolve writes beside its colour (shaders/taau.frag says
+ * why it is half float). */
+#define MT_TAAU_DEPTH_FORMAT MTLPixelFormatR16Float
 
 /* Where the shaders' resources are bound (DESIGN *One shader source*):
  * `Push` at buffer 0 in both stages, the instance stream at buffer 1, and
@@ -87,13 +90,14 @@ void mt_own_state(App *a, id<MTLRenderCommandEncoder> enc);
 /* The fetch or the filter, one covering triangle reading `tex` at `pso`. */
 void mt_fetch(App *a, id<MTLRenderCommandEncoder> enc,
 			  id<MTLRenderPipelineState> pso, id<MTLTexture> tex);
-/* TAAU's resolve: the same triangle reading three images -- this frame's scene,
- * the history it is mixed with, and the scene's depth, which the history is
- * rejected against -- at the offsets and weight `pc` names. */
+/* TAAU's resolve: the same triangle reading four images -- this frame's scene,
+ * the history it is mixed with, the scene's depth and the depth the history
+ * was resolved against, which the two are compared by -- at the offsets and
+ * weight `pc` names. */
 void mt_fetch2(App *a, id<MTLRenderCommandEncoder> enc,
 			   id<MTLRenderPipelineState> pso, id<MTLTexture> combined,
 			   id<MTLTexture> history, id<MTLTexture> depth,
-			   const TaauPush *pc);
+			   id<MTLTexture> depth_history, const TaauPush *pc);
 /* Whether this device draws a caller's image at all: false refuses
  * fnl_image_create() rather than drawing nothing. */
 bool mt_image_supported(const App *a);

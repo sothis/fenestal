@@ -144,24 +144,34 @@ static void image_frames_reset(App *a)
 	}
 }
 
-/* A command buffer per image, recorded over that image's framebuffer. */
+/* A command buffer per image, recorded over that image's framebuffer: the
+ * spares first (RendererState::cmd_spare), the rest allocated. */
 static FnlResult image_cmds_make(App *a)
 {
+	const uint32_t n = VK(a)->image_count;
+	memset(VK(a)->img_cmd, 0, sizeof VK(a)->img_cmd);
+	uint32_t have = 0;
+	while (have < n && VK(a)->cmd_spare_n > 0)
+		VK(a)->img_cmd[have++] = VK(a)->cmd_spare[--VK(a)->cmd_spare_n];
+	if (have == n)
+		return FNL_OK;
 	VkCommandBufferAllocateInfo cai = {
 		.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
 		.commandPool        = VK(a)->cmd_pool,
 		.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-		.commandBufferCount = VK(a)->image_count,
+		.commandBufferCount = n - have,
 	};
-	/* Nulled before and after a failure: Vulkan leaves the array undefined
-	 * when the allocate fails, and the teardown frees the handles that are
-	 * not null. */
-	memset(VK(a)->img_cmd, 0, sizeof VK(a)->img_cmd);
+	/* Vulkan leaves the array undefined when the allocate fails, and the
+	 * teardown frees the handles that are not null: the spares taken go
+	 * back, and the rest is nulled. */
 	const FnlResult r = fnl_vk_result(
 		"vkAllocateCommandBuffers", __FILE__, __LINE__,
-		vkAllocateCommandBuffers(VK(a)->device, &cai, VK(a)->img_cmd));
-	if (r < 0)
+		vkAllocateCommandBuffers(VK(a)->device, &cai, VK(a)->img_cmd + have));
+	if (r < 0) {
+		while (have > 0)
+			VK(a)->cmd_spare[VK(a)->cmd_spare_n++] = VK(a)->img_cmd[--have];
 		memset(VK(a)->img_cmd, 0, sizeof VK(a)->img_cmd);
+	}
 	return r;
 }
 
@@ -1117,9 +1127,17 @@ static void retired_destroy(App *a, RetiredSwapchain *r, bool may_defer)
 	/* After their views, above. */
 	for (uint32_t i = 0; i < OVERLAY_MAX_IMAGES; i++)
 		destroy_target_image(a, &r->own[i]);
-	if (r->image_count && r->img_cmd[0] != VK_NULL_HANDLE)
-		vkFreeCommandBuffers(VK(a)->device, VK(a)->cmd_pool, r->image_count,
-							 r->img_cmd);
+	/* Idle here, by the countdown or the drain every caller has made: kept
+	 * for the next set where there is room (image_cmds_make()). */
+	const uint32_t room =
+		(uint32_t)(sizeof VK(a)->cmd_spare / sizeof *VK(a)->cmd_spare);
+	uint32_t kept = 0;
+	while (kept < r->image_count && r->img_cmd[kept] != VK_NULL_HANDLE &&
+		   VK(a)->cmd_spare_n < room)
+		VK(a)->cmd_spare[VK(a)->cmd_spare_n++] = r->img_cmd[kept++];
+	if (kept < r->image_count && r->img_cmd[kept] != VK_NULL_HANDLE)
+		vkFreeCommandBuffers(VK(a)->device, VK(a)->cmd_pool,
+							 r->image_count - kept, r->img_cmd + kept);
 	if (may_defer && r->swapchain != VK_NULL_HANDLE && reap_hand_over(a, r))
 		return;
 	/* The presentation engine, not the queue, is what has to be done with

@@ -13,13 +13,15 @@
  * values are not, so the overlay is drawn into the linear image too and
  * encoded here with the scene (DESIGN *Colour*).
  *
- * The vertex stage is shaders/fullscreen.vert, as the fetch's: the viewport
- * places the triangle, so the same unit-square uv covers the window.
+ * The vertex stage is shaders/fullscreen.vert, as the fetch's, and its uv is
+ * not read: the image is fetched at the pixel's own position, since a
+ * swapchain image larger than the window (a resize drag under a viewport or
+ * a server's scaling) holds the window in its top left, and a uv over the
+ * whole image would shrink it into the window's rectangle.
  */
 
 layout(set = 0, binding = 0) uniform sampler2D u_image;
 
-layout(location = 0) in  vec2 v_uv;
 layout(location = 0) out vec4 out_color;
 
 /* sRGB's primaries into BT.2020's, linear light both sides and D65 both
@@ -47,7 +49,7 @@ vec3 pq(vec3 c)
 
 void main()
 {
-	const vec4 texel = texture(u_image, v_uv);
+	const vec4 texel = texelFetch(u_image, ivec2(gl_FragCoord.xy), 0);
 	/* The alpha passes through: it is the grab ring's (zero outside the
 	 * window) as much as the overlay's, and the swapchain's composite alpha
 	 * is what shows it. */

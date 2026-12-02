@@ -547,6 +547,10 @@ typedef struct {
 	char display[RANK_DISPLAY_MAX];
 	char id[RANK_ID_MAX];
 	double fps;
+	/* Whether the entry's frames reached that display by a copy
+	 * (GpuEntry::direct false when it was measured): what orders it after
+	 * every direct one, as the list does, before there is a list. */
+	bool copied;
 } RankRow;
 /* A GPU that can be moved to another kernel driver with the window open,
  * as FnlBackendVtbl::gpu_drivers lists it: its address, the driver bound
@@ -990,6 +994,11 @@ FNL_MUST_USE FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w,
  * callback, so the caller reads the mode the new device can draw. Any
  * thread. */
 void app_aa_settle(App *a); /* api_state.c */
+/* [render] The mode the renderer could not build its images for at this size,
+ * FNL_AA_NONE for none; from each renderer's scene_ensure_aa(). */
+void app_aa_refused(App *a, FnlAntialias refused); /* api_state.c */
+/* `aa` as it is drawn: FNL_AA_NONE where it is the mode refused. [any] */
+FnlAntialias app_aa_in_force(const App *a, FnlAntialias aa);
 
 /* fnl_key_down()'s set: one bit per FnlKey, in words because the atomics shim
  * has no wider type. Sized past the enum, so appending a key is not also an
@@ -1800,6 +1809,12 @@ struct FnlApp {
 	bool rank_read_only;
 	bool rank_dirty;
 	bool rank_forced;
+	/* The displays a recalibration from the GPU box dropped the figures of
+	 * and did not measure, by name: the window is not on them. Each is
+	 * measured when the window is next there, whatever the mode, as the
+	 * box's row says (rank.c's check_missing()). Render thread's. */
+	char rank_owed[OUTPUTS_MAX][OUTPUT_NAME_MAX];
+	int rank_owed_n;
 	char rank_display[RANK_DISPLAY_MAX];
 	unsigned long rank_list_hash;
 	/* The display stamp the last derivation was made at
@@ -2375,10 +2390,14 @@ struct FnlApp {
 	 * and the one in force: aa_asked as far as the device drawing now can
 	 * take it, worked out again at every device build (app_aa_settle()),
 	 * so a move to a GPU without FSAA drops it and a move back puts it
-	 * back. want_aa is what fnl_antialias() reports and the frame
-	 * latches. */
+	 * back. want_aa is what the frame latches, and what fnl_antialias()
+	 * reports unless the renderer refused it at this size: aa_refused is
+	 * that mode (FNL_AA_NONE for none), written by the render thread as it
+	 * builds the mode's images (app_aa_refused()). A refusal is the size's,
+	 * so want_aa is kept and a size that fits draws the mode again. */
 	FnlAntialias aa_asked;
 	FnlAntialias want_aa;
+	FnlAtomicU32 aa_refused;
 	/* A change that has to be answered by the next frame rather than by the
 	 * next invitation to draw: a configure that changed the toplevel's states,
 	 * a surface to be made again, and, where nothing invites frames, the
@@ -2448,6 +2467,16 @@ struct FnlApp {
 	 * pump's thread, which is what makes them [any]. Each flag is *latest
 	 * wins*, not a queue. */
 	PendingReq req;
+	/* A size asked for beside a request to leave fullscreen or maximized,
+	 * where the state flips only as the server answers (Wayland, X11 under
+	 * a manager) and app_request_size() would read the old one: kept until
+	 * a drain finds the state left, or SIZE_OWED_S after the ask, and dropped
+	 * by another size or a request to enter either state. "Beside" is
+	 * within SIZE_OWED_S of the leave (size_leave_at), the same drain or a
+	 * later one. Pump thread. */
+	bool   size_owed;
+	int    size_owed_w, size_owed_h;
+	double size_owed_at, size_leave_at;
 	/* The last shape fnl_set_cursor() was given, under the same lock. Not
 	 * App::cursor, which is the pump's copy and one drain behind. */
 	FnlCursor cursor_asked;
@@ -2530,6 +2559,12 @@ struct FnlApp {
 	FnlAtomicU32 ctl_combo_open;
 	/* The row under the pointer, plus one, so that zero is "none". */
 	FnlAtomicU32 ctl_combo_hover1;
+	/* The open list as the last frame drew it, for the hover alone
+	 * (controls.c's ctl_motion()): which list and at what window width, 0
+	 * where none is drawn; its left edge and width; its top and its rows --
+	 * each pair 16 bits a half. Written by the render thread, the key last.
+	 * A press builds the rows to act on (ctl_popup_hit()). */
+	FnlAtomicU32 ctl_pop_key, ctl_pop_xw, ctl_pop_yn;
 	/* The frame-rate spin box: the digits being typed while it has the
 	 * keyboard, whether the next digit starts a new number (the field is
 	 * fresh when it is focused), and whether it has the keyboard at all.
@@ -2588,6 +2623,11 @@ struct FnlApp {
 	 * Render thread's. */
 	uint32_t met_cpu_pm, met_ram_mib, met_vram_mib, met_gpu_pm;
 	double met_at, met_cpu_s, met_wall_s;
+	/* Whether the last frame drew the panel: one shown that the window
+	 * cannot hold whole is not drawn, and is not sampled either -- the
+	 * process's figures, read a second for nobody (app_metrics_sample()).
+	 * Render thread's. */
+	bool met_fits;
 	/* The same two figures asked for by something other than the panel --
 	 * the MCP port's `process` tool -- with a clock of their own, so one
 	 * does not take the other's reading (app_process_sample()). The MCP
@@ -3070,6 +3110,12 @@ bool app_text_rect(const App *a, int *x, int *y, int *w, int *h);
 /* Spend whatever the [any]-thread knobs asked for, on the pump's own thread.
  * Called once per turn from fnl_run(); see App::req. */
 void app_drain_requests(App *a);
+/* backend_published_outputs() for a caller that holds App::lock already
+ * and reads more under it (the titlebar's draw, controls.c). Here and not
+ * in backend.h: the annotation names a field of App, complete only now. */
+int backend_published_outputs_held(const App *a,
+								   char (*names)[OUTPUT_NAME_MAX], int max,
+								   int *current) FNL_REQUIRES(a->lock);
 /* A change that must be answered by the next frame rather than by the next
  * invitation to draw. Core because every backend raises it. */
 void app_mark_urgent(App *a);

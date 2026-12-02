@@ -115,6 +115,9 @@ struct RendererState {
 	 * alive. `taau_hist_ok[s]` is whether slot s's image is the newest frame
 	 * recorded: a pass clears the other slot's. */
 	__strong id<MTLTexture> taau_hist[MAX_FRAMES_IN_FLIGHT];
+	/* The depth each slot's resolve compared against, written beside its
+	 * colour and read as the next slot's depth history. */
+	__strong id<MTLTexture> taau_depth[MAX_FRAMES_IN_FLIGHT];
 	bool     taau_hist_ok[MAX_FRAMES_IN_FLIGHT];
 	bool     taau_refused;
 	uint64_t taau_present;

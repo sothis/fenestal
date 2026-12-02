@@ -337,7 +337,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		a->ev_last_scale120  = s120;
 		a->ev_last_fullscreen = ds->is_fullscreen;
 		a->ev_last_maximized  = ds->is_maximized;
-		a->ev_last_aa         = ds->aa;
+		a->ev_last_aa         = app_aa_in_force(a, ds->aa);
 		a->ev_last_scene_w    = ds->scene_w;
 		a->ev_last_scene_h    = ds->scene_h;
 		a->ev_last_captured   = ds->pointer_captured;
@@ -363,7 +363,9 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 	const bool d_scale   = s120 != a->ev_last_scale120;
 	const bool d_window  = ds->is_fullscreen != a->ev_last_fullscreen ||
 						   ds->is_maximized  != a->ev_last_maximized;
-	const bool d_aa      = ds->aa != a->ev_last_aa;
+	/* The mode drawn: one the renderer refused at this size is none. */
+	const FnlAntialias aa = app_aa_in_force(a, ds->aa);
+	const bool d_aa      = aa != a->ev_last_aa;
 	/* What was built, not what was asked for: ds->scene_* is the extent that
 	 * exists. */
 	const bool d_scene   = ds->scene_w != a->ev_last_scene_w ||
@@ -436,9 +438,9 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 	if (d_aa) {
 		const FnlEvent e = { .type = FNL_EVENT_ANTIALIAS, .time = t };
 		ev = e;
-		ev.antialias.aa = ds->aa;
+		ev.antialias.aa = aa;
 		if (state_push(a, &ev)) {
-			a->ev_last_aa = ds->aa;
+			a->ev_last_aa = aa;
 		}
 	}
 

@@ -135,8 +135,9 @@ static uint32_t met_u32(double v)
 
 void app_metrics_sample(App *a, double now)
 {
-	if (!fnl_atomic_load_bool(&a->metrics_shown)) {
-		/* So a panel shown again measures its two shares from then, not
+	if (!fnl_atomic_load_bool(&a->metrics_shown) || !a->met_fits) {
+		/* Hidden, or too large for the window to draw (App::met_fits).
+		 * So a panel shown again measures its two shares from then, not
 		 * over however long it was hidden, and shows dashes rather than
 		 * the figures it was hidden with until its first sample: that is
 		 * taken after the frame that shows it, where the window draws. */
@@ -338,6 +339,7 @@ static double met_value(uint32_t v, uint32_t unknown, double scale)
 
 FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 {
+	a->met_fits = false;
 	if (!ds->metrics)
 		return FNL_OK;
 	const int pw = met_panel_w(), ph = met_panel_h();
@@ -346,6 +348,7 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 	const int x = w - MET_MARGIN - pw, y = ds->bar_h + MET_MARGIN;
 	if (x < MET_MARGIN || y + ph > h - MET_MARGIN)
 		return FNL_OK;
+	a->met_fits = true;
 
 	/* Everything appended so far issued first, so the panel's background
 	 * covers the caller's glyphs and strokes as well as its rectangles. */

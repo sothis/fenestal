@@ -561,6 +561,7 @@ void vk_overlay_image(App *a, FnlImage *img, int x, int y, int w, int h)
 	const ImagePush push = {
 		.rect   = { (float)x, (float)y, (float)w, (float)h },
 		.screen = { (float)a->extent.w, (float)a->extent.h },
+		.scale  = a->draw_color.sdr_scale,
 	};
 	vkCmdPushConstants(cb, VK(a)->image_layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
 					   sizeof push, &push);

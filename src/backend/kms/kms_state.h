@@ -31,6 +31,9 @@ struct KmsAtomic;
  * may read it without a lock (outputs_rescan()). The width of the refused
  * and gone sets. */
 #define KMS_MAX_OUTPUTS 32
+/* The most of a card's CRTCs read: the bit masks that name them are
+ * indices into this list. */
+#define KMS_MAX_CRTCS 16
 /* Pairs held aside while a dark output's plane shows one: one an output
  * the window has left, so as many as outputs at most, and four is more
  * than a card has been seen to light at once. */
@@ -215,6 +218,22 @@ struct BackendHostState {
 	 * FreeBSD has no netlink uevent and no inotify, so a monitor or a
 	 * keyboard that comes or goes is found by looking again. */
 	double       rescan_due;
+	/* The connectors' state as the last full rescan found it, hashed
+	 * without a probe (connectors_sig()): a rescan that finds it the same
+	 * reads no connector afresh, where each read is a probe of the monitor
+	 * -- DDC on the bus -- on the thread that reads input. 0 for none. */
+	uint64_t     conn_sig;
+	/* The /dev/input nodes opened and found to be nothing this backend
+	 * reads, each with its device number and change time, so a rescan does
+	 * not open them again; a node made anew under the same name has another
+	 * change time. One refused for its permissions is not kept: its group
+	 * may yet be set. */
+	struct {
+		char node[16];
+		uint64_t rdev;
+		int64_t ctime_ns;
+	} not_inputs[KMS_MAX_INPUTS];
+	int          not_input_count;
 
 	/* The output the host's open ranked first, the one a window opens on
 	 * until a move says otherwise: the host's open runs before any window
@@ -278,6 +297,11 @@ struct BackendHostState {
 	 * about to bind, nor darken one it has just bound. Holds before
 	 * flip_lock and KmsAtomic::lock, never after either. */
 	FnlMutex crtc_lock;
+	/* The card's CRTCs as GETRESOURCES lists them, read once as the card is
+	 * taken: a card's CRTCs are fixed for its life, where its connectors
+	 * are not. Written before any window opens and read only after. */
+	uint32_t crtc_ids[KMS_MAX_CRTCS];
+	uint32_t crtc_count;
 	/* The outputs the windows hold, a bit each: each window's sel_want,
 	 * kept by the main thread when a selection is adopted and at a window's
 	 * open and close. Every thread reads it -- the titlebar's lists are

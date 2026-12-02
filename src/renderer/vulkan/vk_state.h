@@ -383,6 +383,14 @@ struct RendererState {
 	size_t                cache_loaded_size;
 	uint64_t              cache_loaded_hash;
 	VkCommandPool         cmd_pool;
+	/* Image command buffers a retired entry left, idle, for the next set to
+	 * take before it allocates: a drag that resizes in place retires a set
+	 * a size (resize_in_place()), and an allocate and a free a frame is
+	 * the driver's bookkeeping where none was needed. Reset by the begin
+	 * that records them (the pool is RESET_COMMAND_BUFFER); freed with the
+	 * pool. */
+	VkCommandBuffer       cmd_spare[2 * OVERLAY_MAX_IMAGES];
+	uint32_t              cmd_spare_n;
 
 	/* ---- the scene ---------------------------------------------------
 	 * A pipeline belongs to the render pass it was built against, and to its
@@ -397,6 +405,7 @@ struct RendererState {
 	VkRenderPass          scene_pass_lazy;
 	VkRenderPass          scene_pass_ms;   /* multisampled, resolving to it  */
 	VkRenderPass          post_pass;       /* colour only: MLAA's output     */
+	VkRenderPass          taau_pass;       /* post_pass, and the depth beside */
 	VkPipelineLayout      blit_layout;     /* fetch: one sampler, no push    */
 	VkPipeline            blit_pipeline;
 	/* The filter, built twice because a pipeline belongs to one pass: into
@@ -453,16 +462,21 @@ struct RendererState {
 	 * one. */
 	VkFramebuffer taau_fb[MAX_FRAMES_IN_FLIGHT];
 	TargetImage taau_hist[MAX_FRAMES_IN_FLIGHT];
+	/* The depth each slot's resolve compared against, R16_SFLOAT, beside
+	 * its colour in taau_pass: the next slot's depth history
+	 * (shaders/taau.frag says why it is not the colour's alpha). */
+	TargetImage taau_depth[MAX_FRAMES_IN_FLIGHT];
 	bool taau_hist_ok[MAX_FRAMES_IN_FLIGHT];
 	bool taau_refused;
 	/* app_frame_seq() when a frame last recorded with TAAU: what
 	 * app_taau_follows() reads to say whether this frame's history is the one
 	 * before it. */
 	uint64_t taau_present;
-	/* The resolve's own pipeline, layout and set layout -- two samplers and a
-	 * push block, which the fetch's layout has room for neither of -- and the
-	 * sets: one per frame slot reading the scene and the other slot's image,
-	 * plus the fetch's one per slot that reads the image its pass wrote. */
+	/* The resolve's own pipeline, layout and set layout -- four samplers and
+	 * a push block, which the fetch's layout has room for neither of -- and
+	 * the sets: one per frame slot reading the scene, its depth and the other
+	 * slot's two images, plus the fetch's one per slot that reads the image
+	 * its pass wrote. */
 	VkPipeline taau_pipeline;
 	VkPipelineLayout taau_layout;
 	VkDescriptorSetLayout taau_set_layout;

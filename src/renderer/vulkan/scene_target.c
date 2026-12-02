@@ -61,12 +61,17 @@ FnlResult create_scene_objects(App *a)
 	if (ms != VK_SAMPLE_COUNT_1_BIT)
 		VK(a)->scene_pass_ms = make_render_pass(a, &scene_ms);
 	VK(a)->post_pass = make_render_pass(a, &post);
+	/* The resolve's: the filter's pass with its depth written beside it. */
+	PassDesc resolve = post;
+	resolve.second   = TAAU_DEPTH_FORMAT;
+	VK(a)->taau_pass = make_render_pass(a, &resolve);
 	/* Before the pipelines, one of which is built against post_pass. The
 	 * multisampled pass is the one that may be absent: without it the device
 	 * simply has no FSAA. */
 	if (VK(a)->scene_pass == VK_NULL_HANDLE ||
 		VK(a)->scene_pass_lazy == VK_NULL_HANDLE ||
-		VK(a)->post_pass == VK_NULL_HANDLE)
+		VK(a)->post_pass == VK_NULL_HANDLE ||
+		VK(a)->taau_pass == VK_NULL_HANDLE)
 		return fnl_fail(FNL_ERR_SYSTEM,
 						"the scene's render passes did not build");
 
@@ -118,7 +123,7 @@ FnlResult create_scene_objects(App *a)
 	 * drew and the history it is mixed with. Its own layout rather than the
 	 * fetch's, because the fetch has one sampler and no push range, and both
 	 * of those would be a change to every pipeline that binds it. */
-	VkDescriptorSetLayoutBinding tb[3] = {
+	VkDescriptorSetLayoutBinding tb[4] = {
 		{ .binding         = 0,
 		  .descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 		  .descriptorCount = 1,
@@ -133,10 +138,15 @@ FnlResult create_scene_objects(App *a)
 		  .descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 		  .descriptorCount = 1,
 		  .stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT },
+		/* The depth the history's frame compared against. */
+		{ .binding         = 3,
+		  .descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+		  .descriptorCount = 1,
+		  .stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT },
 	};
 	VkDescriptorSetLayoutCreateInfo tdlci = {
 		.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-		.bindingCount = 3,
+		.bindingCount = 4,
 		.pBindings    = tb,
 	};
 	VkDescriptorSetLayout tsl = VK_NULL_HANDLE;
@@ -149,13 +159,13 @@ FnlResult create_scene_objects(App *a)
 	 * that image is built (see write_scene_set and write_taau_sets) and chosen
 	 * between at record time, so toggling a mode never rewrites a descriptor a
 	 * command buffer in flight names. The cover is the frame read back before
-	 * a move. Eleven descriptors: the resolve's sets hold three apiece. */
+	 * a move. Thirteen descriptors: the resolve's sets hold four apiece. */
 	/* HDR adds the encode's one a swapchain image (OVERLAY_MAX_IMAGES at
 	 * most), each a set of one sampler. */
 	const uint32_t extra = VK(a)->hdr ? OVERLAY_MAX_IMAGES : 0;
 	VkDescriptorPoolSize ps        = { .type =
 										   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-									   .descriptorCount = 11 + extra };
+									   .descriptorCount = 13 + extra };
 	VkDescriptorPoolCreateInfo pci = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
 		.maxSets       = 7 + extra,
@@ -258,12 +268,11 @@ FnlResult create_scene_objects(App *a)
 	VK(a)->mlaa_win_pipeline = make_overlay_pipeline(
 		a, VK(a)->render_pass, vert, mlaa, VK(a)->blit_layout, 0, NULL, 0,
 							  OVERLAY_BLEND_NONE);
-	/* The resolve, against the same pass the filter uses: it writes every
-	 * pixel of its own image and reads two, so it needs neither a clear nor a
-	 * depth attachment. */
-	VK(a)->taau_pipeline = make_overlay_pipeline(a, VK(a)->post_pass, vert,
-												 taau, VK(a)->taau_layout, 0,
-												 NULL, 0, OVERLAY_BLEND_NONE);
+	/* The resolve, against the filter's pass with a second attachment: it
+	 * writes every pixel of its colour and its depth and reads four images,
+	 * so it needs neither a clear nor a depth attachment. */
+	VK(a)->taau_pipeline = make_post_pipeline(a, VK(a)->taau_pass, vert, taau,
+											  VK(a)->taau_layout, 2);
 	/* The cover: the fetch's shaders once more, blended by a constant, for
 	 * the frame read back before a move over the first frames after it
 	 * (vk_overlay_cover()). */
@@ -407,7 +416,13 @@ static void write_taau_sets(App *a)
 		 * refused the mode as well (scene_ensure_aa()) -- the colour image
 		 * stands in, for a descriptor that names something. */
 		const bool have_depth = VK(a)->scene_depth_resident;
-		VkDescriptorImageInfo ii[3] = {
+		/* The other slot's depth, beside its colour: the scene stands in
+		 * where its colour does, read at weight nought. */
+		const VkImageView dview =
+			VK(a)->taau_depth[i ^ 1].view != VK_NULL_HANDLE
+				? VK(a)->taau_depth[i ^ 1].view
+				: VK(a)->scene.view;
+		VkDescriptorImageInfo ii[4] = {
 			{ .sampler     = VK(a)->scene_sampler,
 			  .imageView   = VK(a)->scene.view,
 			  .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
@@ -421,12 +436,15 @@ static void write_taau_sets(App *a)
 			  .imageLayout = have_depth
 						  ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
 						  : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+			{ .sampler     = VK(a)->scene_sampler,
+			  .imageView   = dview,
+			  .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
 		};
 		VkWriteDescriptorSet wd = {
 			.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
 			.dstSet          = VK(a)->taau_set[i],
 			.dstBinding      = 0,
-			.descriptorCount = 3,
+			.descriptorCount = 4,
 			.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 			.pImageInfo      = ii,
 		};
@@ -440,6 +458,7 @@ static void destroy_scene_taau(App *a)
 		vkDestroyFramebuffer(VK(a)->device, VK(a)->taau_fb[i], NULL);
 		VK(a)->taau_fb[i] = VK_NULL_HANDLE;
 		destroy_target_image(a, &VK(a)->taau_hist[i]);
+		destroy_target_image(a, &VK(a)->taau_depth[i]);
 		VK(a)->taau_hist_ok[i] = false;
 	}
 }
@@ -452,16 +471,20 @@ static bool taau_history_ready(App *a)
 {
 	const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0,
 											1 };
-	VkImageMemoryBarrier b[MAX_FRAMES_IN_FLIGHT];
+	/* The colours, then the depths beside them. */
+	VkImageMemoryBarrier b[2 * MAX_FRAMES_IN_FLIGHT];
 
-	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+	for (int i = 0; i < 2 * MAX_FRAMES_IN_FLIGHT; i++) {
+		const int s = i % MAX_FRAMES_IN_FLIGHT;
 		const VkImageMemoryBarrier barrier = {
 			.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
 			.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED,
 			.newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 			.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 			.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-			.image               = VK(a)->taau_hist[i].image,
+			.image               = i < MAX_FRAMES_IN_FLIGHT
+									   ? VK(a)->taau_hist[s].image
+									   : VK(a)->taau_depth[s].image,
 			.subresourceRange    = range,
 			.srcAccessMask       = 0,
 			.dstAccessMask       = VK_ACCESS_SHADER_READ_BIT,
@@ -473,7 +496,7 @@ static bool taau_history_ready(App *a)
 		return false;
 	vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 						 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0,
-						 NULL, MAX_FRAMES_IN_FLIGHT, b);
+						 NULL, 2 * MAX_FRAMES_IN_FLIGHT, b);
 	/* Submitted and not waited on: the frame that reads the histories is
 	 * submitted after this on the same queue, and the barrier's second scope
 	 * covers it, so a drain here -- once a resize step -- buys nothing. The
@@ -486,9 +509,9 @@ static bool taau_history_ready(App *a)
 	return true;
 }
 
-/* What the resolve writes and what it mixes in: one image a frame slot,
- * each written by its slot's pass and read as the next slot's history, and
- * by the fetch. */
+/* What the resolve writes and what it mixes in: one image a frame slot and
+ * its depth beside it, each written by its slot's pass and read as the next
+ * slot's history, and the colour by the fetch. */
 static bool create_scene_taau(App *a)
 {
 	const uint32_t w   = (uint32_t)a->scene_extent.w;
@@ -501,10 +524,17 @@ static bool create_scene_taau(App *a)
 		if (!create_target_image(a, w, h, fmt, VK_SAMPLE_COUNT_1_BIT,
 								 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
 									 VK_IMAGE_USAGE_SAMPLED_BIT,
-								 false, &VK(a)->taau_hist[i]))
+								 false, &VK(a)->taau_hist[i]) ||
+			!create_target_image(a, w, h, TAAU_DEPTH_FORMAT,
+								 VK_SAMPLE_COUNT_1_BIT,
+								 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+									 VK_IMAGE_USAGE_SAMPLED_BIT,
+								 false, &VK(a)->taau_depth[i]))
 			return false;
-		if (make_framebuffer(a, VK(a)->post_pass, 1, &VK(a)->taau_hist[i].view,
-							 w, h, &VK(a)->taau_fb[i]) != VK_SUCCESS)
+		const VkImageView views[2] = { VK(a)->taau_hist[i].view,
+									   VK(a)->taau_depth[i].view };
+		if (make_framebuffer(a, VK(a)->taau_pass, 2, views, w, h,
+							 &VK(a)->taau_fb[i]) != VK_SUCCESS)
 			return false;
 	}
 	if (!taau_history_ready(a))
@@ -582,6 +612,12 @@ bool scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 					a->scene_extent.w, a->scene_extent.h);
 		}
 	}
+	/* The mode asked of this size that has no images, for fnl_antialias()
+	 * and FNL_EVENT_ANTIALIAS to read: drawn as no antialiasing. */
+	app_aa_refused(a, want_ms && VK(a)->scene_ms_refused ? FNL_AA_MSAA
+				   : want_mlaa && VK(a)->mlaa_refused ? FNL_AA_MLAA
+				   : want_taau && VK(a)->taau_refused ? FNL_AA_TAAU
+												: FNL_AA_NONE);
 	return built;
 }
 
@@ -905,6 +941,7 @@ void destroy_scene_objects(App *a)
 	vkDestroySampler(VK(a)->device, VK(a)->scene_sampler, NULL);
 	vkDestroySampler(VK(a)->device, VK(a)->depth_sampler, NULL);
 	vkDestroyRenderPass(VK(a)->device, VK(a)->post_pass, NULL);
+	vkDestroyRenderPass(VK(a)->device, VK(a)->taau_pass, NULL);
 	vkDestroyRenderPass(VK(a)->device, VK(a)->scene_pass_ms, NULL);
 	vkDestroyRenderPass(VK(a)->device, VK(a)->scene_pass_lazy, NULL);
 	vkDestroyRenderPass(VK(a)->device, VK(a)->scene_pass, NULL);
@@ -922,6 +959,7 @@ void destroy_scene_objects(App *a)
 	VK(a)->scene_sampler = VK_NULL_HANDLE;
 	VK(a)->depth_sampler = VK_NULL_HANDLE;
 	VK(a)->post_pass = VK_NULL_HANDLE;
+	VK(a)->taau_pass = VK_NULL_HANDLE;
 	VK(a)->scene_pass_ms = VK_NULL_HANDLE;
 	VK(a)->scene_pass = VK_NULL_HANDLE;
 }

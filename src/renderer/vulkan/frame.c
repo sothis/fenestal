@@ -257,7 +257,7 @@ static void record_taau_pass(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 	const bool prev = taau_follows(a);
 	VkRenderPassBeginInfo rp = {
 		.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-		.renderPass        = VK(a)->post_pass,
+		.renderPass        = VK(a)->taau_pass,
 		.framebuffer       = VK(a)->taau_fb[a->frame],
 		.renderArea.extent = scene_vk_extent(a),
 	};

@@ -109,6 +109,8 @@
 	X(xcb_send_event)                           \
 	X(xcb_set_selection_owner)                  \
 	X(xcb_setup_roots_iterator)                 \
+	X(xcb_translate_coordinates)                \
+	X(xcb_translate_coordinates_reply)          \
 	X(xcb_ungrab_pointer)                       \
 	X(xcb_visualtype_next)                      \
 	X(xcb_warp_pointer)
@@ -216,6 +218,10 @@ X11_XCB_FUNCS(X11_XCB_DECLARE)
 #define xcb_send_event                           (*fnl_xcb_send_event)
 #define xcb_set_selection_owner                  (*fnl_xcb_set_selection_owner)
 #define xcb_setup_roots_iterator                 (*fnl_xcb_setup_roots_iterator)
+#define xcb_translate_coordinates \
+	(*fnl_xcb_translate_coordinates)
+#define xcb_translate_coordinates_reply \
+	(*fnl_xcb_translate_coordinates_reply)
 #define xcb_ungrab_pointer                       (*fnl_xcb_ungrab_pointer)
 #define xcb_visualtype_next                      (*fnl_xcb_visualtype_next)
 #define xcb_warp_pointer                         (*fnl_xcb_warp_pointer)
