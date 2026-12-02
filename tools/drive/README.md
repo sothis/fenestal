@@ -592,10 +592,9 @@ A laptop that is on its live key instead is brought to Windows and back by
 `power boot <name> windows|stick`, which sets the firmware's next boot for one
 boot only (efibootmgr from the key, `bcdedit {fwbootmgr} bootsequence` from
 Windows) and waits for the system asked for; `power wake <name>` is
-Wake-on-LAN, to the ports `power learn` found, and all three laptops wake from
-off into the stick (the thinkpad by having the stick and not PXE at *Startup ->
-Network Boot*, which a wake would boot first; aspire on its own port, with Wake
-on LAN on in its BIOS, since a USB adapter is unpowered when it is off). A
+Wake-on-LAN, to the ports `power learn` found, and both laptops wake from off
+into the stick (aspire on its own port, with Wake on LAN on in its BIOS, since
+a USB adapter is unpowered when it is off). A
 machine listed in `cold-hosts` (schenker) goes into Windows and macOS from off
 instead: next boot set from the key, powered off, woken. A restart from the key
 into Windows can leave its panel dark, and a start from off does not.
@@ -631,7 +630,7 @@ compared with. On another machine the round moves the window through the port
 laptop or `FNL_DRIVE_MAC_OUTPUT` on a Mac, and waits for the state to name it;
 a window that will not go is a skipped environment. A value is an output for
 every machine, or `machine=OUTPUT` entries, comma between, since one machine's
-names are not another's (`thinkpad=eDP-1,schenker=HDMI-A-1`). Unset, the
+names are not another's (`aspire=eDP-1,schenker=HDMI-A-1`). Unset, the
 window opens where that window server puts it; `round --output` pins a round
 through the port the same way.
 
@@ -741,11 +740,11 @@ KMS program is gone, a key would reach the console.
 
 The machines are `FNL_DRIVE_BARE`'s or the lines of
 `~/.local/state/fenestal/bare-hosts`, a name and the ssh destination
-(`thinkpad user@thinkpad`), and a round there is `x11-vulkan-bare@thinkpad`. A
+(`pi4 user@pi4`), and a round there is `x11-vulkan-bare@pi4`. A
 `KEY=VALUE` word after the destination is that machine's: every program a round
 starts there is given it, and one `bare-run` starts, unless its `--env` names
-the variable too (`thinkpad user@thinkpad LP_NUM_THREADS=2`, the setting that
-keeps that machine from resetting). This desk's environment does not reach it:
+the variable too (`fpbox fpbox MESA_VK_WSI_DEBUG=noshm`, the mode that
+machine's Xorg wants). This desk's environment does not reach it:
 a layer, a driver's option or a device is a word of the line, or the round's
 `--validation on`.
 
@@ -771,11 +770,11 @@ with the reason.
 
 `x11-vulkan-bare` declares no `CAP_UNMINIMIZE` (iconifying is a request to a
 manager) and no `CAP_DESK_LAYOUT` (GNOME's layout is not that server's). It
-speaks for the X server's behaviour and not for frame rates: the thinkpad's
-Ironlake graphics no Vulkan driver covers, so lavapipe draws. `pace_sweep.c`
-has a column for it all the same, `bare@thinkpad`, since what it measures there
-is the pacing and the CPU, and a lavapipe machine is where a loop nothing
-throttles shows: the column is what found the spacing short of a refresh
+speaks for the X server's behaviour and not for frame rates where lavapipe
+draws, as on fpbox. `pace_sweep.c` has a column for it all the same,
+`bare@fpbox`, since what it measures there is the pacing and the CPU, and a
+lavapipe machine is where a loop nothing throttles shows:
+the column is what found the spacing short of a refresh
 (DESIGN *Frame pacing*). Give that machine `MESA_VK_WSI_DEBUG=noshm` on its
 line, or Mesa's MIT-SHM path leaks a segment a swapchain image and the 250 row
 stops the machine's X server taking any more (DESIGN *X11*).
@@ -838,8 +837,9 @@ weston left unbound. The round moves the window between no monitors there: a
 compositor places it. The KMS round has what a window that is the output has --
 a pointer only the library draws (`CAP_DRAWN_POINTER`), the output's modes in
 the titlebar (`CAP_DISPLAY_MODES`) -- and not `CAP_RESIZABLE`, so the round's
-fullscreen and size sections are left out. On the thinkpad it runs the copy
-path: lavapipe answers `vkGetDrmDisplayEXT` with
+fullscreen and size sections are left out. Where its device takes no
+display -- lavapipe, as on the Pi -- it runs the copy path:
+lavapipe answers `vkGetDrmDisplayEXT` with
 `VK_ERROR_EXTENSION_NOT_PRESENT`, so each frame is drawn headless and flipped
 on by the backend (DESIGN *KMS: no window server*). Its picture is the
 framebuffer the CRTC scans out, read by root there (*The scanout*): the screen

@@ -332,15 +332,18 @@ static VkPipeline overlay_pipeline(App *a, VkRenderPass pass,
 	/* CONSTANT is the cover (vk_overlay_cover()): the whole frame read
 	 * back before a move, weighted by one blend constant a draw and
 	 * leaving the alpha channel as it is, which is opaque inside the
-	 * window and the ring's zero outside it. */
+	 * window and the ring's zero outside it. The constant's colour and not
+	 * its alpha, the weight in all four (vk_overlay_cover()): MoltenVK's
+	 * portability subset has no constant-alpha factors
+	 * (constantAlphaColorBlendFactors), and the colour ones are core. */
 	const bool constant = (blend == OVERLAY_BLEND_CONSTANT);
 	VkPipelineColorBlendAttachmentState cba = {
 		.blendEnable = blend != OVERLAY_BLEND_NONE,
-		.srcColorBlendFactor = constant ? VK_BLEND_FACTOR_CONSTANT_ALPHA
+		.srcColorBlendFactor = constant ? VK_BLEND_FACTOR_CONSTANT_COLOR
 							 : dual_src ? VK_BLEND_FACTOR_SRC1_COLOR
 										: VK_BLEND_FACTOR_SRC_ALPHA,
 		.dstColorBlendFactor = constant
-								   ? VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA
+								   ? VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR
 							 : dual_src ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR
 										: VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
 		.colorBlendOp = VK_BLEND_OP_ADD,
@@ -591,8 +594,13 @@ bool create_target_image(App *a, uint32_t w, uint32_t h, VkFormat fmt,
  *
  * The depth line is what lets one depth image serve every frame in flight;
  * without it sync validation reports WRITE_AFTER_WRITE on the clear. The
- * dependency out, for a sampled result, puts this frame's colour writes --
- * the resolve included -- before whatever fetches them. */
+ * dependency out puts this frame's colour writes -- the resolve and the final
+ * layout change included -- before what comes next: the fetch, for a sampled
+ * result, and for the window the readback's copy (record_readback()). The
+ * window's cannot be left to the implicit one: its second scope is
+ * BOTTOM_OF_PIPE, which there means no stage, so no barrier chains on it and
+ * sync validation reports the copy reading the image under the layout change.
+ * A present waits on the submit's semaphore, which this does not delay. */
 VkRenderPass make_render_pass(App *a, const PassDesc *d)
 {
 	const bool ms = d->samples != VK_SAMPLE_COUNT_1_BIT;
@@ -727,9 +735,11 @@ VkRenderPass make_render_pass(App *a, const PassDesc *d)
 			 * unordered behind them. */
 			.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
 							depth_stages,
-			.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			.dstStageMask = d->sampled ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+									   : VK_PIPELINE_STAGE_TRANSFER_BIT,
 			.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | depth_write,
-			.dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+			.dstAccessMask = d->sampled ? VK_ACCESS_SHADER_READ_BIT
+										: VK_ACCESS_TRANSFER_READ_BIT,
 		},
 	};
 	VkRenderPassCreateInfo ci = {
@@ -738,7 +748,7 @@ VkRenderPass make_render_pass(App *a, const PassDesc *d)
 		.pAttachments = attachments,
 		.subpassCount = 1,
 		.pSubpasses = &subpass,
-		.dependencyCount = d->sampled ? 2u : 1u,
+		.dependencyCount = 2,
 		.pDependencies = deps,
 	};
 	VkRenderPass pass;

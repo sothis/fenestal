@@ -10,8 +10,8 @@
  *     power boot schenker windows
  *     power boot aspire stick
  *     power boot schenker macos
- *     power learn thinkpad      # its MACs, for wake
- *     power wake thinkpad
+ *     power learn aspire        # its MACs, for wake
+ *     power wake aspire
  *
  * A laptop here runs either its live key (the boot images' repository's,
  * root by ssh) or its installed Windows (the native driver's machine, the

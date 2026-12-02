@@ -28,7 +28,9 @@ with `oldSwapchain` and the old one destroyed. The process's segments still
 in `/proc/sysvipc/shm`: 3 at the start, 78 after 25 rebuilds, 153 after
 50 -- three more a rebuild -- and 603 after 200, every one of them still
 there after the last swapchain is destroyed. They go when the connection
-closes.
+closes. Each count is taken after a round trip on the surface's
+connection, so every detach Mesa sent has been handled by then: the same
+figures again on 2026-12-02, Mesa 26.0.8 on Xwayland.
 
 ### What happens to a program
 

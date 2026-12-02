@@ -364,10 +364,17 @@ struct BackendState {
 	bool cfg_fullscreen, cfg_maximized, cfg_activated;
 	/* A size the application asked for. The compositor answers with a
 	 * configure echoing the size it still has, so the request stands against
-	 * exactly that one, identified by req_from_*. Not "the next configure":
-	 * mutter sends none in reply. req_w of 0 is none pending. */
+	 * those, identified by req_from_* -- every one until the buffer of the
+	 * new size has reached it, which sway sends more than one of to a slow
+	 * client -- and the first configure of any other size spends it. Not
+	 * "the next configure": mutter sends none in reply. req_w of 0 is none
+	 * pending. */
 	int req_w, req_h;
 	int32_t req_from_w, req_from_h;
+	/* The request the pending one replaced, 0 for none: a compositor that
+	 * saw its buffer committed reports it after the newer request was made
+	 * (sway on fpbox, 2026-12-02), and that configure stands for nothing. */
+	int req_mid_w, req_mid_h;
 	/* xdg_toplevel.configure_bounds, in points. 0 is not said: a pre-v4
 	 * xdg_wm_base, or an explicit "unknown". */
 	int bounds_w, bounds_h;

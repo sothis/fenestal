@@ -21,6 +21,12 @@ contents.
 `tools/probe/nvkatlas.c` is the reproducer: plain Vulkan, one file, no
 window.
 
+Run again on 2026-12-02, on Mesa 26.3.1 and kernel 7.3.5 (schenker's
+stick, no server up): 0 of 524,288 texels wrong before, 261,090 after
+12 s idle, the figure in the table below, and the same under Khronos'
+validation layer (1.4.363), which reported nothing; after 1 s idle,
+inside the autosuspend delay, 0.
+
 Read again on 2026-10-31: the same bug was reported on Kepler the day
 before, Mesa #16729, "NVK: Textures corrupted after runtime
 suspend/resume on Quadro K3100M (GK104)" (opened 2026-10-30, label NVK,

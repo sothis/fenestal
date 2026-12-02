@@ -1445,7 +1445,10 @@ static bool bare_busy(const char *dest, char *why, size_t n)
 				snprintf(why, n,
 						 "%s is logged in on %s and idle %s -- "
 						 "FNL_DRIVE_BARE_BUSY=0 to drive it anyway",
-						 user, tty, idle ? idle : "for a time not read");
+						 user, tty,
+						 !idle               ? "for a time not read"
+						 : !strcmp(idle, ".") ? "under a minute"
+											  : idle);
 				busy = true;
 			}
 		}
@@ -2210,7 +2213,11 @@ static bool bare_start(Env *e, const char *variant)
 	{
 		char q[800];
 		snprintf(q, sizeof q, "test -S %.600s", e->sock);
-		const double end = mono() + 90.0;
+		/* Under tsan the start is slower by its allocator: NVK's device on
+		 * aspire's GTX 960M, 1.4 s a release program, took 103 s (2026-12-02),
+		 * past the 90 a release round is given. */
+		const double end =
+			mono() + (!strcmp(variant, "tsan") ? 270.0 : 90.0);
 		bool         up2 = false;
 		while (mono() < end && !up2) {
 			up2 = sh_ok(dest, q);
@@ -2536,7 +2543,9 @@ static bool agent_start(Env *e, const char *variant)
 	 * then finding no socket and going. So the bridge is dialled again
 	 * until the program has had the minute native_nap gives one. */
 	const double init_end = mono() + (win ? 60.0 : 0.0);
+	int          dials    = 0;
 	for (;;) {
+		dials++;
 		char *copy = strdup(e->bridge);
 		char *argv[16];
 		if (!copy) {
@@ -2546,8 +2555,11 @@ static bool agent_start(Env *e, const char *variant)
 		words(copy, argv, 15);
 		port_spawn(&e->port, argv);
 		free(copy);
-		if (rpc(&e->port, "initialize", init, NULL))
+		if (rpc(&e->port, "initialize", init, NULL)) {
+			if (dials > 1)
+				printf("  the port answered at the bridge's dial %d\n", dials);
 			break;
+		}
 		port_close(&e->port);
 		/* As new: the next bridge's first answer is to a first call. */
 		e->port.next_id = 0;
@@ -3907,6 +3919,22 @@ static bool guard(Env *e)
 				return true;
 		} else if (e->kind != EK_WAYLAND_BARE || active) {
 			return true;
+		} else {
+			/* Waited for, as X11's focus is: one answer read as the
+			 * opening's frames settle said inactive on fpbox's sway with
+			 * the window focused all along (2026-12-02), and the F11 it
+			 * held back put every fullscreen check a key out of step. */
+			const double end = mono() + 2.0;
+			while (mono() < end) {
+				nap(0.05);
+				s = (Str){ 0 };
+				const bool now =
+					state_json_of(e, &s) &&
+					json_bool_at(s.p ? s.p : "", "active", false);
+				str_free(&s);
+				if (now)
+					return true;
+			}
 		}
 		fprintf(stderr, "stress: the window under test does not have the "
 						"keyboard, so no key was sent\n");

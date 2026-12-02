@@ -732,6 +732,18 @@ static void section_floor(Env *e)
 		check("a hand stops at the floor", false, "no rect");
 		return;
 	}
+	/* The corner the hand takes must be on a screen: a window as wide as
+	 * its monitor, a few pixels off it after the drag section's way back
+	 * (the Pi's 1024, at x 9, 2026-12-02), has it where no pointer goes. */
+	Mon m;
+	if (env_monitor(e, &m) && m.w > 0 && m.h > 0) {
+		const int over_x = x + (int)w - (m.x + (int)m.w);
+		const int over_y = y + (int)h - (m.y + (int)m.h);
+		if ((over_x > 0 || over_y > 0) &&
+			env_move_window_by(e, over_x > 0 ? -over_x : 0,
+							   over_y > 0 ? -over_y : 0))
+			(void)env_rect(e, &x, &y, &w, &h);
+	}
 	/* A compositor's carry is in its own units, which need not be points:
 	 * carried past the left edge, as far again, the floor is met whatever
 	 * they are. */
@@ -771,6 +783,21 @@ static void section_ring(Env *e)
 	if (in < 1.0) {
 		na("the corner of the grab ring resizes", "no ring around the window");
 		return;
+	}
+	/* A compositor that imposed its own decorations draws its border where
+	 * the ring is, and a press there is its own resize or nothing: sway on
+	 * fpbox took one and not the next (2026-12-02). */
+	{
+		Str        gl  = { 0 };
+		env_log(e, &gl);
+		const bool ssd = gl.p &&
+			strstr(gl.p, "the compositor imposed server-side decorations");
+		str_free(&gl);
+		if (ssd) {
+			na("the corner of the grab ring resizes",
+			   "the compositor's own border lies over the ring");
+			return;
+		}
 	}
 	const double x0 = s0.window_w + in, y0 = s0.window_h + in;
 	if (!env_drag(e, x0, y0, x0 + 120, y0 + 90, 12)) {
@@ -881,6 +908,18 @@ static int typed_since(Env *e, long mark, unsigned *out, int max)
 		p = nl ? nl + 1 : p + len;
 	}
 	return n;
+}
+
+/* A key that types, waited for by its text and then by a quiet echo: a quiet
+ * spell alone ends before a slow machine's text arrives (fpbox's KMS copy
+ * path, 2026-12-02: Shift's S read as the Space after it). */
+static void typed_wait(Env *e, long mark)
+{
+	unsigned     got[8];
+	const double end = mono() + 3.0 * patience();
+	while (!typed_since(e, mark, got, 8) && mono() < end)
+		nap(0.05);
+	env_quiet(e, PAUSE * patience(), 2.0 * patience());
 }
 
 static const char *show_cps(const unsigned *cs, int n, char *buf, size_t cap)
@@ -1303,7 +1342,8 @@ static void section_text(Env *e)
 	env_quiet(e, PAUSE, 2.0 * patience());
 
 	long m = env_mark(e);
-	type_key(e, "S");
+	env_tap(e, "S");
+	typed_wait(e, m);
 	int      nlow = typed_since(e, m, got, 8);
 	unsigned low  = nlow ? got[0] : 0;
 	check("a key types one character under text entry", nlow == 1,
@@ -1314,7 +1354,7 @@ static void section_text(Env *e)
 	env_key(e, "LShift", true);
 	env_tap(e, "S");
 	env_key(e, "LShift", false);
-	env_quiet(e, PAUSE * patience(), 2.0 * patience());
+	typed_wait(e, m);
 	int      nup = typed_since(e, m, got, 8);
 	unsigned up  = nup ? got[0] : 0;
 	const bool other = nlow == 1 && nup == 1 && up != low &&
@@ -1323,7 +1363,8 @@ static void section_text(Env *e)
 	check("Shift types the other case of it", other, "");
 
 	m = env_mark(e);
-	type_key(e, "Space");
+	env_tap(e, "Space");
+	typed_wait(e, m);
 	int nsp = typed_since(e, m, got, 8);
 	check("Space types a space", nsp == 1 && got[0] == 0x20,
 		  show_cps(got, nsp, info, sizeof info));
@@ -1781,8 +1822,18 @@ static void section_text(Env *e)
 		}
 	}
 
-	/* Off again: what the leaving section's Escape needs. */
+	/* Off again: what the leaving section's Escape needs. Waited for, as
+	 * on is: an S sent before the F3 is taken types (fpbox's KMS,
+	 * 2026-12-02). */
 	env_tap(e, "F3");
+	{
+		State        u    = st_of(e);
+		const double uend = mono() + 5.0 * patience();
+		while (mono() < uend && u.text_input) {
+			nap(0.1);
+			u = st_of(e);
+		}
+	}
 	m = env_mark(e);
 	type_key(e, "S");
 	int ntyp = typed_since(e, m, got, 8);
@@ -3140,7 +3191,8 @@ static int one(Env *e)
 		const int in = env_has_module(e, "VkLayer_khronos_validation");
 		if (in >= 0 &&
 			!check("the layer the environment named is in the program",
-				   in == 1, "it is not: the round stops")) {
+				   in == 1,
+				   in == 1 ? "loaded" : "it is not: the round stops")) {
 			printf("%-58s %d checks, %d failed\n", label, g_checks - checks0,
 				   g_failed - failed0);
 			fflush(stdout);

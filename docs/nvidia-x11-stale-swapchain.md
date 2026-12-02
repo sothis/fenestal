@@ -15,9 +15,10 @@ Read again 2026-10-31: nothing on NVIDIA's forum (out of date,
 thread) or in the 580.196.07 notes matches. Nearest: a thread on present
 fences after `OUT_OF_DATE` (610.57.04, X11, no swapchain rebuilt) and
 Proton #9719 (PRIME, 590.48, `OUT_OF_DATE` repeated, closed as wine's),
-the same PRIME, X11 and NVIDIA. schenker's stick now has 580.196.07, so
-`wsidrag` there before sending, the version named the one it still
-sticks on.
+the same PRIME, X11 and NVIDIA. Run again on 580.196.07 (schenker's stick,
+Linux 7.3.5, Xorg 21.1.26, 2026-12-02): stuck 2 times in 20 rounds, every
+escape through `connection` and `touch` still out of date after ten, and
+the one-pixel wiggle freeing it at its first rebuild both times.
 
 ## Summary
 

@@ -9,6 +9,9 @@
  *     build/<tree>/<variant>/check-version-map --so libfenestal.so.1.0.0
  *                                                [generated.map]
  *
+ * The checkout is the one three levels above the program, or the one
+ * `--root <dir>`, given first, names.
+ *
  * The map's `global:` list must name every FNL_API function of the public
  * headers exactly once, in a node of the release that added it, and nothing
  * else. Before 1.0 the map is the one node and may hold the wildcard
@@ -463,13 +466,21 @@ static void usage(void)
 			"object it made.\n"
 			"\n"
 			"    check-version-map\n"
-			"    check-version-map --so <shared object> [<generated map>]\n");
+			"    check-version-map --so <shared object> [<generated map>]\n"
+			"    (--root <checkout> before either)\n");
 	exit(1);
 }
 
 int main(int argc, char **argv)
 {
 	root_of(argc > 0 ? argv[0] : "check-version-map");
+	/* --root names the checkout: the build passes it, since in a consumer's
+	 * build the program is not three levels under the tree's top. */
+	if (argc >= 3 && !strcmp(argv[1], "--root")) {
+		snprintf(root, sizeof root, "%s", argv[2]);
+		argv += 2;
+		argc -= 2;
+	}
 	const char *so        = NULL;
 	const char *generated = NULL;
 	if (argc == 3 && !strcmp(argv[1], "--so"))

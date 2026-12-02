@@ -622,7 +622,16 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 		 * would pass whichever was opened. */
 		char line[48];
 		snprintf(line, sizeof line, "backend: %s", want ? want : "");
-		check("the backend named is the one opened", has_line(pr, line),
+		/* Waited for: a bare machine's program is relayed home over ssh as
+		 * it writes, and the line can arrive after the port answers
+		 * (schenker's weston round, 2026-12-02). */
+		const double line_end = now_s() + 10.0 * patience();
+		bool         said     = has_line(pr, line);
+		while (!said && now_s() < line_end) {
+			sleep_s(0.1);
+			said = has_line(pr, line);
+		}
+		check("the backend named is the one opened", said,
 			  want ? want : "its own");
 	}
 	State st;
@@ -890,8 +899,14 @@ static void section_window(Port *p)
 	state_read(&st, state_json());
 	double w0 = st.window_w, h0 = st.window_h;
 	double w1 = w0 > 480 ? w0 - 120 : w0 + 120;
-	char   args[96];
-	snprintf(args, sizeof args, "{\"size\":{\"w\":%.0f,\"h\":%.0f}}", w1, h0);
+	/* The knob sizes the area under the titlebar (fnl_request_size_pt()):
+	 * the window less its bar is asked, so a size given back is the window
+	 * it was and not one a bar taller. */
+	const double bw = st.content_w > 0 ? st.window_w - st.content_w : 0;
+	const double bh = st.content_h > 0 ? st.window_h - st.content_h : 0;
+	char         args[96];
+	snprintf(args, sizeof args, "{\"size\":{\"w\":%.0f,\"h\":%.0f}}", w1 - bw,
+			 h0 - bh);
 	ask(p, "window", "%s", args);
 	bool sized = until(width_is, &w1, 15.0);
 	if (!sized) {
@@ -899,7 +914,8 @@ static void section_window(Port *p)
 		sized = until(width_is, &w1, 15.0);
 	}
 	check("a size asked is the size it takes", sized, "");
-	snprintf(args, sizeof args, "{\"size\":{\"w\":%.0f,\"h\":%.0f}}", w0, h0);
+	snprintf(args, sizeof args, "{\"size\":{\"w\":%.0f,\"h\":%.0f}}", w0 - bw,
+			 h0 - bh);
 	ask(p, "window", "%s", args);
 	check("and back to the one it had", until(width_is, &w0, 15.0), "");
 }
@@ -1059,6 +1075,11 @@ static bool warn_expected(const char *t)
 		 * in later is not heard of and KMS rescans on a deadline instead
 		 * (2026-11-30, fpbox). */
 		"no uevents here; a GPU plugged in later is not seen",
+		/* F10 on a KMS machine with one output, which stress's second
+		 * window section asks before this round reads the same window's
+		 * log, and records as not applicable (the Pi and fpbox,
+		 * 2026-12-02). */
+		"KMS: every output is another window's",
 	};
 	for (size_t i = 0; i < sizeof OK / sizeof OK[0]; i++)
 		if (!strncmp(t, OK[i], strlen(OK[i])))
@@ -1326,11 +1347,32 @@ static void section_gpus(Port *p, const char *variant)
 	}
 	ask(p, "window", "%s", args);
 	const double back_end = now_s() + 60.0 * patience();
+	double       again    = now_s() + 5.0 * patience();
 	bool         back     = false;
 	while (now_s() < back_end && !back) {
 		back = twins ? renderer_is(opened) : gpu_is(g[home].name);
 		if (!back)
 			sleep_s(0.1);
+		/* Twins are asked again from a fresh list: landed_whole() cannot
+		 * tell them apart by name, so the list read above may still have
+		 * marked the row moved from as current -- the Mac's gc tree,
+		 * slower to publish -- and the index asked for was then the row
+		 * the window is on, which moves nothing. Asking for that is
+		 * harmless, so a fresh ask each few seconds is too. */
+		if (!back && twins && now_s() > again) {
+			Gpu       now[16];
+			const int nn  = gpus_get(p, now, 16);
+			int       cur = -1, k = -1;
+			for (int i = 0; i < nn; i++)
+				if (now[i].current)
+					cur = i;
+			for (int i = 0; i < nn && cur >= 0 && k < 0; i++)
+				if (i != cur && !strcmp(now[i].name, g[home].name))
+					k = i;
+			if (k >= 0)
+				ask(p, "window", "{\"gpu\":%d}", k);
+			again = now_s() + 5.0 * patience();
+		}
 	}
 	check("and back to the one it opened on", back, g[home].name);
 	check("the window still draws", until(drawn_is, NULL, 10.0), "");
@@ -1491,7 +1533,18 @@ static void section_faults(Port *p, Prog *pr, const char *variant)
 	static const char *const LINE[] = { "FNL_FAULT: 'frame-record' fired",
 										"FNL_FAULT: 'frame-submit' fired",
 										"FNL_FAULT: 'device-lost' fired" };
+	/* The recording's and the submit's sites are Vulkan's draw_frame()
+	 * alone (src/core/fault.c); Direct3D 12 and Metal have no call there
+	 * that returns a failure to force, and an armed site nothing reaches
+	 * never fires. */
+	const bool vulkan = renderer_is("Vulkan");
 	for (unsigned i = 0; i < 3; i++) {
+		if (!vulkan && i < 2) {
+			if (!g_quiet)
+				printf("%-58s skip  %s is Vulkan's site\n",
+					   "a forced fault is taken", SITE[i]);
+			continue;
+		}
 		char args[64];
 		snprintf(args, sizeof args, "{\"spec\":\"%s\"}", SITE[i]);
 		ask(p, "fault", "%s", args);
@@ -1867,7 +1920,14 @@ static int round_one(const char *variant, const char *backend,
 		 * that died leaves its own behind, and the newest file is then a
 		 * window nobody is drawing. */
 		char rt[256] = "";
-		{
+		/* A runtime directory handed to the program is where it puts its
+		 * socket, whatever the login shell's says (fpbox's sway wants its
+		 * own, and the shell there has none). */
+		for (int i = 0; i < g_n_pass; i++)
+			if (!strncmp(g_pass[i], "XDG_RUNTIME_DIR=", 16) &&
+				g_pass[i][16])
+				snprintf(rt, sizeof rt, "%.240s", g_pass[i] + 16);
+		if (!*rt) {
 			char q[512];
 			Str  o = { 0 };
 			int  st = -1;

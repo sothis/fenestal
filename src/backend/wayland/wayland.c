@@ -2518,14 +2518,18 @@ static void xdg_surface_configure(void *data, struct xdg_surface *xs,
 	int w = p->cfg_w > 0 ? p->cfg_w : (a->win_w > 0 ? a->win_w : def_w);
 	int h = p->cfg_h > 0 ? p->cfg_h : (a->win_h > 0 ? a->win_h : def_h);
 
-	/* A request stands only against the configure echoing the size it
-	 * replaced; see req_from_w in wayland_state.h. */
+	/* A request stands against the configures echoing the size it replaced,
+	 * and is spent by the first that carries any other; see req_from_w in
+	 * wayland_state.h. */
 	if (p->req_w > 0 && !p->cfg_fullscreen && !p->cfg_maximized &&
-		p->cfg_w == p->req_from_w && p->cfg_h == p->req_from_h) {
+		((p->cfg_w == p->req_from_w && p->cfg_h == p->req_from_h) ||
+		 (p->req_mid_w > 0 && p->cfg_w == p->req_mid_w &&
+		  p->cfg_h == p->req_mid_h))) {
 		w = p->req_w;
 		h = p->req_h;
+	} else {
+		p->req_w = p->req_h = 0;
 	}
-	p->req_w = p->req_h = 0;
 
 	/* The floor, enforced on arrival: xdg_toplevel_set_min_size() is a
 	 * request, and a tiling compositor does not negotiate. Not while
@@ -2865,6 +2869,12 @@ static void request_window_size(App *a, int w, int h)
 	if (p->req_w == 0) {
 		p->req_from_w = a->cur_w;
 		p->req_from_h = a->cur_h;
+		p->req_mid_w = p->req_mid_h = 0;
+	} else {
+		/* The request this one replaces, which a commit may already have
+		 * shown: the compositor's configure of it is as stale as the echo. */
+		p->req_mid_w = p->req_w;
+		p->req_mid_h = p->req_h;
 	}
 	p->req_w = w;
 	p->req_h = h;

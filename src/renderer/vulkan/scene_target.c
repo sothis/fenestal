@@ -882,7 +882,9 @@ bool vk_overlay_cover(App *a, float alpha)
 	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
 							VK(a)->blit_layout, 0, 1, &VK(a)->blit_set_cover, 0,
 							NULL);
-	const float k[4] = { 0.0f, 0.0f, 0.0f, alpha };
+	/* The weight in every channel: the pipeline blends by CONSTANT_COLOR
+	 * (make_overlay_pipeline()), and its alpha factors ignore the constant. */
+	const float k[4] = { alpha, alpha, alpha, alpha };
 	vkCmdSetBlendConstants(cb, k);
 	vkCmdDraw(cb, 3, 1, 0, 0);
 	VK(a)->overlay_pushed = false;

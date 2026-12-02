@@ -6,6 +6,22 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **Vulkan's readback of a finished frame is ordered after its pass.** On
+  the copy path (KMS where the GPU cannot scan out) and for the snapshot
+  taken before a GPU move, the copy could read the image while the pass's
+  final layout change was still being made; the validation layer reported
+  it as a read-after-write hazard. The window's pass now declares the
+  dependency.
+- **A project that adds this tree with `add_subdirectory` links the shared
+  object again on Linux and FreeBSD.** The symbol-version check run after
+  that link looked for the headers three directories above itself, which is
+  this tree's own `build/<target>/<variant>` and nowhere in a consumer's
+  build, and failed it; the build now names the checkout.
+- **Vulkan on MoltenVK builds the cover's pipeline within the portability
+  subset.** The picture shown through a GPU move was blended by the blend
+  constant's alpha, a factor MoltenVK does not offer
+  (`constantAlphaColorBlendFactors`); it is blended by its colour now, the
+  same weight in each channel.
 - **`fnl_set_cursor_image()` shows the image on Windows, macOS and KMS**,
   where it returned false and kept the shape: a cursor of the image's own on
   Win32 (pixel for pixel, as on X11), an `NSCursor` of `w * 120 / scale120`

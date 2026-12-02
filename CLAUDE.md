@@ -375,8 +375,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   drives the laptops, every variant, the checkers' runtimes shipped with the
   program; one with a console login there active in the last two minutes
   (`FNL_DRIVE_BARE_BUSY`) is a skipped environment. `pace_sweep.c` has a column
-  for it (`bare@thinkpad`): lavapipe draws there, so the figures are the
-  pacing's and the CPU's, not a GPU's. The program is handed the `KEY=VALUE`
+  for each (`bare@fpbox`): where lavapipe draws, the figures are the pacing's
+  and the CPU's, not a GPU's. The program is handed the `KEY=VALUE`
   words of its line in `bare-hosts`, and this desk's environment does not reach
   it (`TODO.md`); `MESA_VK_WSI_DEBUG=noshm` is the mode to run it in
   (DESIGN *X11*: Mesa's MIT-SHM path leaks; Xorg there is the Intel
@@ -432,7 +432,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   checker then names the driver's frames, which `tsan.supp` keys on).
   The KMS window cannot be resized, so the round's size sections
   declare `resizable` and are skipped there. `pace_sweep.c` has a column for
-  each, `weston@thinkpad` and `kms@thinkpad`, beside `bare@thinkpad`.
+  each, `weston@aspire` and `kms@aspire`, beside `bare@aspire`.
 - **Never use XTEST here — not in the harness, not in a throwaway script.**
   XWayland runs with `-enable-ei-portal`, so each process's first
   XTEST input raises a RemoteDesktop consent dialog the user has to

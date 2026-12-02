@@ -2229,6 +2229,7 @@ if(NOT MSVC)
             add_dependencies(fenestal_shared check_version_map)
             add_custom_command(TARGET fenestal_shared POST_BUILD
                 COMMAND $<TARGET_FILE:check_version_map>
+                        --root ${CMAKE_CURRENT_SOURCE_DIR}
                         --so $<TARGET_FILE:fenestal_shared>
                         ${FNL_GEN_DIR}/fenestal.map
                 COMMENT "Checking the shared object's symbol versions"

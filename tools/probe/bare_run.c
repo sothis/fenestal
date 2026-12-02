@@ -110,7 +110,14 @@ static void vars_machine(const char *machine, const char *name)
 			p++;
 		if (!*p)
 			break;
-		const size_t l = strcspn(p, " ");
+		/* A word ends at a blank outside its single quotes: the value is
+		 * quoted whole, `FNL_GPU='HD Graphics 630'`, with a quote inside
+		 * it as '\'' (bare_line_env()). */
+		size_t l = 0;
+		bool   q = false;
+		for (; p[l] && (q || p[l] != ' '); l++)
+			if (p[l] == '\'')
+				q = !q;
 		const char  *eq = memchr(p, '=', l);
 		if (eq && (size_t)(eq - p) < sizeof vars[0].key) {
 			char key[128], word[1024];

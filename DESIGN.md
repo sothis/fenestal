@@ -514,7 +514,13 @@ Three things differ from the Windows cross build:
   enables `VK_KHR_portability_enumeration` wherever the loader offers it and
   `VK_KHR_portability_subset` wherever the device does, as the specification
   asks of a driver that implements Vulkan on another API; neither names a
-  platform, and no Linux or Windows driver offers either.
+  platform, and no Linux or Windows driver offers either. What the subset
+  takes away is then not the renderer's to use: the cover drawn through a
+  GPU move is blended by the blend constant's colour, the weight in all
+  four channels, and not by its alpha, since MoltenVK's subset has no
+  constant-alpha factors -- which the validation layer reported at the
+  cover pipeline's creation on the Mac's gc round (2026-12-02), and which
+  no driver elsewhere would show.
 
 The macOS target takes `release` and `gc` (`refused()` in `build.sh`):
 the sanitizers' Darwin runtimes are not part of the Linux toolchain, and
@@ -1556,7 +1562,8 @@ Direct3D 12's on the same window has.
 |---|---|
 | Win32, Direct3D 12, the four laptop GPUs | 19.8-20.3 ms |
 | Win32, Direct3D 12, aspire's HD 530 in a window, its own swapchain | 36.9 ms |
-| macOS, Metal, schenker (HD 630) | 69.4-70.2 ms |
+| macOS, Metal, schenker (HD 630), three drawables | 69.4-70.2 ms |
+| macOS, Metal, schenker (HD 630), two (`MT_DRAWABLES`, 2026-12-02) | 35.9-52.6 ms |
 | macOS, Vulkan on MoltenVK, schenker (HD 630) | 65.0 ms |
 
 **Direct3D 12's frames waited a refresh in the library, and wait one in
@@ -2867,8 +2874,10 @@ is listed at 760, 759, 758, 754 and 753 and not at 752, 751, 750 or 700; a
 request for 600 or 500 opens at 644, the floor with the GPU box, and at 644 and
 at 753 the controls' rectangles run from 11 to the window buttons with eight
 points between each pair and no overlap. The frame-rate spin box (2026-11-30)
-then adds 42 points to the run and so to every width above, not yet re-measured:
-the output box gives way below 795 (*The size floor*).
+then adds 42 points to the run and so to every width above. Measured again the
+same way on 2026-12-02: the output box listed at 800, 796 and 795 and not at
+794 or 790, so it gives way below 795 (*The size floor*); at 795 the run is
+11 to 637, eight points between each pair and twelve to the window buttons.
 
 **The size list is derived, not shipped.** A hand-written list of resolutions
 would be a product decision, and the library has no business having one. What
@@ -3024,7 +3033,10 @@ that would then never be drawn: a window with no caption from the window server
 The window opens at whatever size gives a **1280x720 presentable area**; the
 window comes out taller by the titlebar. Those are pixels on every backend
 (`deco_default_window_pt()`, which divides them by the scale), where a size the
-caller gives is points. On Win32 it is asked again once the window has a density
+caller gives is points. The division rounds up to whole points, so where 1280
+is not a whole number of them the area is a pixel over: on Win32 (schenker,
+2026-12-02, a program that gives no size) 1280x720 at 125%, 1281x720 at 150%
+and 1281x721 at 175%, which is as high as that 1920x1080 panel goes. On Win32 it is asked again once the window has a density
 to divide by. On Wayland it is taken at the first configure
 (`opening_scale120()`), ahead of which xdg-shell has the compositor say its
 preferred scale; mutter then answers with the highest of its outputs, and where
@@ -3116,8 +3128,11 @@ dragged to the floor is all chrome and no content, which is recoverable.
 The frame-rate spin box is 42 points of every run above (its 34 and the gap
 after it, at a body advance of 8), and what was measured was measured before it:
 644 the floor and 753 where the output box joined. 686 is fourteen under
-`CONTENT_MIN_W`; it, 713 and 795 are the run's arithmetic, not yet re-measured
-on the screen; TODO.md holds the round.
+`CONTENT_MIN_W`. It and 795 are measured on X11 (2026-12-02, the testbed's
+`--width` through the port's `controls`): 600, 685 and 686 all open at 686,
+every control drawn from 11 to 528 and the window buttons at 540, and the
+stress round's hand at the corner stops at 686 as well. 713, the window
+that is the output, is the run's arithmetic and not measured.
 
 Static asserts pin `DECO_MIN_*` to the constants they are derived from and
 `CONTENT_MIN_*` above them; the run's width is the baked font's advance and
@@ -3230,6 +3245,15 @@ not, and every layout figure is derived from it by integer arithmetic.
 It is a **render scale**, not a DPI setting, and it holds in fullscreen as well
 as windowed: the surface keeps whatever logical size it was given and only the
 buffer behind it changes resolution.
+
+A window moved to an output of another scale is rebuilt at that output's.
+This desk with its 4K panel at 200% and the other monitor at 100%
+(2026-12-02, the round's output section): fullscreen moved onto the 100%
+monitor, the Wayland window went to 1920x1200 pixels and `scale 120`, and
+back on the panel to 3840x2160 and `scale 240`, each with one resize at the
+old scale before the new one came. X11 has one scale for every output, the
+desktop's: Xwayland reported the 100% monitor at the panel's density, 1920x1200
+points at 240, and no scale event came.
 
 The testbed's `--scale=<n>`, from 1 to 8, overrides it, by the `FNL_SCALE120`
 any program reads from its environment. On Wayland the **window keeps the size
@@ -6519,6 +6543,16 @@ again once a move has landed, since a GPU's name and who can draw on it are
 its driver's; never while a move runs, and not on the way back from one that
 missed, where the list stands.
 
+Within one renderer the pick publishes its list, and which of it is drawing, as
+it makes the pick (`pick_device()`), so `fnl_gpu_current()` names the device
+moved to as soon as it draws, and a request for the way back made the moment
+the landing is seen is not refused. The x11 `asan` round on schenker, which
+once failed there, passed three times of three with nothing waiting between the
+landing and the ask (2026-12-02). Across renderers the list stands until the
+window is on the GPU moved to: two entries can then name one device, the Mac's
+Metal and Vulkan rows for its one GPU, and a client telling them apart by name
+reads the old row as current for a moment after the swap.
+
 **Asked for through the GPU list.** With FNL_GPU_DRIVER set the GPU that
 can move is an entry more for each renderer the list spans, which is Vulkan
 alone on Linux, `<GPU>, on <driver>`, which `fnl_request_gpu()`
@@ -7655,13 +7689,19 @@ pair one configure's size with another's decoration state.
 A size the app asked for itself is a special case. A compositor may answer a
 self-chosen size with a configure echoing the size it still has, and adopting
 that would undo the request before the buffer carrying it is drawn — so the
-request stands for exactly *that one configure*, identified by the size it
-carries (`req_from_w`/`req_from_h`, in the Wayland backend's own
-`BackendState`: no other window server has the exchange). Taking "the next one"
-instead is wrong in a way only this compositor shows: mutter answers a
-self-chosen size with **no configure at all**, so the request sits pending
-indefinitely and is spent on whatever arrives next — a focus change or leaving
-fullscreen resurrecting a size the user had already replaced.
+request stands against *those configures*, identified by the size they carry
+(`req_from_w`/`req_from_h`, in the Wayland backend's own `BackendState`: no
+other window server has the exchange), and the first configure of any other
+size, the requested one included, spends it. Every echo and not only the first:
+sway answers a client drawing at 20 frames a second (fpbox's llvmpipe) with two
+or three before the new buffer reaches it, and the second put the old size back
+(2026-12-02: a size asked of 1160 then 1280 points stayed at 1160, the 1280
+never drawn). Taking "the next one" instead is wrong in a way only this
+compositor shows: mutter answers a self-chosen size with **no configure at
+all**, so the request sits pending indefinitely and is spent on whatever arrives
+next — a focus change or leaving fullscreen resurrecting a size the user had
+already replaced. Spent by a size that differs, it is spent there by the
+configure that carries the size the window now has.
 
 Only a floating window may choose its own size. Maximized, the compositor owns
 it and would answer with the maximized size again, but not before the client had
@@ -7865,7 +7905,12 @@ rounds), after a swapchain made anew at another size (3), submitted the
 moment `runtime_status` reads `suspending` (4, the acquire waiting 2.1 s
 for the resume), and after a maximize or restore with the ack just before
 the present (4), 165 ms at 1920x1080 being the copy to the HD 630 at
-boot clocks; the fence signals within 2 ms of the submit each time.
+boot clocks; the fence signals within 2 ms of the submit each time. Run
+again on Mesa 26.3.1, kernel 7.3.5 and weston 15 (2026-12-02), three rounds
+after the GPU suspended: each frame presented 28 to 38 ms after its fence,
+none held past the probe's 20 s, and none presented with its fence still
+unseen -- the count the probe keeps for a frame weston would show before
+NVK's fence had signalled.
 
 Read once as weston holding such frames, and it was not. Weston rounds on
 NVK lost the window after the restore from maximized (2026-10-16, "lost
@@ -8484,6 +8529,21 @@ scene is drawn once a frame into one target — so the clear at the head of its
 pass aliases the writes at the tail of the last frame's. That needs the depth
 *write* on both sides of its external dependency; leaving it out is a
 `SYNC-HAZARD-WRITE-AFTER-WRITE` on the layout transition, once a frame.
+
+The window's pass declares a dependency out as well, into the transfer
+stage, although nothing in the frame samples what it draws. The copy path's
+readback, and the snapshot ahead of a move, copy the image straight after
+the pass (`record_readback()`), and without a dependency of its own the pass
+gets the implicit one. That one's second scope is `BOTTOM_OF_PIPE`, which in
+a second scope is no stage, so no barrier can chain on it and the copy is
+not ordered after the pass's final layout change. Where the window is the
+renderer's own images the readback's barrier changes no layout, so nothing
+else orders the copy either, and the validation layer reports
+`SYNC-HAZARD-READ-AFTER-WRITE` on it, once a frame. It was found by the asan
+round on aspire's KMS with NVIDIA's own driver, the copy path there, and
+was gone with the dependency (both of aspire's KMS drivers, 63 checks each,
+no report). A present waits on the submit's semaphore, which the
+dependency does not delay.
 
 The swapchain's own depth attachment is likewise **one image for the whole
 swapchain** (and for the next, *A swapchain larger than the window*), named by
@@ -10589,8 +10649,12 @@ with `EINVAL` on a driver without `async_page_flip`, and amdgpu's
 atomic check refuses it for an update that is not fast -- a change of pitch,
 format or rotation, which a flip between two dumb buffers of one size
 never is. Refused by either, the backend flips at the vblank until the next mode
-set, where it asks again, with one line (`flip_async_off`). Vulkan's
-display path is untouched: FIFO is what Mesa offers.
+set, where it asks again, with one line (`flip_async_off`). An async flip the
+atomic commit refuses is asked of the legacy ioctl before that
+(`flip_async_legacy`): i915 on schenker's eDP-1 (kernel 7.3.5, 2026-12-02)
+refused it both ways, `EINVAL` each, and the window flipped at the vblank
+with the one line. Vulkan's display path is untouched: FIFO is what Mesa
+offers.
 
 **The live key on the same machine.** The thinkpad booted from
 the generic live key, since retired for the hosts' own sticks -- Arch,
@@ -10857,7 +10921,11 @@ below. What driving it found:
   area as "maximized" and puts the frame's overhang back — the window came out
   1515x1098 at (-8, -8) on a 1499x1082 work area — so `max_client_rect()`
   makes the client area the part of that rectangle on the work area and leaves
-  the rest off the monitor.
+  the rest off the monitor. Under an auto-hidden taskbar the work area is the
+  whole monitor, and one pixel is left on the bar's edge so that it still
+  comes up there: schenker at 125% (2026-12-02), the testbed maximized with
+  the bar set to hide, came out at (-7, -7) 1550x878 with a client area of
+  1536x863 on a monitor of 1536x864.
 * **A minimized window's size.** It is the stub of a title Windows no longer
   draws, 160 pixels wide, which was published as a resize to 160x1 and back.
   `publish_size()` asks `IsIconic()`.
@@ -12543,7 +12611,11 @@ program made, not one that has since taken its place. On Windows the socket is
 Winsock's `AF_UNIX`, there since 1803 and so on every Windows this runs on,
 which is why `ws2_32` is on a consumer's link line; the file has no mode there,
 `%TEMP%`, the default directory, is the user's by its ACL, and the exit's check
-is that something is at the path. One per window, on the window it was opened
+is that something is at the path. Seen there (schenker, 2026-12-02, a fixed
+`FNL_MCP` path): a program killed with `taskkill /F` leaves its file, and the
+next one takes the path over; a second started while the first listens says
+the path has a program listening on it and shuts its port, the first logging
+the probe's connection as a client come and gone. One per window, on the window it was opened
 for: a program that opens a window for each run (`--bench`) has a port for each,
 a client reconnects between them, and a capture during a run costs the run what
 a readback does.

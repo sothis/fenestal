@@ -410,13 +410,12 @@ static void record_readback(App *a, VkCommandBuffer cb, uint32_t img,
 		.image = VK(a)->sc_images[img],
 		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
 	};
-	/* BOTTOM_OF_PIPE as well: the window's pass declares no dependency
-	 * out, so its final layout change is ordered by the implicit one, whose
-	 * second scope is BOTTOM_OF_PIPE alone, and this barrier chains onto it
-	 * only through that stage. */
+	/* TRANSFER as well: the window's pass orders its writes and its final
+	 * layout change before the transfer stage (make_render_pass()), and this
+	 * barrier chains onto that dependency only through that stage. */
 	vkCmdPipelineBarrier(cb,
 						 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-							 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+							 VK_PIPELINE_STAGE_TRANSFER_BIT,
 						 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
 						 &out);
 	const VkBufferImageCopy region = {
