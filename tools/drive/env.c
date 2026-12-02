@@ -944,20 +944,31 @@ static const char *pargs_of(const Env *e)
 	return e->pargs ? e->pargs : "--frame-times";
 }
 
+/* The most words a program is handed from one string, its arguments or its
+ * environment's. */
+#define WORDS_MAX 64
+
 /* `words` cut at spaces into the caller's store, each one's string in it. */
 static int split_words(const char *words, char store[][256], char **out,
 					   int max)
 {
 	int n = 0;
 	const char *p = words;
-	while (p && *p && n < max) {
+	while (p && *p) {
 		while (*p == ' ')
 			p++;
 		if (!*p)
 			break;
 		size_t l = strcspn(p, " ");
-		if (l > 255)
+		/* Said, never cut short in silence: a word cut is another word, and
+		 * one left out another program. */
+		if (n == max || l > 255) {
+			fprintf(stderr, "env: the program's words are cut at %s: %d "
+							"words of 255 bytes at most\n", p, max);
+			if (n == max)
+				break;
 			l = 255;
+		}
 		memcpy(store[n], p, l);
 		store[n][l] = '\0';
 		out[n]      = store[n];
@@ -1069,9 +1080,9 @@ static bool start_local(Env *e, const char *variant)
 	if (!strcmp(variant, "asan"))
 		envp[ne++] = env_lsan;
 	if (e->penv) {
-		static char pstore[16][256];
-		char       *pwords[16];
-		const int   pn = split_words(e->penv, pstore, pwords, 16);
+		static char pstore[WORDS_MAX][256];
+		char       *pwords[WORDS_MAX];
+		const int   pn = split_words(e->penv, pstore, pwords, WORDS_MAX);
 		for (int i = 0; i < pn && ne < 500; i++)
 			envp[ne++] = pwords[i];
 	}
@@ -1087,11 +1098,11 @@ static bool start_local(Env *e, const char *variant)
 	 * the KMS backend does, to keep keys off the console -- then finds the
 	 * machine's own held and has the round's hands alone. */
 	hold_begin_local(e);
-	static char awords[16][256];
-	char       *argv[18];
+	static char awords[WORDS_MAX][256];
+	char       *argv[WORDS_MAX + 2];
 	int         an = 0;
 	argv[an++]     = e->exe;
-	an += split_words(pargs_of(e), awords, argv + an, 16);
+	an += split_words(pargs_of(e), awords, argv + an, WORDS_MAX);
 	argv[an] = NULL;
 	prog_start(&e->prog, argv, envp, e->log_path);
 	prog_sockets(&e->prog);
@@ -1843,7 +1854,7 @@ static bool agent_start(Env *e, const char *variant)
 	static char er[128], eg[128];
 	/* The desk's, six of its own, sixteen of the sweep's and the end. A
 	 * name given twice is the later's, so the desk's come first. */
-	const char *envs[FORWARD_MAX + 28];
+	const char *envs[FORWARD_MAX + 28 + WORDS_MAX];
 	int         ne = forwarded(win ? FORWARD_WIN : FORWARD_MAC, envs,
 							   FORWARD_MAX);
 	const int   nf = ne;
@@ -1883,21 +1894,11 @@ static bool agent_start(Env *e, const char *variant)
 		snprintf(prog_there, sizeof prog_there, "%s", e->there);
 	}
 	if (e->penv) {
-		static char pstore[16][64];
-		const char *p = e->penv;
-		for (int i = 0; i < 16 && p && *p; i++) {
-			while (*p == ' ')
-				p++;
-			if (!*p)
-				break;
-			size_t l = strcspn(p, " ");
-			if (l > 63)
-				l = 63;
-			memcpy(pstore[i], p, l);
-			pstore[i][l] = '\0';
-			envs[ne++]   = pstore[i];
-			p += strcspn(p, " ");
-		}
+		static char pstore[WORDS_MAX][256];
+		char       *pw[WORDS_MAX];
+		const int   pn = split_words(e->penv, pstore, pw, WORDS_MAX);
+		for (int i = 0; i < pn; i++)
+			envs[ne++] = pw[i];
 		envs[ne] = NULL;
 	}
 	if (win) {

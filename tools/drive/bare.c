@@ -250,22 +250,31 @@ static void keyboard_read(const char *dest, Keyboard *kb);
  * turned into the `'\''` a single-quoted string takes. */
 static void shq(char *out, size_t n, const char *s)
 {
+	/* Whole or not at all: a word cut short, its quote left open, would run
+	 * as some other command. An empty word in its place fails where it is
+	 * used, and is said. */
+	size_t need = 3;
+	for (const char *p = s; *p; p++)
+		need += *p == '\'' ? 4 : 1;
+	if (need > n) {
+		fprintf(stderr, "bare: a word of %zu bytes is over the %zu its "
+						"buffer holds, and is left empty\n",
+				strlen(s), n);
+		snprintf(out, n, "''");
+		return;
+	}
 	size_t at = 0;
-	if (at + 1 < n)
-		out[at++] = '\'';
-	for (; *s && at + 1 < n; s++) {
+	out[at++] = '\'';
+	for (; *s; s++) {
 		if (*s == '\'') {
-			if (at + 4 >= n)
-				break;
 			memcpy(out + at, "'\\''", 4);
 			at += 4;
 		} else {
 			out[at++] = *s;
 		}
 	}
-	if (at + 1 < n)
-		out[at++] = '\'';
-	out[at] = '\0';
+	out[at++] = '\'';
+	out[at]   = '\0';
 }
 
 /* sway stopped, as root, `%s` the staging directory quoted: sway first, and
@@ -333,13 +342,22 @@ static void tsan_supp_joined(const char *root, char *path, size_t n)
 static bool ssh_capture(const char *dest, const char *script, Str *out,
 						int *rc)
 {
-	char quoted[8192];
-	shq(quoted, sizeof quoted, script);
-	char cmd[9000];
-	snprintf(cmd, sizeof cmd,
-			 "ssh -o BatchMode=yes -o ConnectTimeout=5 %.500s %s", dest,
-			 quoted);
-	return sh_run(cmd, out, rc);
+	/* The script whole, however long, and ssh's stdin closed: it is the
+	 * harness's own otherwise, and ssh would read from it. */
+	const size_t qn = 4 * strlen(script) + 3;
+	char        *quoted = malloc(qn);
+	char         qdest[1100];
+	if (!quoted)
+		return false;
+	shq(quoted, qn, script);
+	shq(qdest, sizeof qdest, dest);
+	Str cmd = { 0 };
+	str_addf(&cmd, "ssh -n -o BatchMode=yes -o ConnectTimeout=5 %s ", qdest);
+	str_adds(&cmd, quoted);
+	free(quoted);
+	const bool ran = sh_run(cmd.p, out, rc);
+	str_free(&cmd);
+	return ran;
 }
 
 /* The same, a script read from a local file on standard input -- the GPU
@@ -348,20 +366,29 @@ static bool ssh_capture(const char *dest, const char *script, Str *out,
 static bool ssh_stream(const char *dest, const char *script, int timeout_s,
 					   const char *stdin_path, Str *out, int *rc)
 {
-	char quoted[8192], tmo[32] = "", in[1100] = "";
-	shq(quoted, sizeof quoted, script);
-	if (timeout_s > 0)
-		snprintf(tmo, sizeof tmo, "timeout %d ", timeout_s);
+	const size_t qn = 4 * strlen(script) + 3;
+	char        *quoted = malloc(qn);
+	char         qdest[1100], in[1100] = "";
+	if (!quoted)
+		return false;
+	shq(quoted, qn, script);
+	shq(qdest, sizeof qdest, dest);
 	if (stdin_path) {
 		char q[1024];
 		shq(q, sizeof q, stdin_path);
 		snprintf(in, sizeof in, " < %s", q);
 	}
-	char cmd[9900];
-	snprintf(cmd, sizeof cmd,
-			 "%sssh -o BatchMode=yes -o ConnectTimeout=5 %.500s %s%s", tmo,
-			 dest, quoted, in);
-	return sh_run(cmd, out, rc);
+	Str cmd = { 0 };
+	if (timeout_s > 0)
+		str_addf(&cmd, "timeout %d ", timeout_s);
+	str_addf(&cmd, "ssh %s-o BatchMode=yes -o ConnectTimeout=5 %s ",
+			 stdin_path ? "" : "-n ", qdest);
+	str_adds(&cmd, quoted);
+	str_adds(&cmd, in);
+	free(quoted);
+	const bool ran = sh_run(cmd.p, out, rc);
+	str_free(&cmd);
+	return ran;
 }
 
 /* What system a machine runs, as the stage names the tree it takes: the

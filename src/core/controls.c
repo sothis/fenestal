@@ -166,6 +166,8 @@ static const char *ctl_aspect(int w, int h)
  * widest row, up to CTL_GPU_ROW_MAX bytes. */
 #define CTL_GPU_WIDEST "GPU 8"
 #define CTL_GPU_ROW_MAX 112
+_Static_assert(sizeof ((CtlInfo *)0)->label >= CTL_GPU_ROW_MAX,
+			   "a GPU row is cut in ctl_describe()");
 /* The longest a row's GPU name is drawn: "NVIDIA GeForce GTX 1050 Ti on
  * nouveau" is 37; with the number, the words and the figure, the row is
  * then within CTL_GPU_ROW_MAX whatever an int prints. */

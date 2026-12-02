@@ -196,8 +196,7 @@ wants a run on a machine, or is a choice.
   that does not fit still samples; and glyphs and shapes outside the window take
   a slot.
 - **Core: the titlebar's lists and locks:** a list longer than the window draws
-  rows that cannot be reached; `CtlInfo::label` cuts a GPU row at 63 bytes, the
-  figure a round reads; `FNL_GPU_RANK=calibrate` does not aim again at a
+  rows that cannot be reached; `FNL_GPU_RANK=calibrate` does not aim again at a
   display already measured; and `app_rank_tick()` and `ctl_draw()` take
   `App::lock` three and four times a turn with nothing owed.
 - **X11: the present ordinals start again at 1 with each swapchain**, and
@@ -349,14 +348,13 @@ do not make yet.
   kill of the testbed before the question whether somebody is at the machine;
   and `g_timeout_s = 15`, set in `stress.c` for a laptop's bridge, triples what
   goes through `patience()` in every environment's round, this desk's with them.
-- **The harness's ssh has no bound, no `-n` and no shared connection**
-  (`ssh_capture()` in `bare.c`, `remote_gone()`, `remote_log()`): it wants a 60
-  s timeout, a closed stdin and a control master. A remote command that hangs
-  hangs the harness; ssh reads the harness's own stdin; and every poll of
-  `bare_up()` and `bare_weston()` is a connection. ssh's own 255 reads as "the
-  program is gone", with the local log truncated by then. `shq()` cuts at its
-  caller's buffer, 8 KiB in `ssh_capture()`, with nothing said, and `dest` and
-  the account's name go unquoted into shells.
+- **The harness's ssh has no bound and no shared connection** (`bare.c`'s,
+  `remote_gone()`, `remote_log()`), and `env.c`'s has no `-n`: it wants a 60 s
+  timeout, a closed stdin and a control master. A remote command that hangs
+  hangs the harness; `env.c`'s ssh reads the harness's own stdin; and every poll
+  of `bare_up()` and `bare_weston()` is a connection. ssh's own 255 reads as
+  "the program is gone", with the local log truncated by then. `env.c`'s ssh
+  lines put `dest` and the account's name unquoted into shells.
 - **As root on a bare machine:** FreeBSD's Xorg pidfile is killed by
   number, and the file outlives a reboot (`pkill -L -F`, or the `pkill -x`
   beside it alone; sway's is checked to be a daemon(8) first); a debug file
@@ -402,17 +400,12 @@ do not make yet.
 
 ### The sweeps, the reports and the probes
 
-- **`bench` keeps each run twice.** `benchc.c` starts the testbed with no
-  `--bench-out`, so the testbed's own copy lands in the state directory's
-  `bench/` beside the one benchc writes, and `bench_report` reads the run as n
-  = 2 with a deviation of nothing; its kept file is named by the second, so
-  `--bench-repeats` overwrites all but the last; it writes no ledger line
-  and checks no record, which `bench_sweep.c` does. `bench_sweep.c` hands this
-  desk's output path to every machine, where a bare one grows a stray tree and
-  the Mac cannot write; and a program's words are cut with nothing said, on this
-  desk to sixteen of 255 bytes (`env.c`'s `split_words()`), the sweep's own four
-  among them, and on a Windows machine to 897 bytes in all (`agent_run()`),
-  where a sweep's environment words are cut at 63.
+- **`bench` writes no ledger line and checks no record**, which `bench_sweep.c`
+  does. `bench_sweep.c` hands this desk's output path to every machine, where a
+  bare one grows a stray tree and the Mac cannot write; and a program's words
+  are cut with nothing said, on a Windows machine to 897 bytes in all
+  (`agent_run()`), where a sweep's environment words are cut at 63; elsewhere
+  past 64 words or 255 bytes, which is said.
 - **`pacers.c` reads the library's display-window rate**, which `pace.c` says is
   not the rate of a window resting between sizes, where its header says what it
   presented a second (the `process` tool's frames over the span); `--settle` is

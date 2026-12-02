@@ -3352,7 +3352,10 @@ typedef struct {
 	int x, y, w, h;
 	bool enabled;
 	int on;
-	char label[64]; /* a row of a drop-down, or the spin box's number */
+	/* A row of a drop-down, or the spin box's number: an output's name or a
+	 * GPU's row whole, as a round reads its figure there (controls.c asserts
+	 * the room). */
+	char label[OUTPUT_NAME_MAX];
 } CtlInfo;
 int ctl_describe(const App *a, int win_w, CtlInfo *out, int max);
 /* Which row of the open drop-down is at a point *anywhere in the window*, or

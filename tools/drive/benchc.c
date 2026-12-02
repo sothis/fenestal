@@ -10,9 +10,9 @@
  *
  * The testbed's own benchmark mode does the measuring (DESIGN *Benchmarking*);
  * this starts it with --bench-emit, so each record arrives on stderr between
- * the two marker lines, keeps the program's log in build/drive/ and writes
- * each record where the reports look for them. Arguments after `--`
- * go to the program as they are.
+ * the two marker lines and is counted, keeps the program's log in
+ * build/drive/, and has the program write each record where the reports look
+ * for them. Arguments after `--` go to the program as they are.
  *
  * Where bench_sweep.c drives every environment in turn, this is the one it is
  * run in: the cell, as pace and round are their own.
@@ -50,40 +50,10 @@ static void out_dir(char *path, size_t n, const char *given)
 		snprintf(path, n, ".");
 }
 
-/* One record, written where the reports read them: the name says when it was
- * taken, where, and what it was called. */
-static int write_record(const char *dir, const char *label, const char *json,
-						size_t n)
-{
-	char stamp[32];
-	time_t t = time(NULL);
-	struct tm tmv;
-#if defined(_WIN32)
-	gmtime_s(&tmv, &t);
-#else
-	gmtime_r(&t, &tmv);
-#endif
-	strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", &tmv);
-	char path[1024];
-	snprintf(path, sizeof path, "%.800s/bench-%s-%s.json", dir, stamp,
-			 *label ? label : "run");
-	FILE *f = fopen(path, "w");
-	if (!f) {
-		fprintf(stderr, "bench: cannot write %s: %s\n", path,
-				strerror(errno));
-		return -1;
-	}
-	fwrite(json, 1, n, f);
-	fputc('\n', f);
-	fclose(f);
-	printf("record: %s\n", path);
-	return 0;
-}
-
-/* The records of a log, written out: each one is the JSON between the two
- * markers, which the program wrote whole. */
-static int records_from(const char *log_path, const char *dir,
-						const char *label)
+/* The records the program emitted into its log: each one is the JSON between
+ * the two markers. The program writes each to the directory itself, named by
+ * its own id, so a run is one file and a repeat is not written over. */
+static int records_from(const char *log_path)
 {
 	FILE *f = fopen(log_path, "r");
 	if (!f) {
@@ -103,8 +73,7 @@ static int records_from(const char *log_path, const char *dir,
 			continue;
 		}
 		if (!strncmp(line, END, strlen(END))) {
-			if (in && cur.n && write_record(dir, label, cur.p ? cur.p : "",
-										   cur.n) == 0)
+			if (in && cur.n)
 				n++;
 			in = false;
 			continue;
@@ -178,6 +147,15 @@ int main(int argc, char **argv)
 	char sec_val[64];
 	snprintf(sec_val, sizeof sec_val, "--bench-measure-s=%.20s", seconds);
 
+	/* Where the program writes its record, and its name: its own file is the
+	 * one kept. After these, a word passed through still has the last say. */
+	char dir[512];
+	out_dir(dir, sizeof dir, out);
+	pf_mkdir_p(dir);
+	char out_w[600], label_w[300];
+	snprintf(out_w, sizeof out_w, "--bench-out=%s", dir);
+	snprintf(label_w, sizeof label_w, "--bench-label=%.200s", label);
+
 	char *argv_prog[48];
 	int   an = 0;
 	argv_prog[an++] = exe;
@@ -185,6 +163,9 @@ int main(int argc, char **argv)
 	argv_prog[an++] = quit_w;
 	argv_prog[an++] = emit_w;
 	argv_prog[an++] = sec_val;
+	argv_prog[an++] = out_w;
+	if (*label)
+		argv_prog[an++] = label_w;
 	for (int i = 0; i < np; i++)
 		argv_prog[an++] = passthru[i];
 	argv_prog[an] = NULL;
@@ -205,10 +186,6 @@ int main(int argc, char **argv)
 	envp[ne++] = env_backend;
 	envp[ne]   = NULL;
 
-	char dir[512];
-	out_dir(dir, sizeof dir, out);
-	pf_mkdir_p(dir);
-
 	char log_path[512];
 	snprintf(log_path, sizeof log_path, "build/drive/bench-%s-%s.log", backend,
 			 variant);
@@ -222,7 +199,7 @@ int main(int argc, char **argv)
 	pr.ended = true;
 
 	lines_read(&pr);
-	const int wrote = records_from(log_path, dir, label);
+	const int wrote = records_from(log_path);
 	if (!wrote) {
 		printf("no record: the program said none (rc %d)\n", pr.rc);
 		return 1;
