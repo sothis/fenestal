@@ -16,7 +16,8 @@
  * A row is a rate: the sizes a second the program asks for, `draw` one frame
  * every turn with none asked, and 0 the floor every other row is read
  * against. The figures are the window's own over the measured stretch: what
- * it presented a second, and the share of one core it took.
+ * it presented a second (the process tool's frames over the span), and the
+ * share of one core it took.
  *
  * Where pace_sweep.c sweeps the whole matrix -- every environment, this
  * desk's and the laptops' -- this measures the one it is run in, which is
@@ -127,15 +128,21 @@ static bool cell(const char *variant, const char *backend, const char *rate,
 	argv[an++] = exe;
 	argv[an++] = pace_w;
 	/* The program drives for its own seconds, which must outlast the
-	 * window measured here: it is stopped, not waited for. */
-	char run_for[32];
-	snprintf(run_for, sizeof run_for, "%.0f",
+	 * window measured here: it is stopped once that is read, not waited
+	 * for. Its settle is the same as this one's, so it holds its sizes back
+	 * as long as this waits before measuring. */
+	char run_for[32], settle_w[32];
+	snprintf(run_for, sizeof run_for, "%g",
 			 seconds_of(settle, 4.0) + seconds_of(seconds, 12.0) + 10.0);
+	snprintf(settle_w, sizeof settle_w, "%g", seconds_of(settle, 4.0));
+	static char settle_o[] = "--settle";
 	/* --draw's row is named "draw" and asks for no sizes: the word is the
 	 * table's, and the program reads its first argument as a number. */
 	static char zero_w[] = "0";
 	argv[an++] = draw ? zero_w : (char *)rate;
 	argv[an++] = run_for;
+	argv[an++] = settle_o;
+	argv[an++] = settle_w;
 	/* --frame-times is always on in this mode, and naming it is an unknown
 	 * option there. */
 	if (draw) {
@@ -196,34 +203,29 @@ static bool cell(const char *variant, const char *backend, const char *rate,
 	 * between two asks, so the first is taken where the stretch starts. */
 	const double settle_s = seconds_of(settle, 4.0);
 	sleep_s(settle_s + 1.0);
-	mcp_call(&p, "process", "{}");          /* the clock starts here */
-	mcp_call(&p, "state", "{\"live\":true}");
-	const double t0 = now_s();
+	/* The frames presented over the stretch, from the process tool's count:
+	 * the state's fps is the display window's, which pace.c says is not the
+	 * rate of a window resting between sizes. Each reply is read before the
+	 * next call: both answer into the port's one buffer. */
+	const double f0 = num(mcp_call(&p, "process", "{}"), "frames", -1);
+	const double t0 = now_s();               /* the clock starts here */
 	sleep_s(seconds_of(seconds, 12.0));
-	const double span = now_s() - t0;
-	/* Each reply is read before the next call: both answer into the port's
-	 * one buffer. */
 	const char  *proc = mcp_call(&p, "process", "{}");
+	const double span = now_s() - t0;
 	const double cpu  = num(proc, "cpu_pm", -1) / 10.0;
-	const char  *st   = mcp_call(&p, "state", "{\"live\":true}");
-	const double fps  = num(st, "fps", -1);
+	const double f1   = num(proc, "frames", -1);
+	const double fps  = f0 >= 0 && f1 >= f0 && span > 0 ? (f1 - f0) / span
+														: -1;
 	printf("%-8s %8.1f fps %6.1f %%\n", rate, fps, cpu);
 	fflush(stdout);
-	(void)span;
 
 	port_close(&p);
 	str_free(&p.text);
 	str_free(&p.image);
 	str_free(&p.buf);
-	/* The program ends itself when its seconds are up; give it that. */
-	const double end = now_s() + 10.0;
-	while (now_s() < end && !pr.ended) {
-		if (pf_proc_ended(pr.pid, NULL))
-			pr.ended = true;
-		else
-			sleep_s(0.05);
-	}
-	if (!pr.ended) {
+	/* Measured: the program is ended now rather than left the ten seconds
+	 * its own run was given past the stretch. */
+	if (!pf_proc_ended(pr.pid, NULL)) {
 		pf_proc_end(pr.pid);
 		pf_proc_wait(pr.pid);
 	}

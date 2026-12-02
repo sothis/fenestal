@@ -287,6 +287,17 @@ static void shq(char *out, size_t n, const char *s)
  * that seatd goes last, by the arguments seatd-launch gives it and no other
  * seatd has. The pidfile outlives a reboot, so the pid is signalled only
  * while it is still a daemon(8). */
+/* Xorg stopped, as root, on FreeBSD, `%s` the staging directory quoted: the
+ * server's pid daemon(8) wrote (-p), only while that is still the server --
+ * the pidfile outlives a reboot, and its number is another process's by then
+ * -- and any server left after it. */
+#define XORG_STOP                                                          \
+	"p=$(cat %s/xorg.pid 2>/dev/null); "                                   \
+	"if [ -n \"$p\" ] && "                                                 \
+	"[ \"$(ps -o comm= -p $p 2>/dev/null)\" = Xorg ]; then "               \
+	"kill $p 2>/dev/null; fi; "                                            \
+	"pkill -x Xorg 2>/dev/null; "
+
 #define SWAY_STOP                                                          \
 	"pkill -x sway 2>/dev/null; "                                          \
 	"sp=$(cat %s/sway-super.pid 2>/dev/null); "                            \
@@ -1462,9 +1473,7 @@ bool bare_down(const char *name)
 		 * sway first, since seatd-launch ends the seatd it made when its
 		 * command exits. */
 		snprintf(script, sizeof script,
-				 "p=$(cat %s/xorg.pid 2>/dev/null); "
-				 "[ -n \"$p\" ] && kill $p 2>/dev/null; "
-				 "pkill -x Xorg 2>/dev/null; " SWAY_STOP,
+				 XORG_STOP SWAY_STOP,
 				 q, q);
 		Str o = { 0 };
 		int r = -1;
@@ -1755,8 +1764,7 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 	 * wrote, and any sway. */
 	char stop[2600];
 	snprintf(stop, sizeof stop,
-			 "p=$(cat %s/xorg.pid 2>/dev/null); [ -n \"$p\" ] && kill $p; "
-			 "pkill -x Xorg 2>/dev/null; true",
+			 XORG_STOP "true",
 			 qthere);
 	Str o = { 0 };
 	int r = -1;

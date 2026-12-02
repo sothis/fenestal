@@ -9,6 +9,7 @@
  *   portal --probe               what this session's portals offer
  *   portal --status              whether the two grants are held
  *   portal --consent             the dialogs, once, remembered as tokens
+ *   portal --forget              the tokens taken away: the next asks again
  *   portal --serve               one session held open, commands on stdin
  *   portal --move <dx> <dy>      a relative motion through the compositor
  *   portal --key <evdev> <0|1>   a key by its evdev code, pressed or released
@@ -32,6 +33,7 @@
  * its path, which is why no AddMatch is owed: the bus delivers it and this
  * reads the socket it is on.
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -997,6 +999,28 @@ static int do_record(double seconds, const char *dest)
 	return 0;
 }
 
+/* The tokens this tool keeps, taken away: a desktop's grant ends with them,
+ * and the next --consent or capture asks again. One that is not there is no
+ * error. */
+static int do_forget(void)
+{
+	static const char *const FILES[] = { "portal-token.json",
+										 "screencast-token.json" };
+	int bad = 0;
+	for (size_t i = 0; i < sizeof FILES / sizeof FILES[0]; i++) {
+		char path[512];
+		state_path(path, sizeof path, FILES[i]);
+		if (remove(path) == 0)
+			printf("forgot %s\n", path);
+		else if (errno != ENOENT) {
+			fprintf(stderr, "portal: could not remove %s: %s\n", path,
+					strerror(errno));
+			bad = 1;
+		}
+	}
+	return bad;
+}
+
 int main(int argc, char **argv)
 {
 	/* A bus that has gone closes its end under a write; a round that says
@@ -1008,6 +1032,8 @@ int main(int argc, char **argv)
 		return do_status();
 	if (argc > 1 && !strcmp(argv[1], "--consent"))
 		return do_consent();
+	if (argc > 1 && !strcmp(argv[1], "--forget"))
+		return do_forget();
 	if (argc > 1 && !strcmp(argv[1], "--serve"))
 		return do_serve();
 	if (argc > 2 && !strcmp(argv[1], "--screenshot"))
@@ -1036,7 +1062,7 @@ int main(int argc, char **argv)
 	}
 usage:
 	fprintf(stderr,
-			"portal: --probe | --status | --consent | --serve | "
+			"portal: --probe | --status | --consent | --forget | --serve | "
 			"--move <dx> <dy> | --key <evdev> <0|1> | "
 			"--button <code> <0|1> | --screenshot <file> | "
 			"--record <s> <file>\n");

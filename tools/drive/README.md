@@ -885,6 +885,7 @@ there**:
 ```sh
 build/linux/release/portal --consent   # once per machine
 build/linux/release/portal --status    # held, and where
+build/linux/release/portal --forget    # both tokens gone; the next asks again
 ```
 
 It goes in `$XDG_STATE_HOME/fenestal/portal-token.json`, defaulting to

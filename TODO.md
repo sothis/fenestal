@@ -339,16 +339,13 @@ do not make yet.
   control master. A remote command that hangs hangs the harness; and every poll
   of `bare_up()` and `bare_weston()` is a connection. ssh's own 255 reads as
   "the program is gone", with the local log truncated by then.
-- **As root on a bare machine:** FreeBSD's Xorg pidfile is killed by
-  number, and the file outlives a reboot (`pkill -L -F`, or the `pkill -x`
-  beside it alone; sway's is checked to be a daemon(8) first); a debug file
-  is moved across filesystems into `/usr/lib/debug`, and one cut off is taken
-  for present from then on; and `bare_setup()` has no FreeBSD branch though
-  that system's status says to run it.
-- **The portal tool, and `x11q.c`:** no option forgets the token; `--record` is
-  a second copy of `screencast.c`'s, started by `system()` whose result says
-  nothing and stopped by a `pkill -f` on a pattern another recording matches;
-  and `x11q.c` interns an atom per property read.
+- **As root on a bare machine:** a debug file is moved across filesystems into
+  `/usr/lib/debug`, and one cut off is taken for present from then on; and
+  `bare_setup()` has no FreeBSD branch though that system's status says to run
+  it.
+- **The portal tool's `--record` is a second copy of `screencast.c`'s**, started
+  by `system()` whose result says nothing and stopped by a `pkill -f` on a
+  pattern another recording matches.
 - **A round on another machine is pinned to no monitor.** `env.c` reads
   `FNL_DRIVE_OUTPUT`, this desktop's, alone; `FNL_DRIVE_BARE_OUTPUT` is read by
   `pace_sweep.c`'s ledger line and moves no window.
@@ -388,13 +385,8 @@ do not make yet.
   are cut with nothing said, on a Windows machine to 897 bytes in all
   (`agent_run()`), where a sweep's environment words are cut at 63; elsewhere
   past 64 words or 255 bytes, which is said.
-- **`pacers.c` reads the library's display-window rate**, which `pace.c` says is
-  not the rate of a window resting between sizes, where its header says what it
-  presented a second (the `process` tool's frames over the span); `--settle` is
-  slept but not passed; and every cell waits ten idle seconds for a program it
-  then kills. `pace_sweep.c`'s ledger lines have the driver and the device only
-  where a cell was measured, so a skipped `:nouveau` column is the bare
-  environment's.
+- **`pace_sweep.c`'s ledger lines have the driver and the device only where a
+  cell was measured**, so a skipped `:nouveau` column is the bare environment's.
 - **`bench_report.c` stops at 4096 records and 1024 series**, the newest dropped
   first and said on stderr (965 are kept after five weeks), holds 1.5 GB of rows
   for `--csv`, labels a tail's marks by position so an unknown minimum shifts

@@ -16,10 +16,18 @@
 
 #include "x11q.h"
 
+/* The atoms asked for, kept: each property read names one, and a round reads
+ * the same few hundreds of times, each a round trip to the server. */
+#define X11Q_ATOMS 32
 struct X11q {
 	xcb_connection_t *c;
 	xcb_screen_t     *screen;
 	xcb_window_t      root;
+	struct {
+		char       name[48];
+		xcb_atom_t atom;
+	} atoms[X11Q_ATOMS];
+	int natoms;
 };
 
 /* A clock that does not step: every wait here is short, and time()'s second
@@ -41,12 +49,23 @@ static void rest(double s)
 
 static xcb_atom_t atom(X11q *x, const char *name)
 {
+	for (int i = 0; i < x->natoms; i++)
+		if (!strcmp(x->atoms[i].name, name))
+			return x->atoms[i].atom;
 	const xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(
 		x->c, xcb_intern_atom(x->c, 0, (uint16_t)strlen(name), name), NULL);
 	if (!r)
 		return XCB_ATOM_NONE;
 	const xcb_atom_t a = r->atom;
 	free((void *)r);
+	/* An atom lives as long as the server, so one kept is never stale; a
+	 * name too long for the slot is asked each time. */
+	if (a != XCB_ATOM_NONE && x->natoms < X11Q_ATOMS &&
+		strlen(name) < sizeof x->atoms[0].name) {
+		snprintf(x->atoms[x->natoms].name, sizeof x->atoms[0].name, "%s",
+				 name);
+		x->atoms[x->natoms++].atom = a;
+	}
 	return a;
 }
 
