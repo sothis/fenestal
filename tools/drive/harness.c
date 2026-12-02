@@ -11,7 +11,7 @@
 
 #include "harness.h"
 
-int   g_checks, g_failed;
+int   g_checks, g_failed, g_na;
 Str   g_fails;
 Port *g_port;
 int   g_patience = 1;
@@ -31,9 +31,21 @@ bool check(const char *what, bool ok, const char *info)
 	return ok;
 }
 
+void na(const char *what, const char *why)
+{
+	g_na++;
+	if (!g_quiet)
+		printf("%-58s n/a   %s\n", what, why && *why ? why : "");
+	fflush(stdout);
+}
+
 void check_report(void)
 {
-	printf("\n%d checks, %d failed\n", g_checks, g_failed);
+	if (g_na)
+		printf("\n%d checks, %d failed, %d not applicable here\n", g_checks,
+			   g_failed, g_na);
+	else
+		printf("\n%d checks, %d failed\n", g_checks, g_failed);
 	if (g_failed)
 		printf("%s", g_fails.p ? g_fails.p : "");
 }

@@ -926,8 +926,8 @@ static void known_layout(Env *e)
 		dead = NULL;
 		nd   = 0;
 	} else {
-		check("the machine's layout types what its keys say", true,
-			  "no table for the layout it has");
+		na("the machine's layout types what its keys say",
+		   "no table for the layout it has");
 		return;
 	}
 	char label[160];
@@ -970,8 +970,8 @@ static void known_layout(Env *e)
 		snprintf(info, sizeof info, "%d sequences", nk);
 	check(title, wrong == 0, info);
 	if (!nd) {
-		check("and its dead keys compose", true,
-			  "the layout has no dead keys");
+		na("and its dead keys compose",
+		   "the layout has no dead keys");
 		return;
 	}
 	at    = 0;
@@ -1218,7 +1218,7 @@ static void section_text(Env *e)
 		unsigned save_lo = 0, save_hi = 0;
 		const bool had = env_keysyms(e, 97, &save_lo, &save_hi);
 		if (!env_set_keysyms(e, 97, 0xFE51, 0xFE57) || !had) {
-			check("a dead key types nothing and is reported as held", true,
+			check("a dead key types nothing and is reported as held", false,
 				  "the keymap would not take a spare key");
 		} else {
 			char comp[128] = "";
@@ -1287,13 +1287,13 @@ static void section_text(Env *e)
 		int  plain_n = typed_since(e, m, got, 8);
 		bool ready   = plain_n > 0 && env_layout_get(e, was, sizeof was);
 		if (!ready) {
-			check("a layout switched under the window is typed through",
-				  true, "the desk's layout has a dead key there already");
+			na("a layout switched under the window is typed through",
+			   "the desk's layout has a dead key there already");
 			env_tap(e, "Space");
 		} else if (!env_layout_load(e, dead_layout, hkl, sizeof hkl, &had) ||
 				   !env_layout_switch(e, hkl)) {
 			check("a layout switched under the window is typed through",
-				  true, "the layout would not be loaded");
+				  false, "the layout would not be loaded or switched");
 			ready = false;
 		}
 		if (ready) {
@@ -1372,7 +1372,7 @@ static void section_text(Env *e)
 		char why[200];
 		char *was = NULL;
 		if (desk_layout_missing(why, sizeof why)) {
-			check("a dead key from the desk's own layout", true, why);
+			na("a dead key from the desk's own layout", why);
 		} else {
 			m = env_mark(e);
 			env_tap(e, "Equal");
@@ -1381,12 +1381,12 @@ static void section_text(Env *e)
 			const unsigned plain_cp = plain_n ? got[0] : 0;
 			if (!plain_n) {
 				env_tap(e, "Space");
-				check("a dead key from the desk's own layout", true,
-					  "the desk's layout has a dead key there already");
+				na("a dead key from the desk's own layout",
+				   "the desk's layout has a dead key there already");
 			} else if (!gsettings_get(&was) ||
 					   !gsettings_set(DESK_DEAD_LAYOUT)) {
 				free(was);
-				check("a dead key from the desk's own layout", true,
+				check("a dead key from the desk's own layout", false,
 					  "the desk's layouts could not be switched, so they "
 					  "are left as they are");
 			} else {
@@ -1486,10 +1486,10 @@ static void section_text(Env *e)
 		if (!compose_events(e, m)) {
 			env_tap(e, "Escape");
 			env_quiet(e, PAUSE, 2.0);
-			check("the input method composes a character", true,
-				  UNBOUND()[0] ? "FNL_NO_INPUT_METHOD left it unbound"
-							   : "no input method answered Ctrl+Shift+U on "
-								 "this desktop");
+			na("the input method composes a character",
+			   UNBOUND()[0] ? "FNL_NO_INPUT_METHOD left it unbound"
+							: "no input method answered Ctrl+Shift+U on "
+							  "this desktop");
 		} else {
 			env_tap(e, "E");
 			env_tap(e, "9");
@@ -1552,10 +1552,10 @@ static void section_text(Env *e)
 		}
 		str_free(&lg);
 		if (!second_group) {
-			check("a group key switches the layout", true,
-				  "the program was given no second group: the console's "
-				  "layout has more than one, or is us");
-			check("and switches it back", true, "the same");
+			na("a group key switches the layout",
+			   "the program was given no second group: the console's "
+			   "layout has more than one, or is us");
+			na("and switches it back", "the same");
 		} else {
 			unsigned one[4];
 			m = env_mark(e);
@@ -1793,13 +1793,13 @@ static void hotplug(Env *e, const char *home, const char *other,
 	long lg = log_len(e);
 	if (!env_force_output_heard(e, home, "off", 1.5)) {
 		env_force_output(e, home, "detect");
-		check("an unplugged output sends the window to another", true,
-			  "a forced unplug sends no hotplug uevent on this machine's "
-			  "kernel, so nothing tells the program");
-		check("and plugged back it is listed again, as the one it was", true,
-			  "the same");
-		check("without the window moving", true, "the same");
-		check("the other unplugged, it comes home", true, "the same");
+		na("an unplugged output sends the window to another",
+		   "a forced unplug sends no hotplug uevent on this machine's "
+		   "kernel, so nothing tells the program");
+		na("and plugged back it is listed again, as the one it was",
+		   "the same");
+		na("without the window moving", "the same");
+		na("the other unplugged, it comes home", "the same");
 		return;
 	}
 	const bool moved = moved_to(e, other);
@@ -1816,7 +1816,7 @@ static void hotplug(Env *e, const char *home, const char *other,
 	check("and plugged back it is listed again, as the one it was", back, "");
 	check("without the window moving", output_named(e, other), "");
 	if (!env_force_output(e, other, "off")) {
-		check("the other unplugged, it comes home", true,
+		check("the other unplugged, it comes home", false,
 			  "the connector could not be forced");
 		(void)env_force_output(e, home, "detect");
 		return;
@@ -1906,7 +1906,7 @@ static void section_modes(Env *e)
 	double area0w = s.content_w, area0h = s.content_h;
 
 	if (modes < 2) {
-		check("a display mode picked from the titlebar", true, "one mode");
+		na("a display mode picked from the titlebar", "one mode");
 	} else {
 		long before = log_len(e);
 		if (pick_row(e, "size", 1) < 0) {
@@ -1946,8 +1946,8 @@ static void section_modes(Env *e)
 	}
 
 	if (!*others || !strcmp(others, "none")) {
-		check("the window moved to another output", true,
-			  "one output connected");
+		na("the window moved to another output",
+		   "one output connected");
 		return;
 	}
 	/* The rows are the card's order, which the line does not give: the row
@@ -2015,8 +2015,8 @@ static void section_modes(Env *e)
 	if (env_has(e, CAP_FORCED_HOTPLUG))
 		hotplug(e, home, other, area0w, area0h);
 	else
-		check("the window leaves an output unplugged", true,
-			  "nothing here can unplug one");
+		na("the window leaves an output unplugged",
+		   "nothing here can unplug one");
 }
 
 
@@ -2151,7 +2151,7 @@ static void section_drawn(Env *e)
 		return;
 	section("the drawn pointer");
 	if (!g_capture) {
-		check("the pointer is drawn where it is", true, "--capture is off");
+		na("the pointer is drawn where it is", "--capture is off");
 		return;
 	}
 	g_port = env_port(e);
@@ -2202,8 +2202,8 @@ static void section_drawn(Env *e)
 		/* A machine whose mouse device the backend did not take is no
 		 * answer about the drawing: a skip with the reason, as a place
 		 * that cannot do a thing is. */
-		check("the pointer is drawn where it is", true,
-			  moved ? "no composited capture"
+		check("the pointer is drawn where it is", false,
+			  moved ? "the capture came to nothing"
 					: "the pointer does not follow the hand");
 		return;
 	}

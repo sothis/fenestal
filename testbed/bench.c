@@ -1138,7 +1138,11 @@ static bool run_once(const FnlInitDesc *base, const FnlCallbacks *scene,
 		invalid("no sample was taken");
 	if (atomic_load(&R.calibrated_late))
 		invalid("the GPU ranking was measured during the run");
-	r->status = !finished ? "aborted" : r->invalid[0] ? "invalid" : "complete";
+	/* A frame loop that ended in an error is a run that failed, with its
+	 * reason, and not one that was stopped. */
+	r->status = !finished && run_rc >= 0 ? "aborted"
+				: r->invalid[0]          ? "invalid"
+										 : "complete";
 	if (atomic_load(&R.calibrated))
 		note("the GPU ranking was measured first, before the settle");
 	if (r->inputs == 0)

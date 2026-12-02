@@ -15,7 +15,7 @@
 
 #include "mcp_client.h"
 
-extern int  g_checks, g_failed;
+extern int  g_checks, g_failed, g_na;
 extern Str  g_fails;
 extern Port *g_port;
 /* A checker tree answers several times as slowly as a release one. */
@@ -23,6 +23,8 @@ extern int  g_patience;
 
 /* One check; false is a failure, printed at once and counted. */
 bool check(const char *what, bool ok, const char *info);
+/* A check this place cannot ask, and why: counted apart, never as a pass. */
+void na(const char *what, const char *why);
 void section(const char *name);
 /* Print the total and the failures, as a round ends with them. */
 void check_report(void);

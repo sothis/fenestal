@@ -217,15 +217,14 @@ wants a run on a machine, or is a choice.
 - **The demos' Direct3D 12 scenes pass 21 root constants** (84 bytes) for
   a block HLSL pads to 96 (`texture2`, `motion2`), where the testbed's is
   padded to 80 on purpose; whether the debug layer objects is not known.
-- **The testbed:** the status line names a refused MLAA or TAAU as if it were
-  in force; and in `bench.c` a frame-loop error is `aborted`, so `run_once()`'s
-  invalid reason never decides.
+- **The testbed's status line names a refused MLAA or TAAU as if it were in
+  force**: `fnl_antialias()` returns the mode asked for (`App::want_aa`), where
+  its header says a renderer that cannot draw TAAU leaves it at `FNL_AA_NONE`,
+  so the program has nothing to read the refusal from. Which of the two is to
+  change is the API's question.
 
 ### The build and its tools
 
-- **verifyfont does not ask whether the size's own face has the glyph**, so a
-  code point the sans face lacks bakes as its `.notdef` with every check passing
-  (none does today but U+FFFD, which is meant to).
 - **A consumer's build builds the harness.** Below the top level only
   `fenestal_testbed`, `fenestal_dev`, `fenestal_mcp` and the snippets leave ALL:
   `round`, `pace`, `bench`, `status`, `power` and the rest of `tools/drive`, the
@@ -251,15 +250,9 @@ do not make yet.
 
 ### The rounds' checks and verdicts
 
-- **The stress round's "not applicable" is a counted pass**
-  (`check(name, true, reason)`), and six of them pass on a real failure:
-  the keymap that would not take a spare key, the layout that would not
-  load or be switched, the desk's layouts that could not be switched, the
-  connector that could not be forced, the pointer that does not follow the hand,
-  and the capture that came to nothing. Owed is a `na()` in `harness.c`,
-  counted apart. And stress writes no ledger line of its own, so `status`
-  shows the nested round's counts for an environment whose drags or
-  clipboard failed, and nothing for one skipped or whose program did not start.
+- **Stress writes no ledger line of its own**, so `status` shows the nested
+  round's counts for an environment whose drags or clipboard failed, and nothing
+  for one skipped or whose program did not start.
 - **Checks `stress.c` owes:** the long paste (640 KB; `agent_clip_put()` cuts
   at about 1195 bytes and `agent_say()` reads 4096), the wheel, the size floor,
   the grab-ring drags, the frame filling the window after a resize, the move to

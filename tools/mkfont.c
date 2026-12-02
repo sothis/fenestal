@@ -68,8 +68,11 @@ static const int   SCALES[] = { 120, 150, 160, 180, 200, 210, 240 };
 static const unsigned FULL_RANGES[] = {
 	0x0000, 0x10ffff,   /* the whole code space: whatever the face maps     */
 };
+/* From the space: the sans face maps no control character, and one baked
+ * from it is its .notdef box, which text_draw() would draw for a '\r'. The
+ * fallback size lends the monospaced face's instead. */
 static const unsigned UI_RANGES[] = {
-	0x0000, 0x017f,     /* ASCII, Latin-1, Latin Ext-A                       */
+	0x0020, 0x017f,     /* ASCII, Latin-1, Latin Ext-A                       */
 	0x2000, 0x218f,     /* punctuation, sub/superscripts, currency, TM, No   */
 	0xfffd, 0xfffd,
 };

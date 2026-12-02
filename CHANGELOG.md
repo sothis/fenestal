@@ -102,6 +102,9 @@ promised: from 1.0, only additions within a major release.
   pieces waiting**, the property it was read from being deleted.
 - **The event echo writes a decimal point in every locale.** A program that
   called `setlocale()` under a comma one echoed lines no reader parsed.
+- **A carriage return in `FNL_TEXT_UI` text no longer draws a box.** The
+  proportional face has no such glyph, and its `.notdef` was baked in its
+  place; the monospaced face's is drawn now, as at the other sizes.
 - **The MCP port refuses a request `id` that is no JSON value**, which it had
   given back as it came, in an answer that was then not JSON either.
 

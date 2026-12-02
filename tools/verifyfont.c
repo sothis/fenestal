@@ -389,8 +389,11 @@ int main(int argc, char **argv)
 	 * set narrowed in both would agree while every size substituted U+FFFD
 	 * for a glyph the face has. This asks the range table that check 4 holds
 	 * to the face: every code point face 0 maps has a cell at every size,
-	 * its own or the one its size's fallback lends. */
-	long own_glyphs = 0, lent_glyphs = 0, notdef_glyphs = 0;
+	 * its own or the one its size's fallback lends. A cell of its own is
+	 * the size's face's glyph only where that face has one: otherwise it is
+	 * that face's .notdef, which every other check takes for a drawn glyph.
+	 * U+FFFD is the one meant to be drawn so. */
+	long own_glyphs = 0, lent_glyphs = 0, notdef_glyphs = 0, own_notdef = 0;
 	for (int si = 0; si < FONT_SCALE_COUNT; si++)
 		for (int sz = 0; sz < FONT_SIZE_COUNT; sz++) {
 			const GlyphCell *row = cell_table +
@@ -405,6 +408,17 @@ int main(int argc, char **argv)
 					continue;
 				if (row[gi].x != FONT_CELL_ABSENT) {
 					own_glyphs++;
+					/* Face 0 is the index: only a size drawn from another
+					 * face can lack a code point the table has. */
+					if (cp_of[gi] != 0xFFFD && FONT_SIZE_FACE[sz] != 0 &&
+						FT_Get_Char_Index(faces[FONT_SIZE_FACE[sz]],
+										  cp_of[gi]) == 0 &&
+						own_notdef++ < 5)
+						fprintf(stderr, "FAIL: U+%04X scale %d size %d: face "
+										"%d lacks it, and its cell is that "
+										"face's .notdef\n",
+								cp_of[gi], FONT_SCALE[si], sz,
+								FONT_SIZE_FACE[sz]);
 					continue;
 				}
 				if (lent && lent[gi].x != FONT_CELL_ABSENT) {
@@ -419,10 +433,10 @@ int main(int argc, char **argv)
 			}
 		}
 	printf("%s every code point a face carries is drawn (%ld baked, %ld "
-		   "borrowed, %ld substituted)\n",
-		   notdef_glyphs ? "FAIL" : "ok  ", own_glyphs, lent_glyphs,
-		   notdef_glyphs);
-	if (notdef_glyphs) fails++;
+		   "borrowed, %ld substituted, %ld its face's .notdef)\n",
+		   notdef_glyphs || own_notdef ? "FAIL" : "ok  ", own_glyphs,
+		   lent_glyphs, notdef_glyphs, own_notdef);
+	if (notdef_glyphs || own_notdef) fails++;
 
 	/* ---- 2, 3, 5, 7, 8, 9, 10: every cell -------------------------------- */
 	/* Each cell of the table ends in exactly one of the first seven, which
