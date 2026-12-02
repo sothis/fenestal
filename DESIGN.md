@@ -1041,16 +1041,26 @@ machines in the lab reach, and has never been seen on the real thing:
   10-bit PQ where a surface lists it, and KMS's `HDR_OUTPUT_METADATA`,
   `Colorspace` and `XRGB2101010` scanout. It is experimental in the header,
   with it the float target's cost, MLAA's threshold under linear light, the
-  veil (declined under HDR) and a Windows HDR switch mid-run.
+  veil (declined under HDR) and a Windows HDR switch mid-run. So are the
+  fixes by reading that only an HDR output reaches: the peak's handling,
+  Vulkan's encode pass keeping the picture at its size through a resize drag
+  (`shaders/encode.frag`'s `texelFetch()`), Direct3D 12 drawing a caller's
+  picture and the cover at the desktop's SDR white in scRGB, its output found
+  on a hybrid laptop's integrated adapter, and a vsync toggle where scRGB is
+  refused rebuilding rather than drawing in the other format.
 - **macOS**: Apple silicon in any form (the arm64 slice is cross-built and
   never run), MetalFX (not written), Metal on a Mac with two GPUs, two
   monitors of one model, and Cocoa's per-entry autorelease pools under a
   round.
 - **Windows laptops** past what was measured in *Measured on Windows itself*:
   a second monitor on Intel, the hybrid copy to an NVIDIA output, sleep with
-  the lid, battery saver, a panel above 60 Hz or with variable refresh, the
-  Direct3D 12 debug layer's opinion of the TAAU resolve, and a real input
-  method.
+  the lid, battery saver, a panel above 60 Hz or with variable refresh, and
+  Resource Binding Tier 1 (Haswell and Broadwell; the lab's Intel GPUs are
+  Skylake's HD 530 and Kaby Lake's HD 630), where every SRV table's slots are
+  written, null where nothing is, TAAU's depth view is over an
+  `R32_TYPELESS` resource and the demos take 24 root constants. The debug
+  layer and an input method are software the laptops can be given, and
+  `TODO.md` holds their checks.
 - **FreeBSD** past fpbox's three `release` rounds -- Xorg, sway and KMS
   under `vt(4)`, the cross tree copied over (*Driven from inside*): the
   sanitizers there, which only a native tree has, and the hotplug that is
@@ -5776,7 +5786,13 @@ the views, framebuffers, render-finished semaphores, command buffers and
 allocations, so a rebuild has no allocation of its own to fail and a retired
 swapchain carries its arrays by value. A surface that wants more images than
 the ceiling is refused, and `image_count` is set only after that check: two
-images on one instance buffer is tearing that shows only under load.
+images on one instance buffer is tearing that shows only under load. The
+command buffers themselves outlive the swapchain: a retired chain's go back
+to `cmd_spare` when it is destroyed, idle by then, and the next build takes
+them before it allocates (`image_cmds_make()`), so a resize drag allocates
+none past the first chain's unless the image count grows.
+The desk's three checker rounds of 2026-12-02, each 35 to 41 resizes on
+Wayland under the validation layer, drew with nothing said by the layer.
 
 `images_in_flight` describes frames, not swapchain objects, so a rebuild
 resets it — and resetting it to null is the mistake. The re-record guard skips
