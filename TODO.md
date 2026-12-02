@@ -47,35 +47,18 @@ DESIGN *Driven from inside* is the record of the MCP server in the program,
 the read of 2026-12-01 or by the rounds of that day, or is a check the rounds
 do not make yet.
 
-### The rounds' checks and verdicts
-
-- **The second window's close from the window server.** `section_second()`
-  in `stress.c` opens the window, steps F12's views and hides it, all
-  through the port; a press on its close button wants a `WM_DELETE_WINDOW`
-  sender in `x11q.c`, the agents' `find` aimed at the second window's
-  title, or that window's own port reached from the round.
-- **A bare Wayland machine's monitors cannot be listed**, so `stress.c`'s
-  move to another monitor is a skipped line there (and on every Wayland
-  place, where nothing outside the program places a window): a `wl_output`
-  lister run on the machine would answer it.
-- **Left as they were by the round's fixes:** a Windows program's exit
-  status when the round does not end it; the GPU left on the round's kernel
-  driver after a KMS driver round; an `FNL_GPU` value with spaces in a
-  machine's host line, read as its first word.
-
 ### Machines, agents and the portal
 
-- **The first start after a Windows boot is lost.** schenker's first
+- **The first start after a Windows boot is slow.** schenker's first
   testbed after a boot opens its window 24 to 29 s after its start, with
   `C:\fenestal` excluded from Defender, so a scan of it is not the cause
   `native_nap.c`'s comment supposes. Through `env_start()` after a boot
   (2026-12-01) the bridge, also launched for the first time, answered no
-  initialize within the client's timeout (`g_timeout_s`), and the two
-  environments after it could not be staged over a `fenestal-mcp.exe`
-  that seems to have been in use still. The same four environments on the
-  warm machine pass, 70 checks each. Owed: the cause.
-- **The Mac's agent did not greet a round started straight after another's
-  end** (2026-12-01); the second try did. Not run down.
+  initialize within the client's timeout (`g_timeout_s`); the two
+  environments after it, which could not be staged over a `fenestal-mcp.exe`
+  still in use, now move each program aside first (`stage_other()`). The
+  same four environments on the warm machine pass, 70 checks each. Owed: the
+  cause of the 24 to 29 s.
 - **mutter's portal takes a relative pointer motion and moves nothing**, on
   this desk, at times: for an hour on 2026-11-30 and again on 2026-12-01,
   the keys still arriving. The desk's drag checks and its fullscreen size
@@ -90,6 +73,35 @@ do not make yet.
 
 ## Checks that can be run here and have not been
 
+- **The sixth round of fixes by reading of 2026-12-02** (built in every
+  tree of `./build.sh all`, not run), the rounds' last owed code:
+  - The second window's close from the window server, in `stress.c`'s
+    second-window section: `WM_DELETE_WINDOW` on X11 (`x11q_delete()`, here
+    and on a bare Xorg) and `WM_CLOSE` by the Windows agent's new
+    `closetitled` verb, the window found by its title "Second window"; the
+    testbed hides it, F10 brings it back and hides it again, and the first
+    window draws on. The Mac's borderless window is a skipped line, as are
+    Wayland and KMS.
+  - The other monitor on a place whose window server gives no window's
+    place (Wayland, a bare one included): a skipped line that names round's
+    output section; the output list read from the program's own `outputs`
+    where the harness lists no monitors of its own.
+  - A Windows program that ends by itself: its exit status read from the
+    relay (`relay_reap()`), in `env_exit_status()` as in `env_end()`.
+  - A KMS round named for a kernel driver on schenker: the driver the GPU
+    had read first and moved back to at `env_stop()`, the program gone
+    before; an Xorg round after it on the boot entry's driver.
+  - A host line's `FNL_GPU='GeForce GTX 1050'`: one word with its spaces, in
+    `bare_line_env()` and `gpu_word()`, a quote inside it kept.
+  - The Mac's agent copied beside its place and renamed over it, where a
+    copy in place rewrote the file a former round's agent, still ending,
+    ran from (the likely reason one started straight after another round's
+    end did not greet, 2026-12-01: not confirmed); and started a second time
+    where the first says nothing, with a line each time. Two Mac rounds back
+    to back, and that line's count over a sweep.
+  - Windows staging after a boot: each program moved aside to `.old`
+    before its copy, so a bridge still ending does not stop the next
+    environment's stage; the `.old` files deleted at the stage after.
 - **The fifth round of fixes by reading of 2026-12-02** (built in every
   tree of `./build.sh all`, not run), what the sections above owed in code:
   - The cursor image on KMS, Win32 and Cocoa: the testbed's

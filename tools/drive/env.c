@@ -226,6 +226,7 @@ static Env *mk(const char *name, const char *tree, const char *backend,
 	e->backend  = backend;
 	e->renderer = renderer;
 	e->caps     = caps;
+	e->relay_rc = -1;
 	e->machine  = machine ? strdup(machine) : NULL;
 	e->device   = device ? strdup(device) : NULL;
 	if (dest && *dest)
@@ -845,6 +846,12 @@ void env_stop(Env *e)
 		int   rc  = -1;
 		bare_sh(e->dest, cmd, &out, &rc);
 		free(out);
+		/* Gone before the GPU moves back below: the move unbinds a driver
+		 * whose device node the program may still hold. */
+		const double end = mono() + 5.0;
+		while (e->driver_back[0] && mono() < end &&
+			   !remote_gone(e->dest, e->remote_pid))
+			nap(0.2);
 		e->remote_pid = 0;
 	} else if (e->prog.pid > 0) {
 		/* By the process and not by `started`, which a start sets last:
@@ -853,6 +860,16 @@ void env_stop(Env *e)
 		 * gone, so a second stop signals nobody. */
 		kill_prog(&e->prog);
 		e->prog.pid = 0;
+	}
+	/* The GPU back on the kernel driver it had before a KMS round named
+	 * another (bare_start()): the next round there, an Xorg or a weston one
+	 * that takes the driver as it finds it, is then on the boot entry's, as
+	 * it would have been with no driver round before it. */
+	if (e->driver_back[0]) {
+		if (!bare_driver_move(e->machine, e->driver_back))
+			printf("  the GPU did not go back to %s on %s\n", e->driver_back,
+				   e->machine);
+		e->driver_back[0] = '\0';
 	}
 	e->started = false;
 }
@@ -921,12 +938,44 @@ static bool remote_exit(Env *e, int *rc)
 	}
 }
 
+/* A Windows program's relay reaped where it has ended, waited for up to
+ * `wait_s`: its exit status is the program's, carried home after its last
+ * byte (agent_run()), and 125 where none came. True where the code is
+ * known, in e->relay_rc. */
+static bool relay_reap(Env *e, double wait_s)
+{
+	if (e->relay > 0) {
+		int          st     = 0;
+		bool         reaped = false;
+		const double end    = mono() + wait_s;
+		for (;;) {
+			reaped = waitpid(e->relay, &st, WNOHANG) == e->relay;
+			if (reaped || mono() >= end)
+				break;
+			nap(0.05);
+		}
+		if (!reaped)
+			return false;
+		e->relay    = 0;
+		e->relay_rc = WIFEXITED(st) && WEXITSTATUS(st) != 125
+						  ? WEXITSTATUS(st)
+						  : -1;
+	}
+	return e->relay_rc >= 0;
+}
+
 bool env_exit_status(const Env *e, int *rc)
 {
 	if (!e->started)
 		return false;
 	if (e->remote)
 		return remote_exit((Env *)e, rc);
+	const bool mac = e->kind == EK_MACOS_METAL || e->kind == EK_MACOS_VULKAN;
+	/* A Windows program that ended by itself: its relay has, too. */
+	if (e->agent && !mac && relay_reap((Env *)e, 0.0)) {
+		*rc = e->relay_rc;
+		return true;
+	}
 	if (e->agent || !e->prog.ended)
 		return false;
 	*rc = e->prog.rc;
@@ -1799,18 +1848,25 @@ static bool has_ci(const char *hay, const char *needle)
 }
 
 /* FNL_GPU's value in a run of KEY=VALUE words, its quotes taken off, the
- * last one's where it is given twice as the shell takes it; "" for none. */
+ * last one's where it is given twice as the shell takes it; "" for none. A
+ * word runs to a space outside quotes, as the shell there splits it, so
+ * `FNL_GPU='GeForce GTX 1050'` is one word and its name whole. */
 static void gpu_word(const char *words, char *out, size_t n)
 {
 	out[0] = '\0';
 	for (const char *p = words; p && *p;) {
 		while (*p == ' ')
 			p++;
-		const size_t l = strcspn(p, " ");
+		size_t l = 0;
+		for (char q = 0; p[l] && (q || p[l] != ' '); l++)
+			if (!q && (p[l] == '\'' || p[l] == '"'))
+				q = p[l];
+			else if (q && p[l] == q)
+				q = 0;
 		if (l > 8 && !strncmp(p, "FNL_GPU=", 8)) {
 			size_t k = 0;
 			for (size_t i = 8; i < l && k + 1 < n; i++)
-				if (p[i] != '\'')
+				if (p[i] != '\'' && p[i] != '"')
 					out[k++] = p[i];
 			out[k] = '\0';
 		}
@@ -1906,10 +1962,26 @@ static bool bare_start(Env *e, const char *variant)
 	}
 	/* A KMS round named for a kernel driver is that driver's: the GPU moved
 	 * to it with the servers stopped, as `round --driver` moves it by hand,
-	 * and the program put on it below. Left there after the round: the next
-	 * round named for a driver moves it again, and one that is not draws
-	 * where the pick puts it, as it did before. */
+	 * and the program put on it below. The driver it had is kept, and
+	 * env_stop() moves it back. */
+	if (driver) {
+		char *was = NULL;
+		int   wrc = -1;
+		if (bare_sh(dest,
+					"for d in nvidia nouveau; do "
+					"for x in /sys/bus/pci/drivers/$d/0000:*; do "
+					"[ -e \"$x\" ] && { echo $d; exit 0; }; done; done; "
+					"exit 1",
+					&was, &wrc) &&
+			wrc == 0 && was) {
+			was[strcspn(was, "\n")] = '\0';
+			if (strcmp(was, driver) != 0)
+				snprintf(e->driver_back, sizeof e->driver_back, "%s", was);
+		}
+		free(was);
+	}
 	if (driver && !bare_driver_move(name, driver)) {
+		e->driver_back[0] = '\0';
 		snprintf(e->skip, sizeof e->skip, "the GPU did not move to %s",
 				 driver);
 		return false;
@@ -2333,7 +2405,8 @@ static bool agent_start(Env *e, const char *variant)
 		envs[ne] = NULL;
 	}
 	if (win) {
-		long pid = 0;
+		long pid    = 0;
+		e->relay_rc = -1;
 		if (!agent_run(e->agent, prog_there, pargs_of(e), envs, ne,
 					   e->bridge, sizeof e->bridge, &e->relay, e->log_path,
 					   &pid)) {
@@ -2639,23 +2712,10 @@ int env_end(Env *e, double bound_s, int *rc)
 		if (!gone)
 			return 0;
 		e->remote_pid = 0;
-		if (e->relay > 0) {
-			int  st     = 0;
-			bool reaped = false;
-			/* The code follows the program's last byte down the relay,
-			 * a moment after the process is gone. */
-			const double rend = mono() + 5.0;
-			while (!reaped && mono() < rend) {
-				reaped = waitpid(e->relay, &st, WNOHANG) == e->relay;
-				if (!reaped)
-					nap(0.05);
-			}
-			if (reaped) {
-				e->relay = 0;
-				if (WIFEXITED(st) && WEXITSTATUS(st) != 125)
-					*rc = WEXITSTATUS(st);
-			}
-		}
+		/* The code follows the program's last byte down the relay, a
+		 * moment after the process is gone. */
+		if (relay_reap(e, 5.0))
+			*rc = e->relay_rc;
 		return 1;
 	}
 	if (e->agent) {
@@ -3081,6 +3141,22 @@ bool env_move_window_by(Env *e, int dx, int dy)
 		return false;
 	(void)env_rect_still(e, &x, &y, &w, &h);
 	return true;
+}
+
+int env_close_titled(Env *e, const char *title)
+{
+	if (e->agent)
+		return agent_close_titled(e->agent, title);
+	if (!e->x11)
+		return -1;
+	/* _NET_WM_PID is the program's for both its windows, so the title is
+	 * what tells them apart; on a bare machine it is the program's pid
+	 * there. */
+	const long pid = e->remote ? e->remote_pid : (long)e->prog.pid;
+	const uint32_t w = x11q_find(e->x11, pid, title, 2.0, 0);
+	if (!w)
+		return 0;
+	return x11q_delete(e->x11, w) ? 1 : 0;
 }
 
 /* A PNG written from the port's capture: the frame the library read back,

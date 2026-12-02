@@ -377,6 +377,27 @@ bool x11q_focus(X11q *x, uint32_t win)
 	return true;
 }
 
+bool x11q_delete(X11q *x, uint32_t win)
+{
+	const xcb_atom_t proto = atom(x, "WM_PROTOCOLS");
+	const xcb_atom_t del   = atom(x, "WM_DELETE_WINDOW");
+	if (!proto || !del)
+		return false;
+	xcb_client_message_event_t ev;
+	memset(&ev, 0, sizeof ev);
+	ev.response_type  = XCB_CLIENT_MESSAGE;
+	ev.format         = 32;
+	ev.window         = win;
+	ev.type           = proto;
+	ev.data.data32[0] = del;
+	ev.data.data32[1] = XCB_CURRENT_TIME;
+	/* No mask: the event goes to the window's creator alone, as ICCCM has
+	 * a manager send it. */
+	xcb_send_event(x->c, 0, win, XCB_EVENT_MASK_NO_EVENT, (const char *)&ev);
+	xcb_flush(x->c);
+	return true;
+}
+
 bool x11q_focus_settled(X11q *x, uint32_t win, double seconds)
 {
 	const double end = mono() + seconds;

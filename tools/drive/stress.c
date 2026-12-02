@@ -2221,36 +2221,13 @@ static bool pick_output(Env *e, int rows, const char *home, bool away)
 
 /* The window taken to the other monitor by the window server and back: what
  * has to follow it is the output the library names and its size, the pair a
- * caller filters its size list against. Then, where the backend places a
- * window from the API, the titlebar's output list does the same. KMS's
- * window is the output and has its own (section_modes()). */
-static void section_monitors(Env *e)
+ * caller filters its size list against. */
+static void monitors_moved(Env *e, const Mon *home, const Mon *other)
 {
-	if (!env_has(e, CAP_MULTI_OUTPUT))
-		return;
-	section("another monitor");
-	g_port = env_port(e);
-	Mon       mons[16], home;
-	const int n = env_monitors(e, mons, 16);
-	if (n < 2 || !env_monitor(e, &home)) {
-		na("the window follows a move to another monitor",
-		   n < 2 ? "one monitor, or none the harness can list here"
-				 : "the monitor it is on is not known");
-		return;
-	}
-	const Mon *other = NULL;
-	for (int i = 0; i < n && !other; i++)
-		if (strcmp(mons[i].name, home.name) != 0)
-			other = &mons[i];
-	if (!other) {
-		na("the window follows a move to another monitor",
-		   "no second monitor to move to");
-		return;
-	}
 	/* Centre to centre, so the window is wholly on the far screen: which
 	 * output a straddling window belongs to is the window server's say. */
-	int      wx = home.x, wy = home.y;
-	unsigned ww = home.w, wh = home.h;
+	int      wx = home->x, wy = home->y;
+	unsigned ww = home->w, wh = home->h;
 	(void)env_rect(e, &wx, &wy, &ww, &wh);
 	const int dx = other->x + (int)other->w / 2 - (wx + (int)ww / 2);
 	const int dy = other->y + (int)other->h / 2 - (wy + (int)wh / 2);
@@ -2259,41 +2236,117 @@ static void section_monitors(Env *e)
 	if (!env_move_window_by(e, dx, dy)) {
 		na("the window follows a move to another monitor",
 		   "nothing outside the program places this window");
-	} else {
-		const bool there = on_output_within(e, other->name, 10.0);
-		check("the window follows a move to another monitor", there,
-			  other->name);
-		check("and FNL_EVENT_OUTPUT says so",
-			  output_event_named(e, m, other->name), other->name);
-		/* Inside the far screen and not still the near one's -- two
-		 * monitors of one size cannot tell the figures apart, and the name
-		 * is then the whole answer. A size in points is no larger than the
-		 * monitor's pixels. */
-		const State s    = st_of(e);
-		const bool  same = other->w == home.w && other->h == home.h;
-		char        info[128];
-		snprintf(info, sizeof info, "%.0fx%.0f on %s %ux%u, was %.0fx%.0f",
-				 s.out_w, s.out_h, other->name, other->w, other->h, s0.out_w,
-				 s0.out_h);
-		check("and the output's size follows with it",
-			  s.out_w > 0 && s.out_w <= other->w + 1.0 && s.out_h > 0 &&
-				  s.out_h <= other->h + 1.0 &&
-				  (same || !near1(s.out_w, s0.out_w) ||
-				   !near1(s.out_h, s0.out_h)),
-			  info);
-		(void)env_move_window_by(e, -dx, -dy);
-		check("and both come back", on_output_within(e, home.name, 10.0),
-			  home.name);
+		return;
 	}
+	const bool there = on_output_within(e, other->name, 10.0);
+	check("the window follows a move to another monitor", there, other->name);
+	check("and FNL_EVENT_OUTPUT says so",
+		  output_event_named(e, m, other->name), other->name);
+	/* Inside the far screen and not still the near one's -- two monitors of
+	 * one size cannot tell the figures apart, and the name is then the whole
+	 * answer. A size in points is no larger than the monitor's pixels. */
+	const State s    = st_of(e);
+	const bool  same = other->w == home->w && other->h == home->h;
+	char        info[128];
+	snprintf(info, sizeof info, "%.0fx%.0f on %s %ux%u, was %.0fx%.0f",
+			 s.out_w, s.out_h, other->name, other->w, other->h, s0.out_w,
+			 s0.out_h);
+	check("and the output's size follows with it",
+		  s.out_w > 0 && s.out_w <= other->w + 1.0 && s.out_h > 0 &&
+			  s.out_h <= other->h + 1.0 &&
+			  (same || !near1(s.out_w, s0.out_w) ||
+			   !near1(s.out_h, s0.out_h)),
+		  info);
+	(void)env_move_window_by(e, -dx, -dy);
+	check("and both come back", on_output_within(e, home->name, 10.0),
+		  home->name);
+}
+
+/* How many outputs the program's own list offers, and in `here` the one it
+ * is on: what the titlebar's list holds, read where the harness can list no
+ * monitors of its own -- a bare Wayland machine, whose compositor answers
+ * nobody outside it. */
+static int port_outputs(Env *e, char *here, size_t n)
+{
+	const char *t   = mcp_call(env_port(e), "state", "{}");
+	Str         cur = { 0 };
+	here[0]         = '\0';
+	if (t && json_str_at(t, "output", &cur) && cur.p)
+		snprintf(here, n, "%s", cur.p);
+	str_free(&cur);
+	const char *p = t ? strstr(t, "\"outputs\":[") : NULL;
+	if (!p)
+		return 0;
+	p += strlen("\"outputs\":[");
+	int k = 0;
+	for (;;) {
+		while (*p == ' ' || *p == ',')
+			p++;
+		if (*p != '"')
+			return k;
+		for (p++; *p && *p != '"'; p++)
+			if (*p == '\\' && p[1])
+				p++;
+		if (!*p)
+			return k;
+		p++;
+		k++;
+	}
+}
+
+/* The other monitor by the window server, then, where the backend places a
+ * window from the API, by the titlebar's output list. KMS's window is the
+ * output and has its own (section_modes()). */
+static void section_monitors(Env *e)
+{
+	if (!env_has(e, CAP_MULTI_OUTPUT))
+		return;
+	section("another monitor");
+	g_port = env_port(e);
+	Mon        mons[16], home = { 0 };
+	const int  n      = env_monitors(e, mons, 16);
+	const bool listed = n >= 2 && env_monitor(e, &home);
+	const Mon *other  = NULL;
+	for (int i = 0; listed && i < n && !other; i++)
+		if (strcmp(mons[i].name, home.name) != 0)
+			other = &mons[i];
+	/* Where the window server gives no window's place, nothing outside the
+	 * program moves one either -- a Wayland compositor's -- whatever its
+	 * monitors are: round's own section moves the window there, as a
+	 * fullscreen window's, by the program's output list. */
+	if (!env_has(e, CAP_SERVER_RECT))
+		na("the window follows a move to another monitor",
+		   "the compositor places this window: round's output section "
+		   "moves it");
+	else if (!listed)
+		na("the window follows a move to another monitor",
+		   n < 2 ? "one monitor, or none the harness can list here"
+				 : "the monitor it is on is not known");
+	else if (!other)
+		na("the window follows a move to another monitor",
+		   "no second monitor to move to");
+	else
+		monitors_moved(e, &home, other);
 	if (!env_has(e, CAP_OUTPUT_PICK))
 		return;
-	const bool moved = pick_output(e, n, home.name, true);
-	check("the output list moves the window", moved, home.name);
+	char here[64] = "";
+	int  rows     = n;
+	if (listed)
+		snprintf(here, sizeof here, "%s", home.name);
+	else
+		rows = port_outputs(e, here, sizeof here);
+	if (rows < 2 || !here[0]) {
+		na("the output list moves the window",
+		   "one output in the program's list");
+		return;
+	}
+	const bool moved = pick_output(e, rows, here, true);
+	check("the output list moves the window", moved, here);
 	if (!moved)
 		return;
 	nap(2.0 * patience());
-	check("and the list puts it back", pick_output(e, n, home.name, false),
-		  home.name);
+	check("and the list puts it back", pick_output(e, rows, here, false),
+		  here);
 	nap(2.0 * patience());
 }
 
@@ -2455,9 +2508,30 @@ static void section_second(Env *e)
 			  k0 ? "a press said no view" : "no view named at the show");
 	}
 	check("the program is alive after the views", env_alive(e), "");
-	ask(p, "key", "{\"key\":\"F10\"}");
-	const bool one = windows_within(e, 1, 6.0);
-	check("F10 hides the second window", one, "");
+	/* The window server's close on the second window: the testbed hides it
+	 * as F10 does (its run() loop, fnl_is_closing()), and F10 brings it
+	 * back. Told apart from the first by its title, which it keeps. */
+	const int closed = env_close_titled(e, "Second window");
+	if (closed < 0) {
+		na("the window server's close hides the second window",
+		   "nothing outside the program closes a window here");
+	} else {
+		const bool gone = closed > 0 && windows_within(e, 1, 6.0);
+		check("the window server's close hides the second window", gone,
+			  closed ? "" : "no window of that title was found");
+		check("the program is alive after the close", env_alive(e), "");
+		if (gone) {
+			ask(p, "key", "{\"key\":\"F10\"}");
+			check("and F10 shows it again", windows_within(e, 2, 6.0), "");
+		}
+	}
+	/* F10's hide where the second window is up; where the close took it
+	 * and F10 did not bring it back, the first's frames are still asked
+	 * after below. */
+	if (windows_now(e) == 2) {
+		ask(p, "key", "{\"key\":\"F10\"}");
+		check("F10 hides the second window", windows_within(e, 1, 6.0), "");
+	}
 	/* The first window's frames, counted on: a host that lost its first
 	 * window's renderer with the second's is still a live process. */
 	const double end = mono() + 4.0 * patience();

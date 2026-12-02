@@ -958,6 +958,16 @@ bool agent_close_window(Agent *a)
 	return agent_ask(a, NULL, 0, "close");
 }
 
+int agent_close_titled(Agent *a, const char *title)
+{
+	if (!agent_windows_p(a))
+		return -1;
+	char said[64];
+	if (!agent_ask(a, said, sizeof said, "closetitled %s", title))
+		return 0;
+	return !strncmp(said, "ok 1", 4) ? 1 : 0;
+}
+
 /* ---- the Mac agent ------------------------------------------------------- */
 
 /* The agent, built here where it is older than its source, by the toolchain
@@ -1026,6 +1036,71 @@ static bool mac_agent_built(char *out, size_t n, char *why, size_t wn)
 	return true;
 }
 
+/* The copied agent started over the connection, its standard input and
+ * output the agent's two pipes. False with `why` where it could not be. */
+static bool mac_spawn(Agent *a, const char *host, char *why, size_t n)
+{
+	int to[2], back[2];
+	if (pipe(to) != 0) {
+		snprintf(why, n, "no pipes for the Mac agent");
+		return false;
+	}
+	if (pipe(back) != 0) {
+		close(to[0]);
+		close(to[1]);
+		snprintf(why, n, "no pipes for the Mac agent");
+		return false;
+	}
+	const pid_t child = fork();
+	if (child < 0) {
+		close(to[0]);
+		close(to[1]);
+		close(back[0]);
+		close(back[1]);
+		snprintf(why, n, "no process for the Mac agent");
+		return false;
+	}
+	if (child == 0) {
+		dup2(to[0], 0);
+		dup2(back[1], 1);
+		close(to[0]);
+		close(to[1]);
+		close(back[0]);
+		close(back[1]);
+		static char ssh_w[] = "ssh", opt_w[] = "-o";
+		static char batch_w[] = "BatchMode=yes", s_w[] = "-S";
+		char sockopt[700], exec_s[300];
+		snprintf(sockopt, sizeof sockopt, "%.600s", a->ctl);
+		snprintf(exec_s, sizeof exec_s, "exec ./%s/%s", MAC_DRIVE,
+				 MAC_AGENT);
+		char *argv[] = { ssh_w, s_w, sockopt, opt_w, batch_w,
+						 (char *)host, exec_s, NULL };
+		execvp("ssh", argv);
+		_exit(127);
+	}
+	close(to[0]);
+	close(back[1]);
+	a->child  = child;
+	a->fd     = to[1];
+	a->fd_out = back[0];
+	return true;
+}
+
+/* The agent mac_spawn() started, ended and its pipes closed, for another. */
+static void mac_unspawn(Agent *a)
+{
+	if (a->fd >= 0)
+		close(a->fd);
+	if (a->fd_out >= 0)
+		close(a->fd_out);
+	a->fd = a->fd_out = -1;
+	if (a->child > 0) {
+		kill(a->child, SIGTERM);
+		waitpid(a->child, NULL, 0);
+		a->child = 0;
+	}
+}
+
 /* The Mac's agent, built here, copied over and answering `hello`: what any
  * question of the machine needs, before the grants a round wants to find
  * and the idle time it wants to be clear of -- and so what --status and
@@ -1037,6 +1112,7 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 	if (!a)
 		return NULL;
 	a->fd = a->fd_out = -1;
+	a->listen_a = a->listen_r = -1;
 	a->timeout_ms     = 30000;
 	snprintf(a->host, sizeof a->host, "%s", host);
 	snprintf(a->dir, sizeof a->dir, "%s/fnl-mac-%ld", socket_dir(),
@@ -1073,10 +1149,14 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 	agent_ssh(a, mk, &o, &rc);
 	str_free(&o);
 	o = (Str){ 0 };
+	/* Copied beside its place and renamed over it: a copy written in place
+	 * rewrites the file a former round's agent, still ending there, runs
+	 * from, and macOS may refuse the program started from the result; a
+	 * rename leaves that one its own file and this one a whole new one. */
 	char scp[2400];
 	snprintf(scp, sizeof scp,
 			 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.1000s' "
-			 "'%.500s:" MAC_DRIVE "/%s'",
+			 "'%.500s:" MAC_DRIVE "/%s.new'",
 			 a->ctl, bin, host, MAC_AGENT);
 	if (!sh_run(scp, &o, &rc) || rc != 0) {
 		str_free(&o);
@@ -1085,59 +1165,39 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 		return NULL;
 	}
 	str_free(&o);
-	int to[2], back[2];
-	if (pipe(to) != 0) {
-		snprintf(why, n, "no pipes for the Mac agent");
+	o = (Str){ 0 };
+	char mv[400];
+	snprintf(mv, sizeof mv, "mv -f " MAC_DRIVE "/%s.new " MAC_DRIVE "/%s",
+			 MAC_AGENT, MAC_AGENT);
+	if (!agent_ssh(a, mv, &o, &rc) || rc != 0) {
+		str_free(&o);
+		snprintf(why, n, "the Mac agent was not put in place on %s", host);
 		agent_close(a);
 		return NULL;
 	}
-	if (pipe(back) != 0) {
-		close(to[0]);
-		close(to[1]);
-		snprintf(why, n, "no pipes for the Mac agent");
-		agent_close(a);
-		return NULL;
+	str_free(&o);
+	/* Asked twice: one started straight after another round's end has
+	 * said nothing to its first `hello` and answered the second's agent,
+	 * which the line below says each time it happens. */
+	for (int asked = 0;; asked++) {
+		if (!mac_spawn(a, host, why, n)) {
+			agent_close(a);
+			return NULL;
+		}
+		char said[256];
+		if (agent_ask(a, said, sizeof said, "hello"))
+			return a;
+		if (asked == 1) {
+			snprintf(why, n, "the Mac agent did not greet %s", host);
+			agent_close(a);
+			return NULL;
+		}
+		printf("  the Mac agent did not greet %s at once; started again\n",
+			   host);
+		fflush(stdout);
+		mac_unspawn(a);
+		nap(2.0);
 	}
-	const pid_t child = fork();
-	if (child < 0) {
-		close(to[0]);
-		close(to[1]);
-		close(back[0]);
-		close(back[1]);
-		snprintf(why, n, "no process for the Mac agent");
-		agent_close(a);
-		return NULL;
-	}
-	if (child == 0) {
-		dup2(to[0], 0);
-		dup2(back[1], 1);
-		close(to[0]);
-		close(to[1]);
-		close(back[0]);
-		close(back[1]);
-		static char ssh_w[] = "ssh", opt_w[] = "-o";
-		static char batch_w[] = "BatchMode=yes", s_w[] = "-S";
-		char sockopt[700], exec_s[300];
-		snprintf(sockopt, sizeof sockopt, "%.600s", a->ctl);
-		snprintf(exec_s, sizeof exec_s, "exec ./%s/%s", MAC_DRIVE,
-				 MAC_AGENT);
-		char *argv[] = { ssh_w, s_w, sockopt, opt_w, batch_w,
-						 (char *)host, exec_s, NULL };
-		execvp("ssh", argv);
-		_exit(127);
-	}
-	close(to[0]);
-	close(back[1]);
-	a->child = child;
-	a->fd = to[1];
-	a->fd_out = back[0];
-	char said[256];
-	if (!agent_ask(a, said, sizeof said, "hello")) {
-		snprintf(why, n, "the Mac agent did not greet %s", host);
-		agent_close(a);
-		return NULL;
-	}
-	return a;
 }
 
 Agent *agent_mac(const char *host, const char *source, char *why, size_t n)

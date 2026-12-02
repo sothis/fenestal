@@ -1025,6 +1025,31 @@ public static class FnlAgent
             // say is said, which a killed one takes with it.
             return PostMessageW(hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero)
                 ? "ok 1" : "ok 0";                  /* WM_CLOSE */
+        case "closetitled": {
+            // Another window of the program's, by a text of its title, asked
+            // to close as its close button would: a second window, which
+            // `close` and the window `find` keep would not reach.
+            string want = String.Join(" ", a, 1, a.Length - 1);
+            if (want.Length == 0)
+                return "err closetitled wants a title";
+            IntPtr other = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr h, IntPtr l) {
+                uint p;
+                GetWindowThreadProcessId(h, out p);
+                if (p != pid || !IsWindowVisible(h))
+                    return true;
+                StringBuilder sb = new StringBuilder(256);
+                GetWindowText(h, sb, sb.Capacity);
+                if (sb.ToString().IndexOf(want) < 0)
+                    return true;
+                other = h;
+                return false;
+            }, IntPtr.Zero);
+            if (other == IntPtr.Zero)
+                return "ok 0";
+            return PostMessageW(other, 0x0010, IntPtr.Zero, IntPtr.Zero)
+                ? "ok 1" : "ok 0";                  /* WM_CLOSE */
+        }
         case "cpu":
             return "ok " + Process.GetProcessById((int)pid)
                 .TotalProcessorTime.TotalSeconds

@@ -105,6 +105,12 @@ typedef struct Env {
 	Agent *agent;
 	X11q  *x11;
 	pid_t  relay;   /* the child copying a Windows program's stderr */
+	/* Its exit status once reaped, which is the program's (agent_run());
+	 * -1 until then, or where no code came. */
+	int    relay_rc;
+	/* The kernel driver a KMS round named for another moved the GPU from,
+	 * which env_stop() moves it back to; empty where nothing is owed. */
+	char   driver_back[16];
 	pid_t  x11_fwd; /* the ssh forwarding a bare machine's X socket */
 	int    hold_in; /* stdin of the serve holding the machine's input */
 	int    hold_out;
@@ -207,6 +213,11 @@ bool env_monitor(Env *e, Mon *out);
  * server: an agent's, or an X window's. False where nothing outside the
  * program can place it (Wayland, KMS). */
 bool env_move_window_by(Env *e, int dx, int dy);
+/* Another of the program's windows, by a text of its title, asked by the
+ * window server to close, as its close button asks: 1 where it was asked,
+ * 0 where no such window was found, -1 where nothing outside the program
+ * closes a window here (Wayland, KMS, the Mac). */
+int  env_close_titled(Env *e, const char *title);
 bool env_capture(Env *e, const char *path);
 /* The frame the library read back, as a PNG at `path`: the port's capture,
  * for a picture no screenshot can take (KMS) and for every picture check. */

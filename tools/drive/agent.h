@@ -152,6 +152,11 @@ bool agent_kill(Agent *a, char *const names[], int n);
 /* The window the agent found asked to close, as its own close button
  * asks. */
 bool agent_close_window(Agent *a);
+/* Another of the program's windows, by a text of its title, asked the same:
+ * 1 where it was asked, 0 where no such window is up, -1 where this agent
+ * can close no window but the one it found (the Mac's: the library's window
+ * there is borderless, with no close button another process can press). */
+int agent_close_titled(Agent *a, const char *title);
 
 void agent_close(Agent *a);
 

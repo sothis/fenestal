@@ -675,18 +675,38 @@ bool bare_line_env(const char *name, char *out, size_t n)
 				for (char *w = ne; w < end;) {
 					while (w < end && (*w == ' ' || *w == '\t'))
 						w++;
+					/* A word runs to a blank outside quotes, as a
+					 * shell's does: `FNL_GPU='GeForce GTX 1050'` is
+					 * one, and its value whole. */
 					char *we = w;
-					while (we < end && *we != ' ' && *we != '\t')
-						we++;
+					char  wq = 0;
+					for (; we < end && (wq || (*we != ' ' && *we != '\t'));
+						 we++)
+						if (!wq && (*we == '\'' || *we == '"'))
+							wq = *we;
+						else if (wq && *we == wq)
+							wq = 0;
 					const char *eq = memchr(w, '=', (size_t)(we - w));
 					if (eq && we > w) {
 						/* The value quoted and not the name: an
 						 * assignment word with its name quoted is a
 						 * command word, and the shell would look for a
-						 * program named FOO=bar. */
+						 * program named FOO=bar. The line's own quotes
+						 * come off and a quote inside them is kept as
+						 * one, so the value means what it did there. */
 						str_add(&got, w, (size_t)(eq - w) + 1);
 						str_adds(&got, "'");
-						str_add(&got, eq + 1, (size_t)(we - eq) - 1);
+						char vq = 0;
+						for (const char *c = eq + 1; c < we; c++) {
+							if (!vq && (*c == '\'' || *c == '"'))
+								vq = *c;
+							else if (vq && *c == vq)
+								vq = 0;
+							else if (*c == '\'')
+								str_adds(&got, "'\\''");
+							else
+								str_add(&got, c, 1);
+						}
 						str_adds(&got, "' ");
 					}
 					w = we;
@@ -2711,6 +2731,27 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 				 dst, dst, dst, dst, dst);
 		ssh_capture(dest, rm, &o, &rc);
 		str_free(&o);
+	}
+	/* Windows will not write over an image a process still runs -- the
+	 * bridge a round after a boot left behind, still ending -- and does
+	 * rename one: each program moved aside first, and the one moved aside
+	 * last time deleted where nothing runs it any more. */
+	if (!mac) {
+		Str aside = { 0 };
+		for (int i = 0; i < nsrc; i++) {
+			const char *base = strrchr(srcs[i], '/');
+			base             = base ? base + 1 : srcs[i];
+			str_addf(&aside,
+					 "%sif exist \"C:\\\\fenestal\\\\drive\\\\%.200s\" "
+					 "(del /f /q \"C:\\\\fenestal\\\\drive\\\\%.200s.old\" "
+					 "2>nul & move /y \"C:\\\\fenestal\\\\drive\\\\%.200s\" "
+					 "\"C:\\\\fenestal\\\\drive\\\\%.200s.old\" >nul)",
+					 i ? " & " : "", base, base, base, base);
+		}
+		if (aside.p)
+			ssh_capture(dest, aside.p, &o, &rc);
+		str_free(&o);
+		str_free(&aside);
 	}
 	bool sent = true;
 	for (int i = 0; i < nsrc && sent; i++) {

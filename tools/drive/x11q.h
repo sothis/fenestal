@@ -45,6 +45,10 @@ bool x11q_root_size(X11q *x, unsigned *w, unsigned *h);
 /* Ask the manager to activate it, and whether keys go to it now: the
  * server's input focus and _NET_ACTIVE_WINDOW together. */
 bool x11q_focus(X11q *x, uint32_t win);
+/* The window asked to close as a window manager's close button asks: a
+ * WM_PROTOCOLS message of WM_DELETE_WINDOW sent to its owner, which needs
+ * no manager. */
+bool x11q_delete(X11q *x, uint32_t win);
 bool x11q_focus_settled(X11q *x, uint32_t win, double seconds);
 bool x11q_focused(X11q *x, uint32_t win);
 /* Whether a key typed now goes to `win`: the input focus in it, or
