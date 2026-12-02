@@ -488,12 +488,53 @@ static bool cursor_glyph_pair(struct BackendState *p, xcb_pixmap_t pix,
 	return true;
 }
 
+/* The server's bitmap format, from its setup: a row is scanline units of
+ * `unit` bits, each unit's bytes in the image byte order and its pixels in
+ * the bitmap bit order, and a row padded to `pad` bits. A depth-1 image both
+ * ways -- a glyph read back, a cursor put -- is in this format. */
+typedef struct BitFormat {
+	int unit, pad;
+	bool lsb_bits, lsb_bytes;
+} BitFormat;
+
+static BitFormat bit_format(xcb_connection_t *c)
+{
+	const xcb_setup_t *s = xcb_get_setup(c);
+	BitFormat f = {
+		.unit      = s->bitmap_format_scanline_unit,
+		.pad       = s->bitmap_format_scanline_pad,
+		.lsb_bits  = s->bitmap_format_bit_order == XCB_IMAGE_ORDER_LSB_FIRST,
+		.lsb_bytes = s->image_byte_order == XCB_IMAGE_ORDER_LSB_FIRST,
+	};
+	/* The protocol allows 8, 16 and 32 for either; anything else is read
+	 * as the one every server measured has. */
+	if (f.unit != 8 && f.unit != 16 && f.unit != 32)
+		f.unit = 32;
+	if (f.pad != 8 && f.pad != 16 && f.pad != 32)
+		f.pad = 32;
+	return f;
+}
+
+/* Pixel `x` of a row: its byte, and the bit in that byte. */
+static size_t bit_at(const BitFormat *f, int x, unsigned *bit)
+{
+	const int u    = x / f->unit, b = x % f->unit;
+	const int sig  = f->lsb_bits ? b : f->unit - 1 - b; /* in the unit */
+	const int nb   = f->unit / 8;
+	const int byte = f->lsb_bytes ? sig / 8 : nb - 1 - sig / 8;
+	*bit           = (unsigned)(sig % 8);
+	return (size_t)u * (size_t)nb + (size_t)byte;
+}
+
 /* Nearest-neighbour, so a 2:1 cursor is the font's pixels doubled rather than
- * a filter's guess at them; `dw` by `dh`, the rows padded for PutImage. */
-static unsigned char *bitmap_scale(const unsigned char *bits, int stride, int w,
+ * a filter's guess at them; `dw` by `dh`, the rows padded for PutImage. A
+ * row's bytes are read in whole units, so the source stride is a unit's
+ * multiple, as the server's pad is. */
+static unsigned char *bitmap_scale(const BitFormat *f,
+								   const unsigned char *bits, int stride, int w,
 								   int h, int dw, int dh, int *dstride)
 {
-	const int ds       = ((dw + 31) / 32) * 4;
+	const int ds       = ((dw + f->pad - 1) / f->pad) * (f->pad / 8);
 	unsigned char *out = calloc((size_t)ds * (size_t)dh, 1);
 	if (!out)
 		return NULL;
@@ -502,9 +543,13 @@ static unsigned char *bitmap_scale(const unsigned char *bits, int stride, int w,
 		const unsigned char *src = bits + (size_t)sy * (size_t)stride;
 		for (int x = 0; x < dw; x++) {
 			const int sx = (int)((long)x * w / dw);
-			if ((src[sx >> 3] >> (sx & 7)) & 1u)
-				out[(size_t)y * (size_t)ds + (size_t)(x >> 3)] |=
-					(unsigned char)(1u << (x & 7));
+			unsigned sb, db;
+			const size_t si = bit_at(f, sx, &sb);
+			if (si >= (size_t)stride || !((src[si] >> sb) & 1u))
+				continue;
+			const size_t di = bit_at(f, x, &db);
+			if (di < (size_t)ds)
+				out[(size_t)y * (size_t)ds + di] |= (unsigned char)(1u << db);
 		}
 	}
 	*dstride = ds;
@@ -547,15 +592,16 @@ static xcb_cursor_t cursor_scaled(struct BackendState *p, X11Cursor which,
 
 	if (!cursor_glyph_pair(p, bp, gc, glyph, &sb, &sstride, &mb, &mstride))
 		goto out;
-	ds = bitmap_scale(sb, sstride, p->cell_w, p->cell_h, dw, dh, &dstride);
-	dm = bitmap_scale(mb, mstride, p->cell_w, p->cell_h, dw, dh, &mds);
+	const BitFormat bf = bit_format(p->conn);
+	ds = bitmap_scale(&bf, sb, sstride, p->cell_w, p->cell_h, dw, dh, &dstride);
+	dm = bitmap_scale(&bf, mb, mstride, p->cell_w, p->cell_h, dw, dh, &mds);
 	if (!ds || !dm)
 		goto out;
 
 	/* The scaled bitmaps into pixmaps, which is what a cursor is made from.
-	 * PutImage's XYBitmap rows are padded to 32 bits, the server's bitmap
-	 * format. Checked rather than queued: a depth the server will not give
-	 * them leaves the cursor one it would refuse to set. */
+	 * PutImage's XYBitmap rows are in the server's bitmap format
+	 * (bit_format()). Checked rather than queued: a depth the server will not
+	 * give them leaves the cursor one it would refuse to set. */
 	const xcb_pixmap_t dsp = xcb_generate_id(p->conn);
 	const xcb_pixmap_t dmp = xcb_generate_id(p->conn);
 	xcb_create_pixmap(p->conn, 1, dsp, p->root, (uint16_t)dw, (uint16_t)dh);

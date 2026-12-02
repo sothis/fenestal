@@ -1072,6 +1072,25 @@ static bool swapchain_maintenance(VkPhysicalDevice phys,
 	return have.swapchainMaintenance1 == VK_TRUE;
 }
 
+/* Whether the feature one of the library's structs turns on will be on. Ours
+ * goes into `list` to be chained where the scene's chain holds no struct of
+ * its sType; where it holds one, ours is left out, since a chain may name a
+ * struct once (VUID-VkDeviceCreateInfo-sType-unique) and the scene's chain is
+ * not ours to unlink, and the scene's struct then says -- its VkBool32 at
+ * `off` -- so that a use of a feature the scene left off is not made. */
+static bool chain_take(const void *scene, VkBaseOutStructure *ours, size_t off,
+					   VkBaseOutStructure **list, size_t *n)
+{
+	for (const VkBaseInStructure *c = scene; c; c = c->pNext)
+		if (c->sType == ours->sType) {
+			VkBool32 on;
+			memcpy(&on, (const char *)c + off, sizeof on);
+			return on == VK_TRUE;
+		}
+	list[(*n)++] = ours;
+	return true;
+}
+
 /* Whether the device offers an extension, asked of the driver: a device
  * extension the device lacks fails vkCreateDevice outright. */
 /* Whether the physical device offers `name`. The list is enumerated once and
@@ -1225,9 +1244,23 @@ static FnlResult create_device(App *a, VkDevice borrow)
 	};
 	VkPhysicalDevicePresentIdFeaturesKHR id_want = {
 		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
-		.pNext = &wait_want,
 		.presentId = VK_TRUE,
 	};
+	/* The library's feature structs, linked after the scene's are read
+	 * (chain_take()): no more than five. */
+	VkBaseOutStructure *ours[5];
+	size_t n_ours = 0;
+	if (VK(a)->present_wait &&
+		!(chain_take(setup.feature_chain, (VkBaseOutStructure *)&id_want,
+					 offsetof(VkPhysicalDevicePresentIdFeaturesKHR, presentId),
+					 ours, &n_ours) &&
+		  chain_take(setup.feature_chain, (VkBaseOutStructure *)&wait_want,
+					 offsetof(VkPhysicalDevicePresentWaitFeaturesKHR,
+							  presentWait),
+					 ours, &n_ours))) {
+		VK(a)->present_wait = false;
+		n_ours              = 0;
+	}
 
 	const char *exts[20 + FNL_VULKAN_SETUP_EXTENSIONS_MAX];
 	uint32_t n_exts = 0;
@@ -1269,14 +1302,25 @@ static FnlResult create_device(App *a, VkDevice borrow)
 	}
 	VkPhysicalDevicePresentTimingFeaturesEXT timing_want = {
 		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT,
-		.pNext = VK(a)->present_wait ? (void *)&id_want : NULL,
 		.presentTiming = VK_TRUE,
 	};
 	VkPhysicalDevicePresentId2FeaturesKHR id2_want = {
 		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR,
-		.pNext = &timing_want,
 		.presentId2 = VK_TRUE,
 	};
+	const size_t timing_mark = n_ours;
+	if (VK(a)->present_timing &&
+		!(chain_take(setup.feature_chain, (VkBaseOutStructure *)&id2_want,
+					 offsetof(VkPhysicalDevicePresentId2FeaturesKHR,
+							  presentId2),
+					 ours, &n_ours) &&
+		  chain_take(setup.feature_chain, (VkBaseOutStructure *)&timing_want,
+					 offsetof(VkPhysicalDevicePresentTimingFeaturesEXT,
+							  presentTiming),
+					 ours, &n_ours))) {
+		VK(a)->present_timing = false;
+		n_ours                = timing_mark;
+	}
 	if (VK(a)->present_timing) {
 		exts[n_exts++] = VK_KHR_PRESENT_ID_2_EXTENSION_NAME;
 		exts[n_exts++] = VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
@@ -1333,7 +1377,12 @@ static FnlResult create_device(App *a, VkDevice borrow)
 					 a, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
 			maint_name = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
 		if (maint_name &&
-			swapchain_maintenance(VK(a)->phys, VK(a)->get_features2)) {
+			swapchain_maintenance(VK(a)->phys, VK(a)->get_features2) &&
+			chain_take(setup.feature_chain, (VkBaseOutStructure *)&maint_want,
+					   offsetof(
+						   VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR,
+						   swapchainMaintenance1),
+					   ours, &n_ours)) {
 			exts[n_exts++]       = maint_name;
 			VK(a)->present_fence = true;
 			VK(a)->present_scale = !VK(a)->scale_refused &&
@@ -1360,34 +1409,19 @@ static FnlResult create_device(App *a, VkDevice borrow)
 							name);
 		exts[n_exts++] = name;
 	}
-	const void *features_next = VK(a)->present_wait ? &id_want : NULL;
-#ifdef VK_EXT_present_timing
-	if (VK(a)->present_timing)
-		features_next = &id2_want;
-#endif
-	if (VK(a)->present_fence) {
-		maint_want.pNext = (void *)features_next;
-		features_next    = &maint_want;
-	}
 	/* The scene's feature chain goes on the end of ours. A
 	 * VkPhysicalDeviceFeatures2 in it would make `pEnabledFeatures` illegal
-	 * beside it, so it is refused, with the way out. The library's structs
-	 * are locals ending in NULL, so the tail is walked and written. */
+	 * beside it, so it is refused, with the way out. */
 	for (const VkBaseInStructure *c = setup.feature_chain; c; c = c->pNext)
 		if (c->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
 			return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 							"FnlVulkanSetup::feature_chain holds a "
 							"VkPhysicalDeviceFeatures2; set its core "
 							"features in FnlVulkanSetup::features instead");
-	if (setup.feature_chain) {
-		if (!features_next) {
-			features_next = setup.feature_chain;
-		} else {
-			VkBaseOutStructure *tail = (VkBaseOutStructure *)features_next;
-			while (tail->pNext)
-				tail = tail->pNext;
-			tail->pNext = (VkBaseOutStructure *)setup.feature_chain;
-		}
+	const void *features_next = setup.feature_chain;
+	for (size_t i = n_ours; i-- > 0;) {
+		ours[i]->pNext = (VkBaseOutStructure *)features_next;
+		features_next  = ours[i];
 	}
 	VkDeviceCreateInfo ci = {
 		.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
@@ -1406,6 +1440,14 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		 * borrowing a device that has it may. */
 		VK(a)->present_scale = VKH(a)->present_scale && !VK(a)->scale_refused;
 		VK(a)->memory_budget = VKH(a)->memory_budget && VK(a)->get_memory2;
+		/* And no feature the device was made without, whatever this
+		 * window's derivation said: a fault site counted to the first
+		 * window, or a bridge that asks for stamps the first did not. */
+		VK(a)->dual_src_blend = VK(a)->dual_src_blend && VKH(a)->dual_src_blend;
+		VK(a)->present_fence  = VK(a)->present_fence && VKH(a)->present_fence;
+		VK(a)->present_wait   = VK(a)->present_wait && VKH(a)->present_wait;
+		VK(a)->present_timing = VK(a)->present_timing && VKH(a)->present_timing;
+		VK(a)->google_timing  = VK(a)->google_timing && VKH(a)->google_timing;
 	} else {
 		/* The handle a driver leaves on failure is undefined, and
 		 * destroy_device_objects() reads VK_NULL_HANDLE as "nothing to
@@ -1413,9 +1455,14 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VkDevice made = VK_NULL_HANDLE;
 		VK_TRY(vkCreateDevice(VK(a)->phys, &ci, NULL, &made));
 		VK(a)->device = made;
-		VKH(a)->present_scale = VK(a)->present_scale;
-		VKH(a)->memory_budget = budget;
-		VK(a)->memory_budget  = budget;
+		VKH(a)->present_scale  = VK(a)->present_scale;
+		VKH(a)->memory_budget  = budget;
+		VK(a)->memory_budget   = budget;
+		VKH(a)->dual_src_blend = VK(a)->dual_src_blend;
+		VKH(a)->present_fence  = VK(a)->present_fence;
+		VKH(a)->present_wait   = VK(a)->present_wait;
+		VKH(a)->present_timing = VK(a)->present_timing;
+		VKH(a)->google_timing  = VK(a)->google_timing;
 	}
 	VK(a)->wait_for_present = NULL;
 	if (VK(a)->present_wait)

@@ -77,6 +77,25 @@ D3D12_GPU_DESCRIPTOR_HANDLE d3d_smp_gpu(App *a, int slot)
 	return h;
 }
 
+/* Every table of the root signature is three descriptors wide (overlay.c,
+ * root_make()), and a one-image shader reads the first: Resource Binding
+ * Tier 1 (Haswell and Broadwell) still wants the other two valid, which a
+ * slot never written, or one naming a resource let go, is not. A null view
+ * is. */
+void d3d_srv_null(App *a, int slot)
+{
+	if (!D3D(a)->srv_heap)
+		return;
+	const D3D12_SHADER_RESOURCE_VIEW_DESC v = {
+		.Format                  = DXGI_FORMAT_R8G8B8A8_UNORM,
+		.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
+		.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+		.Texture2D               = { .MipLevels = 1 },
+	};
+	ID3D12Device_CreateShaderResourceView(D3D(a)->device, NULL, &v,
+										  d3d_srv_cpu(a, slot));
+}
+
 FnlResult d3d_make_heap(App *a, D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n,
 						bool visible, ID3D12DescriptorHeap **out, UINT *inc)
 {
@@ -110,6 +129,8 @@ FnlResult d3d_make_heaps(App *a)
 	 * beside it. */
 	FNL_TRY(d3d_make_heap(a, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
 						  SRV_HEAP_COUNT, true, &g->srv_heap, &g->srv_inc));
+	for (int i = 0; i < SRV_HEAP_COUNT; i++)
+		d3d_srv_null(a, i);
 	FNL_TRY(d3d_make_heap(a, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, SMP_COUNT,
 						  true, &g->smp_heap, &g->smp_inc));
 	const D3D12_FILTER filters[SMP_COUNT] = {
@@ -154,7 +175,9 @@ void d3d_barrier(App *a, ID3D12Resource *r, D3D12_RESOURCE_STATES from,
 }
 
 /* A 2D image in the GPU's own memory, made in `state`, with the clear value
- * its kind is cleared to so the clear is the fast one. NULL on a refusal. */
+ * its kind is cleared to so the clear is the fast one. A depth's clear value
+ * is D3D_DEPTH_FORMAT's whatever `fmt` is, which may be its typeless twin.
+ * NULL on a refusal. */
 static ID3D12Resource *make_image(App *a, DXGI_FORMAT fmt, int w, int h,
 								  int samples, bool depth,
 								  D3D12_RESOURCE_STATES state)
@@ -172,7 +195,7 @@ static ID3D12Resource *make_image(App *a, DXGI_FORMAT fmt, int w, int h,
 			 .Flags            = depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
 									   : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
 	};
-	D3D12_CLEAR_VALUE clear = { .Format = fmt };
+	D3D12_CLEAR_VALUE clear = { .Format = depth ? D3D_DEPTH_FORMAT : fmt };
 	if (depth) {
 		clear.DepthStencil.Depth = 1.0f;
 	} else {
@@ -221,9 +244,11 @@ static void sampled_view(App *a, ID3D12Resource *r, int slot)
 										  d3d_srv_cpu(a, slot));
 }
 
-/* A depth image as a shader resource: the SRV's format is the *resource*
- * format of the D32_FLOAT attachment, which is R32_FLOAT, and the shader
- * reads the depth itself out of .r -- there is no compare here. */
+/* A depth image as a shader resource: R32_FLOAT over the R32_TYPELESS
+ * resource make_target() makes for it, and the shader reads the depth itself
+ * out of .r -- there is no compare here. Over a resource typed D32_FLOAT the
+ * view is one Direct3D 11 refuses and 12 leaves unsettled; the typeless
+ * resource takes both it and the D32_FLOAT depth view. */
 static void depth_sampled_view(App *a, ID3D12Resource *r, int slot)
 {
 	const D3D12_SHADER_RESOURCE_VIEW_DESC v = {
@@ -409,7 +434,12 @@ static bool make_target(App *a, D3dTarget *t, int w, int h, int samples,
 	if (srv >= 0)
 		sampled_view(a, t->color, srv);
 	if (dsv >= 0) {
-		t->depth = make_image(a, D3D_DEPTH_FORMAT, w, h, samples, true,
+		/* Typeless where it is single-sampled, which is where it may be
+		 * sampled (depth_sampled_view()); a multisampled one keeps the
+		 * format its sample count was asked for with (choose_samples()). */
+		const DXGI_FORMAT df =
+			samples > 1 ? D3D_DEPTH_FORMAT : DXGI_FORMAT_R32_TYPELESS;
+		t->depth = make_image(a, df, w, h, samples, true,
 							  D3D12_RESOURCE_STATE_DEPTH_WRITE);
 		if (!t->depth)
 			return false;
@@ -432,6 +462,10 @@ static void destroy_scene_target(App *a)
 	D3D(a)->taau_refused     = false;
 	const Extent none        = { 0, 0 };
 	a->scene_extent          = none;
+	/* Released with the queue done, and no longer the images' views. */
+	for (int s = SRV_SCENE; s < SRV_COUNT; s++)
+		if (s != SRV_COVER)
+			d3d_srv_null(a, s);
 }
 
 /* As Vulkan's scene_ensure_aa(): only what a mode asks for, once it does,
@@ -491,8 +525,10 @@ bool d3d_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 		if (all) {
 			built = true;
 		} else {
-			for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+			for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 				destroy_target(&g->taau_hist[i]);
+				d3d_srv_null(a, SRV_TAAU + i);
+			}
 			g->taau_refused = true;
 			fnl_log(FNL_LOG_WARN,
 					"no room for the resolved scene images; TAAU is off at "

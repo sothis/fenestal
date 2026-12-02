@@ -211,6 +211,10 @@ typedef struct {
 #define BENCH_SAMPLES_MAX ((size_t)1 << 20)
 
 void bench_series_add(BenchSeries *s, double v);
+/* Room for `n` values in all, made and touched now, so that the adds up to
+ * it neither move the block nor fault its pages in. Short of it where the
+ * memory is not had, or past BENCH_SAMPLES_MAX, and the adds grow it then. */
+void bench_series_reserve(BenchSeries *s, size_t n);
 void bench_series_free(BenchSeries *s);
 
 /* The seven figures a distribution is recorded as; n 0 where there was

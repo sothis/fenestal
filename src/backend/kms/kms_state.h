@@ -488,6 +488,10 @@ struct BackendState {
 	/* The driver refused an asynchronous flip (EINVAL): vblank flips until
 	 * the next mode set, which asks again. */
 	bool         flip_async_off;
+	/* The atomic commit refused an asynchronous flip (EINVAL) and the legacy
+	 * ioctl is asked for it instead, which kernels before atomic async flips
+	 * take; until the next mode set, as flip_async_off. */
+	bool         flip_async_legacy;
 };
 
 /* The refresh in millihertz, from the timings rather than the rounded

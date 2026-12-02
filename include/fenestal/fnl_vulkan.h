@@ -55,12 +55,16 @@ extern "C" {
  *                  logged with its result.
  *
  * The library's own device extensions are VK_KHR_swapchain and what it
- * finds offered of present wait and present id, present timing and
- * calibrated timestamps, swapchain maintenance 1, memory budget and the
- * portability subset; its core feature is dual-source blending. Names of
- * these in a list are harmless. A scene that relies on none of this passes
- * no setup, and is made at the highest version the loader has, which is
- * what api_version above says it got. */
+ * finds offered of present wait and present id, present timing with present
+ * id 2 and calibrated timestamps, VK_GOOGLE_display_timing, swapchain
+ * maintenance 1, memory budget and the portability subset; its core feature
+ * is dual-source blending. Names of these in a list are harmless. So is a
+ * feature struct of present id, present wait, present id 2, present timing
+ * or swapchain maintenance 1 in feature_chain: the library chains none of
+ * its own beside it, and leaves the feature unused where the scene's struct
+ * has it off. A scene that relies on none of this passes no setup, and is
+ * made at the highest version the loader has, which is what api_version
+ * above says it got. */
 #define FNL_VULKAN_SETUP_EXTENSIONS_MAX 32
 typedef struct FnlVulkanSetup {
 	size_t       size;

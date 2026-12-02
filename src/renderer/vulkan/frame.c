@@ -1159,6 +1159,8 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 		.swapchainCount = 1,
 	};
 	bool fenced = false;
+	/* Where late_cost's span starts: t_rec, less the fence wait below. */
+	double t_cost = t_rec;
 	if (VK(a)->present_fence && !VK(a)->surfaceless) {
 		VkFence *f = &VK(a)->present_fence_of[frame];
 		if (*f == VK_NULL_HANDLE || VK(a)->present_fence_stale[frame]) {
@@ -1181,14 +1183,26 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 			*f                                = nf;
 			VK(a)->present_fence_stale[frame] = false;
 		}
-		if (*f != VK_NULL_HANDLE &&
-			vkWaitForFences(VK(a)->device, 1, f, VK_TRUE, UINT64_MAX) ==
-			VK_SUCCESS) {
-			(void)vkResetFences(VK(a)->device, 1, f);
-			pf.pFences = f;
-			pf.pNext  = pi.pNext;
-			pi.pNext  = &pf;
-			fenced    = true;
+		/* Bounded, as the acquire is: a driver that signals the fence only
+		 * once the image has left the screen keeps it pending while the
+		 * window is not latched, and an unbounded wait would park the
+		 * render thread there. A wait that runs out presents without a
+		 * fence, as one that cannot be made does, and the slot's fence is
+		 * waited again at its next use. The wait is the device's and not the
+		 * frame's cost: kept out of late_cost, as frame_record() keeps its
+		 * own fence wait, by moving where that span starts. */
+		if (*f != VK_NULL_HANDLE) {
+			const double   tw = now_seconds();
+			const VkResult fr = vkWaitForFences(VK(a)->device, 1, f, VK_TRUE,
+												ACQUIRE_TIMEOUT_NS);
+			t_cost += now_seconds() - tw;
+			if (fr == VK_SUCCESS) {
+				(void)vkResetFences(VK(a)->device, 1, f);
+				pf.pFences = f;
+				pf.pNext  = pi.pNext;
+				pi.pNext  = &pf;
+				fenced    = true;
+			}
 		}
 	}
 	const VkPresentTimeGOOGLE gt = {
@@ -1213,11 +1227,12 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 	 * side of the device waits, never from App::latch_time: FIFO blocks in the
 	 * acquire, and charging that wait to the frame drives the cap negative. */
 	a->late_cost = a->late_cost > 0.0
-				 ? a->late_cost * 0.9 + (t_present - t_rec) * 0.1
-				 : t_present - t_rec;
+				 ? a->late_cost * 0.9 + (t_present - t_cost) * 0.1
+				 : t_present - t_cost;
 
-	/* The rest of the same span is the submit. Subtracted rather than timed,
-	 * so the two phases add up to what late_cost is measured over. */
+	/* The rest of the span from t_rec is the submit, the present fence's wait
+	 * with it: subtracted rather than timed, so the loop's phases still add
+	 * up to the turn. */
 	if (a->timing)
 		a->fc_submit = (t_present - t_rec) - a->fc_record;
 

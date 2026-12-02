@@ -846,19 +846,22 @@ it. They were a repository of their own, `fenestal-demo`, which took this
 tree as a submodule and so met a change only when the submodule moved; they
 came in with their history, and that repository is retired.
 
-Four things the library does differently as a subdirectory, all of them a
+Five things the library does differently as a subdirectory, all of them a
 project's to decide rather than a dependency's: it leaves `CMAKE_BUILD_TYPE`
 alone, it does not build the testbed, `fenestal-dev`, `fenestal-mcp` or the
-snippets unless asked for by name (the harness's tools it does: TODO.md), it
-does not add the demos, and a Debug build's automatic variables are not filled
-with a pattern (`-ftrivial-auto-var-init=pattern`). And one it does for a
-consumer's sake: the imported target on its link interface, `Threads::Threads`,
-is made `GLOBAL`. An imported target is visible in the directory that created it
-and below, so without that the consumer's own target inherits a name it cannot
-see and configure stops there. `Vulkan::Vulkan` is not on it: the headers'
-directories are read at configure and written into the interface, for the same
-reason. That cannot show while this is the top-level project, which is one more
-reason each demo configures on its own.
+snippets unless asked for by name, it defines none of the harness, the probes,
+the fetch tools and the checks `build.sh` runs (`tools/drive/targets.cmake` is
+included at the top level alone: `round`, `pace` and `bench` are names a
+consumer may have), it does not add the demos, and a Debug build's automatic
+variables are not filled with a pattern (`-ftrivial-auto-var-init=pattern`).
+And one it does for a consumer's sake: the imported target on its link
+interface, `Threads::Threads`, is made `GLOBAL`. An imported target is visible
+in the directory that created it and below, so without that the consumer's own
+target inherits a name it cannot see and configure stops there.
+`Vulkan::Vulkan` is not on it: the headers' directories are read at configure
+and written into the interface, for the same reason. That cannot show while
+this is the top-level project, which is one more reason each demo configures on
+its own.
 
 A cross build from a consumer's tree names the baked font as this tree's does
 (`FNL_GENERATED_DIR`), and has one more variable, for a program that links the

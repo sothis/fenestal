@@ -107,6 +107,31 @@ promised: from 1.0, only additions within a major release.
   place; the monospaced face's is drawn now, as at the other sizes.
 - **The MCP port refuses a request `id` that is no JSON value**, which it had
   given back as it came, in an answer that was then not JSON either.
+- **The MCP port's `state` says whether the scene's clock runs**
+  (`scene_motion`, as `fnl_scene_motion()`).
+- **Vulkan: a scene's `feature_chain` may carry the present id, present
+  wait, present id 2, present timing or swapchain maintenance 1 feature
+  struct**: the library chains none of its own beside it, where one `sType`
+  had then been in the chain twice, and leaves the feature unused where the
+  scene's has it off.
+- **Vulkan: a window whose present fence does not signal no longer stops the
+  render thread or the teardown**: a frame waits for it 100 ms at most, and
+  a swapchain's teardown a second.
+- **Direct3D 12 binds no descriptor that was never written**, which Resource
+  Binding Tier 1 (Haswell and Broadwell) forbids.
+- **On Windows a maximized window leaves an auto-hidden taskbar its edge**,
+  so the bar comes up; the input method composes nothing while text entry is
+  off; and a committed string longer than 255 UTF-16 units arrives whole.
+- **On macOS a key the input method takes while composing is no key event**
+  (the Return that commits), and no motion is reported from outside the
+  window.
+- **KMS: an asynchronous flip the atomic commit refuses is tried by the
+  legacy ioctl** before vsync is forced.
+- **X11's scaled cursor follows the server's bitmap format**, where it took
+  every server's for the common one.
+- **A consumer's build no longer defines the development harness**: below the
+  top level the drive and probe programs, the fetch tools and the source
+  checks are not targets, so their names are the consumer's again.
 
 ## 1.0.0
 

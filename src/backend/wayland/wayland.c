@@ -1009,12 +1009,20 @@ static void relative_motion(void *data, struct zwp_relative_pointer_v1 *rp,
 }
 
 /* The captured pointer's cursor-position hint, sent once for however many
- * motion reports a pump turn carried. Pump thread. */
+ * motion reports a pump turn carried, and not again until the last one sent
+ * has been latched (hint_inflight): a pump turn is a socket read, which at a
+ * 1 kHz mouse is a thousand a second, and a commit latches one. Pump
+ * thread. */
 static void wl_hint_flush(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	if (!p || !p->hint_owed)
 		return;
+	if (p->locked && fnl_atomic_load_bool(&p->hint_inflight)) {
+		fnl_atomic_store_bool(&p->hint_waiting, true);
+		if (fnl_atomic_load_bool(&p->hint_inflight))
+			return; /* wl_flush() wakes the pump once it is latched */
+	}
 	p->hint_owed = false;
 	if (p->locked) {
 		zwp_locked_pointer_v1_set_cursor_position_hint(
@@ -1024,6 +1032,7 @@ static void wl_hint_flush(App *a)
 		 * move is the render thread's flush: owed until then. The count
 		 * first, so a flush that sees the flag set cannot read a count
 		 * from before the request. */
+		fnl_atomic_store_bool(&p->hint_inflight, true);
 		fnl_atomic_add_u32(&p->hint_gen, 1);
 		fnl_atomic_store_bool(&p->hint_dirty, true);
 	}
@@ -3232,6 +3241,14 @@ static void wl_flush(App *a)
 					  hint_gen != p->hint_present_gen))) {
 			p->parent_dirty = false;
 			wl_surface_commit(p->surface);
+		}
+		/* The hint sent is latched now, and one held back for it goes. */
+		if (hint) {
+			fnl_atomic_store_bool(&p->hint_inflight, false);
+			if (fnl_atomic_load_bool(&p->hint_waiting)) {
+				fnl_atomic_store_bool(&p->hint_waiting, false);
+				app_wakeup(a);
+			}
 		}
 	}
 	if (wl_display_flush(p->host->display) < 0 && errno == EAGAIN)

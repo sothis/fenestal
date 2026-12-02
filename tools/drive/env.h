@@ -143,6 +143,10 @@ bool        env_start_failed(const Env *e);
  * its sync and best-practices checks: "auto" (a checker variant's, the
  * default), "on" or "off". False for another word. */
 bool        env_validation(const char *mode);
+/* Whether this variant's program is started with the layer in front, as
+ * env_validation() settled it: what an instrument's ledger line says as its
+ * `layer`, where the ledger would read the harness's own environment. */
+bool        env_validates(const char *variant);
 /* The program asked to end as a terminating signal ends it -- the library
  * turns one into the ordinary shutdown, which is where a leak is reported
  * -- and waited for up to `bound_s`. 1 where it went, with `*rc` its exit

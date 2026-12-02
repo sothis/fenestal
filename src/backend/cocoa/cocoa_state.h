@@ -122,6 +122,10 @@ struct BackendState {
 	/* AppKit's marked text, which a dead key starts, as its length in
 	 * UTF-16 units -- NSRange's -- for markedRange; 0 is no composition. */
 	size_t marked_len;
+	/* Set by doCommandBySelector: while a key is interpreted with a
+	 * composition up: the input method handed the key back, and it is the
+	 * caller's (keyDown:). */
+	bool key_handed_back;
 };
 
 #endif /* FNL_COCOA_STATE_H */

@@ -226,6 +226,12 @@ static struct {
 	int      frame_ph;
 	uint64_t frame_ph_index;
 	bool     frame_ph_set;
+	/* The warm-up's frames and when its first was, for the rate the
+	 * measure's series are reserved at (reserve_measure()), and whether
+	 * they have been. Render thread's. */
+	long long warm_frames;
+	double    warm_t0;
+	bool      reserved;
 } R;
 
 static void add_reason(char *list, size_t n, const char *why)
@@ -542,6 +548,25 @@ static void run_gpu_lost(void *ud, FnlApp *app)
 	R.scene->on_gpu_lost(ud, app);
 }
 
+/* The measure's per-frame series, reserved for `rate` frames a second and a
+ * quarter more: grown inside the measure, a block that moves is a copy and
+ * its first-touch faults in one measured frame -- an outlier in the
+ * maximum and the 0.1 % low. */
+static void reserve_measure(double rate)
+{
+	BenchResult *r = R.r;
+	const double s = bench_opt_int(R.cfg, OPT_MEASURE_S);
+	const double f = rate * s * 1.25 + 64.0;
+	const size_t n = f < (double)BENCH_SAMPLES_MAX ? (size_t)f
+												   : BENCH_SAMPLES_MAX;
+	bench_series_reserve(&r->interval_ms, n);
+	bench_series_reserve(&r->record_ms, n);
+	bench_series_reserve(&r->overlay_ms, n);
+	bench_series_reserve(&r->lframes, n * BENCH_LFRAME_COLUMNS);
+	bench_series_reserve(&r->shown, n * 3);
+	bench_series_reserve(&r->inputs_at, n * 3);
+}
+
 static void run_record(void *ud, FnlApp *app, const FnlFrame *f)
 {
 	const double t0 = bench_now();
@@ -704,6 +729,19 @@ static void run_overlay(void *ud, FnlApp *app, const FnlFrame *f)
 		double vram;
 		(void)testbed_vram_mib(app, &vram);
 		R.primed = true;
+	}
+
+	/* Halfway through the warm-up, where its rate has settled and the
+	 * reserve still lands in an unmeasured frame. */
+	if (ph == PH_WARMUP && !R.reserved) {
+		if (R.warm_frames++ == 0)
+			R.warm_t0 = now;
+		if (now - atomic_load(&R.phase_t0) >=
+				0.5 * atomic_load(&R.phase_len) &&
+			now > R.warm_t0) {
+			reserve_measure((double)(R.warm_frames - 1) / (now - R.warm_t0));
+			R.reserved = true;
+		}
 	}
 
 	if (ph == PH_MEASURE) {

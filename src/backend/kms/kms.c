@@ -2824,7 +2824,8 @@ static void scan_refuse(struct BackendState *p, const char *what)
  * last one pending is dropped, nothing waiting. A driver that refuses the
  * asynchronous flip (EINVAL: none of its own, or amdgpu's for an update
  * that is not "fast", which one between two dumb buffers of one size is)
- * gets the vblank flip until the next mode set, with one line.
+ * by the atomic commit and the legacy ioctl alike gets the vblank flip until
+ * the next mode set, with one line.
  *
  * In two halves: kms_scan_begin() is the buffer the frame goes into, the
  * selection adopted, the pair made and the last flip waited out;
@@ -3202,7 +3203,8 @@ static void kms_scan_show(App *a, int back)
 		kms_sel_shown(a, p->scan_sel);
 		p->scan_front     = back;
 		p->scan_set_owed  = false;
-		p->flip_async_off = false;
+		p->flip_async_off    = false;
+		p->flip_async_legacy = false;
 		return;
 	}
 	const uint32_t crtc = p->scan_crtc ? p->scan_crtc : out->crtc_id;
@@ -3222,34 +3224,28 @@ static void kms_scan_show(App *a, int back)
 	p->flip_at      = now_seconds();
 	const uint64_t token = p->flip_token = ++hs->flip_token_last;
 	fnl_mutex_unlock(&hs->flip_lock);
-	if (hs->atomic) {
+	/* An async flip the atomic commit refuses (EINVAL) goes to the legacy
+	 * ioctl, which takes one on kernels whose atomic commit takes none; one
+	 * both refuse is the vblank flip, by the atomic commit where there is
+	 * one. */
+	if (hs->atomic && !(async_now && p->flip_async_legacy)) {
 		flipped = kms_atomic_flip(hs->atomic, crtc, p->scan.fb[back],
 								  async_now, token);
-		if (!flipped && async_now && errno == EINVAL) {
-			p->flip_async_off = true;
-			fnl_log(FNL_LOG_INFO,
-					"KMS: %s takes no asynchronous flip; without "
-					"vsync a frame that finds one pending is dropped",
-					kms_name(p, p->scan_sel));
-			async_now = false;
-			fnl_mutex_lock(&hs->flip_lock);
-			p->flip_async = false;
-			fnl_mutex_unlock(&hs->flip_lock);
-			flipped = kms_atomic_flip(hs->atomic, crtc,
-									  p->scan.fb[back], false, token);
-		}
+		if (!flipped && async_now && errno == EINVAL)
+			p->flip_async_legacy = true;
 		/* Kept: the legacy fallback below overwrites errno, and a CRTC
 		 * busy a moment ago is the one answer this frame must not turn
 		 * into a refusal. */
-		if (!flipped)
+		else if (!flipped)
 			atomic_err = errno;
 	}
 	if (!flipped) {
-		/* The legacy flip: a card with no atomic, and a CRTC the atomic table
-		 * does not name (a driver whose CRTC has no primary plane to set a
-		 * mode through), which the mode set above already fell back for. The
-		 * token rides on it and comes back in its event (flip_complete());
-		 * the frame index is the window's own, kept until then. */
+		/* The legacy flip: a card with no atomic, an async flip its atomic
+		 * commit refused, and a CRTC the atomic table does not name (a driver
+		 * whose CRTC has no primary plane to set a mode through), which the
+		 * mode set above already fell back for. The token rides on it and
+		 * comes back in its event (flip_complete()); the frame index is the
+		 * window's own, kept until then. */
 		struct drm_mode_crtc_page_flip flip = {
 			.crtc_id = crtc,
 			.fb_id   = p->scan.fb[back],
@@ -3265,13 +3261,21 @@ static void kms_scan_show(App *a, int back)
 					"KMS: %s takes no asynchronous flip; without "
 					"vsync a frame that finds one pending is dropped",
 					kms_name(p, p->scan_sel));
-			flip.flags = DRM_MODE_PAGE_FLIP_EVENT;
-			async_now  = false;
+			async_now = false;
 			fnl_mutex_lock(&hs->flip_lock);
 			p->flip_async = false;
 			fnl_mutex_unlock(&hs->flip_lock);
-			flipped =
-				drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip) == 0;
+			if (hs->atomic) {
+				flipped = kms_atomic_flip(hs->atomic, crtc,
+										  p->scan.fb[back], false, token);
+				if (!flipped)
+					atomic_err = errno;
+			}
+			if (!flipped) {
+				flip.flags = DRM_MODE_PAGE_FLIP_EVENT;
+				flipped    = drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_PAGE_FLIP,
+									   &flip) == 0;
+			}
 		}
 	}
 	if (!flipped) {
@@ -4688,14 +4692,14 @@ static void kms_window_close(App *a)
 		fnl_mutex_unlock(&p->host->crtc_lock);
 	}
 	/* A window that never joined the host is no second window: the host's
-	 * next surface may take the display again. One already presenting by
-	 * copy stays so (DESIGN *A second window*). */
+	 * next surface may take the display again. Nothing is remade: a window
+	 * already presenting by copy stays so whatever it is rebuilt with (its
+	 * surface keeps the path, DESIGN *A second window*), and one not yet
+	 * moved has the remake kms_window_open() owed it, which now finds
+	 * force_copy clear and keeps its display. */
 	if (!joined && p->force_copy_set &&
-		fnl_atomic_load_u32(&a->host->window_count) == 1) {
+		fnl_atomic_load_u32(&a->host->window_count) == 1)
 		fnl_atomic_store_bool(&p->host->force_copy, false);
-		for (App *w = a->host->windows; w; w = w->next)
-			app_surface_remake(w);
-	}
 	/* Out of the host's flip list under its lock, before the state is
 	 * freed: a render thread routing a completion holds that lock while it
 	 * reads the list. */
@@ -4793,15 +4797,13 @@ static void kms_pump(App *a, int timeout_ms)
 	 * the owner) for the host's next surface; the window that remains stays
 	 * on the copy path (DESIGN *A second window*). The count falls in
 	 * core, after the window's close, so the pump is what sees it; a window
-	 * still opening keeps the path until it joins. */
+	 * still opening keeps the path until it joins. Nothing is remade: the
+	 * survivor's surface keeps the copy path through any rebuild, so one
+	 * here would cost a swapchain and change nothing. */
 	if (fnl_atomic_load_bool(&hs->force_copy) &&
 		fnl_atomic_load_u32(&a->host->opening) == 0 &&
-		fnl_atomic_load_u32(&a->host->window_count) == 1) {
+		fnl_atomic_load_u32(&a->host->window_count) == 1)
 		fnl_atomic_store_bool(&hs->force_copy, false);
-		for (App *w = a->host->windows; w; w = w->next)
-			if (w->backend_state)
-				app_surface_remake(w);
-	}
 
 	const double away_at = away_next(hs);
 	int wait_ms          = -1;

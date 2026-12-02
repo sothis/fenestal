@@ -27,6 +27,8 @@
 /* The input method's types and constants; its functions are
  * opened at run time (imm_load()). */
 #include <imm.h>
+/* The taskbar's message; shell32 is opened at run time (autohide_edge()). */
+#include <shellapi.h>
 #include <limits.h>
 #include <wchar.h>
 
@@ -881,6 +883,37 @@ static void window_max_rect(HWND hwnd, MINMAXINFO *mmi)
 	mmi->ptMaxSize.y     = work.bottom - work.top;
 }
 
+/* Windows 8.1's, which older headers leave out. */
+#ifndef ABM_GETAUTOHIDEBAREX
+#define ABM_GETAUTOHIDEBAREX 0x0000000b
+#endif
+
+/* The edge of `mon` an auto-hidden taskbar is on, as ABE_*, or -1 where
+ * none is, or shell32 will not say. Asked of the shell, since an auto-hidden
+ * bar reserves no work area and the monitor's rectangles cannot show it. */
+static int autohide_edge(struct BackendHostState *hs, const RECT *mon)
+{
+	typedef UINT_PTR(WINAPI * AppBarFn)(DWORD, PAPPBARDATA);
+	if (!hs->appbar_tried) {
+		static const char *const shell[] = { "shell32.dll", NULL };
+		void *lib        = fnl_lib_open(shell, NULL, 0);
+		hs->appbar       = lib ? fnl_lib_sym(lib, "SHAppBarMessage") : NULL;
+		hs->appbar_tried = true;
+	}
+	if (!hs->appbar)
+		return -1;
+	const AppBarFn ask = (AppBarFn)hs->appbar;
+	static const UINT EDGES[] = { ABE_BOTTOM, ABE_TOP, ABE_LEFT, ABE_RIGHT };
+	for (size_t i = 0; i < sizeof EDGES / sizeof EDGES[0]; i++) {
+		APPBARDATA abd = { .cbSize = sizeof abd,
+						   .uEdge  = EDGES[i],
+						   .rc     = *mon };
+		if (ask(ABM_GETAUTOHIDEBAREX, &abd))
+			return (int)EDGES[i];
+	}
+	return -1;
+}
+
 /* WM_NCCALCSIZE for a maximized window: the client area is the part of the
  * proposed rectangle that is on the work area, and the overhang Windows put
  * back is left outside it, off the monitor, where the compositor clips it.
@@ -889,8 +922,12 @@ static void window_max_rect(HWND hwnd, MINMAXINFO *mmi)
  * answer on Windows and no change at all where the rectangle already is the
  * work area. IsZoomed() and not App::is_maximized, because
  * this message precedes the WM_SIZE that sets the latter. The monitor is the
- * proposed rectangle's: the window itself is still where it was. */
-static void max_client_rect(HWND hwnd, RECT *r)
+ * proposed rectangle's: the window itself is still where it was.
+ *
+ * Under an auto-hidden taskbar the work area is the whole monitor, and a
+ * window that covers it is taken for one in full screen: the bar no longer
+ * comes up at the edge. One pixel is left on the bar's edge for it. */
+static void max_client_rect(struct BackendHostState *hs, HWND hwnd, RECT *r)
 {
 	if (!IsZoomed(hwnd))
 		return;
@@ -906,6 +943,16 @@ static void max_client_rect(HWND hwnd, RECT *r)
 		r->right = work.right;
 	if (r->bottom > work.bottom)
 		r->bottom = work.bottom;
+	if (!EqualRect(&work, &mi.rcMonitor))
+		return;
+	const RECT *m = &mi.rcMonitor;
+	switch (autohide_edge(hs, m)) {
+	case ABE_BOTTOM: r->bottom = m->bottom - 1; break;
+	case ABE_TOP: r->top = m->top + 1; break;
+	case ABE_LEFT: r->left = m->left + 1; break;
+	case ABE_RIGHT: r->right = m->right - 1; break;
+	default: break;
+	}
 }
 
 /* ---- the size floor, applied after the fact --------------------------------
@@ -1463,6 +1510,7 @@ typedef LONG(WINAPI *ImmGetCompositionStringWFn)(HIMC, DWORD, LPVOID, DWORD);
 typedef BOOL(WINAPI *ImmNotifyIMEFn)(HIMC, DWORD, DWORD, DWORD);
 typedef BOOL(WINAPI *ImmSetCompositionWindowFn)(HIMC, LPCOMPOSITIONFORM);
 typedef BOOL(WINAPI *ImmSetCandidateWindowFn)(HIMC, LPCANDIDATEFORM);
+typedef BOOL(WINAPI *ImmAssociateContextExFn)(HWND, HIMC, DWORD);
 
 static struct {
 	bool tried;
@@ -1472,6 +1520,9 @@ static struct {
 	ImmNotifyIMEFn notify;
 	ImmSetCompositionWindowFn place_composition;
 	ImmSetCandidateWindowFn place_candidates;
+	/* Optional: without it the input method stays associated with text
+	 * entry off, and composes keys meant as keys (imm_associate()). */
+	ImmAssociateContextExFn associate;
 } imm;
 
 /* The composition cancelled with the focus, and the caller's copy of it
@@ -1510,6 +1561,8 @@ static bool imm_load(void)
 			lib, "ImmSetCompositionWindow");
 		imm.place_candidates =
 			(ImmSetCandidateWindowFn)fnl_lib_sym(lib, "ImmSetCandidateWindow");
+		imm.associate = (ImmAssociateContextExFn)fnl_lib_sym(
+			lib, "ImmAssociateContextEx");
 		if (!imm.get || !imm.release || !imm.string || !imm.notify ||
 			!imm.place_composition || !imm.place_candidates) {
 			snprintf(why, sizeof why, "imm32.dll lacks a function");
@@ -1526,9 +1579,9 @@ static bool imm_load(void)
 	return true;
 }
 
-/* One of the context's strings as UTF-8, empty when there is none. Cut to
- * WCHARs the buffer holds; the composition is then cut again to what
- * App::compose holds (app_compose_set()). */
+/* The composition as UTF-8, empty when there is none. Cut to WCHARs the
+ * buffer holds, and then again to what App::compose holds
+ * (app_compose_set()); a commit is imm_result()'s. */
 static void imm_string(HIMC c, DWORD which, char *out, int out_n)
 {
 	WCHAR w[256];
@@ -1583,6 +1636,37 @@ static void imm_string(HIMC c, DWORD which, char *out, int out_n)
 	free(heap);
 }
 
+/* The committed string, whole, as UTF-8 the caller frees; NULL where there
+ * is none. Not imm_string(), whose cut is the composition's: a commit is
+ * typed a character at a time, and nothing it is copied into is bounded. */
+static char *imm_result(HIMC c)
+{
+	const LONG bytes = imm.string(c, GCS_RESULTSTR, NULL, 0);
+	if (bytes <= 0)
+		return NULL;
+	WCHAR *w = malloc((size_t)bytes);
+	if (!w)
+		return NULL;
+	/* A second answer larger than the first copied nothing: the commit
+	 * moved between the calls, and is dropped rather than read torn. */
+	const LONG got = imm.string(c, GCS_RESULTSTR, w, (DWORD)bytes);
+	char      *out = NULL;
+	if (got > 0 && got <= bytes) {
+		const int units = (int)((size_t)got / sizeof *w);
+		const int need =
+			WideCharToMultiByte(CP_UTF8, 0, w, units, NULL, 0, NULL, NULL);
+		if (need > 0)
+			out = malloc((size_t)need + 1);
+		if (out) {
+			const int made = WideCharToMultiByte(CP_UTF8, 0, w, units, out,
+												 need, NULL, NULL);
+			out[made > 0 ? made : 0] = '\0';
+		}
+	}
+	free(w);
+	return out;
+}
+
 /* WM_IME_COMPOSITION: what was committed is typed, then the composition
  * becomes what is left of it, in Wayland's order (ti_done()). False where
  * there is no imm32, and DefWindowProc is to have the message. */
@@ -1603,8 +1687,9 @@ static bool on_composition(App *a, HWND hwnd, LPARAM lp)
 		return true;
 	}
 	if (lp & GCS_RESULTSTR) {
-		imm_string(c, GCS_RESULTSTR, u, (int)sizeof u);
-		app_text_utf8(a, u);
+		char *r = imm_result(c);
+		app_text_utf8(a, r);
+		free(r);
 	}
 	u[0] = '\0';
 	if ((lp & GCS_COMPSTR) && app_text_input(a))
@@ -1651,13 +1736,27 @@ static void imm_place(App *a, HWND hwnd)
 	imm.release(hwnd, c);
 }
 
-/* Text entry went on, or its caret moved: the input method is told where.
- * It went off: a composition still up is cancelled, so it neither lingers on
- * the caller's screen nor commits into the next one. */
+/* The input method associated with the window while text entry is on and
+ * not while it is off: associated, a CJK input method composes the keys a
+ * game reads as keys. IACE_DEFAULT gives the window back the thread's
+ * default context; a NULL context with no flag takes it away. A composition
+ * is cancelled before, since the context is how it is reached. */
+static void imm_associate(App *a, HWND hwnd)
+{
+	if (!hwnd || !imm_load() || !imm.associate)
+		return;
+	(void)imm.associate(hwnd, NULL, app_text_input(a) ? IACE_DEFAULT : 0);
+}
+
+/* Text entry went on, or its caret moved: the input method is associated
+ * and told where. It went off: a composition still up is cancelled, so it
+ * neither lingers on the caller's screen nor commits into the next one, and
+ * the input method is let go of (imm_associate()). */
 static void win32_text_input_changed(App *a)
 {
 	const HWND hwnd = a->backend_state->hwnd;
 	if (app_text_input(a)) {
+		imm_associate(a, hwnd);
 		imm_place(a, hwnd);
 		return;
 	}
@@ -1670,6 +1769,7 @@ static void win32_text_input_changed(App *a)
 	}
 	app_compose_set(a, NULL);
 	a->backend_state->ime_composing = false;
+	imm_associate(a, hwnd);
 }
 
 /* A wheel turn, in WHEEL_DELTA units, as the caller's scroll event. WHEEL_DELTA
@@ -2260,7 +2360,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_NCCALCSIZE:
 		if (!deco_client(a->is_fullscreen))
 			break; /* fullscreen: the default holds */
-		max_client_rect(hwnd, (RECT *)lp);
+		max_client_rect(a->host->backend_host, hwnd, (RECT *)lp);
 		return 0; /* what is left is all client area */
 
 	/* How large to be maximized, and only that: the floor is applied after a
@@ -2612,6 +2712,9 @@ static FnlResult win32_open(App *a)
 					  GetLastError());
 		goto fail;
 	}
+
+	/* The input method as text entry stands at the open (imm_associate()). */
+	imm_associate(a, p->hwnd);
 
 	p->dpi = GetDpiForWindow(p->hwnd);
 	if (!p->dpi)

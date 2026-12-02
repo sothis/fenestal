@@ -22,7 +22,10 @@ void bench_series_add(BenchSeries *s, double v)
 			s->capped = true;
 			return;
 		}
-		const size_t cap = s->cap ? s->cap * 2 : 1024;
+		size_t cap = s->cap ? s->cap * 2 : 1024;
+		/* A reserve leaves a cap that is no power of two. */
+		if (cap > BENCH_SAMPLES_MAX)
+			cap = BENCH_SAMPLES_MAX;
 		double *p = realloc(s->v, cap * sizeof *p);
 		if (!p) {
 			s->capped = true;
@@ -32,6 +35,20 @@ void bench_series_add(BenchSeries *s, double v)
 		s->cap = cap;
 	}
 	s->v[s->n++] = v;
+}
+
+void bench_series_reserve(BenchSeries *s, size_t n)
+{
+	if (n > BENCH_SAMPLES_MAX)
+		n = BENCH_SAMPLES_MAX;
+	if (n <= s->cap)
+		return;
+	double *p = realloc(s->v, n * sizeof *p);
+	if (!p)
+		return;
+	memset(p + s->n, 0, (n - s->n) * sizeof *p);
+	s->v   = p;
+	s->cap = n;
 }
 
 void bench_series_free(BenchSeries *s)

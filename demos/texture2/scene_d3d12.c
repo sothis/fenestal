@@ -13,7 +13,7 @@
  *
  * Three answers here are Direct3D 12's, where scene_vulkan.c has Vulkan's:
  *
- *   per-draw data is root    CubePush is 21 32-bit root constants at b0,
+ *   per-draw data is root    CubePush is 24 32-bit root constants at b0,
  *   constants                set before the draw: the push block's cbuffer,
  *                            which dxc places at b0.
  *   the texture is uploaded  through a buffer in the upload heap and a copy

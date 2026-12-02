@@ -750,63 +750,39 @@ static bool extent_scaled(VkExtent2D e,
 		   e.height <= sc->maxScaledImageExtent.height;
 }
 
-/* One to one from the top-left, for this present mode. False where the
- * query fails or a bit is missing; present_scale stays, because another
- * mode may have them. */
-static bool scale_caps(App *a, VkPresentModeKHR mode,
-					   VkSurfacePresentScalingCapabilitiesKHR *out)
+/* One to one from the top-left, in the scaling a mode offers. False where a
+ * bit is missing; present_scale stays, because another mode may have them. */
+static bool scale_one_to_one(const VkSurfacePresentScalingCapabilitiesKHR *sc)
 {
-	VkSurfacePresentModeKHR pm = {
-		.sType       = VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_KHR,
-		.presentMode = mode,
-	};
-	const VkPhysicalDeviceSurfaceInfo2KHR si = {
-		.sType   = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR,
-		.pNext   = &pm,
-		.surface = VK(a)->vk_surface,
-	};
-	VkSurfacePresentScalingCapabilitiesKHR sc = {
-		.sType = VK_STRUCTURE_TYPE_SURFACE_PRESENT_SCALING_CAPABILITIES_KHR,
-	};
-	VkSurfaceCapabilities2KHR c2 = {
-		.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR,
-		.pNext = &sc,
-	};
-	if (!VK(a)->surface_caps2 ||
-		VK(a)->surface_caps2(VK(a)->phys, &si, &c2) != VK_SUCCESS)
-		return false;
-	*out = sc;
-	return (sc.supportedPresentScaling &
+	return (sc->supportedPresentScaling &
 			VK_PRESENT_SCALING_ONE_TO_ONE_BIT_KHR) != 0 &&
-		   (sc.supportedPresentGravityX & VK_PRESENT_GRAVITY_MIN_BIT_KHR) !=
+		   (sc->supportedPresentGravityX & VK_PRESENT_GRAVITY_MIN_BIT_KHR) !=
 			   0 &&
-		   (sc.supportedPresentGravityY & VK_PRESENT_GRAVITY_MIN_BIT_KHR) != 0;
+		   (sc->supportedPresentGravityY & VK_PRESENT_GRAVITY_MIN_BIT_KHR) != 0;
 }
 
-/* `b` is what buffer_extent() chose. Where this mode can present one to
- * one from the corner, the image is app_buffer_room()'s when that fits
- * the scaled range, and otherwise the window's when the window itself
- * fits -- chained either way, so a size that changes under an in-flight
- * present is not by itself out of date. A room the range cannot hold is
- * not chained: room_side() returns the window when the scaled max is
- * smaller than it, and that window may lie outside the range. */
+/* `b` is what buffer_extent() chose, and `sc` the mode's scaling, NULL where
+ * it was not asked or not had. Where the mode can present one to one from
+ * the corner, the image is app_buffer_room()'s when that fits the scaled
+ * range, and otherwise the window's when the window itself fits -- chained
+ * either way, so a size that changes under an in-flight present is not by
+ * itself out of date. A room the range cannot hold is not chained:
+ * room_side() returns the window when the scaled max is smaller than it, and
+ * that window may lie outside the range. */
 static VkExtent2D scale_extent(App *a, VkExtent2D e, VkExtent2D b,
 							   const VkSurfaceCapabilitiesKHR *caps,
-							   VkPresentModeKHR mode, bool *scale)
+							   const VkSurfacePresentScalingCapabilitiesKHR *sc,
+							   bool *scale)
 {
 	*scale = false;
-	if (!VK(a)->present_scale || !VK(a)->surface_caps2 || a->buffer_crops ||
-		VK(a)->surfaceless || VK(a)->present_copy)
-		return b;
-	VkSurfacePresentScalingCapabilitiesKHR sc;
-	if (!scale_caps(a, mode, &sc))
+	if (!sc || !scale_one_to_one(sc))
 		return b;
 	uint32_t mx = caps->maxImageExtent.width;
 	uint32_t my = caps->maxImageExtent.height;
-	if (sc.maxScaledImageExtent.width < mx)
-		mx = sc.maxScaledImageExtent.width;
-	if (sc.maxScaledImageExtent.height < my)
-		my = sc.maxScaledImageExtent.height;
+	if (sc->maxScaledImageExtent.width < mx)
+		mx = sc->maxScaledImageExtent.width;
+	if (sc->maxScaledImageExtent.height < my)
+		my = sc->maxScaledImageExtent.height;
 	const Extent lim = {
 		mx > (uint32_t)INT_MAX ? INT_MAX : (int)mx,
 		my > (uint32_t)INT_MAX ? INT_MAX : (int)my,
@@ -814,55 +790,75 @@ static VkExtent2D scale_extent(App *a, VkExtent2D e, VkExtent2D b,
 	const Extent cur = { (int)e.width, (int)e.height };
 	const Extent room = app_buffer_room(a, cur, lim);
 	const VkExtent2D rb = { (uint32_t)room.w, (uint32_t)room.h };
-	if (extent_scaled(rb, &sc)) {
+	if (extent_scaled(rb, sc)) {
 		*scale = true;
 		return rb;
 	}
-	if (extent_scaled(e, &sc))
+	if (extent_scaled(e, sc))
 		*scale = true;
 	return b;
 }
 
-/* The image count this present mode needs. With surface_maintenance1 the
- * surface's minimum and maximum are per mode (Mesa's X11 asks four of
- * MAILBOX where the plain query says three), and the create is validated
- * against the mode's. Where the query is not to be had the plain caps stand. */
-static void counts_for_mode(App *a, VkPresentModeKHR mode,
-							VkSurfaceCapabilitiesKHR *caps)
+/* The surface's capabilities for this present mode, in one query where
+ * surface_maintenance1 is on: the image counts are per mode there (Mesa's
+ * X11 asks four of MAILBOX where the plain query says three), and the
+ * create is validated against the mode's; and the mode's scaling comes in
+ * the same answer where `sc` is asked for, which is where scale_extent()
+ * may chain it. Elsewhere, or where that query fails, the plain one, whose
+ * result the caller classifies, and `*sc_had` false. */
+static VkResult surface_caps(App *a, VkPresentModeKHR mode,
+							 VkSurfaceCapabilitiesKHR *caps,
+							 VkSurfacePresentScalingCapabilitiesKHR *sc,
+							 bool *sc_had)
 {
-	if (!VK(a)->surface_maint || !VK(a)->surface_caps2 || VK(a)->surfaceless)
-		return;
-	VkSurfacePresentModeKHR pm = {
-		.sType       = VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_KHR,
-		.presentMode = mode,
-	};
-	const VkPhysicalDeviceSurfaceInfo2KHR si = {
-		.sType   = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR,
-		.pNext   = &pm,
-		.surface = VK(a)->vk_surface,
-	};
-	VkSurfaceCapabilities2KHR c2 = {
-		.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR,
-	};
-	if (VK(a)->surface_caps2(VK(a)->phys, &si, &c2) != VK_SUCCESS)
-		return;
-	caps->minImageCount = c2.surfaceCapabilities.minImageCount;
-	caps->maxImageCount = c2.surfaceCapabilities.maxImageCount;
+	*sc_had = false;
+	if (VK(a)->surfaceless) {
+		surfaceless_caps(a, caps);
+		return VK_SUCCESS;
+	}
+	if (VK(a)->surface_maint && VK(a)->surface_caps2) {
+		VkSurfacePresentModeKHR pm = {
+			.sType       = VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_KHR,
+			.presentMode = mode,
+		};
+		const VkPhysicalDeviceSurfaceInfo2KHR si = {
+			.sType   = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR,
+			.pNext   = &pm,
+			.surface = VK(a)->vk_surface,
+		};
+		const VkSurfacePresentScalingCapabilitiesKHR sc0 = {
+			.sType = VK_STRUCTURE_TYPE_SURFACE_PRESENT_SCALING_CAPABILITIES_KHR,
+		};
+		*sc = sc0;
+		VkSurfaceCapabilities2KHR c2 = {
+			.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR,
+			.pNext = sc,
+		};
+		if (VK(a)->surface_caps2(VK(a)->phys, &si, &c2) == VK_SUCCESS) {
+			*caps   = c2.surfaceCapabilities;
+			*sc_had = true;
+			return VK_SUCCESS;
+		}
+	}
+	return vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VK(a)->phys,
+													 VK(a)->vk_surface, caps);
 }
 
 FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain)
 {
 	/* The swapchain a wait names is not to be retired under it. */
 	shown_idle(a);
+	/* The present mode, read into a local once: a field another thread
+	 * observes is not a scratch variable. The capabilities are asked for
+	 * it, so it is decided first. */
+	const VkPresentModeKHR mode =
+		vk_wanted_present_mode(a, fnl_atomic_load_bool(&a->vsync));
 	/* Re-query caps every build: currentTransform and the image-extent /
 	 * image-count limits can change at runtime (output rotation, hotplug). */
 	VkSurfaceCapabilitiesKHR caps;
-	VkResult capr = VK_SUCCESS;
-	if (VK(a)->surfaceless)
-		surfaceless_caps(a, &caps);
-	else
-		capr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
-			VK(a)->phys, VK(a)->vk_surface, &caps);
+	VkSurfacePresentScalingCapabilitiesKHR sc;
+	bool sc_had = false;
+	const VkResult capr = surface_caps(a, mode, &caps, &sc, &sc_had);
 	if (vk_lost(a, capr)) {
 		VK(a)->swapchain   = VK_NULL_HANDLE;
 		VK(a)->image_count = 0;
@@ -881,16 +877,14 @@ FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain)
 	a->extent          = chosen;
 	/* The one place the present mode changes, because this is where a
 	 * swapchain is made with it; the loop only asks whether it matches (see
-	 * vk_present_mode_matches). Read into a local once: a field another thread
-	 * observes is not a scratch variable. The scaling query is per mode, so
-	 * the image size is decided after it. */
-	const VkPresentModeKHR mode =
-		vk_wanted_present_mode(a, fnl_atomic_load_bool(&a->vsync));
+	 * vk_present_mode_matches). The scaling is per mode, so the image size is
+	 * decided after it. */
 	vk_set_present_mode(a, mode);
-	counts_for_mode(a, mode, &caps);
+	const bool may_scale = sc_had && VK(a)->present_scale &&
+						   !a->buffer_crops && !VK(a)->present_copy;
 	bool scale = false;
-	const VkExtent2D b =
-		scale_extent(a, e, buffer_extent(a, e, &caps), &caps, mode, &scale);
+	const VkExtent2D b = scale_extent(a, e, buffer_extent(a, e, &caps), &caps,
+									  may_scale ? &sc : NULL, &scale);
 	VK(a)->sc_extent = b;
 	const Extent buffer = { (int)b.width, (int)b.height };
 	const Extent none   = { 0, 0 };
@@ -989,6 +983,31 @@ static void swapchain_hand_over(App *a, RetiredSwapchain *r)
  * to 53 on the two devices at thirty sizes a second, nothing at sixty. */
 #define REAP_SLOW 0.002
 
+/* How long a retired swapchain's last present may take to be done with. */
+#define PRESENT_SETTLE_NS 1000000000ull   /* 1 s */
+
+/* A retired swapchain's last present's fence, waited before the swapchain
+ * is destroyed and destroyed with it. Bounded: a driver that signals it only
+ * once the image has left the screen keeps it pending for as long as the
+ * window is not latched, and an unbounded wait would park the thread -- the
+ * render thread, or the reaper that reap_stop() joins at teardown. Past the
+ * bound the swapchain goes regardless, as on a device with no such fence,
+ * and the fence is let go undestroyed, since the presentation engine may yet
+ * signal it. */
+static void present_settle(VkDevice dev, VkFence f)
+{
+	if (f == VK_NULL_HANDLE)
+		return;
+	if (vkWaitForFences(dev, 1, &f, VK_TRUE, PRESENT_SETTLE_NS) ==
+		VK_TIMEOUT) {
+		fnl_log(FNL_LOG_WARN,
+				"Vulkan: a retired swapchain's last present was not done "
+				"within a second; the swapchain is destroyed regardless");
+		return;
+	}
+	vkDestroyFence(dev, f, NULL);
+}
+
 static void *reap_main(void *arg)
 {
 	App *a = arg;
@@ -1009,11 +1028,7 @@ static void *reap_main(void *arg)
 		 * present thread must be done with the images, and the serial
 		 * is another window's create waiting on this thread
 		 * (swapchain.c, *the reaper*). */
-		if (pf != VK_NULL_HANDLE) {
-			(void)vkWaitForFences(VK(a)->device, 1, &pf, VK_TRUE,
-								  UINT64_MAX);
-			vkDestroyFence(VK(a)->device, pf, NULL);
-		}
+		present_settle(VK(a)->device, pf);
 		fnl_mutex_lock(&g_swapchain_serial);
 		vkDestroySwapchainKHR(VK(a)->device, sc, NULL);
 		fnl_mutex_unlock(&g_swapchain_serial);
@@ -1112,12 +1127,8 @@ static void retired_destroy(App *a, RetiredSwapchain *r, bool may_defer)
 	 * for it where the device signals one (Mesa's X11 present is a thread
 	 * of its own; vk_state.h, present_fence). The entry owned the fence,
 	 * and it goes with the swapchain. */
-	if (r->present_fence != VK_NULL_HANDLE) {
-		(void)vkWaitForFences(VK(a)->device, 1, &r->present_fence, VK_TRUE,
-							  UINT64_MAX);
-		vkDestroyFence(VK(a)->device, r->present_fence, NULL);
-		r->present_fence = VK_NULL_HANDLE;
-	}
+	present_settle(VK(a)->device, r->present_fence);
+	r->present_fence = VK_NULL_HANDLE;
 	const double t0 = now_seconds();
 	fnl_mutex_lock(&g_swapchain_serial);
 	vkDestroySwapchainKHR(VK(a)->device, r->swapchain, NULL);
@@ -1300,6 +1311,16 @@ void vk_retire_tick(App *a)
 	bool drained = false; /* one drain covers every entry that wants one */
 	for (int i = VK(a)->retired_count - 1; i >= 0; i--)
 		if (--VK(a)->retired[i].countdown == 0) {
+			/* Its last present not done with yet: asked again next turn,
+			 * not waited for on the render thread (present_settle()). A
+			 * run of them fills the list, and free_all_retired()'s wait is
+			 * the bounded one. */
+			const VkFence pf = VK(a)->retired[i].present_fence;
+			if (pf != VK_NULL_HANDLE &&
+				vkGetFenceStatus(VK(a)->device, pf) == VK_NOT_READY) {
+				VK(a)->retired[i].countdown = 1;
+				continue;
+			}
 			/* The drain is for destroying the semaphores and, through the
 			 * reaper, the swapchain an entry holds. An in-place entry
 			 * holds neither -- framebuffers and command buffers alone,

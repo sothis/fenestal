@@ -614,6 +614,8 @@ int main(int argc, char **argv)
 				char *colon = strchr(place, ':');
 				if (colon)
 					*colon = '\0';
+				if (env_validates(variant))
+					str_adds(&ex, ", \"layer\": true");
 				(void)ledger_append("bench", place, variant,
 									ex.p ? ex.p : NULL);
 				str_free(&ex);
@@ -641,6 +643,8 @@ int main(int argc, char **argv)
 				Str ex = { 0 };
 				str_adds(&ex, "\"status\": \"failed\", \"why\": \"no record "
 							  "came back\"");
+				if (env_validates(variant))
+					str_adds(&ex, ", \"layer\": true");
 				(void)ledger_append("bench", place, variant,
 									ex.p ? ex.p : NULL);
 				str_free(&ex);
@@ -780,6 +784,8 @@ int main(int argc, char **argv)
 				char *colon = strchr(place, ':');
 				if (colon)
 					*colon = '\0';
+				if (env_validates(variant))
+					str_adds(&ex, ", \"layer\": true");
 				(void)ledger_append("bench", place, variant,
 									ex.p ? ex.p : NULL);
 				str_free(&ex);

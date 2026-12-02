@@ -90,6 +90,12 @@ struct VkHost {
 	/* Whether it was made with VK_EXT_memory_budget enabled: the device's,
 	 * as present_scale is, for a window that borrows it. */
 	bool             memory_budget;
+	/* What else the device was made with, for a window that borrows it: a
+	 * window derives these again from the physical device, and a counted
+	 * fault site in the derivation fires for the first window alone, so the
+	 * second takes the lesser of the two (create_device()). */
+	bool             dual_src_blend, present_fence, present_wait;
+	bool             present_timing, google_timing;
 	/* The physical device's extension names, asked once for every window
 	 * (device_has_extension()). */
 	VkExtensionProperties *dev_exts;

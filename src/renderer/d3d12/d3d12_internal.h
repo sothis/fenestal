@@ -100,6 +100,9 @@ D3D12_CPU_DESCRIPTOR_HANDLE d3d_dsv(App *a, int slot);
 D3D12_GPU_DESCRIPTOR_HANDLE d3d_srv_gpu(App *a, int slot);
 D3D12_CPU_DESCRIPTOR_HANDLE d3d_srv_cpu(App *a, int slot);
 D3D12_GPU_DESCRIPTOR_HANDLE d3d_smp_gpu(App *a, int slot);
+/* A null view in the srv heap's `slot`, where a view's resource was let go
+ * once the queue is done with it. */
+void d3d_srv_null(App *a, int slot);
 /* One shader-visible-or-not heap of `n` descriptors of `type`, with its
  * descriptor stride. The overlay's images take one of their own. */
 FNL_MUST_USE FnlResult d3d_make_heap(App *a, D3D12_DESCRIPTOR_HEAP_TYPE type,

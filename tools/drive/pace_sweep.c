@@ -844,6 +844,10 @@ int main(int argc, char **argv)
 		char *colon = strchr(place, ':');
 		if (colon)
 			*colon = '\0';
+		/* The layer as the program was started with it (env_start()), where
+		 * the ledger would read this program's own environment. */
+		if (env_validates(variant))
+			str_addf(&ex, "%s\"layer\": true", ex.n ? ", " : "");
 		(void)ledger_append("pace", place, variant, ex.p ? ex.p : NULL);
 		str_free(&ex);
 	}

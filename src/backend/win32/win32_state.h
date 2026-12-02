@@ -69,6 +69,12 @@ struct BackendHostState {
 	HWND raw_target;
 	RAWINPUTDEVICE raw_saved;
 	bool raw_saved_valid;
+	/* shell32's SHAppBarMessage, opened at the first maximize as the app ID's
+	 * entry is at open (win32_host_open()): where an auto-hidden taskbar is
+	 * (max_client_rect()). As FnlLibFn's type, called through its own; NULL
+	 * where shell32 has none. [main] */
+	void (*appbar)(void);
+	bool appbar_tried;
 };
 
 struct BackendState {

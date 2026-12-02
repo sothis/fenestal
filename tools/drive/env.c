@@ -378,6 +378,9 @@ static bool validates(const char *variant)
 	return !strcmp(variant, "asan") || !strcmp(variant, "tsan") ||
 		   !strcmp(variant, "gc");
 }
+
+bool env_validates(const char *variant) { return validates(variant); }
+
 unsigned    env_caps(const Env *e) { return e->caps; }
 bool        env_has(const Env *e, unsigned cap) { return (e->caps & cap) != 0; }
 bool        env_local(const Env *e) { return !e->machine; }

@@ -73,12 +73,6 @@ wants a run on a machine, or is a choice.
   life, and a replaced cursor-shape manager leaves the device made from the
   first. Following one wants the seat's teardown, which is a different thing
   from an output's. Rare on a desktop.
-- **X11's scaled cursor assumes LSBFirst bitmaps and puts its own with a 32-bit
-  scanline pad.** The setup's `bitmap_format_bit_order` and
-  `bitmap_format_scanline_pad` are never read (the stride a glyph is read back
-  with is the reply's own length), so a server reporting otherwise draws a
-  cursor at a scale other than 100% mirrored or garbled; every server measured
-  is LSBFirst and 32.
 - **Cocoa: a logout, restart or shutdown hangs on the program.**
   `applicationShouldTerminate:` answers `NSTerminateLater` for a session
   that is ending, and AppKit then runs the run loop in the modal panel mode
@@ -88,59 +82,21 @@ wants a run on a machine, or is a choice.
   under the caller. Either every quit is `NSTerminateCancel` (the logout is
   cancelled, the windows close), or the quit Apple event is taken ahead of
   AppKit, suspended, and resumed from `cocoa_host_close()`.
-- **Cocoa: a key the input method takes is a key press as well.**
-  `keyDown:` posts the key and then calls `interpretKeyEvents:`, so the
-  Enter that commits a composition is the caller's Enter; Win32 drops its
-  `VK_PROCESSKEY` and Wayland never delivers one. With a composition up,
-  interpret first and post the key only where `doCommandBySelector:` hands
-  it back.
-- **Cocoa: `mouseMoved:` is not bounded by the window.** With
-  `acceptsMouseMovedEvents` the key window's first responder may be sent
-  moves from anywhere, so `FNL_EVENT_MOTION` follows a leave and
-  `deco_hit()` reads the outside as a resize edge. Unconfirmed on the Mac
-  here: `FNL_ECHO_EVENTS=1`, leave the key window, look for `motion`.
-- **Win32: the input method stays associated with text entry off**, so a
-  CJK input method composes a game's keys (`ImmAssociateContextEx` at
-  `win32_text_input_changed()`); its candidate form is given screen
-  coordinates where Chromium, Firefox and SDL give the client's, which has not
-  been driven; and a commit longer than 255 UTF-16 units loses its tail
-  (`imm_string()`'s cut is the preedit's).
-- **Win32: a maximized window under an auto-hide taskbar covers the whole
-  monitor**, so the bar cannot be summoned (`max_client_rect()`; one pixel
-  left on the bar's edge, by `ABM_GETAUTOHIDEBAREX`).
+- **Win32: the input method's candidate form is given screen coordinates**
+  where Chromium, Firefox and SDL give the client's, which has not been driven.
 - **Direct3D 12, HDR (never run):** `colour_probe()` searches the drawing
   adapter's outputs alone, which on a hybrid laptop is not the adapter the
   panel is wired to; the SDR fallback in `d3d_bridge_swapchain()` changes
   the formats on a live vsync remake, under pipelines built for the others;
   and a caller's image and the cover are not multiplied by `sdr_scale`.
-- **Direct3D 12: every SRV table is three descriptors wide** and the two
-  beside the one read are often unwritten or stale, which Resource Binding
-  Tier 1 (Haswell and Broadwell) does not allow; null views at
-  `d3d_make_heaps()` and wherever a view's resource is released.
-- **Direct3D 12: TAAU's depth view is R32_FLOAT over a resource typed
-  D32_FLOAT**, which Direct3D 11 refuses and 12's rule here is unsettled;
-  `R32_TYPELESS` with a D32 clear value is valid under either. The
-  snapshot's fence wait sits ahead of the present, where Vulkan presents
-  first; and `SetDescriptorHeaps` is set two to five times a frame.
-- **Vulkan: the present fence's waits are unbounded** (`frame_present()`,
-  the reaper, `retired_destroy()`). Where a driver signals the fence only
-  once the image has left the screen, a window that stops being latched
-  parks the render thread and the teardown; `ACQUIRE_TIMEOUT_NS` and
-  `vkGetFenceStatus()` would bound them. And the wait is booked into
-  `late_cost`, which `frame_record()` keeps its own fence wait out of.
-- **Vulkan: a second window derives the device's features again**, and
-  three fault sites sit in the derivation, so a counted `no-dual-src@1` or
-  `no-present-fence@1` gives the second window a feature the device was
-  made without. Debug trees only; record the five on `VkHost`.
-- **Vulkan: a scene that chains one of the feature structs the library
-  chains** puts one `sType` in the chain twice (`fnl_vulkan.h` lists neither
-  `VK_KHR_present_id2` nor `VK_GOOGLE_display_timing`).
+- **Direct3D 12: the snapshot's fence wait sits ahead of the present**, where
+  Vulkan presents first; and `SetDescriptorHeaps` is set two to five times a
+  frame.
 - **TAAU's depth rejection is quantised by an 8-bit history** outside HDR
   (the depth is the history's alpha, on all three renderers), which rejects most
   of a reverse-Z scene.
-- **Vulkan: one swapchain build asks the surface's capabilities three times**
-  with surface maintenance on; and `resize_in_place()` allocates and frees the
-  image command buffers each size.
+- **Vulkan: `resize_in_place()` allocates and frees the image command
+  buffers each size.**
 - **The ranking: two faults.** The GPU box's *Recalibrate* drops the figures
   of every other display connected, and with `FNL_GPU_RANK` unset nothing
   measures them again (`check_missing()` returns), though the row says
@@ -157,23 +113,14 @@ wants a run on a machine, or is a choice.
   alone. Wants a `--hands` copy-path round on schenker, on each kernel driver,
   with `drm.debug`'s atomic messages: the 33 ms p99 recorded there (*The copy
   path's 33 ms hiccup*, below) may be this.
-- **KMS: the copy path is one-way, and `kms.c` still remakes surfaces as if it
-  were two-way** at a second window's close (DESIGN *A second window*: the
-  survivor stays on the copy path): the two `app_surface_remake()` loops there
-  do nothing for a window presenting by copy.
 - **KMS: the rescan and the throttle.** On FreeBSD the rescan opens every
   rejected input node and probes every connector each two seconds, on the thread
   that reads input; and the returns in `kms_scan_show()` that skip the flip skip
   its throttle too.
-- **KMS: an async flip the atomic commit refuses with `EINVAL`** turns async off
-  until the next mode set without the legacy async flip being tried, which a
-  kernel may take.
 - **A second lit output costs a KMS open about 200 ms** (343 to 368 ms warm
   against 126 to 150 with HDMI off), all of it in the open: `open_output()`
   reads every connector and `crtcs_save()` every lit CRTC. Which outputs a KMS
   window lights is a policy question (DESIGN *KMS: no window server*).
-- **Wayland: the captured pointer's hint is one request a socket read**, not a
-  frame.
 - **X11: `_NET_SUPPORTING_WM_CHECK` is read on the root alone**, so a
   manager that died leaves the window acting managed, and it cannot be
   moved; keys let go under a manager's keyboard grab stay held (both
@@ -184,10 +131,7 @@ wants a run on a machine, or is a choice.
   `fnl_set_maximized(app, false)` is dropped on Wayland and on X11 under a
   manager**, where the state flips only as the server answers and
   `app_request_size()` still reads the old one; it wants the size kept owed
-  until the state is published. And `backend.h` says `fnl_init()` closes a host
-  whose `host_open()` was refused with `FNL_ERR_NO_DISPLAY`: the step to the
-  next backend does not, so Wayland, KMS, Win32 and Cocoa undo their own; for
-  every other failure core does close it.
+  until the state is published.
 - **Core: the shape stream's int forms do not round as `overlay_rect()` does**,
   so at a fractional scale a wash's edge is blended across the pixel where the
   rectangle beside it ends, and a gradient's on a half pixel is one pixel off;
@@ -208,28 +152,11 @@ wants a run on a machine, or is a choice.
 
 ### The testbed, its benchmark and the demos
 
-- **The benchmark grows its series inside the measured interval.**
-  `bench_series_add()` doubles from 1024 with `realloc()` in `on_record` and
-  `on_overlay`, and the per-frame ones reach megabytes: where the block moves, a
-  copy and its first-touch faults land in one measured frame, an outlier in the
-  interval's maximum and the 0.1 % low a few times a run. Reserved before the
-  measure, from the warm-up's rate.
-- **The demos' Direct3D 12 scenes pass 21 root constants** (84 bytes) for
-  a block HLSL pads to 96 (`texture2`, `motion2`), where the testbed's is
-  padded to 80 on purpose; whether the debug layer objects is not known.
 - **The testbed's status line names a refused MLAA or TAAU as if it were in
   force**: `fnl_antialias()` returns the mode asked for (`App::want_aa`), where
   its header says a renderer that cannot draw TAAU leaves it at `FNL_AA_NONE`,
   so the program has nothing to read the refusal from. Which of the two is to
   change is the API's question.
-
-### The build and its tools
-
-- **A consumer's build builds the harness.** Below the top level only
-  `fenestal_testbed`, `fenestal_dev`, `fenestal_mcp` and the snippets leave ALL:
-  `round`, `pace`, `bench`, `status`, `power` and the rest of `tools/drive`, the
-  source checks, the fetch tools and the probes are built by a consumer's
-  `make`, and their target names are the consumer's to collide with.
 
 ## The MCP port and the harness in C
 
@@ -296,12 +223,6 @@ do not make yet.
   `--validation on`; owed is stopping a release round whose
   environment named the layer and whose program has not loaded it (the
   Windows agent's `module` is the question there).
-- **A verdict that cannot be wrong:** `round.c`'s "F2 is the library's: the
-  scene's clock runs" is `check(..., true, "")`, whatever F2 did.
-- **The ledger's `layer` is the harness's own environment's** (`layer()` in
-  `ledger.c`) for every instrument but `round`, which records what the program
-  said: a pace, bench or soak cell of a checker variant, whose layer the harness
-  puts in the program's, is recorded as without it.
 - **A checker round on this desk runs without its drivers kept loaded.**
   `bare_checker_env()` is a bare machine's: `start_local()` preloads no
   lavapipe under asan and hands tsan `tsan.supp` without
@@ -335,8 +256,6 @@ do not make yet.
   control master. A remote command that hangs hangs the harness; and every poll
   of `bare_up()` and `bare_weston()` is a connection. ssh's own 255 reads as
   "the program is gone", with the local log truncated by then.
-- **As root on a bare machine:** `bare_setup()` has no FreeBSD branch though
-  that system's status says to run it.
 - **The portal tool's `--record` is a second copy of `screencast.c`'s**, started
   by `system()` whose result says nothing and stopped by a `pkill -f` on a
   pattern another recording matches.
@@ -410,6 +329,36 @@ do not make yet.
   non-ASCII output name in the titlebar; `FNL_MAX_FPS=59.94` under a comma
   locale; a NaN in an overlay call; and the HDR peak and Metal's failed command
   buffer, which want an HDR panel and a Mac.
+- **The fixes by reading of 2026-12-02** (neither built nor run):
+  - Vulkan: a second window's features with `no-dual-src@1` and
+    `no-present-fence@1` counted (the device's, not derived again); a scene
+    whose `feature_chain` carries present id, wait, id 2, timing or swapchain
+    maintenance 1, under the validation layer (no `sType` twice); one surface
+    query a swapchain build; the present fence's waits bounded by a second,
+    and a retired chain kept while its fence is pending.
+  - Direct3D 12 under the debug layer on an Intel Haswell or Broadwell
+    (Resource Binding Tier 1): every SRV table's slots written, null where
+    nothing is; TAAU's depth view over the `R32_TYPELESS` resource; the
+    demos' 24 root constants.
+  - Win32: maximized under an auto-hidden taskbar, the bar comes up at its
+    edge; a CJK input method composes nothing with text entry off; a commit
+    longer than 255 UTF-16 units arrives whole.
+  - Cocoa: the Return that commits a composition is no key to the caller
+    (`FNL_ECHO_EVENTS=1`, a Japanese input method), and no `motion` follows a
+    leave of the key window.
+  - KMS: an async flip on a kernel whose atomic commit takes none goes by
+    the legacy ioctl (schenker's kernels, `FNL_VSYNC=0`); a second window's
+    close rebuilds no swapchain.
+  - Wayland: a captured pointer's hint at most one a frame, and the cursor
+    reappearing where the reticle was (`WAYLAND_DEBUG=1`, a 1 kHz mouse).
+  - X11: the scaled cursor's bitmaps in the server's own format.
+  - The benchmark's series reserved in the warm-up: no `realloc()` in the
+    measured interval at 60 and at 240 Hz.
+  - A consumer's build (`demos/*` configured on their own) defines none of
+    the harness's, the probes' or the source checks' targets.
+  - `round`'s F2 check through the port's `scene_motion`; `pace_sweep.c` and
+    `bench_sweep.c` lines of a checker variant record the layer; `round
+    --setup fpbox` on FreeBSD.
 - **A ranking with a direct entry that has no figure** (2026-12-01, not run):
   the measured entries come first and the window goes to one.
 - **TAAU across an acquire that returns nothing, and an X11 resize drag** on

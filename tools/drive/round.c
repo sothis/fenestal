@@ -297,6 +297,7 @@ typedef struct {
 	double      width, height; /* content, px */
 	bool        fullscreen, maximized, vsync, captured, text_input, drawn;
 	bool        validation;
+	bool        scene_motion;
 	char        antialias[16];
 	char        title[128];
 	char        backend[32];
@@ -318,6 +319,7 @@ static void state_read(State *st, const char *json)
 	st->captured    = json_bool_at(st->raw, "pointer_captured", false);
 	st->text_input  = json_bool_at(st->raw, "text_input", false);
 	st->validation  = json_bool_at(st->raw, "validation", false);
+	st->scene_motion = json_bool_at(st->raw, "scene_motion", false);
 	/* The arrays' first numbers, which is what this program reads of them:
 	 * the window's width and height, and the content rectangle's. */
 	/* A conversion that did not happen leaves what was read before it: a
@@ -620,6 +622,13 @@ static const char *sanitizer_report(const char *log)
 	return NULL;
 }
 
+static bool scene_motion_is(void *ud)
+{
+	State st;
+	state_read(&st, state_json());
+	return st.scene_motion == *(const bool *)ud;
+}
+
 static void section_keys(Port *p)
 {
 	section("keys");
@@ -630,9 +639,18 @@ static void section_keys(Port *p)
 		  strstr(ev, "key B press") != NULL &&
 			  strstr(ev, "key B release") != NULL,
 		  ev);
+	/* F2 is the library's: the scene's clock, stopped and started, as the
+	 * state says it -- the echo would show the key and not what it did. */
+	State st;
+	state_read(&st, state_json());
+	bool want = !st.scene_motion;
 	tap(p, "F2");
-	check("F2 is the library's: the scene's clock runs", true, "");
+	check("F2 is the library's: it turns the scene's clock",
+		  until(scene_motion_is, &want, 3.0), want ? "stays off" : "stays on");
+	want = st.scene_motion;
 	tap(p, "F2");
+	check("and F2 again turns it back", until(scene_motion_is, &want, 3.0),
+		  want ? "stays off" : "stays on");
 	(void)events_text(p, 300, "key F2");
 }
 

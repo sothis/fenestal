@@ -1277,6 +1277,9 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	sb_f(&s, "[%d,%d]", (int)lround(px), (int)lround(py));
 	sb_key(&s, "text_input");
 	sb_bool(&s, fnl_is_text_input(a));
+	/* Whether the scene's clock runs: F2's, and fnl_set_scene_motion()'s. */
+	sb_key(&s, "scene_motion");
+	sb_bool(&s, fnl_scene_motion(a));
 	sb_key(&s, "antialias");
 	sb_jstr(&s, (unsigned)aa < 4 ? AA_NAMES[aa] : "?");
 	sb_key(&s, "windows");
@@ -2158,8 +2161,9 @@ static const struct {
 	  "The window as the library sees it: backend, renderer, GPU, sizes in "
 	  "points and pixels, where the content sits in the window, scale, "
 	  "output, fullscreen and maximized, pointer capture and where the pointer "
-	  "is, text entry, the keys held, the GPUs, outputs "
-	  "and modes on offer, the title, the clipboard and the composition. "
+	  "is, text entry, whether the scene's clock runs, the keys held, the "
+	  "GPUs, outputs and modes on offer, the title, the clipboard and the "
+	  "composition. "
 	  "fps and the frame costs are the last drawn frame's and stay so while "
 	  "the window rests: live=true keeps them measured, until the client "
 	  "leaves or says live=false.",

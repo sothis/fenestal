@@ -759,6 +759,14 @@ static void left_release(App *a, NSPoint pt)
 	 * the commonest event there is, and -pointer: works it out again. */
 	if (!app->pointer_captured && app->backend_state->left_held)
 		left_release(app, event_pt(app, e));
+	/* The key window's first responder is sent moves from anywhere on the
+	 * screen (acceptsMouseMovedEvents), and one outside the view is no
+	 * motion of the window's: deco_hit() would read it as a resize edge.
+	 * The tracking area's exit has said where the pointer went. */
+	if (!app->pointer_captured &&
+		!NSPointInRect([self convertPoint:e.locationInWindow fromView:nil],
+					   self.bounds))
+		return;
 	[self pointer:e];
 }
 
@@ -861,12 +869,31 @@ static void left_release(App *a, NSPoint pt)
  * is AppKit's, and is applied only in text entry: interpretKeyEvents is
  * what turns keys into insertText:, dead keys and an input method's
  * composition included, and outside text entry a key types nothing. Never
- * handed to super, whose answer to a key nobody wants is a beep. */
+ * handed to super, whose answer to a key nobody wants is a beep.
+ *
+ * With a composition up the input method has the key first, and the caller
+ * has it only where the method hands it back (doCommandBySelector:): the
+ * Return that commits a composition is not the caller's Return, as Win32
+ * drops VK_PROCESSKEY and Wayland's text-input delivers no key it took.
+ * That includes the key that ends a dead key's composition. */
 - (void)keyDown:(NSEvent *)e
 {
 	if (!app)
 		return;
 	const FnlKey k = key_from_code(e.keyCode);
+	struct BackendState *p = app->backend_state;
+	if (p->marked_len && (app_text_input(app) || ctl_fps_editing(app))) {
+		p->key_handed_back = false;
+		[self interpretKeyEvents:@[ e ]];
+		/* Detached inside: the window went while the method had the key. */
+		if (!app || !p->key_handed_back)
+			return;
+		if (e.ARepeat)
+			app_key_repeat(app, k);
+		else
+			app_key(app, k, true);
+		return;
+	}
 	if (e.ARepeat)
 		app_key_repeat(app, k);
 	else
@@ -881,7 +908,11 @@ static void left_release(App *a, NSPoint pt)
 {
 	if (!app)
 		return;
-	app_key(app, key_from_code(e.keyCode), false);
+	/* A key the input method took was never pressed to the caller, and its
+	 * release is not the caller's either (keyDown:). */
+	const FnlKey k = key_from_code(e.keyCode);
+	if (fnl_key_down(app, k))
+		app_key(app, k, false);
 }
 
 /* A modifier: down or up is in the flags that come with it. Caps Lock
@@ -1004,7 +1035,14 @@ static void compose_discard(App *a)
 	(void)pt;
 	return NSNotFound;
 }
-- (void)doCommandBySelector:(SEL)sel { (void)sel; }
+/* An editing command the input method did not take: with a composition up,
+ * the key it came from is the caller's after all (keyDown:). */
+- (void)doCommandBySelector:(SEL)sel
+{
+	(void)sel;
+	if (app)
+		app->backend_state->key_handed_back = true;
+}
 
 /* Where the caret is, for the input method's window: the caller's
  * rectangle (fnl_set_text_rect_pt()), on the screen. */

@@ -2294,6 +2294,107 @@ bool bare_driver_move(const char *name, const char *driver)
 	"    exit 1\n" \
 	"fi\n"
 
+/* As root on FreeBSD, after the packages: what SETUP_ROOT does on Linux, in
+ * that system's terms. The account into group input, made where it is not
+ * there, and into video, which drm-kmod's nodes are; and a devfs ruleset
+ * giving input the evdev nodes and uinput, which are root's alone otherwise
+ * -- on Linux logind's ACLs and udev answer for them. uinput loaded, and at
+ * boot. The kernel's messages, the GPU driver's move and the drivers' debug
+ * info are Linux's and have no counterpart here. */
+#define SETUP_ROOT_BSD \
+	"pw groupshow input >/dev/null 2>&1 || pw groupadd input || exit 1\n" \
+	"pw groupmod input -m %s || exit 1\n" \
+	"pw groupmod video -m %s || exit 1\n" \
+	"if ! grep -qs '^\\[fenestal=' /etc/devfs.rules; then\n" \
+	"    cat >> /etc/devfs.rules <<'EOF'\n" \
+	"# fenestal: the KMS round reads the input devices as the account, and " \
+	"the\n" \
+	"# hands are made through uinput; both replace what logind's ACLs do on " \
+	"Linux.\n" \
+	"[fenestal=10]\n" \
+	"add path 'input/*' mode 0660 group input\n" \
+	"add path 'uinput' mode 0660 group input\n" \
+	"EOF\n" \
+	"fi\n" \
+	"sysrc -q devfs_system_ruleset=fenestal >/dev/null || exit 1\n" \
+	"case \" $(sysrc -n kld_list 2>/dev/null) \" in\n" \
+	"*' uinput '*) ;;\n" \
+	"*) sysrc -q kld_list+=uinput >/dev/null || exit 1 ;;\n" \
+	"esac\n" \
+	"kldload -n uinput || exit 1\n" \
+	"service devfs restart >/dev/null || exit 1\n"
+
+static bool setup_bsd(const char *root, const char *user)
+{
+	char script[2048];
+	Str  out = { 0 };
+	int  rc  = -1;
+	snprintf(script, sizeof script, SETUP_ROOT_BSD, user, user);
+	if (!ssh_stream(root, script, 0, NULL, &out, &rc) || rc != 0) {
+		fprintf(stderr, "setup: setting up input there: %s\n",
+				out.p ? out.p : "no answer");
+		str_free(&out);
+		return false;
+	}
+	str_free(&out);
+	printf("input, video and the devfs ruleset fenestal for %s, and uinput "
+		   "loaded at boot; the GPU driver's move and the drivers' debug "
+		   "info are Linux's\n",
+		   user);
+	return true;
+}
+
+/* As root on Linux, after the packages: SETUP_ROOT, the GPU driver's helper
+ * and the drivers' debug info. */
+static bool setup_linux(const char *root, const char *user, const Distro *d)
+{
+	char script[8192];
+	Str  out = { 0 };
+	int  rc  = -1;
+	/* The account's groups, uinput and the log console. */
+	snprintf(script, sizeof script, SETUP_ROOT, user, user);
+	if (!ssh_stream(root, script, 0, NULL, &out, &rc) || rc != 0) {
+		fprintf(stderr, "setup: setting up input there: %s\n",
+				out.p ? out.p : "no answer");
+		str_free(&out);
+		return false;
+	}
+	str_free(&out);
+
+	/* tools/gpu-driver.sh, sent on standard input to the script above. */
+	char self[1024], root_dir[1024], gpu[1100];
+	if (!pf_self_dir(self, sizeof self)) {
+		fprintf(stderr, "setup: cannot find this program's directory\n");
+		return false;
+	}
+	snprintf(root_dir, sizeof root_dir, "%.1000s/../../..", self);
+	snprintf(gpu, sizeof gpu, "%s/tools/gpu-driver.sh", root_dir);
+	FILE *probe = fopen(gpu, "rb");
+	if (!probe) {
+		fprintf(stderr, "setup: no %s\n", gpu);
+		return false;
+	}
+	fclose(probe);
+	snprintf(script, sizeof script, SETUP_GPU_DRIVER, GPU_DRIVER_THERE,
+			 GPU_DRIVER_GROUP, GPU_DRIVER_GROUP, user, GPU_DRIVER_SOCKET,
+			 GPU_DRIVER_GROUP, GPU_DRIVER_SOCKET, GPU_DRIVER_GROUP, user,
+			 user, user);
+	out = (Str){ 0 };
+	if (!ssh_stream(root, script, 0, gpu, &out, &rc) || rc != 0) {
+		fprintf(stderr, "setup: installing %s there failed: %s\n",
+				GPU_DRIVER_THERE, out.p ? out.p : "no answer");
+		str_free(&out);
+		return false;
+	}
+	printf("%s", out.p ? out.p : "");
+	str_free(&out);
+
+	/* The Vulkan drivers' and layers' debug info, by build id, as root: a
+	 * driver updated since is a driver whose info --status says is missing. */
+	run_debuginfo(root, d->debuginfod, "fetch", 1800, false);
+	return true;
+}
+
 bool bare_setup(const char *name)
 {
 	char dest[256];
@@ -2357,48 +2458,9 @@ bool bare_setup(const char *name)
 	}
 	str_free(&out);
 
-	/* The account's groups, uinput and the log console. */
-	snprintf(script, sizeof script, SETUP_ROOT, user, user);
-	out = (Str){ 0 };
-	if (!ssh_stream(root, script, 0, NULL, &out, &rc) || rc != 0) {
-		fprintf(stderr, "setup: setting up input there: %s\n",
-				out.p ? out.p : "no answer");
-		str_free(&out);
+	if (!strcmp(d->key, "freebsd") ? !setup_bsd(root, user)
+								   : !setup_linux(root, user, d))
 		return false;
-	}
-	str_free(&out);
-
-	/* tools/gpu-driver.sh, sent on standard input to the script above. */
-	char self[1024], root_dir[1024], gpu[1100];
-	if (!pf_self_dir(self, sizeof self)) {
-		fprintf(stderr, "setup: cannot find this program's directory\n");
-		return false;
-	}
-	snprintf(root_dir, sizeof root_dir, "%.1000s/../../..", self);
-	snprintf(gpu, sizeof gpu, "%s/tools/gpu-driver.sh", root_dir);
-	FILE *probe = fopen(gpu, "rb");
-	if (!probe) {
-		fprintf(stderr, "setup: no %s\n", gpu);
-		return false;
-	}
-	fclose(probe);
-	snprintf(script, sizeof script, SETUP_GPU_DRIVER, GPU_DRIVER_THERE,
-			 GPU_DRIVER_GROUP, GPU_DRIVER_GROUP, user, GPU_DRIVER_SOCKET,
-			 GPU_DRIVER_GROUP, GPU_DRIVER_SOCKET, GPU_DRIVER_GROUP, user,
-			 user, user);
-	out = (Str){ 0 };
-	if (!ssh_stream(root, script, 0, gpu, &out, &rc) || rc != 0) {
-		fprintf(stderr, "setup: installing %s there failed: %s\n",
-				GPU_DRIVER_THERE, out.p ? out.p : "no answer");
-		str_free(&out);
-		return false;
-	}
-	printf("%s", out.p ? out.p : "");
-	str_free(&out);
-
-	/* The Vulkan drivers' and layers' debug info, by build id, as root: a
-	 * driver updated since is a driver whose info --status says is missing. */
-	run_debuginfo(root, d->debuginfod, "fetch", 1800, false);
 
 	/* And the machine written down, so a bare round finds it by its name. */
 	if (!listed) {

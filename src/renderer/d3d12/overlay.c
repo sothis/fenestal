@@ -320,6 +320,7 @@ static void *pso_job(void *arg)
 static void destroy_atlas(App *a)
 {
 	D3D_RELEASE(D3D(a)->font_tex);
+	d3d_srv_null(a, SRV_ATLAS);
 	/* And the index text_draw() tests before appending a glyph, so a scale
 	 * change whose upload fails appends nothing. */
 	a->font_si = -1;
@@ -918,9 +919,8 @@ bool d3d_overlay_cover(App *a, float alpha)
 
 /* The seam's cover_release: after a drain, since Direct3D 12 keeps nothing
  * alive for a list in flight. A drain refused (a lost device) keeps both,
- * for the teardown that follows. SRV_COVER is left naming the texture let
- * go, and nothing reads it until cover_upload() writes it again: the
- * texture is null and the cover not live. */
+ * for the teardown that follows. SRV_COVER is nulled with it
+ * (d3d_srv_null()). */
 void d3d_cover_release(App *a)
 {
 	struct RendererState *g = D3D(a);
@@ -930,6 +930,7 @@ void d3d_cover_release(App *a)
 	g->cover_live = false;
 	D3D_RELEASE(g->snap_read);
 	g->snap_read_bytes = 0;
+	d3d_srv_null(a, SRV_COVER);
 }
 
 FnlResult d3d_text_end(App *a)
@@ -998,9 +999,12 @@ static int image_slot_take(App *a)
 	return -1;
 }
 
+/* The slot's view is nulled with it: the queue is done with the texture
+ * (d3d_srv_null()). */
 static void image_slot_give(App *a, int slot)
 {
 	D3D(a)->image_used &= ~(1ull << (unsigned)slot);
+	d3d_srv_null(a, SRV_COUNT + slot);
 }
 
 static D3D12_CPU_DESCRIPTOR_HANDLE image_srv_cpu(App *a, int slot)

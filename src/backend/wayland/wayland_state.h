@@ -322,6 +322,12 @@ struct BackendState {
 	 * a pump turn's. */
 	bool   hint_owed;
 	double hint_x, hint_y;
+	/* A hint sent and not yet latched by a commit, which the render thread's
+	 * flush clears, and one held back meanwhile, which it wakes the pump
+	 * for: one hint a frame rather than one a socket read. Both threads',
+	 * each storing before it loads the other's, so one of them sees it. */
+	FnlAtomicBool hint_inflight;
+	FnlAtomicBool hint_waiting;
 
 	/* The last button *press*, which xdg_toplevel.move and .resize want; never
 	 * `pointer_serial`, an enter's, which a compositor rejects. `left_serial`

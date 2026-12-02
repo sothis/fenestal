@@ -1096,10 +1096,12 @@ static void note_other_backends_vars(const FnlBackendVtbl *p)
  * App::backend_state. A backend with nothing process-wide names the same
  * function for both, or leaves window_open() to add nothing.
  *
- * A refusal at either step unwinds what it built: the window's close() first,
- * then the host's. FNL_ERR_NO_DISPLAY says there is no window server here and
- * nothing else, so where the backend was chosen fnl_init() steps to the next
- * in the order; any other failure ends fnl_init(). */
+ * A refusal of the window's open unwinds both: the window's close() first,
+ * then the host's. A refusal of the host's own open is the backend's to
+ * unwind where it is FNL_ERR_NO_DISPLAY (FnlBackendVtbl::host_open), and
+ * app_teardown()'s otherwise. FNL_ERR_NO_DISPLAY says there is no window
+ * server here and nothing else, so where the backend was chosen fnl_init()
+ * steps to the next in the order; any other failure ends fnl_init(). */
 static FnlResult backend_open_one(const FnlBackendVtbl *p, App *a)
 {
 	FnlResult rc = p->host_open(a);

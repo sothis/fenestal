@@ -25,9 +25,13 @@ typedef struct {
 	float    light[4];       /* xyz: towards the light, in the cube's own space;
 	                          w: the target's SDR white (sdr_scale) */
 	uint32_t srgb;           /* the scene fills it in: it knows the target */
+	/* Past the shaders' block, which HLSL rounds up to a whole register:
+	 * Direct3D 12's root constants cover all 96 bytes of its cbuffer, and
+	 * Vulkan's push range may be longer than the block. Zeroed. */
+	uint32_t pad[3];
 } CubePush;
 
-_Static_assert(sizeof(CubePush) == 84, "CubePush must match cube.vert");
+_Static_assert(sizeof(CubePush) == 96, "CubePush must cover cube.vert");
 _Static_assert(offsetof(CubePush, light) == 64, "CubePush layout drifted");
 _Static_assert(offsetof(CubePush, srgb) == 80, "CubePush layout drifted");
 

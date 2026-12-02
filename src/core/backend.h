@@ -180,10 +180,12 @@ typedef struct FnlBackendVtbl {
 	 * is also the failure path out of fnl_init().
 	 *
 	 * FNL_ERR_NO_DISPLAY says there is no window server here to speak to,
-	 * and only that: where the backend was chosen, fnl_init() closes this
-	 * one and opens the next in the order. So what it connected it has closed,
-	 * and it is never returned for a failure the next backend would meet as
-	 * well -- memory, a descriptor -- which ends fnl_init() instead. */
+	 * and only that: where the backend was chosen, fnl_init() opens the next
+	 * in the order and never calls this backend's host_close(), so what this
+	 * connected before returning it, it has closed itself. It is never
+	 * returned for a failure the next backend would meet as well -- memory, a
+	 * descriptor -- which ends fnl_init() instead, and whose host is closed
+	 * by app_teardown(). */
 	FNL_MUST_USE FnlResult (*host_open)(App *a);
 	void (*host_close)(App *a);
 
