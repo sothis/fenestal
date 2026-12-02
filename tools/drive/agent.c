@@ -541,9 +541,6 @@ static Agent *agent_windows_conn(const char *host, const char *script,
 	}
 	if (sscanf(said, "ok dpi %d", &a->dpi) != 1)
 		a->dpi = 0;
-	/* A round that died left its window behind for this one to find. */
-	if (!keep)
-		agent_ask(a, NULL, 0, "kill fenestal-testbed fenestal-dev");
 	/* Asked now and not met mid-round: behind the lock screen the agent
 	 * runs and answers, and no input it sends arrives anywhere. */
 	if (!agent_ask(a, said, sizeof said, "ptr")) {
@@ -572,6 +569,10 @@ static Agent *agent_windows_conn(const char *host, const char *script,
 			return NULL;
 		}
 	}
+	/* A round that died left its window behind for this one to find: ended
+	 * only once nobody is found at the machine, whose program it may be. */
+	if (!keep)
+		agent_ask(a, NULL, 0, "kill fenestal-testbed fenestal-dev");
 	return a;
 }
 

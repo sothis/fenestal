@@ -343,18 +343,12 @@ do not make yet.
   protocol numbers no line; `agent_run()`'s relay, a round's, exits 0 whatever
   the program did, so a Windows program's exit code is not seen
   (`agent_run_all()`'s reads it), and `env_end()` asks no Windows program to
-  end, though `agent_close_window()` is there for it; `LetGo()` in
-  `windows_agent.ps1` releases no mouse button; the Windows agent is sent the
-  kill of the testbed before the question whether somebody is at the machine;
-  and `g_timeout_s = 15`, set in `stress.c` for a laptop's bridge, triples what
-  goes through `patience()` in every environment's round, this desk's with them.
+  end, though `agent_close_window()` is there for it.
 - **The harness's ssh has no bound and no shared connection** (`bare.c`'s,
-  `remote_gone()`, `remote_log()`), and `env.c`'s has no `-n`: it wants a 60 s
-  timeout, a closed stdin and a control master. A remote command that hangs
-  hangs the harness; `env.c`'s ssh reads the harness's own stdin; and every poll
+  `env.c`'s, `remote_gone()`, `remote_log()`): it wants a 60 s timeout and a
+  control master. A remote command that hangs hangs the harness; and every poll
   of `bare_up()` and `bare_weston()` is a connection. ssh's own 255 reads as
-  "the program is gone", with the local log truncated by then. `env.c`'s ssh
-  lines put `dest` and the account's name unquoted into shells.
+  "the program is gone", with the local log truncated by then.
 - **As root on a bare machine:** FreeBSD's Xorg pidfile is killed by
   number, and the file outlives a reboot (`pkill -L -F`, or the `pkill -x`
   beside it alone; sway's is checked to be a daemon(8) first); a debug file

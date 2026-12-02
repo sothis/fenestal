@@ -2451,6 +2451,14 @@ static int one(Env *e)
 		snprintf(label, sizeof label, "%s", e->name);
 	if (!g_quiet)
 		printf("\n======== %s ========\n", label);
+	/* A laptop's and the Mac's bridge is an ssh session over a master, whose
+	 * first answer is a second or two behind; the port's waits stretch with
+	 * this (patience()), so every other environment keeps the short one. */
+	g_timeout_s = e->kind == EK_WIN64_VULKAN || e->kind == EK_WIN64_D3D12 ||
+						  e->kind == EK_MACOS_METAL ||
+						  e->kind == EK_MACOS_VULKAN
+					  ? 15
+					  : 5;
 	if (!env_start(e, g_variant)) {
 		/* A program that was launched and did not come up -- it ended in
 		 * fnl_init(), or its window never appeared -- is a failed round,

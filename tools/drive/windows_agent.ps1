@@ -479,6 +479,9 @@ public static class FnlAgent
     // after the delay and at the rate this user has set -- for the newest
     // key down and until that key comes up.
     static readonly object held = new object();
+    // The mouse buttons the harness pressed and has not let go, as DOWN
+    // flags: LetGo() sends each one's UP.
+    static uint buttonsDown;
     static int holding = 0;
     static INPUT heldKey;
     static bool heldDown = false;
@@ -550,6 +553,10 @@ public static class FnlAgent
                 Send(up);
             }
             keysDown.Clear();
+            foreach (uint fl in new uint[] { 0x0002, 0x0008, 0x0020 })
+                if ((buttonsDown & fl) != 0)
+                    Mouse(0, 0, 0, fl * 2);
+            buttonsDown = 0;
         }
     }
 
@@ -941,6 +948,12 @@ public static class FnlAgent
             /* LEFTDOWN, RIGHTDOWN, MIDDLEDOWN; each one's UP is twice it. */
             uint[] down = { 0x0002, 0x0008, 0x0020 };
             uint fl = down[Int32.Parse(a[1]) - 1];
+            lock (held) {
+                if (a[2] == "1")
+                    buttonsDown |= fl;
+                else
+                    buttonsDown &= ~fl;
+            }
             return Mouse(0, 0, 0, a[2] == "1" ? fl : fl * 2);
         }
         case "wheel":

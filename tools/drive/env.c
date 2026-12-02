@@ -944,6 +944,31 @@ static const char *pargs_of(const Env *e)
 	return e->pargs ? e->pargs : "--frame-times";
 }
 
+/* `s` as one word of the shell's, quoted whole; an empty word where it does not
+ * fit, which fails where it is used rather than running another command. An
+ * ssh destination is the account's and the machine's names, from a file. */
+static void sh_word(char *out, size_t n, const char *s)
+{
+	size_t need = 3;
+	for (const char *p = s; *p; p++)
+		need += *p == '\'' ? 4 : 1;
+	size_t at = 0;
+	if (need > n) {
+		snprintf(out, n, "''");
+		return;
+	}
+	out[at++] = '\'';
+	for (; *s; s++)
+		if (*s == '\'') {
+			memcpy(out + at, "'\\''", 4);
+			at += 4;
+		} else {
+			out[at++] = *s;
+		}
+	out[at++] = '\'';
+	out[at]   = '\0';
+}
+
 /* The most words a program is handed from one string, its arguments or its
  * environment's. */
 #define WORDS_MAX 64
@@ -2627,13 +2652,14 @@ bool env_capture(Env *e, const char *path)
 				return false;
 			snprintf(remote, sizeof remote, "%.700s/fnl-grim-%ld.png", run,
 					 (long)getpid());
-			char cmd[4200];
+			char cmd[5000], qd[700];
+			sh_word(qd, sizeof qd, e->dest);
 			snprintf(cmd, sizeof cmd,
-					 "ssh -o BatchMode=yes %.300s "
+					 "ssh -n -o BatchMode=yes %s "
 					 "'XDG_RUNTIME_DIR=%.700s WAYLAND_DISPLAY=%.100s grim "
 					 "%.900s' >/dev/null 2>&1 && "
 					 "scp -q -o BatchMode=yes %.300s:%.900s '%.900s'",
-					 e->dest, run, disp, remote, e->dest, remote, path);
+					 qd, run, disp, remote, e->dest, remote, path);
 			return system(cmd) == 0;
 		}
 		if (e->kind == EK_WAYLAND_BARE) {
@@ -2641,14 +2667,15 @@ bool env_capture(Env *e, const char *path)
 			char remote[300];
 			snprintf(remote, sizeof remote, "/tmp/fnl-weston-%ld.png",
 					 (long)getpid());
-			char cmd[1600];
+			char cmd[2400], qd[700];
+			sh_word(qd, sizeof qd, e->dest);
 			snprintf(cmd, sizeof cmd,
-					 "ssh -o BatchMode=yes %.400s "
+					 "ssh -n -o BatchMode=yes %s "
 					 "'XDG_RUNTIME_DIR=/run/user/$(id -u) "
 					 "WAYLAND_DISPLAY=wayland-fenestal weston-screenshooter "
 					 "%.200s' >/dev/null 2>&1 && "
 					 "scp -q -o BatchMode=yes %.400s:%.200s '%s'",
-					 e->dest, remote, e->dest, remote, path);
+					 qd, remote, e->dest, remote, path);
 			return system(cmd) == 0;
 		}
 		/* A KMS window is the output: the frame the library read back is
@@ -2885,10 +2912,11 @@ bool env_log(Env *e, Str *out)
 	out->n   = 0;
 	out->cap = 0;
 	if (e->remote_log[0] && e->dest[0]) {
-		char cmd[1400];
+		char cmd[1400], qd[700];
+		sh_word(qd, sizeof qd, e->dest);
 		snprintf(cmd, sizeof cmd,
-				 "ssh -o BatchMode=yes %.400s 'cat %.240s' 2>/dev/null",
-				 e->dest, e->remote_log);
+				 "ssh -n -o BatchMode=yes %s 'cat %.240s' 2>/dev/null", qd,
+				 e->remote_log);
 		int rc = -1;
 		return sh_run(cmd, out, &rc) && rc == 0;
 	}
@@ -2913,11 +2941,12 @@ bool env_log_from(Env *e, long from, Str *out)
 	if (e->remote_log[0] && e->dest[0]) {
 		/* tail counts from one, and a log the run has not written yet
 		 * answers nothing rather than failing. */
-		char cmd[1400];
+		char cmd[1400], qd[700];
+		sh_word(qd, sizeof qd, e->dest);
 		snprintf(cmd, sizeof cmd,
-				 "ssh -o BatchMode=yes %.400s 'tail -c +%ld %.240s' "
+				 "ssh -n -o BatchMode=yes %s 'tail -c +%ld %.240s' "
 				 "2>/dev/null",
-				 e->dest, from + 1, e->remote_log);
+				 qd, from + 1, e->remote_log);
 		int rc = -1;
 		return sh_run(cmd, out, &rc) && rc == 0;
 	}
@@ -2975,9 +3004,10 @@ bool env_display_shot(Env *e, const char *path)
 			 "scp -q -o BatchMode=yes '%.400s:%.200s' '%.300s'", e->dest,
 			 remote, local);
 	const bool got = system(scp) == 0;
-	char rm[800];
-	snprintf(rm, sizeof rm, "ssh -o BatchMode=yes %.400s 'rm -f %.240s'",
-			 e->dest, remote);
+	char rm[1000], qd[700];
+	sh_word(qd, sizeof qd, e->dest);
+	snprintf(rm, sizeof rm, "ssh -n -o BatchMode=yes %s 'rm -f %.240s'", qd,
+			 remote);
 	if (system(rm) != 0) {
 		/* Left there: the next round overwrites it. */
 	}
