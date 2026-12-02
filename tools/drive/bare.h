@@ -18,6 +18,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+/* The VT a round's Xorg and weston run on, ttyv6 on FreeBSD. */
+#define BARE_VT 7
+
 /* An entry of FNL_DRIVE_BARE or the bare-hosts file: `name user@address
  * [kernel drivers...] [KEY=VALUE...]`, comma-separated between machines.
  * `dest` is the ssh destination, or `name` itself where the file has none. */

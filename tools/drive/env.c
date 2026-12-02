@@ -1198,27 +1198,50 @@ static bool bare_busy(const char *dest, char *why, size_t n)
 		char *save = NULL;
 		for (char *line = strtok_r(copy, "\n", &save); line && !busy;
 			 line = strtok_r(NULL, "\n", &save)) {
-			char user[64], tty[64], d[32], t[32], idle[32];
-			if (sscanf(line, "%63s %63s %31s %31s %31s", user, tty, d, t,
-					   idle) != 5)
+			/* `user tty <login> <idle> ...`, where the login is a date and
+			 * a time -- one word or two for the date, by the system and its
+			 * locale -- so the idle is the word after the first HH:MM. */
+			char  w[8][64];
+			int   nw = 0;
+			char *wsave = NULL;
+			for (char *tok = strtok_r(line, " \t", &wsave); tok && nw < 8;
+				 tok = strtok_r(NULL, " \t", &wsave))
+				snprintf(w[nw++], sizeof w[0], "%s", tok);
+			if (nw < 2 || strncmp(w[1], "tty", 3))
 				continue;
-			if (strncmp(tty, "tty", 3))
+			/* The harness's own sessions, Xorg's and weston's, are on its
+			 * VT: input there is a round's, not a hand's. */
+			const int vt = (int)strtol(w[1] + 3 + (w[1][3] == 'v'), NULL, 10) +
+						   (w[1][3] == 'v');
+			if (vt == BARE_VT)
 				continue;
+			const char *idle = NULL;
+			for (int k = 2; k + 1 < nw && !idle; k++) {
+				int hh, mm;
+				char rest;
+				if (sscanf(w[k], "%d:%d%c", &hh, &mm, &rest) == 2)
+					idle = w[k + 1];
+			}
+			const char *user = w[0], *tty = w[1];
 			double secs = -1;
 			int    h = 0, m = 0;
-			if (!strcmp(idle, "."))
+			if (!idle)
+				secs = 0; /* a line not read is taken for a hand */
+			else if (!strcmp(idle, "."))
 				secs = 0;
 			else if (sscanf(idle, "%d:%d", &h, &m) == 2)
 				secs = h * 3600.0 + m * 60.0;
-			else if (sscanf(idle, "%d", &m) == 1)
-				secs = m * 60.0;
 			else if (!strcmp(idle, "old"))
 				secs = limit + 1;
+			else if (sscanf(idle, "%d", &m) == 1)
+				secs = m * 60.0;
+			else
+				secs = 0;
 			if (secs >= 0 && secs < limit) {
 				snprintf(why, n,
-						 "%s is logged in on %s and idle %s ago -- "
+						 "%s is logged in on %s and idle %s -- "
 						 "FNL_DRIVE_BARE_BUSY=0 to drive it anyway",
-						 user, tty, idle);
+						 user, tty, idle ? idle : "for a time not read");
 				busy = true;
 			}
 		}

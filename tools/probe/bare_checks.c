@@ -185,6 +185,17 @@ int main(int argc, char **argv)
 		memset(cmds[ncmds], 0, sizeof cmds[ncmds]);
 		if (line_words(line, cmds[ncmds], MAX_WORD, &n))
 			ncmds++;
+		else if (line[strspn(line, " \t\r\n")])
+			fprintf(stderr,
+					"not run: a line of %s with more than %d words, or a "
+					"word of %d bytes or more: %.200s",
+					listed, MAX_WORD, WORD_LEN, line);
+		/* The rest of a line longer than the buffer is no line of its own. */
+		if (!strchr(line, '\n') && !feof(f)) {
+			int ch;
+			while ((ch = fgetc(f)) != EOF && ch != '\n')
+				;
+		}
 	}
 	if (ncmds < MAX_CMDS)
 		memset(cmds[ncmds], 0, sizeof cmds[ncmds]);

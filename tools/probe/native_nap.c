@@ -171,9 +171,10 @@ typedef struct {
 	int         seen;
 	Str         text; /* the last read, which the caller's lines point
 						 into; freed by the next one */
+	char      **lines; /* into `text`, as many as it has */
 } Tail;
 
-static bool tail_read(Tail *t, char **lines, int max, int *nlines)
+static bool tail_read(Tail *t, char ***lines, int *nlines)
 {
 	char cmd[1400];
 	snprintf(cmd, sizeof cmd, "type \"%s\"", t->path);
@@ -185,8 +186,20 @@ static bool tail_read(Tail *t, char **lines, int max, int *nlines)
 	}
 	str_free(&t->text);
 	t->text = out;
+	/* Every line, however long the log: a count that stopped would read the
+	 * rest of a long hold as no new line. */
+	int max = 1;
+	for (const char *p = t->text.p ? t->text.p : ""; *p; p++)
+		max += *p == '\n';
+	free(t->lines);
+	t->lines = malloc((size_t)max * sizeof *t->lines);
+	if (!t->lines) {
+		*nlines = 0;
+		return false;
+	}
 	char empty[1] = "";
-	*nlines       = lines_of(t->text.p ? t->text.p : empty, lines, max);
+	*nlines = lines_of(t->text.p ? t->text.p : empty, t->lines, max);
+	*lines  = t->lines;
 	return true;
 }
 
@@ -496,12 +509,12 @@ int main(int argc, char **argv)
 	bool         over_set = false;
 	bool         reached  = true;
 	bool         checked  = false;
-	Tail         nap_tail = { host, nap_log, NULL, 0, { 0 } };
-	Tail         tb_tail  = { host, tb_log, "testbed", 0, { 0 } };
+	Tail         nap_tail = { host, nap_log, NULL, 0, { 0 }, NULL };
+	Tail         tb_tail  = { host, tb_log, "testbed", 0, { 0 }, NULL };
 	while (mono() < end && (!over_set || mono() < over)) {
-		char *lines[1024];
-		int   n = 0;
-		if (!tail_read(&nap_tail, lines, 1024, &n)) {
+		char **lines = NULL;
+		int    n     = 0;
+		if (!tail_read(&nap_tail, &lines, &n)) {
 			if (reached)
 				say("not reached");
 			reached = false;
@@ -516,9 +529,9 @@ int main(int argc, char **argv)
 			say("%s", lines[k]);
 		nap_tail.seen = n;
 		if (testbed) {
-			char *tlines[1024];
-			int   tn = 0;
-			if (tail_read(&tb_tail, tlines, 1024, &tn)) {
+			char **tlines = NULL;
+			int    tn     = 0;
+			if (tail_read(&tb_tail, &tlines, &tn)) {
 				int frames = 0;
 				const char *last = NULL;
 				for (int k = tb_tail.seen; k < tn; k++) {

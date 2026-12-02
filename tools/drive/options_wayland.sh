@@ -19,6 +19,9 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT="$ROOT/build/drive"
 mkdir -p "$OUT"
 export TSAN_OPTIONS="suppressions=$ROOT/tsan.supp"
+# The leaks the tree knows are not the program's, as every checker round has
+# them (env.c): without it a known one reads as this matrix's failure.
+export LSAN_OPTIONS="suppressions=$ROOT/lsan.supp"
 LIVE=${LIVE:-12}
 
 fails=0

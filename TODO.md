@@ -48,11 +48,6 @@ wants a run on a machine, or is a choice.
   `scan_shown_on()`, some five times a mode set; X11 re-reads `_NET_WM_STATE`
   inside dispatch, and on a scaled desktop its open pays three round trips for
   the default cursor (`cursor_scaled()`) beside its own.
-- **Win32's raw-input thread: its cost is not in DESIGN.** It is kept as it
-  is: woken by every report to stamp `fnl_input_latency_ms()`, some 8% of a
-  core at an 8 kHz mouse, where registering only while counting or captured
-  would coarsen that figure to `GetMessageTime()`'s 16 ms tick. The figure and
-  the alternative belong in DESIGN *Input latency*.
 - **An open titlebar drop-down rebuilds its rows on every pointer motion.**
   `ctl_popup_hit()` (controls.c) calls `ctl_list()`, which makes every row of
   the open list -- the GPU box's copies the GPU list and formats it, the output
@@ -338,25 +333,22 @@ do not make yet.
 
 ### Machines, agents and the portal
 
-- **The harness on a bare machine:** `bare_busy()` (`env.c`) reads the fifth
-  word of `who`'s line as the idle time, which with a three-word date is the
-  login's, does not skip its own weston login and takes a line it cannot
-  read as idle; `guard()` sends keys through uinput with no test that the
-  program has the keyboard or is alive, and on KMS a dead testbed's keys
-  go to the VT, a root shell on schenker; the log's refresh truncates the
-  file round is reading, once a second, over a new ssh connection each
-  time; and the scanout's picture is written by root to a name the account
+- **The harness on a bare machine:** `guard()` sends keys through uinput with no
+  test that the program has the keyboard or is alive, and on KMS a dead
+  testbed's keys go to the VT, a root shell on schenker; the log's refresh
+  truncates the file round is reading, once a second, over a new ssh connection
+  each time; and the scanout's picture is written by root to a name the account
   cannot remove.
-- **The harness's agents:** one timeout in `agent_say()` leaves the
-  late answer queued, as in `rpc()`, and every question after it reads the one
-  before's; `agent_run()`'s relay, a round's, exits 0 whatever the program did,
-  so a Windows program's exit code is not seen (`agent_run_all()`'s reads it),
-  and `env_end()` asks no Windows program to end, though `agent_close_window()`
-  is there for it; `LetGo()` in `windows_agent.ps1` releases no mouse button;
-  the Windows agent is sent the kill of the testbed before the question whether
-  somebody is at the machine; and `g_timeout_s = 15`, set in `stress.c` for a
-  laptop's bridge, triples what goes through `patience()` in every environment's
-  round, this desk's with them.
+- **The harness's agents:** an answer later than `agent_say()`'s timeout and
+  later still than the next question is read as that question's, since the
+  protocol numbers no line; `agent_run()`'s relay, a round's, exits 0 whatever
+  the program did, so a Windows program's exit code is not seen
+  (`agent_run_all()`'s reads it), and `env_end()` asks no Windows program to
+  end, though `agent_close_window()` is there for it; `LetGo()` in
+  `windows_agent.ps1` releases no mouse button; the Windows agent is sent the
+  kill of the testbed before the question whether somebody is at the machine;
+  and `g_timeout_s = 15`, set in `stress.c` for a laptop's bridge, triples what
+  goes through `patience()` in every environment's round, this desk's with them.
 - **The harness's ssh has no bound, no `-n` and no shared connection**
   (`ssh_capture()` in `bare.c`, `remote_gone()`, `remote_log()`): it wants a 60
   s timeout, a closed stdin and a control master. A remote command that hangs
@@ -421,30 +413,24 @@ do not make yet.
   desk to sixteen of 255 bytes (`env.c`'s `split_words()`), the sweep's own four
   among them, and on a Windows machine to 897 bytes in all (`agent_run()`),
   where a sweep's environment words are cut at 63.
-- **`pacers.c` reads the library's display-window rate**, which `pace.c`
-  says is not the rate of a window resting between sizes, where its
-  header says what it presented a second (the `process` tool's frames over
-  the span); `--settle` is slept but not passed; and every cell waits ten
-  idle seconds for a program it then kills. `pace_sweep.c` sends its
-  seconds as `%.0f`, so 0.5 is 0 and refused; its ledger lines have the
-  driver and the device only where a cell was measured, so a skipped
-  `:nouveau` column is the bare environment's; and it reads
-  `FNL_DRIVE_NATIVE_OUTPUT`, a name nothing else has.
+- **`pacers.c` reads the library's display-window rate**, which `pace.c` says is
+  not the rate of a window resting between sizes, where its header says what it
+  presented a second (the `process` tool's frames over the span); `--settle` is
+  slept but not passed; and every cell waits ten idle seconds for a program it
+  then kills. `pace_sweep.c`'s ledger lines have the driver and the device only
+  where a cell was measured, so a skipped `:nouveau` column is the bare
+  environment's.
 - **`bench_report.c` stops at 4096 records and 1024 series**, the newest dropped
   first and said on stderr (965 are kept after five weeks), holds 1.5 GB of rows
   for `--csv`, labels a tail's marks by position so an unknown minimum shifts
   every name, and insertion-sorts every frame of every chart.
-- **The probes:** `wsidrag.c`'s resizer polls the connection the main
-  thread disconnects and remakes for its escape, a crash exactly where the
-  NVIDIA report's question is asked; `heldpresent.c` counts a frame the
-  feedback called presented as missed when its fence was not seen to
-  signal, which may be the case it exists for; `wsisw.c` counts segments
-  with no round trip after the destroy; `nvkatlas.c` copies its target in
-  the pass's own command buffer with no dependency for the read;
-  `native_nap.c` splits its logs into 1024 lines, which a drawing testbed
-  passes in eight and a half minutes of a ten-minute hold;
-  `bare_checks.c` does not run a line of more than eight words and does
-  not say so; and `options_wayland.sh` exports no `LSAN_OPTIONS`.
+- **The probes:** `wsidrag.c`'s resizer polls the connection the main thread
+  disconnects and remakes for its escape, a crash exactly where the NVIDIA
+  report's question is asked; `heldpresent.c` counts a frame the feedback called
+  presented as missed when its fence was not seen to signal, which may be the
+  case it exists for; `wsisw.c` counts segments with no round trip after the
+  destroy; `nvkatlas.c` copies its target in the pass's own command buffer with
+  no dependency for the read.
 
 ## Checks that can be run here and have not been
 

@@ -228,7 +228,7 @@ static const Distro DISTROS[] = {
 
 /* The places a round's server and its helpers are. */
 #define DISPLAY_NO 9
-#define VT 7
+#define VT BARE_VT
 #define WAYLAND_SOCKET "wayland-fenestal"
 #define GPU_DRIVER_THERE "/usr/local/sbin/fenestal-gpu-driver"
 #define GPU_DRIVER_SOCKET "/run/fenestal-gpu-driver.sock"

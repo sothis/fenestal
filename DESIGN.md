@@ -3763,6 +3763,15 @@ to the microsecond where the tick could say only 0 or 16; motion, plain or
 captured, 7 to 10 ms with the longest at 14 to 17, as on weston. The
 stress round there passed, capture included.
 
+**What the thread costs, and why it stays registered.** It is woken by every
+report, whether or not anything reads the age: at an 8 kHz mouse that is some
+8% of a core, a figure reckoned from the wake rate when the code was read and
+not measured. Registering only while the latency is counted or the pointer is
+captured would spare it, and would coarsen every other input's age to the
+tick's 16 ms steps, which is the figure this thread exists to replace; and the
+ownership rules above would have to hold across each registration made and
+given back. Kept as it is.
+
 ### Keys and focus
 
 A key is delivered by physical **position**, not by what it prints. That is the

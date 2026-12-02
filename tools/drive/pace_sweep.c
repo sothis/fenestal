@@ -288,10 +288,10 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 	*failed = false;
 	static char pargs[256], penv[200];
 	if (rate == DRIVE_ROW)
-		snprintf(pargs, sizeof pargs, "pace 0 %.0f --settle %.0f --draw",
+		snprintf(pargs, sizeof pargs, "pace 0 %g --settle %g --draw",
 				 seconds, settle);
 	else
-		snprintf(pargs, sizeof pargs, "pace %d %.0f --settle %.0f", rate,
+		snprintf(pargs, sizeof pargs, "pace %d %g --settle %g", rate,
 				 seconds, settle);
 	if (g_no_vsync && strlen(pargs) + 12 < sizeof pargs)
 		strcat(pargs, " --no-vsync");
@@ -814,13 +814,13 @@ int main(int argc, char **argv)
 				if (e->kind == EK_KMS_BARE)
 					str_addf(&ex, ", \"driver\": \"%s\"", e->device);
 			}
-			const char *outv =
-				e->kind == EK_KMS_BARE || e->kind == EK_X11_BARE ||
-						e->kind == EK_WAYLAND_BARE
-					? "FNL_DRIVE_BARE_OUTPUT"
-					: e->machine ? "FNL_DRIVE_NATIVE_OUTPUT"
-								 : "FNL_DRIVE_OUTPUT";
-			const char *out = getenv(outv);
+			/* The monitor a round was pinned to, where one is: this desk's
+			 * alone (env.c reads FNL_DRIVE_OUTPUT, and pins no window on
+			 * another machine). */
+			const bool here = !e->machine && e->kind != EK_KMS_BARE &&
+							  e->kind != EK_X11_BARE &&
+							  e->kind != EK_WAYLAND_BARE;
+			const char *out = here ? getenv("FNL_DRIVE_OUTPUT") : NULL;
 			if (out && *out)
 				str_addf(&ex, ", \"output\": \"%s\"", out);
 		}

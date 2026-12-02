@@ -46,6 +46,8 @@ struct Agent {
 	unsigned short port_a, port_r;
 	char  said[4096];
 	int   timeout_ms;
+	/* A question was given up on, and its answer may come yet. */
+	bool  owed;
 	bool  iso;
 	int   dpi; /* the Windows desktop's, as the agent greeted with it */
 	char  dir[300];
@@ -170,6 +172,16 @@ static bool agent_say(Agent *a, char *line, size_t len, char *said, size_t n)
 {
 	line[len]     = '\n';
 	line[len + 1] = '\0';
+	/* The protocol numbers no line, so the answer to a question given up on
+	 * would be read as this one's: what has come by now is taken off first.
+	 * One later still is not told apart. */
+	if (a->owed) {
+		struct pollfd late = { .fd = a->fd_out, .events = POLLIN };
+		char          c;
+		while (poll(&late, 1, 0) > 0 && read(a->fd_out, &c, 1) == 1)
+			;
+		a->owed = false;
+	}
 	size_t off    = 0;
 	while (off < len + 1) {
 		const ssize_t w = write(a->fd, line + off, len + 1 - off);
@@ -181,13 +193,15 @@ static bool agent_say(Agent *a, char *line, size_t len, char *said, size_t n)
 		off += (size_t)w;
 	}
 	struct pollfd pf = { .fd = a->fd_out, .events = POLLIN };
-	if (poll(&pf, 1, a->timeout_ms) <= 0) {
-		fprintf(stderr, "agent: %s did not answer '%s'\n", a->host, line);
-		return false;
-	}
-	char   got[4096];
-	size_t at = 0;
+	char          got[4096];
+	size_t        at = 0;
 	for (;;) {
+		if (at == 0 && poll(&pf, 1, a->timeout_ms) <= 0) {
+			fprintf(stderr, "agent: %s did not answer '%s'\n", a->host,
+					line);
+			a->owed = true;
+			return false;
+		}
 		if (at + 1 >= sizeof got)
 			return false;
 		const ssize_t r = read(a->fd_out, got + at, 1);
