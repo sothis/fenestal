@@ -684,8 +684,15 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 	}
 
 	/* The output a launcher pinned this round to, before any check reads a
-	 * place or a size: the window is moved there and waited for. */
-	if (g_output && *g_output) {
+	 * place or a size: the window is moved there and waited for. A Wayland
+	 * client names an output only for a fullscreen window (wl_set_output()),
+	 * and mutter puts a window back where it was when it leaves fullscreen,
+	 * so there the compositor places it and the round says so. */
+	if (g_output && *g_output && !strcmp(backend, "wayland")) {
+		if (!g_quiet)
+			printf("%-58s skip  the compositor places a Wayland window\n",
+				   "the window is on the pinned output");
+	} else if (g_output && *g_output) {
 		char args[64];
 		snprintf(args, sizeof args, "{\"output\":\"%s\"}", g_output);
 		ask(p, "window", "%s", args);

@@ -118,8 +118,11 @@ static void surface_set_geometry(App *a, int w, int h, int m)
 }
 
 /* The room a window has, in points: xdg_toplevel.configure_bounds where the
- * compositor gave one, else the output's mode, which overstates it by whatever
- * the shell reserves. */
+ * compositor gave one that fits the followed output, else that output's mode,
+ * which overstates it by whatever the shell reserves. Bounds larger than the
+ * mode are another output's work area: mutter sends the one its saved,
+ * unmaximized place is on, which a window maximized onto another monitor
+ * has left (the desk: 3773 pt of DP-1's for a window on HDMI-1's 1920). */
 static void refresh_size_bounds(App *a)
 {
 	struct BackendState *p = a->backend_state;
@@ -129,22 +132,28 @@ static void refresh_size_bounds(App *a)
 	 * (rank.c). Nothing is spaced by it where frames are invited; a loop
 	 * at rest waits a period of it for a signal instead of a 60 Hz one. */
 	app_publish_refresh(a, cur ? cur->refresh_mhz : 0);
-	if (p->bounds_w > 0 && p->bounds_h > 0) {
+	int mode_w = 0, mode_h = 0;
+	if (cur && cur->mode_w > 0) {
+		int os = p->preferred_scale120 > 0 ? p->preferred_scale120
+				 : cur->scale > 0          ? cur->scale * 120
+										   : 120;
+		/* The mode is the panel's, before the output's transform: a
+		 * monitor turned a quarter has its room the other way up. The
+		 * mode published for the ranking stays the panel's. */
+		const int mw = cur->turned ? cur->mode_h : cur->mode_w;
+		const int mh = cur->turned ? cur->mode_w : cur->mode_h;
+		mode_w       = mw * 120 / os;
+		mode_h       = mh * 120 / os;
+	}
+	const bool fits = p->bounds_w > 0 && p->bounds_h > 0 &&
+					  (!mode_w || (p->bounds_w <= mode_w &&
+								   p->bounds_h <= mode_h));
+	if (fits) {
 		a->out_w_pt = p->bounds_w;
 		a->out_h_pt = p->bounds_h;
-	} else {
-		if (cur && cur->mode_w > 0) {
-			int os      = p->preferred_scale120 > 0 ? p->preferred_scale120
-						  : cur->scale > 0          ? cur->scale * 120
-													: 120;
-			/* The mode is the panel's, before the output's transform:
-			 * a monitor turned a quarter has its room the other way up.
-			 * The mode published for the ranking stays the panel's. */
-			const int mw = cur->turned ? cur->mode_h : cur->mode_w;
-			const int mh = cur->turned ? cur->mode_w : cur->mode_h;
-			a->out_w_pt  = mw * 120 / os;
-			a->out_h_pt  = mh * 120 / os;
-		}
+	} else if (mode_w) {
+		a->out_w_pt = mode_w;
+		a->out_h_pt = mode_h;
 	}
 	/* Here and not from a pointer event: none of what moves these is one. */
 	app_publish_output(a, NULL, a->out_w_pt, a->out_h_pt);
@@ -181,7 +190,11 @@ static void wl_output_drop(struct BackendState *p, struct wl_output *o)
 /* Follow the highest-scale output the surface is on, so a window straddling
  * two stays sharp on either. On none at all -- minimized, another workspace
  * -- the last choice stands, which saves two swapchain rebuilds on the way
- * back. */
+ * back. A tie keeps the output already followed: the grab ring lies outside
+ * the window geometry, so a window maximized against a neighbour's edge
+ * overhangs it by the ring and mutter enters the surface there too, and the
+ * registry's first would then be "the output" of a window on the other
+ * (the desk, 2026-12-01: 3840 pt reported for a window maximized on 1920). */
 static void pick_current_output(App *a)
 {
 	/* Nothing to publish until the window exists: an output's events arrive
@@ -196,7 +209,9 @@ static void pick_current_output(App *a)
 	for (int i = 0; i < p->host->output_count; i++) {
 		if (!wl_on_output(p, p->host->outputs[i].handle))
 			continue;
-		if (!best || p->host->outputs[i].scale > best_scale) {
+		const bool kept = p->host->outputs[i].handle == p->current_output;
+		if (!best || p->host->outputs[i].scale > best_scale ||
+			(kept && p->host->outputs[i].scale == best_scale)) {
 			best       = p->host->outputs[i].handle;
 			best_scale = p->host->outputs[i].scale;
 		}

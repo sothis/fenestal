@@ -36,6 +36,14 @@ promised: from 1.0, only additions within a major release.
 - **On Windows a key the input method takes is no longer also a key
   event** (`VK_PROCESSKEY`), and a Shift let go while the other is held is
   released with it: Windows sends no key-up for the first of two.
+- **A Wayland window maximized beside another monitor reports its own.**
+  The grab ring overhangs the neighbour, the compositor puts the surface on
+  both, and between two of one scale the library followed the one listed
+  first: a window maximized on a 1920-point monitor reported its 3840-point
+  neighbour as its output and that output's size. A tie now keeps the output
+  followed, and `configure_bounds` larger than that output's mode, which
+  mutter sends for the monitor a window's unmaximized place is on, are not
+  taken as its room.
 - **The MCP port's pointer is in window points on Wayland too.** `state`'s
   `pointer_pt` was the grab ring's width off, and so was a relative
   `pointer` move, so a press aimed by them landed that far inside the

@@ -3312,9 +3312,19 @@ old scale.
 
 `wl_surface.enter` / `leave` are tracked as a **set**, not as one current
 output: a window straddles two monitors for as long as a drag between them
-takes. The app follows whichever has the highest scale. A surface on no output
-at all keeps its last choice rather than falling back to 1.0, so coming back
-costs no rebuild.
+takes. The app follows whichever has the highest scale, and a tie keeps the
+output already followed. A surface on no output at all keeps its last choice
+rather than falling back to 1.0, so coming back costs no rebuild.
+
+The tie is not only a drag's. The grab ring lies outside the window geometry,
+so a window maximized against the edge a neighbour shares overhangs it by the
+ring, and mutter enters the surface on both for as long as it is maximized --
+and leaves and enters the neighbour again while it is. On this desk HDMI-1 is
+left of DP-1, both at scale 1: a window maximized on HDMI-1 was entered on
+DP-1 too, the registry's first won the tie, and the window reported DP-1's
+3840 points for its 1920 (a `tsan` round of 2026-12-01, the window opened on
+HDMI-1 by mutter; made again on 2026-12-02 by the port, fullscreen onto HDMI-1,
+maximized, out of fullscreen). Kept, it reports HDMI-1.
 
 That choice decides the scale where the compositor has no `wp_fractional_scale`,
 the size bounds, and the output the window reports with its refresh and its mode
@@ -3323,15 +3333,20 @@ fullscreen window's `fnl_request_output()` is the one that does):
 `xdg_toplevel.set_fullscreen(NULL)` leaves the screen to the compositor, whose
 answer for a straddling window is the one it is mostly on — which is also the
 one it will restore to. Naming the followed output there is a category error:
-two monitors of equal scale are always a tie broken by registry order, so a
-window almost entirely on one screen fullscreens onto the other, and leaving
-fullscreen restores it there.
+between two monitors of equal scale the followed one is whichever the window
+entered first, so a window dragged almost entirely onto the other screen would
+fullscreen back onto the first, and leaving fullscreen restore it there.
 
 The room a window has to fit inside comes from `xdg_toplevel.configure_bounds`
 (xdg_wm_base v4 and up, with the output's mode standing in when the compositor
 gives none), `_NET_WORKAREA` intersected with the monitor the window is on for
 X11, `MONITORINFO::rcWork` on Win32, and the screen's `visibleFrame` on the Mac;
-on KMS it is the mode.
+on KMS it is the mode. Bounds larger than the followed output's mode are
+another output's and stand for nothing: mutter sends the work area of the
+monitor a window's saved, unmaximized place is on, so a window fullscreened
+onto HDMI-1 from DP-1, maximized and taken out of fullscreen was told DP-1's
+3773x2134 while it filled HDMI-1's 1920x1166 (2026-12-02). The mode stands in
+for those, as for none.
 
 X11 monitor names and rectangles come from RandR 1.5 `RRGetMonitors` — the
 connector, `HDMI-1`, the same string `wl_output` reports. A server without it

@@ -43,18 +43,10 @@ defect a read finds next goes here, checked against the code.
 ## The MCP port and the harness in C
 
 DESIGN *Driven from inside* is the record of the MCP server in the program,
-`round`, `stress` and the instruments around them. What is owed was found by
-the read of 2026-12-01 or by the rounds of that day, or is a check the rounds
-do not make yet.
-
-### Machines, agents and the portal
-
-- **A maximized window as wide as one monitor of two**: `wayland-vulkan`
-  under tsan failed "and as wide as the output", 1920 of 3840 pt, once
-  (2026-12-01). The log has the window maximized at 1920x1166 on the second
-  monitor with the surface entered on both (`DP-1 + HDMI-1`), and left on
-  one only at the resize after it. Whether mutter held the first monitor's
-  leave back or the window did touch it has not been seen.
+`round`, `stress` and the instruments around them. Nothing is open there: the
+last of what the read and the rounds of 2026-12-01 found was closed on
+2026-12-02. What is owed next goes here; a check still owed on it is under
+*Checks that can be run here*.
 
 ## Checks that can be run here and have not been
 
