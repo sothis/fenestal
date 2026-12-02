@@ -96,6 +96,15 @@ struct BackendState {
 	int cursor_kind;
 	int cursor_shape;
 	int cursor_edge;
+	/* The App::cursor_image_gen of the image last handed to AppKit in the
+	 * shape's place, 0 for none: a part of what was set, as the shape is. */
+	uint32_t cursor_image_set;
+	/* fnl_set_cursor_image()'s picture as an NSCursor, owned (one
+	 * reference): made from App::cursor_image when first shown
+	 * (image_cursor()), the App::cursor_image_gen it was made from, and the
+	 * one AppKit would not make one from, which is not asked again. */
+	void *image_cursor;
+	uint32_t image_cursor_gen, image_failed_gen;
 	/* Inside fullscreen's animation, from the will to the did or a failure,
 	 * where AppKit ignores a toggle: one asked there goes to fs_owed. Its
 	 * resize is published like any other. Main thread. */

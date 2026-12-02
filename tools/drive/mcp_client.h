@@ -107,6 +107,29 @@ int  words(char *buf, char **out, int max);
 int  whole(const char *word, int dflt);
 void dbg(const char *fmt, ...) MCP_PRINTF(1, 2);
 bool sh_run(const char *cmd, Str *out, int *status);
+
+/* The longest a command run over ssh is waited for, under `timeout`: ssh's
+ * own bounds end a connection that stops answering, and this one ends a
+ * command that hangs on a connection that still does. */
+#define SSH_BOUND_S 60
+/* `timeout -k 5 <seconds> ` to put in front of an ssh command, or "" where
+ * this host has no timeout(1) -- a Mac -- or `seconds` is not positive. A
+ * buffer of its own, overwritten by the next call. */
+const char *ssh_bound(int seconds);
+/* ssh's options for every connection the harness makes, as words a shell
+ * and words() both take (no quotes): BatchMode, a bound on the connect
+ * and on a peer that stops answering, and, `dest` given, the machine's one
+ * shared connection -- started by itself the first time it is wanted and
+ * kept ten idle minutes, so a poll is a session on it and not a login. A
+ * port forward passes NULL: its life is its own process's. "" on Windows. */
+const char *ssh_opts(const char *dest);
+/* Whether an ssh command's status is ssh's own failure, or `timeout`'s,
+ * and so says nothing of the command it ran. */
+bool ssh_failed(int status);
+/* Whether `pid` is alive on `host`: 1, 0 where it is gone, -1 where the
+ * machine could not be asked. */
+int  remote_alive(const char *host, long pid);
+/* remote_alive()'s 0 alone: no answer is not "gone". */
 bool remote_gone(const char *host, long pid);
 void port_spawn(Port *p, char *const argv[]);
 void port_close(Port *p);

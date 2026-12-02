@@ -2040,9 +2040,9 @@ tools/drive/screencast.c  the desktop recorded, over dbus.c as portal.c is
 tools/drive/status.c    what was last run where: the ledger (ledger.c) read
                         back
 tools/drive/bench_sweep.c  the benchmark mode in every environment;
-                        benchcheck.c checks a record, bench_report.c
-                        tabulates; benchc.c (bench) and pacers.c (pace) are
-                        one environment's, run in it
+                        benchcheck.c checks a record, benchkeep.c keeps
+                        it, bench_report.c tabulates; benchc.c (bench) and
+                        pacers.c (pace) are one environment's, run in it
 tools/drive/options_wayland.sh  the Wayland build under the checkers, across
                                 the command-line options
 tools/drive/dev.c     fenestal-dev, built into every tree: one program
@@ -4237,11 +4237,43 @@ latest wins. It compares a hash of the pixels and figures before it
 copies, so setting the image every frame costs a hash of at most 256 KiB
 and no wakeup.
 
-**KMS, Win32 and Cocoa show the shape.** KMS draws its cursor plane from
-glyph buffers of its own, Win32 would want `CreateIconIndirect` and Cocoa an
-`NSCursor` from an `NSImage`; each is a backend change of its own, to be
-made where it can be run (TODO *The cursor image*), and until then the call
-says false there.
+**KMS puts the image on its cursor plane, cropped where larger.** The
+plane is the library's own, drawn from glyph buffers made from text, so the
+image is a fourth glyph (`KMS_GLYPH_IMAGE`) in a buffer the plane's size --
+the driver's `DRM_CAP_CURSOR_WIDTH`/`HEIGHT`, 64 by 64 where it names none --
+made once per image and taken by both the legacy ioctl and the atomic plane.
+`CursorImage` is already the plane's premultiplied ARGB8888, and a bare
+output has no scale, so the pixels go in as they are, as on X11. An image
+larger than the plane (256 a side against a driver's 64) is cropped to it
+from its top left where the hot spot falls inside that, else centred on it, and
+one line says so: the alternative, the shape, would make the call's true a
+lie for that image -- it answered before the pump saw the plane -- and the
+part of the picture at the hot spot is the part that aims. A new image is a
+new buffer; the one it replaced is kept until the plane shows another
+(`image_old_*`), since removing a framebuffer a plane scans out switches
+the plane off, and the mover thread is quiesced before either is touched,
+since its commit names the framebuffer by number.
+
+**Win32 makes a cursor of its own with `CreateIconIndirect`**, from a 32-bit
+top-down DIB section and a one-bit mask (the alpha cut at half, read only
+where alpha cursors are not). Windows reads a cursor's alpha as straight,
+as an icon file stores it, so the premultiplied colour is divided back out.
+No scale: a cursor made so is shown pixel for pixel, as on X11, and the
+caller passes the image drawn for `fnl_scale120()`. It goes up in
+`cursor_apply()` where the shape would, and a replaced one is destroyed
+only once another is up.
+
+**Cocoa makes an `NSCursor` from an `NSImage` sized in points**: the
+pixels in a bitmap rep tagged sRGB, the image `w * 120 / scale120` points
+wide, so AppKit draws the rep at the backing's scale -- the same size on
+every display and sharp on the one it was drawn for, as on Wayland with a
+viewporter. The image's generation is part of what `cursor_apply()`
+compares, so a new image under a still pointer is still sent.
+
+On all three a buffer or cursor the system would not make is that image's
+answer -- the shape is shown, one line says so, and that image is not asked
+again -- and not a false for the next, so the call says true there from the
+open.
 
 ### A second window
 
@@ -6277,10 +6309,11 @@ with the last instance, and a swap destroys it. Lavapipe then leaves two
 56-byte blocks its globals held, which LSan reports from an unknown
 module, and its fence teardown races its own rasteriser threads
 (`lp_fence_destroy()`, by its debug info) -- what the bare machines
-already met when a round ended there. A bare machine's asan and tsan rounds keep
-it loaded (`LD_PRELOAD`, `bare_checker_env()` in `env.c`), and the tsan round
-reads `tsan-lavapipe.supp` beside `tsan.supp`, the two sent as one file; this
-desktop's rounds are given neither. GCC's symbolizer does not read
+already met when a round ended there. The asan and tsan rounds keep it loaded
+(`LD_PRELOAD`, `bare_checker_env()` in `env.c`), a bare machine's and this
+desktop's by the same script, and the tsan round reads `tsan-lavapipe.supp`
+beside `tsan.supp`, the two joined as one file (`bare_tsan_supp()`). GCC's
+symbolizer does not read
 Ubuntu's `.dwz`-split debug info, so a key on the function is not to be
 had here.
 
@@ -6567,12 +6600,17 @@ window on Intel's.
 
 The harness's rounds on another driver are KMS rounds
 (`kms-vulkan-bare@schenker:nouveau`, a round per driver bare-hosts names
-after the machine), every server stopped first. The harness does no more than
-that: it moves no GPU (`round --driver` does, by hand, before the round) and
-sends the program neither `FNL_GPU` nor `FNL_GPU_DRIVER`, but where the
-machine's line in `bare-hosts` says one, so the round draws where the pick puts
-it, on whichever driver the GPU is. The rounds measured here
-moved the GPU first, drew on it by `FNL_GPU` and sent `FNL_GPU_DRIVER=switch`.
+after the machine), every server stopped first. The harness then moves the GPU
+to the driver the round is named for, as `round --driver` does by hand
+(`bare_driver_move()`, from `bare_start()` in `env.c`; a move that fails is a
+skipped round), puts the program on it with `FNL_GPU=nvidia` and offers the
+move back with `FNL_GPU_DRIVER=switch` -- not under tsan, which skips a round
+named for NVIDIA's own driver and moves no window there -- the sweep's words
+and the machine's line in `bare-hosts` naming another over them; the round
+checks the GPU's name says the driver (`--kernel-driver`). The GPU is left on
+that driver after the round. The rounds measured here were made the same way
+by hand: the GPU moved first, drawn on by `FNL_GPU`, `FNL_GPU_DRIVER=switch`
+sent.
 Run on schenker (2026-10-23, release): `:nouveau` 59 checks and `:nvidia` 62,
 none failed, each rebinding first and drawing on that driver, the GPU box's walk
 over every entry and back included, and, the move offered, the
@@ -7538,9 +7576,9 @@ before or after the old swapchain goes is closer than a sample.
 A frozen frame is told from a live one by one full-resolution row across the
 scene read twice, half a second apart, which must differ while the scene
 moves -- the bar is narrower than `env_black_pct()`'s step.
-The harness has both reads (the row's is `env_picture_changed()`) and no check
-that calls either: the round asks after a GPU move whether frames are drawn, not
-what is shown.
+The harness had the row's read and took it out unused; `env_black_pct()` is
+read by the resize round alone: the round asks after a GPU move whether frames
+are drawn, not what is shown.
 
 ### Composite alpha, and what pre-multiplied costs the blend state
 
@@ -12100,6 +12138,9 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | an offscreen target the device refuses | `FNL_FAULT=scene-target`, `scene-ms` or `scene-taau`, under `fenestal-dev lifecycle 6`; `scene-mlaa` under the testbed, as above | the first drops the whole target; `scene-ms` costs FSAA alone, `scene-taau` TAAU alone and `scene-mlaa` MLAA alone. One line through the log sink, once per target |
 | no buffer for the caller's cursor image (Wayland) | `FNL_FAULT=wl-no-cursor-image`, a Debug tree on Wayland, the testbed's `--cursor-image` | `cursor image: no buffer for it; the shape instead`, and the shape over the content |
 | no RENDER cursor for the caller's cursor image (X11) | `FNL_FAULT=x11-no-cursor-image`, a Debug tree, `FNL_BACKEND=x11`, the testbed's `--cursor-image` | `X11: no RENDER cursor; a cursor image is shown as the shape`, once |
+| no cursor-plane buffer for the caller's cursor image (KMS) | `FNL_FAULT=kms-no-cursor-image`, a Debug tree, `FNL_BACKEND=kms`, the testbed's `--cursor-image` | `KMS: no buffer for the cursor image (…); the shape instead`, once an image, and the glyph over the content. Not run |
+| no cursor made from the caller's cursor image (Win32) | `FNL_FAULT=win32-no-cursor-image`, a Debug `win64` tree, the testbed's `--cursor-image` | `Win32: no cursor made from the cursor image (error …); the shape instead`, once an image. Not run |
+| no `NSCursor` made from the caller's cursor image (Cocoa) | `FNL_FAULT=cocoa-no-cursor-image`, the `macos gc` tree, the testbed's `--cursor-image` | `Cocoa: no cursor made from the cursor image; the shape instead`, once an image. Not run |
 | the renderer says the window is not shown | `FNL_FAULT=occluded`, any Debug tree, under `fenestal-dev pace 0 6 --settle 1 --draw --no-vsync` | after the first frame nothing is drawn and the loop parks in `FRAME_WAIT_S` turns: 0.08 s of CPU in 7 s against 7.3 without, on this desktop's X11. Run |
 | Direct3D 12 failed on a window with its swapchain on it | `FNL_FAULT=d3d12-after-swapchain@1`, a Debug `win64` tree, no renderer named and Direct3D 12 first | `renderer: Vulkan; passed over Direct3D 12: FNL_FAULT: after the swapchain`, and Vulkan's frames on the same window. Seen on aspire's HD 530 and GTX 960M (2026-10-31, `FNL_GPU_RANK=off`); a later move to the 960M's Direct3D 12 lands on that window too, and back to Vulkan, no sample black |
 | Metal failed on a window with its layer given the device | `FNL_FAULT=metal-after-layer@1`, the `macos gc` tree, no renderer named | `renderer: Vulkan; passed over Metal: FNL_FAULT: after the layer`, MoltenVK drawing the same NSWindow (schenker, 2026-11-01) |
@@ -12162,10 +12203,13 @@ campaigns that came before the harnesses, and what they established:
   input draws U+FFFD, which is what it is for.
 * **`json_get()` and the rest** (`src/core/json.c`), the MCP port's requests
   (*Driven from inside*, below): another program's bytes on a socket.
-  `fuzz_json` looks up and decodes the port's members (a list of its own, and
-  not yet all of them: `TODO.md`) at the top, in `params` and in its
-  `arguments`; the nesting is a count and not a recursion, so no
-  depth of brackets reaches the stack.
+  `fuzz_json` looks up and decodes every member the port asks for (a list of
+  its own, which a new member wants a row in) at the top, in `params`, in its
+  `arguments` and in the region, mode and size inside those; it walks a batch
+  by the port's own `json_each()`, each element probed within its cut, and
+  decodes a modifiers list by `json_strs()`, which `mods_parse()` is. The
+  nesting is a count and not a recursion, so no depth of brackets reaches the
+  stack.
 
 ### Driven from inside
 
@@ -12390,7 +12434,9 @@ buffer, and each of those was a bug before it was a rule.
 
 `bench` (`tools/drive/benchc.c`) brings one environment's benchmark record
 home the same way: the testbed emits it on stderr between two markers, and
-the tool writes it where the reports read them.
+the tool keeps it as `bench_sweep.c` keeps one, through the same code
+(`benchkeep.c`): checked, stamped with the commit, written where the reports
+read them, and a line in the ledger.
 
 `pace` (`tools/drive/pacers.c`) is the same seam used for a measurement: the
 program drives itself, and the port answers its rate (the display window's,

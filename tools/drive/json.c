@@ -531,7 +531,11 @@ bool json_set_str(JVal *obj, const char *key, const char *val)
 	JVal *v = mk(JSTR);
 	if (!v)
 		return false;
-	v->str = strdup(val);
+	/* Not strdup(): a POSIX name, which MSVC deprecates, and `bench` is built
+	 * in the Windows trees too. */
+	v->str = malloc(strlen(val) + 1);
+	if (v->str)
+		strcpy(v->str, val);
 	if (!v->str) {
 		json_free(v);
 		return false;

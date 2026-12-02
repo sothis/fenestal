@@ -3293,6 +3293,14 @@ const char *json_get(const char *obj, const char *key);
 bool json_str(const char *v, char *dst, size_t cap);
 bool json_num(const char *v, double *out);
 bool json_bool(const char *v, bool *out);
+/* The elements of the array at `arr`, each handed to `fn` NUL-terminated at
+ * its end -- the text is written there and put back -- and how many there
+ * were, -1 where `arr` is no array. */
+int json_each(char *arr, void (*fn)(void *ud, const char *elem), void *ud);
+/* The array of strings at `v` decoded into rows of `cap` bytes of `dst`, at
+ * most `max` of them: how many, max + 1 where there are more, and -1 where
+ * `v` is no array or an element is no string that fits its row. */
+int json_strs(const char *v, char *dst, size_t cap, int max);
 
 /* ---- api_overlay.c ------------------------------------------------------ */
 

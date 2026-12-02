@@ -156,9 +156,11 @@ typedef struct {
 	bool     dropped;
 } KmsInput;
 
-/* The cursor's shapes; see kms.c. */
+/* The cursor's shapes; see kms.c. KMS_GLYPH_IMAGE is fnl_set_cursor_image()'s
+ * picture, a buffer like the others' but made again for each image. */
 typedef enum {
-	KMS_GLYPH_ARROW, KMS_GLYPH_IBEAM, KMS_GLYPH_CROSS, KMS_GLYPH_COUNT,
+	KMS_GLYPH_ARROW, KMS_GLYPH_IBEAM, KMS_GLYPH_CROSS, KMS_GLYPH_IMAGE,
+	KMS_GLYPH_COUNT,
 	KMS_GLYPH_NONE = KMS_GLYPH_COUNT,
 	KMS_GLYPH_UNSET
 } KmsGlyph;
@@ -398,6 +400,16 @@ struct BackendState {
 	uint32_t     glyph_handle[KMS_GLYPH_COUNT];
 	uint32_t     glyph_fb[KMS_GLYPH_COUNT];
 	KmsGlyph     glyph_shown;
+	/* KMS_GLYPH_IMAGE's: the App::cursor_image_gen its buffer was made
+	 * from, and the one whose buffer could not be made (not asked again);
+	 * its hot spot inside the plane, which a crop moves; and whether the
+	 * plane still shows the image before it. The buffer it replaced waits
+	 * in image_old_* until the plane shows another: removing a framebuffer
+	 * a plane is scanning out switches the plane off. */
+	uint32_t     image_gen, image_failed_gen;
+	int          image_hot_x, image_hot_y;
+	bool         image_stale, image_crop_said;
+	uint32_t     image_old_handle, image_old_fb;
 	/* The CRTC driving the output now, as the kernel says, 0 until it says
 	 * one; the CRTC the cursor was last set on; and how many more times to
 	 * look for the first, after a switch (cursor_recheck()). The recheck

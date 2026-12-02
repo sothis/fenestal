@@ -15,8 +15,8 @@ untested in DESIGN *Compatibility*, *Never run on the hardware*.
 ## Reports drafted, not sent
 
 Each wants the account that files it, and what else it wants first is in its
-draft. `wsidrag`, `wsisw` and `nvkatlas`, which three of them rest on, have
-faults of their own (*The probes*, below).
+draft. `wsidrag`, `wsisw` and `nvkatlas`, which three of them rest on, are
+owed a run since their faults were fixed (*Checks that can be run here*).
 
 - **Mesa, two X11 software-WSI reports**: `docs/mesa-x11-sw.md`.
 - **Mesa display WSI**: `docs/mesa-wsi-display.md` (the plane kept for a
@@ -47,108 +47,24 @@ DESIGN *Driven from inside* is the record of the MCP server in the program,
 the read of 2026-12-01 or by the rounds of that day, or is a check the rounds
 do not make yet.
 
-### The MCP port
-
-- **The port's harnesses:** `fuzz_json.c`'s keys are not every member the port
-  asks for, and neither `mods_parse()` nor the batch splitter is under a
-  harness. On Windows, whether a non-blocking `connect()` to a socket file
-  nobody listens on answers `WSAEWOULDBLOCK` is not settled: if it does,
-  `path_live()` takes a stale file for a program, and a fixed `FNL_MCP=<path>`
-  stays shut until the file is deleted. The check: kill a program started with
-  one, and start it again.
-
 ### The rounds' checks and verdicts
 
-- **Checks `stress.c` owes:** the long paste (640 KB; `agent_clip_put()` cuts
-  at about 1195 bytes and `agent_say()` reads 4096), the wheel, the size floor,
-  the grab-ring drags, the frame filling the window after a resize, the move to
-  another monitor anywhere but on KMS (round's own, through the port, has none
-  on Wayland), F12's views and the second window's close. `CAP_GRAB_RING`,
-  `CAP_COMPOSITED`, `CAP_MULTI_OUTPUT`, `CAP_OUTPUT_PICK`, `CAP_READ_PIXELS` and
-  `CAP_SECOND_WINDOW` are set and read by no check, and twelve `env_*()`
-  functions have no caller.
-- **FreeBSD's Wayland round is sway's, and sway maximizes nothing.**
-  `wayland-vulkan-bare@fpbox` runs on sway (FreeBSD has no weston), and
-  the library's round fails "maximized" and "and back to the one it had"
-  there (2026-12-01): asked to maximize, sway gives the window the output's
-  width and sets no maximized state, and gives no size back. Of the stress
-  round's own 26 checks the one that fails is "the library's round passed".
-  The round wants to hear that the place has no maximize -- what a check
-  needs, not the place's name -- as KMS's sections do by the backend.
-- **A tsan round does not keep off NVIDIA's own driver.** ThreadSanitizer cannot
-  run on it (DESIGN *Checking it*, *NVIDIA's own driver is checked by ASan and
-  not by TSan*); owed are skipping such a round and moving no window to that
-  driver. On schenker `x11-vulkan-bare` and `wayland-vulkan-bare` under tsan
-  fail "the program started" (2026-12-01): by hand on Xorg the program draws on
-  `FNL_GPU=intel` and on llvmpipe and dies on the automatic pick and on
-  `FNL_GPU=nvidia`. `kms-vulkan-bare@schenker:nouveau` starts on the Intel GPU,
-  and loses its program at the move to the other, which had NVIDIA's own driver
-  (the next item).
-- **A KMS round on a kernel driver does not move the GPU to it.** Nothing in
-  `env.c` or `stress.c` calls `bare_driver_move()` -- `round --driver` and
-  `bare-run --driver` are its callers -- no program is sent
-  `FNL_GPU_DRIVER=switch`, and no variable names the driver for a round. So
-  `:nouveau` and `:nvidia` are one round twice, on whatever driver the machine
-  has: the tsan round recorded as `:nouveau` (2026-12-01) lists "NVIDIA GeForce
-  GTX 1050 Ti", without NVK's suffix. `bare_checker_env()` still preloads for
-  the move, so an `asan` round named `:nvidia` runs with `detect_leaks=0` and
-  one named `:nouveau` without NVIDIA's ICD kept loaded; and `pace_sweep.c` and
-  `bench_sweep.c` write the name asked for as the ledger's `driver`.
-- **No round checks the device or the renderer it is on.** `round.c` and
-  `stress.c` compare the state's `gpu` with no name asked for, `FNL_GPU`'s or
-  `@machine:device`'s, and its `renderer` is checked to be there and not to be
-  the one named; nor is there the longer wait for a discrete GPU left to
-  runtime-suspend.
-- **A release round that asked for the layer by its environment is not
-  stopped where the layer is not in the program.** "The validation layer
-  is in the program" is checked for a checker variant and under
-  `--validation on`; owed is stopping a release round whose
-  environment named the layer and whose program has not loaded it (the
-  Windows agent's `module` is the question there).
-- **A checker round on this desk runs without its drivers kept loaded.**
-  `bare_checker_env()` is a bare machine's: `start_local()` preloads no
-  lavapipe under asan and hands tsan `tsan.supp` without
-  `tsan-lavapipe.supp`. And a Mac checker round with no Khronos loader built
-  sends `FNL_VK_VALIDATION=0` and no `MTL_DEBUG_LAYER`, then fails the check
-  for the layer where it should be skipped; nothing checks that Metal's layer
-  came up, and its `failed assertion` lines match no report looked for.
-- **A machine's pace or benchmark cell that failed is reported by its record
-  alone.** The sweeps read this desk's program's exit status
-  (`env_exit_status()`), and a program launched that did not come up is a
-  failure; a machine's program has no exit status brought home (`exit $?` on the
-  remote log is owed, where `env_end()` has none), so a checker cell there whose
-  program printed its count and then exited on a leak or a race is tabulated.
-  `failed_after_start()` knows none of `env.c`'s reasons.
+- **The second window's close from the window server.** `section_second()`
+  in `stress.c` opens the window, steps F12's views and hides it, all
+  through the port; a press on its close button wants a `WM_DELETE_WINDOW`
+  sender in `x11q.c`, the agents' `find` aimed at the second window's
+  title, or that window's own port reached from the round.
+- **A bare Wayland machine's monitors cannot be listed**, so `stress.c`'s
+  move to another monitor is a skipped line there (and on every Wayland
+  place, where nothing outside the program places a window): a `wl_output`
+  lister run on the machine would answer it.
+- **Left as they were by the round's fixes:** a Windows program's exit
+  status when the round does not end it; the GPU left on the round's kernel
+  driver after a KMS driver round; an `FNL_GPU` value with spaces in a
+  machine's host line, read as its first word.
 
 ### Machines, agents and the portal
 
-- **The harness on a bare machine:** `guard()` sends keys through uinput with no
-  test that the program has the keyboard or is alive, and on KMS a dead
-  testbed's keys go to the VT, a root shell on schenker; the log's refresh
-  truncates the file round is reading, once a second, over a new ssh connection
-  each time.
-- **The harness's agents:** an answer later than `agent_say()`'s timeout and
-  later still than the next question is read as that question's, since the
-  protocol numbers no line; `agent_run()`'s relay, a round's, exits 0 whatever
-  the program did, so a Windows program's exit code is not seen
-  (`agent_run_all()`'s reads it), and `env_end()` asks no Windows program to
-  end, though `agent_close_window()` is there for it.
-- **The harness's ssh has no bound and no shared connection** (`bare.c`'s,
-  `env.c`'s, `remote_gone()`, `remote_log()`): it wants a 60 s timeout and a
-  control master. A remote command that hangs hangs the harness; and every poll
-  of `bare_up()` and `bare_weston()` is a connection. ssh's own 255 reads as
-  "the program is gone", with the local log truncated by then.
-- **The portal tool's `--record` is a second copy of `screencast.c`'s**, started
-  by `system()` whose result says nothing and stopped by a `pkill -f` on a
-  pattern another recording matches.
-- **A round on another machine is pinned to no monitor.** `env.c` reads
-  `FNL_DRIVE_OUTPUT`, this desktop's, alone; `FNL_DRIVE_BARE_OUTPUT` is read by
-  `pace_sweep.c`'s ledger line and moves no window.
-- **A laptop's and a Mac's program is handed no `MESA_*` or `LP_*`**
-  (`forwarded()`'s lists in `env.c`), where a bare machine's now is, with
-  `VK_*`, `FNL_GPU`, `FNL_FAULT` and `FNL_VK_*`, after its host line's words.
-- **A bare machine's and a Mac's round print no opening facts.** `bare.c`'s
-  `FACTS` is `--status`'s alone; a Windows round has `agent_facts()`.
 - **The first start after a Windows boot is lost.** schenker's first
   testbed after a boot opens its window 24 to 29 s after its start, with
   `C:\fenestal` excluded from Defender, so a scan of it is not the cause
@@ -172,26 +88,104 @@ do not make yet.
   held the first monitor's leave back or the window did touch it has not been
   seen.
 
-### The sweeps, the reports and the probes
-
-- **`bench` writes no ledger line and checks no record**, which `bench_sweep.c`
-  does. A program's words are cut with nothing said, on a Windows machine to 897
-  bytes in all (`agent_run()`), where a sweep's environment words are cut at 63;
-  elsewhere past 64 words or 255 bytes, which is said.
-- **`bench_report.c` stops at 4096 records and 1024 series**, the newest dropped
-  first and said on stderr (965 are kept after five weeks), holds 1.5 GB of rows
-  for `--csv`, labels a tail's marks by position so an unknown minimum shifts
-  every name, and insertion-sorts every frame of every chart.
-- **The probes:** `wsidrag.c`'s resizer polls the connection the main thread
-  disconnects and remakes for its escape, a crash exactly where the NVIDIA
-  report's question is asked; `heldpresent.c` counts a frame the feedback called
-  presented as missed when its fence was not seen to signal, which may be the
-  case it exists for; `wsisw.c` counts segments with no round trip after the
-  destroy; `nvkatlas.c` copies its target in the pass's own command buffer with
-  no dependency for the read.
-
 ## Checks that can be run here and have not been
 
+- **The fifth round of fixes by reading of 2026-12-02** (built in every
+  tree of `./build.sh all`, not run), what the sections above owed in code:
+  - The cursor image on KMS, Win32 and Cocoa: the testbed's
+    `--cursor-image` shows the picture over the content and the library's
+    shapes over its bar and edges. KMS on the legacy ioctl
+    (`FNL_FAULT=kms-cursor-legacy`) and on the atomic plane, with a 1 kHz
+    mouse: a new image under a pointer at rest replaces the old with no
+    blank frame, and no plane goes dark as the old framebuffer is removed; a
+    256-pixel image on a 64-pixel plane is cropped around its hot spot, said
+    in one line. Win32 at 150 and 200 %: pixel for pixel, its edges not
+    dark (straight alpha). Cocoa at a backing of 1 and of 2: the same size
+    in points, sharp where `scale120` matches. Each fault site
+    (`kms-`, `win32-`, `cocoa-no-cursor-image`) shows the shape with its
+    line. And a desktop session seen by eye at 100, 150 and 200 %: GNOME,
+    weston (no cursor-shape protocol: the shape path) and a bare Xorg.
+  - The port's harnesses: `fuzz_json` over its corpus in a native `asan`
+    tree, with every member the port asks for, the batch walk
+    (`json_each()`) and the modifiers (`json_strs()`); an MCP round's batch
+    and `modifiers` answer as before. On Windows, a program started with a
+    fixed `FNL_MCP=<path>`, killed and started again takes the path over
+    (`sock_pending_live()`), and a busy program's socket is still live --
+    which also settles whether Winsock answers `WSAEWOULDBLOCK` there.
+  - The harness's ssh: a bare round's commands are sessions on one master
+    (`$XDG_RUNTIME_DIR/fenestal-ssh`, `ssh -O check`); a machine powered off
+    mid-round fails each command within 60 s and `env_alive()` does not call
+    the program gone; a rebooted machine's master is replaced within 30 s;
+    sshd's ten sessions a connection are not run out (hands, hold and bridge
+    beside the commands); `bare-checks` on the Pi keeps its 30-minute
+    replay.
+  - The agents' numbered lines on schenker's Windows and the Mac: a question
+    given up on, then another, takes its own answer; `stress`'s "the program
+    ends when it is asked to" on `win64-*-native`, an ASan program's
+    non-zero exit seen, and `round`'s Windows exit the program's code.
+  - Another machine's monitor: `FNL_DRIVE_BARE_OUTPUT` (`thinkpad=...`),
+    `FNL_DRIVE_NATIVE_OUTPUT` and `FNL_DRIVE_MAC_OUTPUT` move the window
+    there through the port, a wrong name a skipped environment, and what
+    weston does with it. A bare machine's opening facts on Linux and
+    FreeBSD and the Mac's at a round's start; `MESA_*` and `LP_*` reaching
+    a laptop's and a Mac's program.
+  - A bare machine's keys: a KMS round whose testbed is killed mid-round
+    sends no key (the VT on schenker watched); on a bare Xorg a key waits
+    for the focus or PointerRoot. `round --ssh`'s fault section reading the
+    log through its refresh with no empty read.
+  - `portal --record 5 x.mkv` on this desk, now `screencast --record`'s
+    program, its gst-launch ended by its PID.
+  - `bench`: each record checked (`benchkeep.c`, shared with `bench-sweep`),
+    kept with the commit and a ledger line under `--env`, and a word it
+    would cut refused; `bench-sweep` refusing a Windows command line past
+    897 bytes and more than 32 passed words. `bench-report` over more than
+    4096 records and 1024 series, `--csv` in bounded memory, a percentile
+    chart with no minimum labelled right, `--compare` with a record path as
+    its second side. `bench` now links `json.c`, `benchcheck.c` and
+    `ledger.c` in the Windows trees: built warning-free under gcc, clang and
+    clang-cl.
+  - The probes: `wsidrag` on schenker's 580 driver with the `connection`
+    escape reached; `heldpresent` on schenker's weston on NVK
+    (`tools/probe/heldpresent.sh`), with its count of frames presented while
+    their fence was unseen; `wsisw shm` on the thinkpad, its counts after a
+    round trip; `nvkatlas` with `NVKATLAS_IDLE=12` on the GTX 1050 Ti, under
+    the validation layer too. Each draft's figures checked against the new
+    output.
+  - The rounds' verdicts: `CAP_MAXIMIZE`, cleared for FreeBSD's Wayland
+    (sway), so round's maximize sections are skipped with a line there and
+    the stress round's "the library's round passed" passes on fpbox; a tsan
+    round skipped on `kms:nvidia` and wherever the GPU it would draw on is
+    bound to NVIDIA's module (`tsan_on_nvidia()`), and round's GPU section
+    under tsan keeping off that driver; a KMS round named `:nouveau` or
+    `:nvidia` moving the GPU there first (`bare_driver_move()`), the program
+    told `FNL_GPU=nvidia` and, outside tsan, `FNL_GPU_DRIVER=switch`, its
+    checker environment keyed on the driver in place and the sweeps' ledger
+    `driver` the one the record's GPU name shows; round's "the renderer is
+    the one named", "the GPU is the one asked for" and the kernel driver,
+    with 20 s more for a discrete GPU waking from runtime suspend; a release
+    round whose environment named the layer stopped where the program has
+    not loaded it (`env_has_module()`: the agents' `module`, `/proc/<pid>/
+    maps`, `procstat`); this desk's `asan` round with lavapipe preloaded and
+    its `tsan` round under `tsan-lavapipe.supp` too; a Mac Vulkan checker
+    with no Khronos loader skipped for the layer, and Metal's validation
+    seen ("Metal: API validation is on", which assumes the debug device's
+    class name holds "Debug") with its `failed assertion` lines a report;
+    a machine's program's exit status read from `<log>.exit`, so a checker
+    cell that exits on a leak after its count is failed, not tabulated.
+  - The checks `stress.c` owed, each run once in every environment that
+    has what it declares, and DESIGN *Driven from inside* given what they
+    show: a 640 KB paste whole (`agent_clip_put()` and `agent_say()` no
+    longer cut, beside the numbered lines); two wheel steps as two notches;
+    the size floor by a request and by a hand at the corner; the grab
+    ring's corner (`CAP_GRAB_RING`; whether the pointer's place reaches the
+    ring on Wayland); eight resizes back to back, the window's own pixels
+    under 40 % black (`CAP_READ_PIXELS`, X11's alone now); the move to
+    another monitor and back, then by the output list (`CAP_MULTI_OUTPUT`,
+    `CAP_OUTPUT_PICK`; whether the agents' `moveby` and `mons` share their
+    coordinates); round's own move on Wayland as a fullscreen window's;
+    F10's second window, F12's three views and back, F10 hiding it, the
+    first window drawing on (`CAP_SECOND_WINDOW`); a size below the floor
+    clamped on every backend.
 - **The titlebar's widths with the frame-rate spin box.** The run grew 42
   points (34 and its gap), so `deco_min_window()`'s floor is 686 and the
   output box joins the run at 795 -- both the run's arithmetic in DESIGN
@@ -403,19 +397,3 @@ header's *stability* block lists most of them as what 1.0 is not:
 Android and iOS, which need touch and a text entry with no keyboard, are planned
 in `docs/mobile-plan.md`: Android first (1.1), iOS after (1.2), both additive.
 
-## The cursor image
-
-`fnl_set_cursor_image()` is built on Wayland and X11, and run only on a
-nested KWin 6 (virtual backend, 100%) and its Xwayland. Owed:
-
-- KMS: a glyph buffer made from the image, beside the three built-in ones,
-  for both the legacy ioctl and the atomic cursor plane, and the mover
-  thread told when it changes. The plane's size is the driver's (64 by 64
-  where it gives none) and an image may be 256 a side: a larger one wants
-  cropping or the shape.
-- Win32: `CreateIconIndirect` from a 32-bit DIB section, set in
-  `cursor_apply()`. Windows scales no cursor either, as X11.
-- Cocoa: an `NSCursor` from an `NSImage` whose size is the image's points,
-  which gives the scale to AppKit as the viewport does on Wayland.
-- A desktop session seen by eye, at 100%, 150% and 200%; GNOME, weston (no
-  cursor shape protocol: the shape path) and a bare Xorg.

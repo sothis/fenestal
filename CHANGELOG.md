@@ -6,6 +6,13 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **`fnl_set_cursor_image()` shows the image on Windows, macOS and KMS**,
+  where it returned false and kept the shape: a cursor of the image's own on
+  Win32 (pixel for pixel, as on X11), an `NSCursor` of `w * 120 / scale120`
+  points on Cocoa, and the cursor plane on KMS, cropped around the hot spot
+  where the image is larger than the plane the driver gives (64 pixels a
+  side on some). An image the system will make no cursor of is the shape,
+  said once in the log.
 - **A signal the program was started ignoring stays ignored.** With
   `FnlInitDesc::install_signal_handlers` the library took SIGINT, SIGTERM
   and SIGHUP whatever they were, so a program under `nohup` quit at the

@@ -235,6 +235,68 @@ bool json_num(const char *v, double *out)
 	return true;
 }
 
+/* Past the white space and the commas before an array's next element. A comma
+ * is skipped as white space is, so `[1,,2]` is two elements and `[1 2]` two
+ * as well: lenient, as json_skip() is, about what nothing here needs
+ * refused. */
+static const char *next_elem(const char *p)
+{
+	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',')
+		p++;
+	return p;
+}
+
+/* The walk is the port's batch (mcp.c's handle()), here so that
+ * tools/fuzz/fuzz_json.c runs the code the port runs. An element that does
+ * not skip ends the walk with the elements before it handed over; the port
+ * has skipped the whole text before it walks a batch. */
+int json_each(char *arr, void (*fn)(void *ud, const char *elem), void *ud)
+{
+	if (!arr || !fn)
+		return -1;
+	char *q = arr + (ws(arr) - arr);
+	if (*q != '[')
+		return -1;
+	int n = 0;
+	for (q++;;) {
+		q += next_elem(q) - q;
+		if (*q == ']' || !*q)
+			return n;
+		const char *end = json_skip(q);
+		if (!end)
+			return n;
+		char *e       = q + (end - q);
+		const char sv = *e;
+		*e            = '\0';
+		fn(ud, q);
+		*e = sv;
+		q  = e;
+		n++;
+	}
+}
+
+/* The port's modifiers (mcp.c's mods_parse()): a short list of short
+ * strings, decoded here where the fuzz harness reaches it. Nothing is read
+ * past the (max + 1)th element, which is all a refusal needs. */
+int json_strs(const char *v, char *dst, size_t cap, int max)
+{
+	if (!v || *v != '[' || !dst || cap == 0 || max < 0)
+		return -1;
+	int n = 0;
+	for (const char *p = v + 1;;) {
+		p = next_elem(p);
+		if (*p == ']')
+			return n;
+		if (!*p)
+			return -1;
+		if (n == max)
+			return max + 1;
+		if (!json_str(p, dst + (size_t)n * cap, cap) || !(p = json_skip(p)))
+			return -1;
+		n++;
+	}
+}
+
 bool json_bool(const char *v, bool *out)
 {
 	if (!v || !out)

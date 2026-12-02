@@ -846,6 +846,102 @@ static HCURSOR cursor_handle(struct BackendState *p, FnlCursor c)
 	return p->cursors[c];
 }
 
+/* App::cursor_image as a cursor: a 32-bit top-down DIB section for the
+ * colour and a one-bit mask beside it, through CreateIconIndirect. Windows
+ * reads a cursor's alpha as straight, as an icon file stores it, so the
+ * premultiplied CursorImage is divided back out; the mask is the alpha cut at
+ * half, which only a display without alpha cursors reads. No scale: Windows
+ * shows a cursor made this way pixel for pixel, as X11 does, so the caller
+ * passes the image it drew for fnl_scale120() (fenestal.h).
+ *
+ * Made once per image. NULL where Windows made none, and the shape is shown
+ * instead. A cursor replaced is handed back in *old to be destroyed once
+ * another is up: one destroyed while it is the cursor on screen leaves the
+ * pointer with a handle to nothing. */
+static HCURSOR image_cursor(App *a, HCURSOR *old)
+{
+	struct BackendState *p = a->backend_state;
+	const CursorImage *img = a->cursor_image;
+	*old                   = NULL;
+	if (p->image_cursor && p->image_cursor_gen == a->cursor_image_gen)
+		return p->image_cursor;
+	*old            = p->image_cursor;
+	p->image_cursor = NULL;
+	if (p->image_failed_gen == a->cursor_image_gen)
+		return NULL;
+
+	BITMAPV5HEADER bi = {
+		.bV5Size        = sizeof bi,
+		.bV5Width       = img->w,
+		.bV5Height      = -img->h, /* top-down, as the rows are */
+		.bV5Planes      = 1,
+		.bV5BitCount    = 32,
+		.bV5Compression = BI_BITFIELDS,
+		.bV5RedMask     = 0x00ff0000u,
+		.bV5GreenMask   = 0x0000ff00u,
+		.bV5BlueMask    = 0x000000ffu,
+		.bV5AlphaMask   = 0xff000000u,
+	};
+	/* A one-bit row is padded to a WORD. */
+	const size_t mstride = ((size_t)img->w + 15u) / 16u * 2u;
+	uint8_t *mbits       = calloc(mstride, (size_t)img->h);
+	void *bits           = NULL;
+	HBITMAP color = NULL, mask = NULL;
+	HCURSOR cur = NULL;
+	if (mbits && !FNL_FAULT("win32-no-cursor-image")) {
+		HDC dc = GetDC(NULL);
+		color  = CreateDIBSection(dc, (const BITMAPINFO *)&bi, DIB_RGB_COLORS,
+								  &bits, NULL, 0);
+		ReleaseDC(NULL, dc);
+	}
+	if (color && bits) {
+		uint32_t *out = bits; /* 32-bit rows need no padding */
+		for (int y = 0; y < img->h; y++)
+			for (int x = 0; x < img->w; x++) {
+				const size_t i    = (size_t)y * (size_t)img->w + (size_t)x;
+				const uint32_t px = img->px[i];
+				const uint32_t al = px >> 24;
+				uint32_t v        = al << 24;
+				for (int s = 0; s < 24 && al; s += 8) {
+					const uint32_t c = (px >> s) & 0xffu;
+					const uint32_t u = (c * 255u + al / 2u) / al;
+					v |= (u > 255u ? 255u : u) << s;
+				}
+				out[i] = v;
+				if (al < 128u)
+					mbits[(size_t)y * mstride + (size_t)x / 8u] |=
+						(uint8_t)(0x80u >> (x % 8));
+			}
+		mask = CreateBitmap(img->w, img->h, 1, 1, mbits);
+	}
+	if (mask) {
+		ICONINFO ii = {
+			.fIcon    = FALSE,
+			.xHotspot = (DWORD)img->hot_x,
+			.yHotspot = (DWORD)img->hot_y,
+			.hbmMask  = mask,
+			.hbmColor = color,
+		};
+		cur = (HCURSOR)CreateIconIndirect(&ii);
+	}
+	/* CreateIconIndirect copied both bitmaps. */
+	if (mask)
+		DeleteObject(mask);
+	if (color)
+		DeleteObject(color);
+	free(mbits);
+	if (!cur) {
+		p->image_failed_gen = a->cursor_image_gen;
+		fnl_log(FNL_LOG_WARN, "Win32: no cursor made from the cursor image "
+							  "(error %lu); the shape instead",
+				(unsigned long)GetLastError());
+		return NULL;
+	}
+	p->image_cursor     = cur;
+	p->image_cursor_gen = a->cursor_image_gen;
+	return cur;
+}
+
 /* Put the right cursor up for where the pointer is in the client area: the
  * caller's over what the caller draws, the arrow over what the library does.
  *
@@ -873,7 +969,12 @@ static void cursor_apply(App *a, HWND hwnd)
 	Edge edge;
 	const Zone z =
 		deco_hit(a, px_to_ptf(pt.x, s120), px_to_ptf(pt.y, s120), &edge);
-	SetCursor(cursor_handle(a->backend_state, deco_cursor(a, z, edge).shape));
+	const DecoCursor c = deco_cursor(a, z, edge);
+	HCURSOR old        = NULL;
+	HCURSOR h          = c.image ? image_cursor(a, &old) : NULL;
+	SetCursor(h ? h : cursor_handle(a->backend_state, c.shape));
+	if (old)
+		DestroyIcon(old); /* CreateIconIndirect's, and no longer up */
 }
 
 /* The rectangle this window wants when maximized: the monitor's work area.
@@ -2805,6 +2906,10 @@ static FnlResult win32_open(App *a)
 
 	ShowWindow(p->hwnd, SW_SHOWNORMAL);
 
+	/* A cursor of the process's own needs nothing the system might lack;
+	 * one Windows will not make is that image's answer (image_cursor()). */
+	fnl_atomic_store_bool(&a->cursor_image_ok, true);
+
 	/* Prime the size: nothing has asked for a frame yet, and the render
 	 * thread must not start against a zero. */
 	publish_size(a);
@@ -2853,6 +2958,14 @@ static void win32_close(App *a)
 	}
 	if (p->size_event)
 		CloseHandle(p->size_event);
+	/* The image's cursor, after the window: a cursor still up when it is
+	 * destroyed leaves the pointer with nothing, so the arrow goes up in its
+	 * place first, until whatever is under the pointer sets its own. */
+	if (p->image_cursor) {
+		if (GetCursor() == p->image_cursor)
+			SetCursor(cursor_handle(p, FNL_CURSOR_DEFAULT));
+		DestroyIcon(p->image_cursor);
+	}
 	fnl_mutex_destroy(&p->ack_lock);
 
 	free(a->backend_state);

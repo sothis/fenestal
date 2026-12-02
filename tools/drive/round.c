@@ -28,6 +28,13 @@
  *     --remote-dir <d>   that directory
  *     --command <cmd>    a program's port that a command answers
  *     --validation <v>   auto, on or off: whether the layer is expected
+ *     --gpu <name>       the device the program was put on, checked against
+ *                        the one it opened on (FNL_GPU's by default)
+ *     --kernel-driver <d>
+ *                        the kernel driver that device is on, nouveau or
+ *                        nvidia, checked as its name shows it
+ *     --no-maximize      the window manager grants no maximize, which the
+ *                        window section then does not ask for
  *     --env <name>       the environment's name in the ledger
  *     --output <name>    the output the window is moved to first
  *     --pass NAME=VALUE  a word for the program and not for this one
@@ -50,6 +57,7 @@
  * could not run at all.
  */
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -254,6 +262,57 @@ static bool        g_keep_alive;
 static int         g_validation = -1; /* -1 the variant's, 0 off, 1 on */
 /* Whether the program's state said the layer was in it: -1 never read. */
 static int         g_layer_seen = -1;
+/* The device the program was put on (--gpu, else FNL_GPU), the kernel
+ * driver a launcher moved it to (--kernel-driver), and whether the window
+ * manager has a maximize to ask for (--no-maximize: sway's tiling). */
+static const char *g_gpu;
+static const char *g_kernel_driver;
+static bool        g_no_maximize;
+static const char *g_renderer = "vulkan"; /* --renderer's word */
+
+/* Whether `needle` is in `hay` whatever the case of either: a device asked
+ * for by part of its name, as the library takes FNL_GPU. */
+static bool name_has(const char *hay, const char *needle)
+{
+	const size_t n = strlen(needle);
+	if (!n)
+		return false;
+	for (; *hay; hay++) {
+		size_t i = 0;
+		while (i < n && hay[i] &&
+			   tolower((unsigned char)hay[i]) ==
+				   tolower((unsigned char)needle[i]))
+			i++;
+		if (i == n)
+			return true;
+	}
+	return false;
+}
+
+/* Whether the renderer the state names ("Direct3D 12") is the one FNL_RENDERER
+ * named ("d3d12"). */
+static bool renderer_named(const char *named, const char *opened)
+{
+	static const char *const NAMES[][2] = {
+		{ "vulkan", "Vulkan" }, { "d3d12", "Direct3D 12" },
+		{ "metal", "Metal" },
+	};
+	for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
+		if (!strcmp(named, NAMES[i][0]))
+			return !strcmp(opened, NAMES[i][1]);
+	return name_has(opened, named) && strlen(opened) == strlen(named);
+}
+
+/* Whether a GPU of the list is NVIDIA's on NVIDIA's own driver -- named
+ * NVIDIA and not NVK's "(NVK ...)", or a move entry "<GPU>, on nvidia" --
+ * which ThreadSanitizer cannot run on (DESIGN *Checking it*). */
+static bool nvidia_own(const char *name)
+{
+	const char *on = strstr(name, ", on ");
+	if (on)
+		return !strcmp(on + 5, "nvidia");
+	return name_has(name, "nvidia") && !strstr(name, "(NVK");
+}
 
 /* The NAME=VALUE words a launcher gave for the program alone (--pass): a
  * checker's LD_PRELOAD and options are the program's, and a launcher that set
@@ -572,7 +631,33 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 		  (want ? !strcmp(st.backend, want) : st.backend[0] != '\0') &&
 			  *st.renderer,
 		  st.raw ? st.backend : "no state");
-	double end = now_s() + 10.0 * patience();
+	/* The renderer named and the device asked for are the ones opened on: a
+	 * name the library did not find is a warning and the automatic pick,
+	 * which every other check passes on as well. */
+	check("the renderer is the one named",
+		  renderer_named(g_renderer, st.renderer), st.renderer);
+	char gpu[128] = "";
+	{
+		Str v = { 0 };
+		if (json_str_at(st.raw, "gpu", &v))
+			snprintf(gpu, sizeof gpu, "%s", v.p ? v.p : "");
+		str_free(&v);
+	}
+	/* A number is an index, whose device the enumeration's order names and
+	 * nothing here does. */
+	if (g_gpu && strspn(g_gpu, "0123456789") != strlen(g_gpu))
+		check("the GPU is the one asked for", name_has(gpu, g_gpu), gpu);
+	if (g_kernel_driver) {
+		const bool nvk = strstr(gpu, "(NVK") != NULL;
+		check("and on the kernel driver it was moved to",
+			  name_has(gpu, "nvidia") &&
+				  nvk == !strcmp(g_kernel_driver, "nouveau"),
+			  gpu);
+	}
+	/* A discrete GPU asked for may have been left to runtime-suspend, and
+	 * wakes as the program first asks it: nouveau takes seconds there. */
+	const double wake = g_gpu || g_kernel_driver ? 20.0 : 0.0;
+	double end = now_s() + (10.0 + wake) * patience();
 	while (now_s() < end &&
 		   !(st.window_w > 100 && st.content_w > 100)) {
 		sleep_s(0.05);
@@ -581,12 +666,22 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 	check("the window has a size and a content rectangle",
 		  st.window_w > 100 && st.window_h > 100 && st.content_w > 100,
 		  "size read");
-	check("the window draws", until(drawn_is, NULL, 5.0), "");
+	check("the window draws", until(drawn_is, NULL, 5.0 + wake), "");
 	const bool checker = !strcmp(variant, "asan") ||
 						 !strcmp(variant, "tsan") || !strcmp(variant, "gc");
 	g_layer_seen = st.validation;
-	if (g_validation < 0 ? checker : g_validation == 1)
+	/* Metal's own layer on a Metal round, which the library says it found
+	 * in the device it was given (MTL_DEBUG_LAYER, the launcher's): the
+	 * state's word is Vulkan's instance, which a Metal window may not have
+	 * the layer in. A log on another machine is not read meanwhile. */
+	const bool metal = !strcmp(st.renderer, "Metal");
+	if ((g_validation < 0 ? checker : g_validation == 1) && metal) {
+		if (!g_ssh)
+			check("Metal's API validation is in the program",
+				  has_line(pr, "Metal: API validation is on"), "");
+	} else if (g_validation < 0 ? checker : g_validation == 1) {
 		check("the validation layer is in the program", st.validation, "");
+	}
 
 	/* The output a launcher pinned this round to, before any check reads a
 	 * place or a size: the window is moved there and waited for. */
@@ -607,12 +702,15 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 
 /* The sanitizers' reports, as signals.c's REPORTS: TSan's race is a
  * WARNING, UBSan's a runtime error, and neither makes the program exit
- * non-zero by itself, so the exit status alone would pass them. */
+ * non-zero by itself, so the exit status alone would pass them. Metal's API
+ * validation, told to log (MTL_DEBUG_LAYER_ERROR_MODE=nslog), says `failed
+ * assertion` and carries on. */
 static const char *sanitizer_report(const char *log)
 {
 	static const char *const REPORTS[] = {
 		"ERROR: AddressSanitizer", "WARNING: ThreadSanitizer",
 		"runtime error:", "assertion failed", "LeakSanitizer",
+		"failed assertion",
 	};
 	for (size_t i = 0; i < sizeof REPORTS / sizeof REPORTS[0]; i++) {
 		const char *at = strstr(log, REPORTS[i]);
@@ -740,6 +838,8 @@ static bool width_is(void *ud)
 	return st.window_w > w - 1.5 && st.window_w < w + 1.5;
 }
 
+static void window_maximize(Port *p);
+
 static void section_window(Port *p)
 {
 	section("window");
@@ -765,8 +865,43 @@ static void section_window(Port *p)
 	/* Maximized and back: what the manager did, which the state reports, and
 	 * the size it gives -- the output's own width, which is larger than the
 	 * window's or, for a window that opened wider than its monitor, smaller
-	 * (schenker's eDP, 1600 points on a 1536-point panel). */
-	on = true;
+	 * (schenker's eDP, 1600 points on a 1536-point panel). Not asked of a
+	 * manager that has none to give (--no-maximize): sway sets no state and
+	 * hands the window the output's width, which the size asked next then
+	 * starts from. */
+	if (g_no_maximize) {
+		if (!g_quiet)
+			printf("%-58s skip  the window manager grants no maximize\n",
+				   "maximized");
+	} else {
+		window_maximize(p);
+	}
+
+	/* A size asked of the window manager, in points, and the size it gives
+	 * back; then the one it had. The width the request named is what the
+	 * state is waited for, which is what the manager granted. */
+	state_read(&st, state_json());
+	double w0 = st.window_w, h0 = st.window_h;
+	double w1 = w0 > 480 ? w0 - 120 : w0 + 120;
+	char   args[96];
+	snprintf(args, sizeof args, "{\"size\":{\"w\":%.0f,\"h\":%.0f}}", w1, h0);
+	ask(p, "window", "%s", args);
+	bool sized = until(width_is, &w1, 15.0);
+	if (!sized) {
+		ask(p, "window", "%s", args);
+		sized = until(width_is, &w1, 15.0);
+	}
+	check("a size asked is the size it takes", sized, "");
+	snprintf(args, sizeof args, "{\"size\":{\"w\":%.0f,\"h\":%.0f}}", w0, h0);
+	ask(p, "window", "%s", args);
+	check("and back to the one it had", until(width_is, &w0, 15.0), "");
+}
+
+/* Maximized and back, and the size the manager gave meanwhile. */
+static void window_maximize(Port *p)
+{
+	State st;
+	bool  on = true;
 	ask(p, "window", "{\"maximized\":true}");
 	bool maxed = until(maximized_is, &on, 15.0);
 	if (!maxed) {
@@ -805,25 +940,6 @@ static void section_window(Port *p)
 		restored = until(maximized_is, &on, 15.0);
 	}
 	check("and restored", restored, "");
-
-	/* A size asked of the window manager, in points, and the size it gives
-	 * back; then the one it had. The width the request named is what the
-	 * state is waited for, which is what the manager granted. */
-	state_read(&st, state_json());
-	double w0 = st.window_w, h0 = st.window_h;
-	double w1 = w0 > 480 ? w0 - 120 : w0 + 120;
-	char   args[96];
-	snprintf(args, sizeof args, "{\"size\":{\"w\":%.0f,\"h\":%.0f}}", w1, h0);
-	ask(p, "window", "%s", args);
-	bool sized = until(width_is, &w1, 15.0);
-	if (!sized) {
-		ask(p, "window", "%s", args);
-		sized = until(width_is, &w1, 15.0);
-	}
-	check("a size asked is the size it takes", sized, "");
-	snprintf(args, sizeof args, "{\"size\":{\"w\":%.0f,\"h\":%.0f}}", w0, h0);
-	ask(p, "window", "%s", args);
-	check("and back to the one it had", until(width_is, &w0, 15.0), "");
 }
 
 static void section_pointer(Port *p)
@@ -1116,11 +1232,14 @@ static void section_gpus(Port *p, const char *variant)
 	int n     = gpus_get(p, g, 16);
 	int home  = -1;
 	int other = -1;
+	/* Under tsan no window goes where ThreadSanitizer cannot follow: a
+	 * software device, or NVIDIA's own driver. */
+	const bool tsan = !strcmp(variant, "tsan");
 	for (int i = 0; i < n; i++) {
 		if (g[i].current)
 			home = i;
 		else if (other < 0 &&
-				 !(g[i].software && !strcmp(variant, "tsan")))
+				 !(tsan && (g[i].software || nvidia_own(g[i].name))))
 			other = i;
 	}
 	if (home < 0) {
@@ -1262,14 +1381,6 @@ static void section_output(Port *p, const char *backend)
 {
 	section("output");
 	g_port = p;
-	/* Under a compositor the window's place is the compositor's: asking for
-	 * an output is a hint it may take, and on this desktop it does not. The
-	 * X server's is the window's, which is what this asks. */
-	if (!strcmp(backend, "wayland")) {
-		check("another output to move to", true,
-			  "the compositor places the window");
-		return;
-	}
 	char names[8][32];
 	char cur[32];
 	int  n = outputs_get(p, names, 8, cur, sizeof cur);
@@ -1284,6 +1395,20 @@ static void section_output(Port *p, const char *backend)
 	check("another output to move to", other != NULL, cur);
 	if (!other)
 		return;
+	/* A Wayland client places no window: the one output it names is the one
+	 * a fullscreen window fills (wl_set_output()), so there the move is a
+	 * fullscreen window's, and the window comes back out of it at the end.
+	 * Where it lands on leaving is the compositor's, and is not checked. */
+	const bool fs = !strcmp(backend, "wayland");
+	if (fs) {
+		bool on = true;
+		ask(p, "window", "{\"fullscreen\":true}");
+		if (!check("a fullscreen window to move",
+				   until(fullscreen_is, &on, 15.0), "")) {
+			ask(p, "window", "{\"fullscreen\":false}");
+			return;
+		}
+	}
 	char args[320];
 	snprintf(args, sizeof args, "{\"output\":\"%s\"}", other);
 	ask(p, "window", "%s", args);
@@ -1324,6 +1449,11 @@ static void section_output(Port *p, const char *backend)
 			sleep_s(0.05);
 	}
 	check("and back to the one it opened on", back, cur);
+	if (fs) {
+		bool on = false;
+		ask(p, "window", "{\"fullscreen\":false}");
+		check("and out of fullscreen", until(fullscreen_is, &on, 15.0), "");
+	}
 }
 
 /* ---- the faults a Debug tree can be made to take ------------------------- */
@@ -2093,6 +2223,12 @@ int main(int argc, char **argv)
 		}
 		else if (!strcmp(a, "--quiet"))
 			g_quiet = true;
+		else if (!strcmp(a, "--gpu") && i + 1 < argc)
+			g_gpu = argv[++i];
+		else if (!strcmp(a, "--kernel-driver") && i + 1 < argc)
+			g_kernel_driver = argv[++i];
+		else if (!strcmp(a, "--no-maximize"))
+			g_no_maximize = true;
 		else if (!strcmp(a, "--env") && i + 1 < argc)
 			env_name = argv[++i];
 		else if (!strcmp(a, "--output") && i + 1 < argc)
@@ -2138,6 +2274,20 @@ int main(int argc, char **argv)
 		}
 	}
 	prog_argv[n_prog] = NULL;
+	/* The device asked for, where no launcher said: the word the program is
+	 * handed for it, --pass's, else this program's own environment, which a
+	 * program started here or by a launcher on this desk is handed too -- an
+	 * agent's and an ssh program's are handed --pass's alone. */
+	if (!g_gpu) {
+		for (int k = 0; k < g_n_pass; k++)
+			if (!strncmp(g_pass[k], "FNL_GPU=", 8))
+				g_gpu = g_pass[k] + 8;
+		if (!g_gpu && !g_agent && !g_ssh)
+			g_gpu = getenv("FNL_GPU");
+	}
+	if (g_gpu && !*g_gpu)
+		g_gpu = NULL;
+	g_renderer = renderer;
 	/* A Windows tree names its own backend; --agent says so unless one was
 	 * named for it. */
 	if (g_agent && !g_backend_named)

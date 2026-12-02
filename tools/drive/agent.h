@@ -51,15 +51,17 @@ bool agent_ssh(Agent *a, const char *cmd, Str *out, int *rc);
 
 bool agent_windows_p(Agent *a);
 
-/* One question, one answer; `said` gets the line after its `ok`. False
- * where the answer was not one, or the agent went -- the line is whole
- * and newline-terminated, as the agent writes it. */
+/* One question, one answer; `said` gets the answer line, its number off
+ * (agent_say() in agent.c: `#<n>` both ways). False where the answer was
+ * not `ok`, none came within the agent's patience, or the agent went. */
 bool agent_ask(Agent *a, char *said, size_t n, const char *fmt, ...)
 	MCP_PRINTF(4, 5);
 
 /* The program started on the Windows desktop, its stderr down the relay
  * port: the bridge's command into `cmd`, the child copying the log into
- * `log_path` as `relay`, and the program's pid there. */
+ * `log_path` as `relay`, and the program's pid there. The relay exits
+ * with the program's exit code (agent_run_all()'s rule: its low byte, 1
+ * for a code whose low byte is 0, 125 where none came). */
 bool agent_run(Agent *a, const char *exe, const char *args,
 			   const char *const env[], int nenv, char *cmd, size_t cmdn,
 			   ProcId *relay, const char *log_path, long *pid);
@@ -117,7 +119,9 @@ bool laptop_setup(const char *name, bool setup);
 
 /* What a figure from the laptop is read against, a line each on standard
  * output: the Windows build, every GPU and its driver, the panel's mode, the
- * power source and plan, the display's scale. Nothing for a Mac. */
+ * power source and plan, the display's scale; and a Mac's: macOS and its
+ * build, the processor, the GPUs, the displays' modes, the power source and
+ * the uptime. */
 void agent_facts(Agent *a);
 
 /* The cmd.exe line that runs a PowerShell script, encoded (UTF-16LE,

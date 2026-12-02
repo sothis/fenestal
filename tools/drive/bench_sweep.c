@@ -40,6 +40,7 @@
 #include <unistd.h>
 
 #include "benchcheck.h"
+#include "benchkeep.h"
 #include "env.h"
 #include "json.h"
 #include "ledger.h"
@@ -49,8 +50,9 @@
 #define MAX_PLACES 32
 #define MAX_SIZES  16
 #define MAX_PASSED 32
-#define BEGIN "==== fenestal-bench/1 begin "
-#define END   "==== fenestal-bench/1 end "
+/* The longest command line agent_run() hands a Windows program whole: its
+ * base64 is cut at 1200 bytes, 299 groups of four, three bytes each. */
+#define AGENT_ARGS_MAX 897
 
 typedef struct {
 	Env  *e;
@@ -141,110 +143,6 @@ static int timeout_for(char *const passed[], int np)
 	if (repeats < 1)
 		repeats = 1;
 	return repeats * (per + 30) + 120;
-}
-
-/* The records in `log`, each the JSON between its two marker lines: the
- * program wrote them whole. */
-static int records_of(const char *log, Str recs[], int max)
-{
-	int         n = 0;
-	bool        in = false;
-	Str         cur = { 0 };
-	const char *p = log;
-	while (p && *p) {
-		const char  *nl = strchr(p, '\n');
-		const size_t l  = nl ? (size_t)(nl - p) : strlen(p);
-		if (l >= strlen(BEGIN) && !strncmp(p, BEGIN, strlen(BEGIN))) {
-			in        = true;
-			cur.n     = 0;
-			if (cur.p)
-				cur.p[0] = '\0';
-		} else if (l >= strlen(END) && !strncmp(p, END, strlen(END))) {
-			if (in && cur.n && n < max)
-				str_add(&recs[n++], cur.p ? cur.p : "", cur.n);
-			in = false;
-		} else if (in) {
-			str_add(&cur, p, l);
-			str_addc(&cur, '\n');
-		}
-		p = nl ? nl + 1 : p + l;
-	}
-	str_free(&cur);
-	return n;
-}
-
-/* The name a record is kept under: when it was taken, where, and what it
- * was called. */
-static void record_path(const JVal *doc, const char *place, const char *out_dir,
-						char *path, size_t n)
-{
-	const JVal *run = json_get(doc, "run");
-	const JVal *when = json_get(run, "started_utc");
-	const JVal *id   = json_get(run, "id");
-	const JVal *host = json_get(json_get(doc, "machine"), "host");
-	char stamp[32] = "00000000T000000Z", hostname[128] = "unknown", place_c[160];
-	if (when && when->kind == JSTR) {
-		/* The digits of the moment, then the Z of UTC. */
-		size_t o = 0;
-		for (const char *p = when->str; *p && o < 15; p++)
-			if (*p != '-' && *p != ':')
-				stamp[o++] = *p;
-		stamp[o] = '\0';
-		if (o < sizeof stamp - 2) {
-			stamp[o]     = 'Z';
-			stamp[o + 1] = '\0';
-		}
-	}
-	if (host && host->kind == JSTR && host->str[0])
-		snprintf(hostname, sizeof hostname, "%s", host->str);
-	snprintf(place_c, sizeof place_c, "%s", place);
-	char *at = strchr(place_c, '@');
-	if (at)
-		*at = '\0';
-	for (char *p = place_c; *p; p++)
-		if (*p == ':')
-			*p = '-';
-	const char *idstr = id && id->kind == JSTR ? id->str : "run";
-	snprintf(path, n, "%.300s/bench-%s-%s-%.80s-%s.json", out_dir, stamp,
-			 hostname, place_c, idstr);
-}
-
-/* A number at the end of a path through the document:
- * metrics.frame.rate_fps.value, say. False where it is not a number. */
-static bool num_at(const JVal *doc, const char *a, const char *b,
-				   const char *c, const char *d, double *v)
-{
-	const JVal *x = json_get(doc, a);
-	if (b)
-		x = json_get(x, b);
-	if (c)
-		x = json_get(x, c);
-	if (d)
-		x = json_get(x, d);
-	if (!x || x->kind != JNUM)
-		return false;
-	*v = x->num;
-	return true;
-}
-
-/* The record summed in a line. */
-static void summary(const JVal *doc, char *out, size_t n)
-{
-	const JVal *run    = json_get(doc, "run");
-	const JVal *status = json_get(run, "status");
-	const char *st     = status && status->kind == JSTR ? status->str : "?";
-	double      rate = 0, p99 = 0, low = 0;
-	const bool  has_rate = num_at(doc, "metrics", "frame", "rate_fps", "value", &rate);
-	const bool  has_low  = num_at(doc, "metrics", "frame", "low_1pct_fps", "value",
-								  &low);
-	char        r[32] = "-", p[32] = "-", l[32] = "-";
-	if (has_rate)
-		snprintf(r, sizeof r, "%.1f", rate);
-	if (num_at(doc, "metrics", "frame", "interval_ms", "p99", &p99))
-		snprintf(p, sizeof p, "%.2f", p99);
-	if (has_low)
-		snprintf(l, sizeof l, "%.0f", low);
-	snprintf(out, n, "%s, %s fps, p99 %s ms, 1%% low %s", st, r, p, l);
 }
 
 static void mkdirs(const char *dir)
@@ -347,8 +245,10 @@ static bool run_place(const Place *p, const char *variant,
 		snprintf(why, wn, "--hands drives this desk's windows not at all");
 		return false;
 	}
-	static char pargs[2048];
-	char        outdir[1200];
+	/* The program's words: kept for env.c, which holds the pointer while
+	 * the program runs, and made again for the next place. */
+	static Str pargs;
+	char       outdir[1200];
 	/* The program's own copy: the record kept is the one it emits, which
 	 * this writes below. This desk's build/drive for a program here; for one
 	 * on a machine a folder beside where it runs, since this desk's path is
@@ -360,24 +260,33 @@ static bool run_place(const Place *p, const char *variant,
 	} else {
 		snprintf(outdir, sizeof outdir, "bench");
 	}
-	snprintf(pargs, sizeof pargs,
-			 "--bench-run --bench-quit --bench-emit --bench-out=%.900s",
+	pargs.n = 0;
+	str_addf(&pargs, "--bench-run --bench-quit --bench-emit --bench-out=%s",
 			 outdir);
-	for (int i = 0; i < np && strlen(pargs) + strlen(passed[i]) + 2 <
-									sizeof pargs; i++) {
-		strcat(pargs, " ");
-		strcat(pargs, passed[i]);
+	for (int i = 0; i < np; i++) {
+		str_addc(&pargs, ' ');
+		str_adds(&pargs, passed[i]);
 	}
-	if (size && strlen(pargs) + 64 < sizeof pargs) {
-		char words[64];
-		snprintf(words, sizeof words,
+	if (size)
+		str_addf(&pargs,
 				 " --bench-width-pt=%d --bench-height-pt=%d "
 				 "--bench-mode=%dx%d",
 				 size->w, size->h, size->w, size->h);
-		strcat(pargs, words);
+	/* A Windows program's command line goes to the agent as one base64
+	 * word, which agent_run() cuts at 1200 bytes of it -- 897 of the line
+	 * -- and says nothing; a run told less than it was asked is refused
+	 * here instead. env.c says where it cuts a word of its own. */
+	if ((e->kind == EK_WIN64_VULKAN || e->kind == EK_WIN64_D3D12) &&
+		pargs.n > AGENT_ARGS_MAX) {
+		snprintf(why, wn,
+				 "the program's words are %d bytes, and a Windows "
+				 "program is handed %d at most",
+				 (int)pargs.n, AGENT_ARGS_MAX);
+		*failed = true;
+		return false;
 	}
 	e->program    = NULL; /* the testbed */
-	e->pargs      = pargs;
+	e->pargs      = pargs.p ? pargs.p : "";
 	e->penv       = NULL;
 	e->need_hands = g_hands; /* a round's window found, its input held */
 	if (!env_start(e, variant)) {
@@ -479,7 +388,12 @@ int main(int argc, char **argv)
 	int i = 1;
 	for (; i < argc; i++) {
 		if (!strcmp(argv[i], "--")) {
-			for (int j = i + 1; j < argc && np < MAX_PASSED; j++)
+			if (argc - i - 1 > MAX_PASSED) {
+				fprintf(stderr, "bench-sweep: %d words at most go to the "
+								"program\n", MAX_PASSED);
+				return 2;
+			}
+			for (int j = i + 1; j < argc; j++)
 				passed[np++] = argv[j];
 			break;
 		} else if (!strcmp(argv[i], "--variant") && i + 1 < argc)
@@ -601,14 +515,14 @@ int main(int argc, char **argv)
 				}
 				printf("  %s -- %s\n", failed ? "failed" : "skipped", why);
 				Str ex = { 0 };
-				if (failed) {
-					str_addf(&ex, "\"status\": \"failed\", \"why\": \"%.200s\"",
-							 why);
-				} else {
-					str_addf(&ex, "\"skipped\": \"%.200s\"", why);
+				/* Escaped: a reason quotes what it names. */
+				str_adds(&ex, failed ? "\"status\": \"failed\", \"why\": "
+									 : "\"skipped\": ");
+				ledger_json(&ex, why);
+				if (pl->e->device && *pl->e->device) {
+					str_adds(&ex, ", \"asked\": ");
+					ledger_json(&ex, pl->e->device);
 				}
-				if (pl->e->device && *pl->e->device)
-					str_addf(&ex, ", \"asked\": \"%s\"", pl->e->device);
 				char place[160];
 				snprintf(place, sizeof place, "%s", pl->place);
 				char *colon = strchr(place, ':');
@@ -625,20 +539,21 @@ int main(int argc, char **argv)
 				continue;
 			}
 			/* A record a repeat, and --bench-repeats goes to 100: room for
-			 * them all, or the ones past it are measured and not kept. */
+			 * them all, and those past it, measured and not kept, said. */
 			Str recs[128];
 			memset(recs, 0, sizeof recs);
-			const int nrec =
-				records_of(log.p ? log.p : "", recs, 128);
+			const int emitted =
+				bench_records(log.p ? log.p : "", recs, 128);
+			const int nrec = emitted < 128 ? emitted : 128;
 			str_free(&log);
+			char place[160];
+			snprintf(place, sizeof place, "%s", pl->place);
+			char *colon = strchr(place, ':');
+			if (colon)
+				*colon = '\0';
 			if (!nrec) {
 				printf("  no record; see %s\n", "the log");
 				bad++;
-				char place[160];
-				snprintf(place, sizeof place, "%s", pl->place);
-				char *colon = strchr(place, ':');
-				if (colon)
-					*colon = '\0';
 				/* Counted as a failure above, and recorded as one. */
 				Str ex = { 0 };
 				str_adds(&ex, "\"status\": \"failed\", \"why\": \"no record "
@@ -650,156 +565,57 @@ int main(int argc, char **argv)
 				str_free(&ex);
 				continue;
 			}
+			if (emitted > nrec)
+				printf("  %d records came back; the first %d are kept\n",
+					   emitted, nrec);
 			/* The tree's commit, which the program cannot know. */
 			char head[64] = "";
-			bool dirty = false;
-			{
-				char cmd[1300], said[128];
-				snprintf(cmd, sizeof cmd,
-						 "git -C '%s' rev-parse --short HEAD 2>/dev/null",
-						 root);
-				FILE *g = popen(cmd, "r");
-				if (g) {
-					if (fgets(said, sizeof said, g)) {
-						size_t l = strlen(said);
-						while (l && (said[l - 1] == '\n' ||
-									 said[l - 1] == '\r'))
-							said[--l] = '\0';
-						snprintf(head, sizeof head, "%.60s", said);
-					}
-					pclose(g);
-				}
-				char dcmd[1300];
-				snprintf(dcmd, sizeof dcmd,
-						 "git -C '%s' status --porcelain "
-						 "--untracked-files=no 2>/dev/null",
-						 root);
-				FILE *d = popen(dcmd, "r");
-				if (d) {
-					char line[256];
-					if (fgets(line, sizeof line, d))
-						dirty = true;
-					pclose(d);
-				}
-			}
-			int kept_here = 0;
+			bool dirty    = false;
+			bench_commit(root, head, sizeof head, &dirty);
 			for (int r = 0; r < nrec; r++) {
-				JVal *doc = json_parse(recs[r].p ? recs[r].p : "", err,
-									   sizeof err);
-				if (!doc) {
-					printf("  a record that does not parse: %s\n", err);
-					bad++;
-					continue;
-				}
-				JVal *run = json_get(doc, "run");
-				if (head[0]) {
-					json_set_str(run, "commit", head);
-					json_set_bool(run, "dirty", dirty);
-				} else {
-					json_set_null(run, "commit");
-					json_set_null(run, "dirty");
-				}
-				Str  problems = { 0 };
-				bool ok       = benchcheck(schema, recs[r].p ? recs[r].p : "",
-										   &problems, err, sizeof err);
-				if (!ok) {
-					printf("  a record that does not parse: %s\n", err);
-					bad++;
-					json_free(doc);
-					str_free(&problems);
-					continue;
-				}
-				if (problems.n) {
-					const char *q = problems.p;
-					printf("  a record that fails its check: %.*s\n",
-						   (int)strcspn(q, "\n"), q);
-					bad++;
-					json_free(doc);
-					str_free(&problems);
-					continue;
-				}
-				str_free(&problems);
-				char path[600];
-				record_path(doc, pl->place, out_dir, path, sizeof path);
-				Str text = { 0 };
-				json_write(doc, 1, &text);
-				FILE *f = fopen(path, "w");
-				if (!f) {
-					printf("  cannot write %s\n", path);
-					bad++;
-					json_free(doc);
-					str_free(&text);
-					continue;
-				}
-				fwrite(text.p ? text.p : "", 1, text.n, f);
-				fclose(f);
-				char said[300];
-				summary(doc, said, sizeof said);
-				printf("  %s -> %s\n", said, path);
-				kept_here++;
-				/* The ledger's line: what the record says, and where. */
+				/* The ledger's line: where it ran and what it was asked
+				 * for, then what the record says and where it is. */
 				Str ex = { 0 };
-				double v = 0;
-				const JVal *plat = json_get(doc, "platform");
-				const JVal *gpu  = json_get(plat, "gpu");
-				const JVal *area = json_get(plat, "area_w_px");
-				const JVal *areah = json_get(plat, "area_h_px");
-				const JVal *series = json_get(run, "series");
-				const JVal *status = json_get(run, "status");
-				const JVal *opt    = json_get(doc, "options");
-				const JVal *vsync  = json_get(opt, "vsync");
-				if (pl->e->device && *pl->e->device)
-					str_addf(&ex, "\"asked\": \"%s\", ", pl->e->device);
+				if (pl->e->device && *pl->e->device) {
+					str_adds(&ex, "\"asked\": ");
+					ledger_json(&ex, pl->e->device);
+					str_adds(&ex, ", ");
+				}
+				/* The driver the GPU was on, as the record's name for it
+				 * shows; the one asked for where that says nothing. */
 				if (pl->e->kind == EK_KMS_BARE && pl->e->device &&
-					*pl->e->device)
-					str_addf(&ex, "\"driver\": \"%s\", ", pl->e->device);
-				if (gpu && gpu->kind == JSTR)
-					str_addf(&ex, "\"device\": \"%s\", ", gpu->str);
-				str_addf(&ex, "\"file\": \"%s\", ", path);
-				if (status && status->kind == JSTR)
-					str_addf(&ex, "\"status\": \"%s\", ", status->str);
-				if (series && series->kind == JSTR)
-					str_addf(&ex, "\"series\": \"%s\", ", series->str);
-				if (area && areah && area->kind == JNUM &&
-					areah->kind == JNUM)
-					str_addf(&ex, "\"size\": \"%d x %d\", ",
-							 (int)area->num, (int)areah->num);
-				if (num_at(doc, "metrics", "frame", "rate_fps", "value", &v))
-					str_addf(&ex, "\"rate_fps\": %.6g, ", v);
-				else
-					str_adds(&ex, "\"rate_fps\": null, ");
-				if (num_at(doc, "metrics", "frame", "interval_ms", "p99", &v))
-					str_addf(&ex, "\"p99_ms\": %.6g, ", v);
-				else
-					str_adds(&ex, "\"p99_ms\": null, ");
-				str_addf(&ex, "\"vsync\": %s",
-						 !vsync || (vsync->kind == JBOOL && vsync->b)
-							 ? "true"
-							 : "false");
-				const bool complete =
-					status && status->kind == JSTR &&
-					!strcmp(status->str, "complete");
-				char place[160];
-				snprintf(place, sizeof place, "%s", pl->place);
-				char *colon = strchr(place, ':');
-				if (colon)
-					*colon = '\0';
+					*pl->e->device) {
+					char        perr[64];
+					JVal       *doc = json_parse(recs[r].p ? recs[r].p : "",
+												 perr, sizeof perr);
+					const JVal *gpu =
+						json_get(json_get(doc, "platform"), "gpu");
+					const char *on = env_kernel_driver(
+						gpu && gpu->kind == JSTR ? gpu->str : NULL);
+					str_adds(&ex, "\"driver\": ");
+					ledger_json(&ex, on ? on : pl->e->device);
+					str_adds(&ex, ", ");
+					json_free(doc);
+				}
+				BenchKept k;
+				if (!bench_keep(schema, recs[r].p ? recs[r].p : "",
+								pl->place, out_dir, head, dirty, &ex, &k)) {
+					printf("  %s\n", k.why);
+					bad++;
+					str_free(&ex);
+					continue;
+				}
 				if (env_validates(variant))
 					str_adds(&ex, ", \"layer\": true");
-				(void)ledger_append("bench", place, variant,
-									ex.p ? ex.p : NULL);
+				(void)ledger_append("bench", place, variant, ex.p);
 				str_free(&ex);
-				str_free(&text);
-				json_free(doc);
-				if (!complete)
+				if (!k.complete)
 					bad++;
 			}
 			printf("  %.0f s\n", mono() - began);
 			fflush(stdout);
 			for (int r = 0; r < nrec; r++)
 				str_free(&recs[r]);
-			(void)kept_here;
-
 		}
 	}
 	benchcheck_free(schema);

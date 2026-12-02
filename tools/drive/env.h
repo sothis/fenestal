@@ -27,11 +27,10 @@ enum {
 	CAP_SERVER_RECT = 1u << 0, /* where the window is, and its monitor */
 	CAP_WM_PROPS    = 1u << 1, /* frame extents, reparenting, WM_CLASS */
 	CAP_EDGE_RESIZE = 1u << 2,
-	CAP_READ_PIXELS = 1u << 3, /* the window's own pixels, no portal */
-	CAP_GRAB_RING   = 1u << 4,
-	CAP_MULTI_OUTPUT = 1u << 5,
+	CAP_READ_PIXELS = 1u << 3, /* an X window's own pixels, no portal */
+	CAP_GRAB_RING   = 1u << 4, /* a resize edge outside the window */
+	CAP_MULTI_OUTPUT = 1u << 5, /* every output, for a window to move to */
 	CAP_UNMINIMIZE  = 1u << 6,
-	CAP_COMPOSITED  = 1u << 7,
 	CAP_REMAP_KEY   = 1u << 8,
 	CAP_DEAD_LAYOUT = 1u << 9,
 	CAP_DESK_LAYOUT = 1u << 10,
@@ -42,9 +41,12 @@ enum {
 	CAP_DISPLAY_MODES = 1u << 15,
 	CAP_FORCED_HOTPLUG = 1u << 16,
 	CAP_LAYOUT_GROUPS = 1u << 17,
-	CAP_OUTPUT_PICK = 1u << 18,
-	CAP_SECOND_WINDOW = 1u << 19,
+	CAP_OUTPUT_PICK = 1u << 18, /* the output list places a window */
+	CAP_SECOND_WINDOW = 1u << 19, /* room for the testbed's second */
 	CAP_CLIPBOARD   = 1u << 20,
+	/* A maximize the window manager grants: sway's tiling has none, and
+	 * KMS's window is the output. */
+	CAP_MAXIMIZE    = 1u << 21,
 };
 
 typedef enum {
@@ -149,26 +151,40 @@ bool        env_validation(const char *mode);
 bool        env_validates(const char *variant);
 /* The program asked to end as a terminating signal ends it -- the library
  * turns one into the ordinary shutdown, which is where a leak is reported
- * -- and waited for up to `bound_s`. 1 where it went, with `*rc` its exit
- * status or -1 where this process is not its parent; 0 where it was still
- * there at the bound; -1 where the place gives no way to ask (a Windows
- * agent ends its program when it is told to quit). */
+ * -- and waited for up to `bound_s`; on Windows, which has no such signal,
+ * its window asked to close as its close button asks. 1 where it went,
+ * with `*rc` its exit status -- a Windows program's as its relay brought it
+ * home, another machine's as its shell wrote it (env_exit_status()) -- or
+ * -1 where that is not known here; 0 where it was still there at the
+ * bound; -1 where there is no program to ask. */
 int         env_end(Env *e, double bound_s, int *rc);
 void        env_stop(Env *e);
 void        env_port_close(Env *e);
 bool        env_alive(const Env *e);
 /* A program that ended by itself, as env_alive() found it: true with `*rc` its
- * exit status where this process started it and reaped it; false where that
- * is not known here -- a machine's program, or one still there. */
+ * exit status where this process started it and reaped it, or where a bare
+ * machine's or the Mac's shell wrote it beside the log; false where that is
+ * not known here -- a Windows program, or one still there. */
 bool        env_exit_status(const Env *e, int *rc);
+/* Whether `why`, an env_skip() reason, is a program launched that did not
+ * come up, as env_start_failed() reads it: for a caller that kept the
+ * reason and not the environment. */
+bool        env_reason_failed(const char *why);
+/* Whether the program has a library loaded whose file name holds `stem`
+ * ("VkLayer_khronos_validation"): 1 or 0, and -1 where the place cannot be
+ * asked. The one way to know that a layer named by the environment came up,
+ * since a loader that cannot load one tells nobody. */
+int         env_has_module(Env *e, const char *stem);
+/* The kernel driver a Vulkan GPU's name shows it is on -- NVK's names end in
+ * "(NVK ...)", NVIDIA's own driver's carry none -- or NULL where the name is
+ * no NVIDIA GPU's. */
+const char *env_kernel_driver(const char *gpu);
 /* Whether a hand took the machine's input back with the chord during the
  * round, which stops the sweep after it. */
 bool        env_held_by_hand(const Env *e);
 Port       *env_port(Env *e);
 const char *env_name(const Env *e);
-const char *env_machine(const Env *e);
 const char *env_skip(const Env *e);
-unsigned    env_caps(const Env *e);
 bool        env_has(const Env *e, unsigned cap);
 bool        env_local(const Env *e);
 
@@ -187,22 +203,21 @@ bool env_minimized(Env *e);
 bool env_unminimize(Env *e);
 int  env_monitors(Env *e, Mon *out, int max);
 bool env_monitor(Env *e, Mon *out);
-bool env_root_box(Env *e, int *x, int *y, int *w, int *h);
+/* The window moved by a delta in the monitors' coordinates, by the window
+ * server: an agent's, or an X window's. False where nothing outside the
+ * program can place it (Wayland, KMS). */
+bool env_move_window_by(Env *e, int dx, int dy);
 bool env_capture(Env *e, const char *path);
 /* The frame the library read back, as a PNG at `path`: the port's capture,
  * for a picture no screenshot can take (KMS) and for every picture check. */
 bool env_shot(Env *e, const char *path);
-/* The scene's middle row: the window's own pixels where they can be read
- * (CAP_READ_PIXELS), else NULL. malloc'd; stride of a pixel. */
-bool env_scene_row(Env *e, int top, unsigned char **row, unsigned *n,
-				   unsigned *stride);
-double env_white_share(Env *e, int top);
+/* The share of black, in per cent, across five rows of the window's own
+ * pixels below `top` pixels: an X window's (CAP_READ_PIXELS), -1 elsewhere.
+ * What a frame that does not fill the window after a resize leaves. */
 double env_black_pct(Env *e, int top);
-bool   env_picture_changed(Env *e, int top, double seconds, bool *changed);
 bool env_frame_extents(Env *e, int out[4]);
 bool env_reparented(Env *e, bool *framed, unsigned *fw, unsigned *fh);
 bool env_wm_class(Env *e, char *instance, size_t n, char *cls, size_t m);
-bool env_remap_spare(Env *e, unsigned lo, unsigned hi);
 /* The X server's first two keysyms on a keycode, read and put. */
 bool env_keysyms(Env *e, unsigned keycode, unsigned *lo, unsigned *hi);
 bool env_set_keysyms(Env *e, unsigned keycode, unsigned lo, unsigned hi);
@@ -251,8 +266,6 @@ bool env_tap(Env *e, const char *name);
  * for a key no FnlKey names, as a remapped spare one is. */
 bool env_key_code(Env *e, int evdev, bool down);
 bool env_tap_code(Env *e, int evdev);
-bool env_click_at(Env *e, double wx, double wy);
-bool env_click_here(Env *e);
 bool env_button(Env *e, int code, bool down);
 /* The left button, and a relative motion: where a drag is measured from
  * the pointer itself, not from the command that moved it. */
@@ -268,7 +281,6 @@ int env_scrub(Env *e, double x0, double y0, double dx, double dy,
 			  double seconds, int steps, bool (*tick)(void *), void *ctx);
 bool env_scroll(Env *e, int axis, int steps);
 bool env_quiet(Env *e, double pause, double timeout);
-bool env_settle(Env *e, const char *event, int timeout_ms);
 
 /* The echo: every line read is kept, and a mark is an offset into that log.
  * A quiet wait still reads (the port's events tool drains), so a check after

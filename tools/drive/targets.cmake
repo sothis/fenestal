@@ -29,7 +29,9 @@ endif()
 add_executable(pace tools/drive/pacers.c tools/drive/mcp_client.c)
 # bench: one environment's benchmark run, its records brought home
 # (tools/drive/benchc.c) -- where bench-sweep drives every environment.
-add_executable(bench tools/drive/benchc.c tools/drive/mcp_client.c)
+add_executable(bench tools/drive/benchc.c tools/drive/benchkeep.c
+                     tools/drive/benchcheck.c tools/drive/json.c
+                     tools/drive/ledger.c tools/drive/mcp_client.c)
 set(_drive_tools round pace bench)
 if(WIN32)
     target_link_libraries(round PRIVATE ws2_32)
@@ -53,6 +55,9 @@ if(WIN32)
         endforeach()
     endif()
 else()
+    # The record's check and the JSON it reads want libm, which MSVC's and
+    # mingw's runtimes carry inside.
+    target_link_libraries(bench PRIVATE m)
     # portal: the compositor's own account of a window, over the session bus
     # (tools/drive/portal.c, dbus.c) -- what the port cannot ask, since the
     # port is inside the window and this is outside it. The session bus is
@@ -142,6 +147,7 @@ else()
         # checked (benchcheck.c) and kept, a line each in the ledger
         # (tools/drive/bench_sweep.c).
         add_executable(bench_sweep tools/drive/bench_sweep.c
+                       tools/drive/benchkeep.c
                        tools/drive/env.c tools/drive/hands.c
                        tools/drive/x11q.c tools/drive/bare.c
                        tools/fetchlib.c

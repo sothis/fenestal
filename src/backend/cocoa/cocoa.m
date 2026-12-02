@@ -593,6 +593,81 @@ static NSCursor *edge_cursor(Edge e)
 									  : NSCursor.resizeLeftRightCursor;
 }
 
+/* App::cursor_image as an NSCursor: the pixels in a bitmap rep tagged sRGB,
+ * the caller's colour space, premultiplied as CursorImage is and as a rep is
+ * unless told otherwise, and an NSImage of the size in points that
+ * `scale120` makes of them, so AppKit draws the rep at the backing's scale
+ * and the picture is the same size on every display and sharp on the one it
+ * was drawn for -- as the compositor does on Wayland. The hot spot is in
+ * the image's points from its top left, which is NSCursor's.
+ *
+ * Made once per image; nil where AppKit made none, and the shape is shown
+ * instead. A cursor replaced is handed back through *old, to be let go once
+ * another is set. */
+static NSCursor *image_cursor(App *a, NSCursor *__strong *old)
+{
+	struct BackendState *p = a->backend_state;
+	const CursorImage *img = a->cursor_image;
+	*old                   = nil;
+	if (p->image_cursor && p->image_cursor_gen == a->cursor_image_gen)
+		return (__bridge NSCursor *)p->image_cursor;
+	if (p->image_cursor) {
+		*old            = CFBridgingRelease(p->image_cursor);
+		p->image_cursor = NULL;
+	}
+	if (p->image_failed_gen == a->cursor_image_gen)
+		return nil;
+
+	NSCursor *cur = nil;
+	NSBitmapImageRep *rep =
+		FNL_FAULT("cocoa-no-cursor-image")
+			? nil
+			: [[NSBitmapImageRep alloc]
+				  initWithBitmapDataPlanes:NULL
+								pixelsWide:img->w
+								pixelsHigh:img->h
+							 bitsPerSample:8
+						   samplesPerPixel:4
+								  hasAlpha:YES
+								  isPlanar:NO
+							colorSpaceName:NSDeviceRGBColorSpace
+							   bytesPerRow:img->w * 4
+							  bitsPerPixel:32];
+	unsigned char *out = rep.bitmapData;
+	if (out) {
+		const size_t n = (size_t)img->w * (size_t)img->h;
+		for (size_t i = 0; i < n; i++) {
+			const uint32_t px = img->px[i];
+			out[i * 4u + 0u]  = (unsigned char)(px >> 16);
+			out[i * 4u + 1u]  = (unsigned char)(px >> 8);
+			out[i * 4u + 2u]  = (unsigned char)px;
+			out[i * 4u + 3u]  = (unsigned char)(px >> 24);
+		}
+		/* Tagged once filled: the retagged rep is a copy, and a device
+		 * space left in place would be the display's, not sRGB. */
+		NSBitmapImageRep *srgb = [rep bitmapImageRepByRetaggingWithColorSpace:
+										  NSColorSpace.sRGBColorSpace];
+		if (srgb)
+			rep = srgb;
+		const double k = 120.0 / (double)img->scale120;
+		NSImage *im    = [[NSImage alloc]
+			   initWithSize:NSMakeSize(img->w * k, img->h * k)];
+		[im addRepresentation:rep];
+		cur = [[NSCursor alloc]
+			initWithImage:im
+				  hotSpot:NSMakePoint(img->hot_x * k, img->hot_y * k)];
+	}
+	if (!cur) {
+		p->image_failed_gen = a->cursor_image_gen;
+		fnl_log(FNL_LOG_WARN, "Cocoa: no cursor made from the cursor image; "
+							  "the shape instead");
+		return nil;
+	}
+	p->image_cursor     = (void *)CFBridgingRetain(cur);
+	p->image_cursor_gen = a->cursor_image_gen;
+	return cur;
+}
+
 /* Put up what deco_cursor() says for the zone under the pointer, and keep it
  * there: -[NSCursor set] is a cursor update the window server answers, and a
  * pointer crossing the window makes a motion event after another for a shape
@@ -604,14 +679,23 @@ static void cursor_apply(App *a, Zone z, Edge edge)
 	const DecoCursor c = deco_cursor(a, z, edge);
 	if (c.kind == DECO_CURSOR_HIDDEN)
 		return;
+	/* The image's generation is a part of what was set, so a new image
+	 * under a pointer that stands still is still sent. */
+	const uint32_t gen = c.image ? a->cursor_image_gen : 0;
 	if (p->cursor_kind == (int)c.kind && p->cursor_shape == (int)c.shape &&
-		p->cursor_edge == (int)c.edge)
+		p->cursor_edge == (int)c.edge && p->cursor_image_set == gen)
 		return;
-	p->cursor_kind  = (int)c.kind;
-	p->cursor_shape = (int)c.shape;
-	p->cursor_edge  = (int)c.edge;
-	[(c.kind == DECO_CURSOR_EDGE ? edge_cursor(c.edge)
-								 : caller_cursor(c.shape)) set];
+	NSCursor *old = nil;
+	NSCursor *pic = c.image ? image_cursor(a, &old) : nil;
+	p->cursor_kind      = (int)c.kind;
+	p->cursor_shape     = (int)c.shape;
+	p->cursor_edge      = (int)c.edge;
+	p->cursor_image_set = gen;
+	[(pic                            ? pic
+	  : c.kind == DECO_CURSOR_EDGE ? edge_cursor(c.edge)
+								   : caller_cursor(c.shape)) set];
+	/* Let go after the set: the one replaced may be the cursor up. */
+	old = nil;
 }
 
 /* ---- the pointer --------------------------------------------------------- */
@@ -1997,6 +2081,10 @@ static FnlResult cocoa_open(App *a)
 
 		fnl_atomic_store_bool(&p->occluded, false);
 		publish_on_screen(a);
+		/* An NSCursor of the process's own needs nothing the system might
+		 * lack; one AppKit will not make is that image's answer
+		 * (image_cursor()). */
+		fnl_atomic_store_bool(&a->cursor_image_ok, true);
 		/* Prime the size: nothing has asked for a frame yet, and the render
 		 * thread must not start against a zero. */
 		publish_size(a);
@@ -2044,6 +2132,15 @@ static void cocoa_close(App *a)
 			[NSObject cancelPreviousPerformRequestsWithTarget:wd];
 			wd->app = NULL;
 			CFBridgingRelease(p->window_delegate);
+		}
+		/* The image's cursor, after the window: the arrow goes up in its
+		 * place if it is the one up, until whatever is under the pointer
+		 * sets its own. */
+		if (p->image_cursor) {
+			NSCursor *ic = CFBridgingRelease(p->image_cursor);
+			p->image_cursor = NULL;
+			if (NSCursor.currentCursor == ic)
+				[NSCursor.arrowCursor set];
 		}
 	}
 	free(a->backend_state);

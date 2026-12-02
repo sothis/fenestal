@@ -91,6 +91,9 @@ static VkImage imgs[8];
 static void make_swapchain(VkDevice dev, uint32_t w, uint32_t h);
 static char pm_path[256];
 static char pm_last[32];
+/* Frames weston called presented whose fence was not seen to signal
+ * within the watch: presented all the same, and counted apart. */
+static int fence_unseen;
 
 static double
 now_ms(void)
@@ -281,7 +284,9 @@ pump(int ms)
 }
 
 /* Watches the frame's fence (a sync_file, -1 once signalled) and feedback
- * for `ms`; true when presented. */
+ * for `ms`, or until both have answered; true when presented. The feedback
+ * decides: a fence only a wake signals is the case this probe looks for,
+ * so a frame presented with its fence unseen is presented, and said so. */
 static bool
 watch(int *sync, int *fb, double ms)
 {
@@ -300,7 +305,12 @@ watch(int *sync, int *fb, double ms)
 		if (wl_display_get_error(dpy))
 			die("Wayland connection lost");
 	}
-	return false;
+	if (*fb == 1 && *sync >= 0) {
+		printf("  %9.1f  presented, its fence not seen to signal\n",
+			   now_ms() - t0);
+		fence_unseen++;
+	}
+	return *fb == 1;
 }
 
 static void
@@ -517,6 +527,8 @@ main(int argc, char **argv)
 	for (int r = 0; r <= rounds; r++) {
 		if (r > 0)
 			printf("round %d%s:\n", r, busy ? " (busy)" : "");
+		if (r == 1)
+			fence_unseen = 0;
 		t0 = now_ms();
 		if (r > 0 && !busy) {
 			double end = now_ms() + idle_s * 1e3;
@@ -644,8 +656,11 @@ main(int argc, char **argv)
 			CHECK(pr);
 		if (r > 0)
 			printf("  %9.1f  frame %d presented to WSI\n", now_ms() - t0, f);
-		if (watch(&sync, fb, watch_s * 1e3))
+		if (watch(&sync, fb, watch_s * 1e3)) {
+			if (sync >= 0)
+				close(sync);
 			continue;
+		}
 		if (r == 0)
 			die("the first frame was never presented");
 		presented = false;
@@ -663,7 +678,8 @@ main(int argc, char **argv)
 			missed++;
 	}
 	vkDeviceWaitIdle(dev);
-	printf("%d of %d rounds with a frame not presented within %.0f s\n",
-		   missed, rounds, watch_s);
+	printf("%d of %d rounds with a frame not presented within %.0f s; "
+		   "%d frames presented with their fence unseen\n",
+		   missed, rounds, watch_s, fence_unseen);
 	return missed ? 1 : 0;
 }

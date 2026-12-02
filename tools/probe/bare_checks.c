@@ -274,7 +274,7 @@ int main(int argc, char **argv)
 				 words);
 		char *said = NULL;
 		rc         = -1;
-		(void)bare_sh(dest, run, &said, &rc);
+		(void)bare_sh_for(dest, run, 1800 + SSH_BOUND_S, &said, &rc);
 		const bool ok = rc == 0 && said && !said_in(said);
 		/* The last line said, or "(nothing)": the output stripped of its
 		 * whitespace, split into lines. */

@@ -33,6 +33,13 @@ bool bare_sh(const char *dest, const char *script, char **out, int *rc)
 	return false;
 }
 
+bool bare_sh_for(const char *dest, const char *script, int seconds,
+				 char **out, int *rc)
+{
+	(void)seconds;
+	return bare_sh(dest, script, out, rc);
+}
+
 bool bare_root_sh(const char *dest, const char *script, char **out, int *rc)
 {
 	(void)dest;
@@ -82,6 +89,12 @@ bool bare_listed(const char *name)
 bool bare_status(const char *name)
 {
 	(void)name;
+	return false;
+}
+
+bool bare_facts(const char *dest)
+{
+	(void)dest;
 	return false;
 }
 
@@ -166,6 +179,11 @@ bool bare_driver_move(const char *name, const char *driver)
 	(void)name;
 	(void)driver;
 	return false;
+}
+
+void bare_tsan_supp(const char *root, char *path, size_t n)
+{
+	snprintf(path, n, "%s/tsan.supp", root);
 }
 
 #else
@@ -348,10 +366,16 @@ static void tsan_supp_joined(const char *root, char *path, size_t n)
 		snprintf(path, n, "%s", joined);
 }
 
+void bare_tsan_supp(const char *root, char *path, size_t n)
+{
+	tsan_supp_joined(root, path, n);
+}
+
 /* A command run on the machine over ssh, its standard output into `out`
- * (grown), the exit status out. False where ssh could not be run. */
-static bool ssh_capture(const char *dest, const char *script, Str *out,
-						int *rc)
+ * (grown), the exit status out, ended after `seconds`. False where ssh
+ * could not be run. */
+static bool ssh_capture_for(const char *dest, const char *script,
+							int seconds, Str *out, int *rc)
 {
 	/* The script whole, however long, and ssh's stdin closed: it is the
 	 * harness's own otherwise, and ssh would read from it. */
@@ -363,12 +387,22 @@ static bool ssh_capture(const char *dest, const char *script, Str *out,
 	shq(quoted, qn, script);
 	shq(qdest, sizeof qdest, dest);
 	Str cmd = { 0 };
-	str_addf(&cmd, "ssh -n -o BatchMode=yes -o ConnectTimeout=5 %s ", qdest);
+	str_addf(&cmd, "%sssh -n %s %s ", ssh_bound(seconds), ssh_opts(dest),
+			 qdest);
 	str_adds(&cmd, quoted);
 	free(quoted);
 	const bool ran = sh_run(cmd.p, out, rc);
 	str_free(&cmd);
 	return ran;
+}
+
+/* The same within SSH_BOUND_S: every question a round asks a machine, a
+ * server's start among them, is answered in seconds, and one that is not
+ * would hold the round for good. */
+static bool ssh_capture(const char *dest, const char *script, Str *out,
+						int *rc)
+{
+	return ssh_capture_for(dest, script, SSH_BOUND_S, out, rc);
 }
 
 /* The same, a script read from a local file on standard input -- the GPU
@@ -392,8 +426,8 @@ static bool ssh_stream(const char *dest, const char *script, int timeout_s,
 	Str cmd = { 0 };
 	if (timeout_s > 0)
 		str_addf(&cmd, "timeout %d ", timeout_s);
-	str_addf(&cmd, "ssh %s-o BatchMode=yes -o ConnectTimeout=5 %s ",
-			 stdin_path ? "" : "-n ", qdest);
+	str_addf(&cmd, "ssh %s%s %s ", stdin_path ? "" : "-n ", ssh_opts(dest),
+			 qdest);
 	str_adds(&cmd, quoted);
 	str_adds(&cmd, in);
 	free(quoted);
@@ -703,6 +737,21 @@ bool bare_listed(const char *name)
 	" -1)\n" \
 	"echo \"${t:+$((t / 1000)) C, }up since $(uptime -s)\"\n" \
 
+/* FreeBSD's, a format with no arguments: read off sysctl and kldstat where
+ * Linux has lscpu and sysfs, and sway in place of weston. */
+#define FACTS_BSD \
+	"ver() { pkg query \"%%v\" \"$1\" 2>/dev/null; }\n" \
+	". /etc/os-release 2>/dev/null; echo \"$PRETTY_NAME, kernel " \
+	"$(uname -r)\"\nsysctl -n hw.model\n" \
+	"for m in i915kms amdgpu nvidia-modeset; do " \
+	"kldstat -m $m >/dev/null 2>&1 && echo \"$m loaded\"; done\n" \
+	"echo \"xorg $(ver xorg-server), sway $(ver sway), " \
+	"mesa $(ver mesa-dri)\"\n" \
+	"if command -v vulkaninfo >/dev/null; then vulkaninfo " \
+	"--summary 2>/dev/null | sed -n " \
+	"'s/^[[:space:]]*deviceName *= */vulkan: /p'; fi\n" \
+	"echo \"uptime: $(uptime | sed 's/^[[:space:]]*//')\"\n"
+
 /* The status: every check made of what a round needs. */
 #define STATUS \
 	"has() { %s; }\n" \
@@ -804,9 +853,8 @@ static bool buildids_run(const char *dest, Str *out, int timeout_s)
 	snprintf(there, sizeof there, "/tmp/fnl-build-ids-%ld", (long)getpid());
 	char o_s[2400];
 	snprintf(o_s, sizeof o_s,
-			 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
-			 "'%.500s:%s'",
-			 tool, dest, there);
+			 "scp -q %s '%.1200s' '%.500s:%s'",
+			 ssh_opts(dest), tool, dest, there);
 	Str oo = { 0 };
 	bool sent = sh_run(o_s, &oo, &rc) && rc == 0;
 	str_free(&oo);
@@ -817,9 +865,9 @@ static bool buildids_run(const char *dest, Str *out, int timeout_s)
 		snprintf(tmo, sizeof tmo, "timeout %d ", timeout_s);
 	char cmd[2400];
 	snprintf(cmd, sizeof cmd,
-			 "%sssh -o BatchMode=yes -o ConnectTimeout=5 %.500s "
+			 "%sssh -n %s %.500s "
 			 "'chmod +x %s; %s; rm -f %s' 2>/dev/null",
-			 tmo, dest, there, there, there);
+			 tmo, ssh_opts(dest), dest, there, there, there);
 	return sh_run(cmd, out, &rc) && rc == 0;
 }
 
@@ -900,16 +948,16 @@ static void run_debuginfo(const char *dest, const char *server,
 							 "/tmp/fnl-debug-%ld-%ld", (long)getpid(),
 							 seq);
 					snprintf(mv, sizeof mv,
-							 "scp -q -o BatchMode=yes "
-							 "-o ConnectTimeout=5 '%.200s' "
+							 "scp -q %s '%.200s' "
 							 "'%.500s:%s' && "
-							 "ssh -n -o BatchMode=yes -o ConnectTimeout=5 "
+							 "ssh -n %s "
 							 "%.500s 'd=/usr/lib/debug/.build-id/%.2s; "
 							 "f=$d/%.96s.debug; "
 							 "mkdir -p $d && cp %s $f.part && "
 							 "mv -f $f.part $f; r=$?; rm -f %s $f.part; "
 							 "exit $r' 2>/dev/null",
-							 tmp, dest, there, dest, bid, bid + 2, there,
+							 ssh_opts(dest), tmp, dest, there,
+							 ssh_opts(dest), dest, bid, bid + 2, there,
 							 there);
 					Str oo = { 0 };
 					int rc = -1;
@@ -951,18 +999,7 @@ bool bare_status(const char *name)
 		 * and kldstat where Linux has lscpu and sysfs, and its status:
 		 * no units, no /run/user and sway in place of weston. */
 		char script[4200];
-		snprintf(script, sizeof script,
-				 "ver() { pkg query \"%%v\" \"$1\" 2>/dev/null; }\n"
-				 ". /etc/os-release 2>/dev/null; echo \"$PRETTY_NAME, kernel "
-				 "$(uname -r)\"\nsysctl -n hw.model\n"
-				 "for m in i915kms amdgpu nvidia-modeset; do "
-				 "kldstat -m $m >/dev/null 2>&1 && echo \"$m loaded\"; done\n"
-				 "echo \"xorg $(ver xorg-server), sway $(ver sway), "
-				 "mesa $(ver mesa-dri)\"\n"
-				 "if command -v vulkaninfo >/dev/null; then vulkaninfo "
-				 "--summary 2>/dev/null | sed -n "
-				 "'s/^[[:space:]]*deviceName *= */vulkan: /p'; fi\n"
-				 "echo \"uptime: $(uptime | sed 's/^[[:space:]]*//')\"\n"
+		snprintf(script, sizeof script, FACTS_BSD
 				 "for p in %s; do pkg info -e \"$p\" >/dev/null 2>&1 || "
 				 "echo \"missing package: $p\"; done\n"
 				 "if test -S /tmp/.X11-unix/X%d; then echo \"X server on "
@@ -1025,6 +1062,31 @@ bool bare_status(const char *name)
 	return true;
 }
 
+bool bare_facts(const char *dest)
+{
+	Str os = { 0 };
+	int rc = -1;
+	if (!ssh_capture(dest, "cat /etc/os-release", &os, &rc) || rc != 0) {
+		str_free(&os);
+		return false;
+	}
+	const Distro *d = distro_of(os.p ? os.p : "");
+	str_free(&os);
+	char script[4200];
+	if (system_of(dest) == SYS_FREEBSD)
+		snprintf(script, sizeof script, FACTS_BSD);
+	else
+		snprintf(script, sizeof script, FACTS, d->version, d->versions[0],
+				 d->versions[1], d->versions[2]);
+	Str        out = { 0 };
+	const bool ok  = ssh_capture(dest, script, &out, &rc) && rc == 0;
+	if (ok)
+		print_indented(out.p ? out.p : "");
+	str_free(&out);
+	fflush(stdout);
+	return ok;
+}
+
 /* ---- the servers -------------------------------------------------------- */
 
 /* The account's DRIVE_DIR there: the server's cookie and weston's ini live
@@ -1075,12 +1137,13 @@ bool bare_home(const char *dest, char *out, size_t n)
 	return l > 0;
 }
 
-bool bare_sh(const char *dest, const char *script, char **out, int *rc)
+bool bare_sh_for(const char *dest, const char *script, int seconds,
+				 char **out, int *rc)
 {
 	Str s = { 0 };
 	if (out)
 		*out = NULL;
-	if (!ssh_capture(dest, script, &s, rc)) {
+	if (!ssh_capture_for(dest, script, seconds, &s, rc)) {
 		str_free(&s);
 		return false;
 	}
@@ -1088,6 +1151,11 @@ bool bare_sh(const char *dest, const char *script, char **out, int *rc)
 		*out = s.p ? strdup(s.p) : strdup("");
 	str_free(&s);
 	return true;
+}
+
+bool bare_sh(const char *dest, const char *script, char **out, int *rc)
+{
+	return bare_sh_for(dest, script, SSH_BOUND_S, out, rc);
 }
 
 /* 32 hex from /dev/urandom, the cookie a new server is given. */
@@ -2647,9 +2715,9 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 	bool sent = true;
 	for (int i = 0; i < nsrc && sent; i++) {
 		snprintf(o_s, sizeof o_s,
-				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1300s' "
+				 "scp -q %s '%.1300s' "
 				 "'%.500s:%.1200s/'",
-				 srcs[i], dest, dst);
+				 ssh_opts(dest), srcs[i], dest, dst);
 		sent = sh_run(o_s, &o, &rc) && rc == 0;
 		if (!sent)
 			fprintf(stderr, "stage: %s: copying %s failed\n", dest,
@@ -2769,9 +2837,9 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	snprintf(dev, sizeof dev, "%.1100s/fenestal-dev", dir);
 	char scp[6200];
 	snprintf(scp, sizeof scp,
-			 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
+			 "scp -q %s '%.1200s' "
 			 "'%.1200s' '%.1200s' '%.500s:%.1100s/'",
-			 exe, mcp, dev, dest, dst);
+			 ssh_opts(dest), exe, mcp, dev, dest, dst);
 	const bool sent = sh_run(scp, &o, &rc) && rc == 0;
 	str_free(&o);
 	if (!sent) {
@@ -2789,9 +2857,9 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 		fclose(hf);
 		char hscp[4400];
 		snprintf(hscp, sizeof hscp,
-				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
+				 "scp -q %s '%.1200s' "
 				 "'%.500s:%.1100s/'",
-				 hands, dest, dst);
+				 ssh_opts(dest), hands, dest, dst);
 		Str ho = { 0 };
 		int hr = -1;
 		sh_run(hscp, &ho, &hr);
@@ -2807,9 +2875,9 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 		fclose(lf);
 		char lscp[4400];
 		snprintf(lscp, sizeof lscp,
-				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
+				 "scp -q %s '%.1200s' "
 				 "'%.500s:%.1100s/'",
-				 hold, dest, dst);
+				 ssh_opts(dest), hold, dest, dst);
 		Str lo = { 0 };
 		int lr = -1;
 		sh_run(lscp, &lo, &lr);
@@ -2824,9 +2892,9 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 		fclose(gf);
 		char gscp[4400];
 		snprintf(gscp, sizeof gscp,
-				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1200s' "
+				 "scp -q %s '%.1200s' "
 				 "'%.500s:%.1100s/'",
-				 grab, dest, dst);
+				 ssh_opts(dest), grab, dest, dst);
 		Str go = { 0 };
 		int gr = -1;
 		sh_run(gscp, &go, &gr);
@@ -2846,9 +2914,9 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	tsan_supp_joined(root, supp[ns++], sizeof supp[0]);
 	char scp_supp[4400];
 	snprintf(scp_supp, sizeof scp_supp,
-			 "scp -q -o BatchMode=yes -o ConnectTimeout=5 "
+			 "scp -q %s "
 			 "'%.1100s' '%.1100s' '%.500s:%.1100s/' 2>/dev/null",
-			 supp[0], supp[1], dest, dst);
+			 ssh_opts(dest), supp[0], supp[1], dest, dst);
 	sh_run(scp_supp, &o, &rc);
 	str_free(&o);
 	if (!strcmp(variant, "asan") || !strcmp(variant, "tsan")) {
@@ -2890,9 +2958,9 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 							if (path[0] == '/' && access(path, R_OK) == 0) {
 								char rt_scp[2600];
 								snprintf(rt_scp, sizeof rt_scp,
-										 "scp -q -o BatchMode=yes "
+										 "scp -q %s "
 										 "'%.1000s' '%.500s:%.1100s/'",
-										 path, dest, dst);
+										 ssh_opts(dest), path, dest, dst);
 								Str ro = { 0 };
 								int rr = -1;
 								sh_run(rt_scp, &ro, &rr);
@@ -3063,10 +3131,10 @@ bool bare_send(const char *name, const char *local, const char *label,
 	tsan_supp_joined(root, tsan_supp, sizeof tsan_supp);
 	char scp[5200];
 	snprintf(scp, sizeof scp,
-			 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1100s' "
+			 "scp -q %s '%.1100s' "
 			 "'%.1000s/lsan.supp' '%.1150s' '%.500s:%.1100s/' "
 			 "2>/dev/null",
-			 local, root, tsan_supp, dest, dst);
+			 ssh_opts(dest), local, root, tsan_supp, dest, dst);
 	str_free(&o);
 	rc = -1;
 	const bool sent = sh_run(scp, &o, &rc) && rc == 0;
@@ -3075,9 +3143,9 @@ bool bare_send(const char *name, const char *local, const char *label,
 		 * still goes, and a checker then reads the machine's. */
 		char one[4400];
 		snprintf(one, sizeof one,
-				 "scp -q -o BatchMode=yes -o ConnectTimeout=5 '%.1100s' "
+				 "scp -q %s '%.1100s' "
 				 "'%.500s:%.1100s/'",
-				 local, dest, dst);
+				 ssh_opts(dest), local, dest, dst);
 		str_free(&o);
 		rc = -1;
 		if (!(sh_run(one, &o, &rc) && rc == 0)) {
@@ -3128,9 +3196,9 @@ bool bare_send(const char *name, const char *local, const char *label,
 							if (path[0] == '/' && access(path, R_OK) == 0) {
 								char rt_scp[2600];
 								snprintf(rt_scp, sizeof rt_scp,
-										 "scp -q -o BatchMode=yes "
+										 "scp -q %s "
 										 "'%.1000s' '%.500s:%.1100s/'",
-										 path, dest, dst);
+										 ssh_opts(dest), path, dest, dst);
 								Str ro = { 0 };
 								int rr = -1;
 								sh_run(rt_scp, &ro, &rr);
@@ -3168,12 +3236,20 @@ int bare_run_stream(const char *name, const char *command, const char *prog,
 	char dest[256];
 	if (!bare_dest(name, dest, sizeof dest))
 		return -1;
+	/* The words before the fork, which starts the shared connection in
+	 * this process. */
+	char opts[600];
+	snprintf(opts, sizeof opts, "ssh -n %s", ssh_opts(dest));
 	const pid_t pid = fork();
 	if (pid < 0)
 		return -1;
 	if (pid == 0) {
-		execlp("ssh", "ssh", "-n", "-o", "BatchMode=yes", "-o",
-			   "ConnectTimeout=5", dest, command, (char *)NULL);
+		char     *argv[32];
+		const int k = words(opts, argv, 28);
+		argv[k]     = dest;
+		argv[k + 1] = (char *)command;
+		argv[k + 2] = NULL;
+		execvp("ssh", argv);
 		_exit(127);
 	}
 	const double end = mono_now() + seconds;

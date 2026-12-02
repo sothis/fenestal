@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"window","arguments":{"fullscreen":false,"maximized":true,"minimize":false,"antialias":"taau","title":"té","vsync":true,"metrics_panel":false,"text_input":true,"gpu":1,"output":"DP-1","mode":{"w":1920,"h":1080,"hz":59.94},"size":{"w":800,"h":600},"release_pointer":true,"close":false}}}

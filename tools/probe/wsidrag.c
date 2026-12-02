@@ -106,6 +106,11 @@
 
 static xcb_connection_t *conn;
 static xcb_connection_t *gfx;   /* the surface's, as BackendState::gfx */
+/* Held by the resizer's drain() round its read of gfx and by the
+ * `connection` escape round its disconnect and new connect: the resizer
+ * drains while held, so without it it reads a connection being freed.
+ * Only the render loop writes gfx, so its own reads take no lock. */
+static pthread_mutex_t gfx_lock = PTHREAD_MUTEX_INITIALIZER;
 static xcb_screen_t *screen;
 static xcb_window_t win;
 static VkInstance inst;
@@ -212,8 +217,10 @@ static void drain(void)
 	}
 	/* What the driver decoded and nobody wants, as gfx_drain(): queued
 	 * only, so this is never a second reader of that socket. */
+	pthread_mutex_lock(&gfx_lock);
 	while ((e = xcb_poll_for_queued_event(gfx)))
 		free(e);
+	pthread_mutex_unlock(&gfx_lock);
 }
 
 /* Sleep in steps, the events drained and the hold honoured: once the render
@@ -565,9 +572,12 @@ static bool rebuild(Escape how)
 		if (how == REST)
 			sleep_s(0.5);
 		if (how == CONNECTION) {
+			pthread_mutex_lock(&gfx_lock);
 			xcb_disconnect(gfx);
 			gfx = xcb_connect(NULL, NULL);
-			if (xcb_connection_has_error(gfx)) {
+			const bool lost = xcb_connection_has_error(gfx);
+			pthread_mutex_unlock(&gfx_lock);
+			if (lost) {
 				fprintf(stderr, "no new connection\n");
 				exit(1);
 			}

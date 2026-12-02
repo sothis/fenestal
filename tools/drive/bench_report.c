@@ -46,17 +46,49 @@
 #include "json.h"
 #include "mcp_client.h"
 
-#define MAX_DOCS   4096
-#define MAX_SERIES 1024
-#define MAX_NAMES  8192
-
 typedef struct {
 	JVal       *doc;
 	const char *path;
+	int         seq; /* the order it was read in, which the sort keeps */
 } Rec;
 
-static Rec docs[MAX_DOCS];
-static int ndocs;
+/* Every record read, as many as there are: the array grows, so a pointer
+ * into it is good until the next load_one(), and what is held across one
+ * is an index. */
+static Rec *docs;
+static int  ndocs, docs_cap;
+
+/* The room an array of `cap` takes to hold `need`, doubling from 16. */
+static int grown_cap(int cap, int need)
+{
+	int c = cap ? cap : 16;
+	while (c < need)
+		c *= 2;
+	return c;
+}
+
+/* The array `arr` of `cap` elements grown to hold `need`: `ok` false, with
+ * both as they were, where memory ran out. A macro, the realloc() at each
+ * site on its own typed pointer, and malloc() for an array not yet made:
+ * -fanalyzer loses a heap pointer handed through a void *, and reads a
+ * realloc() of NULL as a free of it, so two arrays' first growths were a
+ * double free that is not there. */
+#define GROW(arr, cap, need, ok)                                           \
+	do {                                                                   \
+		(ok) = true;                                                       \
+		if ((need) > (cap)) {                                              \
+			const int    grow_c_ = grown_cap((cap), (need));               \
+			const size_t grow_n_ = sizeof *(arr) * (size_t)grow_c_;        \
+			void        *grow_q_ = (arr) ? realloc((arr), grow_n_)         \
+										 : malloc(grow_n_);                \
+			if (grow_q_) {                                                 \
+				(arr) = grow_q_;                                           \
+				(cap) = grow_c_;                                           \
+			} else {                                                       \
+				(ok) = false;                                              \
+			}                                                              \
+		}                                                                  \
+	} while (0)
 
 /* ---- a record's values -------------------------------------------------- */
 
@@ -331,27 +363,28 @@ static const char *run_id(const Rec *r)
 	return s;
 }
 
+static const char *started(const Rec *r)
+{
+	const char *s = "";
+	str_at(json_get(r->doc, "run"), "started_utc", &s);
+	return s;
+}
+
+/* Two of one moment in the order they were read: qsort() is not stable, so
+ * the reading's order is the tie's key. */
+static int by_started(const void *a, const void *b)
+{
+	const Rec *x = a, *y = b;
+	const int  c = strcmp(started(x), started(y));
+	return c ? c : (x->seq > y->seq) - (x->seq < y->seq);
+}
+
 /* The records by the moment they began, and two of one moment where they
- * were: a stable sort. */
+ * were. */
 static void sort_by_started(void)
 {
-	for (int i = 1; i < ndocs; i++) {
-		char        en[64];
-		const char *ks = "";
-		str_at(json_get(docs[i].doc, "run"), "started_utc", &ks);
-		snprintf(en, sizeof en, "%s", ks);
-		const Rec hold = docs[i];
-		int       j    = i - 1;
-		while (j >= 0) {
-			const char *js = "";
-			str_at(json_get(docs[j].doc, "run"), "started_utc", &js);
-			if (strcmp(js, en) <= 0)
-				break;
-			docs[j + 1] = docs[j];
-			j--;
-		}
-		docs[j + 1] = hold;
-	}
+	if (ndocs > 1)
+		qsort(docs, (size_t)ndocs, sizeof docs[0], by_started);
 }
 
 /* ---- loading ------------------------------------------------------------ */
@@ -387,12 +420,10 @@ static BenchSchema *g_schema;
  * named on stderr where it is not. */
 static void load_one(const char *path)
 {
-	if (ndocs >= MAX_DOCS) {
-		static bool said;
-		if (!said)
-			fprintf(stderr, "%s: the records are over %d; it and those after "
-							"it are left out\n", path, MAX_DOCS);
-		said = true;
+	bool room;
+	GROW(docs, docs_cap, ndocs + 1, room);
+	if (!room) {
+		fprintf(stderr, "%s: no memory to hold it; left out\n", path);
 		return;
 	}
 	Str text = { 0 };
@@ -425,6 +456,7 @@ static void load_one(const char *path)
 	}
 	docs[ndocs].doc  = doc;
 	docs[ndocs].path = strdup(path);
+	docs[ndocs].seq  = ndocs;
 	ndocs++;
 }
 
@@ -444,20 +476,32 @@ static void load_paths(char *const paths[], int npaths)
 		char        test[1400];
 		snprintf(test, sizeof test, "[ -d '%s' ]", p);
 		if (system(test) == 0) {
-			char  lcmd[1400];
-			char *names[MAX_NAMES];
-			int   nn = 0;
+			char   lcmd[1400];
+			char **names = NULL;
+			int    nn = 0, ncap = 0;
 			snprintf(lcmd, sizeof lcmd, "ls -1 '%s'", p);
 			FILE *f = popen(lcmd, "r");
 			if (f) {
 				char line[1300];
-				while (fgets(line, sizeof line, f) && nn < MAX_NAMES) {
+				while (fgets(line, sizeof line, f)) {
 					size_t l = strlen(line);
 					while (l && (line[l - 1] == '\n' ||
 								 line[l - 1] == '\r'))
 						line[--l] = '\0';
-					if (l)
-						names[nn++] = strdup(line);
+					if (!l)
+						continue;
+					char *name = strdup(line);
+					bool  room = false;
+					if (name)
+						GROW(names, ncap, nn + 1, room);
+					if (!room) {
+						fprintf(stderr, "%s: no memory for its names from "
+										"%s on; those are left out\n",
+								p, line);
+						free(name);
+						break;
+					}
+					names[nn++] = name;
 				}
 				pclose(f);
 			}
@@ -472,6 +516,7 @@ static void load_paths(char *const paths[], int npaths)
 					load_one(full);
 				free(names[k]);
 			}
+			free(names);
 		} else {
 			load_one(p);
 		}
@@ -590,8 +635,8 @@ typedef struct {
 	int n;
 } Series;
 
-static Series series_of[MAX_SERIES];
-static int    nseries;
+static Series *series_of;
+static int     nseries, series_cap;
 
 static void group_series(void)
 {
@@ -599,18 +644,21 @@ static void group_series(void)
 	for (int i = 0; i < ndocs; i++) {
 		const char *s  = run_series(&docs[i]);
 		int         at = -1;
-		for (int k = 0; k < nseries && at < 0; k++)
+		for (int k = 0; series_of && k < nseries && at < 0; k++)
 			if (!strcmp(run_series(&docs[series_of[k].first]), s))
 				at = k;
-		if (at < 0 && nseries < MAX_SERIES) {
+		bool room = false;
+		if (at < 0)
+			GROW(series_of, series_cap, nseries + 1, room);
+		if (room) {
 			at                  = nseries++;
 			series_of[at].first = i;
 			series_of[at].n     = 0;
 		} else if (at < 0) {
 			static bool said;
 			if (!said)
-				fprintf(stderr, "%s: the series are over %d; it and those "
-								"after it are left out\n", s, MAX_SERIES);
+				fprintf(stderr, "%s: no memory for the series; it and those "
+								"after it are left out\n", s);
 			said = true;
 		}
 		if (at >= 0)
@@ -681,9 +729,9 @@ static void table_row(const Series *s, char cells[][400])
 			snprintf(cell, 400, "%s", has ? sz : "-");
 			continue;
 		}
-		static Num vals[MAX_DOCS];
-		int        nv = 0;
-		for (int i = 0; i < ndocs && nv < MAX_DOCS; i++)
+		Num *vals = malloc(sizeof *vals * ((size_t)ndocs + 1));
+		int  nv   = 0;
+		for (int i = 0; vals && i < ndocs; i++)
 			if (!strcmp(run_series(&docs[i]), ser) &&
 				complete(&docs[i])) {
 				vals[nv].has = col_num(&docs[i], COLUMNS[k].kind,
@@ -694,6 +742,7 @@ static void table_row(const Series *s, char cells[][400])
 		int    kn = 0;
 		bool   hm = false, hs = false;
 		mean_sd(vals, nv, &m, &sd, &kn, &hm, &hs);
+		free(vals);
 		if (!hm) {
 			snprintf(cell, 400, "-");
 		} else if (!hs) {
@@ -734,9 +783,11 @@ typedef struct {
 	bool  used;
 } Col2;
 
+/* One run's cells, as many as it has: one Row is held at a time and
+ * emptied for the next (n = 0), its room kept. */
 typedef struct {
-	Col2 cols[512];
-	int  n;
+	Col2 *cols;
+	int   n, cap;
 } Row;
 
 static void row_put(Row *r, const char *name, const char *value)
@@ -747,11 +798,16 @@ static void row_put(Row *r, const char *name, const char *value)
 					 value);
 			return;
 		}
-	if (r->n < 512) {
-		snprintf(r->cols[r->n].name, sizeof r->cols[0].name, "%s", name);
-		snprintf(r->cols[r->n].value, sizeof r->cols[0].value, "%s", value);
-		r->n++;
+	bool room;
+	GROW(r->cols, r->cap, r->n + 1, room);
+	if (!room) {
+		fprintf(stderr, "bench-report: no memory for the column %s; its "
+						"cell is left empty\n", name);
+		return;
 	}
+	snprintf(r->cols[r->n].name, sizeof r->cols[0].name, "%s", name);
+	snprintf(r->cols[r->n].value, sizeof r->cols[0].value, "%s", value);
+	r->n++;
 }
 
 /* A scalar as a CSV cell, and nothing for null. */
@@ -867,21 +923,35 @@ static void csv_field(const char *s)
 	fputc('"', stdout);
 }
 
+/* Two passes over the records with one row held at a time: the columns are
+ * every name any run has, which the first finds, and the second writes each
+ * run under them -- a run's row flattened again rather than every run's
+ * kept, which at 720 bytes a cell is most of a gigabyte for a few thousand
+ * runs. */
 static void write_csv(void)
 {
-	static Row rows[MAX_DOCS];
-	for (int i = 0; i < ndocs; i++)
-		flat(&docs[i], &rows[i]);
-	char *names[512];
-	int   nn = 0;
-	for (int i = 0; i < ndocs; i++)
-		for (int k = 0; k < rows[i].n; k++) {
+	Row  row = { 0 };
+	char (*names)[320] = NULL;
+	int  nn = 0, ncap = 0;
+	for (int i = 0; i < ndocs; i++) {
+		row.n = 0;
+		flat(&docs[i], &row);
+		for (int k = 0; k < row.n; k++) {
 			bool seen = false;
 			for (int j = 0; j < nn && !seen; j++)
-				seen = !strcmp(names[j], rows[i].cols[k].name);
-			if (!seen && nn < 512)
-				names[nn++] = rows[i].cols[k].name;
+				seen = !strcmp(names[j], row.cols[k].name);
+			if (seen)
+				continue;
+			bool room;
+			GROW(names, ncap, nn + 1, room);
+			if (!room) {
+				fprintf(stderr, "bench-report: no memory for the column "
+								"%s; it is left out\n", row.cols[k].name);
+				continue;
+			}
+			memcpy(names[nn++], row.cols[k].name, sizeof names[0]);
 		}
+	}
 	/* A CSV row ends CRLF (RFC 4180). */
 	for (int j = 0; j < nn; j++) {
 		csv_field(names[j]);
@@ -891,11 +961,13 @@ static void write_csv(void)
 			fputs("\r\n", stdout);
 	}
 	for (int i = 0; i < ndocs; i++) {
+		row.n = 0;
+		flat(&docs[i], &row);
 		for (int j = 0; j < nn; j++) {
 			const char *val = "";
-			for (int k = 0; k < rows[i].n; k++)
-				if (!strcmp(rows[i].cols[k].name, names[j]))
-					val = rows[i].cols[k].value;
+			for (int k = 0; k < row.n; k++)
+				if (!strcmp(row.cols[k].name, names[j]))
+					val = row.cols[k].value;
 			csv_field(val);
 			if (j + 1 < nn)
 				putchar(',');
@@ -903,25 +975,33 @@ static void write_csv(void)
 				fputs("\r\n", stdout);
 		}
 	}
+	free(row.cols);
+	free(names);
 }
 
 /* ---- --compare ---------------------------------------------------------- */
 
-/* The runs of A: a record's own path, or a series or run by id. */
-static int pick(const char *key, Rec *out[], int max)
+/* The runs of A: a record's own path, or a series or run by id, as their
+ * places in docs[] (`*out`, the caller's to free) -- the path's load grows
+ * the array, which would leave a pointer taken before it dangling. */
+static int pick(const char *key, int **out)
 {
 	int n = 0;
-	for (int i = 0; i < ndocs && n < max; i++)
+	/* One more than there are: the load below adds one at most. */
+	*out = malloc(sizeof **out * ((size_t)ndocs + 1));
+	if (!*out)
+		return 0;
+	for (int i = 0; i < ndocs; i++)
 		if (!strcmp(key, run_id(&docs[i])) ||
 			!strcmp(key, run_series(&docs[i])))
-			out[n++] = &docs[i];
+			(*out)[n++] = i;
 	if (n)
 		return n;
 	if (access(key, R_OK) == 0) {
 		const int before = ndocs;
 		load_one(key);
-		for (int i = before; i < ndocs && n < max; i++)
-			out[n++] = &docs[i];
+		if (ndocs > before)
+			(*out)[n++] = before;
 	}
 	return n;
 }
@@ -929,8 +1009,8 @@ static int pick(const char *key, Rec *out[], int max)
 static double mean_of(Rec *const runs[], int n, const char *group,
 					  const char *name, const char *part, bool *has)
 {
-	static Num vals[MAX_DOCS];
-	for (int i = 0; i < n && i < MAX_DOCS; i++) {
+	Num *vals = malloc(sizeof *vals * ((size_t)n + 1));
+	for (int i = 0; vals && i < n; i++) {
 		bool h  = false;
 		vals[i].v   = metric(runs[i], group, name, part, &h);
 		vals[i].has = h;
@@ -938,7 +1018,8 @@ static double mean_of(Rec *const runs[], int n, const char *group,
 	double m = 0, sd = 0;
 	int    k = 0;
 	bool   hm = false, hs = false;
-	mean_sd(vals, n, &m, &sd, &k, &hm, &hs);
+	mean_sd(vals, vals ? n : 0, &m, &sd, &k, &hm, &hs);
+	free(vals);
 	*has = hm;
 	return m;
 }
@@ -1022,28 +1103,11 @@ static void compare(Rec *const ra[], int na, Rec *const rb[], int nb)
 
 /* ---- --fit -------------------------------------------------------------- */
 
-/* A least-squares line y = a + b x: (a, b, se_a, se_b), no errors with
- * fewer than three points; false with fewer than two distinct x. */
-static bool fit(double xs[], double ys[], int n, double *a, double *b,
-				double *sea, double *seb, bool *has_se)
+/* The least-squares line through points every one of which is known, of
+ * two distinct x at least: fit()'s. */
+static bool fit_points(const double *px, const double *py, int np, double *a,
+					   double *b, double *sea, double *seb, bool *has_se)
 {
-	double px[MAX_DOCS], py[MAX_DOCS];
-	int    np = 0;
-	for (int i = 0; i < n; i++)
-		if (!isnan(xs[i]) && !isnan(ys[i])) {
-			px[np]  = xs[i];
-			py[np++] = ys[i];
-		}
-	int distinct = 0;
-	for (int i = 0; i < np; i++) {
-		bool have = false;
-		for (int k = 0; k < i && !have; k++)
-			have = fabs(px[k] - px[i]) < 1e-9;
-		if (!have)
-			distinct++;
-	}
-	if (distinct < 2)
-		return false;
 	double mx = 0, my = 0, sxx = 0, sxy = 0;
 	for (int i = 0; i < np; i++) {
 		mx += px[i];
@@ -1068,6 +1132,39 @@ static bool fit(double xs[], double ys[], int n, double *a, double *b,
 	*seb            = sqrt(s2 / sxx);
 	*has_se         = true;
 	return true;
+}
+
+/* A least-squares line y = a + b x: (a, b, se_a, se_b), no errors with
+ * fewer than three points; false with fewer than two distinct x. */
+static bool fit(double xs[], double ys[], int n, double *a, double *b,
+				double *sea, double *seb, bool *has_se)
+{
+	double *px = malloc(sizeof *px * ((size_t)n + 1));
+	double *py = malloc(sizeof *py * ((size_t)n + 1));
+	int     np = 0;
+	if (!px || !py) {
+		free(px);
+		free(py);
+		return false;
+	}
+	for (int i = 0; i < n; i++)
+		if (!isnan(xs[i]) && !isnan(ys[i])) {
+			px[np]  = xs[i];
+			py[np++] = ys[i];
+		}
+	int distinct = 0;
+	for (int i = 0; i < np && distinct < 2; i++) {
+		bool have = false;
+		for (int k = 0; k < i && !have; k++)
+			have = fabs(px[k] - px[i]) < 1e-9;
+		if (!have)
+			distinct++;
+	}
+	const bool ok = distinct >= 2 && fit_points(px, py, np, a, b, sea, seb,
+												 has_se);
+	free(px);
+	free(py);
+	return ok;
 }
 
 /* The options a fit does not make its key from. */
@@ -1118,44 +1215,57 @@ static void group_key(const Rec *r, char *out, size_t n)
 	str_free(&s);
 }
 
+static int by_double(const void *a, const void *b)
+{
+	const double x = *(const double *)a, y = *(const double *)b;
+	return (x > y) - (x < y);
+}
+
+static int by_place(const void *a, const void *b)
+{
+	return strcmp((const char *)a, (const char *)b);
+}
+
 static void fits_markdown(void)
 {
-	/* The complete runs, grouped by the place and its options. */
-	static char groups[MAX_SERIES][1400];
-	static char group_where[MAX_SERIES][400];
-	static char group_under[MAX_SERIES][400];
-	int         ngroups = 0;
+	/* The complete runs, grouped by the place and its options: each run's
+	 * key made once, a group named by its first run. As many groups as
+	 * runs at most, and as many points in one. */
+	const size_t n_all = (size_t)ndocs + 1;
+	char (*key)[1400]  = malloc(sizeof *key * n_all);
+	int    *first      = malloc(sizeof *first * n_all);
+	double *xs         = malloc(sizeof *xs * n_all);
+	double *gy         = malloc(sizeof *gy * n_all);
+	double *cy         = malloc(sizeof *cy * n_all);
+	double *uniq       = malloc(sizeof *uniq * n_all);
+	char (*single)[400] = malloc(sizeof *single * n_all);
+	if (!key || !first || !xs || !gy || !cy || !uniq || !single) {
+		fprintf(stderr, "bench-report: no memory for the fit of %d "
+						"records\n", ndocs);
+		goto out;
+	}
+	int ngroups = 0;
 	for (int i = 0; i < ndocs; i++) {
 		if (!complete(&docs[i]))
 			continue;
-		char key[1400];
-		group_key(&docs[i], key, sizeof key);
+		group_key(&docs[i], key[i], sizeof key[0]);
 		bool have = false;
 		for (int g = 0; g < ngroups && !have; g++)
-			have = !strcmp(groups[g], key);
-		if (!have && ngroups < MAX_SERIES) {
-			snprintf(groups[ngroups], sizeof groups[0], "%s", key);
-			full_place(&docs[i], group_where[ngroups],
-					   sizeof group_where[0]);
-			conditions(&docs[i], group_under[ngroups],
-					   sizeof group_under[0]);
-			ngroups++;
-		}
+			have = !strcmp(key[first[g]], key[i]);
+		if (!have)
+			first[ngroups++] = i;
 	}
 	printf("| where | run under | sizes MP | GPU fixed ms | GPU ms/MP | "
 		   "CPU fixed ms | CPU ms/MP |\n");
 	printf("|---|---|---|---|---|---|---|\n");
-	static char single[MAX_SERIES][400];
-	int         nsing = 0;
+	int nsing = 0;
 	for (int g = 0; g < ngroups; g++) {
-		double xs[MAX_DOCS], gy[MAX_DOCS], cy[MAX_DOCS];
-		int    n = 0;
-		for (int i = 0; i < ndocs && n < MAX_DOCS; i++) {
-			if (!complete(&docs[i]))
-				continue;
-			char key[1400];
-			group_key(&docs[i], key, sizeof key);
-			if (strcmp(key, groups[g]))
+		char where[400], under[400];
+		full_place(&docs[first[g]], where, sizeof where);
+		conditions(&docs[first[g]], under, sizeof under);
+		int n = 0;
+		for (int i = first[g]; i < ndocs; i++) {
+			if (!complete(&docs[i]) || strcmp(key[i], key[first[g]]))
 				continue;
 			bool hx = false, hg = false, hc = false;
 			xs[n] = area_mp(&docs[i], &hx);
@@ -1172,31 +1282,20 @@ static void fits_markdown(void)
 			n++;
 		}
 		/* Distinct areas, to the thousands. */
-		double uniq[MAX_DOCS];
-		int    nu = 0;
+		int nu = 0;
 		for (int i = 0; i < n; i++) {
 			const double r3   = round(xs[i] * 1000.0) / 1000.0;
 			bool         have = false;
 			for (int k = 0; k < nu && !have; k++)
 				have = fabs(uniq[k] - r3) < 1e-9;
-			if (!have && nu < MAX_DOCS)
+			if (!have)
 				uniq[nu++] = r3;
 		}
 		if (nu < 2) {
-			bool dup = false;
-			for (int k = 0; k < nsing && !dup; k++)
-				dup = !strcmp(single[k], group_where[g]);
-			if (!dup && nsing < MAX_SERIES)
-				snprintf(single[nsing++], sizeof single[0], "%.399s",
-						 group_where[g]);
+			snprintf(single[nsing++], sizeof single[0], "%.399s", where);
 			continue;
 		}
-		for (int i = 1; i < nu; i++)
-			for (int k = i; k > 0 && uniq[k - 1] > uniq[k]; k--) {
-				const double t = uniq[k - 1];
-				uniq[k - 1]    = uniq[k];
-				uniq[k]        = t;
-			}
+		qsort(uniq, (size_t)nu, sizeof uniq[0], by_double);
 		double a = 0, b = 0, sea = 0, seb = 0;
 		bool   hse = false;
 		bool   ok  = fit(xs, gy, n, &a, &b, &sea, &seb, &hse);
@@ -1228,22 +1327,16 @@ static void fits_markdown(void)
 				snprintf(gc3, sizeof gc3, "%.2f", cb);
 			}
 		}
-		printf("| %s | %s | %s | %s | %s | %s | %s |\n", group_where[g],
-			   group_under[g], areas.p, gc0, gc1, gc2, gc3);
+		printf("| %s | %s | %s | %s | %s | %s | %s |\n", where, under,
+			   areas.p, gc0, gc1, gc2, gc3);
 		str_free(&areas);
 	}
 	/* The places run at one size only, unique, in order, wrapped at 78. */
-	for (int i = 1; i < nsing; i++)
-		for (int k = i; k > 0 && strcmp(single[k - 1], single[k]) > 0; k--) {
-			char t[400];
-			memcpy(t, single[k - 1], sizeof t);
-			memcpy(single[k - 1], single[k], sizeof t);
-			memcpy(single[k], t, sizeof t);
-		}
+	qsort(single, (size_t)nsing, sizeof single[0], by_place);
 	int ndistinct = 0;
 	for (int i = 0; i < nsing; i++)
-		if (!i || strcmp(single[i], single[i - 1]))
-			memcpy(single[ndistinct++], single[i], sizeof single[0]);
+		if (!i || strcmp(single[i], single[ndistinct - 1]))
+			memmove(single[ndistinct++], single[i], sizeof single[0]);
 	if (ndistinct) {
 		/* A blank line between the table and the note. */
 		putchar('\n');
@@ -1275,6 +1368,14 @@ static void fits_markdown(void)
 		putchar('\n');
 		str_free(&line);
 	}
+out:
+	free(key);
+	free(first);
+	free(xs);
+	free(gy);
+	free(cy);
+	free(uniq);
+	free(single);
 }
 
 /* ---- the report's own entry --------------------------------------------- */
@@ -1486,6 +1587,12 @@ static bool column(const JVal *table, const char *name, Num **out, int *n)
 
 /* ---- the chart's arithmetic -------------------------------------------- */
 
+static int by_value(const void *a, const void *b)
+{
+	const double x = ((const Num *)a)->v, y = ((const Num *)b)->v;
+	return (x > y) - (x < y);
+}
+
 /* Every frame's figure on the tail axis, thinned evenly along it. */
 static void tail_frames(const Num *vals, int n, Pts *out)
 {
@@ -1496,13 +1603,9 @@ static void tail_frames(const Num *vals, int n, Pts *out)
 	for (int i = 0; i < n; i++)
 		if (vals[i].has)
 			s[ns++] = vals[i];
-	/* Sorted. */
-	for (int i = 1; i < ns; i++)
-		for (int k = i; k > 0 && s[k - 1].v > s[k].v; k--) {
-			const Num t = s[k - 1];
-			s[k - 1]    = s[k];
-			s[k]        = t;
-		}
+	/* Sorted: a run keeps tens of thousands of frames. Every value is
+	 * finite (known()), so the order is total. */
+	qsort(s, (size_t)ns, sizeof s[0], by_value);
 	if (!ns) {
 		free(s);
 		return;
@@ -1532,12 +1635,18 @@ static void tail_frames(const Num *vals, int n, Pts *out)
 	free(s);
 }
 
-/* A distribution's seven figures on the tail axis, the mean left out as no
- * quantile; max at its own rank, which n gives. */
-static void tail_summary(const JVal *d, Pts *out)
+/* The most marks tail_summary() puts on a line. */
+#define TAIL_MARKS 5
+
+/* A distribution's figures on the tail axis, the mean left out as no
+ * quantile; max at its own rank, which n gives. Each mark is named by the
+ * key it was read from, so one that is unknown leaves the others' names
+ * their own. How many there are. */
+static int tail_summary(const JVal *d, Pt marks[TAIL_MARKS],
+						const char *names[TAIL_MARKS])
 {
 	if (!d || d->kind != JOBJ || !json_get(d, "p50"))
-		return;
+		return 0;
 	double n = 1;
 	const JVal *nv = json_get(d, "n");
 	if (nv && nv->kind == JNUM && nv->num)
@@ -1552,11 +1661,19 @@ static void tail_summary(const JVal *d, Pts *out)
 		{ 2.0, "p99" },
 		{ log10(n) > 2.0 ? log10(n) : 2.0, "max" },
 	};
+	_Static_assert(sizeof at / sizeof at[0] <= TAIL_MARKS,
+				   "a mark for every figure");
+	int got = 0;
 	for (size_t i = 0; i < sizeof at / sizeof at[0]; i++) {
 		double v = 0;
-		if (known(json_get(d, at[i].key), &v))
-			pts_add(out, at[i].x, v, true);
+		if (known(json_get(d, at[i].key), &v)) {
+			marks[got].x   = at[i].x;
+			marks[got].y   = v;
+			marks[got].has = true;
+			names[got++]   = at[i].key;
+		}
 	}
+	return got;
 }
 
 /* A long line's points cut to `cap`, each bucket's least and greatest kept
@@ -1643,6 +1760,81 @@ typedef struct {
 	const char *const *mark_names;
 	int         nmarks;
 } Line;
+
+/* A chart's lines, a run each, and the slots each draws from, grown as the
+ * runs are met: the runs are as many as the records. A grown array moves,
+ * so a line is pointed at its slots by chart_lines() once every line is
+ * made, and not while they are. */
+typedef struct {
+	Line        *line;
+	Pts         *pts;
+	Pt         (*mk)[TAIL_MARKS];
+	const char *(*mname)[TAIL_MARKS];
+	char       (*tip)[200];
+	int          n, cap;
+} Chart;
+
+/* A new line's index, its slots empty; -1, said, where memory ran out. */
+static int chart_add(Chart *c)
+{
+	if (c->n == c->cap) {
+		const int cap = c->cap ? c->cap * 2 : 16;
+		/* Each array to the new size before the count says so: one that
+		 * fails leaves the others larger than used, never smaller. */
+		void *p = realloc(c->line, sizeof *c->line * (size_t)cap);
+		if (p)
+			c->line = p;
+		void *q = p ? realloc(c->pts, sizeof *c->pts * (size_t)cap) : NULL;
+		if (q)
+			c->pts = q;
+		void *r = q ? realloc(c->mk, sizeof *c->mk * (size_t)cap) : NULL;
+		if (r)
+			c->mk = r;
+		void *s = r ? realloc(c->mname, sizeof *c->mname * (size_t)cap)
+					: NULL;
+		if (s)
+			c->mname = s;
+		void *t = s ? realloc(c->tip, sizeof *c->tip * (size_t)cap) : NULL;
+		if (!t) {
+			fprintf(stderr, "bench-report: no memory for another line; "
+							"the runs past %d are not drawn\n", c->n);
+			return -1;
+		}
+		c->tip = t;
+		c->cap = cap;
+	}
+	const int i = c->n++;
+	memset(&c->line[i], 0, sizeof c->line[i]);
+	memset(&c->pts[i], 0, sizeof c->pts[i]);
+	c->tip[i][0] = '\0';
+	return i;
+}
+
+/* Every line pointed at its own slots: its points where it has any, its
+ * marks where it has them. */
+static const Line *chart_lines(Chart *c)
+{
+	for (int i = 0; i < c->n; i++) {
+		Line *l       = &c->line[i];
+		l->pts        = c->pts[i].n ? &c->pts[i] : NULL;
+		l->marks      = l->nmarks ? c->mk[i] : NULL;
+		l->mark_names = l->nmarks ? c->mname[i] : NULL;
+		l->tip        = c->tip[i];
+	}
+	return c->line;
+}
+
+static void chart_free(Chart *c)
+{
+	for (int i = 0; i < c->n; i++)
+		free(c->pts[i].p);
+	free(c->line);
+	free(c->pts);
+	free(c->mk);
+	free(c->mname);
+	free(c->tip);
+	memset(c, 0, sizeof *c);
+}
 
 /* One element of a page, a newline from the one before. */
 static void line_add(Str *s, const char *text)
@@ -1923,89 +2115,47 @@ static void run_name(const char *name, const Rec *r, char *out, size_t n)
 			 (int)(reps && reps->kind == JNUM ? reps->num : 0), run_id(r));
 }
 
-/* The columns a chart draws, kept while the lines are made. */
-typedef struct {
-	char  col[32];
-	Num  *vals;
-	int   n;
-} Cols;
-
 /* The frame interval's distribution and, where the frames were kept, every
  * frame's own. */
 static bool interval_chart(const Side *sides, int nsides, Str *svg)
 {
-	static Line    lines[512];
-	static Pts     pts[MAX_DOCS];
-	static Cols    cols[MAX_DOCS];
-	int            nlines = 0, ncols = 0;
-	bool           every = false, percentiles = false;
-	double         refs[8];
-	char           ref_text[8][40];
-	const char    *ref_p[8];
-	int            nrefs = 0;
+	Chart       c = { 0 };
+	bool        every = false, percentiles = false;
+	double      refs[8];
+	char        ref_text[8][40];
+	const char *ref_p[8];
+	int         nrefs = 0;
 	for (int s = 0; s < nsides; s++)
 		for (int i = 0; i < sides[s].n; i++) {
 			const Rec *r    = sides[s].runs[i];
-			Num        *vals = NULL;
-			int         nv   = 0;
+			Num       *vals = NULL;
+			int        nv   = 0;
 			(void)column(json_get(r->doc, "frames"), "interval_ms", &vals,
 						 &nv);
 			bool any = false;
 			for (int k = 0; k < nv && !any; k++)
 				any = vals[k].has;
+			const int at = chart_add(&c);
+			if (at < 0) {
+				free(vals);
+				continue;
+			}
+			c.line[at].cls = sides[s].cls;
+			run_name(sides[s].name, r, c.tip[at], sizeof c.tip[0]);
 			if (any) {
-				cols[ncols].vals = vals;
-				ncols++;
-				memset(&pts[nlines], 0, sizeof pts[nlines]);
-				tail_frames(vals, nv, &pts[nlines]);
-				lines[nlines].cls       = sides[s].cls;
-				lines[nlines].pts       = &pts[nlines];
-				lines[nlines].marks     = NULL;
-				lines[nlines].nmarks    = 0;
-				lines[nlines].mark_names = NULL;
-				static char tips[MAX_DOCS][200];
-				run_name(sides[s].name, r, tips[nlines],
-						 sizeof tips[0]);
-				lines[nlines].tip = tips[nlines];
-				nlines++;
+				tail_frames(vals, nv, &c.pts[at]);
 				every = true;
 			} else {
-				free(vals);
-				static Pts     mpts[MAX_DOCS];
-				static Pt      mk[MAX_DOCS][8];
-				static char       mtext[MAX_DOCS][8][8];
-				static const char *namesp[MAX_DOCS][8];
-				const JVal       *d = json_get(
-                    json_get(json_get(r->doc, "metrics"), "frame"),
-                    "interval_ms");
-				Pts *m = &mpts[nlines];
-				memset(m, 0, sizeof *m);
-				tail_summary(d, m);
-				if (!m->n)
-					continue;
-				static char tips2[MAX_DOCS][200];
-				run_name(sides[s].name, r, tips2[nlines],
-						 sizeof tips2[0]);
-				lines[nlines].cls    = sides[s].cls;
-				lines[nlines].tip    = tips2[nlines];
-				lines[nlines].pts    = NULL;
-				lines[nlines].marks  = mk[nlines];
-				lines[nlines].nmarks = m->n;
-				static const char *const KEYS[] = { "min", "p50", "p95",
-													"p99", "max" };
-				for (int k = 0; k < m->n; k++) {
-					mk[nlines][k].x = m->p[k].x;
-					mk[nlines][k].y = m->p[k].y;
-				}
-				for (int k = 0; k < m->n && k < 8; k++) {
-					snprintf(mtext[nlines][k], sizeof mtext[0][0], "%s",
-							 KEYS[k]);
-					namesp[nlines][k] = mtext[nlines][k];
-				}
-				lines[nlines].mark_names = namesp[nlines];
-				nlines++;
-				percentiles = true;
+				const JVal *d = json_get(
+					json_get(json_get(r->doc, "metrics"), "frame"),
+					"interval_ms");
+				c.line[at].nmarks = tail_summary(d, c.mk[at], c.mname[at]);
+				if (!c.line[at].nmarks)
+					c.n--;
+				else
+					percentiles = true;
 			}
+			free(vals);
 		}
 	for (int s = 0; s < nsides; s++)
 		for (int i = 0; i < sides[s].n; i++) {
@@ -2043,71 +2193,59 @@ static bool interval_chart(const Side *sides, int nsides, Str *svg)
 		snprintf(note, sizeof note, "a line a run, from %s",
 				 every ? "every frame" : "the record's percentiles");
 	Str v = { 0 };
-	const char *const ref_t[8] = { ref_text[0], ref_text[1], ref_text[2],
-								   ref_text[3], ref_text[4], ref_text[5],
-								   ref_text[6], ref_text[7] };
-	(void)ref_t;
 	for (int k = 0; k < nrefs; k++)
 		ref_p[k] = ref_text[k];
-	const bool drawn = chart_svg(lines, nlines, "tail", "percentile", "ms",
-								 refs, ref_p, nrefs, &v);
-	(void)cols;
+	const bool drawn = chart_svg(chart_lines(&c), c.n, "tail", "percentile",
+								 "ms", refs, ref_p, nrefs, &v);
 	figure_add(svg, "Frame interval", drawn ? &v : NULL, sides, nsides,
 			   note);
 	str_free(&v);
+	chart_free(&c);
 	return drawn;
 }
 
 /* Each interval in its order, where the frames were kept. */
 static bool frame_time_chart(const Side *sides, int nsides, Str *svg)
 {
-	static Line lines[512];
-	static Pts  pts[MAX_DOCS];
-	int         nlines = 0;
+	Chart c = { 0 };
 	for (int s = 0; s < nsides; s++)
 		for (int i = 0; i < sides[s].n; i++) {
 			const Rec *r    = sides[s].runs[i];
-			Num        *vals = NULL;
-			int         nv   = 0;
+			Num       *vals = NULL;
+			int        nv   = 0;
 			if (!column(json_get(r->doc, "frames"), "interval_ms", &vals,
 						&nv))
 				continue;
 			bool any = false;
 			for (int k = 0; k < nv && !any; k++)
 				any = vals[k].has;
-			if (!any) {
+			const int at = any ? chart_add(&c) : -1;
+			if (at < 0) {
 				free(vals);
 				continue;
 			}
 			Pts raw = { 0 };
 			for (int k = 0; k < nv; k++)
 				pts_add(&raw, (double)(k + 1), vals[k].v, vals[k].has);
-			memset(&pts[nlines], 0, sizeof pts[nlines]);
-			thin(&raw, &pts[nlines], 600);
+			thin(&raw, &c.pts[at], 600);
 			free(raw.p);
-			lines[nlines].cls        = sides[s].cls;
-			lines[nlines].pts        = &pts[nlines];
-			lines[nlines].marks      = NULL;
-			lines[nlines].nmarks     = 0;
-			lines[nlines].mark_names = NULL;
-			static char tips[MAX_DOCS][200];
-			run_name(sides[s].name, r, tips[nlines], sizeof tips[0]);
-			lines[nlines].tip = tips[nlines];
-			nlines++;
+			c.line[at].cls = sides[s].cls;
+			run_name(sides[s].name, r, c.tip[at], sizeof c.tip[0]);
 			free(vals);
 		}
-	if (!nlines)
-		return false;
-	Str v = { 0 };
-	if (!chart_svg(lines, nlines, "linear", "frame", "ms", NULL, NULL, 0,
-				   &v)) {
-		str_free(&v);
+	if (!c.n) {
+		chart_free(&c);
 		return false;
 	}
-	figure_add(svg, "Frame interval, frame by frame", &v, sides, nsides,
-			   "a line a run");
+	Str        v     = { 0 };
+	const bool drawn = chart_svg(chart_lines(&c), c.n, "linear", "frame",
+								 "ms", NULL, NULL, 0, &v);
+	if (drawn)
+		figure_add(svg, "Frame interval, frame by frame", &v, sides, nsides,
+				   "a line a run");
 	str_free(&v);
-	return true;
+	chart_free(&c);
+	return drawn;
 }
 
 /* The run's own series: the rate and the frame's two costs over time. */
@@ -2117,51 +2255,36 @@ static void series_charts(const Side *sides, int nsides, Str *svg)
 	static const char *const TITLES[] = { "Frame rate", "GPU time a frame",
 										  "CPU time a frame" };
 	static const char *const UNITS[] = { "fps", "ms", "ms" };
-	for (int c = 0; c < 3; c++) {
-		static Line lines[512];
-		static Pts  pts[MAX_DOCS];
-		static Num *ts[MAX_DOCS], *vs[MAX_DOCS];
-		int         nlines = 0;
+	for (int col = 0; col < 3; col++) {
+		Chart c = { 0 };
 		for (int s = 0; s < nsides; s++)
 			for (int i = 0; i < sides[s].n; i++) {
-				const Rec  *r    = sides[s].runs[i];
-				const JVal *tab  = json_get(r->doc, "series");
-				Num        *t    = NULL, *v = NULL;
+				const Rec  *r   = sides[s].runs[i];
+				const JVal *tab = json_get(r->doc, "series");
+				Num        *t = NULL, *v = NULL;
 				int         nt = 0, nv2 = 0;
-				if (!column(tab, "t_s", &t, &nt) ||
-					!column(tab, COLS[c], &v, &nv2)) {
-					free(t);
-					free(v);
-					continue;
+				const int   at = column(tab, "t_s", &t, &nt) &&
+									   column(tab, COLS[col], &v, &nv2)
+								   ? chart_add(&c)
+								   : -1;
+				if (at >= 0) {
+					const int n = nt < nv2 ? nt : nv2;
+					for (int k = 0; k < n; k++)
+						pts_add(&c.pts[at], t[k].v, v[k].v,
+								t[k].has && v[k].has);
+					c.line[at].cls = sides[s].cls;
+					run_name(sides[s].name, r, c.tip[at], sizeof c.tip[0]);
 				}
-				ts[nlines] = t;
-				vs[nlines] = v;
-				const int n = nt < nv2 ? nt : nv2;
-				memset(&pts[nlines], 0, sizeof pts[nlines]);
-				for (int k = 0; k < n; k++)
-					pts_add(&pts[nlines], t[k].v, v[k].v,
-							t[k].has && v[k].has);
-				lines[nlines].cls        = sides[s].cls;
-				lines[nlines].pts        = &pts[nlines];
-				lines[nlines].marks      = NULL;
-				lines[nlines].nmarks     = 0;
-				lines[nlines].mark_names = NULL;
-				static char tips[MAX_DOCS][200];
-				run_name(sides[s].name, r, tips[nlines],
-						 sizeof tips[0]);
-				lines[nlines].tip = tips[nlines];
-				nlines++;
+				free(t);
+				free(v);
 			}
 		Str v = { 0 };
-		if (chart_svg(lines, nlines, "linear", "time, s", UNITS[c], NULL,
-					  NULL, 0, &v))
-			figure_add(svg, TITLES[c], &v, sides, nsides,
+		if (chart_svg(chart_lines(&c), c.n, "linear", "time, s", UNITS[col],
+					  NULL, NULL, 0, &v))
+			figure_add(svg, TITLES[col], &v, sides, nsides,
 					   "a point an interval, a line a run");
 		str_free(&v);
-		for (int k = 0; k < nlines; k++) {
-			free(ts[k]);
-			free(vs[k]);
-		}
+		chart_free(&c);
 	}
 }
 
@@ -2176,16 +2299,10 @@ static bool phase_charts(const Side *sides, int nsides, Str *svg)
 	};
 	bool drawn = false;
 	for (int p = 0; p < 5; p++) {
-		static Line lines[512];
-		static Pts  pts[MAX_DOCS];
-		static Pts  mpts[MAX_DOCS];
-		static Pt   mk[MAX_DOCS][8];
-		static char mtext[MAX_DOCS][8][8];
-		static const char *namesp[MAX_DOCS][8];
-		int         nlines = 0;
+		Chart c = { 0 };
 		for (int s = 0; s < nsides; s++)
 			for (int i = 0; i < sides[s].n; i++) {
-				const Rec *r   = sides[s].runs[i];
+				const Rec *r = sides[s].runs[i];
 				char       key[64];
 				snprintf(key, sizeof key, "%s_ms", PHASES[p][0]);
 				Num *vals = NULL;
@@ -2195,53 +2312,35 @@ static bool phase_charts(const Side *sides, int nsides, Str *svg)
 						   &nv))
 					for (int k = 0; k < nv && !any; k++)
 						any = vals[k].has;
-				if (any) {
-					memset(&pts[nlines], 0, sizeof pts[nlines]);
-					tail_frames(vals, nv, &pts[nlines]);
-					lines[nlines].cls        = sides[s].cls;
-					lines[nlines].pts        = &pts[nlines];
-					lines[nlines].marks      = NULL;
-					lines[nlines].nmarks     = 0;
-					lines[nlines].mark_names = NULL;
-				} else {
+				const int at = chart_add(&c);
+				if (at < 0) {
 					free(vals);
+					continue;
+				}
+				c.line[at].cls = sides[s].cls;
+				run_name(sides[s].name, r, c.tip[at], sizeof c.tip[0]);
+				if (any) {
+					tail_frames(vals, nv, &c.pts[at]);
+				} else {
 					char mkey[80];
 					snprintf(mkey, sizeof mkey, "frame_%s_ms",
 							 PHASES[p][0]);
 					const JVal *d = json_get(json_get(r->doc, "metrics"),
 											 "library");
-					memset(&mpts[nlines], 0, sizeof mpts[0]);
-					tail_summary(json_get(d, mkey), &mpts[nlines]);
-					if (!mpts[nlines].n)
-						continue;
-					lines[nlines].cls    = sides[s].cls;
-					lines[nlines].pts    = NULL;
-					lines[nlines].marks  = mk[nlines];
-					lines[nlines].nmarks = mpts[nlines].n;
-					static const char *const KEYS[] = {
-						"min", "p50", "p95", "p99", "max"
-					};
-					for (int k = 0; k < mpts[nlines].n && k < 8; k++) {
-						mk[nlines][k].x = mpts[nlines].p[k].x;
-						mk[nlines][k].y = mpts[nlines].p[k].y;
-						snprintf(mtext[nlines][k], sizeof mtext[0][0],
-								 "%s", KEYS[k]);
-						namesp[nlines][k] = mtext[nlines][k];
-					}
-					lines[nlines].mark_names = namesp[nlines];
+					c.line[at].nmarks = tail_summary(json_get(d, mkey),
+													 c.mk[at], c.mname[at]);
+					if (!c.line[at].nmarks)
+						c.n--;
 				}
-				static char tips[MAX_DOCS][200];
-				run_name(sides[s].name, r, tips[nlines],
-						 sizeof tips[0]);
-				lines[nlines].tip = tips[nlines];
-				nlines++;
+				free(vals);
 			}
-		Str v = { 0 };
-		const bool ok = chart_svg(lines, nlines, "tail", "percentile", "ms",
-								  NULL, NULL, 0, &v);
+		Str        v  = { 0 };
+		const bool ok = chart_svg(chart_lines(&c), c.n, "tail",
+								  "percentile", "ms", NULL, NULL, 0, &v);
 		drawn         = drawn || ok;
 		figure_add(svg, PHASES[p][1], ok ? &v : NULL, sides, nsides, "");
 		str_free(&v);
+		chart_free(&c);
 	}
 	return drawn;
 }
@@ -2481,12 +2580,24 @@ static void html_report(Rec *const mine[], int n, Rec *const ra[], int na,
 		str_free(&body);
 		return;
 	}
-	/* The report: the table, then a section with charts a series. The
-	 * cells are static: a series' row is 400 bytes a cell. */
+	/* The report: the table, then a section with charts a series. A
+	 * series' row is 400 bytes a cell, as many rows as there are series. */
 	group_series();
-	static char        rows_cells[MAX_SERIES][3 + 20][400];
-	static char        anchors[MAX_SERIES][40];
-	static const char *anchor_p[MAX_SERIES];
+	const size_t rows_n = (size_t)nseries + 1;
+	char (*rows_cells)[3 + 20][400] = calloc(rows_n, sizeof *rows_cells);
+	char (*anchors)[40]             = calloc(rows_n, sizeof *anchors);
+	const char **anchor_p           = calloc(rows_n, sizeof *anchor_p);
+	Rec **good = malloc(sizeof *good * ((size_t)ndocs + 1));
+	if (!rows_cells || !anchors || !anchor_p || !good) {
+		fprintf(stderr, "bench-report: no memory for the page of %d "
+						"series\n", nseries);
+		free(rows_cells);
+		free(anchors);
+		free(anchor_p);
+		free(good);
+		str_free(&body);
+		return;
+	}
 	for (int s = 0; s < nseries; s++) {
 		table_row(&series_of[s], rows_cells[s]);
 		snprintf(anchors[s], sizeof anchors[0], "s-%s",
@@ -2521,7 +2632,6 @@ static void html_report(Rec *const mine[], int n, Rec *const ra[], int na,
 				   &rows_cells[0][0][0], 3 + 20, nseries, 3 + NCOLUMNS, 4);
 	for (int s = 0; s < nseries; s++) {
 		const char *ser = run_series(&docs[series_of[s].first]);
-		Rec        *good[MAX_DOCS];
 		int         ng = 0;
 		{
 			Str e = { 0 };
@@ -2580,13 +2690,22 @@ static void html_report(Rec *const mine[], int n, Rec *const ra[], int na,
 	}
 	page_add("fenestal-bench", &body);
 	str_free(&body);
+	free(rows_cells);
+	free(anchors);
+	free(anchor_p);
+	free(good);
 }
 
 int main(int argc, char **argv)
 {
-	char *paths[MAX_NAMES];
-	int   npaths = 0;
-	bool  csv = false, html = false, fitting = false;
+	/* The paths are argv's own words, fewer than argc. */
+	char **paths  = malloc(sizeof *paths * (size_t)argc);
+	int    npaths = 0;
+	bool   csv = false, html = false, fitting = false;
+	if (!paths) {
+		fprintf(stderr, "bench-report: no memory\n");
+		return 2;
+	}
 	const char *cmp[2] = { NULL, NULL };
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--csv"))
@@ -2605,7 +2724,7 @@ int main(int argc, char **argv)
 		} else if (argv[i][0] == '-' && argv[i][1]) {
 			fprintf(stderr, "bench-report: unknown option %s\n", argv[i]);
 			return 2;
-		} else if (npaths < MAX_NAMES)
+		} else
 			paths[npaths++] = argv[i];
 	}
 	if (csv && cmp[0]) {
@@ -2638,9 +2757,23 @@ int main(int argc, char **argv)
 	}
 	load_paths(paths, npaths);
 	if (cmp[0]) {
-		Rec *ra[MAX_DOCS], *rb[MAX_DOCS];
-		const int na = pick(cmp[0], ra, MAX_DOCS);
-		const int nb = pick(cmp[1], rb, MAX_DOCS);
+		/* Both picked before either is taken as pointers: the second's
+		 * load may move the records. */
+		int      *ia = NULL, *ib = NULL;
+		const int na = pick(cmp[0], &ia);
+		const int nb = pick(cmp[1], &ib);
+		Rec     **ra = malloc(sizeof *ra * ((size_t)na + 1));
+		Rec     **rb = malloc(sizeof *rb * ((size_t)nb + 1));
+		for (int k = 0; ra && k < na; k++)
+			ra[k] = &docs[ia[k]];
+		for (int k = 0; rb && k < nb; k++)
+			rb[k] = &docs[ib[k]];
+		free(ia);
+		free(ib);
+		if (!ra || !rb) {
+			fprintf(stderr, "bench-report: no memory\n");
+			return 2;
+		}
 		if (!na || !nb) {
 			fprintf(stderr, "no record or series '%s'\n",
 					na ? cmp[1] : cmp[0]);
@@ -2673,11 +2806,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (html) {
-		Rec *mine[MAX_DOCS];
-		int  n = 0;
-		for (int i = 0; i < ndocs; i++)
-			mine[n++] = &docs[i];
-		html_report(mine, n, NULL, 0, NULL, 0, false);
+		html_report(NULL, 0, NULL, 0, NULL, 0, false);
 		benchcheck_free(g_schema);
 		return 0;
 	}

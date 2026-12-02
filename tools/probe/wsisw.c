@@ -296,6 +296,15 @@ static int my_segments(void)
 	return n;
 }
 
+/* A reply on the surface's connection, which is the one Mesa detaches
+ * its segments on: every request before it, the destroys' ShmDetach
+ * included, has then been handled, so what my_segments() counts is what
+ * the server still holds and not what it has yet to read. */
+static void round_trip(void)
+{
+	free(xcb_get_input_focus_reply(conn, xcb_get_input_focus(conn), NULL));
+}
+
 static int run_shm(int rebuilds)
 {
 	open_window(SHM_W, SHM_H, 0);
@@ -310,12 +319,16 @@ static int run_shm(int rebuilds)
 		VkSwapchainKHR next = make_swapchain(SHM_W, SHM_H, sc);
 		vkDestroySwapchainKHR(dev, sc, NULL);
 		sc = next;
-		if (i % 25 == 0)
+		if (i % 25 == 0) {
+			round_trip();
 			fprintf(stderr, "  %d: %d\n", i, my_segments());
+		}
 		fflush(stderr);
 	}
+	round_trip();
 	const int left = my_segments();
 	vkDestroySwapchainKHR(dev, sc, NULL);
+	round_trip();
 	fprintf(stderr, "and %d after the last swapchain is destroyed\n",
 			my_segments());
 	return left > (int)images ? 2 : 0;

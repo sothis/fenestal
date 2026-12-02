@@ -30,6 +30,10 @@ bool bare_dest(const char *name, char *dest, size_t n);
  * terminated (`*out` is NULL when it said nothing), and its status. Free
  * `*out` with free(). False where ssh itself could not run. */
 bool bare_sh(const char *dest, const char *script, char **out, int *rc);
+/* The same, ended after `seconds` rather than SSH_BOUND_S: for a script
+ * whose work is minutes (a fuzz replay), and that says so. */
+bool bare_sh_for(const char *dest, const char *script, int seconds,
+				 char **out, int *rc);
 
 /* The same script as root there: a forced hotplug and a scanout read are
  * root's, and nothing else a round asks is. */
@@ -61,6 +65,13 @@ bool bare_listed(const char *name);
 /* What the machine has and what it still owes a round, printed
  * (`--status`). False where it cannot be reached. */
 bool bare_status(const char *name);
+
+/* What a figure from the machine is read against, indented a line each on
+ * standard output, as agent_facts() prints a laptop's: the system and its
+ * kernel, the processor, the GPUs and their kernel drivers, the server and
+ * Mesa versions, the Vulkan devices, the temperature and the uptime. False
+ * where it could not be asked. */
+bool bare_facts(const char *dest);
 
 /* The tree's program copied to the machine, into its fenestal-drive/
  * directory, and proven to link there: the path there in `there`. `variant`
@@ -135,6 +146,12 @@ void bare_tree_name(const char *name, const char *tree, char *out, size_t n);
  * there. */
 bool bare_send(const char *name, const char *local, const char *label,
 			   const char *variant, char *there, size_t n);
+
+/* tsan.supp and tsan-lavapipe.supp under the tree `root` joined as one file
+ * in its build/drive -- TSAN_OPTIONS takes one -- its path in `path`, or the
+ * plain tsan.supp's where it could not be written: what a bare machine's
+ * tsan round is sent, and this desk's is told. */
+void bare_tsan_supp(const char *root, char *path, size_t n);
 
 /* `command` run on the machine with this program's own standard input,
  * output and error, its status returned: for a program run to be read as

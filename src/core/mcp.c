@@ -104,6 +104,31 @@ static bool path_private(const char *path)
 	return true;
 }
 
+/* Whether a non-blocking connect() that said WSAEWOULDBLOCK reached a
+ * listener. Winsock may say that of every non-blocking connect, one to a
+ * socket file nobody listens on included, and say the refusal only when
+ * the attempt ends: in select()'s except set, since WSAPoll() did not report
+ * a failed connect before Windows 10 2004, and this library runs on 1803. A
+ * wait that ends with neither is a listener too busy to accept, which
+ * POSIX's EAGAIN also says; so is a select() that fails, since taking a
+ * live program's socket for stale would delete it. */
+static bool sock_pending_live(Sock s)
+{
+	fd_set wr, ex;
+	FD_ZERO(&wr);
+	FD_ZERO(&ex);
+	FD_SET(s, &wr);
+	FD_SET(s, &ex);
+	struct timeval tv = { 0, 250 * 1000 };
+	if (select(0, NULL, &wr, &ex, &tv) <= 0)
+		return true;
+	if (FD_ISSET(s, &ex))
+		return false;
+	int err = 0, len = (int)sizeof err;
+	return getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &len) != 0 ||
+		   err == 0;
+}
+
 static void sock_flags(Sock s)
 {
 	u_long one = 1;
@@ -154,6 +179,14 @@ static long sock_recv(Sock s, char *p, size_t n)
 static long sock_send(Sock s, const char *p, size_t n)
 {
 	return (long)send(s, p, n, SEND_FLAGS);
+}
+/* An AF_UNIX connect() here completes or fails before it returns: EAGAIN is
+ * a full backlog, a listener too busy to accept, never an attempt still in
+ * progress. */
+static bool sock_pending_live(Sock s)
+{
+	(void)s;
+	return true;
 }
 static void path_remove(const char *path) { unlink(path); }
 static long own_pid(void) { return (long)getpid(); }
@@ -1415,27 +1448,23 @@ static FnlKey key_by_name(const char *name)
  * NULL, or what is wrong. */
 static const char *mods_parse(const char *args, FnlKey *mods, int *n)
 {
+	enum { NAME_CAP = 16 };
+	char names[4 * NAME_CAP];
 	*n = 0;
 	const char *v = json_get(args, "modifiers");
 	if (!v)
 		return NULL;
-	if (*v != '[')
+	const int k = json_strs(v, names, NAME_CAP, 4);
+	if (k < 0)
 		return "modifiers: an array of key names, Shift Ctrl Alt Super";
-	const char *p = v + 1;
-	for (;;) {
-		while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' ||
-			   *p == ',')
-			p++;
-		if (*p == ']')
-			return NULL;
-		char nm[16];
-		if (!json_str(p, nm, sizeof nm) || !(p = json_skip(p)))
-			return "modifiers: an array of key names, Shift Ctrl Alt Super";
-		const FnlKey k = key_by_name(nm);
-		if (k == FNL_KEY_UNKNOWN || *n == 4)
+	for (int i = 0; i < k; i++) {
+		const FnlKey key = i < 4 ? key_by_name(names + i * NAME_CAP)
+								 : FNL_KEY_UNKNOWN;
+		if (key == FNL_KEY_UNKNOWN)
 			return "modifiers: at most four of Shift Ctrl Alt Super";
-		mods[(*n)++] = k;
+		mods[(*n)++] = key;
 	}
+	return NULL;
 }
 
 static bool tool_key(Mcp *m, const char *args, Sb *c)
@@ -2546,6 +2575,29 @@ static bool respond(Mcp *m, const char *req, Sb *o)
 	return true;
 }
 
+/* A batch's answers as json_each() hands its elements over. */
+typedef struct {
+	Mcp *m;
+	Sb  *o;
+	int  answers;
+} Batch;
+
+static void batch_one(void *ud, const char *req)
+{
+	Batch *b = ud;
+	Sb one   = { 0 };
+	/* The answer, where there is one: an element owed nothing writes
+	 * nothing, and must not take the comma before its neighbour. */
+	if (respond(b->m, req, &one) && one.n) {
+		if (b->answers++)
+			sb_s(b->o, ",");
+		sb_put(b->o, one.p, one.n);
+	}
+	/* An element cut short cuts the batch: it is no value. */
+	b->o->bad |= one.bad;
+	free(one.p);
+}
+
 /* One line: a message or a batch of them. False where the client cannot be
  * written to any more. */
 static bool handle(Mcp *m, Sock fd, char *line)
@@ -2568,35 +2620,9 @@ static bool handle(Mcp *m, Sock fd, char *line)
 		/* A batch: each element answered, the answers one array. Each
 		 * element is cut at its end for the length of its answer. */
 		sb_s(&o, "[");
-		const char *q = p + 1;
-		int answers = 0, elements = 0;
-		for (;;) {
-			while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n' ||
-				   *q == ',')
-				q++;
-			if (*q == ']' || !*q)
-				break;
-			char *e = (char *)json_skip(q);
-			if (!e)
-				break;
-			const char sv = *e;
-			*e            = '\0';
-			Sb one        = { 0 };
-			/* The answer, where there is one: an element owed nothing writes
-			 * nothing, and must not take the comma before its neighbour. */
-			if (respond(m, q, &one) && one.n) {
-				if (answers++)
-					sb_s(&o, ",");
-				sb_put(&o, one.p, one.n);
-			}
-			/* An element cut short cuts the batch: it is no value. */
-			o.bad |= one.bad;
-			free(one.p);
-			*e = sv;
-			q  = e;
-			elements++;
-		}
-		if (!elements) {
+		Batch b = { .m = m, .o = &o };
+		const int elements = json_each(line, batch_one, &b);
+		if (elements <= 0) {
 			free(o.p);
 			o = (Sb){ 0 };
 			head(&o, NULL, 0);
@@ -2604,7 +2630,7 @@ static bool handle(Mcp *m, Sock fd, char *line)
 			owed = true;
 		} else {
 			sb_s(&o, "]");
-			owed = answers > 0;
+			owed = b.answers > 0;
 		}
 	} else {
 		owed = respond(m, p, &o) && o.n;
@@ -2785,7 +2811,8 @@ static void refuse(Mcp *m, const char *what, int err)
 }
 
 /* Whether a program is listening at the path: a connect that is not refused.
- * A full backlog is a program too busy to accept, and listening. */
+ * A full backlog is a program too busy to accept, and listening; a connect
+ * still pending is asked how it ends (sock_pending_live()). */
 static bool path_live(Mcp *m)
 {
 	const Sock s = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -2794,7 +2821,7 @@ static bool path_live(Mcp *m)
 	sock_flags(s);
 	const bool live =
 		connect(s, (const struct sockaddr *)&m->addr, sizeof m->addr) == 0 ||
-		sock_again(sock_err());
+		(sock_again(sock_err()) && sock_pending_live(s));
 	sock_close(s);
 	return live;
 }

@@ -319,6 +319,45 @@ bool x11q_focused(X11q *x, uint32_t win)
 	return input_focus(x) == win && active_window(x) == win;
 }
 
+/* `w` itself or a window inside it, by its parents. */
+static bool within(X11q *x, xcb_window_t w, xcb_window_t win)
+{
+	for (int depth = 0; w != XCB_NONE && depth < 32; depth++) {
+		if (w == win)
+			return true;
+		if (w == x->root)
+			return false;
+		xcb_query_tree_reply_t *t =
+			xcb_query_tree_reply(x->c, xcb_query_tree(x->c, w), NULL);
+		if (!t)
+			return false;
+		w = t->parent;
+		free(t);
+	}
+	return false;
+}
+
+bool x11q_keys_to(X11q *x, uint32_t win)
+{
+	const xcb_window_t f = input_focus(x);
+	if (f == XCB_NONE)
+		return false;
+	if (f != XCB_INPUT_FOCUS_POINTER_ROOT)
+		return within(x, f, win);
+	/* PointerRoot: the key goes to the window under the pointer, which a
+	 * server with no manager starts with. */
+	xcb_query_pointer_reply_t *r = xcb_query_pointer_reply(
+		x->c, xcb_query_pointer(x->c, x->root), NULL);
+	if (!r)
+		return false;
+	const xcb_window_t under = r->child;
+	free(r);
+	/* The pointer's top-level window is the window itself, or the frame a
+	 * manager put round it. */
+	return under != XCB_NONE &&
+		   (within(x, under, win) || within(x, win, under));
+}
+
 bool x11q_focus(X11q *x, uint32_t win)
 {
 	xcb_client_message_event_t ev;

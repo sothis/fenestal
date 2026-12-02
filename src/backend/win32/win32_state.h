@@ -125,6 +125,12 @@ struct BackendState {
 
 	/* The system's cursors by FnlCursor, loaded on first use. */
 	HCURSOR cursors[FNL_CURSOR_WAIT + 1];
+	/* fnl_set_cursor_image()'s picture as a cursor of this window's own,
+	 * made from App::cursor_image when first shown (image_cursor()):
+	 * the App::cursor_image_gen it was made from, and the one Windows
+	 * would not make one from, which is not asked again. */
+	HCURSOR image_cursor;
+	uint32_t image_cursor_gen, image_failed_gen;
 
 	/* The pending grow-back-to-the-floor timer, or 0; see arm_size_floor(). */
 	UINT_PTR floor_timer;

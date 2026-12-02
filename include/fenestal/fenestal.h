@@ -2295,10 +2295,12 @@ FNL_API void fnl_set_cursor(FnlApp *app, FnlCursor shape); /* [any] */
  * `scale120` is how many of the image's pixels make a point, in 120ths as
  * fnl_scale120() is: 120 for an image drawn for 100%, 240 for one drawn at
  * twice the size for 200%; 0 is 120. On Wayland the compositor is told, and
- * the image is w * 120 / scale120 points wide at any scale, sharp where
- * scale120 is the output's. X11 has no scale for a cursor and shows the
- * image pixel for pixel, so there the caller passes the image it made for
- * fnl_scale120().
+ * on Cocoa AppKit, and the image is w * 120 / scale120 points wide at any
+ * scale, sharp where scale120 is the output's. X11, KMS and Win32 have no
+ * scale for a cursor and show the image pixel for pixel, so there the
+ * caller passes the image it made for fnl_scale120(). KMS's cursor plane
+ * is the driver's size, 64 pixels a side on some: a larger image is cropped
+ * to it around the hotspot, and the log says so once.
  *
  * NULL puts the shape back, and returns true. The image is state as the
  * shape is, and stays until the next call; the same image again is
@@ -2309,10 +2311,11 @@ FNL_API void fnl_set_cursor(FnlApp *app, FnlCursor shape); /* [any] */
  *
  * True when the image was taken and the backend shows images: Wayland with
  * wp_cursor_shape_v1 (which is what brings the shape back over the library's
- * own parts) and X11 with RENDER. Elsewhere -- Win32, Cocoa and KMS, and a
+ * own parts), X11 with RENDER, and Win32, Cocoa and KMS. Elsewhere -- a
  * Wayland or X11 server without those -- it returns false and the pointer
  * keeps fnl_set_cursor()'s shape, which a caller sets beside the image for
- * that reason. Known once the window is open. */
+ * that reason; so it does, with a line in the log, for an image the system
+ * would make no cursor of. Known once the window is open. */
 FNL_API bool fnl_set_cursor_image(FnlApp *app, const uint8_t *rgba, int w,
 								  int h, int hot_x, int hot_y,
 								  int scale120); /* [any] */

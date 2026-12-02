@@ -483,16 +483,198 @@ bool sh_run(const char *cmd, Str *out, int *status)
 	return true;
 }
 
-bool remote_gone(const char *host, long pid)
+/* The shared connections' sockets: the login's runtime directory, gone at
+ * logout and nobody else's. A path a shell or words() would cut, or one too
+ * long for a socket once ssh has added its temporary suffix, shares
+ * nothing: every connection is then its own, as it was. */
+static bool ssh_ctl_dir(char *out, size_t n)
+{
+	const char *run = getenv("XDG_RUNTIME_DIR");
+	if (!run || !*run)
+		return false;
+	const int len = snprintf(out, n, "%s/fenestal-ssh", run);
+	/* sun_path's 108, less %C's 40 hex, the slash and ssh's 17. */
+	if (len < 0 || (size_t)len >= n || len > 108 - 40 - 1 - 17)
+		return false;
+	for (const char *p = out; *p; p++)
+		if (!strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+					"0123456789/._-",
+					*p))
+			return false;
+	if (mkdir(out, S_IRWXU) != 0 && errno != EEXIST)
+		return false;
+	struct stat st;
+	return stat(out, &st) == 0 && S_ISDIR(st.st_mode) &&
+		   st.st_uid == getuid() && (st.st_mode & 077) == 0;
+}
+
+/* `argv` run with its standard streams on /dev/null, waited for up to
+ * `seconds` and killed after: its exit status, or -1. */
+static int ssh_quiet(char *const argv[], double seconds)
+{
+	const pid_t pid = fork();
+	if (pid < 0)
+		return -1;
+	if (pid == 0) {
+		const int nul = open("/dev/null", O_RDWR);
+		if (nul >= 0) {
+			dup2(nul, 0);
+			dup2(nul, 1);
+			dup2(nul, 2);
+			if (nul > 2)
+				close(nul);
+		}
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	const double end = now_s() + seconds;
+	int          st  = 0;
+	for (;;) {
+		const pid_t r = waitpid(pid, &st, WNOHANG);
+		if (r == pid)
+			break;
+		if (r < 0 && errno != EINTR)
+			return -1;
+		if (now_s() > end) {
+			kill(pid, SIGKILL);
+			waitpid(pid, &st, 0);
+			return -1;
+		}
+		sleep_s(0.02);
+	}
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* The bound on the connection itself: a connect that takes longer than
+ * ConnectTimeout, or a peer silent for ServerAliveInterval times
+ * ServerAliveCountMax (the SSH_BOUND_S a command gets), ends ssh with 255. */
+#define SSH_BOUND_WORDS                                                       \
+	"-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 "        \
+	"-o ServerAliveCountMax=4"
+
+/* Each machine's shared connection, as this process last saw it: asked
+ * again once it is half a minute old, since a machine that rebooted under
+ * a round has taken its master with it. */
+typedef struct {
+	char   dest[256];
+	double seen;
+} SshMaster;
+
+static void ssh_master_up(const char *dest, const char *path)
+{
+	static SshMaster masters[32];
+	static int       n;
+	SshMaster       *m = NULL;
+	for (int i = 0; i < n && !m; i++)
+		if (!strcmp(masters[i].dest, dest))
+			m = &masters[i];
+	if (!m) {
+		if (n == (int)(sizeof masters / sizeof masters[0]) ||
+			strlen(dest) >= sizeof masters[0].dest)
+			return;
+		m = &masters[n++];
+		snprintf(m->dest, sizeof m->dest, "%s", dest);
+		m->seen = -1e9;
+	}
+	if (now_s() - m->seen < 30.0)
+		return;
+	m->seen = now_s();
+	char ctl[256];
+	snprintf(ctl, sizeof ctl, "ControlPath=%s", path);
+	static char ssh_w[] = "ssh", o_w[] = "-o", big_o[] = "-O",
+				check_w[] = "check";
+	char        dw[256];
+	snprintf(dw, sizeof dw, "%s", dest);
+	char *check[] = { ssh_w, o_w, ctl, big_o, check_w, dw, NULL };
+	if (ssh_quiet(check, 5.0) == 0)
+		return;
+	/* Started by itself, its streams on /dev/null: the master ControlMaster
+	 * =auto would make of a round's first command keeps that command's
+	 * stderr, and a pipe read to its end would then wait out the persist.
+	 * -f returns once it is in; it is its own session from then, so a
+	 * Ctrl+C here does not end it, and ten idle minutes do. sshd serves
+	 * ten sessions a connection by default, and a round holds three
+	 * (the hands, the hold, the port's bridge) beside its commands. */
+	char line[512];
+	snprintf(line, sizeof line,
+			 "ssh -f -N -M -o ControlPersist=600 " SSH_BOUND_WORDS " -o %s",
+			 ctl);
+	char *argv[24];
+	const int k = words(line, argv, 20);
+	argv[k]     = dw;
+	argv[k + 1] = NULL;
+	(void)ssh_quiet(argv, 30.0);
+}
+
+const char *ssh_opts(const char *dest)
+{
+	static char shared[512];
+	static int  ready; /* 0 unasked, 1 sharing, -1 not */
+	if (!ready) {
+		char dir[200];
+		if (ssh_ctl_dir(dir, sizeof dir)) {
+			snprintf(shared, sizeof shared,
+					 SSH_BOUND_WORDS " -o ControlMaster=no "
+					 "-o ControlPath=%s/%%C",
+					 dir);
+			ready = 1;
+		} else {
+			ready = -1;
+		}
+	}
+	if (!dest || ready < 0)
+		return SSH_BOUND_WORDS;
+	/* ControlMaster=no: a command finds the master or connects alone,
+	 * and never becomes one. */
+	const char *path = strstr(shared, "ControlPath=") + 12;
+	ssh_master_up(dest, path);
+	return shared;
+}
+
+const char *ssh_bound(int seconds)
+{
+	/* coreutils' and FreeBSD's; a Mac has none, and its commands then go
+	 * unbounded with the connection's bounds alone rather than failing
+	 * with 127 for a missing program. */
+	static int have = -1;
+	if (have < 0) {
+		Str o  = { 0 };
+		int rc = -1;
+		have   = sh_run("command -v timeout >/dev/null 2>&1", &o, &rc) &&
+				 rc == 0;
+		str_free(&o);
+	}
+	static char buf[48];
+	if (!have || seconds <= 0)
+		return "";
+	snprintf(buf, sizeof buf, "timeout -k 5 %d ", seconds);
+	return buf;
+}
+
+int remote_alive(const char *host, long pid)
 {
 	Str  out = { 0 };
-	char cmd[512];
+	char cmd[1200];
 	int  status = -1;
-	snprintf(cmd, sizeof cmd, "ssh -o BatchMode=yes %.200s 'kill -0 %ld'", host,
-			 pid);
+	/* kill -0's own 1 is "no such process"; ssh's 255 and timeout's 124
+	 * are no answer, and a program is not taken for gone on one. */
+	snprintf(cmd, sizeof cmd, "%sssh -n %s %.200s 'kill -0 %ld' 2>/dev/null",
+			 ssh_bound(SSH_BOUND_S), ssh_opts(host), host, pid);
 	const bool ok = sh_run(cmd, &out, &status);
 	str_free(&out);
-	return ok && status != 0;
+	if (!ok || status < 0 || ssh_failed(status))
+		return -1;
+	return status == 0 ? 1 : 0;
+}
+
+bool ssh_failed(int status)
+{
+	return status == 255 || status == 124 || status == 137;
+}
+
+bool remote_gone(const char *host, long pid)
+{
+	return remote_alive(host, pid) == 0;
 }
 
 /* A port over a command's standard input and output: `ssh host
@@ -542,6 +724,30 @@ bool remote_gone(const char *host, long pid)
 	(void)host;
 	(void)pid;
 	return false;
+}
+
+int remote_alive(const char *host, long pid)
+{
+	(void)host;
+	(void)pid;
+	return -1;
+}
+
+const char *ssh_opts(const char *dest)
+{
+	(void)dest;
+	return "";
+}
+
+const char *ssh_bound(int seconds)
+{
+	(void)seconds;
+	return "";
+}
+
+bool ssh_failed(int status)
+{
+	return status == 255 || status == 124 || status == 137;
 }
 
 void port_spawn(Port *p, char *const argv[])
@@ -908,6 +1114,12 @@ long remote_start(const char *host, const char *dir,
 	/* ssh takes the whole remote command as one argument, so nothing of it
 	 * is a local shell's to mangle. */
 	dbg("start: %s", cmd.p);
+	/* A machine that answers nothing must not hold the round: ssh's own
+	 * bounds, and the wait below for a host that connects and then says
+	 * nothing. Made before the fork: the shared connection is started by
+	 * this process, which keeps the note that it is up. */
+	char opts[600];
+	snprintf(opts, sizeof opts, "ssh %s", ssh_opts(host));
 	int fds[2];
 	if (pipe(fds) != 0)
 		DIE("pipe: %s", strerror(errno));
@@ -918,16 +1130,11 @@ long remote_start(const char *host, const char *dir,
 		dup2(fds[1], 1);
 		close(fds[0]);
 		close(fds[1]);
-		/* execvp() takes writable pointers; the words are this file's
-		 * own arrays, not literals. */
-		static char ssh_w[] = "ssh", opt_w[] = "-o";
-		static char batch_w[] = "BatchMode=yes";
-		/* A machine that answers nothing must not hold the round: ssh's
-		 * own connect timeout, and the wait below for a host that connects
-		 * and then says nothing. */
-		static char conn_w[] = "ConnectTimeout=5";
-		char *args[] = { ssh_w, opt_w, batch_w, opt_w, conn_w, (char *)host,
-						 cmd.p, NULL };
+		char     *args[32];
+		const int k = words(opts, args, 28);
+		args[k]     = (char *)host;
+		args[k + 1] = cmd.p;
+		args[k + 2] = NULL;
 		execvp("ssh", args);
 		_exit(127);
 	}
@@ -974,26 +1181,37 @@ long remote_start(const char *host, const char *dir,
 
 /* The log fetched from the machine, whole, into the local one the sections
  * read: what the library said there is what this program would have read
- * here. */
+ * here. Written beside it and renamed over it once the copy is whole, so a
+ * reader between two fetches has the last one and never an empty file, and
+ * a fetch that failed leaves the last one standing. */
 void remote_log(const char *host, const char *remote, const char *local)
 {
-	char cmd[1024];
-	snprintf(cmd, sizeof cmd, "ssh -o BatchMode=yes %.120s 'cat %.300s'",
-			 host, remote);
+	char cmd[1600], part[1100];
+	snprintf(part, sizeof part, "%.1000s.part", local);
+	snprintf(cmd, sizeof cmd,
+			 "%sssh -n %s %.120s 'cat %.300s' 2>/dev/null",
+			 ssh_bound(SSH_BOUND_S), ssh_opts(host), host, remote);
 	FILE *f = popen(cmd, "r");
 	if (!f)
 		return;
-	FILE *out = fopen(local, "w");
+	FILE *out = fopen(part, "w");
 	if (!out) {
 		pclose(f);
 		return;
 	}
 	char buf[4096];
 	size_t n;
+	bool   ok = true;
 	while ((n = fread(buf, 1, sizeof buf, f)) > 0)
-		fwrite(buf, 1, n, out);
-	fclose(out);
-	pclose(f);
+		if (fwrite(buf, 1, n, out) != n)
+			ok = false;
+	if (fclose(out) != 0)
+		ok = false;
+	const int rc = pclose(f);
+	if (ok && rc != -1 && WIFEXITED(rc) && WEXITSTATUS(rc) == 0)
+		rename(part, local);
+	else
+		remove(part);
 }
 
 #else

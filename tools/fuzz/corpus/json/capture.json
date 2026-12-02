@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"capture","arguments":{"max_width":640,"region":{"x":0,"y":8,"w":320,"h":200}}}}

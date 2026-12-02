@@ -22,13 +22,19 @@ chooses no other.
 ## A benchmark run, brought home
 
 `build/linux/<variant>/bench [--variant v] [--backend x11|wayland]
-[--seconds 20] [--label name] [--out dir] [--] [--bench-<key>=<value> ...]`
-runs the testbed's benchmark mode with `--bench-emit`, so the record arrives
-on stderr between its two marker lines, and writes each record where
-`bench_report.c` reads them (the state directory's `bench/`, unless `--out` or
-`FNL_BENCH_OUT` names another). The program's log is
-`build/drive/bench-<backend>-<variant>.log`. One environment a run, with
-whatever `--bench-*` options are passed after `--`.
+[--env name] [--seconds 20] [--label name] [--out dir] [--schema path] [--]
+[--bench-<key>=<value> ...]` runs the testbed's benchmark mode with
+`--bench-emit`, so the record arrives on stderr between its two marker lines,
+and keeps each as `bench-sweep` does (`benchkeep.c`): checked against
+`tools/bench/schema.json` (`--schema` names it where the program is not in a
+tree), stamped with the commit, written where `bench_report.c` reads them (the
+state directory's `bench/`, unless `--out` or `FNL_BENCH_OUT` names another),
+and a line in the ledger under `--env`, the backend's name by default. A record
+that fails its check is not kept, nor is any where the program then exits
+non-zero; the program's own copies are in `build/drive/bench/`. The program's
+log is `build/drive/bench-<backend>-<variant>.log`. One environment a run, with
+up to 31 `--bench-*` options passed after `--`; a word too long for its place
+is refused, not cut.
 
 ## Pacing, read through the port
 
@@ -51,7 +57,7 @@ run in.
 the window's knobs (a resize, maximize and restore), the pointer and its
 capture, the frame read back, a move to another GPU, the log's cleanliness by
 the level the sink was handed, the forced faults in a Debug tree, a move to
-another output (not under Wayland, where the compositor places the window), a
+another output (under Wayland a fullscreen one's, the one a client can place), a
 second window through its own port, and the way out: no window server, no
 portal, no consent and no input taken from the desk.
 
@@ -130,11 +136,16 @@ the laptops and the Mac are `agent.c`'s. The port serves one client, so the
 stress round lets go of it before round connects.
 
 Its sections are the opening, the geometry, fullscreen, a drag by the titlebar
-and one by the corner, minimize, text entry, display modes, the clipboard, a
-picture in the overlay, the drawn pointer, the library's round and the
-leaving: the program asked to end, its exit status read where it can be, and
-its log read for a checker's or the layer's report. A window with no room
-around it is taken in by the port's size knob before its corner is dragged.
+and one by the corner (with eight resizes back to back, and the window's own
+pixels read for the black a frame that does not fill it leaves), the size
+floor, the grab ring's corner, minimize, a move to another monitor by the
+window server and by the output list, the wheel, text entry, display modes,
+the clipboard (a 640 KB paste among it), a picture in the overlay, the drawn
+pointer, the second window (F10, F12's three views, F10 again, its keys put
+in through the port), the library's round and the leaving: the program asked
+to end, its exit status read where it can be, and its log read for a checker's
+or the layer's report. A window with no room around it is taken in by the
+port's size knob before its corner is dragged.
 
 **One round rather than one per environment**, for the reason `pace_sweep.c`
 is one table: a file per environment asks mostly the same questions a
@@ -164,7 +175,9 @@ layer says nothing, and a round run without it would read as one run with it.
 What the layer says lands in the log, which the round's own check of warnings
 and the leaving's search for `VUID-` and `Validation Error` read. A laptop's
 program and this desk's are also handed the loader's own variables (`VK_*`);
-that the layer they name came up is checked only under `--validation on`.
+where those name the layer in a release round, stress asks whether the
+program has it loaded (`env_has_module()`: the agent's `module`, the maps
+elsewhere) and stops the round, a failure, where it has not.
 
 **A Linux environment names its backend.** The Linux tree, `linux`, has
 Wayland, X11 and KMS, so an environment is a tree and a backend --
@@ -279,12 +292,13 @@ desktop already granted is not asked twice. `--serve` holds one session open,
 prints `ready`, and reads `move <dx> <dy>`, `key <evdev> <0|1>`,
 `button <code> <0|1>` and `scroll <axis> <steps>` a line from stdin, answering
 `ok` or `err ...`: a round that aims the pointer makes many small moves, and a
-session per move would cost more than the input. `--record` is a ScreenCast
-session whose PipeWire stream GStreamer reads into a Matroska file, the
-descriptor taken over the bus after the `NEGOTIATE_UNIX_FD` a client must ask
-for. `screencast [--consent | --status | --record <s> <file>]`
-(`screencast.c`) is that recording on its own, with the grant and the token
-(`screencast-token.json`) `--record` uses.
+session per move would cost more than the input. `--record` runs
+`screencast --record` (`screencast.c`), the program beside it, in its place:
+a ScreenCast session whose PipeWire stream GStreamer reads into a Matroska
+file, the descriptor taken over the bus after the `NEGOTIATE_UNIX_FD` a client
+must ask for, and `gst-launch` started by fork and exec and ended by its pid.
+`screencast [--consent | --status | --record <s> <file>]` has the grant and the
+token (`screencast-token.json`) the recording uses.
 
 ## The hold
 
@@ -548,7 +562,12 @@ end and neither firewall has a rule for it; the staging's copies are
 connections of their own. The agent reaches the desktop through a scheduled
 task, `fenestal-agent`, registered once by the laptop's user to run only while
 they are logged on; the harness asks for it to be run and writes the one-line
-`agent.cmd` it runs, since the port is new each round. It needs, once: the
+`agent.cmd` it runs, since the port is new each round. A question goes as
+`#<n> <question>` and its answer comes back as `#<n> <answer>`, so an answer
+that came after the harness gave up on it is passed over and not taken for the
+next question's; the Mac's agent speaks the same lines. A program the agent
+started brings its exit code home down the relay that carries its stderr, and
+is ended at a round's end as its close button would end it. It needs, once: the
 OpenSSH server on the laptop and a key in it, that task, and a desktop that is
 logged in and not locked -- `tools/drive/native-windows.md` has each as a
 command. `FNL_DRIVE_NATIVE` names the machines as `~/.ssh/config` knows them,
@@ -599,11 +618,18 @@ none written gets one round on the device the library picks. A target on the
 command line is an environment and as much of `@machine:device` as narrows it.
 `FNL_GPU` in the environment is one device for one run, whatever is written.
 
-**A monitor is named for this desk alone.** `FNL_DRIVE_OUTPUT` names an output
+**A monitor is named for each machine.** `FNL_DRIVE_OUTPUT` names an output
 of this desktop, as `xrandr --listmonitors` does: an X11 window that opens on
 another is moved there, and it is the monitor a Wayland window's fullscreen is
-compared with. On another machine the window opens where its own window server
-puts it; `round --output` pins a round through the port.
+compared with. On another machine the round moves the window through the port
+(the library's own `fnl_request_output()`) to the output
+`FNL_DRIVE_BARE_OUTPUT` names on a bare machine, `FNL_DRIVE_NATIVE_OUTPUT` on a
+laptop or `FNL_DRIVE_MAC_OUTPUT` on a Mac, and waits for the state to name it;
+a window that will not go is a skipped environment. A value is an output for
+every machine, or `machine=OUTPUT` entries, comma between, since one machine's
+names are not another's (`thinkpad=eDP-1,schenker=HDMI-A-1`). Unset, the
+window opens where that window server puts it; `round --output` pins a round
+through the port the same way.
 
 **And on a Mac.** `macos-metal-native` and `macos-vulkan-native` are the one
 `macos` tree, told each of its two renderers, on schenker booted from its
@@ -696,6 +722,18 @@ is warped by the core protocol, which is exact where libinput accelerates a
 relative one, and the keys and buttons are uinput's, as below. Both reach that
 machine and nothing of this one. The console's layout is given to every
 keyboard there by an InputClass.
+
+Every ssh the harness makes there is bounded and shared (`ssh_opts()` in
+`mcp_client.c`): a connect gives up after ten seconds and a connection that
+stops answering after sixty, a command not done in sixty is ended (`timeout`;
+longer only where a script says its work is minutes), and the commands to one
+machine are sessions on one connection, a master started by itself the first
+time it is wanted and kept ten idle minutes, its socket in
+`$XDG_RUNTIME_DIR/fenestal-ssh`. ssh's own failure is not an answer: a
+program is not taken for gone on one, and the log fetched while a round reads
+it replaces the last copy only once it is whole. Keys go there only while the
+program answers on its port and, on X11 and weston, has the keyboard: once a
+KMS program is gone, a key would reach the console.
 
 The machines are `FNL_DRIVE_BARE`'s or the lines of
 `~/.local/state/fenestal/bare-hosts`, a name and the ssh destination

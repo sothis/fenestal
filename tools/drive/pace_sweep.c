@@ -261,17 +261,19 @@ static double drive_rate(const char *log)
 }
 
 /* Whether `why` is a run that started and then failed, as against a place
- * this desk cannot measure. */
+ * this desk cannot measure: this file's reasons, and env.c's for a program
+ * launched that did not come up. */
 static bool failed_after_start(const char *why)
 {
 	static const char *const STARTED[] = {
 		"exit ",          "no exit in ",     "no drive count in ",
 		"frame lines ",   "no window from ", "the program on ",
+		"the program exited ",
 	};
 	for (size_t i = 0; i < sizeof STARTED / sizeof STARTED[0]; i++)
 		if (!strncmp(why, STARTED[i], strlen(STARTED[i])))
 			return true;
-	return false;
+	return env_reason_failed(why);
 }
 
 /* ---- a cell ------------------------------------------------------------- */
@@ -836,8 +838,11 @@ int main(int argc, char **argv)
 		 * `:nouveau` column is that driver's, not the bare environment's. */
 		if (e->device && *e->device) {
 			str_addf(&ex, "%s\"asked\": \"%s\"", ex.n ? ", " : "", e->device);
+			/* The driver the GPU was on, as its name shows it, where it was
+			 * measured; the one asked for where it was not. */
+			const char *on = env_kernel_driver(c->device);
 			if (e->kind == EK_KMS_BARE)
-				str_addf(&ex, ", \"driver\": \"%s\"", e->device);
+				str_addf(&ex, ", \"driver\": \"%s\"", on ? on : e->device);
 		}
 		char place[160];
 		snprintf(place, sizeof place, "%s", c->place);

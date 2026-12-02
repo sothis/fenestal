@@ -47,7 +47,6 @@
 #define PORTAL_BUS "org.freedesktop.portal.Desktop"
 #define PORTAL_PATH "/org/freedesktop/portal/desktop"
 #define IF_RD "org.freedesktop.portal.RemoteDesktop"
-#define IF_SC "org.freedesktop.portal.ScreenCast"
 #define IF_SS "org.freedesktop.portal.Screenshot"
 #define IF_REQ "org.freedesktop.portal.Request"
 #define IF_SESSION "org.freedesktop.portal.Session"
@@ -766,237 +765,41 @@ static int do_consent(void)
 
 /* ---- a recording ---------------------------------------------------- */
 
-/* The ScreenCast portal and GStreamer reading its PipeWire stream into a
- * file. A session of its own with a
- * grant of its own (screencast-token.json beside the input's), every monitor
- * the dialog was given a stream of its own, and `--record` the first.
- *
- * The portal answers Start with `streams`: an array of (u a{sv}), each a node
- * id and its properties. OpenPipeWireRemote hands a descriptor back over the
- * bus (SCM_RIGHTS), and gst-launch reads the node from it. */
-struct stream {
-	uint32_t node;
-};
-
-/* The streams of a started session, from its Start results, into `out`:
- * the results' `streams` key is `a(ua{sv})`, each a node id and its
- * properties, of which only the id is wanted. */
-static int cast_streams(const Answer *a, struct stream *out, int max)
+/* --record is screencast's (tools/drive/screencast.c), the program built
+ * beside this one, run in this one's place: one copy of the ScreenCast
+ * session, its cursor fallback and the recording, which that program starts
+ * by fork and exec and stops by the pid it started. `seconds` is passed as
+ * it was given, number() having read it. */
+static int do_record(const char *seconds, const char *dest,
+					 const char *argv0)
 {
-	DCur c;
-	answer_cursor(&c, a);
-	/* The results dictionary, walked for "streams". */
-	DCur dict;
-	if (!dcur_array(&c, &dict))
-		return 0;
-	for (;;) {
-		char k[128], sig[32];
-		DCur v;
-		if (dict.p >= dict.end)
-			return 0;
-		if (!dcur_dict_entry(&dict, k, sizeof k, sig, sizeof sig, &v))
-			return 0;
-		if (!strcmp(k, "streams") && sig[0] == 'a') {
-			DCur arr;
-			if (!dcur_array(&v, &arr))
-				return 0;
-			int n = 0;
-			while (arr.p < arr.end && n < max) {
-				dcur_align(&arr, 8);
-				uint32_t node = 0, dl = 0;
-				if (!dcur_u32(&arr, &node) ||
-					!dcur_u32(&arr, &dl) ||
-					(size_t)(arr.end - arr.p) < dl)
-					break;
-				arr.p += dl;
-				out[n++].node = node;
-			}
-			return n;
+	char          self[1024];
+	const ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
+	if (sl > 0)
+		self[sl] = '\0';
+	else
+		snprintf(self, sizeof self, "%s", argv0);
+	char *slash = strrchr(self, '/');
+	char  path[1100];
+	if (slash) {
+		*slash = '\0';
+		snprintf(path, sizeof path, "%s/screencast", self);
+		if (access(path, X_OK) != 0) {
+			fprintf(stderr, "portal: no screencast beside this program "
+							"(%s) -- a tree without xcb builds none\n",
+					path);
+			return 1;
 		}
-		if (!dcur_skip_value(&v, sig))
-			return 0;
-		dict = v;
+	} else {
+		snprintf(path, sizeof path, "screencast");
 	}
-}
-
-static int do_record(double seconds, const char *dest)
-{
-	Dbus *b = dbus_open();
-	if (!b) {
-		fprintf(stderr, "portal: no session bus\n");
-		return 1;
-	}
-	char saved[256];
-	const bool have = token_load("screencast-token.json", saved, sizeof saved);
-	char sess[256] = "";
-	Answer a;
-	char tok[128];
-
-	/* CreateSession. */
-	token_make(tok, sizeof tok, "cnew");
-	DBuf call = { 0 };
-	const size_t at = dbuf_dict_open(&call);
-	char sess_tok[128];
-	token_make(sess_tok, sizeof sess_tok, "castsess");
-	dbuf_dict_entry(&call, "handle_token", 's', tok);
-	dbuf_dict_entry(&call, "session_handle_token", 's', sess_tok);
-	dbuf_dict_close(&call, at);
-	if (!request(b, &a, 20.0, tok, PORTAL_BUS, IF_SC, "CreateSession",
-				 "a{sv}", &call) ||
-		a.code != 0) {
-		dbus_msg_free(&a.msg);
-		dbuf_free(&call);
-		dbus_close(b);
-		fprintf(stderr, "portal: no ScreenCast session%s\n",
-				have ? "" : " -- `screencast --consent` takes the grant");
-		return 1;
-	}
-	dbuf_free(&call);
-	{
-		DCur c;
-		answer_cursor(&c, &a);
-		dcur_dict_find_str(&c, "session_handle", sess, sizeof sess);
-	}
-	dbus_msg_free(&a.msg);
-
-	/* SelectSources: every monitor, the cursor drawn in, a revoked grant. */
-	DBuf sc = { 0 };
-	dbuf_obj(&sc, sess);
-	size_t d = dbuf_dict_open(&sc);
-	const uint32_t source = 1, persist = 2;
-	uint32_t       cursor = 2;
-	dbuf_dict_entry(&sc, "types", 'u', &source);
-	dbuf_dict_entry(&sc, "multiple", 'b', &(int){ 1 });
-	dbuf_dict_entry(&sc, "cursor_mode", 'u', &cursor);
-	dbuf_dict_entry(&sc, "persist_mode", 'u', &persist);
-	if (have)
-		dbuf_dict_entry(&sc, "restore_token", 's', saved);
-	token_make(tok, sizeof tok, "csel");
-	dbuf_dict_entry(&sc, "handle_token", 's', tok);
-	dbuf_dict_close(&sc, d);
-	bool sel_ok = request(b, &a, 20.0, tok, PORTAL_BUS, IF_SC,
-						  "SelectSources", "oa{sv}", &sc);
-	bool retried = false;
-	if (sel_ok && a.code != 0 && strstr(a.error, "cursor mode")) {
-		/* An embedded cursor this portal does not offer: ask for no
-		 * cursor, which every version of it takes. */
-		dbus_msg_free(&a.msg);
-		dbuf_free(&sc);
-		retried = true;
-		cursor  = 1;
-		sc      = (DBuf){ 0 };
-		dbuf_obj(&sc, sess);
-		d = dbuf_dict_open(&sc);
-		dbuf_dict_entry(&sc, "types", 'u', &source);
-		dbuf_dict_entry(&sc, "multiple", 'b', &(int){ 1 });
-		dbuf_dict_entry(&sc, "cursor_mode", 'u', &cursor);
-		dbuf_dict_entry(&sc, "persist_mode", 'u', &persist);
-		if (have)
-			dbuf_dict_entry(&sc, "restore_token", 's', saved);
-		token_make(tok, sizeof tok, "csel");
-		dbuf_dict_entry(&sc, "handle_token", 's', tok);
-		dbuf_dict_close(&sc, d);
-		sel_ok = request(b, &a, 20.0, tok, PORTAL_BUS, IF_SC,
-						 "SelectSources", "oa{sv}", &sc);
-	}
-	if (!sel_ok || a.code != 0) {
-		dbus_msg_free(&a.msg);
-		dbuf_free(&sc);
-		dbus_close(b);
-		fprintf(stderr, "portal: SelectSources refused\n");
-		return 1;
-	}
-	dbuf_free(&sc);
-	dbus_msg_free(&a.msg);
-	if (retried)
-		fprintf(stderr, "portal: this portal refuses an embedded "
-						"cursor; the picture has none\n");
-
-	/* Start: the session, an empty parent window, then the options. */
-	DBuf st = { 0 };
-	dbuf_obj(&st, sess);
-	dbuf_str(&st, "");
-	d = dbuf_dict_open(&st);
-	token_make(tok, sizeof tok, "cstart");
-	dbuf_dict_entry(&st, "handle_token", 's', tok);
-	dbuf_dict_close(&st, d);
-	if (!request(b, &a, 30.0, tok, PORTAL_BUS, IF_SC, "Start", "osa{sv}",
-				 &st) ||
-		a.code != 0) {
-		dbus_msg_free(&a.msg);
-		dbuf_free(&st);
-		dbus_close(b);
-		fprintf(stderr, "portal: Start refused -- no recording\n");
-		return 1;
-	}
-	dbuf_free(&st);
-	{
-		DCur c;
-		answer_cursor(&c, &a);
-		char rt[256];
-		if (dcur_dict_find_str(&c, "restore_token", rt, sizeof rt))
-			token_save("screencast-token.json", rt);
-	}
-	struct stream streams[8];
-	const int      n = cast_streams(&a, streams, 8);
-	dbus_msg_free(&a.msg);
-	if (n == 0) {
-		dbus_call(b, PORTAL_BUS, sess, IF_SESSION, "Close", "");
-		dbus_close(b);
-		fprintf(stderr, "portal: the session started with no stream\n");
-		return 1;
-	}
-	printf("portal: %d stream(s): node %u\n", n, streams[0].node);
-
-	/* OpenPipeWireRemote: a descriptor back over the bus. */
-	DBuf op = { 0 };
-	dbuf_obj(&op, sess);
-	d = dbuf_dict_open(&op);
-	dbuf_dict_close(&op, d);
-	if (!dbus_call_with(b, PORTAL_BUS, PORTAL_PATH, IF_SC,
-						"OpenPipeWireRemote", "oa{sv}", &op)) {
-		dbuf_free(&op);
-		dbus_close(b);
-		fprintf(stderr, "portal: no PipeWire remote\n");
-		return 1;
-	}
-	dbuf_free(&op);
-	const int pwfd = dbus_take_fd(b);
-	if (pwfd < 0) {
-		dbus_close(b);
-		fprintf(stderr, "portal: OpenPipeWireRemote gave no descriptor\n");
-		return 1;
-	}
-
-	/* gst-launch reads the node from the descriptor into the file. The
-	 * descriptor reaches it by `%d`, inherited (gst-launch keeps it open
-	 * across exec). */
-	char cmd[2048];
-	snprintf(cmd, sizeof cmd,
-			 "gst-launch-1.0 -e -q pipewiresrc fd=%d path=%u "
-			 "do-timestamp=true always-copy=true ! videoconvert ! "
-			 "x264enc speed-preset=ultrafast tune=zerolatency qp-min=0 "
-			 "qp-max=8 ! matroskamux ! filesink location='%s'",
-			 pwfd, streams[0].node, dest);
-	snprintf(cmd + strlen(cmd), sizeof cmd - strlen(cmd),
-			 " >/dev/null 2>'%s.log' &", dest);
-	if (system(cmd) != 0) {
-		close(pwfd);
-		dbus_close(b);
-		fprintf(stderr, "portal: gst-launch would not start\n");
-		return 1;
-	}
-	close(pwfd);
-	/* For `seconds`, then a SIGINT so the muxer writes out (-e). */
-	char kill_cmd[256];
-	snprintf(kill_cmd, sizeof kill_cmd,
-			 "sleep %.1f; pkill -INT -f 'pipewiresrc fd=%d'", seconds, pwfd);
-	if (system(kill_cmd) != 0)
-		{ /* the recording may already have ended */ }
-	dbus_call(b, PORTAL_BUS, sess, IF_SESSION, "Close", "");
-	dbus_close(b);
-	printf("portal: recording at %s\n", dest);
-	return 0;
+	char *argv[] = { path, (char *)"--record", (char *)seconds,
+					 (char *)dest, NULL };
+	fflush(stdout);
+	execvp(path, argv);
+	fprintf(stderr, "portal: %s would not start: %s\n", path,
+			strerror(errno));
+	return 1;
 }
 
 /* The tokens this tool keeps, taken away: a desktop's grant ends with them,
@@ -1042,7 +845,7 @@ int main(int argc, char **argv)
 		double secs = 0.0;
 		if (!number(argv[2], &secs))
 			goto usage;
-		return do_record(secs, argv[3]);
+		return do_record(argv[2], argv[3], argv[0]);
 	}
 	double d[2];
 	if (argc > 3 && !strcmp(argv[1], "--move")) {

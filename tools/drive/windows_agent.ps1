@@ -1050,6 +1050,16 @@ public static class FnlAgent
             string line;
             try {
                 while ((line = rd.ReadLine()) != null) {
+                    // A question's number, `#<n> ` before it, goes back in
+                    // front of its answer: the harness gives up on a slow
+                    // one and asks the next, and the late answer must not
+                    // be taken for the next one's (agent.c's agent_say()).
+                    string tag = null;
+                    if (line.StartsWith("#")) {
+                        int sp = line.IndexOf(' ');
+                        tag = sp < 0 ? line : line.Substring(0, sp);
+                        line = sp < 0 ? "" : line.Substring(sp + 1);
+                    }
                     string[] a = line.Split(' ');
                     if (a[0] == "quit")
                         break;
@@ -1060,7 +1070,7 @@ public static class FnlAgent
                         reply = "err " + e.GetType().Name + ": " +
                             e.Message.Replace("\n", " ").Replace("\r", "");
                     }
-                    wr.WriteLine(reply);
+                    wr.WriteLine(tag == null ? reply : tag + " " + reply);
                 }
             } finally {
                 // A harness that went without saying so leaves no window

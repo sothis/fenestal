@@ -61,6 +61,7 @@ static const char *const SITES[] = {
 	"kms-no-keymap",        /* keymap_load: the files give no keymap */
 	"kms-no-cursor",        /* glyph_make: no buffer for the cursor plane */
 	"kms-cursor-legacy",    /* cursor_atomic_send: every commit refused */
+	"kms-no-cursor-image",  /* image_make: the shape instead */
 	"kms-no-display",       /* acquire_display: the copy path instead */
 	"kms-no-headless",      /* copy_surface: images of the renderer's own */
 	"kms-mode-refused",     /* a mode switched to will not show */
@@ -72,7 +73,9 @@ static const char *const SITES[] = {
 	"occluded",             /* the frame loop: the renderer says covered */
 	"win32-no-raw-thread",  /* win32_open: input stamped by the tick alone */
 	"win32-no-imm32",       /* imm_load: the system shows the composition */
+	"win32-no-cursor-image", /* image_cursor: the shape instead */
 	"d3d12-after-swapchain", /* create_device_objects: fails after it */
+	"cocoa-no-cursor-image", /* image_cursor: the shape instead */
 	"metal-after-layer",    /* create_device_objects: fails after it */
 };
 #define SITE_COUNT (sizeof SITES / sizeof SITES[0])

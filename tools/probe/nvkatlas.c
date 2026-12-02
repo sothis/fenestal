@@ -257,10 +257,27 @@ static void check_objects(void)
 	VkSubpassDescription sp = {
 		.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
 		.colorAttachmentCount = 1, .pColorAttachments = &ref };
+	/* check() copies the target out in the pass's own command buffer: the
+	 * implicit dependency to the outside reaches only BOTTOM_OF_PIPE with
+	 * no access, so without the second the copy may read texels the draw
+	 * has not written, and a mismatch would be ours, not the atlas's. The
+	 * first keeps the draw behind the last check's copy of the target. */
+	const VkSubpassDependency deps[2] = {
+		{ .srcSubpass = VK_SUBPASS_EXTERNAL, .dstSubpass = 0,
+		  .srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT,
+		  .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		  .srcAccessMask = 0,
+		  .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT },
+		{ .srcSubpass = 0, .dstSubpass = VK_SUBPASS_EXTERNAL,
+		  .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		  .dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT,
+		  .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+		  .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT },
+	};
 	VkRenderPassCreateInfo rpci = {
 		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
 		.attachmentCount = 1, .pAttachments = &att, .subpassCount = 1,
-		.pSubpasses = &sp };
+		.pSubpasses = &sp, .dependencyCount = 2, .pDependencies = deps };
 	CK(vkCreateRenderPass(dev, &rpci, NULL, &check_rp));
 	VkFramebufferCreateInfo fci = {
 		.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
@@ -375,6 +392,18 @@ static long check(void)
 	vkCmdCopyImageToBuffer(cb, target.img,
 						   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 						   readback.buf, 1, &copy);
+	/* The copy's writes made visible to the host's read below: the wait
+	 * idle alone makes them available on no stage of the host's. */
+	VkBufferMemoryBarrier to_host = {
+		.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+		.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+		.dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.buffer = readback.buf, .offset = 0, .size = VK_WHOLE_SIZE };
+	vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+						 VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &to_host,
+						 0, NULL);
 	submit_wait(cb);
 	const uint8_t *px = readback.map;
 	long bad = 0;

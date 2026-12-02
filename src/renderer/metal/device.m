@@ -342,6 +342,12 @@ static FnlResult create_device_objects(App *a)
 		snprintf(a->gpu_name, sizeof a->gpu_name, "%s", name);
 		fnl_mutex_unlock(&a->lock);
 		fnl_log(FNL_LOG_INFO, "GPU in use: %s (Metal)", name);
+		/* Metal's API validation (MTL_DEBUG_LAYER=1) hands out its own
+		 * device class, a wrapper of the driver's: said, since a layer
+		 * asked for by the environment that did not come up says so to
+		 * nobody, and a checker round on the Mac looks for this line. */
+		if ([NSStringFromClass([g->device class]) containsString:@"Debug"])
+			fnl_log(FNL_LOG_INFO, "Metal: API validation is on");
 
 		g->queue = [g->device newCommandQueue];
 		if (!g->queue)

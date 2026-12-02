@@ -46,8 +46,8 @@ struct Agent {
 	unsigned short port_a, port_r;
 	char  said[4096];
 	int   timeout_ms;
-	/* A question was given up on, and its answer may come yet. */
-	bool  owed;
+	/* The last question's number, which its answer carries back. */
+	unsigned seq;
 	bool  iso;
 	int   dpi; /* the Windows desktop's, as the agent greeted with it */
 	char  dir[300];
@@ -167,63 +167,135 @@ bool agent_ask(Agent *a, char *said, size_t n, const char *fmt, ...)
 	return ok;
 }
 
-/* `line`, `len` long with room for its end, sent and answered. */
-static bool agent_say(Agent *a, char *line, size_t len, char *said, size_t n)
+/* One answer line off the agent, whole whatever its length -- a clipboard
+ * comes back as one line of base64 -- into *got (malloc'd, NUL-terminated,
+ * no newline), within the agent's patience: 1, 0 where it said nothing by
+ * then, -1 where it hung up or no memory was left. */
+static int agent_line(Agent *a, char **got)
 {
+	struct pollfd pf  = { .fd = a->fd_out, .events = POLLIN };
+	size_t        cap = 4096, at = 0;
+	char         *buf = malloc(cap);
+	*got              = NULL;
+	if (!buf)
+		return -1;
+	for (;;) {
+		if (at == 0 && poll(&pf, 1, a->timeout_ms) <= 0) {
+			free(buf);
+			return 0;
+		}
+		if (at + 1 >= cap) {
+			char *more = realloc(buf, cap * 2);
+			if (!more) {
+				free(buf);
+				return -1;
+			}
+			buf  = more;
+			cap *= 2;
+		}
+		/* A byte at a time: what follows the newline is the next
+		 * answer's. */
+		const ssize_t r = read(a->fd_out, buf + at, 1);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0) {
+			free(buf);
+			return -1;
+		}
+		if (buf[at] == '\n')
+			break;
+		at++;
+	}
+	buf[at] = '\0';
+	*got    = buf;
+	return 1;
+}
+
+/* `line`, `len` long with room for its end, sent and answered: the answer
+ * whole, malloc'd, `ok` whether it began "ok"; NULL where none came. Each
+ * question goes out as `#<n> <question>` and its answer comes back as
+ * `#<n> <answer>`: an answer to one given up on, which may come at any time
+ * after, carries its own number and is passed over, where a protocol that
+ * numbered nothing took it for the next question's. An answer with no
+ * number is an agent from before the numbers, and taken as it was. The
+ * lines said on stderr are cut, since a clipboard's line is a megabyte. */
+static char *agent_say_whole(Agent *a, char *line, size_t len, bool *ok)
+{
+	*ok           = false;
 	line[len]     = '\n';
 	line[len + 1] = '\0';
-	/* The protocol numbers no line, so the answer to a question given up on
-	 * would be read as this one's: what has come by now is taken off first.
-	 * One later still is not told apart. */
-	if (a->owed) {
-		struct pollfd late = { .fd = a->fd_out, .events = POLLIN };
-		char          c;
-		while (poll(&late, 1, 0) > 0 && read(a->fd_out, &c, 1) == 1)
-			;
-		a->owed = false;
+	char tag[24];
+	const unsigned seq = ++a->seq;
+	const int      tn  = snprintf(tag, sizeof tag, "#%u ", seq);
+	size_t         off = 0;
+	while (off < (size_t)tn) {
+		const ssize_t w = write(a->fd, tag + off, (size_t)tn - off);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return NULL;
+		}
+		off += (size_t)w;
 	}
-	size_t off    = 0;
+	off = 0;
 	while (off < len + 1) {
 		const ssize_t w = write(a->fd, line + off, len + 1 - off);
 		if (w < 0) {
 			if (errno == EINTR)
 				continue;
-			return false;
+			return NULL;
 		}
 		off += (size_t)w;
 	}
-	struct pollfd pf = { .fd = a->fd_out, .events = POLLIN };
-	char          got[4096];
-	size_t        at = 0;
+	line[len] = '\0';
 	for (;;) {
-		if (at == 0 && poll(&pf, 1, a->timeout_ms) <= 0) {
-			fprintf(stderr, "agent: %s did not answer '%s'\n", a->host,
+		char     *got = NULL;
+		const int r   = agent_line(a, &got);
+		if (r == 0) {
+			fprintf(stderr, "agent: %s did not answer '%.200s'\n", a->host,
 					line);
-			a->owed = true;
-			return false;
+			return NULL;
 		}
-		if (at + 1 >= sizeof got)
-			return false;
-		const ssize_t r = read(a->fd_out, got + at, 1);
-		if (r < 0 && errno == EINTR)
+		if (r < 0) {
+			fprintf(stderr, "agent: %s hung up on '%.200s'\n", a->host,
+					line);
+			return NULL;
+		}
+		const char *ans = NULL;
+		if (got[0] != '#') {
+			ans = got;
+		} else {
+			char               *end = NULL;
+			const unsigned long k   = strtoul(got + 1, &end, 10);
+			if (end && *end == ' ' && k == seq)
+				ans = end + 1;
+			else if (end && *end == '\0' && k == seq)
+				ans = end;
+		}
+		if (!ans) {
+			/* A late answer to a question given up on. */
+			free(got);
 			continue;
-		if (r <= 0) {
-			fprintf(stderr, "agent: %s hung up on '%s'\n", a->host, line);
-			return false;
 		}
-		if (got[at] == '\n')
-			break;
-		at++;
+		memmove(got, ans, strlen(ans) + 1);
+		snprintf(a->said, sizeof a->said, "%s", got);
+		*ok = strncmp(got, "ok", 2) == 0;
+		if (!*ok)
+			fprintf(stderr, "agent: %s said '%.200s' to '%.200s'\n",
+					a->host, got, line);
+		return got;
 	}
-	got[at] = '\0';
-	snprintf(a->said, sizeof a->said, "%s", got);
-	if (said)
+}
+
+/* The same, the answer's head copied to `said` where one came. */
+static bool agent_say(Agent *a, char *line, size_t len, char *said, size_t n)
+{
+	bool  ok  = false;
+	char *got = agent_say_whole(a, line, len, &ok);
+	if (got && said)
 		snprintf(said, n, "%s", got);
-	if (strncmp(got, "ok", 2) != 0) {
-		fprintf(stderr, "agent: %s said '%s' to '%s'\n", a->host, got, line);
-		return false;
-	}
-	return true;
+	free(got);
+	return ok;
 }
 
 bool agent_ssh(Agent *a, const char *cmd, Str *out, int *rc)
@@ -235,7 +307,10 @@ bool agent_ssh(Agent *a, const char *cmd, Str *out, int *rc)
 		return false;
 	shell_quote(q, qn, cmd);
 	Str run = { 0 };
-	str_addf(&run, "ssh -o BatchMode=yes -S '%.500s' %.200s ", a->ctl, a->host);
+	/* Bounded as every ssh of the harness's is (ssh_opts()): a command
+	 * that hangs on the laptop must not hold the round. */
+	str_addf(&run, "%sssh -n -o BatchMode=yes -S '%.500s' %.200s ",
+			 ssh_bound(SSH_BOUND_S), a->ctl, a->host);
 	str_adds(&run, q);
 	free(q);
 	const bool ok = sh_run(run.p, out, rc);
@@ -251,11 +326,11 @@ static Agent *agent_windows_conn(const char *host, const char *script,
  * and there every cmd.exe line is a shell's syntax error. */
 static bool laptop_in_windows(const char *host, char *why, size_t n)
 {
-	char q[500], cmd[700];
+	char q[500], cmd[900];
 	shell_quote(q, sizeof q, host);
 	snprintf(cmd, sizeof cmd,
-			 "ssh -n -o BatchMode=yes -o ConnectTimeout=5 %s ver 2>/dev/null",
-			 q);
+			 "%sssh -n %s %s ver 2>/dev/null", ssh_bound(SSH_BOUND_S),
+			 ssh_opts(NULL), q);
 	Str        o  = { 0 };
 	int        rc = -1;
 	const bool up = sh_run(cmd, &o, &rc) && rc == 0 && o.p &&
@@ -265,9 +340,8 @@ static bool laptop_in_windows(const char *host, char *why, size_t n)
 		return true;
 	char other[64] = "";
 	snprintf(cmd, sizeof cmd,
-			 "ssh -n -o BatchMode=yes -o ConnectTimeout=5 %s uname -s "
-			 "2>/dev/null",
-			 q);
+			 "%sssh -n %s %s uname -s 2>/dev/null",
+			 ssh_bound(SSH_BOUND_S), ssh_opts(NULL), q);
 	Str u = { 0 };
 	if (sh_run(cmd, &u, &rc) && rc == 0 && u.p) {
 		size_t l = strlen(u.p);
@@ -576,6 +650,91 @@ static Agent *agent_windows_conn(const char *host, const char *script,
 	return a;
 }
 
+static void relay_write(int fd, const char *p, size_t n)
+{
+	while (n) {
+		const ssize_t w = write(fd, p, n);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return;
+		}
+		p += w;
+		n -= (size_t)w;
+	}
+}
+
+/* The relay's whole life, in its own process: the agent's dial taken on
+ * `listen_fd` and answered, the program's bytes to `to_fd` up to the 0x1e
+ * the agent puts after them, and the `exit <code>` line after that read.
+ * What the relay is to exit with: the code's low byte, 1 for a code whose
+ * low byte is 0 (an NTSTATUS), and 125 where no code came. `tell` says so
+ * in `to_fd` too, where that is a reader's and not the program's log. */
+static int relay_serve(int listen_fd, int to_fd, bool tell)
+{
+	struct pollfd rp = { .fd = listen_fd, .events = POLLIN };
+	const int     fd =
+		poll(&rp, 1, 30000) > 0 ? accept(listen_fd, NULL, NULL) : -1;
+	const char ack = 6;
+	if (fd < 0 || write(fd, &ack, 1) != 1)
+		return 125;
+	char buf[4096];
+	bool ended = false;
+	Str  tail  = { 0 };
+	for (;;) {
+		const ssize_t got = read(fd, buf, sizeof buf);
+		if (got <= 0)
+			break;
+		if (ended) {
+			str_add(&tail, buf, (size_t)got);
+			continue;
+		}
+		const char *end = memchr(buf, 0x1e, (size_t)got);
+		if (!end) {
+			relay_write(to_fd, buf, (size_t)got);
+			continue;
+		}
+		const size_t before = (size_t)(end - buf);
+		if (before)
+			relay_write(to_fd, buf, before);
+		ended = true;
+		str_add(&tail, end + 1, (size_t)got - before - 1);
+	}
+	close(fd);
+	char *w[4];
+	int   nw = 0;
+	if (tail.n) {
+		char *p = tail.p;
+		while (*p && nw < 4) {
+			while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+				p++;
+			if (!*p)
+				break;
+			w[nw++] = p;
+			while (*p && *p != ' ' && *p != '\t' && *p != '\n' &&
+				   *p != '\r')
+				p++;
+			if (*p)
+				*p++ = '\0';
+		}
+	}
+	if (nw != 2 || strcmp(w[0], "exit")) {
+		static const char said[] =
+			"the program's output stopped without its exit code\n";
+		if (tell)
+			relay_write(to_fd, said, sizeof said - 1);
+		return 125;
+	}
+	const long code = strtol(w[1], NULL, 10);
+	if (code && tell) {
+		char said[80];
+		snprintf(said, sizeof said, "the program left with 0x%08lX\n",
+				 (unsigned long)code & 0xFFFFFFFFul);
+		relay_write(to_fd, said, strlen(said));
+	}
+	return (int)(code & 0xff) ? (int)(code & 0xff) : (code ? 1 : 0);
+}
+
 bool agent_run(Agent *a, const char *exe, const char *args,
 			   const char *const env[], int nenv, char *cmd, size_t cmdn,
 			   ProcId *relay, const char *log_path, long *pid)
@@ -593,28 +752,18 @@ bool agent_run(Agent *a, const char *exe, const char *args,
 	}
 	/* The program's stderr comes down the second port, and the agent's own
 	 * start is what dials it: the relay listens before `run` is asked. */
+	/* The relay's exit status is the program's, as agent_run_all()'s is:
+	 * the log is the program's stderr alone, and the code after it is
+	 * read off and not written there. */
 	*relay = fork();
 	if (*relay == 0) {
-		struct pollfd rp = { .fd = a->listen_r, .events = POLLIN };
-		const int     fd = poll(&rp, 1, 30000) > 0
-							   ? accept(a->listen_r, NULL, NULL)
-							   : -1;
-		const char ack = 6;
-		if (fd < 0 || write(fd, &ack, 1) != 1)
-			_exit(1);
-		FILE *out = fopen(log_path, "w");
-		if (!out)
-			_exit(1);
-		char buf[4096];
-		for (;;) {
-			const ssize_t got = read(fd, buf, sizeof buf);
-			if (got <= 0)
-				break;
-			fwrite(buf, 1, (size_t)got, out);
-			fflush(out);
-		}
-		fclose(out);
-		_exit(0);
+		const int out =
+			open(log_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+		if (out < 0)
+			_exit(125);
+		const int code = relay_serve(a->listen_r, out, false);
+		close(out);
+		_exit(code);
 	}
 	close(a->listen_r);
 	a->listen_r = -1;
@@ -738,20 +887,6 @@ bool agent_install(Agent *a, const char *local, char *there, size_t n)
 	return true;
 }
 
-static void relay_write(int fd, const char *p, size_t n)
-{
-	while (n) {
-		const ssize_t w = write(fd, p, n);
-		if (w < 0) {
-			if (errno == EINTR)
-				continue;
-			return;
-		}
-		p += w;
-		n -= (size_t)w;
-	}
-}
-
 bool agent_run_all(Agent *a, const char *exe, const char *args,
 				   const char *const env[], int nenv, ProcId *relay,
 				   long *pid, int to_fd)
@@ -769,72 +904,8 @@ bool agent_run_all(Agent *a, const char *exe, const char *args,
 		b64_str(&call, env[i]);
 	}
 	*relay = fork();
-	if (*relay == 0) {
-		struct pollfd rp = { .fd = a->listen_r, .events = POLLIN };
-		const int     fd = poll(&rp, 1, 30000) > 0
-							   ? accept(a->listen_r, NULL, NULL)
-							   : -1;
-		const char ack = 6;
-		if (fd < 0 || write(fd, &ack, 1) != 1)
-			_exit(125);
-		/* The bytes up to an 0x1e are the program's, and the line after it
-		 * is its exit code. */
-		char  buf[4096];
-		bool  ended = false;
-		Str   tail  = { 0 };
-		for (;;) {
-			const ssize_t got = read(fd, buf, sizeof buf);
-			if (got <= 0)
-				break;
-			if (ended) {
-				str_add(&tail, buf, (size_t)got);
-				continue;
-			}
-			const char *end = memchr(buf, 0x1e, (size_t)got);
-			if (!end) {
-				relay_write(to_fd, buf, (size_t)got);
-				continue;
-			}
-			const size_t before = (size_t)(end - buf);
-			if (before)
-				relay_write(to_fd, buf, before);
-			ended = true;
-			str_add(&tail, end + 1, (size_t)got - before - 1);
-		}
-		close(fd);
-		char *w[4];
-		int   nw = 0;
-		if (tail.n) {
-			char *p = tail.p;
-			while (*p && nw < 4) {
-				while (*p == ' ' || *p == '\t' || *p == '\n' ||
-					   *p == '\r')
-					p++;
-				if (!*p)
-					break;
-				w[nw++] = p;
-				while (*p && *p != ' ' && *p != '\t' && *p != '\n' &&
-					   *p != '\r')
-					p++;
-				if (*p)
-					*p++ = '\0';
-			}
-		}
-		if (nw != 2 || strcmp(w[0], "exit")) {
-			static const char said[] =
-				"the program's output stopped without its exit code\n";
-			relay_write(to_fd, said, sizeof said - 1);
-			_exit(125);
-		}
-		const long code = strtol(w[1], NULL, 10);
-		if (code) {
-			char said[80];
-			snprintf(said, sizeof said, "the program left with "
-					 "0x%08lX\n", (unsigned long)code & 0xFFFFFFFFul);
-			relay_write(to_fd, said, strlen(said));
-		}
-		_exit((int)(code & 0xff) ? (int)(code & 0xff) : (code ? 1 : 0));
-	}
+	if (*relay == 0)
+		_exit(relay_serve(a->listen_r, to_fd, true));
 	close(a->listen_r);
 	a->listen_r = -1;
 	nap(0.1);
@@ -1311,8 +1382,7 @@ static bool laptop_script(const char *host, const char *script)
 	int        rc  = -1;
 	bool       ok  = ps_command(script, &ps);
 	if (ok) {
-		str_adds(&run, "ssh -n -o BatchMode=yes -o ConnectTimeout=5 "
-					   "-o ServerAliveInterval=15 ");
+		str_addf(&run, "ssh -n %s ", ssh_opts(NULL));
 		str_adds(&run, q);
 		/* Its alphabet is base64's: nothing for a shell to read. */
 		str_adds(&run, " '");
@@ -1488,10 +1558,32 @@ static bool native_listed(const char *name, char *devs, size_t n)
 	return true;
 }
 
+/* A Mac's, as a laptop's and a bare machine's are said: the system and its
+ * build, the processor, the GPUs and the displays with their modes, the
+ * power source and the uptime. system_profiler is a second or two, once an
+ * environment. */
+static const char MAC_FACTS[] =
+	"echo \"$(sw_vers -productName) $(sw_vers -productVersion) "
+	"($(sw_vers -buildVersion)), kernel $(uname -r)\"\n"
+	"sysctl -n machdep.cpu.brand_string\n"
+	"system_profiler SPDisplaysDataType 2>/dev/null | sed -n "
+	"-e 's/^ *Chipset Model: //p' "
+	"-e 's/^ *Resolution: /display: /p'\n"
+	"pmset -g batt 2>/dev/null | sed -n \"s/^Now drawing from '\\(.*\\)'/"
+	"on \\1/p\"\n"
+	"echo \"up since $(sysctl -n kern.boottime | sed 's/.*} //')\"\n";
+
 void agent_facts(Agent *a)
 {
-	if (!a->windows)
+	if (!a->windows) {
+		Str o  = { 0 };
+		int rc = -1;
+		if (agent_ssh(a, MAC_FACTS, &o, &rc))
+			print_lines(&o);
+		fflush(stdout);
+		str_free(&o);
 		return;
+	}
 	Str ps = { 0 }, o = { 0 };
 	int rc = -1;
 	/* A round is not lost for want of them: what answered is said. */
@@ -1514,7 +1606,7 @@ bool laptop_is(const char *name, bool bare)
 
 bool laptop_setup(const char *name, bool setup)
 {
-	char q[500], cmd[700], why[700];
+	char q[500], cmd[900], why[700];
 	shell_quote(q, sizeof q, name);
 	if (!laptop_in_windows(name, why, sizeof why)) {
 		fprintf(stderr,
@@ -1524,9 +1616,8 @@ bool laptop_setup(const char *name, bool setup)
 		return false;
 	}
 	snprintf(cmd, sizeof cmd,
-			 "ssh -n -o BatchMode=yes -o ConnectTimeout=5 %s whoami "
-			 "2>/dev/null",
-			 q);
+			 "%sssh -n %s %s whoami 2>/dev/null",
+			 ssh_bound(SSH_BOUND_S), ssh_opts(NULL), q);
 	Str o  = { 0 };
 	int rc = -1;
 	(void)sh_run(cmd, &o, &rc);
@@ -1793,23 +1884,38 @@ static size_t b64_dec(const char *s, unsigned char *out, size_t max)
 	return got;
 }
 
+/* Whole both ways, whatever the length: a round pastes 640 KB, and both
+ * agents read a line of any length. */
 bool agent_clip_put(Agent *a, const char *text)
 {
-	char b[1600];
-	b64_line(text, b, sizeof b);
-	return agent_ask(a, NULL, 0, "clipput %s", b);
+	Str line = { 0 };
+	str_adds(&line, "clipput ");
+	b64_str(&line, text);
+	if (!line.p)
+		return false;
+	const bool ok = agent_ask(a, NULL, 0, "%s", line.p);
+	str_free(&line);
+	return ok;
 }
 
 char *agent_clip_get(Agent *a)
 {
-	char said[4096];
-	if (!agent_ask(a, said, sizeof said, "clipget"))
+	char line[] = "clipget\n";
+	bool ok     = false;
+	char *said  = agent_say_whole(a, line, sizeof line - 2, &ok);
+	if (!said || !ok) {
+		free(said);
 		return NULL;
-	unsigned char *raw = malloc(strlen(said) + 1);
-	if (!raw)
+	}
+	const size_t   n   = strlen(said);
+	unsigned char *raw = n >= 3 ? malloc(n + 1) : NULL;
+	if (!raw) {
+		free(said);
 		return NULL;
-	const size_t got = b64_dec(said + 3, raw, strlen(said) + 1);
+	}
+	const size_t got = b64_dec(said + 3, raw, n + 1);
 	raw[got]         = '\0';
+	free(said);
 	return (char *)raw;
 }
 

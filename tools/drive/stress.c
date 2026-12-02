@@ -31,6 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "bare.h"
 #include "env.h"
 #include "harness.h"
 #include "ledger.h"
@@ -73,15 +74,16 @@ static void on_signal(int sig)
 /* The first line of a program's log that is a checker's report or the
  * validation layer's, or NULL: what `log is clean` failed on. TSan's race
  * is a WARNING and UBSan's a runtime error, and neither changes the exit
- * status by itself. The table LeakSanitizer prints of the suppressions it
- * used names no sanitizer and is no report. */
+ * status by itself, nor does Metal's API validation's `failed assertion`
+ * where it is told to log. The table LeakSanitizer prints of the
+ * suppressions it used names no sanitizer and is no report. */
 static const char *log_complaint(const char *log)
 {
 	static const char *const REPORTS[] = {
 		"ERROR: AddressSanitizer", "WARNING: ThreadSanitizer",
 		"runtime error:",          "assertion failed",
 		"LeakSanitizer",           "VUID-",
-		"Validation Error",
+		"Validation Error",        "failed assertion",
 	};
 	const char *first = NULL;
 	for (size_t i = 0; i < sizeof REPORTS / sizeof REPORTS[0]; i++) {
@@ -474,6 +476,50 @@ static bool drag_root(Env *e, double x0, double y0, int tx, int ty, int steps,
 	return true;
 }
 
+/* The bottom-right corner carried by `d` on both axes and let go: a bare
+ * server's pointer warped to the root point, a compositor's carried. */
+static void corner_by(Env *e, bool warped, int d)
+{
+	State s = st_of(e);
+	if (warped) {
+		int      x = 0, y = 0;
+		unsigned w = 0, h = 0;
+		if (env_rect(e, &x, &y, &w, &h))
+			(void)drag_root(e, s.window_w - 3, s.window_h - 3,
+							x + (int)w - 3 + d, y + (int)h - 3 + d, 6, NULL,
+							NULL);
+	} else {
+		(void)drag_at(e, s.window_w - 3, s.window_h - 3, s.window_w - 3 + d,
+					  s.window_h - 3 + d, 6, NULL, NULL);
+	}
+}
+
+/* Eight resizes back to back -- a swapchain rebuilt per configure is what
+ * that stresses -- and then the window's own pixels: "alive" is also true of
+ * a window showing a frame from three sizes ago, which leaves the rest of the
+ * window black. The window's own pixels are the X server's to give. */
+static void resize_fill(Env *e, bool warped)
+{
+	if (!env_has(e, CAP_READ_PIXELS))
+		return;
+	for (int i = 0; i < 8; i++) {
+		corner_by(e, warped, i % 2 ? -40 : 40);
+		env_quiet(e, 0.15, 1.0);
+	}
+	env_quiet(e, PAUSE, 2.0 * patience());
+	check("alive after eight resizes", env_alive(e), "");
+	const State  s   = st_of(e);
+	const double g   = s.scale120 / 120.0;
+	const double blk = env_black_pct(e, (int)(BAR_H * g) + 2);
+	char         info[64];
+	snprintf(info, sizeof info, "%.0f%% black", blk);
+	if (blk < 0.0)
+		na("the frame fills the window after a resize",
+		   "the window's pixels could not be read");
+	else
+		check("the frame fills the window after a resize", blk < 40.0, info);
+}
+
 static void section_drag(Env *e)
 {
 	if (!env_has(e, CAP_SERVER_RECT))
@@ -614,11 +660,130 @@ static void section_drag(Env *e)
 		check("and back from it",
 			  abs((int)w4 - (int)ww) <= 20 && abs((int)h4 - (int)hh) <= 20,
 			  "size");
+		resize_fill(e, warped);
 		if (took) {
 			set_size(e, ow, oh);
 			env_rect_still(e, NULL, NULL, &ww, &hh);
 		}
 	}
+}
+
+/* The window's size once it has stopped changing: half a second the same, or
+ * five seconds (stretched) gone. */
+static State size_quiet(Env *e)
+{
+	State        s     = st_of(e);
+	const double end   = mono() + 5.0 * patience();
+	double       since = mono();
+	while (mono() < end && mono() - since < 0.5) {
+		nap(0.1);
+		const State t = st_of(e);
+		if (!near1(t.window_w, s.window_w) || !near1(t.window_h, s.window_h))
+			since = mono();
+		s = t;
+	}
+	return s;
+}
+
+/* ---- the size floor ------------------------------------------------------ */
+
+/* A size asked below the floor stops at it, and so does a hand that carries
+ * the corner past it: the floor is the controls' run, which the library
+ * keeps whole (DECO_MIN_W and the run beside it), and it is read here from
+ * the first answer rather than kept as a figure the run's width changes. A
+ * bare X server's drag moves in a step of its own (x11.c's
+ * MANUAL_WIDTH_STEP), which is the drag's tolerance everywhere. */
+static void section_floor(Env *e)
+{
+	if (!env_has(e, CAP_RESIZABLE))
+		return;
+	section("the size floor");
+	const State  s0 = size_quiet(e);
+	const double ow = s0.window_w, oh = s0.window_h;
+	ask(env_port(e), "window", "{\"size\":{\"w\":200,\"h\":100}}");
+	const State  f  = size_quiet(e);
+	const double fw = f.window_w, fh = f.window_h;
+	char         info[96];
+	snprintf(info, sizeof info, "asked 200x100, got %.0fx%.0f", fw, fh);
+	check("a size asked below the floor stops at it",
+		  fw > 200.0 && fh > 100.0 && fw <= ow + 1.5, info);
+	set_size(e, ow, oh);
+	if (!env_has(e, CAP_EDGE_RESIZE) || !env_has(e, CAP_SERVER_RECT))
+		return;
+	/* The corner carried to the window's own left edge, inside the window,
+	 * so that no screen has to have room for it. */
+	State        s  = st_of(e);
+	const double g  = s.scale120 / 120.0;
+	const bool   warped = e->remote && e->x11 != NULL;
+	int          x = 0, y = 0;
+	unsigned     w = 0, h = 0;
+	if (!env_rect(e, &x, &y, &w, &h)) {
+		check("a hand stops at the floor", false, "no rect");
+		return;
+	}
+	/* A compositor's carry is in its own units, which need not be points:
+	 * carried past the left edge, as far again, the floor is met whatever
+	 * they are. */
+	if (warped)
+		(void)drag_root(e, s.window_w - 3, s.window_h - 3,
+						x + (int)(40 * g), y + (int)h - 3, 20, NULL, NULL);
+	else
+		(void)drag_at(e, s.window_w - 3, s.window_h - 3, -s.window_w / 2,
+					  s.window_h - 3, 20, NULL, NULL);
+	const State least = size_quiet(e);
+	snprintf(info, sizeof info, "%.0f wide, the floor %.0f", least.window_w,
+			 fw);
+	check("a hand stops at the floor",
+		  fabs(least.window_w - fw) <= 16.0 / g + 2.0, info);
+	set_size(e, ow, oh);
+	s = st_of(e);
+	snprintf(info, sizeof info, "%.0fx%.0f, was %.0fx%.0f", s.window_w,
+			 s.window_h, ow, oh);
+	check("and the size comes back from it",
+		  near1(s.window_w, ow) && near1(s.window_h, oh), info);
+}
+
+/* ---- the grab ring ------------------------------------------------------- */
+
+/* The transparent margin outside the window, which is the Wayland backend's
+ * resize edge (deco_margin()): a point in it is past the window's size in
+ * window points. The corner held there and carried out, then back by what
+ * it grew. The hand moves in window points (env_drag()). */
+static void section_ring(Env *e)
+{
+	if (!env_has(e, CAP_GRAB_RING) || !env_has(e, CAP_RESIZABLE))
+		return;
+	section("the grab ring");
+	const State  s0 = size_quiet(e);
+	const double g  = s0.scale120 / 120.0;
+	const double in = s0.margin / g / 2.0;
+	if (in < 1.0) {
+		na("the corner of the grab ring resizes", "no ring around the window");
+		return;
+	}
+	const double x0 = s0.window_w + in, y0 = s0.window_h + in;
+	if (!env_drag(e, x0, y0, x0 + 120, y0 + 90, 12)) {
+		check("the corner of the grab ring resizes", false, "no hand");
+		return;
+	}
+	const State  s1 = size_quiet(e);
+	const double gx = s1.window_w - s0.window_w;
+	const double gy = s1.window_h - s0.window_h;
+	char         info[96];
+	snprintf(info, sizeof info, "grew %+.0f,%+.0f for 120,90", gx, gy);
+	check("the corner of the grab ring resizes", gx > 60.0 && gy > 40.0,
+		  info);
+	const double x1 = s1.window_w + in, y1 = s1.window_h + in;
+	(void)env_drag(e, x1, y1, x1 - gx, y1 - gy, 12);
+	const State s2 = size_quiet(e);
+	snprintf(info, sizeof info, "%.0fx%.0f, was %.0fx%.0f", s2.window_w,
+			 s2.window_h, s0.window_w, s0.window_h);
+	check("and back from it",
+		  fabs(s2.window_w - s0.window_w) <= 20.0 &&
+			  fabs(s2.window_h - s0.window_h) <= 20.0,
+		  info);
+	/* Whatever the hand left, the size the sections after expect. */
+	set_size(e, s0.window_w, s0.window_h);
 }
 
 /* ---- minimize, and the way back ------------------------------------------ */
@@ -1648,23 +1813,23 @@ static long log_len(Env *e)
 	return n;
 }
 
-/* The state's output name, by its whole first word: so DP-1 is not eDP-1 or
- * DP-10. */
+/* Whether an output the library names is `name`: the whole of it, or its
+ * leading words, so DP-1 is not eDP-1 or DP-10. Wayland names an output by
+ * its description ("DP-1 (iiyama ...)"), which begins with the connector a
+ * monitor list gives, and the Mac by AppKit's name, spaces and all. */
+static bool name_is(const char *said, size_t n, const char *name)
+{
+	const size_t k = strlen(name);
+	return k && n >= k && !strncmp(said, name, k) &&
+		   (n == k || said[k] == ' ');
+}
+
 static bool output_named(Env *e, const char *name)
 {
 	const char *t = mcp_call(env_port(e), "state", "{}");
 	Str         v = { 0 };
-	bool        ok = false;
-	if (t && json_str_at(t, "output", &v) && v.p) {
-		char word[64];
-		size_t k = 0;
-		while (k < sizeof word - 1 && v.p[k] && v.p[k] != ' ') {
-			word[k] = v.p[k];
-			k++;
-		}
-		word[k] = '\0';
-		ok      = !strcmp(word, name);
-	}
+	const bool  ok = t && json_str_at(t, "output", &v) && v.p &&
+					name_is(v.p, strlen(v.p), name);
 	str_free(&v);
 	return ok;
 }
@@ -1692,7 +1857,7 @@ static bool output_event_named(Env *e, long mark, const char *name)
 				size_t n = (size_t)(stop - pt);
 				while (n && pt[n - 1] == ' ')
 					n--;
-				if (n == strlen(name) && !strncmp(pt, name, n))
+				if (name_is(pt, n, name))
 					return true;
 			}
 		}
@@ -2020,6 +2185,342 @@ static void section_modes(Env *e)
 		   "nothing here can unplug one");
 }
 
+/* ---- another monitor ----------------------------------------------------- */
+
+/* Until the library names `name` as the window's output, or `seconds`
+ * (stretched) have passed. */
+static bool on_output_within(Env *e, const char *name, double seconds)
+{
+	const double end = mono() + seconds * patience();
+	while (mono() < end) {
+		env_events(e, 100, NULL);
+		if (output_named(e, name))
+			return true;
+	}
+	return output_named(e, name);
+}
+
+/* The output list's rows tried in turn until the window is on another than
+ * `home` (`away`) or on `home` again: the rows are the backend's order, which
+ * nothing tells the round. False where no row took it there. */
+static bool pick_output(Env *e, int rows, const char *home, bool away)
+{
+	for (int row = 0; row < rows; row++) {
+		if (pick_row(e, "output", row) < 0)
+			return false;
+		const double end = mono() + 4.0 * patience();
+		while (mono() < end) {
+			env_events(e, 100, NULL);
+			if (output_named(e, home) != away)
+				return true;
+		}
+		nap(0.6); /* the window's own row shut the list: not a double-click */
+	}
+	return false;
+}
+
+/* The window taken to the other monitor by the window server and back: what
+ * has to follow it is the output the library names and its size, the pair a
+ * caller filters its size list against. Then, where the backend places a
+ * window from the API, the titlebar's output list does the same. KMS's
+ * window is the output and has its own (section_modes()). */
+static void section_monitors(Env *e)
+{
+	if (!env_has(e, CAP_MULTI_OUTPUT))
+		return;
+	section("another monitor");
+	g_port = env_port(e);
+	Mon       mons[16], home;
+	const int n = env_monitors(e, mons, 16);
+	if (n < 2 || !env_monitor(e, &home)) {
+		na("the window follows a move to another monitor",
+		   n < 2 ? "one monitor, or none the harness can list here"
+				 : "the monitor it is on is not known");
+		return;
+	}
+	const Mon *other = NULL;
+	for (int i = 0; i < n && !other; i++)
+		if (strcmp(mons[i].name, home.name) != 0)
+			other = &mons[i];
+	if (!other) {
+		na("the window follows a move to another monitor",
+		   "no second monitor to move to");
+		return;
+	}
+	/* Centre to centre, so the window is wholly on the far screen: which
+	 * output a straddling window belongs to is the window server's say. */
+	int      wx = home.x, wy = home.y;
+	unsigned ww = home.w, wh = home.h;
+	(void)env_rect(e, &wx, &wy, &ww, &wh);
+	const int dx = other->x + (int)other->w / 2 - (wx + (int)ww / 2);
+	const int dy = other->y + (int)other->h / 2 - (wy + (int)wh / 2);
+	const State s0 = st_of(e);
+	const long  m  = env_mark(e);
+	if (!env_move_window_by(e, dx, dy)) {
+		na("the window follows a move to another monitor",
+		   "nothing outside the program places this window");
+	} else {
+		const bool there = on_output_within(e, other->name, 10.0);
+		check("the window follows a move to another monitor", there,
+			  other->name);
+		check("and FNL_EVENT_OUTPUT says so",
+			  output_event_named(e, m, other->name), other->name);
+		/* Inside the far screen and not still the near one's -- two
+		 * monitors of one size cannot tell the figures apart, and the name
+		 * is then the whole answer. A size in points is no larger than the
+		 * monitor's pixels. */
+		const State s    = st_of(e);
+		const bool  same = other->w == home.w && other->h == home.h;
+		char        info[128];
+		snprintf(info, sizeof info, "%.0fx%.0f on %s %ux%u, was %.0fx%.0f",
+				 s.out_w, s.out_h, other->name, other->w, other->h, s0.out_w,
+				 s0.out_h);
+		check("and the output's size follows with it",
+			  s.out_w > 0 && s.out_w <= other->w + 1.0 && s.out_h > 0 &&
+				  s.out_h <= other->h + 1.0 &&
+				  (same || !near1(s.out_w, s0.out_w) ||
+				   !near1(s.out_h, s0.out_h)),
+			  info);
+		(void)env_move_window_by(e, -dx, -dy);
+		check("and both come back", on_output_within(e, home.name, 10.0),
+			  home.name);
+	}
+	if (!env_has(e, CAP_OUTPUT_PICK))
+		return;
+	const bool moved = pick_output(e, n, home.name, true);
+	check("the output list moves the window", moved, home.name);
+	if (!moved)
+		return;
+	nap(2.0 * patience());
+	check("and the list puts it back", pick_output(e, n, home.name, false),
+		  home.name);
+	nap(2.0 * patience());
+}
+
+/* ---- the wheel ----------------------------------------------------------- */
+
+/* The notches the echo's scroll lines since `mark` add up to, each axis. */
+static void notches_since(Env *e, long mark, double *dx, double *dy)
+{
+	*dx = *dy = 0.0;
+	for (const char *p = env_since(e, mark); *p;) {
+		const char *nl = strchr(p, '\n');
+		double      x = 0.0, y = 0.0;
+		if (sscanf(p, "EV scroll %lf %lf", &x, &y) == 2) {
+			*dx += x;
+			*dy += y;
+		}
+		p = nl ? nl + 1 : p + strlen(p);
+	}
+}
+
+/* Two wheel steps over the content, counted in notches on every system
+ * (fenestal.h), summed over however many events the window server split
+ * them into. Which way a step goes is each way in's own convention (the
+ * portal's, uinput's and the agents' differ), so the count is checked and
+ * not the sign. */
+static void section_wheel(Env *e)
+{
+	section("the wheel");
+	g_port = env_port(e);
+	const State s = st_of(e);
+	if (!env_move_to(e, s.content_x + s.content_w / 2,
+					 s.content_y + s.content_h / 2)) {
+		check("two wheel steps arrive as two notches", false,
+			  "the pointer does not follow the hand");
+		return;
+	}
+	env_quiet(e, PAUSE, 2.0 * patience());
+	const long m = env_mark(e);
+	if (!env_scroll(e, 0, -2)) {
+		check("two wheel steps arrive as two notches", false, "no wheel");
+		return;
+	}
+	double       dx = 0.0, dy = 0.0;
+	const double end = mono() + 3.0 * patience();
+	while (mono() < end) {
+		env_events(e, 100, NULL);
+		notches_since(e, m, &dx, &dy);
+		if (fabs(fabs(dy) - 2.0) < 0.01)
+			break;
+	}
+	char info[64];
+	snprintf(info, sizeof info, "dx %.2f dy %.2f for two steps", dx, dy);
+	check("two wheel steps arrive as two notches",
+		  fabs(fabs(dy) - 2.0) < 0.01 && fabs(dx) < 0.01, info);
+}
+
+/* ---- a second window ----------------------------------------------------- */
+
+/* The last `scene view: <name>` line the testbed wrote after byte `at` of its
+ * log, and how many there were. */
+static int view_lines(Env *e, long at, char *last, size_t n)
+{
+	char *s = log_after(e, at);
+	int   k = 0;
+	if (n)
+		last[0] = '\0';
+	if (s)
+		for (const char *p = s; *p;) {
+			const char *nl = strchr(p, '\n');
+			if (!strncmp(p, "scene view: ", 12)) {
+				const size_t len =
+					(nl ? (size_t)(nl - p) : strlen(p)) - 12;
+				snprintf(last, n, "%.*s", (int)len, p + 12);
+				k++;
+			}
+			p = nl ? nl + 1 : p + strlen(p);
+		}
+	free(s);
+	return k;
+}
+
+static int windows_now(Env *e)
+{
+	return st_of(e).windows;
+}
+
+/* Until the program has `want` windows, or `seconds` (stretched). */
+static bool windows_within(Env *e, int want, double seconds)
+{
+	const double end = mono() + seconds * patience();
+	while (mono() < end) {
+		if (windows_now(e) == want)
+			return true;
+		nap(0.1);
+	}
+	return windows_now(e) == want;
+}
+
+/* The testbed's second window, which F10 shows and hides and F12 changes the
+ * picture of: own, mirror, join (testbed/main.c). The keys are the testbed's
+ * own bindings and go in through the port, whatever window the window server
+ * then has focused -- a new window takes the keyboard on most desktops, and
+ * the round's hands type only into the first. What is checked is the
+ * library's side of two windows on one host: the count, a picture on each
+ * key and the first window drawing on once the second goes. */
+static void section_second(Env *e)
+{
+	if (!env_has(e, CAP_SECOND_WINDOW))
+		return;
+	section("a second window");
+	Port      *p  = env_port(e);
+	const long lg = log_len(e);
+	ask(p, "key", "{\"key\":\"F10\"}");
+	const bool two = windows_within(e, 2, 6.0);
+	if (!two) {
+		/* A place with no room for one -- a KMS machine with one output --
+		 * says why in the testbed's line, and that is no failure. */
+		char *s   = log_after(e, lg);
+		char *why = s ? strstr(s, "second window: ") : NULL;
+		if (why && strncmp(why, "second window: shown", 20) != 0) {
+			char *nl = strchr(why, '\n');
+			if (nl)
+				*nl = '\0';
+			na("F10 opens a second window", why + 15);
+			free(s);
+			return;
+		}
+		free(s);
+	}
+	check("F10 opens a second window", two, "");
+	if (!two)
+		return;
+	check("the program is alive with two windows", env_alive(e), "");
+	/* F12 three times: through mirror and join and back to the view it
+	 * started on, so a later round draws what it always did. */
+	char first[32] = "", seen[3][32] = { "", "", "" };
+	const int k0 = view_lines(e, lg, first, sizeof first);
+	bool      all = k0 > 0;
+	for (int i = 0; i < 3 && all; i++) {
+		ask(p, "key", "{\"key\":\"F12\"}");
+		const double end = mono() + 3.0 * patience();
+		int          k   = k0 + i;
+		while (mono() < end &&
+			   (k = view_lines(e, lg, seen[i], sizeof seen[i])) <= k0 + i)
+			nap(0.1);
+		all = k > k0 + i;
+	}
+	char info[160];
+	if (all) {
+		snprintf(info, sizeof info, "%s, then %s, %s and %s", first, seen[0],
+				 seen[1], seen[2]);
+		const bool three = strcmp(first, seen[0]) && strcmp(seen[0], seen[1]) &&
+						   strcmp(seen[1], first);
+		check("F12 cycles the second window's three views", three, info);
+		check("and comes back to the one it began on",
+			  !strcmp(seen[2], first), info);
+	} else {
+		check("F12 cycles the second window's three views", false,
+			  k0 ? "a press said no view" : "no view named at the show");
+	}
+	check("the program is alive after the views", env_alive(e), "");
+	ask(p, "key", "{\"key\":\"F10\"}");
+	const bool one = windows_within(e, 1, 6.0);
+	check("F10 hides the second window", one, "");
+	/* The first window's frames, counted on: a host that lost its first
+	 * window's renderer with the second's is still a live process. */
+	const double end = mono() + 4.0 * patience();
+	State        s   = st_of(e);
+	while (mono() < end && s.fps < 5.0) {
+		nap(0.2);
+		s = st_of(e);
+	}
+	snprintf(info, sizeof info, "%.0f frames a second", s.fps);
+	check("and the first draws on without it", env_alive(e) && s.fps >= 5.0,
+		  info);
+}
+
+/* 640 KB from another program: past one X property and one pipe buffer, so
+ * that the incremental paths carry it (DESIGN *The clipboard*), and past one
+ * line of the agents' protocol. The echo's line has the length the event
+ * carried, which is the whole of it or the paste was cut. Rows end in LF
+ * alone, which every backend passes in as it is -- Win32 takes the CR off a
+ * CRLF only -- so the count is the bytes put. */
+#define LONG_PASTE (640u * 1024u)
+
+static void long_paste(Env *e)
+{
+	char *text = malloc(LONG_PASTE + 1);
+	if (!text) {
+		check("a 640 KB paste arrives whole", false, "no memory here");
+		return;
+	}
+	for (unsigned i = 0; i < LONG_PASTE; i++)
+		text[i] = i % 64 == 63 ? '\n' : (char)('a' + (i / 64) % 26);
+	text[LONG_PASTE] = '\0';
+	const bool put   = env_clipboard_put(e, text);
+	free(text);
+	if (!put) {
+		check("a 640 KB paste arrives whole", false, "not put");
+		return;
+	}
+	nap(0.5);
+	char want[48];
+	snprintf(want, sizeof want, "EV clipboard %u ", LONG_PASTE);
+	const long   m   = env_mark(e);
+	env_tap(e, "F6");
+	const double end = mono() + 15.0 * patience();
+	bool         any = false, whole = false;
+	while (mono() < end && !any) {
+		env_events(e, 200, "EV clipboard");
+		const char *s = env_since(e, m);
+		any           = strstr(s, "EV clipboard") != NULL;
+		whole         = strstr(s, want) != NULL;
+	}
+	char info[96];
+	if (!any)
+		snprintf(info, sizeof info, "no paste event");
+	else {
+		const char *s = strstr(env_since(e, m), "EV clipboard");
+		snprintf(info, sizeof info, "%.40s", s);
+		char *nl = strchr(info, '\n');
+		if (nl)
+			*nl = '\0';
+	}
+	check("a 640 KB paste arrives whole", whole, info);
+	env_clipboard_done(e);
+}
 
 static void section_clipboard(Env *e)
 {
@@ -2058,6 +2559,7 @@ static void section_clipboard(Env *e)
 	}
 	check("a paste arrives from another program", arrived, "the event");
 	env_clipboard_done(e);
+	long_paste(e);
 }
 
 /* ---- a picture in the overlay ------------------------------------------- */
@@ -2231,7 +2733,7 @@ static void run_round(Env *e)
 	} else {
 		snprintf(label, sizeof label, "%s", e->name);
 	}
-	char *argv[24];
+	char *argv[32];
 	int   n = 0;
 	argv[n++] = (char *)g_round_exe;
 	char mcmd[2300] = "";
@@ -2289,10 +2791,40 @@ static void run_round(Env *e)
 	argv[n++] = *e->backend ? (char *)e->backend : (char *)"none";
 	argv[n++] = (char *)"--env";
 	argv[n++] = label;
-	if (g_validation) {
+	/* A Mac's Vulkan round under a checker with no Khronos loader built has
+	 * no layer to be in (env.c gives it none): the round is told, said here,
+	 * rather than failing on it. Metal's own layer is the system's. */
+	char ldir[1024];
+	const bool no_loader = e->kind == EK_MACOS_VULKAN &&
+						   env_validates(g_variant) &&
+						   !bare_mac_loader_dir(ldir, sizeof ldir);
+	if (no_loader) {
+		printf("%-58s skip  no Khronos loader built for the Mac -- "
+			   "tools/vulkan_macos.c --build\n",
+			   "the validation layer is in the program");
+		argv[n++] = (char *)"--validation";
+		argv[n++] = (char *)"off";
+	} else if (g_validation) {
 		argv[n++] = (char *)"--validation";
 		argv[n++] = (char *)g_validation;
 	}
+	/* The device the program was put on, and the kernel driver a KMS round's
+	 * GPU was moved to, where it is named for one (env.c): the device is
+	 * then the moved GPU, FNL_GPU=nvidia. */
+	const bool driver = e->kind == EK_KMS_BARE && e->device &&
+						(!strcmp(e->device, "nouveau") ||
+						 !strcmp(e->device, "nvidia"));
+	if (driver) {
+		argv[n++] = (char *)"--gpu";
+		argv[n++] = (char *)"nvidia";
+		argv[n++] = (char *)"--kernel-driver";
+		argv[n++] = (char *)e->device;
+	} else if (e->device && *e->device) {
+		argv[n++] = (char *)"--gpu";
+		argv[n++] = (char *)e->device;
+	}
+	if (!env_has(e, CAP_MAXIMIZE))
+		argv[n++] = (char *)"--no-maximize";
 	argv[n]   = NULL;
 	int pfd[2];
 	if (pipe(pfd) != 0) {
@@ -2441,6 +2973,21 @@ static void section_leaving(Env *e)
 
 /* ---- one environment ---------------------------------------------------- */
 
+/* Whether this desk's environment names the validation layer by the
+ * loader's own variables, which env.c hands every program it starts. */
+static bool layer_named(void)
+{
+	static const char *const VARS[] = {
+		"VK_LOADER_LAYERS_ENABLE", "VK_INSTANCE_LAYERS",
+	};
+	for (size_t i = 0; i < sizeof VARS / sizeof VARS[0]; i++) {
+		const char *v = getenv(VARS[i]);
+		if (v && strstr(v, "validation"))
+			return true;
+	}
+	return false;
+}
+
 /* Stress's own line for an environment, beside the round's that it runs:
  * the window server's half counted, a program that did not start, or a place
  * skipped -- which the round's line, never written for those, cannot say.
@@ -2509,13 +3056,35 @@ static int one(Env *e)
 	g_port     = env_port(e);
 	g_patience = e->slow ? 3 : 1;
 	const int checks0 = g_checks, failed0 = g_failed, na0 = g_na;
+	/* A round whose environment named the layer, where its variant does not
+	 * put it there itself, runs under it or not at all: a loader that cannot
+	 * load a layer tells nobody, and the round would pass as one with it.
+	 * The program is asked whether it has the library loaded -- the agent's
+	 * `module` on a laptop and the Mac, its maps elsewhere. */
+	if (!env_validates(g_variant) && layer_named() &&
+		!strcmp(e->renderer, "vulkan")) {
+		const int in = env_has_module(e, "VkLayer_khronos_validation");
+		if (in >= 0 &&
+			!check("the layer the environment named is in the program",
+				   in == 1, "it is not: the round stops")) {
+			printf("%-58s %d checks, %d failed\n", label, g_checks - checks0,
+				   g_failed - failed0);
+			fflush(stdout);
+			stress_ledger(label, g_checks - checks0, g_failed - failed0, 0,
+						  "the layer the environment named is not in the "
+						  "program", NULL);
+			env_stop(e);
+			return 1;
+		}
+	}
 	/* Between two sections is where a terminating signal is honoured:
 	 * the section in hand ends, and the rest are not begun. */
 	static void (*const SECTIONS[])(Env *) = {
 		section_opening,  section_geometry, section_fullscreen,
-		section_drag,     section_minimize, section_text,
-		section_modes,    section_clipboard, section_picture,
-		section_drawn,
+		section_drag,     section_floor,    section_ring,
+		section_minimize, section_monitors, section_wheel,
+		section_text,     section_modes,    section_clipboard,
+		section_picture,  section_drawn,    section_second,
 	};
 	for (size_t i = 0; i < sizeof SECTIONS / sizeof SECTIONS[0] && !g_sig; i++)
 		SECTIONS[i](e);

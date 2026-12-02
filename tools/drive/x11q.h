@@ -47,6 +47,10 @@ bool x11q_root_size(X11q *x, unsigned *w, unsigned *h);
 bool x11q_focus(X11q *x, uint32_t win);
 bool x11q_focus_settled(X11q *x, uint32_t win, double seconds);
 bool x11q_focused(X11q *x, uint32_t win);
+/* Whether a key typed now goes to `win`: the input focus in it, or
+ * PointerRoot with the pointer over it -- what a server with no manager
+ * has, where x11q_focused()'s _NET_ACTIVE_WINDOW is nobody's to set. */
+bool x11q_keys_to(X11q *x, uint32_t win);
 
 bool x11q_minimized(X11q *x, uint32_t win);
 bool x11q_work_area(X11q *x, int *x0, int *y0, unsigned *w, unsigned *h);

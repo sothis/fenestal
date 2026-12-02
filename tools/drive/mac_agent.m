@@ -1213,13 +1213,34 @@ int main(void)
 	while (getline(&line, &cap, stdin) > 0) {
 		@autoreleasepool {
 			line[strcspn(line, "\r\n")] = '\0';
-			NSArray *words = [[NSString stringWithUTF8String:line]
-				componentsSeparatedByString:@" "];
-			if (!words.count || [words[0] isEqualToString:@""])
+			/* A question's number, `#<n> ` before it, goes back in front
+			 * of its answer: the harness gives up on a slow one and asks
+			 * the next, and the late answer must not be taken for the
+			 * next one's (agent.c's agent_say()). */
+			char  tag[24] = "";
+			char *q       = line;
+			if (*q == '#') {
+				const size_t tl = strcspn(q, " ");
+				snprintf(tag, sizeof tag, "%.*s ",
+						 (int)(tl < sizeof tag - 2 ? tl : sizeof tag - 2),
+						 q);
+				q += tl;
+				if (*q == ' ')
+					q++;
+			}
+			NSString *text = [NSString stringWithUTF8String:q];
+			NSArray  *words =
+				[(text ? text : @"") componentsSeparatedByString:@" "];
+			if (!words.count || [words[0] isEqualToString:@""]) {
+				/* Answered all the same where it was numbered: the
+				 * harness waits for every question it numbers. */
+				if (tag[0])
+					printf("%serr an empty question\n", tag);
 				continue;
+			}
 			if ([words[0] isEqualToString:@"quit"])
 				break;
-			printf("%s\n", answer(words).UTF8String);
+			printf("%s%s\n", tag, answer(words).UTF8String);
 		}
 	}
 	free(line);

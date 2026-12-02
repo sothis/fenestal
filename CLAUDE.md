@@ -438,7 +438,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   XTEST input raises a RemoteDesktop consent dialog the user has to
   click, and until they do no X client gets pointer input. Every environment
   on this desktop is driven through the portal session instead, which holds
-  a saved token: `tools/drive/env.c` (`env_tap()`, `env_click_at()`,
+  a saved token: `tools/drive/env.c` (`env_tap()`, `env_scroll()`,
   `env_drag()`, `env_key()`), over `hands.c` and `portal --serve`.
   `import -window` can return a stale frame; believe the event echo over a
   capture.

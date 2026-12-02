@@ -1018,28 +1018,83 @@ static void cursor_warn(struct BackendState *p, uint32_t crtc, const char *what)
 			strerror(errno));
 }
 
-static bool glyph_make(struct BackendState *p, KmsGlyph g)
+/* A dumb buffer the plane's size, mapped and cleared, for the caller to draw
+ * into and hand to cursor_buffer_wrap(); NULL where the kernel gave none.
+ * The plane's whole size whatever is drawn: the legacy ioctl takes the
+ * sizes the driver names and no other on several drivers. */
+static unsigned char *cursor_buffer_map(struct BackendState *p,
+										struct drm_mode_create_dumb *cd)
 {
-	const GlyphArt *art            = &GLYPHS[g];
-	struct drm_mode_create_dumb cd = {
+	*cd = (struct drm_mode_create_dumb){
 		.width  = p->cursor_w,
 		.height = p->cursor_h,
 		.bpp    = 32,
 	};
-	if (FNL_FAULT("kms-no-cursor") ||
-		drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) < 0)
-		return false;
-	struct drm_mode_map_dumb md = { .handle = cd.handle };
+	if (drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_CREATE_DUMB, cd) < 0)
+		return NULL;
+	struct drm_mode_map_dumb md = { .handle = cd->handle };
 	unsigned char *px           = MAP_FAILED;
 	if (drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_MAP_DUMB, &md) == 0)
-		px = mmap(NULL, (size_t)cd.size, PROT_READ | PROT_WRITE, MAP_SHARED,
+		px = mmap(NULL, (size_t)cd->size, PROT_READ | PROT_WRITE, MAP_SHARED,
 				  p->host->card_fd, (off_t)md.offset);
 	if (px == MAP_FAILED) {
-		struct drm_mode_destroy_dumb dd = { .handle = cd.handle };
+		struct drm_mode_destroy_dumb dd = { .handle = cd->handle };
 		drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
-		return false;
+		return NULL;
 	}
-	memset(px, 0, (size_t)cd.size);
+	memset(px, 0, (size_t)cd->size);
+	return px;
+}
+
+/* The drawn buffer unmapped, and the framebuffer an atomic commit names
+ * made around it, ARGB8888 as a cursor plane takes. A driver without atomic
+ * needs none -- the legacy cursor ioctl wraps the handle itself -- and a
+ * refusal here leaves the buffer to that ioctl (*fb stays 0). */
+static void cursor_buffer_wrap(struct BackendState *p, unsigned char *px,
+							   const struct drm_mode_create_dumb *cd,
+							   uint32_t *handle, uint32_t *fb)
+{
+	munmap(px, (size_t)cd->size);
+	*handle = cd->handle;
+	*fb     = 0;
+	if (p->host->atomic) {
+		struct drm_mode_fb_cmd2 f = {
+			.width        = p->cursor_w,
+			.height       = p->cursor_h,
+			.pixel_format = DRM_FORMAT_ARGB8888,
+			.handles      = { cd->handle },
+			.pitches      = { cd->pitch },
+		};
+		if (drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_ADDFB2, &f) == 0)
+			*fb = f.fb_id;
+	}
+}
+
+/* Its framebuffer first: the buffer is what the framebuffer names. */
+static void cursor_buffer_free(struct BackendState *p, uint32_t *handle,
+							   uint32_t *fb)
+{
+	if (*fb) {
+		uint32_t id = *fb;
+		drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_RMFB, &id);
+		*fb = 0;
+	}
+	if (*handle) {
+		struct drm_mode_destroy_dumb dd = { .handle = *handle };
+		drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
+		*handle = 0;
+	}
+}
+
+static bool glyph_make(struct BackendState *p, KmsGlyph g)
+{
+	const GlyphArt *art = &GLYPHS[g];
+	if (!art->rows || FNL_FAULT("kms-no-cursor"))
+		return false; /* KMS_GLYPH_IMAGE is image_make()'s */
+	struct drm_mode_create_dumb cd;
+	unsigned char *px = cursor_buffer_map(p, &cd);
+	if (!px)
+		return false;
 	for (int y = 0; y < art->count && (uint32_t)y < cd.height; y++) {
 		const char *row = art->rows[y];
 		for (int x = 0; row[x] && (uint32_t)x < cd.width; x++) {
@@ -1049,24 +1104,109 @@ static bool glyph_make(struct BackendState *p, KmsGlyph g)
 			memcpy(px + (size_t)y * cd.pitch + (size_t)x * 4u, &v, 4);
 		}
 	}
-	munmap(px, (size_t)cd.size);
-	p->glyph_handle[g] = cd.handle;
-	/* The atomic commit names a framebuffer, not a raw buffer: one wrapped
-	 * around it, ARGB8888 as a cursor plane takes. A driver without atomic
-	 * needs none -- the legacy cursor ioctl wrapped the handle itself -- and
-	 * a refusal here leaves the glyph to that ioctl. */
-	if (p->host->atomic) {
-		struct drm_mode_fb_cmd2 fb = {
-			.width        = p->cursor_w,
-			.height       = p->cursor_h,
-			.pixel_format = DRM_FORMAT_ARGB8888,
-			.handles      = { cd.handle },
-			.pitches      = { cd.pitch },
-		};
-		if (drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_ADDFB2, &fb) == 0)
-			p->glyph_fb[g] = fb.fb_id;
-	}
+	cursor_buffer_wrap(p, px, &cd, &p->glyph_handle[g], &p->glyph_fb[g]);
 	return true;
+}
+
+/* The glyph's hot spot inside its buffer. */
+static int glyph_hot_x(const struct BackendState *p, KmsGlyph g)
+{
+	return g == KMS_GLYPH_IMAGE ? p->image_hot_x : GLYPHS[g].hot_x;
+}
+
+static int glyph_hot_y(const struct BackendState *p, KmsGlyph g)
+{
+	return g == KMS_GLYPH_IMAGE ? p->image_hot_y : GLYPHS[g].hot_y;
+}
+
+static void cursor_quiesce(struct BackendState *p);
+
+/* App::cursor_image in KMS_GLYPH_IMAGE's buffer, made once per image. The
+ * pixels go in as they are: CursorImage is premultiplied ARGB8888, which is
+ * the cursor plane's format and the blend the kernel assumes for it, and a
+ * bare output has no scale to apply, so the image is shown pixel for pixel,
+ * as on X11 (fenestal.h).
+ *
+ * An image larger than the plane -- FNL_CURSOR_IMAGE_MAX is 256 and a driver
+ * may give 64 -- is cropped to the plane: from the image's top left where
+ * the hot spot falls inside that, else centred on it, rather than shown as the
+ * shape: the call has already answered that images are shown here, and the
+ * part of the picture at the hot spot is the part that aims. Said once.
+ *
+ * The buffer replaced is kept (image_old_*) until the plane shows this one;
+ * see cursor_image_settle(). False where the kernel gave no buffer, and the
+ * shape is shown instead. Pump thread; the mover is quiesced first, since
+ * it may be committing the framebuffer about to be retired. */
+static bool image_make(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	const CursorImage *img = a->cursor_image;
+	if (p->glyph_handle[KMS_GLYPH_IMAGE] && p->image_gen == a->cursor_image_gen)
+		return true;
+	if (p->image_failed_gen == a->cursor_image_gen)
+		return false;
+	struct drm_mode_create_dumb cd;
+	unsigned char *px = NULL;
+	if (!FNL_FAULT("kms-no-cursor-image"))
+		px = cursor_buffer_map(p, &cd);
+	if (!px) {
+		p->image_failed_gen = a->cursor_image_gen;
+		fnl_log(FNL_LOG_WARN, "KMS: no buffer for the cursor image (%s); the "
+							  "shape instead",
+				strerror(errno));
+		return false;
+	}
+	const int pw = (int)cd.width, ph = (int)cd.height;
+	int ox = 0, oy = 0;
+	if (img->w > pw)
+		ox = img->hot_x < pw ? 0
+			 : img->hot_x - pw / 2 > img->w - pw ? img->w - pw
+												  : img->hot_x - pw / 2;
+	if (img->h > ph)
+		oy = img->hot_y < ph ? 0
+			 : img->hot_y - ph / 2 > img->h - ph ? img->h - ph
+												  : img->hot_y - ph / 2;
+	if ((img->w > pw || img->h > ph) && !p->image_crop_said) {
+		p->image_crop_said = true;
+		fnl_log(FNL_LOG_INFO,
+				"KMS: a %dx%d cursor image is cropped to the %dx%d cursor "
+				"plane around its hot spot",
+				img->w, img->h, pw, ph);
+	}
+	const int cw = img->w - ox < pw ? img->w - ox : pw;
+	const int ch = img->h - oy < ph ? img->h - oy : ph;
+	for (int y = 0; y < ch; y++)
+		memcpy(px + (size_t)y * cd.pitch,
+			   &img->px[(size_t)(y + oy) * (size_t)img->w + (size_t)ox],
+			   (size_t)cw * 4u);
+
+	cursor_quiesce(p);
+	/* The current buffer may be on the plane: kept until another is. One
+	 * already waiting means the current one never reached the plane (any
+	 * show since would have let the waiting one go), so that one is freed
+	 * now and the waiting one stays. */
+	if (p->image_old_handle)
+		cursor_buffer_free(p, &p->glyph_handle[KMS_GLYPH_IMAGE],
+						   &p->glyph_fb[KMS_GLYPH_IMAGE]);
+	else {
+		p->image_old_handle = p->glyph_handle[KMS_GLYPH_IMAGE];
+		p->image_old_fb     = p->glyph_fb[KMS_GLYPH_IMAGE];
+	}
+	cursor_buffer_wrap(p, px, &cd, &p->glyph_handle[KMS_GLYPH_IMAGE],
+					   &p->glyph_fb[KMS_GLYPH_IMAGE]);
+	p->image_gen   = a->cursor_image_gen;
+	p->image_hot_x = img->hot_x - ox;
+	p->image_hot_y = img->hot_y - oy;
+	p->image_stale = p->glyph_shown == KMS_GLYPH_IMAGE;
+	return true;
+}
+
+/* The plane has taken something else since an image was replaced: the
+ * buffer that image was in is no longer scanned out, and goes. */
+static void cursor_image_settle(struct BackendState *p)
+{
+	if (p->image_old_handle || p->image_old_fb)
+		cursor_buffer_free(p, &p->image_old_handle, &p->image_old_fb);
 }
 
 /* Whether this window's cursor goes by atomic commits on `crtc`: the driver
@@ -1246,6 +1386,20 @@ static bool crtc_lit(int fd, uint32_t crtc)
 		   c.fb_id;
 }
 
+/* The plane took `g` at the pointer: whatever buffer an image replaced is
+ * scanned out no longer. */
+static void cursor_shown(struct BackendState *p, KmsGlyph g, uint32_t crtc,
+						 int px, int py)
+{
+	p->glyph_shown = g;
+	p->cursor_on   = crtc;
+	p->cursor_at_x = px;
+	p->cursor_at_y = py;
+	if (g == KMS_GLYPH_IMAGE)
+		p->image_stale = false;
+	cursor_image_settle(p);
+}
+
 /* Show `g` with its hot spot at the pointer, or nothing for KMS_GLYPH_NONE.
  * A shape and its place go in one commit, and only a move when it stands. An
  * output that refused a cursor once is not asked again: the plane is either
@@ -1315,7 +1469,11 @@ static void cursor_show(App *a, KmsGlyph g)
 		cursor_hide(p, wait);
 		p->glyph_shown = KMS_GLYPH_UNSET;
 	}
-	if (g == p->glyph_shown &&
+	/* The plane shows this glyph's buffer: an image replaced since is the
+	 * same glyph in another buffer, which wants setting, not moving. */
+	const bool same =
+		g == p->glyph_shown && !(g == KMS_GLYPH_IMAGE && p->image_stale);
+	if (same &&
 		(g == KMS_GLYPH_NONE || (px == p->cursor_at_x && py == p->cursor_at_y)))
 		return;
 	/* Not yet lit: the recheck sets the shape once a CRTC drives the output,
@@ -1348,13 +1506,13 @@ static void cursor_show(App *a, KmsGlyph g)
 	 * lost surface). Measured on schenker's eDP: the pointer's motion is
 	 * 8.2 ms old, mean, against 17.2. A driver that refuses it says so once
 	 * and the synchronous commit answers the moves. */
-	if (g != KMS_GLYPH_NONE && g == p->glyph_shown && crtc == p->cursor_on &&
+	if (g != KMS_GLYPH_NONE && same && crtc == p->cursor_on &&
 		!p->cursor_move_refused) {
 		struct drm_mode_cursor mv = {
 			.flags   = DRM_MODE_CURSOR_MOVE,
 			.crtc_id = crtc,
-			.x       = px - GLYPHS[g].hot_x,
-			.y       = py - GLYPHS[g].hot_y,
+			.x       = px - glyph_hot_x(p, g),
+			.y       = py - glyph_hot_y(p, g),
 		};
 		if (drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_CURSOR, &mv) == 0) {
 			p->cursor_at_x = px;
@@ -1370,10 +1528,10 @@ static void cursor_show(App *a, KmsGlyph g)
 	/* A move the legacy ioctl would not take goes to the thread: it sends the
 	 * newest place, and its commit is the synchronous one the display path
 	 * needs. The copy path's moves are this thread's, NONBLOCK, below. */
-	if (wait && g != KMS_GLYPH_NONE && g == p->glyph_shown &&
+	if (wait && g != KMS_GLYPH_NONE && same &&
 		crtc == p->cursor_on && p->glyph_fb[g] && cursor_atomic(p, crtc) &&
-		cursor_move_post(p, crtc, g, px - GLYPHS[g].hot_x,
-						 py - GLYPHS[g].hot_y)) {
+		cursor_move_post(p, crtc, g, px - glyph_hot_x(p, g),
+						 py - glyph_hot_y(p, g))) {
 		p->cursor_at_x = px;
 		p->cursor_at_y = py;
 		return;
@@ -1389,8 +1547,8 @@ static void cursor_show(App *a, KmsGlyph g)
 		p->glyph_shown = KMS_GLYPH_UNSET;
 		return;
 	}
-	const int cx = g != KMS_GLYPH_NONE ? px - GLYPHS[g].hot_x : 0;
-	const int cy = g != KMS_GLYPH_NONE ? py - GLYPHS[g].hot_y : 0;
+	const int cx = g != KMS_GLYPH_NONE ? px - glyph_hot_x(p, g) : 0;
+	const int cy = g != KMS_GLYPH_NONE ? py - glyph_hot_y(p, g) : 0;
 	/* An atomic commit names the framebuffer around that buffer; a glyph the
 	 * kernel would not wrap, or a plane that refused a commit, is the legacy
 	 * ioctl's, which wraps the buffer itself. */
@@ -1401,15 +1559,12 @@ static void cursor_show(App *a, KmsGlyph g)
 			fnl_log(FNL_LOG_INFO, "KMS: the cursor plane on CRTC %u by "
 								  "atomic commits", crtc);
 		}
-		p->glyph_shown = g;
-		p->cursor_on   = crtc;
-		p->cursor_at_x = px;
-		p->cursor_at_y = py;
+		cursor_shown(p, g, crtc, px, py);
 		return;
 	}
 
 	struct drm_mode_cursor c = { .crtc_id = crtc };
-	if (g != p->glyph_shown) {
+	if (!same) {
 		c.flags |= DRM_MODE_CURSOR_BO;
 		if (g != KMS_GLYPH_NONE) {
 			c.handle = p->glyph_handle[g];
@@ -1427,18 +1582,20 @@ static void cursor_show(App *a, KmsGlyph g)
 		p->glyph_shown = KMS_GLYPH_UNSET;
 		return;
 	}
-	p->glyph_shown = g;
-	p->cursor_on   = crtc;
-	p->cursor_at_x = px;
-	p->cursor_at_y = py;
+	cursor_shown(p, g, crtc, px, py);
 }
 
+/* The caller's shape, or its image where one is set and its buffer made;
+ * the shape where it could not be (image_make() said so). */
 static void cursor_update(App *a, Zone z, Edge edge)
 {
 	const DecoCursor c = deco_cursor(a, z, edge);
-	cursor_show(a, c.kind == DECO_CURSOR_HIDDEN ? KMS_GLYPH_NONE
-				   : c.kind == DECO_CURSOR_EDGE ? KMS_GLYPH_ARROW
-												: CALLER_GLYPHS[c.shape]);
+	KmsGlyph g         = c.kind == DECO_CURSOR_HIDDEN ? KMS_GLYPH_NONE
+						 : c.kind == DECO_CURSOR_EDGE ? KMS_GLYPH_ARROW
+													  : CALLER_GLYPHS[c.shape];
+	if (c.kind == DECO_CURSOR_SHAPE && c.image && image_make(a))
+		g = KMS_GLYPH_IMAGE;
+	cursor_show(a, g);
 }
 
 /* fnl_set_cursor() moved the shape, or the pointer is new: the shape is
@@ -1522,18 +1679,9 @@ static void cursor_free(struct BackendState *p)
 	/* Synchronous: the plane must have let the buffer go before the
 	 * framebuffers below are removed. */
 	cursor_hide(p, true);
-	for (int g = 0; g < KMS_GLYPH_COUNT; g++) {
-		if (p->glyph_fb[g]) {
-			uint32_t fb = p->glyph_fb[g];
-			drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_RMFB, &fb);
-			p->glyph_fb[g] = 0;
-		}
-		if (p->glyph_handle[g]) {
-			struct drm_mode_destroy_dumb dd = { .handle = p->glyph_handle[g] };
-			drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
-			p->glyph_handle[g] = 0;
-		}
-	}
+	for (int g = 0; g < KMS_GLYPH_COUNT; g++)
+		cursor_buffer_free(p, &p->glyph_handle[g], &p->glyph_fb[g]);
+	cursor_image_settle(p);
 }
 
 /* ---- publishing ---------------------------------------------------------- */
@@ -4744,6 +4892,11 @@ static FnlResult kms_window_open(App *a)
 	p->disp_out = p->surf_sel = p->scan_sel = -1;
 	mode_adopt(p, sel);
 	cursor_init(p);
+	/* The cursor plane is the library's own, so an image is a buffer like a
+	 * glyph's: shown wherever a glyph is, cropped to the plane where larger
+	 * (image_make()). A buffer the kernel will not make is that image's
+	 * answer, said in the log, and not a reason to say false for the next. */
+	fnl_atomic_store_bool(&a->cursor_image_ok, true);
 	/* What the output can show, for a scene's tone map: its own peak where
 	 * the EDID names one, in SDR-white units at PQ's 203-nit white. */
 	if (hs->outputs[out].hdr_ok)
