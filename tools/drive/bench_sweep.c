@@ -349,8 +349,17 @@ static bool run_place(const Place *p, const char *variant,
 	}
 	static char pargs[2048];
 	char        outdir[1200];
-	snprintf(outdir, sizeof outdir, "%s/build/drive/bench", root);
-	mkdirs(outdir);
+	/* The program's own copy: the record kept is the one it emits, which
+	 * this writes below. This desk's build/drive for a program here; for one
+	 * on a machine a folder beside where it runs, since this desk's path is
+	 * no place there -- a bare machine grows a stray tree, and the Mac cannot
+	 * write it. */
+	if (env_local(e)) {
+		snprintf(outdir, sizeof outdir, "%s/build/drive/bench", root);
+		mkdirs(outdir);
+	} else {
+		snprintf(outdir, sizeof outdir, "bench");
+	}
 	snprintf(pargs, sizeof pargs,
 			 "--bench-run --bench-quit --bench-emit --bench-out=%.900s",
 			 outdir);

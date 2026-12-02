@@ -250,9 +250,6 @@ do not make yet.
 
 ### The rounds' checks and verdicts
 
-- **Stress writes no ledger line of its own**, so `status` shows the nested
-  round's counts for an environment whose drags or clipboard failed, and nothing
-  for one skipped or whose program did not start.
 - **Checks `stress.c` owes:** the long paste (640 KB; `agent_clip_put()` cuts
   at about 1195 bytes and `agent_say()` reads 4096), the wheel, the size floor,
   the grab-ring drags, the frame filling the window after a resize, the move to
@@ -326,8 +323,7 @@ do not make yet.
   test that the program has the keyboard or is alive, and on KMS a dead
   testbed's keys go to the VT, a root shell on schenker; the log's refresh
   truncates the file round is reading, once a second, over a new ssh connection
-  each time; and the scanout's picture is written by root to a name the account
-  cannot remove.
+  each time.
 - **The harness's agents:** an answer later than `agent_say()`'s timeout and
   later still than the next question is read as that question's, since the
   protocol numbers no line; `agent_run()`'s relay, a round's, exits 0 whatever
@@ -339,10 +335,8 @@ do not make yet.
   control master. A remote command that hangs hangs the harness; and every poll
   of `bare_up()` and `bare_weston()` is a connection. ssh's own 255 reads as
   "the program is gone", with the local log truncated by then.
-- **As root on a bare machine:** a debug file is moved across filesystems into
-  `/usr/lib/debug`, and one cut off is taken for present from then on; and
-  `bare_setup()` has no FreeBSD branch though that system's status says to run
-  it.
+- **As root on a bare machine:** `bare_setup()` has no FreeBSD branch though
+  that system's status says to run it.
 - **The portal tool's `--record` is a second copy of `screencast.c`'s**, started
   by `system()` whose result says nothing and stopped by a `pkill -f` on a
   pattern another recording matches.
@@ -380,13 +374,9 @@ do not make yet.
 ### The sweeps, the reports and the probes
 
 - **`bench` writes no ledger line and checks no record**, which `bench_sweep.c`
-  does. `bench_sweep.c` hands this desk's output path to every machine, where a
-  bare one grows a stray tree and the Mac cannot write; and a program's words
-  are cut with nothing said, on a Windows machine to 897 bytes in all
-  (`agent_run()`), where a sweep's environment words are cut at 63; elsewhere
-  past 64 words or 255 bytes, which is said.
-- **`pace_sweep.c`'s ledger lines have the driver and the device only where a
-  cell was measured**, so a skipped `:nouveau` column is the bare environment's.
+  does. A program's words are cut with nothing said, on a Windows machine to 897
+  bytes in all (`agent_run()`), where a sweep's environment words are cut at 63;
+  elsewhere past 64 words or 255 bytes, which is said.
 - **`bench_report.c` stops at 4096 records and 1024 series**, the newest dropped
   first and said on stderr (965 are kept after five weeks), holds 1.5 GB of rows
   for `--csv`, labels a tail's marks by position so an unknown minimum shifts

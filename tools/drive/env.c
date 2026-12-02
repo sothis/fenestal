@@ -3039,13 +3039,12 @@ bool env_display_shot(Env *e, const char *path)
 			 "scp -q -o BatchMode=yes '%.400s:%.200s' '%.300s'", e->dest,
 			 remote, local);
 	const bool got = system(scp) == 0;
-	char rm[1000], qd[700];
-	sh_word(qd, sizeof qd, e->dest);
-	snprintf(rm, sizeof rm, "ssh -n -o BatchMode=yes %s 'rm -f %.240s'", qd,
-			 remote);
-	if (system(rm) != 0) {
-		/* Left there: the next round overwrites it. */
-	}
+	/* Removed as root, who wrote it: in /tmp, sticky, the account cannot. */
+	char rm[300];
+	snprintf(rm, sizeof rm, "rm -f %.240s", remote);
+	char *rm_said = NULL;
+	(void)bare_root_sh(e->dest, rm, &rm_said, NULL);
+	free(rm_said);
 	if (!got)
 		return false;
 	/* ImageMagick takes the PPM to the PNG every picture check reads. */

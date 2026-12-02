@@ -33,6 +33,7 @@
 
 #include "env.h"
 #include "harness.h"
+#include "ledger.h"
 #include "shot.h"
 
 #define AREA0_W 1280
@@ -2440,6 +2441,30 @@ static void section_leaving(Env *e)
 
 /* ---- one environment ---------------------------------------------------- */
 
+/* Stress's own line for an environment, beside the round's that it runs:
+ * the window server's half counted, a program that did not start, or a place
+ * skipped -- which the round's line, never written for those, cannot say.
+ * Strings by the ledger's own quoting, so a reason is put in whole. */
+static void stress_ledger(const char *label, int checks, int failed, int na,
+						  const char *broke, const char *skip)
+{
+	Str ex = { 0 };
+	if (skip) {
+		str_adds(&ex, "\"skipped\": ");
+		ledger_json(&ex, skip);
+	} else {
+		str_addf(&ex, "\"checks\": %d, \"failed\": %d, \"na\": %d", checks,
+				 failed, na);
+		if (broke) {
+			str_adds(&ex, ", \"fails\": [");
+			ledger_json(&ex, broke);
+			str_adds(&ex, "]");
+		}
+	}
+	(void)ledger_append("stress", label, g_variant, ex.p ? ex.p : NULL);
+	str_free(&ex);
+}
+
 static int one(Env *e)
 {
 	char label[192];
@@ -2470,18 +2495,20 @@ static int one(Env *e)
 			log_tail_print(e, 12);
 			printf("%-58s 1 checks, 1 failed\n", label);
 			fflush(stdout);
+			stress_ledger(label, 1, 1, 0, env_skip(e), NULL);
 			env_stop(e);
 			return 1;
 		}
 		printf("%-58s skip %s\n", label, env_skip(e));
 		fflush(stdout);
+		stress_ledger(label, 0, 0, 0, NULL, env_skip(e));
 		env_stop(e);
 		return 0;
 	}
 	g_rounds++;
 	g_port     = env_port(e);
 	g_patience = e->slow ? 3 : 1;
-	const int checks0 = g_checks, failed0 = g_failed;
+	const int checks0 = g_checks, failed0 = g_failed, na0 = g_na;
 	/* Between two sections is where a terminating signal is honoured:
 	 * the section in hand ends, and the rest are not begun. */
 	static void (*const SECTIONS[])(Env *) = {
@@ -2502,6 +2529,8 @@ static int one(Env *e)
 	const int c = g_checks - checks0, f = g_failed - failed0;
 	printf("%-58s %d checks, %d failed\n", label, c, f);
 	fflush(stdout);
+	if (!g_sig)
+		stress_ledger(label, c, f, g_na - na0, NULL, NULL);
 	env_stop(e);
 	if (env_held_by_hand(e)) {
 		printf("input taken back by hand on %s: the sweep stops\n", label);

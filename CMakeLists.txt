@@ -2538,7 +2538,7 @@ else()
                        tools/drive/hands.c tools/drive/shot.c
                        tools/drive/harness.c tools/drive/x11q.c
                        tools/drive/bare.c tools/drive/agent.c
-                       tools/fetchlib.c
+                       tools/fetchlib.c tools/drive/ledger.c
                        tools/drive/mcp_client.c)
         target_link_libraries(stress PRIVATE PkgConfig::XCB m)
         target_compile_options(stress PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})

@@ -112,6 +112,22 @@ static void put_json(FILE *f, const char *s)
 	fputc('"', f);
 }
 
+void ledger_json(Str *out, const char *s)
+{
+	str_addc(out, '"');
+	for (; *s; s++) {
+		if (*s == '"' || *s == '\\') {
+			str_addc(out, '\\');
+			str_addc(out, *s);
+		} else if ((unsigned char)*s < 0x20) {
+			str_addf(out, "\\u%04x", (unsigned)(unsigned char)*s);
+		} else {
+			str_addc(out, *s);
+		}
+	}
+	str_addc(out, '"');
+}
+
 bool ledger_append(const char *instrument, const char *env, const char *variant,
 				   const char *extra)
 {

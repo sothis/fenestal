@@ -891,7 +891,11 @@ static void run_debuginfo(const char *dest, const char *server,
 						 (long)getpid(), seq++);
 				bool ok = false;
 				if (fetch_download(url, tmp)) {
-					char there[256], mv[2300];
+					/* Copied beside its name and renamed into it, on the one
+					 * filesystem: a move from /tmp is a copy across, and one
+					 * cut short would stand at the name, taken for present
+					 * by every check after it. */
+					char there[256], mv[2400];
 					snprintf(there, sizeof there,
 							 "/tmp/fnl-debug-%ld-%ld", (long)getpid(),
 							 seq);
@@ -899,11 +903,14 @@ static void run_debuginfo(const char *dest, const char *server,
 							 "scp -q -o BatchMode=yes "
 							 "-o ConnectTimeout=5 '%.200s' "
 							 "'%.500s:%s' && "
-							 "ssh -o BatchMode=yes -o ConnectTimeout=5 "
+							 "ssh -n -o BatchMode=yes -o ConnectTimeout=5 "
 							 "%.500s 'd=/usr/lib/debug/.build-id/%.2s; "
-							 "mkdir -p $d && mv -f %s "
-							 "$d/%.96s.debug' 2>/dev/null",
-							 tmp, dest, there, dest, bid, there, bid + 2);
+							 "f=$d/%.96s.debug; "
+							 "mkdir -p $d && cp %s $f.part && "
+							 "mv -f $f.part $f; r=$?; rm -f %s $f.part; "
+							 "exit $r' 2>/dev/null",
+							 tmp, dest, there, dest, bid, bid + 2, there,
+							 there);
 					Str oo = { 0 };
 					int rc = -1;
 					ok     = sh_run(mv, &oo, &rc) && rc == 0;

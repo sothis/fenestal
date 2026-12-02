@@ -822,11 +822,6 @@ int main(int argc, char **argv)
 					 g_no_vsync ? "false" : "true");
 			if (c->device[0])
 				str_addf(&ex, ", \"device\": \"%s\"", c->device);
-			if (e->device && *e->device) {
-				str_addf(&ex, ", \"asked\": \"%s\"", e->device);
-				if (e->kind == EK_KMS_BARE)
-					str_addf(&ex, ", \"driver\": \"%s\"", e->device);
-			}
 			/* The monitor a round was pinned to, where one is: this desk's
 			 * alone (env.c reads FNL_DRIVE_OUTPUT, and pins no window on
 			 * another machine). */
@@ -836,6 +831,13 @@ int main(int argc, char **argv)
 			const char *out = here ? getenv("FNL_DRIVE_OUTPUT") : NULL;
 			if (out && *out)
 				str_addf(&ex, ", \"output\": \"%s\"", out);
+		}
+		/* What the column asked for, measured or skipped: a skipped
+		 * `:nouveau` column is that driver's, not the bare environment's. */
+		if (e->device && *e->device) {
+			str_addf(&ex, "%s\"asked\": \"%s\"", ex.n ? ", " : "", e->device);
+			if (e->kind == EK_KMS_BARE)
+				str_addf(&ex, ", \"driver\": \"%s\"", e->device);
 		}
 		char place[160];
 		snprintf(place, sizeof place, "%s", c->place);
