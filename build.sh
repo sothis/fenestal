@@ -57,8 +57,10 @@
 # linux or linux-arm64, also gets the testbed and each demo as an AppImage,
 # a pelf AppBundle and a Flatpak bundle beside its program
 # (tools/linuxpack.c, each format where the host has the programs it
-# wants). There is no run step and no clean mode: `rm -rf build` is
-# something to type deliberately.
+# wants), and the macOS release tree each program as an app bundle
+# (tools/macpack.c, signed ad hoc by codesign or rcodesign). There is
+# no run step and no clean mode: `rm -rf build` is something to type
+# deliberately.
 #
 # Arguments are assembled with `set -- ... "$@"` and never by concatenation:
 # a -D whose value contains a space (the sanitizer flags do) would be split by
@@ -561,17 +563,18 @@ layering() {
 }
 
 # ---- the fetch tools --------------------------------------------------------
-# dxc, the MSVC SDK, the FreeBSD and macOS SDKs, MoltenVK and the Linux
-# packages' runtimes: a built tool from one of the host's trees, as the
-# checkers and the packer are found. A configure-time question (--path) and
-# a fetch (--fetch, --into) both go through them.
+# dxc, the MSVC SDK, the FreeBSD and macOS SDKs, MoltenVK, the Linux
+# packages' runtimes and the macOS bundles: a built tool from one of the
+# host's trees, as the checkers and the packer are found. A configure-time
+# question (--path) and a fetch (--fetch, --into) both go through them.
 # The sources a fetch tool is made of: its own file over fetchlib, and the
 # two JSON readers, which are tools/drive's. A table and not a pattern
 # because a target job on CI, or a host that has not built a linux tree,
 # makes the one it needs with cc alone.
 fetchtool_sources() {
     case $1 in
-    dxc | msvc_sdk | macos_sdk | moltenvk | macos_universal | linuxpack)
+    dxc | msvc_sdk | macos_sdk | moltenvk | macos_universal | linuxpack | \
+    macpack)
         echo "tools/$1.c tools/fetchlib.c" ;;
     freebsd_sysroot | vulkan_macos)
         # json.c's floor() is a call under clang where gcc folds it.
@@ -945,6 +948,37 @@ if [ "$TARGET" = macos ]; then
     esac
 fi
 
+# Each program of the joined release tree as an app bundle beside it, here
+# and on CI's Mac alike (tools/macpack.c), which .github/stage.sh puts in
+# the macOS archive's bin/: the testbed, fenestal-dev and each demo, never
+# a -dyn twin, which wants the shared library beside it. MoltenVK goes in
+# a bundle whose program has a Vulkan scene: the testbed and each demo
+# with a scene_vulkan.c. hello draws nothing and fenestal-dev's modes draw
+# nothing; without the runtime they list the Vulkan GPUs no less and step
+# past it, as any Mac without one does. Signed ad hoc, by codesign on a
+# Mac and by the pinned rcodesign elsewhere (macpack --fetch).
+macos_packages() {
+    mp_version=$(sed -n 's/^project(fenestal VERSION \([0-9.]*\).*/\1/p' \
+                 CMakeLists.txt)
+    set --
+    for mp_p in fenestal-testbed fenestal-dev demos/*/; do
+        mp_p=${mp_p%/}
+        mp_p=${mp_p##*/}
+        [ -f "$DIR/$mp_p" ] || continue
+        case $mp_p in
+        fenestal-dev) ;;
+        fenestal-testbed)
+            [ -f testbed/scene_vulkan.c ] && set -- "$@" --vulkan ;;
+        *)
+            [ -f "demos/$mp_p/scene_vulkan.c" ] && set -- "$@" --vulkan ;;
+        esac
+        set -- "$@" "$mp_p"
+    done
+    fetchtool macpack --into "$DIR" --version "$mp_version" \
+        --icon docs/brand/icon/macos/fenestal.icns \
+        --doc LICENSE --doc THIRD_PARTY_NOTICES.md "$@"
+}
+
 if [ "$TARGET" = macos ] && [ -z "${FNL_MACOS_SLICE:-}" ]; then
     if ! LIPO=$(find_lipo); then
         echo "build.sh: the macOS tree joins both processors' slices and" \
@@ -960,6 +994,9 @@ if [ "$TARGET" = macos ] && [ -z "${FNL_MACOS_SLICE:-}" ]; then
         --variant "$VARIANT" \
         --x86 "build/macos-x86_64/$VARIANT" \
         --arm "build/macos-arm64/$VARIANT" --out "$DIR"
+    if [ "$VARIANT" = release ]; then
+        macos_packages
+    fi
     if [ "${FNL_NO_DIST:-}" != 1 ]; then
         layering
         dist

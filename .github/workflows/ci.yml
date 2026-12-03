@@ -870,8 +870,9 @@ jobs:
                   build/host/mkapidoc --quiet
                   .github/stage.sh common
             # Both processors' slices and the universal tree they join, in
-            # one target: build.sh makes the archive of universal binaries
-            # and app bundles (.github/stage.sh).
+            # one target, and each program an app bundle signed by this
+            # Mac's codesign -- build.sh makes them here as it does on
+            # Linux (tools/macpack.c), and stage.sh archives them.
             - name: macos release
               id: macos
               run: |

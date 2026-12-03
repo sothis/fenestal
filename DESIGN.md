@@ -475,9 +475,10 @@ both -- into `build/macos-x86_64/<variant>` and
 archive's one object is joined and the archive remade where lipo cannot
 fatten an archive directly, and MoltenVK, already universal, is copied.
 `build/macos` is the tree the harness drives on the one Intel Mac here,
-whose x86-64 slice it runs. CI packs the joined tree, each program an app
-bundle, one with a Vulkan scene carrying MoltenVK in its `Contents/Frameworks`,
-where the library also looks for it (`.github/stage.sh`). The two directories
+whose x86-64 slice it runs. Its release tree holds each program as an app
+bundle too, one with a Vulkan scene carrying MoltenVK in its
+`Contents/Frameworks`, where the library also looks for it (*macOS app
+bundles*). The two directories
 that speak to AppKit and Metal, `src/backend/cocoa/` and `src/renderer/metal/`,
 are **Objective-C** under ARC: neither has a C interface, and the alternative --
 every call cast through `objc_msgSend` from C -- gives up the compiler's check
@@ -900,6 +901,53 @@ grant of the run's own, `hello`'s and `motion`'s Flatpaks on KMS each
 closed on an Esc pressed through a uinput keyboard (`uinput-hands`, root),
 `motion`'s echo reading `EV key Escape press`, and exited 0.
 What is still owed is `TODO.md`'s.
+
+### macOS app bundles
+
+The macOS release tree holds each program as an app bundle beside it,
+`<program>.app`: the testbed, `fenestal-dev` and each demo, never a `-dyn`
+twin. `tools/macpack.c` makes them after the join, called by `build.sh`
+here and on CI's Mac alike, and `.github/stage.sh` takes them into the
+archive's `bin/` as they are, by `ditto`, as it takes the Linux packages.
+The alternative, making them in `stage.sh` on the Mac alone, gives a
+bundle only CI's archive has, and a layout no build here can look at.
+
+Inside: the program, universal as the tree's is, in `Contents/MacOS`; an
+`Info.plist` naming it `io.github.sothis.fenestal.<program>`, the
+release's version, macOS 13 at least (the toolchain file's deployment
+target) and the icon; in `Contents/Resources` the brand kit's
+`fenestal.icns` (`docs/brand/icon/macos/`), `LICENSE` and
+`THIRD_PARTY_NOTICES.md`. A program with a Vulkan scene -- the testbed
+and every demo with a `scene_vulkan.c` -- carries MoltenVK in
+`Contents/Frameworks`, where `vk_load.c` looks after the executable's own
+directory, and its licence in Resources; `hello` and `fenestal-dev` draw
+nothing of their own, and without the runtime list the Vulkan GPUs no
+less and step past it, as any Mac without one does.
+
+Every bundle is signed ad hoc, MoltenVK and the program before the bundle,
+whose seal covers what it holds: by Apple's `codesign` where the host has
+it -- a Mac, CI's among them -- and elsewhere by `rcodesign`
+(apple-codesign 0.29.0, a static build for each Linux processor, pinned
+by SHA-256 and fetched once into the state directory), which signs a
+bundle's Mach-O itself. Each slice then carries a signature under the
+bundle's identifier, with the Info.plist and
+`_CodeSignature/CodeResources` bound to it, as `codesign` makes them.
+That is no Developer ID's signature: a bundle a browser downloaded is
+still quarantined, and Gatekeeper asks before it opens. A host with
+neither signer -- FreeBSD, for one -- leaves the bundle unsealed and says
+so; its arm64 slice keeps the ad hoc signature `ld64.lld` gives every
+arm64 program it links, which is all an Apple processor asks of a program
+to run it. Signing here too, not only on CI's Mac, seals a bundle built on
+this desk as CI's are, though by another tool's bytes. `rcodesign verify`
+refuses the signature it made itself, at its empty CMS blob, which ad hoc
+means; the check of a bundle is `codesign --verify --deep --strict` on a
+Mac.
+
+Made on 2026-12-03 here, all eight, MoltenVK in the six with a Vulkan
+scene, each signed by `rcodesign`: both slices of every program carry
+`ADHOC` under `io.github.sothis.fenestal.<program>`, the Info.plist's and
+the resources' digests in their slots. None run yet, none verified by
+`codesign`, and none made on a Mac yet: `TODO.md`.
 
 ### One shader source
 

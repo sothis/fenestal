@@ -82,7 +82,7 @@ MSVC), and:
 | binutils' PE `ld` and `objcopy` | the clang UCRT tree only: llvm-mingw links with lld, which has no relocatable link; Linux's `binutils-mingw-w64`, or MSYS2's `binutils` |
 | MSVC 19.38+ (Visual Studio 2022 17.8) | the MSVC tree on Windows, with the Windows SDK (10.0.20348 or newer) and Ninja (`./build.sh win64-msvc`): `cl.exe` natively, or `clang-cl`, `lld` and LLVM's `llvm-lib`, `llvm-rc` and `llvm-mt` from Linux |
 | the MSVC CRT and the Windows SDK | the MSVC tree on Linux: fetched once by `tools/msvc_sdk.c` (through xwin, pinned), and the debug CRT is not in it |
-| `clang-21`, `lld-21`, LLVM 21's tools and Apple's SDK | macOS only, cross: the SDK copied once from a Mac by `tools/macos_sdk.c` |
+| `clang-21`, `lld-21`, LLVM 21's tools and Apple's SDK | macOS only, cross: the SDK copied once from a Mac by `tools/macos_sdk.c`, and `rcodesign`, which `tools/macpack.c` fetches once, pinned, to sign the app bundles |
 | `gcc-aarch64-linux-gnu`, `g++-aarch64-linux-gnu` | ARM Linux only, cross (the Raspberry Pi 4); Ubuntu's, with their own glibc |
 | `clang-21`, `lld-21`, `llvm-objcopy` and a FreeBSD sysroot | FreeBSD only, cross: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c`; on FreeBSD itself its own clang, the same ports and `llvm-objcopy` (`devel/llvm`, or `FNL_OBJCOPY`) |
 | zlib's headers | optional, native trees: `mkdist`, which packs the two source zips; a host without them packs none |
@@ -181,9 +181,14 @@ AppKit, QuartzCore and Metal, with MoltenVK beside the programs
 library opens when it draws with Vulkan and hands to a program's Vulkan
 scene. The two slices are built into `build/macos-x86_64` and
 `build/macos-arm64` and joined into `build/macos/<variant>`
-(`tools/macos_universal.c`). The harness drives `build/macos` on an Intel
-Mac with each renderer; `DESIGN.md` *Compatibility*, *Never run on the
-hardware*, records what has not been.
+(`tools/macos_universal.c`). The release tree also holds each program as
+an app bundle beside it, `<program>.app` (`tools/macpack.c`): the
+program, MoltenVK where it has a Vulkan scene, the icon and the notices,
+signed ad hoc by the Mac's `codesign` where the build ran on one, as CI's
+does, and elsewhere by `rcodesign`, fetched once and pinned (`DESIGN.md`
+*macOS app bundles*). The harness drives
+`build/macos` on an Intel Mac with each renderer; `DESIGN.md`
+*Compatibility*, *Never run on the hardware*, records what has not been.
 
 `freebsd` is native, with the base system's clang, Wayland, X11 and KMS
 drawn with Vulkan. FreeBSD's evdev is the input, libdrm the

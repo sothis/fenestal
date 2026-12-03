@@ -227,7 +227,12 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `FNL_MACOS_ARCH` set -- and joins every library and program with `lipo`
   into `build/macos/<variant>` (`tools/macos_universal.c`). That joined tree
   is the one the harness drives on the one Intel Mac here, whose x86-64 slice
-  it runs, and CI packs it as app bundles (`.github/stage.sh`).
+  it runs. Its release tree also holds each program as `<program>.app`
+  (`tools/macpack.c`, after the join, here and on CI's Mac alike), MoltenVK
+  in a bundle with a Vulkan scene; signed ad hoc by `codesign` on a Mac and
+  here by `rcodesign` (apple-codesign, pinned under the state directory).
+  `.github/stage.sh` takes them into the archive as they are. DESIGN *macOS
+  app bundles*.
 - **FreeBSD is native on that system and cross-compiled from this one**,
   with the base system's clang either way -- natively, and here by
   clang-21 told the target by its triple plus `ld.lld`

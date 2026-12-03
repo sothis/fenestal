@@ -162,6 +162,12 @@ Tools optional feature), so the checks that name it wait on that.
   restart with the testbed open, and Cmd+Q and the Dock's Quit closing the
   window as before.
 - **TAAU's depth history** in Metal's second colour attachment.
+- **The app bundles** (DESIGN *macOS app bundles*): one made and signed
+  here by `rcodesign`, passing `codesign --verify --deep --strict` on
+  schenker-mac, copied there and opened with `open`, the testbed on Metal and on
+  Vulkan from its own `Contents/Frameworks`, the Dock showing the icon;
+  CI's, from the next push's archive, passing `codesign --verify --deep
+  --strict` and opening there after the quarantine's question.
 
 ### The harness
 

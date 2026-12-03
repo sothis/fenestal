@@ -16,6 +16,12 @@ promised: from 1.0, only additions within a major release.
   format's programs builds as before and says it packed none of it. A
   Flatpak bundle installs `org.freedesktop.Platform` 25.08 from Flathub
   and runs on Wayland, X11 and KMS, every device granted for KMS's input.
+- **The macOS release tree makes each program an app bundle, here as on
+  CI.** `build/macos/release/<program>.app` beside the program
+  (`tools/macpack.c`), with the icon and the notices in its Resources and
+  MoltenVK in its Frameworks where it has a Vulkan scene, signed ad hoc --
+  by `codesign` on a Mac, by a pinned `rcodesign` elsewhere; the macOS
+  archive takes them as they are.
 - **An antialiasing mode refused on the turn it is asked for is reported
   once, as none.** `FNL_EVENT_ANTIALIAS` waits for the renderer's answer
   on the mode's images, where it reported the mode and then, a frame later,
