@@ -2989,6 +2989,10 @@ static void win32_close(App *a)
 	}
 	if (p->size_event)
 		CloseHandle(p->size_event);
+	if (p->icon_big)
+		DestroyIcon(p->icon_big);
+	if (p->icon_small)
+		DestroyIcon(p->icon_small);
 	/* The image's cursor, after the window: a cursor still up when it is
 	 * destroyed leaves the pointer with nothing, so the arrow goes up in its
 	 * place first, until whatever is under the pointer sets its own. */
@@ -3396,6 +3400,86 @@ static void win32_set_title(App *a, const char *utf8)
 	SetWindowTextW(a->backend_state->hwnd, w);
 }
 
+/* One picture of App::icon as an icon, w by h: a 32-bit top-down DIB
+ * section with the alpha straight, as an icon file stores it, and a mask of
+ * nothing beside it, which only a display without alpha icons reads. NULL
+ * where Windows made none. */
+static HICON icon_make(const AppIcon *ic, int w, int h)
+{
+	uint8_t *px = malloc((size_t)w * (size_t)h * 4u);
+	if (!px)
+		return NULL;
+	app_icon_fit(ic, w, h, px);
+	BITMAPV5HEADER bi = {
+		.bV5Size        = sizeof bi,
+		.bV5Width       = w,
+		.bV5Height      = -h,
+		.bV5Planes      = 1,
+		.bV5BitCount    = 32,
+		.bV5Compression = BI_BITFIELDS,
+		.bV5RedMask     = 0x00ff0000u,
+		.bV5GreenMask   = 0x0000ff00u,
+		.bV5BlueMask    = 0x000000ffu,
+		.bV5AlphaMask   = 0xff000000u,
+	};
+	void *bits  = NULL;
+	HDC dc      = GetDC(NULL);
+	HBITMAP col = CreateDIBSection(dc, (const BITMAPINFO *)&bi,
+								   DIB_RGB_COLORS, &bits, NULL, 0);
+	ReleaseDC(NULL, dc);
+	/* A one-bit row is padded to a WORD; all clear, the colour throughout. */
+	const size_t mstride = ((size_t)w + 15u) / 16u * 2u;
+	uint8_t *mbits       = calloc(mstride, (size_t)h);
+	HBITMAP mask = mbits ? CreateBitmap(w, h, 1, 1, mbits) : NULL;
+	free(mbits);
+	HICON icon = NULL;
+	if (col && bits && mask) {
+		uint32_t *out = bits;
+		for (size_t i = 0; i < (size_t)w * (size_t)h; i++) {
+			const uint8_t *s = px + i * 4u;
+			out[i] = (uint32_t)s[3] << 24 | (uint32_t)s[0] << 16 |
+					 (uint32_t)s[1] << 8 | s[2];
+		}
+		ICONINFO ii = { .fIcon = TRUE, .hbmMask = mask, .hbmColor = col };
+		icon        = CreateIconIndirect(&ii);
+	}
+	/* CreateIconIndirect copied both bitmaps. */
+	if (mask)
+		DeleteObject(mask);
+	if (col)
+		DeleteObject(col);
+	free(px);
+	return icon;
+}
+
+/* fnl_set_icon(): the window's own big and small icon, at the sizes the
+ * system asks for, in the class's place -- the executable's, which a NULL
+ * puts back. The old ones are destroyed after the new are up, since
+ * WM_SETICON hands back the old handle and destroys neither. */
+static void win32_set_icon(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	HICON big = NULL, sm = NULL;
+	if (a->icon) {
+		big = icon_make(a->icon, GetSystemMetrics(SM_CXICON),
+						GetSystemMetrics(SM_CYICON));
+		sm  = icon_make(a->icon, GetSystemMetrics(SM_CXSMICON),
+						GetSystemMetrics(SM_CYSMICON));
+		if (!big || !sm)
+			fnl_log(FNL_LOG_WARN, "Win32: no icon made from the program's "
+								  "(error %lu)",
+					(unsigned long)GetLastError());
+	}
+	SendMessageW(p->hwnd, WM_SETICON, ICON_BIG, (LPARAM)big);
+	SendMessageW(p->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)sm);
+	if (p->icon_big)
+		DestroyIcon(p->icon_big);
+	if (p->icon_small)
+		DestroyIcon(p->icon_small);
+	p->icon_big   = big;
+	p->icon_small = sm;
+}
+
 /* fnl_set_cursor() moved the shape: put it up now if the pointer is already
  * somewhere it applies, rather than at the next WM_SETCURSOR, which is the
  * next time the pointer moves.
@@ -3485,4 +3569,5 @@ const FnlBackendVtbl fnl_backend_win32 = {
 	.clipboard_set        = win32_clipboard_set,
 	.clipboard_request    = win32_clipboard_request,
 	.set_title            = win32_set_title,
+	.set_icon             = win32_set_icon,
 };

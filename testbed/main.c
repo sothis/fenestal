@@ -23,6 +23,7 @@
  * graphics API's types, so this file learns which renderer draws only from
  * fnl_renderer(), at run time. */
 #include "testbed.h"
+#include "fenestal-icon.h" /* docs/brand/icon/c, made by tools/mkbrand.c */
 #include "bench.h"
 
 #include <errno.h>
@@ -94,6 +95,41 @@ static void cursor_image_set(FnlApp *app)
 		fnl_set_cursor_image(app, px, n, n, n / 2, n / 2, s120);
 	free(px);
 	fprintf(stderr, "cursor image: %s\n", shown ? "shown" : "the shape");
+}
+
+/* The brand kit's app icon, every size the kit's header has, as the
+ * program's: the window server's and the library's titlebar's. The header
+ * keeps them as runs of one pixel; each is spelt out here into the bytes
+ * fnl_set_icon() takes, which it copies, so they go again on return. */
+static void program_icon_set(FnlApp *app)
+{
+	enum { N = sizeof FENESTAL_ICON / sizeof FENESTAL_ICON[0] };
+	FnlIconImage set[N];
+	int n = 0;
+	for (int i = 0; i < N && n < FNL_ICON_IMAGES_MAX; i++) {
+		const int s    = FENESTAL_ICON[i].size;
+		uint8_t *px    = calloc((size_t)s * (size_t)s, 4u);
+		size_t at      = 0;
+		const size_t m = (size_t)s * (size_t)s;
+		if (!px)
+			break;
+		for (int r = 0; r < FENESTAL_ICON[i].runs; r++) {
+			const uint32_t v = FENESTAL_ICON[i].run[r][1];
+			for (uint32_t k = 0; k < FENESTAL_ICON[i].run[r][0] && at < m;
+				 k++) {
+				uint8_t *o = px + at++ * 4u;
+				o[0]       = (uint8_t)(v >> 16);
+				o[1]       = (uint8_t)(v >> 8);
+				o[2]       = (uint8_t)v;
+				o[3]       = (uint8_t)(v >> 24);
+			}
+		}
+		set[n++] = (FnlIconImage){ px, s, s };
+	}
+	if (!fnl_set_icon(app, set, n))
+		fprintf(stderr, "icon: not taken\n");
+	for (int i = 0; i < n; i++)
+		free((void *)set[i].rgba);
 }
 
 /* --transition=MS, in milliseconds; -1 leaves the library's own. */
@@ -1391,6 +1427,7 @@ int main(int argc, char **argv)
 		fnl_set_text_input(app, true);
 	if (cursor_image)
 		cursor_image_set(app);
+	program_icon_set(app);
 
 	/* The scene. Everything the library does around it -- the render scale,
 	 * both antialiasing modes, the pacing, the loss recovery -- is inherited

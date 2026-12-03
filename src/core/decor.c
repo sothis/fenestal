@@ -11,6 +11,8 @@
 
 #include "core/app.h"
 
+#include <limits.h>
+
 /* Button strip, laid out right-to-left from the window's right edge:
  *
  *     [ full ]   [ min ][ max ][ close ]
@@ -44,13 +46,38 @@ void deco_button_rects(const App *a, int w, int *min_x, int *max_x,
 	*visible = (*full_x > DECO_BTN_MARGIN); /* the strip clears the left edge */
 }
 
+/* The latched frame's, as title_w is: the hit test and the bar on screen
+ * must agree where the title is, and the render thread decides whether
+ * there is an icon before it (draw_state_update()). */
+int deco_title_x(const App *a)
+{
+	return fnl_atomic_load_bool(&a->title_icon)
+			   ? DECO_ICON_X + DECO_ICON + DECO_ICON_GAP
+			   : DECO_TITLE_X;
+}
+
 /* Where the title stops, with the clear space anything to its right keeps.
  * App::title_w rather than a measurement: this runs from the hit test, once
  * per motion event. */
 static int deco_title_end(const App *a)
 {
-	return DECO_TITLE_X + (int)fnl_atomic_load_u32(&a->title_w) +
+	return deco_title_x(a) + (int)fnl_atomic_load_u32(&a->title_w) +
 		   DECO_TITLE_GAP;
+}
+
+/* Where the first thing right of the title starts: the controls' run, or
+ * the button strip where the controls are not shown; INT_MAX where the strip
+ * is not shown either, and nothing is in the way. */
+static int deco_title_room(const App *a, int w)
+{
+	int  min_x, max_x, full_x, close_x, by;
+	bool btn_vis;
+	deco_button_rects(a, w, &min_x, &max_x, &full_x, &close_x, &by,
+					  &btn_vis);
+	if (!btn_vis)
+		return INT_MAX;
+	const int run_x = ctl_run_x(a, w);
+	return run_x >= 0 ? run_x : full_x;
 }
 
 /* Neither the buttons nor the controls give way, so the title is what goes.
@@ -58,15 +85,14 @@ static int deco_title_end(const App *a)
  * one naming the platform and the device is half a monitor wide. */
 bool deco_title_fits(const App *a, int w)
 {
-	int  min_x, max_x, full_x, close_x, by;
-	bool btn_vis;
-	deco_button_rects(a, w, &min_x, &max_x, &full_x, &close_x, &by,
-					  &btn_vis);
-	if (!btn_vis)
-		return true;
+	return deco_title_room(a, w) > deco_title_end(a);
+}
 
-	const int run_x = ctl_run_x(a, w);
-	return (run_x >= 0 ? run_x : full_x) > deco_title_end(a);
+/* The icon goes after the title, by the same rule: it is the program's, and
+ * the floor is not raised for it. */
+bool deco_icon_fits(const App *a, int w)
+{
+	return deco_title_room(a, w) > DECO_ICON_X + DECO_ICON + DECO_TITLE_GAP;
 }
 
 void deco_min_window(const App *a, bool fullscreen, int *w, int *h)

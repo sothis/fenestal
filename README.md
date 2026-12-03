@@ -372,21 +372,21 @@ for. DESIGN *Driven from inside* has what it is and is not for.
 that succeeds, where a native tree has built the tool, is the reference: every
 declaration with its comment and the thread it may be called from, and the
 examples in `examples/` -- a window with text, the event queue, a loop of
-the caller's own, an image in the overlay, a text field with copy and paste, a
-titlebar of the caller's own, a panel of the caller's, the display modes, the
-frame statistics, the GPU list, the metrics panel, and a scene recorded through
-each renderer's seam. Every tree compiles and links each of them that its
-renderers allow.
+the caller's own, an image in the overlay, the program's icon, a text field
+with copy and paste, a titlebar of the caller's own, a panel of the
+caller's, the display modes, the frame statistics, the GPU list, the metrics
+panel, and a scene recorded through each renderer's seam. Every tree
+compiles and links each of them that its renderers allow.
 
 ## Compatibility
 
-Fenestal is 1.0. A program built against 1.x builds and runs against every
+Fenestal is 1.1. A program built against 1.x builds and runs against every
 later 1.y, at the source and at the binary: `fnl_init()` accepts a header whose
 minor is not above the library's, the shared object's symbols are versioned by
-the release that added them (node `FENESTAL_1_0`, in `libfenestal.so.1`), and
-only additions are made.
+the release that added them (nodes `FENESTAL_1_0` and `FENESTAL_1_1`, in
+`libfenestal.so.1`), and only additions are made.
 The header's *stability* block is the promise, and says what 1.0 is not
-(window icons, gamepad and touch, a runtime move, per-pixel TAAU motion) and
+(gamepad and touch, a runtime move, per-pixel TAAU motion) and
 what is experimental (HDR). `CHANGELOG.md` says what each release added. The
 headers compile as C11 and as C++11 through C++20. The library builds under
 MSVC as under the others, though the static archive keeps its internal
@@ -439,14 +439,15 @@ custom-titlebar mode, the benchmark mode, and the logs the harness in
 is a test pattern. `fenestal-dev`, beside it in every tree, is the
 harness's own instrument (its `pace`, `lifecycle` and `open` modes).
 
-The titlebar is the library's, as in every program: window buttons, a
-size drop-down, the `VSync` and `Fs Upsample` checkboxes, a frame-rate spin
-box (an integer, 0 for no cap, typed into or turned by the wheel, naming the
-display's refresh while vsync is on), an antialiasing drop-down (`No AA`,
-`FSAA`, `MLAA`, `TAAU`), and a GPU
-drop-down that moves the window onto another GPU while it stays open -- a
-second card, lavapipe beside the hardware, or a GPU of another renderer,
-Direct3D 12's beside Vulkan's -- drawn dim where there is only one; and before
+The titlebar is the library's, as in every program: the program's icon
+before the title (the brand kit's, which the testbed sets), window
+buttons, a size drop-down, the `VSync` and `Fs Upsample` checkboxes, a
+frame-rate spin box (an integer, 0 for no cap, typed into or turned by the
+wheel, naming the display's refresh while vsync is on), an antialiasing
+drop-down (`No AA`, `FSAA`, `MLAA`, `TAAU`), and a GPU drop-down that moves
+the window onto another GPU while it stays open -- a second card, lavapipe
+beside the hardware, or a GPU of another renderer, Direct3D 12's beside
+Vulkan's -- drawn dim where there is only one; and before
 it, where the window is wide enough, an output drop-down naming the
 monitor the window is on, following it as it is dragged, and moving it to
 another -- dim where there is one, and on Wayland, whose clients place no

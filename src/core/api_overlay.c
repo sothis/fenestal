@@ -386,6 +386,7 @@ void app_images_free(App *a)
 {
 	while (a->images)
 		fnl_image_destroy(a->images);
+	a->bar_icon_img = NULL; /* the bar's, on the same list */
 }
 
 void fnl_overlay_image(FnlApp *app, int x, int y, int w, int h,

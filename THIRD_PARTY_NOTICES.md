@@ -69,6 +69,7 @@ generated file.
 | `viewporter.xml` | 2013-2016 Collabora, Ltd. | MIT |
 | `xdg-decoration-unstable-v1.xml` | 2018 Simon Ser | MIT |
 | `xdg-shell.xml` | 2008-2013 Kristian Høgsberg; 2013 Rafael Antognolli; 2013 Jasper St. Pierre; 2010-2013 Intel Corporation; 2015-2017 Samsung Electronics Co., Ltd; 2015-2017 Red Hat Inc. | MIT |
+| `xdg-toplevel-icon-v1.xml` | 2023-2024 Matthias Klumpp; 2024 David Edmundson | MIT |
 
 The full text of each notice is the file's own; this table is a summary of
 it.

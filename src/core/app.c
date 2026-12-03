@@ -349,6 +349,10 @@ static void app_teardown(App *a)
 	free(a->cursor_image);
 	free(a->cursor_image_pending);
 	a->cursor_image = a->cursor_image_pending = NULL;
+	app_icon_unref(a->icon);
+	app_icon_unref(a->icon_set);
+	app_icon_unref(a->bar_icon);
+	a->icon = a->icon_set = a->bar_icon = NULL;
 }
 
 /* A dispatch: what a wakeup *is* differs per backend. */
@@ -431,6 +435,7 @@ void app_drain_requests(App *a)
 	a->clip_pending = NULL;
 	CursorImage *cursor_image = a->cursor_image_pending;
 	a->cursor_image_pending   = NULL;
+	AppIcon *icon = r.icon ? app_icon_ref(a->icon_set) : NULL;
 	fnl_mutex_unlock(&a->lock);
 
 	/* The toggles first: a size asked for beside a fullscreen or maximize
@@ -477,6 +482,13 @@ void app_drain_requests(App *a)
 		BACKEND(a)->text_input_changed(a);
 	if (r.title)
 		BACKEND(a)->set_title(a, title);
+	/* The pump's reference first, so a backend that makes its window again
+	 * later tells the new one this icon. */
+	if (r.icon) {
+		app_icon_unref(a->icon);
+		a->icon = icon;
+		BACKEND(a)->set_icon(a);
+	}
 	/* The string changes hands here and is the pump's from now on. Before
 	 * the request for one, so that copy-then-paste in one turn pastes what
 	 * was copied. */

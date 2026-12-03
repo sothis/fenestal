@@ -1232,6 +1232,28 @@ static void state_lists(Sb *s, App *a)
 	sb_key(s, "title");
 	sb_jstr(s, title);
 
+	/* The program's icon as fnl_set_icon() last set it, as its pictures'
+	 * sizes, smallest first; and whether the frame drawn has it in the
+	 * library's bar, which a renderer without images does not. */
+	int icon_w[FNL_ICON_IMAGES_MAX], icon_h[FNL_ICON_IMAGES_MAX];
+	int icon_n = 0;
+	fnl_mutex_lock(&a->lock);
+	if (a->icon_set) {
+		icon_n = a->icon_set->count;
+		for (int i = 0; i < icon_n; i++) {
+			icon_w[i] = a->icon_set->img[i].w;
+			icon_h[i] = a->icon_set->img[i].h;
+		}
+	}
+	fnl_mutex_unlock(&a->lock);
+	sb_key(s, "icon_px");
+	sb_s(s, "[");
+	for (int i = 0; i < icon_n; i++)
+		sb_f(s, "%s[%d,%d]", i ? "," : "", icon_w[i], icon_h[i]);
+	sb_s(s, "]");
+	sb_key(s, "icon_in_bar");
+	sb_bool(s, fnl_atomic_load_bool(&a->title_icon));
+
 	char buf[1024];
 	(void)fnl_clipboard_text(a, buf, sizeof buf);
 	sb_key(s, "clipboard");
@@ -2202,8 +2224,8 @@ static const struct {
 	  "points and pixels, where the content sits in the window, scale, "
 	  "output, fullscreen and maximized, pointer capture and where the pointer "
 	  "is, text entry, whether the scene's clock runs, the keys held, the "
-	  "GPUs, outputs and modes on offer, the title, the clipboard and the "
-	  "composition. "
+	  "GPUs, outputs and modes on offer, the title, the program's icon, the "
+	  "clipboard and the composition. "
 	  "fps and the frame costs are the last drawn frame's and stay so while "
 	  "the window rests: live=true keeps them measured, until the client "
 	  "leaves or says live=false.",

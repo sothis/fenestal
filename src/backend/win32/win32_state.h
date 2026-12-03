@@ -131,6 +131,10 @@ struct BackendState {
 	 * would not make one from, which is not asked again. */
 	HCURSOR image_cursor;
 	uint32_t image_cursor_gen, image_failed_gen;
+	/* fnl_set_icon()'s, made by win32_set_icon() at the sizes the system
+	 * asks for and handed over by WM_SETICON, which does not take them:
+	 * destroyed when replaced and after the window. NULL for the class's. */
+	HICON icon_big, icon_small;
 
 	/* The pending grow-back-to-the-floor timer, or 0; see arm_size_floor(). */
 	UINT_PTR floor_timer;

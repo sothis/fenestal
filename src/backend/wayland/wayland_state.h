@@ -26,6 +26,7 @@
 #include "pointer-constraints-unstable-v1-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
+#include "xdg-toplevel-icon-v1-client-protocol.h"
 
 #include "backend/clip_linux.h"
 #include "backend/keymap.h"
@@ -43,6 +44,11 @@
  * commit, so a handful are ever pending. A frame finding none free goes
  * unstamped. */
 #define WL_FEEDBACK_SLOTS 16
+
+/* The icon sizes a compositor may ask for that are kept, and the most
+ * buffers one icon is given: a set's square pictures and those sizes. */
+#define WL_ICON_SIZES 8
+#define WL_ICON_BUFS (FNL_ICON_IMAGES_MAX + WL_ICON_SIZES)
 
 /* One frame's wp_presentation_feedback (wayland.c, feedback_request() and
  * feedback_take()): its proxy, the frame's FnlFrame::index, whether its
@@ -154,6 +160,12 @@ struct BackendHostState {
 	/* Where the compositor has it (KWin does, weston does not): the MCP
 	 * port's request for the pointer to be put somewhere in the window. */
 	struct wp_pointer_warp_v1 *pointer_warp;
+	/* Where the compositor has it (KWin does, GNOME does not): the window's
+	 * own icon from pixels (fnl_set_icon()), and the sizes it asked for in
+	 * icon_size events, taken as a set at each `done`. Pump thread. */
+	struct xdg_toplevel_icon_manager_v1 *icon_manager;
+	int icon_sizes[WL_ICON_SIZES], icon_size_n;
+	int icon_sizes_next[WL_ICON_SIZES], icon_size_next_n;
 	/* Presentation time: bound, and its clock CLOCK_MONOTONIC, the frame
 	 * clock's, which is the one a stamp is taken from as it comes. A
 	 * struct wp_presentation *, atomic because the render thread asks it for
@@ -326,6 +338,11 @@ struct BackendState {
 	struct xdg_surface *xdg_surface;
 	struct xdg_toplevel *xdg_toplevel;
 	struct zxdg_toplevel_decoration_v1 *decoration;
+	/* The buffers of the icon last given (wl_set_icon()), kept until the
+	 * next is up or the window goes: the protocol wants them alive while an
+	 * icon naming them is, and wants them unwritten. Pump thread. */
+	struct wl_buffer *icon_bufs[WL_ICON_BUFS];
+	int icon_buf_n;
 
 	/* Non-NULL while captured. Locked, not confined: a locked pointer reports
 	 * relative motion, so the reticle can be placed. */

@@ -166,6 +166,10 @@ int main(int argc, char **argv)
 	F(FnlColor, g);
 	F(FnlColor, b);
 	F(FnlColor, a);
+	S(FnlIconImage);
+	F(FnlIconImage, rgba);
+	F(FnlIconImage, w);
+	F(FnlIconImage, h);
 	S(FnlOverlayCounts);
 	F(FnlOverlayCounts, rects);
 	F(FnlOverlayCounts, rects_max);
@@ -558,5 +562,7 @@ int main(int argc, char **argv)
 	E(FNL_CURSOR_NOT_ALLOWED);
 	E(FNL_CURSOR_WAIT);
 	E(FNL_CURSOR_IMAGE_MAX);
+	E(FNL_ICON_IMAGE_MAX);
+	E(FNL_ICON_IMAGES_MAX);
 	return 0;
 }

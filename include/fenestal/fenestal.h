@@ -32,7 +32,7 @@
  *
  * ---- stability ------------------------------------------------------------
  *
- * This is the 1.0 header. Before 1.0 a minor release (0.9 to 0.10) could
+ * This is the 1.1 header. Before 1.0 a minor release (0.9 to 0.10) could
  * rename, change or remove anything, and CHANGELOG.md says what moved then.
  * From 1.0 the promise is this, at the source and at the binary, for the
  * 64-bit systems the library is built for:
@@ -61,7 +61,8 @@
  *   - a struct the library fills into your storage and that has neither
  *     `size` nor `stride` is frozen: FnlEvent, FnlMode, FnlOutputColor,
  *     FnlOverlayCounts, FnlColor and the interop Fnl*Gpu, *SceneLayout and
- *     *Scene structs. A new kind of event does not grow FnlEvent: its
+ *     *Scene structs. FnlIconImage is frozen too, since an array of them
+ *     is passed in. A new kind of event does not grow FnlEvent: its
  *     payload fits the union, or is fetched by length and a getter, as the
  *     composition and the clipboard are. FnlFrame is the library's own,
  *     handed to your callbacks by pointer, and may be appended to.
@@ -79,7 +80,7 @@
  * other are test and tuning fixtures that may change meaning or go in any
  * release.
  *
- * What 1.0 is not: touch, pen and gamepad input; window icons; always-on-top,
+ * What 1.0 is not: touch, pen and gamepad input; always-on-top,
  * opacity and attention requests; a runtime move or a minimum and maximum
  * size of the window; clipboard images, rich text and drag and drop (plain
  * text is in); popups and dialogs; 32-bit targets; fonts other than the baked
@@ -150,7 +151,7 @@ extern "C" {
 #endif
 
 #define FNL_VERSION_MAJOR 1
-#define FNL_VERSION_MINOR 0
+#define FNL_VERSION_MINOR 1
 #define FNL_VERSION_PATCH 0
 #define FNL_VERSION                                                            \
 	((FNL_VERSION_MAJOR << 16) | (FNL_VERSION_MINOR << 8) | FNL_VERSION_PATCH)
@@ -2328,6 +2329,55 @@ FNL_API bool fnl_set_cursor_image(FnlApp *app, const uint8_t *rgba, int w,
  * start. Asked for, as the knobs above are: the window server is told on
  * the pump's next turn and the bar on the next frame. */
 FNL_API void fnl_set_title(FnlApp *app, const char *utf8); /* [any] */
+
+/* The largest side of one of fnl_set_icon()'s images, in pixels, and the
+ * most images one call takes. */
+#define FNL_ICON_IMAGE_MAX 1024
+#define FNL_ICON_IMAGES_MAX 16
+
+/* One picture of the program's icon: `rgba` is w * h pixels, four bytes
+ * each in that order, rows top first and packed, alpha straight (not
+ * premultiplied) and the colour sRGB, as fnl_set_cursor_image()'s are.
+ * Frozen, as the structs the library fills are: fnl_set_icon() takes an
+ * array of them, and an array has no `size` to tell an older caller's
+ * stride by. */
+typedef struct {
+	const uint8_t *rgba;
+	int w, h;
+} FnlIconImage;
+
+/* The program's icon, as one picture at several sizes: the window server's
+ * -- the taskbar, the task switcher, the window list -- and the library's
+ * own titlebar's, which draws it at its left end, before the title, where
+ * the window wears that bar and on KMS too, where nothing else would show
+ * it. A caller's own bar (fnl_titlebar_custom()) draws its own. It is
+ * this window's, as the title is: one made with fnl_window_create() is
+ * given its own.
+ *
+ * `images` is `count` pictures of the one icon, each side 1 to
+ * FNL_ICON_IMAGE_MAX pixels, at most FNL_ICON_IMAGES_MAX of them, in any
+ * order. Each place takes the one that fits it best -- the smallest at
+ * least as large as it wants, or the largest -- and scales it to its size,
+ * so a set drawn for the sizes that matter (16, 24, 32, 48 and a large
+ * one) is drawn pixel for pixel at the scales those are for. The call
+ * copies them, so the storage is the caller's again on return.
+ *
+ * Where each goes: Win32 takes the big and the small icon for the window
+ * (WM_SETICON); X11 the whole set as _NET_WM_ICON, up to 256 pixels a
+ * side; Wayland the square ones through xdg_toplevel_icon_v1 where the
+ * compositor offers it, and nothing otherwise, its icon being the desktop
+ * entry's that app_id names; Cocoa the application's, in the Dock, since
+ * a Mac has no icon of a window's own; and KMS the titlebar's alone.
+ *
+ * NULL or a count of 0 takes the icon away: the titlebar draws none, and
+ * the window server shows what it showed before the first call -- the
+ * executable's or the bundle's own, or the desktop entry's. The icon is
+ * state, as the title is, and the same set again is compared against the
+ * last and sets nothing new. False, and nothing changed, for a size or a
+ * count out of range or no memory for the copy; true when the icon was
+ * taken, whether or not the window server shows one. Since 1.1. */
+FNL_API bool fnl_set_icon(FnlApp *app, const FnlIconImage *images,
+						  int count); /* [any] */
 
 /* Let the pointer go. There is no call that *takes* it: a capture begins with
  * the user clicking into the presentable area. */

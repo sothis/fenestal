@@ -20,7 +20,7 @@ endif()
 # licence text into .rodata. MSVC has no assembler that takes them and
 # embeds the same blobs as generated C arrays instead (tools/bin2c.c), so
 # the language is enabled only where an assembler is what makes them.
-project(fenestal VERSION 1.0.0 LANGUAGES C)
+project(fenestal VERSION 1.1.0 LANGUAGES C)
 if(NOT MSVC)
     enable_language(ASM)
 endif()
@@ -672,6 +672,7 @@ if(wayland IN_LIST FNL_BACKENDS)
     wayland_protocol(pointer-warp-v1)
     wayland_protocol(text-input-unstable-v3)
     wayland_protocol(presentation-time)
+    wayland_protocol(xdg-toplevel-icon-v1)
 
     # And the core protocol's interfaces -- wl_surface_interface and the
     # rest -- as the library's own, hidden, copies: libwayland-client is
@@ -1691,15 +1692,18 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32 AND FNL_IS_TOP_LEVEL)
                                ${FNL_PREFIX_MAP})
     endif()
     # The brand kit (docs/brand), run by hand as mkkeysyms is: HarfBuzz
-    # shapes and draws its type, rsvg-convert, run, makes its PNGs. A host
-    # without HarfBuzz's headers builds none; the kit is tracked.
+    # shapes and draws its type, rsvg-convert, run, makes its PNGs, and
+    # libpng reads the app icon's back for the C header of its pixels. A
+    # host without either's headers builds none; the kit is tracked.
     find_package(PkgConfig QUIET)
     if(PKG_CONFIG_FOUND)
         pkg_check_modules(HARFBUZZ QUIET IMPORTED_TARGET harfbuzz)
+        pkg_check_modules(LIBPNG QUIET IMPORTED_TARGET libpng)
     endif()
-    if(HARFBUZZ_FOUND)
+    if(HARFBUZZ_FOUND AND LIBPNG_FOUND)
         add_executable(mkbrand tools/mkbrand.c tools/fetchlib.c)
-        target_link_libraries(mkbrand PRIVATE PkgConfig::HARFBUZZ m)
+        target_link_libraries(mkbrand PRIVATE PkgConfig::HARFBUZZ
+                              PkgConfig::LIBPNG m)
         target_compile_options(mkbrand PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
     endif()
@@ -1823,6 +1827,7 @@ set(FNL_CORE_SOURCES
     src/core/decor.c src/core/text_measure.c src/core/text_atlas.c
     src/core/draw.c
     src/core/overlay.c src/core/api_overlay.c src/core/api_state.c
+    src/core/icon.c
     src/core/events.c src/core/controls.c src/core/echo.c
     src/core/fault.c src/core/drivers.c src/core/rank.c
     src/core/parts.c src/core/metrics.c src/core/json.c
@@ -2421,7 +2426,8 @@ endforeach()
 
 add_executable(fenestal_testbed ${TESTBED_SOURCES} ${TESTBED_SHADER_HDRS})
 target_include_directories(fenestal_testbed PRIVATE ${TESTBED_GEN_DIR}
-                           ${CMAKE_CURRENT_SOURCE_DIR}/testbed)
+                           ${CMAKE_CURRENT_SOURCE_DIR}/testbed
+                           ${CMAKE_CURRENT_SOURCE_DIR}/docs/brand/icon/c)
 set_target_properties(fenestal_testbed PROPERTIES OUTPUT_NAME fenestal-testbed)
 # Windows subsystem, so Windows opens no console beside the window. On the
 # example and not the library: which subsystem a consumer's executable is

@@ -48,6 +48,7 @@
 	X(NET_WM_SYNC_REQUEST_COUNTER, "_NET_WM_SYNC_REQUEST_COUNTER")             \
 	X(NET_WM_PID, "_NET_WM_PID")                                               \
 	X(NET_WM_NAME, "_NET_WM_NAME")                                             \
+	X(NET_WM_ICON, "_NET_WM_ICON")                                             \
 	X(UTF8_STRING, "UTF8_STRING")                                              \
 	X(NET_WM_STATE, "_NET_WM_STATE")                                           \
 	X(NET_WM_STATE_FULLSCREEN, "_NET_WM_STATE_FULLSCREEN")                     \

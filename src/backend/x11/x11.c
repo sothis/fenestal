@@ -1771,11 +1771,80 @@ static void x11_set_title(App *a, const char *utf8)
 						(uint32_t)title_len, utf8);
 }
 
+/* The largest side of a picture _NET_WM_ICON carries: a manager shows a
+ * taskbar's and a switcher's sizes, and the property is one request. */
+#define X11_ICON_MAX 256
+
+/* _NET_WM_ICON: the set's pictures up to X11_ICON_MAX a side, each as its
+ * width, its height and its pixels, a CARDINAL each, 0xAARRGGBB with the
+ * alpha straight. Smallest first, as the set is sorted, so where the server
+ * takes less than the lot in one request the large ones are what is left
+ * out; a set with none that small is given as one picture fitted to
+ * X11_ICON_MAX. No icon deletes the property, and the manager shows what
+ * it would have without one. At open, for a window made again, and from
+ * the drain. */
+static void x11_set_icon(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	const AppIcon *ic      = a->icon;
+	if (!ic) {
+		xcb_delete_property(p->conn, p->window,
+							p->atom[FNL_ATOM_NET_WM_ICON]);
+		return;
+	}
+	const size_t room =
+		(size_t)xcb_get_maximum_request_length(p->conn) * 4u - 64u;
+	AppIconImage one = { X11_ICON_MAX, X11_ICON_MAX, NULL };
+	uint8_t *fit     = NULL;
+	int n            = 0;
+	size_t words     = 0;
+	while (n < ic->count && ic->img[n].w <= X11_ICON_MAX &&
+		   ic->img[n].h <= X11_ICON_MAX) {
+		const size_t add = 2u + (size_t)ic->img[n].w * (size_t)ic->img[n].h;
+		if ((words + add) * 4u > room)
+			break;
+		words += add;
+		n++;
+	}
+	const AppIconImage *pics = ic->img;
+	if (n == 0) {
+		fit = malloc((size_t)X11_ICON_MAX * X11_ICON_MAX * 4u);
+		if (!fit)
+			return;
+		app_icon_fit(ic, X11_ICON_MAX, X11_ICON_MAX, fit);
+		one.rgba = fit;
+		pics     = &one;
+		n        = 1;
+		words    = 2u + (size_t)X11_ICON_MAX * X11_ICON_MAX;
+	}
+	uint32_t *data = malloc(words * 4u);
+	if (data) {
+		uint32_t *o = data;
+		for (int i = 0; i < n; i++) {
+			const AppIconImage *m = &pics[i];
+			*o++                  = (uint32_t)m->w;
+			*o++                  = (uint32_t)m->h;
+			for (size_t k = 0; k < (size_t)m->w * (size_t)m->h; k++) {
+				const uint8_t *s = m->rgba + k * 4u;
+				*o++ = (uint32_t)s[3] << 24 | (uint32_t)s[0] << 16 |
+					   (uint32_t)s[1] << 8 | s[2];
+			}
+		}
+		xcb_change_property(p->conn, XCB_PROP_MODE_REPLACE, p->window,
+							p->atom[FNL_ATOM_NET_WM_ICON], XCB_ATOM_CARDINAL,
+							32, (uint32_t)words, data);
+	}
+	free(data);
+	free(fit);
+}
+
 static void set_window_properties(App *a)
 {
 	struct BackendState *p = a->backend_state;
 
 	x11_set_title(a, a->title);
+	if (a->icon)
+		x11_set_icon(a);
 
 	/* Instance and class, NUL-separated and NUL-terminated: what a manager
 	 * matches an icon and a window rule against. The program's own
@@ -3644,4 +3713,5 @@ const FnlBackendVtbl fnl_backend_x11 = {
 	.clipboard_set        = x11_clipboard_set,
 	.clipboard_request    = x11_clipboard_request,
 	.set_title            = x11_set_title,
+	.set_icon             = x11_set_icon,
 };

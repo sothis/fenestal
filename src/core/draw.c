@@ -381,12 +381,19 @@ static void draw_decorations(App *a, const FnlDrawState *ds, int w, int h,
 #undef ELBOW
 #undef BOX
 
+	/* The program's icon at the bar's left end, before the title. After the
+	 * bar and the buttons, which its draw flushes beneath it; given up as the
+	 * title is, after it. */
+	if (ds->icon && deco_icon_fits(a, w))
+		deco_icon_draw(a, ds, DECO_ICON_X, (DECO_TITLEBAR_H - DECO_ICON) / 2);
+
 	/* The one string set in the proportional face: the caller's title, the
 	 * same string the window server was given. Dropped when it would run
 	 * into the controls or the buttons; see deco_title_fits(). */
 	if (deco_title_fits(a, w))
-		text_draw(a, DECO_TITLE_X, (DECO_TITLEBAR_H - text_height(TEXT_UI)) / 2,
-				  TEXT_UI, white, ds->title);
+		text_draw(a, deco_title_x(a),
+				  (DECO_TITLEBAR_H - text_height(TEXT_UI)) / 2, TEXT_UI, white,
+				  ds->title);
 
 	/* The controls, last of everything the bar paints. Given the presentable
 	 * area because the size box reads it out -- see ctl_combo_label(). */

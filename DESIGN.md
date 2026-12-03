@@ -986,7 +986,14 @@ makes it, so none needs HarfBuzz or a rasteriser.
   Alt+Tab show the program's icon and not the default. A consumer's
   program gets the same from its own resource script, with nothing to
   name; one with none keeps the default. A demo configured on its own is
-  a consumer's program and goes without.
+  a consumer's program and goes without. On schenker (Windows 26H2, the
+  GTX 1050 Ti), `win64`'s testbed and `hello-dyn` started on the desktop
+  by the agent: the taskbar showing the kit's icon on each button, and
+  Explorer's icon for each file (`ExtractAssociatedIcon`, 32 pixels) the
+  hand-fitted 32-pixel PNG pixel for pixel. The same `hello-dyn.exe` beside
+  1.0.0's `libfenestal.dll`, whose class carries no icon, showed Windows'
+  generic window on its button: the taskbar takes the window's icon, not
+  the file's, so the class is what puts it there (2026-12-03).
 - **macOS**: the `.icns` in each app bundle's `Contents/Resources`, named
   by `CFBundleIconFile` (*macOS app bundles*). Its entries are PNGs at
   every size Apple names, 16 to 1024, drawn on Apple's grid: the body is
@@ -998,17 +1005,73 @@ makes it, so none needs HarfBuzz or a rasteriser.
   when the window carries the desktop entry's name, so inside a Flatpak
   a program that names no `app_id` takes the sandbox's `FLATPAK_ID`
   (`fnl_init()`), and the AppImage's entry says `StartupWMClass=fenestal`,
-  the default outside one. Nothing is set on the window itself: X11's
-  `_NET_WM_ICON` and Wayland's `xdg-toplevel-icon` would want the pixels
-  through the API, which is the window icon of *After 1.0* in `TODO.md`.
+  the default outside one. Nothing is set on the window by the package:
+  `_NET_WM_ICON` and Wayland's `xdg-toplevel-icon` want the pixels, which
+  a program hands over at run time (below).
+
+**A program sets its icon at run time** with `fnl_set_icon()` (1.1): one
+picture at several sizes, RGBA with the alpha straight, copied by the
+call. It is the window server's and the library's titlebar's, and the
+same set reaches both; the testbed hands over the kit's, from
+`docs/brand/icon/c/fenestal-icon.h`, which `mkbrand` writes from the app
+icon's PNGs (libpng reads them back) as run-length lists of pixels, since
+the programs have no PNG decoder and the pictures are mostly flat. The
+demos, which a consumer copies, set none and keep their executable's or
+bundle's.
+
+- **One picking rule** (`app_icon_fit()`): every place wants a box of some
+  pixels, and takes the smallest picture with a side at least the box's --
+  the set is sorted by area at the call -- or the largest, scaled by area
+  averaging with the colour weighted by alpha, fitted and centred. A set
+  drawn for 16, 24, 32 and 48 is therefore copied, not scaled, at the
+  sizes those are for, which is the point of the hand-fitted small icons.
+  Averaged in the stored sRGB values rather than in linear light: the
+  pictures are small and flat, and a scaled one is the fallback.
+- **The titlebar** draws it 16 points a side at its left end, before the
+  title, which moves along by the icon and its gap (`deco_title_x()`). It
+  is an overlay image made at the pixels the rectangle covers this frame
+  -- the rounding `fnl_overlay_image()` applies -- so it is drawn pixel
+  for pixel at every scale, and made again when the scale or the set
+  moves. On `App::images` beside the caller's, so a device loss or a move
+  to another renderer uploads it again with nothing of its own. It is
+  given up before the title is when the bar narrows, by the same test
+  against the controls or the buttons; the floor is not raised for it. A
+  renderer that draws no image leaves the title where it was, and that is
+  decided by the render thread when it latches the frame and published
+  beside `title_w` (`App::title_icon`), since the hit test lays the title
+  out too. KMS has no window server to tell, so there the bar is the only
+  place it shows. On schenker (the CachyOS stick, the HD 630 drawing on
+  eDP-1 at 100%), the testbed on KMS: the kit's 16-pixel picture in the
+  bar in every scanout read, the same as the PNG laid over the bar's
+  colour but for the 28 antialiased corner pixels, which the overlay
+  blends in linear light (2026-12-03).
+- **Shared, not copied**: the set is immutable once made, and the pump
+  (`App::icon`) and the render thread (`App::bar_icon`, latched with the
+  title) each hold a reference to `App::icon_set` and do their scaling
+  outside `App::lock`. The same set again is a hash compared, as the
+  cursor image's is, and wakes nothing.
+- **The window servers**: Win32 makes a big and a small `HICON` at the
+  system's sizes and sends `WM_SETICON`, which puts them in the class's
+  place and hands the class's back for none. X11 writes `_NET_WM_ICON`
+  with every picture up to 256 a side, smallest first, as many as one
+  request carries. Wayland binds `xdg_toplevel_icon_manager_v1` where it
+  is offered -- KWin does, GNOME does not, and the log names it among
+  the globals not bound -- and gives the square pictures and every
+  size the compositor asked for as `wl_shm` buffers; the icon is
+  double-buffered on the window's surface, so the request is counted for
+  the render thread's flush as the size bounds are, and a frame is asked
+  for, since a window at rest commits nothing. Cocoa sets the
+  application's icon, a Mac having none of a window's own, so the last
+  window to set one sets it for the process.
 
 **The kit is made by `tools/mkbrand.c`**, run by hand when it changes, as
 `mkkeysyms` is: `mkbrand fonts/ubuntu docs/brand`, built where HarfBuzz's
-headers are. Every picture is written as SVG with its type turned to
-outlines -- HarfBuzz shapes each run, kerning and ligatures as the face
-asks, and draws each glyph into the path -- so no file needs a font. The
-PNGs are `rsvg-convert`'s, run as a program; the `.ico` and the `.icns`
-are written around them by the tool. The faces are Ubuntu Sans and Ubuntu
+and libpng's headers are. Every picture is written as SVG with its type
+turned to outlines -- HarfBuzz shapes each run, kerning and ligatures as
+the face asks, and draws each glyph into the path -- so no file needs a
+font. The PNGs are `rsvg-convert`'s, run as a program; the `.ico`, the
+`.icns` and the C header of the app icon's pixels are written from them
+by the tool. The faces are Ubuntu Sans and Ubuntu
 Sans Mono, Regular and Medium, from the same releases as the bake's; the
 Medium cuts are vendored for the kit alone, and the bake reads neither.
 
@@ -1198,15 +1261,16 @@ a caller somewhere the build compiles.
 
 ### Compatibility
 
-Fenestal is 1.0, and what the public headers declare is promised: a program
-built against 1.x builds and runs against every later 1.y, at the source and
-at the binary, and a removal or a change waits for a major release and a
-`FNL_DEPRECATED` before it. Two things keep a mismatch loud rather than
-silent: `fnl_init()` and `fnl_window_create()` accept a header whose major
-equals the library's and whose minor is not above it (below 1.0 the minor had
-to match), and the shared object's symbols are versioned by the release that
-added them, so a program built against 1.3 is refused by a 1.1 loader and not
-at its first call. The soname is the major alone (`libfenestal.so.1`).
+Fenestal is 1.1 (1.0 and `fnl_set_icon()`), and what the public headers
+declare is promised: a program built against 1.x builds and runs against
+every later 1.y, at the source and at the binary, and a removal or a
+change waits for a major release and a `FNL_DEPRECATED` before it. Two
+things keep a mismatch loud rather than silent: `fnl_init()` and
+`fnl_window_create()` accept a header whose major equals the library's and
+whose minor is not above it (below 1.0 the minor had to match), and the
+shared object's symbols are versioned by the release that added them, so a
+program built against 1.3 is refused by a 1.1 loader and not at its first
+call. The soname is the major alone (`libfenestal.so.1`).
 
 The header's *stability* block is the promise, and the tree worked that way
 before it was made, where it cost nothing: enum values are appended and

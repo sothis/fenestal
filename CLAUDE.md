@@ -690,7 +690,8 @@ that list is the baseline: a finding not on it is new.
   `wayland.xml`. FreeType and glslangValidator are tools this project *runs* at
   build time and never links. When something needs a library, the escape hatch
   is a subprocess, not a new entry on the link line.
-- **The API is 1.0** (`fenestal.h` *stability*, DESIGN *Compatibility*).
+- **The API is 1.1, stable since 1.0** (`fenestal.h` *stability*, DESIGN
+  *Compatibility*).
   From 1.0 only additions are made, at the source and at the binary: a
   program built against 1.x runs against every later 1.y, `fnl_init()`
   accepts a header whose minor is not above the library's, and the shared

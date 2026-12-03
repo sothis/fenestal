@@ -417,6 +417,14 @@ typedef struct FnlBackendVtbl {
 	 * `utf8`, a copy the drain took under App::lock. The library's own bar
 	 * draws the frame's copy and needs nothing from here. */
 	void (*set_title)(App *a, const char *utf8);
+	/* fnl_set_icon(), from app_drain_requests(): tell the window server
+	 * App::icon, the pump's reference, NULL for none -- which puts back what
+	 * it showed before the first one. Each picture it wants is made through
+	 * app_icon_fit(), so every system chooses alike. A backend that makes
+	 * its window again tells the new one App::icon itself. backend_noop
+	 * where there is nobody to tell (KMS): the library's bar draws the
+	 * frame's copy and needs nothing from here. */
+	void (*set_icon)(App *a);
 } FnlBackendVtbl;
 
 /* The backends this build has, in the order fnl_init() tries them: DESIGN
@@ -479,7 +487,7 @@ FNL_MUST_USE FnlResult backend_choose_and_open(App *a);
  *
  * backend_noop serves every `void (*)(App *)` entry: frame_request,
  * frame_cancel, flush, text_input_changed, present_window_renew,
- * present_window_hold. backend_frame_wait_shown is
+ * present_window_hold, set_icon. backend_frame_wait_shown is
  * frame_wait where nothing invites a frame: it answers from the backend's own
  * window_on_screen, and waits out FRAME_WAIT_S before saying no. */
 void     backend_noop(App *a);

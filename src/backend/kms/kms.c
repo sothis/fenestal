@@ -5444,4 +5444,5 @@ const FnlBackendVtbl fnl_backend_kms = {
 	.clipboard_request    = kms_clipboard_request,
 	/* No window server to tell: the bar is the library's own. */
 	.set_title = backend_noop_set_title,
+	.set_icon  = backend_noop,
 };

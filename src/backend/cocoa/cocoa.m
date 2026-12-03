@@ -2588,6 +2588,52 @@ static void cocoa_set_title(App *a, const char *utf8)
 	}
 }
 
+/* fnl_set_icon(): the application's icon, in the Dock and the switcher,
+ * since a Mac shows no icon of a window's own -- so the last window to set
+ * one sets it for the process. Every picture of the set is a representation
+ * of one image as large in points as the largest is in pixels, so AppKit
+ * picks among them as it does among an icns's. nil puts the bundle's back.
+ * The drain's pool is popped, as for the title. */
+static void cocoa_set_icon(App *a)
+{
+	@autoreleasepool {
+		const AppIcon *ic = a->icon;
+		if (!ic) {
+			NSApp.applicationIconImage = nil;
+			return;
+		}
+		const AppIconImage *big = &ic->img[ic->count - 1];
+		NSImage *im = [[NSImage alloc] initWithSize:NSMakeSize(big->w, big->h)];
+		for (int i = 0; i < ic->count; i++) {
+			const AppIconImage *m = &ic->img[i];
+			NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+				initWithBitmapDataPlanes:NULL
+							  pixelsWide:m->w
+							  pixelsHigh:m->h
+						   bitsPerSample:8
+						 samplesPerPixel:4
+								hasAlpha:YES
+								isPlanar:NO
+						  colorSpaceName:NSDeviceRGBColorSpace
+							bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
+							 bytesPerRow:m->w * 4
+							bitsPerPixel:32];
+			if (!rep.bitmapData)
+				continue;
+			memcpy(rep.bitmapData, m->rgba, (size_t)m->w * (size_t)m->h * 4u);
+			/* Tagged once filled, as the cursor's is. */
+			NSColorSpace *space    = NSColorSpace.sRGBColorSpace;
+			NSBitmapImageRep *srgb =
+				[rep bitmapImageRepByRetaggingWithColorSpace:space];
+			if (srgb)
+				rep = srgb;
+			rep.size = im.size;
+			[im addRepresentation:rep];
+		}
+		NSApp.applicationIconImage = im.representations.count ? im : nil;
+	}
+}
+
 /* fnl_set_cursor() moved the shape: put it up now if the pointer is over
  * the window, rather than at its next move. */
 static void cocoa_cursor_changed(App *a)
@@ -2676,4 +2722,5 @@ const FnlBackendVtbl fnl_backend_cocoa = {
 	.clipboard_set      = cocoa_clipboard_set,
 	.clipboard_request  = cocoa_clipboard_request,
 	.set_title          = cocoa_set_title,
+	.set_icon           = cocoa_set_icon,
 };

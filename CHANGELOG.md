@@ -6,6 +6,21 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **A program sets its icon: `fnl_set_icon()`, the first addition of
+  1.1.** One picture at several sizes (`FnlIconImage`, frozen, up to
+  `FNL_ICON_IMAGES_MAX` of them, each side to `FNL_ICON_IMAGE_MAX`),
+  RGBA with the alpha straight, copied by the call, from any thread. The
+  library's titlebar draws it at its left end, before the title -- on KMS
+  too, where it is the only place it shows -- and the window server is
+  told: Win32's `WM_SETICON`, X11's `_NET_WM_ICON`, Wayland's
+  `xdg_toplevel_icon_v1` where the compositor offers it, and the
+  application's icon on macOS. Each place takes the smallest picture at
+  least its size, or the largest, so a set drawn for 16, 24, 32 and 48 is
+  shown pixel for pixel. NULL takes it away. The header and the library
+  are 1.1.0; the shared object's new node is `FENESTAL_1_1`, so a program
+  that calls it is refused by a 1.0 loader. The testbed sets the brand
+  kit's icon, from the kit's new `icon/c/fenestal-icon.h`, and the MCP
+  port's `state` says which sizes are set and whether the bar draws it.
 - **A Linux release tree makes AppImages, pelf AppBundles and Flatpak
   bundles.** `linux` and `linux-arm64` hold the testbed and each demo as
   `<program>-<arch>.AppImage`, `<program>-<arch>.sqfs.AppBundle` and

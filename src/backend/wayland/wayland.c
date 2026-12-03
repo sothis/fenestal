@@ -2224,6 +2224,36 @@ static void feedback_request(App *a)
 	}
 }
 
+/* The sizes the compositor would have an icon at, in surface points, as a
+ * set: gathered until `done` and then taken whole, so a set sent again
+ * replaces the last. Those past WL_ICON_SIZES are not kept. */
+static void icon_size(void *data, struct xdg_toplevel_icon_manager_v1 *m,
+					  int32_t size)
+{
+	(void)m;
+	struct BackendHostState *hs = hs_of(data);
+	if (hs && size > 0 && size <= FNL_ICON_IMAGE_MAX &&
+		hs->icon_size_next_n < WL_ICON_SIZES)
+		hs->icon_sizes_next[hs->icon_size_next_n++] = size;
+}
+
+static void icon_sizes_done(void *data,
+							struct xdg_toplevel_icon_manager_v1 *m)
+{
+	(void)m;
+	struct BackendHostState *hs = hs_of(data);
+	if (!hs)
+		return;
+	memcpy(hs->icon_sizes, hs->icon_sizes_next, sizeof hs->icon_sizes);
+	hs->icon_size_n      = hs->icon_size_next_n;
+	hs->icon_size_next_n = 0;
+}
+
+static const struct xdg_toplevel_icon_manager_v1_listener icon_listener = {
+	.icon_size = icon_size,
+	.done      = icon_sizes_done,
+};
+
 /* Bind at the version written to, or the compositor's if that is older. */
 #define IS(i) (!strcmp(iface, i##_interface.name))
 #define BIND(i, max)                                                           \
@@ -2272,6 +2302,11 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 		hs->pointer_constraints = BIND(zwp_pointer_constraints_v1, 1);
 	} else if (IS(wp_pointer_warp_v1)) {
 		hs->pointer_warp = BIND(wp_pointer_warp_v1, 1);
+	} else if (IS(xdg_toplevel_icon_manager_v1) && !hs->icon_manager) {
+		hs->icon_manager = BIND(xdg_toplevel_icon_manager_v1, 1);
+		if (hs->icon_manager)
+			xdg_toplevel_icon_manager_v1_add_listener(hs->icon_manager,
+													  &icon_listener, data);
 	} else if (IS(wp_viewporter) && !FNL_FAULT("no-viewporter")) {
 		hs->viewporter = BIND(wp_viewporter, 1);
 	} else if (IS(wp_presentation) && !fnl_atomic_load_ptr(&hs->presentation) &&
@@ -2972,6 +3007,7 @@ static void log_unbound_globals(struct BackendHostState *hs)
 		{ hs->ti_manager != NULL || ti_refused(), "text-input-v3" },
 		{ hs->subcompositor != NULL, "subcompositor" },
 		{ hs->shm != NULL, "shm" },
+		{ hs->icon_manager != NULL, "xdg-toplevel-icon" },
 	};
 	char list[192] = "";
 	size_t used    = 0;
@@ -3127,6 +3163,103 @@ static void wl_set_title(App *a, const char *utf8)
 {
 	if (a->backend_state->xdg_toplevel)
 		xdg_toplevel_set_title(a->backend_state->xdg_toplevel, utf8);
+}
+
+/* One picture of App::icon, s pixels a side, in a buffer of its own:
+ * ARGB8888, premultiplied, as wl_shm has it. Written by write(), as the
+ * cursor image's is, the buffer being made once and never drawn into. */
+static struct wl_buffer *icon_buffer(struct BackendHostState *hs,
+									 const AppIcon *ic, int s)
+{
+	const size_t n      = (size_t)s * (size_t)s;
+	uint8_t *rgba       = malloc(n * 4u);
+	uint32_t *px        = malloc(n * 4u);
+	struct wl_buffer *b = NULL;
+	const int fd =
+		rgba && px ? memfd_create("fenestal-icon", MFD_CLOEXEC) : -1;
+	if (fd >= 0) {
+		app_icon_fit(ic, s, s, rgba);
+		for (size_t i = 0; i < n; i++) {
+			const uint8_t *c  = rgba + i * 4u;
+			const uint32_t al = c[3];
+			uint32_t v        = al << 24;
+			for (int k = 0; k < 3; k++)
+				v |= ((c[k] * al + 127u) / 255u) << (16 - 8 * k);
+			px[i] = v;
+		}
+		if (write(fd, px, n * 4u) == (ssize_t)(n * 4u)) {
+			struct wl_shm_pool *pool =
+				wl_shm_create_pool(hs->shm, fd, (int32_t)(n * 4u));
+			if (pool) {
+				b = wl_shm_pool_create_buffer(pool, 0, s, s, s * 4,
+											  WL_SHM_FORMAT_ARGB8888);
+				wl_shm_pool_destroy(pool);
+			}
+		}
+		close(fd);
+	}
+	free(px);
+	free(rgba);
+	return b;
+}
+
+/* [main] fnl_set_icon(), through xdg_toplevel_icon_v1, and nothing where
+ * the compositor does not offer it: there the window's icon is the desktop
+ * entry's that the app_id names. The protocol takes square buffers alone,
+ * so a set's square pictures go as they are, each size the compositor asked
+ * for as a fitted one beside them, and two sizes fitted where neither gave
+ * one. The icon object goes once it is set, which keeps the window's icon;
+ * its buffers are kept until the next.
+ *
+ * Double-buffered: it takes effect with the window surface's next commit,
+ * which after a move only the render thread's flush makes. Counted as the
+ * size bounds are (wl_apply_size_bounds()), and a frame asked for, since a
+ * window at rest makes no commit of its own. */
+static void wl_set_icon(App *a)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	if (!hs->icon_manager || !hs->shm || !p->xdg_toplevel)
+		return;
+	struct xdg_toplevel_icon_v1 *icon = NULL;
+	struct wl_buffer *bufs[WL_ICON_BUFS];
+	int n = 0;
+	if (a->icon) {
+		int sizes[WL_ICON_BUFS], ns = 0;
+		for (int i = 0; i < a->icon->count; i++)
+			if (a->icon->img[i].w == a->icon->img[i].h)
+				sizes[ns++] = a->icon->img[i].w;
+		for (int i = 0; i < hs->icon_size_n; i++) {
+			int k = 0;
+			while (k < ns && sizes[k] != hs->icon_sizes[i])
+				k++;
+			if (k == ns)
+				sizes[ns++] = hs->icon_sizes[i];
+		}
+		if (ns == 0) {
+			sizes[ns++] = 64;
+			sizes[ns++] = 128;
+		}
+		icon = xdg_toplevel_icon_manager_v1_create_icon(hs->icon_manager);
+		for (int i = 0; icon && i < ns; i++) {
+			struct wl_buffer *b = icon_buffer(hs, a->icon, sizes[i]);
+			if (!b)
+				continue;
+			xdg_toplevel_icon_v1_add_buffer(icon, b, 1);
+			bufs[n++] = b;
+		}
+	}
+	xdg_toplevel_icon_manager_v1_set_icon(hs->icon_manager, p->xdg_toplevel,
+										  icon);
+	if (icon)
+		xdg_toplevel_icon_v1_destroy(icon);
+	for (int i = 0; i < p->icon_buf_n; i++)
+		wl_buffer_destroy(p->icon_bufs[i]);
+	memcpy(p->icon_bufs, bufs, (size_t)n * sizeof bufs[0]);
+	p->icon_buf_n = n;
+	fnl_atomic_add_u32(&p->hint_gen, 1);
+	fnl_atomic_store_bool(&p->hint_dirty, true);
+	fnl_invalidate(a);
 }
 
 /* The host's half: the connection and its globals, the seat and its devices,
@@ -3721,6 +3854,8 @@ static void wl_window_close(App *a)
 			wp_presentation_feedback_destroy(p->feedback[i].fb);
 	if (p->xdg_toplevel)
 		xdg_toplevel_destroy(p->xdg_toplevel);
+	for (int i = 0; i < p->icon_buf_n; i++)
+		wl_buffer_destroy(p->icon_bufs[i]);
 	if (p->xdg_surface)
 		xdg_surface_destroy(p->xdg_surface);
 	if (p->surface)
@@ -3777,6 +3912,8 @@ static void wl_host_close(App *a)
 		wp_viewporter_destroy(hs->viewporter);
 	if (hs->pointer_warp)
 		wp_pointer_warp_v1_destroy(hs->pointer_warp);
+	if (hs->icon_manager)
+		xdg_toplevel_icon_manager_v1_destroy(hs->icon_manager);
 	if (fnl_atomic_load_ptr(&hs->presentation))
 		wp_presentation_destroy(fnl_atomic_load_ptr(&hs->presentation));
 	for (int i = 0; i < hs->presentation_retired_n; i++)
@@ -3963,4 +4100,5 @@ const FnlBackendVtbl fnl_backend_wayland = {
 	.clipboard_set           = wl_clipboard_set,
 	.clipboard_request       = wl_clipboard_request,
 	.set_title               = wl_set_title,
+	.set_icon                = wl_set_icon,
 };

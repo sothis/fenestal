@@ -229,8 +229,8 @@ Tools optional feature), so the checks that name it wait on that.
 Each is additive in a 1.x; the letters are docs/api-1.0-plan.md's, and the
 header's *stability* block lists most of them as what 1.0 is not:
 
-- window icon (B3); cursor names beside the key pair (B12);
-  `FNL_CURSOR_NONE` and capture without a click (B11);
+- cursor names beside the key pair (B12); `FNL_CURSOR_NONE` and capture
+  without a click (B11);
 - minimum and maximum size, window flags (always-on-top, opacity, attention),
   the work area, a runtime move (B9, B10, B13, B4);
 - a per-pixel motion texture for TAAU, and with it FSR 2, which would also

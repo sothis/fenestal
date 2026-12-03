@@ -1437,6 +1437,14 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 	a->pub_presents = a->presents;
 	memcpy(l->outname, a->want_output, sizeof l->outname);
 	memcpy(l->title, a->title, sizeof l->title);
+	/* The icon the bar draws, a reference of this thread's own: the set may
+	 * be replaced on any thread, and the render thread resamples it
+	 * outside the lock. The one it held before is given back after. */
+	AppIcon *icon_was = NULL;
+	if (a->bar_icon != a->icon_set) {
+		icon_was    = a->bar_icon;
+		a->bar_icon = app_icon_ref(a->icon_set);
+	}
 	*urgent |= a->want_urgent;
 	a->want_urgent = false;
 	l->cfg_serial  = a->cfg_serial;
@@ -1445,6 +1453,7 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 	 * would react to a missed cycle a frame late. */
 	*cb_at = a->frame_cb_at;
 	fnl_mutex_unlock(&a->lock);
+	app_icon_unref(icon_was);
 	return quit;
 }
 
@@ -1879,6 +1888,11 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 	ds.aa = l->aa;
 	memcpy(ds.output, l->outname, sizeof ds.output);
 	memcpy(ds.title, l->title, sizeof ds.title);
+	/* The icon where the bar can draw one: a renderer that draws no image
+	 * leaves the title where it was rather than after a gap. Published for
+	 * the hit test beside title_w, for title_w's reason. */
+	ds.icon = a->bar_icon && fnl_image_supported(a) ? a->bar_icon->gen : 0;
+	fnl_atomic_store_bool(&a->title_icon, ds.icon != 0 && !ds.custom_bar);
 	/* The width belongs to the string the frame draws, not to whatever was
 	 * set since: measured here, before anything of this frame is laid out,
 	 * and read by the hit test as the width of the bar on screen. */

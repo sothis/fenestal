@@ -221,6 +221,12 @@ static inline int text_height(TextSize sz)
  * pixels. */
 #define DECO_TITLEBAR_H 34
 #define DECO_TITLE_X 12 /* where the title text starts */
+/* The program's icon (fnl_set_icon()), square, at the bar's left end and
+ * centred in its height, the title after it by DECO_ICON_GAP. 16 points, so
+ * at 100% it is the 16-pixel picture a set is drawn for, pixel for pixel. */
+#define DECO_ICON 16
+#define DECO_ICON_X 10
+#define DECO_ICON_GAP 8
 /* How deep a resize edge is: a transparent margin *outside* the window
  * geometry where the backend asks for a grab ring
  * (FnlBackendVtbl::grab_ring), and the same depth hit-tested as an inner
@@ -391,6 +397,25 @@ typedef struct {
 	uint32_t px[];
 } CursorImage;
 
+/* fnl_set_icon()'s set, copied by the call and never written again, so
+ * the pump and the render thread each hold it by a reference rather than a
+ * copy of their own: App::icon_set holds one, and so do the pump's
+ * App::icon and the render thread's App::bar_icon. The pictures are the
+ * caller's bytes, RGBA with straight alpha, sorted by area, smallest first,
+ * which is the order app_icon_fit() looks in. `gen` is the set's own,
+ * never 0, and is what FnlDrawState::icon carries. */
+typedef struct {
+	int w, h;
+	const uint8_t *rgba;
+} AppIconImage;
+typedef struct {
+	FnlAtomicU32 refs;
+	uint32_t gen;
+	int count;
+	AppIconImage img[FNL_ICON_IMAGES_MAX];
+	uint8_t px[];
+} AppIcon;
+
 /* What the [any]-thread knobs have asked the pump to do; see App::req. */
 typedef struct {
 	bool fullscreen, fullscreen_val;
@@ -415,6 +440,7 @@ typedef struct {
 	bool clip_get;
 	bool nudge_size; /* the render thread's; app_request_size_nudge() */
 	bool title;      /* App::title, which the drain copies under the lock */
+	bool icon;       /* App::icon_set, which the drain takes a reference to */
 } PendingReq;
 
 /* How many drawn frames fnl_frame_samples() keeps unread: seventeen
@@ -827,6 +853,9 @@ typedef struct {
 	/* The title the bar shows, latched so the render thread draws its own
 	 * copy and fnl_set_title() re-records the bar. */
 	char title[TITLE_MAX];
+	/* The program's icon the bar draws: AppIcon::gen of App::bar_icon, or 0
+	 * for none, so a new set re-records the bar. */
+	uint32_t icon;
 	Zone hovered_button; /* ZONE_BUTTON_*, or ZONE_CONTENT for none */
 	/* The titlebar band this frame is laid out against, in logical points, or
 	 * 0 in fullscreen. Latched with the size. */
@@ -900,7 +929,7 @@ typedef struct {
  * overlay that stops refreshing when that field alone changes, so the size is
  * pinned and adding a field fails the build here. Update the comparison,
  * then the number. */
-_Static_assert(sizeof(FnlDrawState) == 400,
+_Static_assert(sizeof(FnlDrawState) == 404,
 			   "FnlDrawState changed -- keep "
 			   "fnl_draw_state_eq() in step, then update this size");
 
@@ -913,6 +942,7 @@ static inline bool fnl_draw_state_eq(const FnlDrawState *x,
 		   x->custom_bar == y->custom_bar && x->cursor_x == y->cursor_x &&
 		   x->cursor_y == y->cursor_y && !strcmp(x->output, y->output) &&
 		   !strcmp(x->title, y->title) &&
+		   x->icon == y->icon &&
 		   x->hovered_button == y->hovered_button && x->bar_h == y->bar_h &&
 		   x->out_w_pt == y->out_w_pt && x->out_h_pt == y->out_h_pt &&
 		   x->fps == y->fps && x->cost_gpu_us == y->cost_gpu_us &&
@@ -1388,6 +1418,10 @@ struct FnlApp {
 	 * because the hit test reads it too (see deco_title_fits). */
 	char title[TITLE_MAX];
 	FnlAtomicU32 title_w;
+	/* Whether the latched frame's bar draws the program's icon before the
+	 * title (FnlDrawState::icon), written beside title_w and read by the
+	 * hit test with it: where the title starts (deco_title_x()). */
+	FnlAtomicBool title_icon;
 	/* The presentable area asked for at fnl_init, in logical points, or 0 for
 	 * the library's own default. */
 	int init_w_pt, init_h_pt;
@@ -1429,6 +1463,11 @@ struct FnlApp {
 	 * keeps a server-side copy can tell its copy is of an older one. */
 	CursorImage *cursor_image;
 	uint32_t cursor_image_gen;
+	/* The program's icon as the window server was last told it, the pump's
+	 * reference (AppIcon); NULL for none. Set by the drain before it calls
+	 * FnlBackendVtbl::set_icon, and what a backend that makes its window
+	 * again tells the new one. */
+	AppIcon *icon;
 	double ptr_x, ptr_y;
 	uint32_t last_titlebar_click_ms;
 	/* The click count app_pointer_button() reports in FnlButtonEvent::clicks:
@@ -2380,6 +2419,16 @@ struct FnlApp {
 	/* The images the caller made, newest first (fnl_image_create()). The
 	 * render thread's list, walked at fnl_shutdown() for what is left. */
 	struct FnlImage *images;
+	/* The bar's picture of the program's icon: App::bar_icon, the render
+	 * thread's reference to App::icon_set, latched by latch_take(), and the
+	 * image made from the set bar_icon_gen names at bar_icon_w by
+	 * bar_icon_h pixels, on the list above as a caller's would be, so a
+	 * device loss or a move to another renderer uploads it again with the
+	 * rest. NULL where there is no icon, or the renderer draws no image. */
+	AppIcon *bar_icon;
+	struct FnlImage *bar_icon_img;
+	uint32_t bar_icon_gen;
+	int bar_icon_w, bar_icon_h;
 
 	/* The posts fnl_post() queued: run by app_post_drain() at the top of a
 	 * turn, on the render thread, so a worker's state reaches the callbacks
@@ -2494,6 +2543,13 @@ struct FnlApp {
 	 * which the drain takes as App::cursor_image. */
 	uint64_t cursor_image_asked;
 	CursorImage *cursor_image_pending;
+	/* The set fnl_set_icon() was last given, as a hash of its pictures (0
+	 * for none), and the set itself, App's reference, which the drain and the
+	 * frame's latch each take one of their own to. `icon_gens` numbers the
+	 * sets (AppIcon::gen). */
+	uint64_t icon_asked;
+	AppIcon *icon_set;
+	uint32_t icon_gens;
 	/* What fnl_clipboard_set() was given, on its way to the pump, which
 	 * takes it as clip_out when it drains the request. */
 	char *clip_pending;
@@ -3339,6 +3395,11 @@ void deco_reserved_rect(const App *a, int w, int want_w, int *x, int *y,
  * the title; the buttons and the controls do not, so past a point the title
  * is what has to give way. */
 bool deco_title_fits(const App *a, int w);
+/* Where the title starts in the library's bar, after the program's icon
+ * where the latched frame draws one (App::title_icon), and whether the icon
+ * clears the controls, or the buttons, at this width. */
+int deco_title_x(const App *a);
+bool deco_icon_fits(const App *a, int w);
 /* The whole hit test, shared by every backend: a point in window points --
  * unrounded, origin at the window's top-left, so the grab ring is outside 0
  * and the size -- to the zone it lands in and, for ZONE_RESIZE, the edge. */
@@ -3616,6 +3677,21 @@ void overlay_flush_shapes(App *a);
 /* The images the caller made: created and destroyed on the render thread
  * (api_overlay.c), freed here at the end. */
 void app_images_free(App *a);
+
+/* ---- icon.c ---------------------------------------------------------------
+ * fnl_set_icon()'s set (AppIcon). A reference is taken and given back on
+ * any thread; the last one frees it. NULL is no icon, for both. */
+AppIcon *app_icon_ref(AppIcon *ic);
+void app_icon_unref(AppIcon *ic);
+/* The picture of `ic` for a box w by h pixels, written to `out` as w * h
+ * RGBA pixels with straight alpha: the smallest picture at least as large
+ * as the box on both sides, or the largest, scaled by area to fit it and
+ * centred, the rest transparent. What every backend and the bar make their
+ * own of, so that each place chooses alike. */
+void app_icon_fit(const AppIcon *ic, int w, int h, uint8_t *out);
+/* The bar's icon, drawn at (x, y) in points DECO_ICON a side, its image
+ * made again where the scale moved (render thread, inside the overlay). */
+void deco_icon_draw(App *a, const FnlDrawState *ds, int x, int y);
 
 /* Restrict what the *next* flush touches to this rectangle, or to the whole
  * framebuffer when it is NULL. What fnl_overlay_clip() reaches; nothing the

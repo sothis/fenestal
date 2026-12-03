@@ -59,6 +59,8 @@ versions the scene square is inset so it does not merge with the frame.
   1024 px PNG on Apple's icon grid).
 - `icon/linux/hicolor/`: drop into `share/icons/` or an AppDir;
   `icon/linux/fenestal.png` is the AppDir root icon the AppImages want.
+- `icon/c/fenestal-icon.h`: the app icon's 16 to 256 px PNGs as pixels,
+  run-length coded, for a program to hand `fnl_set_icon()`.
 - `icon/web/`: `favicon.ico`, `favicon.svg`, `apple-touch-icon.png`,
   `icon-192/512.png`, a maskable icon and `site.webmanifest`.
 - `icon/pictograms/`: 16 feature pictograms on a 48 px grid, 3 px rounded
