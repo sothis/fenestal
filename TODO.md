@@ -48,13 +48,11 @@ ledger, `tools/drive/status.c`); none of these is among them.
 ### This desk
 
 - **The Linux packages** (DESIGN *Linux packages*, which has what ran on
-  2026-12-03): a Flatpak packed with `--device=all` on KMS, a key reaching
-  it from the sandbox (Esc closing it), on schenker as before; the
-  x86-64 AppImage and AppBundle on KMS on amdgpu (this desk booted into
-  `fenestal-console`); the testbed's Flatpak, its text entry,
-  input method and clipboard inside the sandbox; whether `flatpak
-  build-export` and `build-bundle` run in CI's unprivileged container, which
-  the next push's `linux` and `linux-arm64` jobs answer.
+  2026-12-03): the x86-64 AppImage and AppBundle on KMS on amdgpu (this
+  desk booted into `fenestal-console`); the testbed's Flatpak, its text
+  entry, input method and clipboard inside the sandbox; whether `flatpak
+  build-export` and `build-bundle` run in CI's unprivileged container,
+  which the next push's `linux` and `linux-arm64` jobs answer.
 - **Vulkan under the validation layer**: a second window's features with
   `FNL_FAULT=no-dual-src@1` and `no-present-fence@1` counted (the device's,
   not derived again); a scene whose `feature_chain` carries present id,

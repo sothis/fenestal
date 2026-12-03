@@ -895,6 +895,10 @@ run on KMS on the HD 630, and `motion`'s on the GTX 1050 Ti by the same
 copy, each exiting 0; `motion`'s drawing, grabbed. Those bundles had
 `--device=dri` and found no keyboard or pointer; `--device=input` and
 `--device=all` at the run each found them, hence the permission above.
+Repacked so (`devices=all` in the installed metadata) and run with no
+grant of the run's own, `hello`'s and `motion`'s Flatpaks on KMS each
+closed on an Esc pressed through a uinput keyboard (`uinput-hands`, root),
+`motion`'s echo reading `EV key Escape press`, and exited 0.
 What is still owed is `TODO.md`'s.
 
 ### One shader source
