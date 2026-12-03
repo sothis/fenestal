@@ -866,10 +866,13 @@ static void flatpak(const Job *j)
 	pathf(command, sizeof command, "--command=%s", j->name);
 	pathf(timestamp, sizeof timestamp, "--timestamp=@%s", j->epoch);
 	pathf(arch, sizeof arch, "--arch=%s", j->arch->arch);
+	/* --device=all, not dri: KMS reads the keyboard and pointer from
+	 * /dev/input, which dri leaves out. input alone would do, but flatpak
+	 * before 1.15.6 refuses it at build-finish, and CI's Ubuntu has 1.14. */
 	const char *const finish[] = { "flatpak", "build-finish", dir, command,
 								   "--socket=wayland",
 								   "--socket=fallback-x11",
-								   "--share=ipc", "--device=dri", NULL };
+								   "--share=ipc", "--device=all", NULL };
 	run_or_die("flatpak build-finish", finish);
 	/* The icon validator's sandbox is bubblewrap, which a container may
 	 * not allow; the icon is this tool's own. */

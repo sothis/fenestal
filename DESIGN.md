@@ -799,9 +799,12 @@ used, for that reason among others:
   source). The bundle names `org.freedesktop.Platform//25.08` and
   Flathub's repository, from which installing it fetches the runtime; its
   ID is `io.github.sothis.fenestal.<program>`, as the macOS bundles'; its
-  permissions Wayland with X11 behind it, the GPU's nodes and IPC, which
-  X11's shared memory wants. KMS is not among them: the console's DRM node
-  and input devices are no sandbox's. The icon validator's bubblewrap
+  permissions Wayland with X11 behind it, IPC, which X11's shared memory
+  wants, and every device: KMS reads the keyboard and pointer from
+  `/dev/input`, which `--device=dri` leaves out, and `--device=input`
+  is refused by flatpak before 1.15.6, which CI's Ubuntu has. The
+  console's layout is not inside, so KMS there takes `us` unless the run
+  names one (`--env=FNL_KMS_LAYOUT=de`). The icon validator's bubblewrap
   sandbox is turned off (`--disable-sandbox`), since a CI container may
   not allow one and the icon is the tool's own.
 
@@ -880,7 +883,19 @@ the runtime's loader for its entries, and `hello` on X11 under the grant
 above. On pi4 (V3D 4.2, no `fusermount3`, no window server): `hello`'s
 ARM AppImage refusing without FUSE as above and running extracted on KMS,
 and `texture`'s ARM AppBundle falling back to extraction and running on
-KMS. What is still owed is `TODO.md`'s.
+KMS. On schenker's CachyOS key with no window server, KMS on the eDP-1
+panel: `hello`'s AppImage through FUSE and extracted, `texture`'s
+AppBundle mounted and extracted, each exiting 0 when closed through the
+port; `hello`'s AppImage under `FNL_GPU=nvidia`, the GTX 1050 Ti drawing
+offscreen and copied onto the panel, which it will not take; `motion`'s
+AppImage drawing its cube, grabbed (`kms_grab`). `hello`'s and `motion`'s
+Flatpaks installed into a tmpfs (`FLATPAK_USER_DIR`, 2.9 GB with NVIDIA's
+580.196.07 GL extension, which flatpak chose for the driver itself) and
+run on KMS on the HD 630, and `motion`'s on the GTX 1050 Ti by the same
+copy, each exiting 0; `motion`'s drawing, grabbed. Those bundles had
+`--device=dri` and found no keyboard or pointer; `--device=input` and
+`--device=all` at the run each found them, hence the permission above.
+What is still owed is `TODO.md`'s.
 
 ### One shader source
 

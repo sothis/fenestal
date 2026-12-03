@@ -14,7 +14,8 @@ promised: from 1.0, only additions within a major release.
   `tools/linuxpack.c` makes them from runtimes fetched once and pinned and
   the host's `mksquashfs`, `b3sum` and `flatpak`; a host without a
   format's programs builds as before and says it packed none of it. A
-  Flatpak bundle installs `org.freedesktop.Platform` 25.08 from Flathub.
+  Flatpak bundle installs `org.freedesktop.Platform` 25.08 from Flathub
+  and runs on Wayland, X11 and KMS, every device granted for KMS's input.
 - **An antialiasing mode refused on the turn it is asked for is reported
   once, as none.** `FNL_EVENT_ANTIALIAS` waits for the renderer's answer
   on the mode's images, where it reported the mode and then, a frame later,
