@@ -566,7 +566,9 @@ bool mt_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 
 		/* The half of the offscreen target this frame's antialiasing wants,
 		 * built the first time a frame wants it. */
-		if (scene_offscreen(a, ds))
+		if (!scene_offscreen(a, ds))
+			app_aa_refused(a, ds->aa); /* no target: no mode drawn */
+		else
 			(void)mt_scene_ensure_aa(a, ds->aa == FNL_AA_MSAA,
 									 ds->aa == FNL_AA_MLAA &&
 										 !scene_mlaa_direct(a, ds),

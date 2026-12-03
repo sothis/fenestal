@@ -37,13 +37,7 @@ run again on 2026-12-02 and still show what their drafts say.
 
 ## Defects found by reading, not yet fixed
 
-A defect a read finds goes here, checked against the code.
-
-- **Metal's failed command buffer has no fault site.** `mt_cb_lost()`
-  (`src/renderer/metal/device.m`) says once and draws again for any failure
-  but `MTLCommandBufferErrorDeviceRemoved`, a degradable path that nothing
-  forces, so its fix of 2026-12-01 has no check even on the Mac here. It wants
-  a `FNL_FAULT` site and a row in `src/core/fault.c`.
+A defect a read finds goes here, checked against the code. None is open.
 
 ## Checks that can be run here and have not been
 
@@ -160,6 +154,9 @@ Tools optional feature), so the checks that name it wait on that.
   restart with the testbed open, and Cmd+Q and the Dock's Quit closing the
   window as before.
 - **TAAU's depth history** in Metal's second colour attachment.
+- **Metal's failed command buffer**: `FNL_FAULT=metal-cb-failed%120` in the
+  `gc` tree says the line once and draws on, with no loss (DESIGN *Forcing
+  the paths that never run*).
 
 ### The harness
 

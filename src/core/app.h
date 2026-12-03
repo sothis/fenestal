@@ -994,9 +994,16 @@ FNL_MUST_USE FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w,
  * callback, so the caller reads the mode the new device can draw. Any
  * thread. */
 void app_aa_settle(App *a); /* api_state.c */
-/* [render] The mode the renderer could not build its images for at this size,
- * FNL_AA_NONE for none; from each renderer's scene_ensure_aa(). */
+/* [render] The renderer's answer for the mode this frame draws (last_draw.aa):
+ * the mode it could not build its images for at this size, FNL_AA_NONE for
+ * none. From each renderer's scene_ensure_aa(), and from its frame where there
+ * is no scene target at all, which draws no mode. */
 void app_aa_refused(App *a, FnlAntialias refused); /* api_state.c */
+/* [render] The frame's mode or scene size changed: the renderer has not
+ * answered for it yet. The last answer stands for app_aa_in_force(). */
+void app_aa_unanswered(App *a);
+/* [render] Whether the renderer has answered for `aa` since it last changed. */
+bool app_aa_answered(const App *a, FnlAntialias aa);
 /* `aa` as it is drawn: FNL_AA_NONE where it is the mode refused. [any] */
 FnlAntialias app_aa_in_force(const App *a, FnlAntialias aa);
 
@@ -2393,8 +2400,10 @@ struct FnlApp {
 	 * back. want_aa is what the frame latches, and what fnl_antialias()
 	 * reports unless the renderer refused it at this size: aa_refused is
 	 * that mode (FNL_AA_NONE for none), written by the render thread as it
-	 * builds the mode's images (app_aa_refused()). A refusal is the size's,
-	 * so want_aa is kept and a size that fits draws the mode again. */
+	 * builds the mode's images (app_aa_refused()), beside the mode it
+	 * answered for and whether that answer is still owed (AA_* in
+	 * api_state.c). A refusal is the size's, so want_aa is kept and a size
+	 * that fits draws the mode again. */
 	FnlAntialias aa_asked;
 	FnlAntialias want_aa;
 	FnlAtomicU32 aa_refused;

@@ -8517,10 +8517,15 @@ is drawn straight into the window, which is the frame it would have drawn with
 no mode on. Every refusal is one line through the log sink, and a refused
 mode is remembered until the target is replaced, so a device with no room is
 asked once per target rather than once per frame. The caller's request stands,
-and `fnl_antialias()` goes on reading it. What the frame got is
-`FnlFrame::samples`, `scene_w_px` and `scene_h_px`, which come of the objects:
-by them the testbed's status line leaves out a refused FSAA and a refused
-render scale, while a refused MLAA or TAAU still reads by name.
+and a size that fits draws the mode again; at the size refused it is drawn as
+none, and `fnl_antialias()`, `FNL_EVENT_ANTIALIAS`, the titlebar's box and the
+testbed's status line say none, the whole target's refusal included. The
+renderer answers for the mode each frame it draws (`app_aa_refused()`), and
+that answer comes after the turn's state diff: the diff holds the event for a
+newly asked mode, or a new size, to the turn the answer is in, or a mode
+refused on the turn it was asked for would be reported on and then off. What
+the frame got is also `FnlFrame::samples`, `scene_w_px` and `scene_h_px`, which
+come of the objects.
 
 ### A pipeline per target
 
@@ -12246,6 +12251,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | the renderer says the window is not shown | `FNL_FAULT=occluded`, any Debug tree, under `fenestal-dev pace 0 6 --settle 1 --draw --no-vsync` | after the first frame nothing is drawn and the loop parks in `FRAME_WAIT_S` turns: 0.08 s of CPU in 7 s against 7.3 without, on this desktop's X11. Run |
 | Direct3D 12 failed on a window with its swapchain on it | `FNL_FAULT=d3d12-after-swapchain@1`, a Debug `win64` tree, no renderer named and Direct3D 12 first | `renderer: Vulkan; passed over Direct3D 12: FNL_FAULT: after the swapchain`, and Vulkan's frames on the same window. Seen on aspire's HD 530 and GTX 960M (2026-10-31, `FNL_GPU_RANK=off`); a later move to the 960M's Direct3D 12 lands on that window too, and back to Vulkan, no sample black |
 | Metal failed on a window with its layer given the device | `FNL_FAULT=metal-after-layer@1`, the `macos gc` tree, no renderer named | `renderer: Vulkan; passed over Metal: FNL_FAULT: after the layer`, MoltenVK drawing the same NSWindow (schenker, 2026-11-01) |
+| a frame's Metal command buffer failed, the GPU still there | `FNL_FAULT=metal-cb-failed%120`, the `macos gc` tree, `FNL_RENDERER=metal` | `a frame's command buffer failed: FNL_FAULT`, once in the run, and every frame drawn as before: no loss, no rebuild. Not run |
 | input stamped by the tick alone on Windows (Win32) | `FNL_FAULT=win32-no-raw-thread`, a Debug `win64` tree on Windows, with `--frame-times` | `no raw input thread (FNL_FAULT); input latency is read in the tick's steps`, once; no `raw input:` tally at close, a key's `input` figure 0 or about 16 ms over one, and a capture registered on the window as before. Run 2026-11-03: `win64-vulkan-vm` on win10 and win11, `gc`, the line once and 91 checks otherwise clean each |
 | no input method composition reported (Win32) | `FNL_FAULT=win32-no-imm32`, a Debug `win64` tree, a dead key typed | `no input method composition (FNL_FAULT): the system shows it in a window of its own`, once, and no `FNL_EVENT_COMPOSE`; the letter after it typed accented as before |
 | any one of the out-of-memory unwinds | `LD_PRELOAD` a `malloc` that fails the *n*th allocation whose caller `dladdr` places inside `libfenestal`, and sweep *n* | a clean `FNL_ERR_OUT_OF_MEMORY` out of `fnl_init()`, or one of the documented tolerances — `vk_find_present_queue()`, at each of its four call sites, and the pipeline cache's read-back and write-out. Never a crash, and nothing left behind across repeated lifetimes |

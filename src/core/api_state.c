@@ -125,17 +125,46 @@ FnlAntialias fnl_antialias(const FnlApp *app)
 	return app_aa_in_force(a, aa);
 }
 
+/* App::aa_refused, one word so that any thread reads an answer whole: the
+ * mode refused in the low byte, the mode it answered for in the next, and
+ * AA_OWED while the frame's mode or scene size has changed and the renderer
+ * has not answered again. */
+#define AA_ASKED_SHIFT 8u
+#define AA_BYTE        0xffu
+#define AA_OWED        0x10000u
+
 FnlAntialias app_aa_in_force(const App *a, FnlAntialias aa)
 {
-	const uint32_t refused = fnl_atomic_load_u32(&a->aa_refused);
-	return aa != FNL_AA_NONE && refused == (uint32_t)aa ? FNL_AA_NONE : aa;
+	/* The last answer stands while the next is owed: a resize under a refused
+	 * mode does not read as the mode back before the new size has said. */
+	const uint32_t v = fnl_atomic_load_u32(&a->aa_refused);
+	return aa != FNL_AA_NONE && (v & AA_BYTE) == (uint32_t)aa &&
+				   (v >> AA_ASKED_SHIFT & AA_BYTE) == (uint32_t)aa
+			   ? FNL_AA_NONE
+			   : aa;
 }
 
-/* Written before the frame records, so the FNL_EVENT_ANTIALIAS that reports
- * it is diffed at the same frame's end (events_post_state()). */
+/* The state diff runs at the turn's top (app_publish_window()), before the
+ * renderer builds a newly asked mode's images, so FNL_EVENT_ANTIALIAS waits
+ * for this answer (events_post_state()); else the turn a mode is asked for
+ * would report it and the next its refusal. */
 void app_aa_refused(App *a, FnlAntialias refused)
 {
-	fnl_atomic_store_u32(&a->aa_refused, (uint32_t)refused);
+	fnl_atomic_store_u32(&a->aa_refused,
+						 (uint32_t)a->last_draw.aa << AA_ASKED_SHIFT |
+							 (uint32_t)refused);
+}
+
+void app_aa_unanswered(App *a)
+{
+	const uint32_t v = fnl_atomic_load_u32(&a->aa_refused);
+	fnl_atomic_store_u32(&a->aa_refused, v | AA_OWED);
+}
+
+bool app_aa_answered(const App *a, FnlAntialias aa)
+{
+	const uint32_t v = fnl_atomic_load_u32(&a->aa_refused);
+	return !(v & AA_OWED) && (v >> AA_ASKED_SHIFT & AA_BYTE) == (uint32_t)aa;
 }
 
 /* What exists, not what was asked for. With nothing pinned, a pin larger

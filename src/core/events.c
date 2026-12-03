@@ -365,7 +365,12 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 						   ds->is_maximized  != a->ev_last_maximized;
 	/* The mode drawn: one the renderer refused at this size is none. */
 	const FnlAntialias aa = app_aa_in_force(a, ds->aa);
-	const bool d_aa      = aa != a->ev_last_aa;
+	/* A mode the renderer has not answered for yet is held to the turn it
+	 * has: its images are built, or refused, after this diff. None needs no
+	 * images. */
+	const bool d_aa      = aa != a->ev_last_aa &&
+						   (ds->aa == FNL_AA_NONE ||
+							app_aa_answered(a, ds->aa));
 	/* What was built, not what was asked for: ds->scene_* is the extent that
 	 * exists. */
 	const bool d_scene   = ds->scene_w != a->ev_last_scene_w ||

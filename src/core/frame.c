@@ -1897,6 +1897,11 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 	other.met_gpu_pm   = a->last_draw.met_gpu_pm;
 	const bool moved   = !fnl_draw_state_eq(&other, &a->last_draw);
 	if (!fnl_draw_state_eq(&ds, &a->last_draw)) {
+		/* What the renderer answers for (app_aa_refused()): a mode, at a
+		 * size. */
+		if (ds.aa != a->last_draw.aa || ds.scene_w != a->last_draw.scene_w ||
+			ds.scene_h != a->last_draw.scene_h)
+			app_aa_unanswered(a);
 		a->last_draw = ds;
 		a->record_gen++; /* every image re-records on next acquire */
 	}

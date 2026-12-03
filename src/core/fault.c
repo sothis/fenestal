@@ -77,6 +77,7 @@ static const char *const SITES[] = {
 	"d3d12-after-swapchain", /* create_device_objects: fails after it */
 	"cocoa-no-cursor-image", /* image_cursor: the shape instead */
 	"metal-after-layer",    /* create_device_objects: fails after it */
+	"metal-cb-failed",      /* mt_cb_lost: a frame's buffer, not a loss */
 };
 #define SITE_COUNT (sizeof SITES / sizeof SITES[0])
 

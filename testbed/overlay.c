@@ -390,7 +390,7 @@ static void draw_status(FnlApp *app, const FnlFrame *f)
 		/* The vector is the window's that set it: another window has 0, 0
 		 * in force, and says so. */
 		const bool mine = atomic_load(&g_motion_app) == app;
-		snprintf(mo, sizeof mo, "Motion %g, %g%s",
+		snprintf(mo, sizeof mo, "Motion %g, %g%s   ",
 				 mine ? (double)atomic_load(&g_motion_x) : 0.0,
 				 mine ? (double)atomic_load(&g_motion_y) : 0.0,
 				 atomic_load(&g_motion) ? "" : "  (F2 for the jitter)");

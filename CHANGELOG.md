@@ -6,6 +6,11 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **An antialiasing mode refused on the turn it is asked for is reported
+  once, as none.** `FNL_EVENT_ANTIALIAS` waits for the renderer's answer
+  on the mode's images, where it reported the mode and then, a frame later,
+  none. A scene target refused outright now reads as none as well, in
+  `fnl_antialias()` and the event, as its frames are drawn.
 - **The GPU driver's helper is a program.** `fenestal-gpu-driver`, which
   `round --setup` installs on a machine for `FNL_GPU_DRIVER` (the testbed's
   `--gpu-driver=`), is built in every Linux tree from `tools/gpu_driver.c`

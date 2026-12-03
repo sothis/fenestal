@@ -22,19 +22,24 @@
 
 bool mt_cb_lost(App *a, id<MTLCommandBuffer> cb)
 {
-	if (cb.status != MTLCommandBufferStatusError)
+	const char *why;
+	if (cb.status == MTLCommandBufferStatusError) {
+		if (cb.error.code == MTLCommandBufferErrorDeviceRemoved) {
+			a->device_lost = true;
+			return true;
+		}
+		why = cb.error.localizedDescription.UTF8String ?: "(no reason)";
+	} else if (FNL_FAULT("metal-cb-failed")) {
+		/* Asked after the real status, so a GPU truly removed still wins. */
+		why = "FNL_FAULT";
+	} else {
 		return false;
-	const NSInteger code = cb.error.code;
-	if (code == MTLCommandBufferErrorDeviceRemoved) {
-		a->device_lost = true;
-		return true;
 	}
 	/* Any other failure -- NotPermitted among them, which is a permission
 	 * or background failure and not a GPU gone -- is that frame's, said
 	 * once and drawn again. */
 	if (!MT(a)->cb_failed_said)
-		fnl_log(FNL_LOG_WARN, "a frame's command buffer failed: %s",
-				cb.error.localizedDescription.UTF8String ?: "(no reason)");
+		fnl_log(FNL_LOG_WARN, "a frame's command buffer failed: %s", why);
 	MT(a)->cb_failed_said = true;
 	return false;
 }

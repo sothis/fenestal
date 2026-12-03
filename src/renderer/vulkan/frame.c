@@ -1392,11 +1392,13 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	 * the first time a frame wants it. Here because this is the first point
 	 * that has the mode and the target together, on the thread that owns
 	 * both, and ahead of the record decision because whatever is cached was
-	 * recorded without it. */
-	if (scene_offscreen(a, ds) &&
-		scene_ensure_aa(a, ds->aa == FNL_AA_MSAA,
-						ds->aa == FNL_AA_MLAA && !scene_mlaa_direct(a, ds),
-						ds->aa == FNL_AA_TAAU))
+	 * recorded without it. With no target the scene is drawn at the window's
+	 * own resolution, and no mode with it. */
+	if (!scene_offscreen(a, ds))
+		app_aa_refused(a, ds->aa);
+	else if (scene_ensure_aa(a, ds->aa == FNL_AA_MSAA,
+							 ds->aa == FNL_AA_MLAA && !scene_mlaa_direct(a, ds),
+							 ds->aa == FNL_AA_TAAU))
 		a->record_gen++;
 
 	/* Was the GPU far enough ahead that this frame will not wait for it? This
