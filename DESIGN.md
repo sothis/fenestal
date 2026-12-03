@@ -2209,6 +2209,17 @@ output (`app_publish_size()`, `app_publish_focus()`, `app_publish_output()`)
 are one implementation each, in `src/core/`. A backend translates its window
 server's events into those calls and its answers into requests.
 
+A size asked for beside leaving fullscreen or maximized is answered against
+the state left, not refused against the state still in force: the toggles are
+spent first (`app_drain_requests()`), and the size is owed
+(`App::size_owed`) until the window server says the state is left, for up to
+`SIZE_OWED_S`, a second; a state left later is the user's doing and no
+answer to the ask. Run on 2026-12-03 on this desktop's X11 and GNOME's Wayland,
+`gc`, through the port: maximized left with 900x600 beside it and fullscreen
+with 1000x640 each came to that size once the state was left, X11 by way of a
+frame at the restored size, Wayland in one configure. The deadline's side, a
+state left more than a second later, has not been run.
+
 ### One build per operating system
 
 One build per operating system -- `linux`, `win64` (and its MSVC twin),
@@ -2899,7 +2910,11 @@ display it is short; where every entry is filtered away the box is drawn dim and
 is inert rather than merely ineffective, which is the same rule the antialiasing
 box follows on a renderer with no offscreen target. Where the window is the
 output the list is the output's own modes instead, unfiltered but for the rows
-that fit below the bar (*KMS*).
+that fit below the bar (*KMS*). A window too short for every size keeps the
+largest that fit (`ctl_list()`), each row where a press reaches it. Run on
+2026-12-03 on this desktop's X11, `gc`, through the port: at 1100x140 points
+the list was seven of the sixteen sizes, 1400x1050 to 2560x1600, the last
+row's foot at 153 points of the window's 174.
 
 **The open list is modal, and that is the one thing owning it bought.** Every
 drop-down convention consumes the click that dismisses it. A caller could not:
@@ -5599,7 +5614,11 @@ frame, which answer the window server, and not at rest, where the loop sleeps
 anyway; vsynced frames are the display's. `FNL_MAX_FPS` in the environment
 names another figure and `0` none, read with `FNL_VSYNC`; the titlebar's
 spin box then changes it live, in whole hertz and never while vsync is on
-(*The titlebar controls*). `FNL_MAX_FPS` is how a
+(*The titlebar controls*). The figure is read by `env_number()`, not
+`strtod()`, so a program that called `setlocale()` for a decimal comma still
+reads `59.94`: run on 2026-12-03 under `de_DE.UTF-8` (`printf` writing
+`59,94`), X11, `gc`, the cap was 60 with vsync off and the box read 60, and
+`FNL_LATE_LATCH_MS=2,5` was refused with its line. `FNL_MAX_FPS` is how a
 measurement is taken flat out, which is every figure here taken under
 `fenestal-dev pace --draw --no-vsync` or a benchmark row with vsync off, and
 those two set it themselves. What
@@ -8525,7 +8544,13 @@ that answer comes after the turn's state diff: the diff holds the event for a
 newly asked mode, or a new size, to the turn the answer is in, or a mode
 refused on the turn it was asked for would be reported on and then off. What
 the frame got is also `FnlFrame::samples`, `scene_w_px` and `scene_h_px`, which
-come of the objects.
+come of the objects. Run on 2026-12-03 on this desktop's X11, `gc`, through the
+port with `scene-taau@1` and `scene-target@1` armed: the mode asked for and
+refused at once posted no event, the state, the box (`No AA`) and the status
+line read none, the log said the line once, and a resize brought `antialias
+taau` back in all four; asked at one size and refused at the next, the event
+was `antialias none`. MLAA at the window's own size builds no image
+(`scene_mlaa_direct()`), so `scene-mlaa` wants a pinned scene, as above.
 
 ### A pipeline per target
 

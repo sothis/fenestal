@@ -57,19 +57,18 @@ ledger, `tools/drive/status.c`); none of these is among them.
   (`frame_skip()`); an X11 resize drag with a swapchain made without the
   scaling chain leaves `present_scale` alone (`scale_check()`); its depth
   history, in a half-float image of its own, keeps a reverse-Z scene's.
-- **Antialiasing refused at a size** (no room for MLAA's or TAAU's images,
-  or a lazy depth on Vulkan): `fnl_antialias()`, `FNL_EVENT_ANTIALIAS`, the
-  titlebar's box and the testbed's status line read "none", and the mode
-  comes back at a size that fits (`FNL_FAULT=scene-mlaa`, `scene-taau` in a
-  Debug tree).
-- **Core**: `fnl_set_fullscreen(app, false)` or `fnl_set_maximized(app,
-  false)` with a size beside it, on Wayland and on X11 -- the size arrives
-  once the state is left, and not if a second passes first; a wash beside an
+- **Antialiasing refused at a size**, the two not run with TAAU's and the
+  whole target's (DESIGN *Antialiasing*): MLAA's own image, which wants a
+  pinned scene (`scene-mlaa` under the testbed's `--bench-run
+  --bench-antialias=mlaa --bench-scene-scale=2`), and FSAA's pair
+  (`scene-ms`) -- each reading none and coming back at a size that fits.
+- **Core**: a size asked beside leaving fullscreen or maximized, the state
+  left more than a second later -- no size then (the prompt leave was run,
+  DESIGN *Two dispatch tables, not one*); a wash beside an
   opaque rectangle and a gradient at 125 % and 150 %; text and shapes past
   the window's edge take no slot; an urgent frame not held by the late latch
   (`pace` with `--late-latch`); a metrics panel too large for the window
-  samples nothing; a drop-down longer than the window lists the rows that
-  fit; a NaN in an overlay call.
+  samples nothing; a NaN in an overlay call.
 - **The GPU ranking**: a direct entry with no figure -- the measured entries
   come first and the window goes to one; the GPU box's *Recalibrate* with
   both monitors, `FNL_GPU_RANK` unset, then the window on the second;
@@ -86,8 +85,6 @@ ledger, `tools/drive/status.c`); none of these is among them.
   pixels, or 700 points across where that is more (Win32's is measured,
   DESIGN *The presentable area and the grab ring*); the same under KWin on
   schenker and weston on a bare machine.
-- **`FNL_MAX_FPS=59.94` under a locale whose decimal mark is a comma**: this
-  desk has none generated (`de_DE.UTF-8` would do).
 - **The benchmark's series reserved in the warm-up**: no `realloc()` in the
   measured interval at 60 and at 240 frames a second.
 - **A recording**: `portal --record 5 x.mkv`. GNOME 50's portal answers
