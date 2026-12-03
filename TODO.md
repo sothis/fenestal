@@ -162,9 +162,6 @@ Tools optional feature), so the checks that name it wait on that.
   restart with the testbed open, and Cmd+Q and the Dock's Quit closing the
   window as before.
 - **TAAU's depth history** in Metal's second colour attachment.
-- **Metal's failed command buffer**: `FNL_FAULT=metal-cb-failed%120` in the
-  `gc` tree says the line once and draws on, with no loss (DESIGN *Forcing
-  the paths that never run*).
 
 ### The harness
 

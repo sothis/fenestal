@@ -463,7 +463,9 @@ static bool wait_slot(App *a, uint32_t slot)
 
 /* Every slot whose buffer has completed: its time read, and the slot let
  * go as wait_slot() would. Only a buffer that completed without error,
- * which has no loss for wait_slot() to report. */
+ * which has no loss for wait_slot() to report; but most buffers end here
+ * rather than there, so mt_cb_lost() is asked of each as well, which is
+ * where metal-cb-failed forces a failure. */
 void mt_gpu_time_poll(App *a)
 {
 	struct RendererState *g = MT(a);
@@ -472,6 +474,7 @@ void mt_gpu_time_poll(App *a)
 		if (!cb || cb.status != MTLCommandBufferStatusCompleted)
 			continue;
 		g->slot_cb[i] = nil;
+		(void)mt_cb_lost(a, cb);
 		if (!g->slot_untimed[i] && cb.GPUEndTime > cb.GPUStartTime) {
 			const double s = cb.GPUEndTime - cb.GPUStartTime;
 			app_gpu_time(a, s, g->slot_index[i]);
