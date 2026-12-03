@@ -93,28 +93,43 @@ jobs:
                   # are the first thing to notice.
                   set -- \
                       git ca-certificates gcc libc6-dev xz-utils zstd curl
-                  # Azure's mirror, which the hosted images use, and Ubuntu's
-                  # own by turns: a runner can be slow to one of them for as
-                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
-                  # not reachable from any on 2026-11-30. Two minutes each,
-                  # then each with no limit but the job's; what is down stays
-                  # down, without the image's hook that empties the cache at
-                  # each update, and nothing is unpacked under the clock.
+                  # No recommends: they were a third of every job's download
+                  # -- mesa, GTK, systemd, Python -- and nothing here runs
+                  # them. Three mirrors by turns -- Azure's, which the hosted
+                  # images use, kernel.org's edge and Ubuntu's own -- each
+                  # left for the next once it brings less than the pass's
+                  # floor over half a minute, the floor lower each pass: a
+                  # runner can be slow to one of them for as long as it lives
+                  # (39 kB/s from Azure's for 35 minutes, 2026-12-03), and
+                  # Ubuntu's was not reachable from any on 2026-11-30. What
+                  # arrived is kept for the next, without the image's hook
+                  # that empties the cache at each update, and nothing is
+                  # unpacked under the clock.
+                  echo 'APT::Install-Recommends "false";' \
+                      > /etc/apt/apt.conf.d/99no-recommends
                   rm -f /etc/apt/apt.conf.d/docker-clean
-                  for t in 120:azure.archive 120:archive \
-                           0:azure.archive 0:archive; do
-                      h="${t#*:}.ubuntu.com"
-                      sed -E -i \
-                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
-                          -e "s=//security\.ubuntu\.com=//$h=g" \
-                          /etc/apt/sources.list \
-                          /etc/apt/sources.list.d/*.list \
-                          /etc/apt/sources.list.d/*.sources \
-                          2>/dev/null || true
-                      timeout -k 10 "${t%%:*}" apt-get update -q \
-                          -o APT::Update::Error-Mode=any || continue
-                      timeout -k 10 "${t%%:*}" apt-get install -qy \
-                          --download-only "$@" && break
+                  a=/var/cache/apt/archives
+                  got() { du -sk $a 2>/dev/null | cut -f1; }
+                  for f in 512 128 32 8; do
+                      for h in azure.archive.ubuntu.com \
+                               mirrors.edge.kernel.org archive.ubuntu.com; do
+                          u=http://$h/ubuntu
+                          sed -E -i -e "s=https?://[^/ ]+/ubuntu=$u=g" \
+                              /etc/apt/sources.list \
+                              /etc/apt/sources.list.d/*.list \
+                              /etc/apt/sources.list.d/*.sources \
+                              2>/dev/null || true
+                          timeout -k 10 120 apt-get update -q \
+                              -o APT::Update::Error-Mode=any || continue
+                          apt-get install -qy --download-only "$@" &
+                          p=$! n=$(got)
+                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                              m=$(got)
+                              [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
+                              n=$m
+                          done
+                          wait $p && break 2
+                      done
                   done
                   apt-get install -qy "$@"
             # v7.0.1
@@ -175,28 +190,43 @@ jobs:
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data
-                  # Azure's mirror, which the hosted images use, and Ubuntu's
-                  # own by turns: a runner can be slow to one of them for as
-                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
-                  # not reachable from any on 2026-11-30. Two minutes each,
-                  # then each with no limit but the job's; what is down stays
-                  # down, without the image's hook that empties the cache at
-                  # each update, and nothing is unpacked under the clock.
+                  # No recommends: they were a third of every job's download
+                  # -- mesa, GTK, systemd, Python -- and nothing here runs
+                  # them. Three mirrors by turns -- Azure's, which the hosted
+                  # images use, kernel.org's edge and Ubuntu's own -- each
+                  # left for the next once it brings less than the pass's
+                  # floor over half a minute, the floor lower each pass: a
+                  # runner can be slow to one of them for as long as it lives
+                  # (39 kB/s from Azure's for 35 minutes, 2026-12-03), and
+                  # Ubuntu's was not reachable from any on 2026-11-30. What
+                  # arrived is kept for the next, without the image's hook
+                  # that empties the cache at each update, and nothing is
+                  # unpacked under the clock.
+                  echo 'APT::Install-Recommends "false";' \
+                      > /etc/apt/apt.conf.d/99no-recommends
                   rm -f /etc/apt/apt.conf.d/docker-clean
-                  for t in 120:azure.archive 120:archive \
-                           0:azure.archive 0:archive; do
-                      h="${t#*:}.ubuntu.com"
-                      sed -E -i \
-                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
-                          -e "s=//security\.ubuntu\.com=//$h=g" \
-                          /etc/apt/sources.list \
-                          /etc/apt/sources.list.d/*.list \
-                          /etc/apt/sources.list.d/*.sources \
-                          2>/dev/null || true
-                      timeout -k 10 "${t%%:*}" apt-get update -q \
-                          -o APT::Update::Error-Mode=any || continue
-                      timeout -k 10 "${t%%:*}" apt-get install -qy \
-                          --download-only "$@" && break
+                  a=/var/cache/apt/archives
+                  got() { du -sk $a 2>/dev/null | cut -f1; }
+                  for f in 512 128 32 8; do
+                      for h in azure.archive.ubuntu.com \
+                               mirrors.edge.kernel.org archive.ubuntu.com; do
+                          u=http://$h/ubuntu
+                          sed -E -i -e "s=https?://[^/ ]+/ubuntu=$u=g" \
+                              /etc/apt/sources.list \
+                              /etc/apt/sources.list.d/*.list \
+                              /etc/apt/sources.list.d/*.sources \
+                              2>/dev/null || true
+                          timeout -k 10 120 apt-get update -q \
+                              -o APT::Update::Error-Mode=any || continue
+                          apt-get install -qy --download-only "$@" &
+                          p=$! n=$(got)
+                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                              m=$(got)
+                              [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
+                              n=$m
+                          done
+                          wait $p && break 2
+                      done
                   done
                   apt-get install -qy "$@"
             # v7.0.1
@@ -237,29 +267,45 @@ jobs:
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      xz-utils squashfs-tools curl zstd b3sum flatpak
-                  # Azure's mirror, which the hosted images use, and Ubuntu's
-                  # own by turns: a runner can be slow to one of them for as
-                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
-                  # not reachable from any on 2026-11-30. Two minutes each,
-                  # then each with no limit but the job's; what is down stays
-                  # down, without the image's hook that empties the cache at
-                  # each update, and nothing is unpacked under the clock.
+                      xz-utils squashfs-tools curl zstd b3sum flatpak \
+                      desktop-file-utils
+                  # No recommends: they were a third of every job's download
+                  # -- mesa, GTK, systemd, Python -- and nothing here runs
+                  # them. Three mirrors by turns -- Azure's, which the hosted
+                  # images use, kernel.org's edge and Ubuntu's own -- each
+                  # left for the next once it brings less than the pass's
+                  # floor over half a minute, the floor lower each pass: a
+                  # runner can be slow to one of them for as long as it lives
+                  # (39 kB/s from Azure's for 35 minutes, 2026-12-03), and
+                  # Ubuntu's was not reachable from any on 2026-11-30. What
+                  # arrived is kept for the next, without the image's hook
+                  # that empties the cache at each update, and nothing is
+                  # unpacked under the clock.
+                  echo 'APT::Install-Recommends "false";' \
+                      > /etc/apt/apt.conf.d/99no-recommends
                   rm -f /etc/apt/apt.conf.d/docker-clean
-                  for t in 120:azure.archive 120:archive \
-                           0:azure.archive 0:archive; do
-                      h="${t#*:}.ubuntu.com"
-                      sed -E -i \
-                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
-                          -e "s=//security\.ubuntu\.com=//$h=g" \
-                          /etc/apt/sources.list \
-                          /etc/apt/sources.list.d/*.list \
-                          /etc/apt/sources.list.d/*.sources \
-                          2>/dev/null || true
-                      timeout -k 10 "${t%%:*}" apt-get update -q \
-                          -o APT::Update::Error-Mode=any || continue
-                      timeout -k 10 "${t%%:*}" apt-get install -qy \
-                          --download-only "$@" && break
+                  a=/var/cache/apt/archives
+                  got() { du -sk $a 2>/dev/null | cut -f1; }
+                  for f in 512 128 32 8; do
+                      for h in azure.archive.ubuntu.com \
+                               mirrors.edge.kernel.org archive.ubuntu.com; do
+                          u=http://$h/ubuntu
+                          sed -E -i -e "s=https?://[^/ ]+/ubuntu=$u=g" \
+                              /etc/apt/sources.list \
+                              /etc/apt/sources.list.d/*.list \
+                              /etc/apt/sources.list.d/*.sources \
+                              2>/dev/null || true
+                          timeout -k 10 120 apt-get update -q \
+                              -o APT::Update::Error-Mode=any || continue
+                          apt-get install -qy --download-only "$@" &
+                          p=$! n=$(got)
+                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                              m=$(got)
+                              [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
+                              n=$m
+                          done
+                          wait $p && break 2
+                      done
                   done
                   apt-get install -qy "$@"
             # v7.0.1
@@ -318,29 +364,45 @@ jobs:
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils \
-                      squashfs-tools curl zstd b3sum flatpak
-                  # Azure's mirror, which the hosted images use, and Ubuntu's
-                  # own by turns: a runner can be slow to one of them for as
-                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
-                  # not reachable from any on 2026-11-30. Two minutes each,
-                  # then each with no limit but the job's; what is down stays
-                  # down, without the image's hook that empties the cache at
-                  # each update, and nothing is unpacked under the clock.
+                      squashfs-tools curl zstd b3sum flatpak \
+                      desktop-file-utils
+                  # No recommends: they were a third of every job's download
+                  # -- mesa, GTK, systemd, Python -- and nothing here runs
+                  # them. Three mirrors by turns -- Azure's, which the hosted
+                  # images use, kernel.org's edge and Ubuntu's own -- each
+                  # left for the next once it brings less than the pass's
+                  # floor over half a minute, the floor lower each pass: a
+                  # runner can be slow to one of them for as long as it lives
+                  # (39 kB/s from Azure's for 35 minutes, 2026-12-03), and
+                  # Ubuntu's was not reachable from any on 2026-11-30. What
+                  # arrived is kept for the next, without the image's hook
+                  # that empties the cache at each update, and nothing is
+                  # unpacked under the clock.
+                  echo 'APT::Install-Recommends "false";' \
+                      > /etc/apt/apt.conf.d/99no-recommends
                   rm -f /etc/apt/apt.conf.d/docker-clean
-                  for t in 120:azure.archive 120:archive \
-                           0:azure.archive 0:archive; do
-                      h="${t#*:}.ubuntu.com"
-                      sed -E -i \
-                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
-                          -e "s=//security\.ubuntu\.com=//$h=g" \
-                          /etc/apt/sources.list \
-                          /etc/apt/sources.list.d/*.list \
-                          /etc/apt/sources.list.d/*.sources \
-                          2>/dev/null || true
-                      timeout -k 10 "${t%%:*}" apt-get update -q \
-                          -o APT::Update::Error-Mode=any || continue
-                      timeout -k 10 "${t%%:*}" apt-get install -qy \
-                          --download-only "$@" && break
+                  a=/var/cache/apt/archives
+                  got() { du -sk $a 2>/dev/null | cut -f1; }
+                  for f in 512 128 32 8; do
+                      for h in azure.archive.ubuntu.com \
+                               mirrors.edge.kernel.org archive.ubuntu.com; do
+                          u=http://$h/ubuntu
+                          sed -E -i -e "s=https?://[^/ ]+/ubuntu=$u=g" \
+                              /etc/apt/sources.list \
+                              /etc/apt/sources.list.d/*.list \
+                              /etc/apt/sources.list.d/*.sources \
+                              2>/dev/null || true
+                          timeout -k 10 120 apt-get update -q \
+                              -o APT::Update::Error-Mode=any || continue
+                          apt-get install -qy --download-only "$@" &
+                          p=$! n=$(got)
+                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                              m=$(got)
+                              [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
+                              n=$m
+                          done
+                          wait $p && break 2
+                      done
                   done
                   apt-get install -qy "$@"
             # v7.0.1
@@ -400,28 +462,43 @@ jobs:
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       xz-utils zstd curl zip binutils-mingw-w64-x86-64
-                  # Azure's mirror, which the hosted images use, and Ubuntu's
-                  # own by turns: a runner can be slow to one of them for as
-                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
-                  # not reachable from any on 2026-11-30. Two minutes each,
-                  # then each with no limit but the job's; what is down stays
-                  # down, without the image's hook that empties the cache at
-                  # each update, and nothing is unpacked under the clock.
+                  # No recommends: they were a third of every job's download
+                  # -- mesa, GTK, systemd, Python -- and nothing here runs
+                  # them. Three mirrors by turns -- Azure's, which the hosted
+                  # images use, kernel.org's edge and Ubuntu's own -- each
+                  # left for the next once it brings less than the pass's
+                  # floor over half a minute, the floor lower each pass: a
+                  # runner can be slow to one of them for as long as it lives
+                  # (39 kB/s from Azure's for 35 minutes, 2026-12-03), and
+                  # Ubuntu's was not reachable from any on 2026-11-30. What
+                  # arrived is kept for the next, without the image's hook
+                  # that empties the cache at each update, and nothing is
+                  # unpacked under the clock.
+                  echo 'APT::Install-Recommends "false";' \
+                      > /etc/apt/apt.conf.d/99no-recommends
                   rm -f /etc/apt/apt.conf.d/docker-clean
-                  for t in 120:azure.archive 120:archive \
-                           0:azure.archive 0:archive; do
-                      h="${t#*:}.ubuntu.com"
-                      sed -E -i \
-                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
-                          -e "s=//security\.ubuntu\.com=//$h=g" \
-                          /etc/apt/sources.list \
-                          /etc/apt/sources.list.d/*.list \
-                          /etc/apt/sources.list.d/*.sources \
-                          2>/dev/null || true
-                      timeout -k 10 "${t%%:*}" apt-get update -q \
-                          -o APT::Update::Error-Mode=any || continue
-                      timeout -k 10 "${t%%:*}" apt-get install -qy \
-                          --download-only "$@" && break
+                  a=/var/cache/apt/archives
+                  got() { du -sk $a 2>/dev/null | cut -f1; }
+                  for f in 512 128 32 8; do
+                      for h in azure.archive.ubuntu.com \
+                               mirrors.edge.kernel.org archive.ubuntu.com; do
+                          u=http://$h/ubuntu
+                          sed -E -i -e "s=https?://[^/ ]+/ubuntu=$u=g" \
+                              /etc/apt/sources.list \
+                              /etc/apt/sources.list.d/*.list \
+                              /etc/apt/sources.list.d/*.sources \
+                              2>/dev/null || true
+                          timeout -k 10 120 apt-get update -q \
+                              -o APT::Update::Error-Mode=any || continue
+                          apt-get install -qy --download-only "$@" &
+                          p=$! n=$(got)
+                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                              m=$(got)
+                              [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
+                              n=$m
+                          done
+                          wait $p && break 2
+                      done
                   done
                   apt-get install -qy "$@"
             # mingw-w64's Ubuntu packaging is built for msvcrt, and the tree
@@ -500,28 +577,43 @@ jobs:
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       clang-21 lld-21 llvm-21 zstd zip
-                  # Azure's mirror, which the hosted images use, and Ubuntu's
-                  # own by turns: a runner can be slow to one of them for as
-                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
-                  # not reachable from any on 2026-11-30. Two minutes each,
-                  # then each with no limit but the job's; what is down stays
-                  # down, without the image's hook that empties the cache at
-                  # each update, and nothing is unpacked under the clock.
+                  # No recommends: they were a third of every job's download
+                  # -- mesa, GTK, systemd, Python -- and nothing here runs
+                  # them. Three mirrors by turns -- Azure's, which the hosted
+                  # images use, kernel.org's edge and Ubuntu's own -- each
+                  # left for the next once it brings less than the pass's
+                  # floor over half a minute, the floor lower each pass: a
+                  # runner can be slow to one of them for as long as it lives
+                  # (39 kB/s from Azure's for 35 minutes, 2026-12-03), and
+                  # Ubuntu's was not reachable from any on 2026-11-30. What
+                  # arrived is kept for the next, without the image's hook
+                  # that empties the cache at each update, and nothing is
+                  # unpacked under the clock.
+                  echo 'APT::Install-Recommends "false";' \
+                      > /etc/apt/apt.conf.d/99no-recommends
                   rm -f /etc/apt/apt.conf.d/docker-clean
-                  for t in 120:azure.archive 120:archive \
-                           0:azure.archive 0:archive; do
-                      h="${t#*:}.ubuntu.com"
-                      sed -E -i \
-                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
-                          -e "s=//security\.ubuntu\.com=//$h=g" \
-                          /etc/apt/sources.list \
-                          /etc/apt/sources.list.d/*.list \
-                          /etc/apt/sources.list.d/*.sources \
-                          2>/dev/null || true
-                      timeout -k 10 "${t%%:*}" apt-get update -q \
-                          -o APT::Update::Error-Mode=any || continue
-                      timeout -k 10 "${t%%:*}" apt-get install -qy \
-                          --download-only "$@" && break
+                  a=/var/cache/apt/archives
+                  got() { du -sk $a 2>/dev/null | cut -f1; }
+                  for f in 512 128 32 8; do
+                      for h in azure.archive.ubuntu.com \
+                               mirrors.edge.kernel.org archive.ubuntu.com; do
+                          u=http://$h/ubuntu
+                          sed -E -i -e "s=https?://[^/ ]+/ubuntu=$u=g" \
+                              /etc/apt/sources.list \
+                              /etc/apt/sources.list.d/*.list \
+                              /etc/apt/sources.list.d/*.sources \
+                              2>/dev/null || true
+                          timeout -k 10 120 apt-get update -q \
+                              -o APT::Update::Error-Mode=any || continue
+                          apt-get install -qy --download-only "$@" &
+                          p=$! n=$(got)
+                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                              m=$(got)
+                              [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
+                              n=$m
+                          done
+                          wait $p && break 2
+                      done
                   done
                   apt-get install -qy "$@"
             # v7.0.1
@@ -587,28 +679,43 @@ jobs:
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       clang-21 lld-21 llvm-21 xz-utils zstd
-                  # Azure's mirror, which the hosted images use, and Ubuntu's
-                  # own by turns: a runner can be slow to one of them for as
-                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
-                  # not reachable from any on 2026-11-30. Two minutes each,
-                  # then each with no limit but the job's; what is down stays
-                  # down, without the image's hook that empties the cache at
-                  # each update, and nothing is unpacked under the clock.
+                  # No recommends: they were a third of every job's download
+                  # -- mesa, GTK, systemd, Python -- and nothing here runs
+                  # them. Three mirrors by turns -- Azure's, which the hosted
+                  # images use, kernel.org's edge and Ubuntu's own -- each
+                  # left for the next once it brings less than the pass's
+                  # floor over half a minute, the floor lower each pass: a
+                  # runner can be slow to one of them for as long as it lives
+                  # (39 kB/s from Azure's for 35 minutes, 2026-12-03), and
+                  # Ubuntu's was not reachable from any on 2026-11-30. What
+                  # arrived is kept for the next, without the image's hook
+                  # that empties the cache at each update, and nothing is
+                  # unpacked under the clock.
+                  echo 'APT::Install-Recommends "false";' \
+                      > /etc/apt/apt.conf.d/99no-recommends
                   rm -f /etc/apt/apt.conf.d/docker-clean
-                  for t in 120:azure.archive 120:archive \
-                           0:azure.archive 0:archive; do
-                      h="${t#*:}.ubuntu.com"
-                      sed -E -i \
-                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
-                          -e "s=//security\.ubuntu\.com=//$h=g" \
-                          /etc/apt/sources.list \
-                          /etc/apt/sources.list.d/*.list \
-                          /etc/apt/sources.list.d/*.sources \
-                          2>/dev/null || true
-                      timeout -k 10 "${t%%:*}" apt-get update -q \
-                          -o APT::Update::Error-Mode=any || continue
-                      timeout -k 10 "${t%%:*}" apt-get install -qy \
-                          --download-only "$@" && break
+                  a=/var/cache/apt/archives
+                  got() { du -sk $a 2>/dev/null | cut -f1; }
+                  for f in 512 128 32 8; do
+                      for h in azure.archive.ubuntu.com \
+                               mirrors.edge.kernel.org archive.ubuntu.com; do
+                          u=http://$h/ubuntu
+                          sed -E -i -e "s=https?://[^/ ]+/ubuntu=$u=g" \
+                              /etc/apt/sources.list \
+                              /etc/apt/sources.list.d/*.list \
+                              /etc/apt/sources.list.d/*.sources \
+                              2>/dev/null || true
+                          timeout -k 10 120 apt-get update -q \
+                              -o APT::Update::Error-Mode=any || continue
+                          apt-get install -qy --download-only "$@" &
+                          p=$! n=$(got)
+                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                              m=$(got)
+                              [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
+                              n=$m
+                          done
+                          wait $p && break 2
+                      done
                   done
                   apt-get install -qy "$@"
             # v7.0.1
@@ -688,29 +795,44 @@ jobs:
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
                       xz-utils zstd clang-21 curl binutils-mingw-w64-x86-64 \
                       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-                      lld-21 llvm-21
-                  # Azure's mirror, which the hosted images use, and Ubuntu's
-                  # own by turns: a runner can be slow to one of them for as
-                  # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
-                  # not reachable from any on 2026-11-30. Two minutes each,
-                  # then each with no limit but the job's; what is down stays
-                  # down, without the image's hook that empties the cache at
-                  # each update, and nothing is unpacked under the clock.
+                      lld-21 llvm-21 libclang-rt-21-dev
+                  # No recommends: they were a third of every job's download
+                  # -- mesa, GTK, systemd, Python -- and nothing here runs
+                  # them. Three mirrors by turns -- Azure's, which the hosted
+                  # images use, kernel.org's edge and Ubuntu's own -- each
+                  # left for the next once it brings less than the pass's
+                  # floor over half a minute, the floor lower each pass: a
+                  # runner can be slow to one of them for as long as it lives
+                  # (39 kB/s from Azure's for 35 minutes, 2026-12-03), and
+                  # Ubuntu's was not reachable from any on 2026-11-30. What
+                  # arrived is kept for the next, without the image's hook
+                  # that empties the cache at each update, and nothing is
+                  # unpacked under the clock.
+                  echo 'APT::Install-Recommends "false";' \
+                      > /etc/apt/apt.conf.d/99no-recommends
                   rm -f /etc/apt/apt.conf.d/docker-clean
-                  for t in 120:azure.archive 120:archive \
-                           0:azure.archive 0:archive; do
-                      h="${t#*:}.ubuntu.com"
-                      sed -E -i \
-                          -e "s=//(azure\.)?archive\.ubuntu\.com=//$h=g" \
-                          -e "s=//security\.ubuntu\.com=//$h=g" \
-                          /etc/apt/sources.list \
-                          /etc/apt/sources.list.d/*.list \
-                          /etc/apt/sources.list.d/*.sources \
-                          2>/dev/null || true
-                      timeout -k 10 "${t%%:*}" apt-get update -q \
-                          -o APT::Update::Error-Mode=any || continue
-                      timeout -k 10 "${t%%:*}" apt-get install -qy \
-                          --download-only "$@" && break
+                  a=/var/cache/apt/archives
+                  got() { du -sk $a 2>/dev/null | cut -f1; }
+                  for f in 512 128 32 8; do
+                      for h in azure.archive.ubuntu.com \
+                               mirrors.edge.kernel.org archive.ubuntu.com; do
+                          u=http://$h/ubuntu
+                          sed -E -i -e "s=https?://[^/ ]+/ubuntu=$u=g" \
+                              /etc/apt/sources.list \
+                              /etc/apt/sources.list.d/*.list \
+                              /etc/apt/sources.list.d/*.sources \
+                              2>/dev/null || true
+                          timeout -k 10 120 apt-get update -q \
+                              -o APT::Update::Error-Mode=any || continue
+                          apt-get install -qy --download-only "$@" &
+                          p=$! n=$(got)
+                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                              m=$(got)
+                              [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
+                              n=$m
+                          done
+                          wait $p && break 2
+                      done
                   done
                   apt-get install -qy "$@"
             # The win64 checker trees need the same UCRT compiler the win64
