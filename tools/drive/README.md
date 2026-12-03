@@ -596,7 +596,10 @@ boot only (efibootmgr from the key, `bcdedit {fwbootmgr} bootsequence` from
 Windows) and waits for the system asked for; `power wake <name>` is
 Wake-on-LAN, to the ports `power learn` found, and both laptops wake from off
 into the stick (aspire on its own port, with Wake on LAN on in its BIOS, since
-a USB adapter is unpowered when it is off). A
+a USB adapter is unpowered when it is off). fpbox wakes the same way into
+FreeBSD, which `power where` calls `freebsd` and `power boot` leaves alone:
+its `em0` arms the magic packet by default, and `learn` warns of a port that
+can wake but is not set to. A
 machine listed in `cold-hosts` (schenker) goes into Windows and macOS from off
 instead: next boot set from the key, powered off, woken. A restart from the key
 into Windows can leave its panel dark, and a start from off does not.

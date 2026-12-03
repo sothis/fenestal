@@ -31,6 +31,9 @@
  * Wake-on-LAN. A machine named in `cold-hosts` goes into Windows and macOS
  * from off and never by a restart; `--cold` or `--warm` chooses for one
  * boot whatever the list says.
+ *
+ * A FreeBSD lab machine (fpbox) is `freebsd` to `where`, learnt and woken
+ * like the laptops, and never booted: it has no other system.
  */
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -64,6 +67,9 @@
 #define LOGIN_TIMEOUT 180.0
 
 static const char *const UP[] = { "stick", "windows", "macos" };
+/* Up, but no system `boot` takes a machine to: a FreeBSD lab machine runs
+ * that and nothing else. */
+static const char *const UP_ONLY[] = { "freebsd" };
 
 static double mono(void)
 {
@@ -259,6 +265,11 @@ static const char *where(const char *host)
 			str_free(&o);
 			str_free(&e);
 			return "stick";
+		}
+		if (!strcmp(out, "FreeBSD")) {
+			str_free(&o);
+			str_free(&e);
+			return "freebsd";
 		}
 	}
 	if (timed) {
@@ -700,6 +711,9 @@ static bool is_up(const char *w)
 	for (size_t i = 0; i < sizeof UP / sizeof UP[0]; i++)
 		if (!strcmp(w, UP[i]))
 			return true;
+	for (size_t i = 0; i < sizeof UP_ONLY / sizeof UP_ONLY[0]; i++)
+		if (!strcmp(w, UP_ONLY[i]))
+			return true;
 	return false;
 }
 
@@ -1012,6 +1026,9 @@ static void boot(const char *host, const char *target, int cold)
 	const char *now = where(host);
 	if (!is_up(now))
 		bad("%s is %s; wake it first\n", host, now);
+	if (!strcmp(now, "freebsd"))
+		bad("%s runs FreeBSD alone; there is nothing to boot it into\n",
+			host);
 	if (cold < 0)
 		cold = listed_cold(host) ? 1 : 0;
 	cold = cold && strcmp(target, "stick");
@@ -1045,17 +1062,35 @@ static void boot(const char *host, const char *target, int cold)
 }
 
 /* Enumerate the wired ports with Wake-on-LAN and write them down, dropping
- * the host's line first: `learn` again is the newest answer. */
+ * the host's line first: `learn` again is the newest answer. A port that
+ * can wake on a magic packet but is not set to is still written down, with
+ * a warning: setting it is the machine's own configuration (ethtool's
+ * `wol g` on Linux, `wol_magic` in rc.conf's ifconfig line on FreeBSD), and
+ * a wake that never comes is otherwise silent. */
 static void learn(const char *host)
 {
 	char target[400];
 	snprintf(target, sizeof target, "root@%s", host);
+	/* One line a port: name, address, `on` or `off`. FreeBSD's
+	 * capabilities= is what the driver can do and options= what it does. */
 	static const char script[] =
+		"if [ \"$(uname -s)\" = FreeBSD ]; then "
+		"for n in $(ifconfig -l ether); do "
+		"c=$(ifconfig -m \"$n\"); "
+		"echo \"$c\" | grep -q 'capabilities=.*WOL_MAGIC' || continue; "
+		"w=off; echo \"$c\" | grep -q 'options=.*WOL_MAGIC' && w=on; "
+		"echo \"$n $(echo \"$c\" | awk '$1 == \"ether\" { print $2; exit }') "
+		"$w\"; "
+		"done; "
+		"else "
 		"for i in /sys/class/net/en*; do "
 		"n=${i##*/}; "
-		"ethtool \"$n\" 2>/dev/null | grep -q 'Supports Wake-on:.*g' && "
-		"echo \"$n $(cat $i/address)\"; "
-		"done";
+		"t=$(ethtool \"$n\" 2>/dev/null); "
+		"echo \"$t\" | grep -q 'Supports Wake-on:.*g' || continue; "
+		"w=off; echo \"$t\" | grep -Eq '^[[:space:]]+Wake-on:.*g' && w=on; "
+		"echo \"$n $(cat $i/address) $w\"; "
+		"done; "
+		"fi";
 	static const char *noopts[1];
 	Str  o = { 0 }, e = { 0 };
 	int  rc = -1;
@@ -1064,24 +1099,22 @@ static void learn(const char *host)
 	str_free(&e);
 	char macs[16][32];
 	int  n = 0;
-	{
-		char *p = o.p ? o.p : (char *)"";
-		char *words[64];
-		int   nw = 0;
-		while (*p && nw < 64) {
-			while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
-				p++;
-			if (!*p)
-				break;
-			words[nw++] = p;
-			while (*p && *p != ' ' && *p != '\t' && *p != '\n' &&
-				   *p != '\r')
-				p++;
-			if (*p)
-				*p++ = '\0';
+	for (char *line = o.p ? o.p : (char *)""; *line && n < 16;) {
+		char *end = strchr(line, '\n');
+		if (end)
+			*end = '\0';
+		char port[64], addr[32], armed[8];
+		if (sscanf(line, "%63s %31s %7s", port, addr, armed) == 3) {
+			snprintf(macs[n++], 32, "%s", addr);
+			if (strcmp(armed, "on"))
+				fprintf(stderr,
+						"%s: %s (%s) can wake on a magic packet but is "
+						"not set to\n",
+						host, port, addr);
 		}
-		for (int i = 1; i < nw && n < 16; i += 2)
-			snprintf(macs[n++], 32, "%s", words[i]);
+		if (!end)
+			break;
+		line = end + 1;
 	}
 	str_free(&o);
 	if (!n)
