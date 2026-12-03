@@ -20,9 +20,11 @@
 #                                one in bin/
 #
 # The programs are the testbed, fenestal-dev and each demo, never a demo's
-# -dyn twin, which wants the shared library beside it. A program the tree
-# should have and has not fails the script: an archive missing one is a
-# build that went wrong.
+# -dyn twin, which wants the shared library beside it; on Linux, x86-64 and
+# ARM, the testbed and each demo are also there as an AppImage, a pelf
+# AppBundle and a Flatpak bundle, which build.sh made in the tree. A program
+# the tree should have and has not fails the script: an archive missing one
+# is a build that went wrong.
 #
 # tar for Linux, because the shared library is a file and two symlinks to
 # it and the programs want their execute bit, and tar keeps both as they
@@ -198,6 +200,22 @@ fi
 for p in fenestal-testbed fenestal-dev $DEMOS; do
     cp "$TREE/$p$EXE" "$DIR/bin/"
 done
+
+# And on Linux the testbed and each demo as an AppImage, a pelf AppBundle
+# and a Flatpak bundle, beside its program in bin/, as build.sh made them
+# in the tree (tools/linuxpack.c).
+case $TARGET in
+linux) ARCH=x86_64 ;;
+linux-arm64) ARCH=aarch64 ;;
+*) ARCH= ;;
+esac
+if [ -n "$ARCH" ]; then
+    for p in fenestal-testbed $DEMOS; do
+        for f in AppImage sqfs.AppBundle flatpak; do
+            cp "$TREE/$p-$ARCH.$f" "$DIR/bin/"
+        done
+    done
+fi
 
 cd "$OUT"
 case $TARGET in

@@ -1689,13 +1689,15 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32 AND FNL_IS_TOP_LEVEL)
                                ${FNL_PREFIX_MAP})
     endif()
     # The fetch tools: the pinned downloads and archives of the cross
-    # trees, built where they run; build.sh compiles one with cc alone on a
-    # host that has built none. The two JSON readers are tools/drive's.
+    # trees, and the Linux packager with its pinned runtimes, built where
+    # they run; build.sh compiles one with cc alone on a host that has built
+    # none. The two JSON readers are tools/drive's.
     add_executable(dxc tools/dxc.c tools/fetchlib.c)
     add_executable(msvc_sdk tools/msvc_sdk.c tools/fetchlib.c)
     add_executable(macos_sdk tools/macos_sdk.c tools/fetchlib.c)
     add_executable(moltenvk tools/moltenvk.c tools/fetchlib.c)
     add_executable(macos_universal tools/macos_universal.c tools/fetchlib.c)
+    add_executable(linuxpack tools/linuxpack.c tools/fetchlib.c)
     add_executable(freebsd_sysroot tools/freebsd_sysroot.c tools/fetchlib.c
                    tools/fetchjson.c tools/drive/json.c)
     add_executable(vulkan_macos tools/vulkan_macos.c tools/fetchlib.c
@@ -1705,7 +1707,7 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32 AND FNL_IS_TOP_LEVEL)
         # json.c's floor() is a call under clang where gcc folds it.
         target_link_libraries(${_t} PRIVATE m)
     endforeach()
-    foreach(_t dxc msvc_sdk macos_sdk moltenvk macos_universal
+    foreach(_t dxc msvc_sdk macos_sdk moltenvk macos_universal linuxpack
              freebsd_sysroot vulkan_macos)
         target_compile_options(${_t} PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})

@@ -86,6 +86,7 @@ MSVC), and:
 | `gcc-aarch64-linux-gnu`, `g++-aarch64-linux-gnu` | ARM Linux only, cross (the Raspberry Pi 4); Ubuntu's, with their own glibc |
 | `clang-21`, `lld-21`, `llvm-objcopy` and a FreeBSD sysroot | FreeBSD only, cross: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c`; on FreeBSD itself its own clang, the same ports and `llvm-objcopy` (`devel/llvm`, or `FNL_OBJCOPY`) |
 | zlib's headers | optional, native trees: `mkdist`, which packs the two source zips; a host without them packs none |
+| `mksquashfs` (squashfs-tools), `b3sum`, `flatpak` | optional, Linux release trees: the AppImages and pelf AppBundles (`mksquashfs`; `b3sum` and `zstd` for the AppBundles) around the runtimes `tools/linuxpack.c` fetches once, pinned, and the Flatpak bundles (`flatpak`); a host without a format's programs packs none of it |
 | `curl`, `wget` or `fetch`, and `gzip`, `xz` and `zstd` | what the fetch tools in `tools/` run, for the trees that fetch |
 
 ```sh
@@ -110,6 +111,10 @@ and then, from a tree:
 
 ```sh
 build/linux/release/hello                                 # the smallest demo
+build/linux/release/hello-x86_64.AppImage                 # as an AppImage
+build/linux/release/hello-x86_64.sqfs.AppBundle           # as pelf's AppBundle
+flatpak install --user build/linux/release/hello-x86_64.flatpak
+flatpak run io.github.sothis.fenestal.hello               # as a Flatpak
 build/linux/release/fenestal-testbed                      # the testbed
 FNL_BACKEND=x11 build/linux/release/fenestal-testbed
 ```
@@ -186,6 +191,21 @@ DRM headers, and the event loop is `poll()` rather than epoll. It has no
 kernel uevent socket or inotify, so monitors and input devices are found
 by rescanning on a deadline. `DESIGN.md` *Compatibility*, *Never run on the
 hardware*, records what has not been.
+
+A Linux release tree, `linux` or `linux-arm64`, also holds the testbed and
+each demo three more ways beside the program, each one file to copy to
+another machine and run: `<program>-<arch>.AppImage`,
+`<program>-<arch>.sqfs.AppBundle` (pelf's) and `<program>-<arch>.flatpak`,
+the arch `x86_64` or `aarch64`, made by `tools/linuxpack.c` from the
+runtimes it fetches once, pinned, and the host's `mksquashfs`, `b3sum` and
+`flatpak`. They bundle nothing the program does not: the Vulkan loader,
+Wayland's and xcb's runtimes and the GPU's driver are the machine's, or
+the Flatpak runtime's (`org.freedesktop.Platform` 25.08, which installing
+the bundle fetches from Flathub). The AppImage and the AppBundle mount
+themselves through FUSE and run where the program runs, on a glibc no
+older than the build machine's; with no FUSE the AppBundle extracts itself
+and the AppImage takes `--appimage-extract-and-run`. `DESIGN.md` *Linux
+packages*.
 
 Optimised builds are hardened (`-DFNL_HARDEN=OFF` to leave that out), and
 on x86-64 target `x86-64-v2` (`-DFNL_NATIVE_ARCH=ON` for the build

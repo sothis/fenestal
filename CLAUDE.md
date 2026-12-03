@@ -273,6 +273,23 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   Its manifest is an allowlist (`NEEDED` there): `docs/`, `tools/` and
   the top-level `*.md` go in whole, and
   any other new top-level file is out until it gets a row.
+- **A `linux` or `linux-arm64` release tree also holds the Linux
+  packages**: the testbed and each demo as `<program>-<arch>.AppImage`,
+  `<program>-<arch>.sqfs.AppBundle` (pelf's) and `<program>-<arch>.flatpak`
+  beside the program (`x86_64`, `aarch64`), never a `-dyn` twin or
+  `fenestal-dev`. `build.sh` makes them after the build (`linux_packages()`)
+  with `tools/linuxpack.c`, nothing of the program's processor run, so the
+  ARM tree's are made here too: one squashfs image (`mksquashfs`) after
+  AppImage's type2-runtime and after pelf's runtime -- cut out of a pinned
+  `pelf` binary, its `.pbundle_runtime_info` section added by the tool, the
+  hash `b3sum`'s -- and the Flatpak by `flatpak build-finish`,
+  `build-export` and `build-bundle` over a build directory written in
+  `build-init`'s place, on `org.freedesktop.Platform//25.08`. Runtimes are
+  pinned by SHA-256 under `~/.local/state/fenestal/` (`appimage/`,
+  `pelf/`), each chosen by the program's ELF header. A host without a
+  format's programs packs none of it and says so; a runtime that fails to
+  arrive fails the build. `.github/stage.sh` puts them in the Linux
+  archives' `bin/`. DESIGN *Linux packages*.
 - **A build that succeeds is followed by `tools/check-layering.c`**, once
   for a sweep, and a violation fails `build.sh` with the trees built. So are
   `tools/check-tables.c` -- every `FnlKey` in the key tables and

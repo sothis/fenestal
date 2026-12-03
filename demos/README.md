@@ -22,6 +22,10 @@ with, and `examples/` holds the API reference's snippets.
 
 Every demo is built twice: `<name>` is linked against the static library,
 and `<name>-dyn` against the shared one, which it loads from its own folder.
+In a Linux release tree `<name>` is also there as `<name>-<arch>.AppImage`,
+`<name>-<arch>.sqfs.AppBundle` (pelf's) and `<name>-<arch>.flatpak`, the
+arch `x86_64` or `aarch64`: the same program as one file to copy to another
+machine and run (`DESIGN.md` *Linux packages*).
 
 Keys, the library's own but for the three `motion` and `motion2` add:
 

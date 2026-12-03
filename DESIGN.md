@@ -751,6 +751,137 @@ in each. What they found was Mesa's, one of each:
 No race in fenestal's own code on ARM's weaker memory order, in the
 rounds' reach.
 
+### Linux packages
+
+A Linux release tree, `linux` or `linux-arm64`, holds the testbed and each
+demo four times: the program, and beside it three files a user downloads
+and runs -- `<program>-<arch>.AppImage`, `<program>-<arch>.sqfs.AppBundle`
+(pelf's) and `<program>-<arch>.flatpak`, with `x86_64` or `aarch64` for
+the arch. `build.sh` makes them after the build (`linux_packages()`)
+through `tools/linuxpack.c`; `.github/stage.sh` puts them into the Linux
+archives' `bin/`. Not the `-dyn` twins, which are there to load the shared
+object beside them, nor `fenestal-dev`, an instrument; not a checker
+tree's programs, which want their runtimes and are the harness's.
+
+Nothing of the program's processor runs while they are made, so the ARM
+tree's are made on the x86-64 host that cross-compiles it, and each
+format's runtime is chosen by the program's own ELF header, not by the
+target's name. Each format's usual maker was the alternative and is not
+used, for that reason among others:
+
+- **AppImage.** A runtime -- a static ELF that mounts the rest of the file
+  through FUSE and runs its `AppRun` -- followed by a squashfs image, which
+  the runtime finds at the end of its own section headers. appimagetool is
+  an AppImage itself: it wants FUSE on the build machine and the build
+  machine's processor, and does nothing the two parts do not. The runtime
+  is AppImage's type2-runtime, one dated release, `20251108`.
+- **pelf AppBundle.** The same arrangement with pelf's runtime, a static Go
+  program carrying squashfuse, which also finds the image at the end of its
+  section headers and reads the bundle's identity from an ELF section of
+  MessagePack, `.pbundle_runtime_info` -- pelf's `RuntimeInfo`, its fields
+  in their order and of the types the runtime asserts as it reads them
+  (`readPlaceholdersAndMarkers()`), the hash the image's BLAKE3 -- and
+  `AB\2` at byte 8. pelf adds the section with objcopy; the tool adds it
+  itself, a few lines of ELF that are the same for either processor and
+  one program fewer to ask of a host: the section's bytes and a longer
+  `.shstrtab` after the old contents, then the header table, moved to stay
+  the file's last bytes. pelf publishes no runtime on its own; each
+  release's `pelf` binary carries its processor's in a zstd tar, which is
+  cut out of the pinned binary at a pinned offset, walked by its block
+  headers to the frame's end, and checked by its own SHA-256. Release 196;
+  the ID is Type II of pelf's `appBundleID.md`,
+  `<program>#sothis:<version>`, and the run mode pelf's default: mounted by
+  FUSE, extracted where that fails or the image is large.
+- **Flatpak.** flatpak's own `build-finish`, `build-export` and
+  `build-bundle`, over a build directory written in `build-init`'s place:
+  `build-init` wants the SDK installed for the processor, and the other
+  three run nothing of the runtime's and do not need it (flatpak 1.16's
+  source). The bundle names `org.freedesktop.Platform//25.08` and
+  Flathub's repository, from which installing it fetches the runtime; its
+  ID is `io.github.sothis.fenestal.<program>`, as the macOS bundles'; its
+  permissions Wayland with X11 behind it, the GPU's nodes and IPC, which
+  X11's shared memory wants. KMS is not among them: the console's DRM node
+  and input devices are no sandbox's. The icon validator's bubblewrap
+  sandbox is turned off (`--disable-sandbox`), since a CI container may
+  not allow one and the icon is the tool's own.
+
+The AppImage and the AppBundle are one squashfs image of one AppDir, zstd
+at pelf's level, which both runtimes read. Every file, the images and the
+Flatpak commit carry the program's own time (`SOURCE_DATE_EPOCH`, unless
+the caller set one), so a program packs to the same bytes again -- the
+AppImage and the AppBundle whole, and the Flatpak bundle but for eight
+bytes: ostree stamps its static delta's superblock with the time it was
+made and reads no `SOURCE_DATE_EPOCH`, so two packings differ there and
+nowhere else (measured, `hello`, 2026-12-03). The
+runtimes are pinned by SHA-256 and kept under `~/.local/state/fenestal`
+as the other fetches are; one that fails to arrive fails the build, as
+MoltenVK does the macOS tree's. What the host must have is a format's
+own: `mksquashfs` for the two images, `zstd` and `b3sum` for the
+AppBundle, `flatpak` for the Flatpak; a host without one packs that
+format not at all and says so, as one without zlib's headers packs no
+zip.
+
+Inside each: the program; a desktop entry and an icon, a window drawn by
+the tool as a PNG with stored deflate blocks, which needs no zlib; and
+`LICENSE` and `THIRD_PARTY_NOTICES.md` under `share/doc/fenestal`, since
+the package is a binary copy of the project. In the AppDir, `AppRun` is a
+symlink to `usr/bin/<program>` rather than a script, so that
+`/proc/self/exe` still ends in the program's name -- *Ranked by measured
+frame rate* keys its file on that. Nothing else is bundled, and that is
+the library's design rather than an omission: a program links the C
+library and nothing more, and the Vulkan loader, `libwayland-client` and
+`libxcb` are opened at run time (`src/core/dynlib.h`), so they are the
+machine's -- or, in the Flatpak, the runtime's and its GL extension's --
+as they must be, the GPU's driver being the machine's. The C library is
+not bundled either: an AppImage or an AppBundle runs where the bare
+program does, on a glibc no older than the one it was built against
+(2.38 as the trees stand); a Flatpak runs on its runtime's. The AppImage
+runtime's update information and signature sections are left empty:
+nothing updates these in place, and none is signed.
+
+On a machine with no FUSE (`fusermount3`) the AppImage says so and
+suggests `--appimage-extract`; `--appimage-extract-and-run` unpacks it to
+a temporary directory and runs it from there (`APPIMAGE_EXTRACT_AND_RUN=1`
+does the same). The AppBundle tries FUSE, says it failed, and extracts by
+itself. KMS needs nothing more of either than of the program: the
+console's seat, the DRM node and the input group are the user's either
+way.
+
+Both runtimes leave something in `/tmp` on some paths, each its own and
+none this tree's to fix. type2-runtime 20251108's
+`--appimage-extract-and-run` never removes `appimage_extracted_<md5>`: its
+`rm_recursive()` calls `nftw()` with a descriptor limit of 0, which musl,
+the runtime's C library, answers with success and no walk; the next run
+of the same file takes that copy again. pelf 196's runtime, mounted,
+writes a `.pid` into its work directory under `/tmp/.pelfbundles` and
+never removes it, and its detached cleanup removes only empty directories,
+so the work directory stays; extracted, the copy stays the same way. A
+program killed by a signal leaves the runtime no turn at all: the testbed
+and the demos die on `SIGINT`, so a test that stops them that way leaves
+the mount point or the copy behind, which closing the window does not.
+
+The Flatpak's `fallback-x11` is X11 only where there is no Wayland:
+flatpak takes the X11 socket away whenever the session has a Wayland one,
+so `FNL_BACKEND=x11` in a Wayland session finds no display there unless
+the run grants it, `flatpak run --nosocket=fallback-x11 --socket=x11`. A
+program left to choose opens Wayland, as it would outside.
+
+**Run, 2026-12-03**, both trees built by `./build.sh`, every package made:
+on this desk (RADV, GNOME), `hello`'s AppImage on X11 through FUSE and on
+Wayland extracted, `texture`'s AppBundle on Wayland mounted and on X11
+extracted, each opening the backend named, drawing with Vulkan on the
+RX 580 and exiting 0 when the window was closed through the MCP port; the
+GPU ranking kept under the program's own name (`gpu-rank-hello-wayland`);
+`motion`'s AppImage on X11 drawing its cube, captured; `--pbundle_desktop`
+and `--pbundle_pngIcon` giving the entry and the icon. `hello`'s and
+`motion`'s Flatpaks installed per user (the runtime, its GL extension and
+the rest from Flathub, 30 s) and run on Wayland, `motion`'s scene asking
+the runtime's loader for its entries, and `hello` on X11 under the grant
+above. On pi4 (V3D 4.2, no `fusermount3`, no window server): `hello`'s
+ARM AppImage refusing without FUSE as above and running extracted on KMS,
+and `texture`'s ARM AppBundle falling back to extraction and running on
+KMS. What is still owed is `TODO.md`'s.
+
 ### One shader source
 
 Each shader is written once, as the Vulkan GLSL in `shaders/`. Direct3D 12

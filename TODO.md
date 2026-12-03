@@ -47,6 +47,12 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### This desk
 
+- **The Linux packages** (DESIGN *Linux packages*, which has what ran on
+  2026-12-03): the x86-64 AppImage and AppBundle on KMS here (this desk
+  booted into `fenestal-console`); the testbed's Flatpak, its text entry,
+  input method and clipboard inside the sandbox; whether `flatpak
+  build-export` and `build-bundle` run in CI's unprivileged container, which
+  the next push's `linux` and `linux-arm64` jobs answer.
 - **Vulkan under the validation layer**: a second window's features with
   `FNL_FAULT=no-dual-src@1` and `no-present-fence@1` counted (the device's,
   not derived again); a scene whose `feature_chain` carries present id,
@@ -95,6 +101,11 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### The bare machines
 
+- **The ARM packages on the Pi** through FUSE, and its Flatpak: pi4 has
+  neither `fusermount3` nor flatpak, so the AppImage and the AppBundle ran
+  there extracted alone; fuse3 and flatpak are packages for the Pi's image
+  (the boot images' repository), then the Flatpak run under weston with
+  Flathub's aarch64 runtime.
 - **KMS with two outputs** (this desk booted into `fenestal-console`, DP-1
   and HDMI-A-1): an open lit about 200 ms faster, each output's modes as
   before, a connector never probed included; a second window's close

@@ -226,7 +226,10 @@ jobs:
         steps:
             # What every Linux tree needs (README *Building*) and git, which
             # mkdist reads the file list from: checked out without it, the
-            # tree is a tarball, and build.sh skips the pack silently.
+            # tree is a tarball, and build.sh skips the pack silently. And
+            # what the Linux packages want (tools/linuxpack.c): mksquashfs,
+            # curl for the pinned runtimes, zstd for pelf's, b3sum for an
+            # AppBundle's hash and flatpak for the Flatpak bundles.
             - name: Install packages
               run: |
                   set -- \
@@ -234,7 +237,7 @@ jobs:
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      xz-utils
+                      xz-utils squashfs-tools curl zstd b3sum flatpak
                   # Azure's mirror, which the hosted images use, and Ubuntu's
                   # own by turns: a runner can be slow to one of them for as
                   # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was
@@ -314,7 +317,8 @@ jobs:
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils
+                      gcc-aarch64-linux-gnu g++-aarch64-linux-gnu xz-utils \
+                      squashfs-tools curl zstd b3sum flatpak
                   # Azure's mirror, which the hosted images use, and Ubuntu's
                   # own by turns: a runner can be slow to one of them for as
                   # long as it lives (253 kB/s, 2026-12-01), and Ubuntu's was

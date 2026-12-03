@@ -4,7 +4,7 @@ This file has two parts. **Part 1** is the material in this repository that
 this project did not author: what it is, where it ends up, and under which
 licence. **Part 2** is what a build brings in from outside the repository --
 code compiled in from the build machine, and libraries put beside the
-programs -- and what stays out of every copy.
+programs or around them -- and what stays out of every copy.
 
 The sections of Part 1 are the authoritative enumeration. Prose that
 summarises them, here or in [`LICENSE`](LICENSE), says "and everything else
@@ -145,7 +145,7 @@ adapted, and it is. The question is recorded as open, not settled.
   and the fonts' glyphs, under clause 1 and 1.1 respectively; none of those
   tools is linked into anything the build makes.
 
-## 2.2 Beside the programs
+## 2.2 Beside the programs, and around them
 
 - **MoltenVK** (Apache-2.0). `tools/moltenvk.c` fetches one pinned release,
   and `build.sh` puts `libMoltenVK.dylib` into every macOS tree beside the
@@ -155,6 +155,26 @@ adapted, and it is. The question is recorded as open, not settled.
   `tools/vulkan_macos.c` builds them from pinned sources; the harness puts
   them beside a program for a checker round on the Mac, with their licence
   as `Vulkan-LICENSE.txt`, and never into a tree.
+- **AppImage's type2-runtime** (MIT), which has statically linked into it
+  musl libc (MIT), libfuse (LGPL-2.1), squashfuse (BSD-2-Clause), zstd
+  (BSD-3-Clause) and zlib (zlib licence). `tools/linuxpack.c` fetches one
+  pinned release, and each AppImage a Linux release tree makes is that
+  runtime, unmodified, with the program's squashfs image after it. The
+  runtime carries its own notice naming those parts and where its source
+  is, `https://github.com/AppImage/type2-runtime`.
+- **pelf's AppBundle runtime** (BSD-3-Clause, Copyright (c) 2024 xplshn),
+  a static Go program carrying squashfuse 0.6.1 (BSD-2-Clause) and Go's
+  own libraries (BSD-3-Clause). `tools/linuxpack.c` takes it from one
+  pinned release of pelf, `https://github.com/xplshn/pelf`, and each
+  AppBundle a Linux release tree makes is that runtime with one ELF section
+  added -- the bundle's identity -- three bytes of its header set as pelf
+  sets them, and the program's squashfs image after it.
+- **The Flatpak bundles** carry the program and nothing of a runtime's:
+  they name `org.freedesktop.Platform`, which installing one fetches from
+  Flathub, under its own licences.
+
+Each AppImage, AppBundle and Flatpak bundle also holds `LICENSE` and this
+file under `share/doc/fenestal`.
 
 ## 2.3 Never in a copy
 
@@ -165,3 +185,122 @@ adapted, and it is. The question is recorded as open, not settled.
 Neither source archive (`build/fenestal.zip`, `fenestal-commented.zip`)
 contains anything from Part 2: both are made from this repository's files
 alone.
+
+## 2.4 The packages' runtimes: their licences
+
+The AppImages and AppBundles of 2.2 carry these runtimes, and their
+licences ask that a binary copy reproduce them; this file travels inside
+every package for that reason. The parts each runtime itself carries --
+musl libc, libfuse, squashfuse, zstd and zlib in AppImage's, squashfuse
+and Go's libraries in pelf's -- are named in 2.2 and in the runtimes' own
+licence files, at the addresses those give.
+
+### AppImage's type2-runtime, release 20251108 (`LICENSE`)
+
+```
+MIT License
+
+Copyright (c) 2004-23 probonopd
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The AppImage runtime executable contains statically linked code from
+the following third party libraries, which are licensed under
+the following terms:
+
+* musl libc, licensed under the terms of
+  https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT
+* libfuse, licensed under the terms of
+  https://github.com/libfuse/libfuse/blob/master/LGPL2.txt
+* squashfuse, licensed under the terms of
+  https://github.com/vasi/squashfuse/blob/master/LICENSE
+* libzstd, licensed under the terms of
+  https://github.com/facebook/zstd/blob/dev/LICENSE
+* zlib, licensed under the terms of
+  https://zlib.net/zlib_license.html
+```
+
+### pelf, release 196 (`LICENSE`)
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2024, xplshn
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### squashfuse 0.6.1, carried by pelf's runtime (`LICENSE`)
+
+```
+The squashfuse distribution as a whole is copyright Dave
+Vasilevsky and is subject to the copyright notice reproduced at
+the bottom of this file.
+
+The file squashfs_fs.h is copyright Phillip Lougher and, with his permission,
+subject to the same license.
+
+
+Copyright (c) 2012 Dave Vasilevsky <dave@vasilevsky.ca>
+                   Phillip Lougher <phillip@squashfs.org.uk>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```

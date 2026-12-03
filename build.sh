@@ -53,9 +53,12 @@
 # each a host tree's tool -- a host that builds none goes unchecked with a
 # line -- any of which fails it -- and leaves
 # build/fenestal.zip and build/fenestal-commented.zip beside them
-# (tools/mkdist.c, where the host has zlib's headers). There is no run
-# step and no clean mode: `rm -rf build` is something to type
-# deliberately.
+# (tools/mkdist.c, where the host has zlib's headers). A Linux release tree,
+# linux or linux-arm64, also gets the testbed and each demo as an AppImage,
+# a pelf AppBundle and a Flatpak bundle beside its program
+# (tools/linuxpack.c, each format where the host has the programs it
+# wants). There is no run step and no clean mode: `rm -rf build` is
+# something to type deliberately.
 #
 # Arguments are assembled with `set -- ... "$@"` and never by concatenation:
 # a -D whose value contains a space (the sanitizer flags do) would be split by
@@ -558,17 +561,17 @@ layering() {
 }
 
 # ---- the fetch tools --------------------------------------------------------
-# dxc, the MSVC SDK, the FreeBSD and macOS SDKs and MoltenVK: a built tool
-# from one of the host's trees, as the checkers and the packer are found. A
-# configure-time question (--path) and a fetch (--fetch, --into) both go
-# through them.
+# dxc, the MSVC SDK, the FreeBSD and macOS SDKs, MoltenVK and the Linux
+# packages' runtimes: a built tool from one of the host's trees, as the
+# checkers and the packer are found. A configure-time question (--path) and
+# a fetch (--fetch, --into) both go through them.
 # The sources a fetch tool is made of: its own file over fetchlib, and the
 # two JSON readers, which are tools/drive's. A table and not a pattern
 # because a target job on CI, or a host that has not built a linux tree,
 # makes the one it needs with cc alone.
 fetchtool_sources() {
     case $1 in
-    dxc | msvc_sdk | macos_sdk | moltenvk | macos_universal)
+    dxc | msvc_sdk | macos_sdk | moltenvk | macos_universal | linuxpack)
         echo "tools/$1.c tools/fetchlib.c" ;;
     freebsd_sysroot | vulkan_macos)
         # json.c's floor() is a call under clang where gcc folds it.
@@ -1305,6 +1308,58 @@ cmake --build "$DIR" -j "$JOBS"
 # fails does.
 if [ "$TARGET" = macos ]; then
     fetchtool moltenvk --into "$DIR"
+fi
+# The testbed and each demo packed beside its program, in a Linux release
+# tree, x86-64 and ARM alike (tools/linuxpack.c): an AppImage, a pelf
+# AppBundle and a Flatpak bundle. Never a -dyn twin, which wants the
+# shared library beside it, nor fenestal-dev, an instrument. A program the
+# tree did not build -- a demo with none of its renderers in a smaller
+# build -- is not packed. The runtimes are fetched and pinned, and a fetch
+# or a pack that fails fails the build, as MoltenVK's does. Each format
+# wants programs of the host's: a host without them packs that format
+# not at all and says so, as one without zlib's headers packs no zip.
+linux_packages() {
+    lp_formats=
+    lp_missing() {
+        echo "build.sh: no $1, so no $2 in $DIR" >&2
+    }
+    if command -v mksquashfs >/dev/null 2>&1; then
+        lp_formats=appimage
+        if ! command -v zstd >/dev/null 2>&1; then
+            lp_missing zstd AppBundles
+        elif ! command -v b3sum >/dev/null 2>&1; then
+            lp_missing b3sum AppBundles
+        else
+            lp_formats=$lp_formats,appbundle
+        fi
+    else
+        lp_missing "mksquashfs (squashfs-tools)" "AppImages or AppBundles"
+    fi
+    if command -v flatpak >/dev/null 2>&1; then
+        lp_formats=${lp_formats:+$lp_formats,}flatpak
+    else
+        lp_missing flatpak "Flatpak bundles"
+    fi
+    [ -n "$lp_formats" ] || return 0
+    set --
+    for lp_p in fenestal-testbed demos/*/; do
+        lp_p=${lp_p%/}
+        lp_p=${lp_p##*/}
+        if [ -f "$DIR/$lp_p" ]; then
+            set -- "$@" "$lp_p"
+        fi
+    done
+    [ $# -gt 0 ] || return 0
+    lp_version=$(sed -n 's/^project(fenestal VERSION \([0-9.]*\).*/\1/p' \
+                 CMakeLists.txt)
+    fetchtool linuxpack --into "$DIR" --version "$lp_version" \
+        --formats "$lp_formats" --doc LICENSE \
+        --doc THIRD_PARTY_NOTICES.md "$@"
+}
+if [ "$VARIANT" = release ]; then
+    case $TARGET in
+    linux|linux-arm64) linux_packages ;;
+    esac
 fi
 layering
 dist
