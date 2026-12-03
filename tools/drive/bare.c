@@ -891,6 +891,35 @@ static bool buildids_run(const char *dest, Str *out, int timeout_s)
 	return sh_run(cmd, out, &rc) && rc == 0;
 }
 
+/* The GPU driver's helper for the machine `dest` names (tools/gpu_driver.c),
+ * from the release tree its processor takes, into `out`; false, with `out`
+ * the path looked for, where that tree has not built it. */
+static bool gpu_driver_for(const char *dest, char *out, size_t n)
+{
+	Str arch = { 0 };
+	int rc   = -1;
+	out[0]   = '\0';
+	if (!ssh_capture(dest, "uname -m", &arch, &rc) || rc != 0) {
+		str_free(&arch);
+		snprintf(out, n, "(the machine's processor: no answer)");
+		return false;
+	}
+	char o[128] = "";
+	trimmed(arch.p ? arch.p : "", o, sizeof o);
+	str_free(&arch);
+	unsigned    machine = 0;
+	const char *tree    = tree_for(system_of(dest), o, &machine);
+	char        self[1024];
+	if (!tree || !pf_self_dir(self, sizeof self)) {
+		snprintf(out, n, "(no tree for %s)", o);
+		return false;
+	}
+	snprintf(out, n, "%.1000s/../../../build/%s/release/fenestal-gpu-driver",
+			 self, tree);
+	struct stat st;
+	return stat(out, &st) == 0;
+}
+
 /* One line of the harness's, indented under a status or not. */
 #if defined(__GNUC__)
 __attribute__((format(printf, 2, 3)))
@@ -2150,8 +2179,8 @@ bool bare_weston(const char *name)
 
 bool bare_driver_move(const char *name, const char *driver)
 {
-	/* One of the two the helper takes, and nothing else: the word is sent
-	 * as `sh -s <driver>` to a root shell, so it is a whitelist and not a
+	/* One of the two the helper takes, and nothing else: the word is put
+	 * in a root shell's command line, so it is a whitelist and not a
 	 * filter of the characters that happened to be thought of. */
 	if (strcmp(driver, "nouveau") != 0 && strcmp(driver, "nvidia") != 0) {
 		fprintf(stderr, "driver: '%s' is no driver's name: nouveau or "
@@ -2162,20 +2191,19 @@ bool bare_driver_move(const char *name, const char *driver)
 	bare_dest(name, dest, sizeof dest);
 	char root[520];
 	root_of(dest, root, sizeof root);
-	char self[1024], gpu[1100];
-	if (!pf_self_dir(self, sizeof self)) {
-		fprintf(stderr, "driver: cannot find this program's directory\n");
-		return false;
-	}
-	snprintf(gpu, sizeof gpu, "%s/../../../tools/gpu-driver.sh", self);
-	FILE *probe = fopen(gpu, "rb");
-	if (!probe) {
+	/* The helper copied over for the one move and run from there, whether
+	 * --setup installed it or not: its exit status is the move's. A
+	 * preload it leaves behind runs on from the removed file. */
+	char gpu[1200];
+	if (!gpu_driver_for(root, gpu, sizeof gpu)) {
 		fprintf(stderr, "driver: no %s\n", gpu);
 		return false;
 	}
-	fclose(probe);
-	char script[128];
-	snprintf(script, sizeof script, "sh -s %s", driver);
+	char script[256];
+	snprintf(script, sizeof script,
+			 "t=/tmp/fnl-gpu-driver-$$; cat > \"$t\" && chmod 700 \"$t\" && "
+			 "\"$t\" %s; r=$?; rm -f \"$t\"; exit $r",
+			 driver);
 	Str  out = { 0 };
 	int  rc  = -1;
 	const bool ran = ssh_stream(root, script, 90, gpu, &out, &rc);
@@ -2315,7 +2343,8 @@ bool bare_driver_move(const char *name, const char *driver)
 	"front\"\n" \
 	"fi\n"
 
-/* As root: tools/gpu-driver.sh, on stdin, installed for the library's switch
+/* As root: the helper (tools/gpu_driver.c), on stdin, installed for the
+ * library's switch
  * (FNL_GPU_DRIVER), and two ways for the account to run it. systemd's socket
  * first: its group's members may connect, the account is put in it, and each
  * connection is a service of its own, in which a move outlives its caller,
@@ -2449,33 +2478,28 @@ static bool setup_linux(const char *root, const char *user, const Distro *d)
 	}
 	str_free(&out);
 
-	/* tools/gpu-driver.sh, sent on standard input to the script above. */
-	char self[1024], root_dir[1024], gpu[1100];
-	if (!pf_self_dir(self, sizeof self)) {
-		fprintf(stderr, "setup: cannot find this program's directory\n");
-		return false;
-	}
-	snprintf(root_dir, sizeof root_dir, "%.1000s/../../..", self);
-	snprintf(gpu, sizeof gpu, "%s/tools/gpu-driver.sh", root_dir);
-	FILE *probe = fopen(gpu, "rb");
-	if (!probe) {
-		fprintf(stderr, "setup: no %s\n", gpu);
-		return false;
-	}
-	fclose(probe);
-	snprintf(script, sizeof script, SETUP_GPU_DRIVER, GPU_DRIVER_THERE,
-			 GPU_DRIVER_GROUP, GPU_DRIVER_GROUP, user, GPU_DRIVER_SOCKET,
-			 GPU_DRIVER_GROUP, GPU_DRIVER_SOCKET, GPU_DRIVER_GROUP, user,
-			 user, user);
-	out = (Str){ 0 };
-	if (!ssh_stream(root, script, 0, gpu, &out, &rc) || rc != 0) {
-		fprintf(stderr, "setup: installing %s there failed: %s\n",
-				GPU_DRIVER_THERE, out.p ? out.p : "no answer");
+	/* The helper, built for the machine's processor, sent on standard
+	 * input to the script above. A tree not built here leaves it out with
+	 * a line: a machine with no NVIDIA GPU has no move to make, and the
+	 * rest of the setup still applies. */
+	char gpu[1200];
+	if (gpu_driver_for(root, gpu, sizeof gpu)) {
+		snprintf(script, sizeof script, SETUP_GPU_DRIVER, GPU_DRIVER_THERE,
+				 GPU_DRIVER_GROUP, GPU_DRIVER_GROUP, user, GPU_DRIVER_SOCKET,
+				 GPU_DRIVER_GROUP, GPU_DRIVER_SOCKET, GPU_DRIVER_GROUP, user,
+				 user, user);
+		out = (Str){ 0 };
+		if (!ssh_stream(root, script, 0, gpu, &out, &rc) || rc != 0) {
+			fprintf(stderr, "setup: installing %s there failed: %s\n",
+					GPU_DRIVER_THERE, out.p ? out.p : "no answer");
+			str_free(&out);
+			return false;
+		}
+		printf("%s", out.p ? out.p : "");
 		str_free(&out);
-		return false;
-	}
-	printf("%s", out.p ? out.p : "");
-	str_free(&out);
+	} else
+		printf("no %s: the GPU driver's helper is not installed there\n",
+			   gpu);
 
 	/* The Vulkan drivers' and layers' debug info, by build id, as root: a
 	 * driver updated since is a driver whose info --status says is missing. */

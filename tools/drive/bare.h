@@ -115,7 +115,7 @@ bool bare_wayland_env(const char *dest, const char *there, char *run,
  * said. */
 bool bare_weston(const char *name);
 
-/* tools/gpu-driver.sh on the machine as root (`--driver <machine>
+/* fenestal-gpu-driver on the machine as root (`--driver <machine>
  * <driver>`): the NVIDIA GPU moved to another kernel driver, and NVIDIA's
  * userspace put back where the boot has it. False where the move could not be
  * made, the reason said. */
@@ -165,7 +165,7 @@ int bare_run_stream(const char *name, const char *command, const char *prog,
 /* What the machine is owed before a round can drive it, done there as root
  * (`--setup`): the packages, the account's groups
  * and uinput, nouveau quieted and the kernel's messages off the VT in front,
- * tools/gpu-driver.sh installed behind its socket, the Vulkan drivers' debug
+ * fenestal-gpu-driver installed behind its socket, the Vulkan drivers' debug
  * info fetched by build id, and the machine written into the host file. False
  * where one of those failed; each prints what it did. */
 bool bare_setup(const char *name);

@@ -474,7 +474,7 @@ bool app_gpu_driver_offered(App *a, GpuDriver *g)
 
 const char *app_gpu_driver_of(const char *name)
 {
-	/* Every driver a move is between (tools/gpu-driver.sh), offered or
+	/* Every driver a move is between (tools/gpu_driver.c), offered or
 	 * not: a key kept by a run with the moves names one, and a run
 	 * without them must still tell it from a GPU's own name. */
 	static const char *const DRIVERS[] = { "nouveau", "nvidia" };

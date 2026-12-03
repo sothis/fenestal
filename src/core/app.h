@@ -490,7 +490,7 @@ void app_ident_copy(char dst[APP_IDENT_MAX], const char *utf8,
 /* The renderers one list may span: every one a build has, which is two on
  * each system (DESIGN *One build per operating system*). */
 #define GPU_SPAN_MAX 4
-/* A kernel driver's name as tools/gpu-driver.sh spells it, "nouveau" or
+/* A kernel driver's name as tools/gpu_driver.c spells it, "nouveau" or
  * "nvidia", with its terminator; and a PCI address, "0000:01:00.0". */
 #define GPU_DRIVER_NAME_MAX 16
 #define GPU_PCI_MAX 16

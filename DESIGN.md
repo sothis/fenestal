@@ -2097,7 +2097,8 @@ tools/dxc.c, moltenvk.c, macos_sdk.c, msvc_sdk.c, freebsd_sysroot.c
                       what a tree wants, fetched once into the state
                       directory; vulkan_macos.c builds the Mac's loader and
                       validation layer there (fetchlib.c, fetchjson.c)
-tools/gpu-driver.sh   the NVIDIA GPU moved to its other kernel driver, as root
+tools/gpu_driver.c    fenestal-gpu-driver: the NVIDIA GPU moved to its other
+                      kernel driver, as root, built in every Linux tree
 tools/mkdist.c        the source distribution: the build, docs/ and tools/
                       whole and the top-level .md, comments stripped, and
                       fenestal-commented.zip, the same with them;
@@ -6481,7 +6482,8 @@ helper stops it before it looks for holders, and starts it again where the GPU
 is on NVIDIA's module at the end: a move refused, or one onto it where the
 daemon is enabled.
 
-`tools/gpu-driver.sh` is the move, as root: only an NVIDIA display device
+`fenestal-gpu-driver` (`tools/gpu_driver.c`, built in every Linux tree) is
+the move, as root: only an NVIDIA display device
 bound to one of the two or to nothing, named by an address the helper
 itself lists -- the sudoers rule passes any words, and a directory of the
 account's own with a `vendor` and a `class` would have had root write
@@ -6499,7 +6501,8 @@ for every event the machine has queued. It says how long each step took
 (`let go`, `bound`, `nodes`). After a move onto NVIDIA's module it loads
 nouveau beside it, the GPU kept off it by `driver_override`, so that the
 next move onto nouveau binds and does not load; after answering, never in
-the move's way. The harness sends it over root ssh
+the move's way. The harness copies it over root ssh from the tree the
+machine's processor takes and runs it there for the one move
 (`round --driver <machine> <driver>`, and `bare-run --driver`); `round --setup`
 installs it as `/usr/local/sbin/fenestal-gpu-driver` with the socket's
 three units, the group, and a sudoers rule for the account. The list the
@@ -7946,7 +7949,7 @@ after the GPU's resume, and not when weston presented. Both failures and
 the trace are that; the harness sweeps for no window now: it steers by the
 window's own report of the pointer (`env_move_to()` in `tools/drive/env.c`). A
 window lost on weston that is not this is `heldpresent`'s first
-(`tools/probe/heldpresent.sh`).
+(`heldpresent-run`, `tools/probe/heldpresent_run.c`).
 
 A number in `FNL_GPU` is a one-based index into that enumeration, which is
 **not** the order `pick_device()` ranks them in (where a measured ranking is

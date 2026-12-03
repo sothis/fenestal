@@ -93,7 +93,8 @@ It is built in every tree, the Windows one included, where it starts its own
   round needs, the debug info a checker would name frames from.
 - `--setup` does what it is owed, as root over ssh: the packages, the
   account's groups and uinput, nouveau quieted and the kernel's messages off
-  the VT in front, `tools/gpu-driver.sh` installed behind its socket, the
+  the VT in front, `fenestal-gpu-driver` (`tools/gpu_driver.c`, from the tree
+  the machine's processor takes) installed behind its socket, the
   drivers' debug info fetched by build id, and the machine written into the
   host file by the name ssh knows it by.
 - `--up` starts the machine's Xorg (the cookie in its `fenestal-drive/xauth`,
@@ -103,7 +104,8 @@ It is built in every tree, the Windows one included, where it starts its own
   session unit on the same VT, the socket `wayland-fenestal`) and says the
   `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` a client wants.
 - `--driver` moves the NVIDIA GPU there to another kernel driver (`nouveau` or
-  `nvidia`) by `tools/gpu-driver.sh` as root, with no reboot and its userspace
+  `nvidia`) by `fenestal-gpu-driver`, copied over and run as root, with no
+  reboot and its userspace
   put back; stop the servers first.
 - `--down` stops the servers and gives the VT back.
 - `--stage` copies this tree's program to
@@ -756,7 +758,7 @@ distribution has them, `video` and `render` -- Xorg's VT switch leaves the seat
 with no active session and logind then removes the DRM nodes' ACLs, which a
 desktop that keeps the user out of those groups has nothing else to fall back
 on -- loads `uinput` now and at every boot, sends the kernel's messages to VT
-12, installs `tools/gpu-driver.sh` for the library's own move between kernel
+12, installs `fenestal-gpu-driver` for the library's own move between kernel
 drivers, fetches the debug info of the installed Vulkan drivers and layers and
 of Mesa's drivers, so that a checker names their frames, and writes the name
 down. `--status`, `--up` and `--down` are the rest; `--down` gives the panel's
@@ -797,7 +799,7 @@ the last round's own input moved. `build/linux/<variant>/bare-run`
 (`tools/probe/bare_run.c`) is `native-run` for it: one program copied over, run
 on that server for so many seconds, and its stdout and stderr printed here;
 with `--kms` on the bare display instead, with `--weston` on weston (how
-`tools/probe/heldpresent.sh` runs that probe), and with `--driver` the NVIDIA
+`heldpresent-run` runs that probe), and with `--driver` the NVIDIA
 GPU moved to that kernel driver first.
 
 **A second monitor there is arranged, not left to Xorg.** With no desktop,

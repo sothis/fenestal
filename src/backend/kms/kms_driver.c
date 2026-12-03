@@ -10,7 +10,7 @@
  * keeps NVIDIA's open through its X driver, and wlroots opens every card.
  * Under one the other boot entry is the way.
  *
- * The move is tools/gpu-driver.sh's, as root: unloading a module wants
+ * The move is tools/gpu_driver.c's, as root: unloading a module wants
  * root, which the library never has. The account reaches it through
  * systemd's socket in front of it (GPU_DRIVER_SOCKET), as a member of the
  * socket's group, where each connection is a service of its own: a move

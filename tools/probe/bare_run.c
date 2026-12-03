@@ -19,7 +19,7 @@
  * as a KMS round does; --weston starts weston there instead of X, as a
  * weston round does, and gives the program its socket -- the way
  * tools/probe/heldpresent.c is run; --driver moves the machine's NVIDIA GPU
- * to that kernel driver first (tools/gpu-driver.sh, as root) -- the way
+ * to that kernel driver first (tools/gpu_driver.c, as root) -- the way
  * tools/probe/drivermove.c is run.
  *
  * A tree another processor takes the place of there is swapped for that one

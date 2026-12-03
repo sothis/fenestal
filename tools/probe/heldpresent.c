@@ -43,9 +43,10 @@
  * Exit status 0 is every frame presented within its watch, 1 one that
  * was not, 2 anything else. Run on weston with WAYLAND_DISPLAY set.
  *
- * Built, and run on a bare machine's weston, by tools/probe/heldpresent.sh:
+ * Built, and run on a bare machine's weston, by heldpresent-run
+ * (tools/probe/heldpresent_run.c):
  *
- *   FNL_DRIVE_BARE=schenker tools/probe/heldpresent.sh 120 \
+ *   FNL_DRIVE_BARE=schenker build/linux/release/heldpresent-run 120 \
  *       --env HELDPRESENT_PCI=0000:01:00.0 NVK 3 8 20 */
 #define _GNU_SOURCE
 #include <poll.h>

@@ -6,6 +6,12 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **The GPU driver's helper is a program.** `fenestal-gpu-driver`, which
+  `round --setup` installs on a machine for `FNL_GPU_DRIVER` (the testbed's
+  `--gpu-driver=`), is built in every Linux tree from `tools/gpu_driver.c`
+  in place of the script `tools/gpu-driver.sh`; its commands, its lines and
+  its exit status are the script's. A machine set up by hand takes the
+  tree's `fenestal-gpu-driver` where it took the script.
 - **Vulkan's readback of a finished frame is ordered after its pass.** On
   the copy path (KMS where the GPU cannot scan out) and for the snapshot
   taken before a GPU move, the copy could read the image while the pass's

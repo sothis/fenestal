@@ -429,7 +429,7 @@ static void usage(FILE *f, const char *prog)
 		"                     it as \"<GPU>, on <driver>\". <d> nouveau or\n"
 		"                     nvidia also binds that one before the first\n"
 		"                     frame; \"switch\" leaves it as it is. Wants\n"
-		"                     tools/gpu-driver.sh installed, behind its\n"
+		"                     fenestal-gpu-driver installed, behind its\n"
 		"                     socket or a sudoers rule (round --setup).\n"
 		"                     FNL_GPU_DRIVER in\n"
 		"                     the environment is the same.\n"

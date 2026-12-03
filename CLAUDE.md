@@ -367,7 +367,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   user@schenker nouveau nvidia`) are a KMS round each,
   `kms-vulkan-bare@schenker:nouveau` -- a name alone: the round does not move
   the GPU (`TODO.md`). `round --driver <name> <driver>` does, the servers
-  stopped, by `tools/gpu-driver.sh` over root ssh with no reboot, and puts back
+  stopped, by `fenestal-gpu-driver` (`tools/gpu_driver.c`, built in every Linux
+  tree and copied over) as root with no reboot, and puts back
   NVIDIA's Vulkan and layer files, which the keys' nouveau entry puts aside at
   boot. The move from a live window is the library's own (`FNL_GPU_DRIVER`),
   KMS's alone; under Xorg or weston the boot entry chooses the driver (DESIGN
@@ -382,9 +383,9 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   (DESIGN *X11*: Mesa's MIT-SHM path leaks; Xorg there is the Intel
   driver with TearFree, which `noshm` needs). `tools/probe/bare_run.c`
   runs one program there and prints what it says, on KMS with
-  `--kms` or on weston with `--weston` (`tools/probe/heldpresent.sh`
-  builds that probe and runs it so), the GPU moved to a kernel driver
-  first with `--driver`. Its
+  `--kms` or on weston with `--weston` (`heldpresent-run`,
+  `tools/probe/heldpresent_run.c`, builds that probe and runs it so), the GPU
+  moved to a kernel driver first with `--driver`. Its
   outputs are laid out by the harness, the panel first and the rest to
   its right (`x_arrange()`). This desktop booted into `fenestal-console` is one
   more, `FNL_DRIVE_BARE="black user@black" FNL_DRIVE_BARE_BUSY=0` for a round

@@ -248,6 +248,13 @@ else()
         target_include_directories(bare_checks PRIVATE
                                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/drive
                                    ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+        # heldpresent-run: tools/probe/heldpresent.c built by the host's
+        # own wayland-scanner and gcc, outside the build since it links the
+        # loader and libwayland-client, and run on a bare machine's weston
+        # through bare-run (tools/probe/heldpresent_run.c).
+        add_executable(heldpresent_run tools/probe/heldpresent_run.c)
+        set_target_properties(heldpresent_run PROPERTIES OUTPUT_NAME
+                              heldpresent-run)
         add_executable(dissolve_means tools/probe/dissolve_means.c
                        tools/drive/shot.c)
         set_target_properties(dissolve_means PROPERTIES OUTPUT_NAME
@@ -257,7 +264,7 @@ else()
         # Not in _drive_tools: the probes run by hand and not during the
         # build, so the checkers' -fno-sanitize does not apply to them.
         foreach(_t xkbdiff screen_means dissolve_means bare_run bare_checks
-                 native_run native_nap)
+                 native_run native_nap heldpresent_run)
             target_compile_options(${_t} PRIVATE ${FNL_WARNINGS}
                                    ${FNL_PREFIX_MAP})
         endforeach()
@@ -303,6 +310,23 @@ else()
         target_compile_options(kms_grab PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
         list(APPEND _drive_tools kms_grab)
+        # fenestal-gpu-driver: an NVIDIA GPU moved between nouveau and
+        # NVIDIA's module with no reboot (tools/gpu_driver.c), run as root
+        # there: installed behind its socket by `round --setup` and copied
+        # over for a move by `round --driver`, from the tree the machine's
+        # processor takes. Linux's sysfs and modules only.
+        add_executable(gpu_driver tools/gpu_driver.c)
+        set_target_properties(gpu_driver PROPERTIES
+                              OUTPUT_NAME fenestal-gpu-driver)
+        target_compile_options(gpu_driver PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+        list(APPEND _drive_tools gpu_driver)
+        # driverkill: that helper's service killed halfway through a move,
+        # for its rescue to be seen (tools/probe/driverkill.c), copied to
+        # the machine and run there as root by hand.
+        add_executable(driverkill tools/probe/driverkill.c)
+        target_compile_options(driverkill PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
     endif()
 endif()
 target_compile_options(round PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
