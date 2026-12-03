@@ -900,7 +900,10 @@ Repacked so (`devices=all` in the installed metadata) and run with no
 grant of the run's own, `hello`'s and `motion`'s Flatpaks on KMS each
 closed on an Esc pressed through a uinput keyboard (`uinput-hands`, root),
 `motion`'s echo reading `EV key Escape press`, and exited 0.
-What is still owed is `TODO.md`'s.
+On CI, the push of `a355920f`: the `linux` and `linux-arm64` jobs made
+all seven Flatpaks each in GitHub's Ubuntu container, `build-export`
+and `build-bundle` included, and the archives carry them. What is still
+owed is `TODO.md`'s.
 
 ### macOS app bundles
 
@@ -946,8 +949,21 @@ Mac.
 Made on 2026-12-03 here, all eight, MoltenVK in the six with a Vulkan
 scene, each signed by `rcodesign`: both slices of every program carry
 `ADHOC` under `io.github.sothis.fenestal.<program>`, the Info.plist's and
-the resources' digests in their slots. None run yet, none verified by
-`codesign`, and none made on a Mac yet: `TODO.md`.
+the resources' digests in their slots. On schenker-mac (macOS 26.7.1, the
+HD 630), copied over by tar, so with no quarantine: all eight passing
+`codesign --verify --deep --strict`, read as an ad hoc app bundle with a
+universal Mach-O and sealed resources, and refused by `spctl`, as every
+ad hoc signature is; the testbed's bundle opened by `open` on Metal and
+on Vulkan, MoltenVK found in its `Contents/Frameworks` with none
+installed on that Mac, each drawing at about 145 fps, the Dock showing
+the brand kit's icon, and each closing through the port.
+CI's, from the macOS archive of the push of `01a5c241`, signed there by
+`codesign`: the eight bundles the same and the same verdicts, extracted by
+`ditto` as they are and again from a zip given a browser's quarantine,
+which the bundles then carry; the testbed opened on Metal and on Vulkan
+and `motion` on Vulkan, its cube drawn. A quarantined bundle opened
+through Gatekeeper's question wants a hand, and a Mac with an Apple
+processor is not in the lab (*Compatibility*).
 
 ### One shader source
 

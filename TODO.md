@@ -50,9 +50,7 @@ ledger, `tools/drive/status.c`); none of these is among them.
 - **The Linux packages** (DESIGN *Linux packages*, which has what ran on
   2026-12-03): the x86-64 AppImage and AppBundle on KMS on amdgpu (this
   desk booted into `fenestal-console`); the testbed's Flatpak, its text
-  entry, input method and clipboard inside the sandbox; whether `flatpak
-  build-export` and `build-bundle` run in CI's unprivileged container,
-  which the next push's `linux` and `linux-arm64` jobs answer.
+  entry, input method and clipboard inside the sandbox.
 - **Vulkan under the validation layer**: a second window's features with
   `FNL_FAULT=no-dual-src@1` and `no-present-fence@1` counted (the device's,
   not derived again); a scene whose `feature_chain` carries present id,
@@ -162,12 +160,6 @@ Tools optional feature), so the checks that name it wait on that.
   restart with the testbed open, and Cmd+Q and the Dock's Quit closing the
   window as before.
 - **TAAU's depth history** in Metal's second colour attachment.
-- **The app bundles** (DESIGN *macOS app bundles*): one made and signed
-  here by `rcodesign`, passing `codesign --verify --deep --strict` on
-  schenker-mac, copied there and opened with `open`, the testbed on Metal and on
-  Vulkan from its own `Contents/Frameworks`, the Dock showing the icon;
-  CI's, from the next push's archive, passing `codesign --verify --deep
-  --strict` and opening there after the quarantine's question.
 
 ### The harness
 
@@ -194,6 +186,10 @@ Tools optional feature), so the checks that name it wait on that.
 
 ### Wanting a hand, an eye or a device
 
+- **A downloaded macOS bundle through Gatekeeper** (DESIGN *macOS app
+  bundles*): CI's archive fetched by Safari on schenker-mac, a bundle
+  opened from the Finder, the question answered in System Settings' Open
+  Anyway, and the program drawing after it.
 - **The cursor image by eye**: Win32 at 150 %, Cocoa at a backing of 2, and
   GNOME, weston and a bare Xorg at 100, 150 and 200 %; each
   `*-no-cursor-image` fault site showing the shape with its line; a
