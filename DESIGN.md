@@ -906,6 +906,105 @@ all seven Flatpaks each in GitHub's Ubuntu container, `build-export`
 and `build-bundle` included, and the archives carry them. What is still
 owed is `TODO.md`'s.
 
+### FreeBSD AppBundles
+
+A FreeBSD release tree, native or cross, holds the testbed and each demo
+as `<program>-amd64.sqfs.AppBundle` beside the program, made by the same
+`tools/linuxpack.c` (`freebsd_packages()` in `build.sh`) and put in the
+FreeBSD archive's `bin/` by `.github/stage.sh`. An AppBundle alone:
+AppImage's runtime is a Linux program and Flatpak needs Linux's
+namespaces, and FreeBSD has nothing of its own in their place -- `pkg`
+installs into the system, helloSystem's `.app` folders reach helloSystem
+alone, and PC-BSD's PBI went with TrueOS. The tool tells a FreeBSD
+program by its ELF header's `EI_OSABI` (9, which FreeBSD's toolchain
+brands every executable with) and takes the AppBundle's image, desktop
+entry, icons and identity as a Linux tree's, byte for byte the same
+code.
+
+**The runtime is built here.** pelf publishes runtimes for Linux alone; on
+any other system its own build makes the *noEmbed* edition, which carries
+no squashfuse and runs the host's `squashfuse` and `unsquashfs`, or copies
+of them the bundle carries in a `.pbundle_static_tools` section. The tool
+builds that edition for `freebsd/amd64` the first time it is wanted and
+keeps it under the state directory's `pelf/196/`: Go 1.27.4 for the host
+(Linux on x86-64 or ARM, or FreeBSD), from go.dev by its SHA-256; pelf
+196's commit `d3cb5c7` through Go's module proxy, checked against the sum
+the checksum database holds for it (`PELF_SUM`), its dependencies by its
+own `go.sum`; four changes made to a copy of the source (`PELF_FIXES`,
+each an exact text found once, so an upstream that moves stops the build
+rather than patching the wrong place); `CGO_ENABLED=0`, `-trimpath`, no
+build id, `GOAMD64=v1`, and Go told no environment file, workspace or
+toolchain of the user's. The same inputs give the same bytes -- built
+three times, from scratch each time, on 2026-12-03 -- so the result is
+pinned by its SHA-256 as a downloaded runtime is, and a build that differs
+fails. Then the work directory goes, Go with it: a cold build is 16 s
+here, the toolchain's download included, and nothing of Go is kept.
+`GOPROXY` and `GOSUMDB` stay the caller's, for a mirror, since the module
+sum is checked either way.
+
+Go's linker writes the section header table straight after the program
+headers, where the runtime does not look: pelf's own build has it moved to
+the end by `strip`, and the tool, which adds `.pbundle_runtime_info` by
+moving the table to the end anyway, now accepts a table anywhere and
+leaves Go's copy, unreferenced, inside the first segment. A Linux runtime's
+table already ends its file and is moved as before: the Linux bundles are
+byte for byte what they were, AppImage and AppBundle on both processors
+(compared, 2026-12-03).
+
+**pelf 196 does not run on FreeBSD as it stands**, for three reasons
+found on fpbox, each one of the changes:
+
+- It caches what it read of `.pbundle_runtime_info` in an extended
+  attribute, `user.RuntimeConfig`, and stops if the write fails.
+  `pkg/xattr` puts the whole name in the user namespace on a BSD, and ZFS
+  on FreeBSD refuses a name of that shape with `EINVAL` (`setextattr user
+  user.x` fails where `setextattr user x` succeeds, `zroot/tmp`,
+  `xattr=sa`): no bundle started at all. The write is a cache, so its
+  failure is ignored.
+- It mounts with `-o ro,nodev`, and FreeBSD's `mount_fusefs` refuses
+  `nodev` (`-o dev: option not supported`): device files live on devfs
+  alone there. `ro` without it on any system but Linux.
+- It unmounts with `fusermount3 -u`, which FreeBSD has not got, so the
+  mount and its `squashfuse` outlived the program. Off Linux the
+  `unmount(2)` call does it, which `vfs.usermount` lets the user who
+  mounted make.
+
+The fourth change is a message: with either tool missing and no copies in
+the bundle, the runtime said `static_tools section not found`; it now
+says `this AppBundle needs squashfuse and unsquashfs on PATH (pkg install
+fusefs-squashfuse squashfs-tools)`. It needs both even to extract, since
+it checks for every command of the filesystem before choosing. The report
+for pelf is drafted, not sent (`docs/pelf-freebsd.md`).
+
+**What a FreeBSD machine needs.** `pkg install fusefs-squashfuse
+squashfs-tools`, which a fresh system has not got, and the bundle then
+extracts itself under `/tmp/.pelfbundles` at each start. Mounting also
+wants the FUSE module and user mounts, both root's: `kldload fusefs`
+(`fusefs_load="YES"` in `loader.conf` to keep it) and `sysctl
+vfs.usermount=1`; `/dev/fuse` is `crw-rw-rw-` once the module is in.
+Without them the runtime says the mount failed and extracts, as on Linux
+without FUSE. The leftovers are pelf 196's on Linux (*Linux packages*): a
+mounted run's `.pid` in its work directory, an extracted run's copy. The
+bundles would run on a bare system only with static FreeBSD builds of
+`squashfuse` and `unsquashfs` in their `.pbundle_static_tools`, which
+nothing here makes yet. Beyond those, nothing is bundled, as on Linux: the
+Vulkan loader, `libwayland-client` and `libxcb` are the machine's
+packages, opened at run time.
+
+**Run, 2026-12-03**, the cross tree built by `./build.sh freebsd`, all
+seven AppBundles made, on fpbox (FreeBSD 15.1, KMS on HDMI-A-1, drawing
+with llvmpipe, `squashfs-tools` 4.6.1 and `fusefs-squashfuse` 0.5.2
+installed): the testbed's with FUSE not loaded, the mount refused and the
+bundle extracted, exiting 0 when closed through the MCP port; then with
+`fusefs` loaded and `vfs.usermount=1`, the testbed's and `texture`'s
+mounted, each frame captured through the port (the testbed's scene and
+overlay, `texture`'s cube), the testbed closed through the port and
+`texture` quit on an Escape sent through it, each exiting 0 and leaving no
+mount and no `squashfuse`. Before the build was the tool's, the same
+runtime by hand: `hello` and `motion` extracted, mounted and with
+`--pbundle_extract_and_run`, each exiting 0, and the message above with
+`/usr/local/bin` off `PATH`. X11 and sway on fpbox are owed (`TODO.md`).
+
 ### macOS app bundles
 
 The macOS release tree holds each program as an app bundle beside it,

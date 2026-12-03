@@ -34,6 +34,10 @@ run again on 2026-12-02 and still show what their drafts say.
   `docs/weston-held-update-xdg-state.md`, after `tools/probe/heldgeom.c` has
   been run on 16.0.2.
 - **Intel, the swapchain stall**: `docs/intel-swapchain-stall.md`.
+- **pelf, its runtime on FreeBSD** (an extended attribute ZFS refuses,
+  `nodev`, `fusermount3`, and a missing tool's message):
+  `docs/pelf-freebsd.md`; `PELF_FIXES` in `tools/linuxpack.c` comes out
+  once a release has them.
 
 ## Defects found by reading, not yet fixed
 
@@ -104,6 +108,8 @@ ledger, `tools/drive/status.c`); none of these is among them.
   there extracted alone; fuse3 and flatpak are packages for the Pi's image
   (the boot images' repository), then the Flatpak run under weston with
   Flathub's aarch64 runtime.
+- **The FreeBSD AppBundles under X11 and sway** on fpbox, mounted and
+  extracted: they have run on its KMS alone (DESIGN *FreeBSD AppBundles*).
 - **KMS with two outputs** (this desk booted into `fenestal-console`, DP-1
   and HDMI-A-1): an open lit about 200 ms faster, each output's modes as
   before, a connector never probed included; a second window's close

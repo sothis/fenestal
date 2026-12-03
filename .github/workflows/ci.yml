@@ -671,6 +671,9 @@ jobs:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
         steps:
+            # And what the FreeBSD AppBundles want (tools/linuxpack.c):
+            # mksquashfs, b3sum for an AppBundle's hash and curl for the Go
+            # toolchain that builds pelf's FreeBSD runtime.
             - name: Install packages
               run: |
                   set -- \
@@ -678,7 +681,8 @@ jobs:
                       linux-libc-dev libvulkan-dev \
                       libwayland-dev libwayland-bin libxcb1-dev \
                       libfreetype-dev glslang-tools spirv-cross xkb-data \
-                      clang-21 lld-21 llvm-21 xz-utils zstd
+                      clang-21 lld-21 llvm-21 xz-utils zstd \
+                      squashfs-tools b3sum curl
                   # No recommends: they were a third of every job's download
                   # -- mesa, GTK, systemd, Python -- and nothing here runs
                   # them. Three mirrors by turns -- Azure's, which the hosted

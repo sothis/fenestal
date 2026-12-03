@@ -86,7 +86,7 @@ MSVC), and:
 | `gcc-aarch64-linux-gnu`, `g++-aarch64-linux-gnu` | ARM Linux only, cross (the Raspberry Pi 4); Ubuntu's, with their own glibc |
 | `clang-21`, `lld-21`, `llvm-objcopy` and a FreeBSD sysroot | FreeBSD only, cross: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c`; on FreeBSD itself its own clang, the same ports and `llvm-objcopy` (`devel/llvm`, or `FNL_OBJCOPY`) |
 | zlib's headers | optional, native trees: `mkdist`, which packs the two source zips; a host without them packs none |
-| `mksquashfs` (squashfs-tools), `b3sum`, `flatpak` | optional, Linux release trees: the AppImages and pelf AppBundles (`mksquashfs`; `b3sum` and `zstd` for the AppBundles) around the runtimes `tools/linuxpack.c` fetches once, pinned, and the Flatpak bundles (`flatpak`); a host without a format's programs packs none of it |
+| `mksquashfs` (squashfs-tools), `b3sum`, `flatpak` | optional, Linux release trees: the AppImages and pelf AppBundles (`mksquashfs`; `b3sum` and `zstd` for the AppBundles) around the runtimes `tools/linuxpack.c` fetches once, pinned, and the Flatpak bundles (`flatpak`); FreeBSD release trees: the AppBundles (`mksquashfs` and `b3sum`) around pelf's runtime, which `linuxpack` builds once with a Go toolchain it fetches, pinned; a host without a format's programs packs none of it |
 | `curl`, `wget` or `fetch`, and `gzip`, `xz` and `zstd` | what the fetch tools in `tools/` run, for the trees that fetch |
 
 ```sh
@@ -211,6 +211,15 @@ themselves through FUSE and run where the program runs, on a glibc no
 older than the build machine's; with no FUSE the AppBundle extracts itself
 and the AppImage takes `--appimage-extract-and-run`. `DESIGN.md` *Linux
 packages*.
+
+A FreeBSD release tree holds the testbed and each demo as
+`<program>-amd64.sqfs.AppBundle` too, pelf's AppBundle around a runtime
+`tools/linuxpack.c` builds from pelf's source, since pelf publishes none
+for FreeBSD. It runs the machine's squashfuse, so the machine wants
+`pkg install fusefs-squashfuse squashfs-tools`; it mounts itself where
+the FUSE module is loaded and user mounts are allowed (`kldload fusefs`,
+`sysctl vfs.usermount=1`, as root), and extracts itself where not.
+`DESIGN.md` *FreeBSD AppBundles*.
 
 Optimised builds are hardened (`-DFNL_HARDEN=OFF` to leave that out), and
 on x86-64 target `x86-64-v2` (`-DFNL_NATIVE_ARCH=ON` for the build

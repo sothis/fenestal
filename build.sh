@@ -57,7 +57,8 @@
 # linux or linux-arm64, also gets the testbed and each demo as an AppImage,
 # a pelf AppBundle and a Flatpak bundle beside its program
 # (tools/linuxpack.c, each format where the host has the programs it
-# wants), and the macOS release tree each program as an app bundle
+# wants), a FreeBSD release tree the same programs as pelf AppBundles
+# alone, and the macOS release tree each program as an app bundle
 # (tools/macpack.c, signed ad hoc by codesign or rcodesign). There is
 # no run step and no clean mode: `rm -rf build` is something to type
 # deliberately.
@@ -1378,6 +1379,10 @@ linux_packages() {
     else
         lp_missing flatpak "Flatpak bundles"
     fi
+    lp_pack
+}
+# The testbed and each demo the tree built, packed in $lp_formats.
+lp_pack() {
     [ -n "$lp_formats" ] || return 0
     set --
     for lp_p in fenestal-testbed demos/*/; do
@@ -1395,9 +1400,28 @@ linux_packages() {
         --doc LICENSE \
         --doc THIRD_PARTY_NOTICES.md "$@"
 }
+# And in a FreeBSD release tree, native or cross, the same programs as pelf
+# AppBundles alone, around a runtime linuxpack builds once from pelf's
+# source with a pinned Go, since pelf publishes none for FreeBSD: AppImage's
+# runtime and Flatpak are Linux's. The host wants mksquashfs and b3sum, as
+# a Linux tree's AppBundles do, and not zstd, which only takes the Linux
+# runtimes out of pelf's binary.
+freebsd_packages() {
+    lp_formats=
+    if ! command -v mksquashfs >/dev/null 2>&1; then
+        echo "build.sh: no mksquashfs (squashfs-tools)," \
+             "so no AppBundles in $DIR" >&2
+    elif ! command -v b3sum >/dev/null 2>&1; then
+        echo "build.sh: no b3sum, so no AppBundles in $DIR" >&2
+    else
+        lp_formats=appbundle
+    fi
+    lp_pack
+}
 if [ "$VARIANT" = release ]; then
     case $TARGET in
     linux|linux-arm64) linux_packages ;;
+    freebsd) freebsd_packages ;;
     esac
 fi
 layering

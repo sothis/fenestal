@@ -4,7 +4,8 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * Each program of a Linux release tree packed three ways beside it: an
- * AppImage, a pelf AppBundle and a Flatpak bundle.
+ * AppImage, a pelf AppBundle and a Flatpak bundle; and of a FreeBSD
+ * release tree one way, as a pelf AppBundle.
  *
  *     linuxpack --fetch            # every pinned runtime: download, check
  *     linuxpack --status           # where they are, or that they are not
@@ -14,10 +15,21 @@
  * --formats is a comma-separated list of appimage, appbundle and flatpak,
  * all three when not given; each program becomes, in <tree>,
  * <program>-<arch>.AppImage, <program>-<arch>.sqfs.AppBundle and
- * <program>-<arch>.flatpak. The processor is the program's own, read from
- * its ELF header, so the ARM tree's are made on the x86-64 host that
- * cross-compiles it: nothing here runs the program or anything of its
- * processor.
+ * <program>-<arch>.flatpak. The processor and the system are the
+ * program's own, read from its ELF header, so the ARM tree's are made on
+ * the x86-64 host that cross-compiles it, and the FreeBSD tree's on Linux:
+ * nothing here runs the program or anything of its processor. A FreeBSD
+ * program takes the AppBundle alone: AppImage's runtime and Flatpak are
+ * Linux's.
+ *
+ * pelf publishes no runtime for FreeBSD, so that one is built here from
+ * pelf's own source, the pinned release fetched through Go's module proxy
+ * and checked by its module sum, with four changes (PELF_FIXES), by a
+ * pinned Go toolchain for the host; the result is checked by its SHA-256
+ * as a downloaded runtime is, since a Go build with -trimpath is the same
+ * bytes again, and kept. It is pelf's noEmbed edition, which carries no
+ * squashfuse of its own and runs the system's -- FreeBSD's packages
+ * fusefs-squashfuse and squashfs-tools.
  *
  * The AppImage and the AppBundle are one squashfs image of one AppDir
  * after two runtimes. AppImage's type2-runtime finds the image at the end
@@ -58,6 +70,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 /* ---- the pins ----------------------------------------------------------- */
@@ -82,12 +95,15 @@
 #define APP_ID_PREFIX   "io.github.sothis.fenestal."
 
 typedef struct {
-	const char *arch;      /* AppImage's, pelf's and flatpak's name */
+	const char *arch;      /* AppImage's, pelf's and flatpak's name; on
+							* FreeBSD the system's and Go's */
 	unsigned    machine;   /* ELF e_machine */
 	const char *appimage;  /* runtime-<arch>'s SHA-256 */
 	const char *pelf;      /* pelf_<arch>'s SHA-256 */
 	size_t      pelf_tar;  /* where its zstd tar of tools starts */
-	const char *appbundle; /* that tar's PELF_MEMBER's SHA-256 */
+	const char *appbundle; /* that tar's PELF_MEMBER's SHA-256, or the
+							* runtime built here */
+	bool        freebsd;   /* ELFOSABI_FREEBSD: the AppBundle alone */
 } Arch;
 
 static const Arch ARCHES[] = {
@@ -95,14 +111,103 @@ static const Arch ARCHES[] = {
 	  "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
 	  "5e83684582b52b9503d845447fe0d54d71155baeeb015f22f7c199acda6d3dd4",
 	  1846651,
-	  "b4659056b60fa5548e6e91bc75606be60719e1ef64535854f820118de7c2cc75" },
+	  "b4659056b60fa5548e6e91bc75606be60719e1ef64535854f820118de7c2cc75",
+	  false },
 	{ "aarch64", 183,
 	  "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444",
 	  "d648266beabd371d68665d5e9c32309416d68156cfe770a08a336a070ea3ac91",
 	  1654485,
-	  "e3f77b80ad99d4fc2145d99973ff0232c9b82924760cc1aaaff42ef34d1c6781" },
+	  "e3f77b80ad99d4fc2145d99973ff0232c9b82924760cc1aaaff42ef34d1c6781",
+	  false },
+	{ "amd64", 62, NULL, NULL, 0,
+	  "ce6085ccc16135e7ec0b8e1493169f66c4b86d441c3905c6305009876f1c4a42",
+	  true },
 };
 #define ARCH_COUNT (sizeof ARCHES / sizeof ARCHES[0])
+
+/* The FreeBSD runtime's source: release 196's commit, as Go's module proxy
+ * names it, and the sum Go's checksum database holds for it. */
+#define PELF_MODULE "github.com/xplshn/pelf"
+#define PELF_PSEUDO "v0.0.0-20260318213158-d3cb5c7be01a"
+#define PELF_SUM    "h1:p+xXbfSdHb8jm7EIWi/8zQS1bsa2rAD17nojqbRDO3E="
+#define PELF_FREEBSD_NAME "appbundle-runtime_noEmbed-freebsd"
+
+/* And what builds it: Go's own release for each host that builds a
+ * FreeBSD tree, by its SHA-256 from go.dev/dl. */
+#define GO_VERSION "1.27.4"
+
+typedef struct {
+	const char *sysname, *machine; /* uname's */
+	const char *name;              /* Go's */
+	const char *sha;
+} GoHost;
+
+static const GoHost GO_HOSTS[] = {
+	{ "Linux", "x86_64", "linux-amd64",
+	  "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840" },
+	{ "Linux", "aarch64", "linux-arm64",
+	  "3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92" },
+	{ "FreeBSD", "amd64", "freebsd-amd64",
+	  "063e079bf195da4bc2a1f424be26f20a57d64e0b7cc951cab943e6341a4ec0d3" },
+};
+#define GO_HOST_COUNT (sizeof GO_HOSTS / sizeof GO_HOSTS[0])
+
+/* pelf 196's noEmbed runtime as it must be to run on FreeBSD, each edit
+ * an exact text found once:
+ *  - the parsed .pbundle_runtime_info is cached in an extended attribute
+ *    named user.RuntimeConfig, which pkg/xattr puts in the user namespace
+ *    whole on a BSD, and ZFS on FreeBSD refuses such a name (EINVAL):
+ *    a cache, so a failure to write it is no longer fatal;
+ *  - an unmount was fusermount3's, which is Linux's; elsewhere it is the
+ *    system call, which vfs.usermount lets the mounting user make;
+ *  - squashfuse was told nodev, which FreeBSD's mount_fusefs refuses: its
+ *    device files live on devfs alone;
+ *  - a host without squashfuse or unsquashfs, with no copies of its own in
+ *    the bundle, is told what to install rather than that a section is
+ *    missing.
+ * Each is a defect upstream has yet to hear of (TODO.md). */
+typedef struct {
+	const char *file, *old, *new_text;
+} Fix;
+
+static const Fix PELF_FIXES[] = {
+	{ "appbundle-runtime/appbundle-runtime.go",
+	  "\tif err := xattr.FSet(f.file, \"user.RuntimeConfig\", "
+	  "[]byte(xattrData)); err != nil {\n"
+	  "\t\treturn fmt.Errorf(\"failed to set xattr: %w\", err)\n"
+	  "\t}\n",
+	  "\t_ = xattr.FSet(f.file, \"user.RuntimeConfig\", "
+	  "[]byte(xattrData))\n" },
+	{ "appbundle-runtime/appbundle-runtime.go",
+	  "func fuseUnmount(mountDir string) {\n",
+	  "func fuseUnmount(mountDir string) {\n"
+	  "\tif runtime.GOOS != \"linux\" {\n"
+	  "\t\t_ = syscall.Unmount(mountDir, 0)\n"
+	  "\t\treturn\n"
+	  "\t}\n" },
+	{ "appbundle-runtime/noEmbed.go",
+	  "\t\"path/filepath\"\n\t\"strings\"\n",
+	  "\t\"path/filepath\"\n\t\"runtime\"\n\t\"strings\"\n" },
+	{ "appbundle-runtime/noEmbed.go",
+	  "\t\t\t\t\"-o\", \"ro,nodev\",\n"
+	  "\t\t\t\t\"-o\", \"uid=0,gid=0\",\n",
+	  "\t\t\t\t\"-o\", T(runtime.GOOS == \"linux\", \"ro,nodev\", "
+	  "\"ro\"),\n"
+	  "\t\t\t\t\"-o\", \"uid=0,gid=0\",\n" },
+	{ "appbundle-runtime/noEmbed.go",
+	  "\tif missingCmd {\n"
+	  "\t\tif err := os.MkdirAll(cfg.staticToolsDir, 0755); err != nil {\n",
+	  "\tif missingCmd {\n"
+	  "\t\tif ef, err := elf.NewFile(fh.file); err == nil && "
+	  "ef.Section(\".pbundle_static_tools\") == nil {\n"
+	  "\t\t\treturn nil, fmt.Errorf(\"this AppBundle needs %s on PATH%s\", "
+	  "strings.Join(fs.Commands, \" and \"), T(runtime.GOOS == "
+	  "\"freebsd\", \" (pkg install fusefs-squashfuse squashfs-tools)\", "
+	  "\"\"))\n"
+	  "\t\t}\n"
+	  "\t\tif err := os.MkdirAll(cfg.staticToolsDir, 0755); err != nil {\n" },
+};
+#define PELF_FIX_COUNT (sizeof PELF_FIXES / sizeof PELF_FIXES[0])
 
 enum { FMT_APPIMAGE = 1, FMT_APPBUNDLE = 2, FMT_FLATPAK = 4 };
 
@@ -277,8 +382,8 @@ static void appimage_runtime(const Arch *a, char *out, size_t size)
 
 static void appbundle_runtime(const Arch *a, char *out, size_t size)
 {
-	pathf(out, size, "%s/pelf/%s/%s-%s", home, PELF_RELEASE, PELF_MEMBER,
-		  a->arch);
+	pathf(out, size, "%s/pelf/%s/%s-%s", home, PELF_RELEASE,
+		  a->freebsd ? PELF_FREEBSD_NAME : PELF_MEMBER, a->arch);
 }
 
 static void download_pinned(const char *url, const char *path,
@@ -357,10 +462,162 @@ static size_t zstd_frame_length(const unsigned char *p, size_t n)
 	return at;
 }
 
+/* The Go toolchain for this host, or the tool stopped: the FreeBSD runtime
+ * has no other way to be made. */
+static const GoHost *go_host(void)
+{
+	struct utsname u;
+	if (uname(&u) == 0)
+		for (size_t i = 0; i < GO_HOST_COUNT; i++)
+			if (!strcmp(u.sysname, GO_HOSTS[i].sysname) &&
+				!strcmp(u.machine, GO_HOSTS[i].machine))
+				return &GO_HOSTS[i];
+	fprintf(stderr,
+			"linuxpack: no pinned Go toolchain for this host, so no "
+			"FreeBSD AppBundle runtime\n");
+	exit(1);
+}
+
+/* Go told everything that would make its build another's: the work
+ * directory's caches, no environment file or workspace of the user's, the
+ * pinned toolchain alone, and the target spelled out to its
+ * microarchitecture level. GOPROXY and GOSUMDB stay the caller's, for a
+ * mirror: the module sum is checked here either way. */
+static void go_env(const char *work, const Arch *a)
+{
+	char p[4096];
+	pathf(p, sizeof p, "%s/gopath", work);
+	setenv("GOPATH", p, 1);
+	pathf(p, sizeof p, "%s/gopath/pkg/mod", work);
+	setenv("GOMODCACHE", p, 1);
+	pathf(p, sizeof p, "%s/cache", work);
+	setenv("GOCACHE", p, 1);
+	unsetenv("GOROOT");
+	setenv("GOENV", "off", 1);
+	setenv("GOWORK", "off", 1);
+	setenv("GOTOOLCHAIN", "local", 1);
+	setenv("GO111MODULE", "on", 1);
+	/* Writable, so the work directory can be removed. */
+	setenv("GOFLAGS", "-modcacherw", 1);
+	setenv("CGO_ENABLED", "0", 1);
+	setenv("GOOS", "freebsd", 1);
+	setenv("GOARCH", a->arch, 1);
+	setenv("GOAMD64", "v1", 1);
+}
+
+/* PELF_FIXES on the copy of the source at src, each found exactly once or
+ * the tool stopped: an upstream that moved has to be read again. */
+static void fix_pelf(const char *src)
+{
+	for (size_t i = 0; i < PELF_FIX_COUNT; i++) {
+		const Fix *f = &PELF_FIXES[i];
+		char       path[4096];
+		pathf(path, sizeof path, "%s/%s", src, f->file);
+		size_t n;
+		char  *text = fetch_read(path, &n);
+		char  *at   = text ? strstr(text, f->old) : NULL;
+		if (!at || strstr(at + 1, f->old)) {
+			free(text);
+			fprintf(stderr,
+					"linuxpack: %s: edit %zu of PELF_FIXES does not find "
+					"its text exactly once\n",
+					path, i + 1);
+			exit(1);
+		}
+		Buf out = { 0 };
+		put(&out, text, (size_t)(at - text));
+		put(&out, f->new_text, strlen(f->new_text));
+		const size_t tail = (size_t)(at - text) + strlen(f->old);
+		put(&out, text + tail, n - tail);
+		free(text);
+		/* The module cache's files are read-only, and so their copies. */
+		unlink(path);
+		write_bytes(path, out.p, out.n, 0644);
+		free(out.p);
+	}
+}
+
+/* The FreeBSD runtime, built (see the file's head) in a work directory
+ * that is removed once the runtime is checked and kept: Go and the
+ * source were the means, as the pelf binary is the Linux runtimes'
+ * carrier. */
+static void build_appbundle_freebsd(const Arch *a)
+{
+	char path[4096], dir[4096], work[4096], tgz[4096], url[512],
+		go[4096], mod[4096], src[4096], part[4096];
+	appbundle_runtime(a, path, sizeof path);
+	if (sha256_is(path, a->appbundle))
+		return;
+	const GoHost *g = go_host();
+	pathf(dir, sizeof dir, "%s/pelf/%s", home, PELF_RELEASE);
+	pathf(work, sizeof work, "%s/freebsd-build", dir);
+	fetch_rm_rf(work);
+	fetch_mkdir_p(work);
+
+	pathf(tgz, sizeof tgz, "%s/go%s.%s.tar.gz", work, GO_VERSION, g->name);
+	pathf(url, sizeof url, "https://go.dev/dl/go%s.%s.tar.gz", GO_VERSION,
+		  g->name);
+	download_pinned(url, tgz, g->sha);
+	const char *const untar[] = { "tar", "-xzf", tgz, "-C", work, NULL };
+	run_or_die("tar of Go", untar);
+	unlink(tgz);
+	pathf(go, sizeof go, "%s/go/bin/go", work);
+	go_env(work, a);
+
+	fprintf(stderr, "linuxpack: building pelf %s's runtime for FreeBSD\n",
+			PELF_RELEASE);
+	fflush(stderr);
+	const char *const dl[] = { go, "mod", "download", "-json",
+							   PELF_MODULE "@" PELF_PSEUDO, NULL };
+	char  *said   = NULL;
+	size_t said_n = 0;
+	if (fetch_capture_in(work, dl, &said, &said_n) != 0 || !said ||
+		!strstr(said, "\"Sum\": \"" PELF_SUM "\"")) {
+		free(said);
+		fprintf(stderr,
+				"linuxpack: " PELF_MODULE "@" PELF_PSEUDO
+				": not fetched, or not the pinned sum " PELF_SUM "\n");
+		exit(1);
+	}
+	free(said);
+	pathf(mod, sizeof mod, "%s/gopath/pkg/mod/" PELF_MODULE "@" PELF_PSEUDO,
+		  work);
+	pathf(src, sizeof src, "%s/src", work);
+	if (!fetch_copytree(mod, src)) {
+		fprintf(stderr, "linuxpack: %s: cannot copy it\n", mod);
+		exit(1);
+	}
+	fix_pelf(src);
+
+	pathf(part, sizeof part, "%s.part", path);
+	unlink(part);
+	const char *const build[] = { go, "build", "-C", src, "-trimpath",
+								  "-buildvcs=false",
+								  "-ldflags=-s -w -buildid=", "-tags",
+								  "noEmbed", "-o", part,
+								  "./appbundle-runtime", NULL };
+	run_or_die("go build of pelf's runtime", build);
+	char got[65] = "unreadable";
+	if (!fetch_sha256(part, got) || strcmp(got, a->appbundle) ||
+		chmod(part, 0755) != 0 || rename(part, path) != 0) {
+		unlink(part);
+		fprintf(stderr,
+				"linuxpack: pelf's FreeBSD runtime built with SHA-256 %s, "
+				"not the pinned %s\n",
+				got, a->appbundle);
+		exit(1);
+	}
+	fetch_rm_rf(work);
+}
+
 static void fetch_appbundle(const Arch *a)
 {
 	char path[4096], dir[4096], url[512], bin[4096], tarzst[4096],
 		part[4096];
+	if (a->freebsd) {
+		build_appbundle_freebsd(a);
+		return;
+	}
 	appbundle_runtime(a, path, sizeof path);
 	if (sha256_is(path, a->appbundle))
 		return;
@@ -422,8 +679,10 @@ static void fetch_appbundle(const Arch *a)
 	unlink(bin);
 }
 
-/* The runtime for the program's processor, by its ELF header: 64-bit,
- * little-endian, e_machine at byte 18. */
+/* The runtime for the program's processor and system, by its ELF header:
+ * 64-bit, little-endian, EI_OSABI at byte 7 (9, FreeBSD's, which its
+ * toolchain brands every executable with; Linux's are 0 or 3), e_machine
+ * at byte 18. */
 static const Arch *arch_of(const char *program)
 {
 	unsigned char h[20];
@@ -441,11 +700,12 @@ static const Arch *arch_of(const char *program)
 		exit(1);
 	}
 	const unsigned machine = (unsigned)get_le(h + 18, 2);
+	const bool     freebsd = h[7] == 9;
 	for (size_t i = 0; i < ARCH_COUNT; i++)
-		if (ARCHES[i].machine == machine)
+		if (ARCHES[i].machine == machine && ARCHES[i].freebsd == freebsd)
 			return &ARCHES[i];
-	fprintf(stderr, "linuxpack: %s: no runtime for ELF machine %u\n",
-			program, machine);
+	fprintf(stderr, "linuxpack: %s: no runtime for ELF machine %u on %s\n",
+			program, machine, freebsd ? "FreeBSD" : "Linux");
 	exit(1);
 }
 
@@ -493,8 +753,12 @@ static void runtime_info(Buf *b, const char *id, const char *hash)
 
 /* The runtime with one section more, as objcopy --add-section makes it:
  * the section's bytes and a longer .shstrtab after the old contents, then
- * the header table, moved, with an entry for each. The table stays the
- * file's last bytes, which is where both runtimes look for the image. */
+ * the header table, moved, with an entry for each. The table becomes the
+ * file's last bytes, which is where both runtimes look for the image. A
+ * table that ended the file already is dropped from where it was; Go's
+ * linker puts one right after the program headers instead, as the
+ * FreeBSD runtime built here has it, and that copy stays where it is,
+ * unreferenced, inside the segment that maps it. */
 static bool add_section(Buf *out, const unsigned char *elf, size_t n,
 						const char *name, const Buf *data)
 {
@@ -505,15 +769,16 @@ static bool add_section(Buf *out, const unsigned char *elf, size_t n,
 	const uint64_t shnum = get_le(elf + 0x3C, 2);
 	const uint64_t strnd = get_le(elf + 0x3E, 2);
 	if (entsz != 64 || shnum == 0 || shnum >= 0xff00 || strnd >= shnum ||
-		shoff > n || shnum > (n - shoff) / 64 || shoff + shnum * 64 != n)
+		shoff > n || shnum > (n - shoff) / 64)
 		return false;
+	const bool           at_end = shoff + shnum * 64 == n;
 	const unsigned char *strhdr = elf + shoff + strnd * 64;
 	const uint64_t       stroff = get_le(strhdr + 24, 8);
 	const uint64_t       strsz  = get_le(strhdr + 32, 8);
-	if (stroff > shoff || strsz > shoff - stroff || strsz >= 0xffffffffu)
+	if (stroff > n || strsz > n - stroff || strsz >= 0xffffffffu)
 		return false;
 
-	put(out, elf, (size_t)shoff);
+	put(out, elf, at_end ? (size_t)shoff : n);
 	const uint64_t at_data = out->n;
 	put(out, data->p, data->n);
 	const uint64_t at_str = out->n;
@@ -827,6 +1092,13 @@ static void pack(Job *j, unsigned formats)
 {
 	pathf(j->program, sizeof j->program, "%s/%s", j->tree, j->name);
 	j->arch = arch_of(j->program);
+	if (j->arch->freebsd && (formats & (FMT_APPIMAGE | FMT_FLATPAK))) {
+		fprintf(stderr,
+				"linuxpack: %s: a FreeBSD program packs as an AppBundle "
+				"alone (--formats appbundle)\n",
+				j->program);
+		exit(2);
+	}
 
 	/* The program's own time for every file, the images and the commit,
 	 * unless the caller named one: the same program packs to the same
@@ -975,7 +1247,8 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 	}
 	if (want_fetch) {
 		for (size_t i = 0; i < ARCH_COUNT; i++) {
-			fetch_appimage(&ARCHES[i]);
+			if (!ARCHES[i].freebsd)
+				fetch_appimage(&ARCHES[i]);
 			fetch_appbundle(&ARCHES[i]);
 		}
 	}
@@ -983,15 +1256,20 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 	for (size_t i = 0; i < ARCH_COUNT; i++) {
 		char       path[4096];
 		const Arch *a = &ARCHES[i];
-		appimage_runtime(a, path, sizeof path);
-		bool ok = sha256_is(path, a->appimage);
-		printf("AppImage runtime %s %s: %s\n", APPIMAGE_RELEASE, a->arch,
-			   ok ? path : "not fetched -- --fetch");
-		all = all && ok;
+		bool        ok;
+		if (!a->freebsd) {
+			appimage_runtime(a, path, sizeof path);
+			ok = sha256_is(path, a->appimage);
+			printf("AppImage runtime %s %s: %s\n", APPIMAGE_RELEASE,
+				   a->arch, ok ? path : "not fetched -- --fetch");
+			all = all && ok;
+		}
 		appbundle_runtime(a, path, sizeof path);
 		ok = sha256_is(path, a->appbundle);
-		printf("pelf %s runtime %s: %s\n", PELF_RELEASE, a->arch,
-			   ok ? path : "not fetched -- --fetch");
+		printf("pelf %s runtime %s%s: %s\n", PELF_RELEASE,
+			   a->freebsd ? "freebsd-" : "", a->arch,
+			   ok ? path :
+			   a->freebsd ? "not built -- --fetch" : "not fetched -- --fetch");
 		all = all && ok;
 	}
 	return all ? 0 : 1;

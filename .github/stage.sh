@@ -22,8 +22,9 @@
 # The programs are the testbed, fenestal-dev and each demo, never a demo's
 # -dyn twin, which wants the shared library beside it; on Linux, x86-64 and
 # ARM, the testbed and each demo are also there as an AppImage, a pelf
-# AppBundle and a Flatpak bundle, and on macOS each program is an app
-# bundle alone; build.sh made them all in the tree. A program the tree
+# AppBundle and a Flatpak bundle, on FreeBSD as a pelf AppBundle, and on
+# macOS each program is an app bundle alone; build.sh made them all in the
+# tree. A program the tree
 # should have and has not fails the script: an archive missing one is a
 # build that went wrong.
 #
@@ -150,15 +151,17 @@ done
 
 # And on Linux the testbed and each demo as an AppImage, a pelf AppBundle
 # and a Flatpak bundle, beside its program in bin/, as build.sh made them
-# in the tree (tools/linuxpack.c).
+# in the tree (tools/linuxpack.c); on FreeBSD as a pelf AppBundle alone.
+FORMATS="AppImage sqfs.AppBundle flatpak"
 case $TARGET in
 linux) ARCH=x86_64 ;;
 linux-arm64) ARCH=aarch64 ;;
+freebsd) ARCH=amd64 FORMATS=sqfs.AppBundle ;;
 *) ARCH= ;;
 esac
 if [ -n "$ARCH" ]; then
     for p in fenestal-testbed $DEMOS; do
-        for f in AppImage sqfs.AppBundle flatpak; do
+        for f in $FORMATS; do
             cp "$TREE/$p-$ARCH.$f" "$DIR/bin/"
         done
     done

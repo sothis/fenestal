@@ -295,6 +295,19 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   format's programs packs none of it and says so; a runtime that fails to
   arrive fails the build. `.github/stage.sh` puts them in the Linux
   archives' `bin/`. DESIGN *Linux packages*.
+- **A `freebsd` release tree holds pelf AppBundles alone**,
+  `<program>-amd64.sqfs.AppBundle` (`freebsd_packages()`, the same tool,
+  which tells the program by its `EI_OSABI`). pelf publishes no FreeBSD
+  runtime, so `linuxpack` builds its noEmbed edition once from pelf 196's
+  source -- Go's module proxy, checked by its module sum -- with a pinned
+  Go for the host, four edits for FreeBSD (`PELF_FIXES`: an extended
+  attribute ZFS refuses, `nodev`, `fusermount3`, a missing tool's message;
+  each must find its text exactly once), and pins the result by SHA-256,
+  the build being reproducible; the Go work directory is removed after.
+  That runtime runs the machine's `squashfuse` and `unsquashfs` (FreeBSD's
+  `fusefs-squashfuse` and `squashfs-tools`), mounting where `fusefs` is
+  loaded and `vfs.usermount=1`, extracting where not. DESIGN *FreeBSD
+  AppBundles*.
 - **A build that succeeds is followed by `tools/check-layering.c`**, once
   for a sweep, and a violation fails `build.sh` with the trees built. So are
   `tools/check-tables.c` -- every `FnlKey` in the key tables and

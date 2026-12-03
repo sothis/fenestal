@@ -31,6 +31,14 @@ promised: from 1.0, only additions within a major release.
   format's programs builds as before and says it packed none of it. A
   Flatpak bundle installs `org.freedesktop.Platform` 25.08 from Flathub
   and runs on Wayland, X11 and KMS, every device granted for KMS's input.
+- **A FreeBSD release tree makes pelf AppBundles.** `freebsd` holds the
+  testbed and each demo as `<program>-amd64.sqfs.AppBundle` beside the
+  program, and the FreeBSD archive carries them in `bin/`. pelf publishes
+  no FreeBSD runtime, so `tools/linuxpack.c` builds pelf 196's from its
+  source with a pinned Go, four changes made for FreeBSD, and checks it
+  by its SHA-256. A machine running one wants `pkg install
+  fusefs-squashfuse squashfs-tools`; with the FUSE module loaded and
+  `vfs.usermount=1` it mounts itself, and otherwise extracts itself.
 - **The macOS release tree makes each program an app bundle, here as on
   CI.** `build/macos/release/<program>.app` beside the program
   (`tools/macpack.c`), with the icon and the notices in its Resources and
