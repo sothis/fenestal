@@ -926,9 +926,12 @@ Includes are paths from `src/`: `#include "core/app.h"`.
 
 ## Generated files — never edit
 
-One generated file is tracked: `src/backend/keysym_table.h`, made by
-`tools/mkkeysyms.c` from X11's `keysymdef.h` and run by hand. Regenerate it;
-`keysym_notice.txt` beside it is the notice it travels under.
+Two generated things are tracked, each made by a tool run by hand:
+`src/backend/keysym_table.h`, by `tools/mkkeysyms.c` from X11's `keysymdef.h`
+(`keysym_notice.txt` beside it is the notice it travels under), and the brand
+kit under `docs/brand/` but `BRAND.md` -- logos, icons, pictograms, marketing
+pictures -- by `tools/mkbrand.c` from `fonts/ubuntu/` (DESIGN *The programs'
+icons*). Regenerate them; the builds take the icons from the kit.
 
 Everything in `build/<target>/<variant>/generated/` is generated and untracked:
 `*-client-protocol.h` and `*-protocol.c` from `wayland-scanner`, `<shader>.h`

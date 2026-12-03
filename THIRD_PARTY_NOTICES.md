@@ -24,11 +24,11 @@ source or binary form, carries this file with it.
 
 | | |
 |---|---|
-| Files | `UbuntuSans-Regular.ttf` (1.006), `UbuntuSansMono-Regular.ttf` (1.100) |
+| Files | `UbuntuSans-Regular.ttf`, `UbuntuSans-Medium.ttf` (1.006), `UbuntuSansMono-Regular.ttf`, `UbuntuSansMono-Medium.ttf` (1.100) |
 | From | Canonical's own releases |
 | Copyright | Copyright 2011, 2022, 2023 Canonical Ltd. (`fonts/ubuntu/COPYRIGHT.txt`) |
 | Licence | Ubuntu Font Licence 1.0 (`fonts/ubuntu/LICENCE.txt`) |
-| Ends up in | every binary: `tools/mkfont` bakes a glyph atlas from both faces at build time -- Fenestal Glyphs Sans and Mono -- and the atlas is compiled into the library |
+| Ends up in | every binary: `tools/mkfont` bakes a glyph atlas from the two Regular faces at build time -- Fenestal Glyphs Sans and Mono -- and the atlas is compiled into the library; the brand kit (`docs/brand/`), whose type `tools/mkbrand.c` sets from all four as outlines |
 
 The atlas is a Modified Version of the font software, and stays under the
 Ubuntu Font Licence inside the binary that carries it; the rest of that

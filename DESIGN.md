@@ -807,7 +807,8 @@ used, for that reason among others:
   console's layout is not inside, so KMS there takes `us` unless the run
   names one (`--env=FNL_KMS_LAYOUT=de`). The icon validator's bubblewrap
   sandbox is turned off (`--disable-sandbox`), since a CI container may
-  not allow one and the icon is the tool's own.
+  not allow one and the icons are the brand kit's, made by `mkbrand`
+  (*The programs' icons*).
 
 The AppImage and the AppBundle are one squashfs image of one AppDir, zstd
 at pelf's level, which both runtimes read. Every file, the images and the
@@ -825,10 +826,10 @@ AppBundle, `flatpak` for the Flatpak; a host without one packs that
 format not at all and says so, as one without zlib's headers packs no
 zip.
 
-Inside each: the program; a desktop entry and an icon, a window drawn by
-the tool as a PNG with stored deflate blocks, which needs no zlib; and
-`LICENSE` and `THIRD_PARTY_NOTICES.md` under `share/doc/fenestal`, since
-the package is a binary copy of the project. In the AppDir, `AppRun` is a
+Inside each: the program; a desktop entry and the brand kit's icons
+(*The programs' icons*); and `LICENSE` and `THIRD_PARTY_NOTICES.md`
+under `share/doc/fenestal`, since the package is a binary copy of the
+project. In the AppDir, `AppRun` is a
 symlink to `usr/bin/<program>` rather than a script, so that
 `/proc/self/exe` still ends in the program's name -- *Ranked by measured
 frame rate* keys its file on that. Nothing else is bundled, and that is
@@ -964,6 +965,63 @@ which the bundles then carry; the testbed opened on Metal and on Vulkan
 and `motion` on Vulkan, its cube drawn. A quarantined bundle opened
 through Gatekeeper's question wants a hand, and a Mac with an Apple
 processor is not in the lab (*Compatibility*).
+
+### The programs' icons
+
+Every program a release carries for a person to open -- the testbed,
+`fenestal-dev` and each demo -- has the brand kit's icon in the form its
+system reads, taken from `docs/brand/icon/`, which is tracked: no build
+makes it, so none needs HarfBuzz or a rasteriser.
+
+- **Windows**: the `.ico` (16 to 256 pixels, each entry a PNG, which
+  every Windows from Vista reads) is each executable's first icon group,
+  from a one-line resource script the configure writes with the icon's
+  absolute path. It is an object library of its own, `fenestal_icon`,
+  because a target's compile options reach its resource compiler as well
+  and windres refuses the warning set the programs are built with; for
+  the same reason the MSVC tree's `/std:c11` is C's alone. Explorer shows
+  the file with it, and the window class takes it
+  (`program_icon_found()` in `win32.c`): the executable's first icon
+  group at the system's large and small sizes, so the taskbar and
+  Alt+Tab show the program's icon and not the default. A consumer's
+  program gets the same from its own resource script, with nothing to
+  name; one with none keeps the default. A demo configured on its own is
+  a consumer's program and goes without.
+- **macOS**: the `.icns` in each app bundle's `Contents/Resources`, named
+  by `CFBundleIconFile` (*macOS app bundles*). Its entries are PNGs at
+  every size Apple names, 16 to 1024, drawn on Apple's grid: the body is
+  824 of 1024 with a soft shadow.
+- **Linux**: the hicolor theme, every size from 16 to 512 and the SVG, in
+  the AppDir under `usr/share/icons` with the 256-pixel PNG at its root
+  and as `.DirIcon`, and in the Flatpak under the application's ID, the
+  only name flatpak exports. A desktop puts that icon on a window only
+  when the window carries the desktop entry's name, so inside a Flatpak
+  a program that names no `app_id` takes the sandbox's `FLATPAK_ID`
+  (`fnl_init()`), and the AppImage's entry says `StartupWMClass=fenestal`,
+  the default outside one. Nothing is set on the window itself: X11's
+  `_NET_WM_ICON` and Wayland's `xdg-toplevel-icon` would want the pixels
+  through the API, which is the window icon of *After 1.0* in `TODO.md`.
+
+**The kit is made by `tools/mkbrand.c`**, run by hand when it changes, as
+`mkkeysyms` is: `mkbrand fonts/ubuntu docs/brand`, built where HarfBuzz's
+headers are. Every picture is written as SVG with its type turned to
+outlines -- HarfBuzz shapes each run, kerning and ligatures as the face
+asks, and draws each glyph into the path -- so no file needs a font. The
+PNGs are `rsvg-convert`'s, run as a program; the `.ico` and the `.icns`
+are written around them by the tool. The faces are Ubuntu Sans and Ubuntu
+Sans Mono, Regular and Medium, from the same releases as the bake's; the
+Medium cuts are vendored for the kit alone, and the bake reads neither.
+
+It replaced the Python scripts the kit was first drawn with (HarfBuzz's
+and fontTools' bindings, PIL for the two icon files), and reproduces
+them: every logo, icon and pictogram PNG the same pixel for pixel, at a
+1 % tolerance, and the marketing pictures but for a few dozen
+antialiased pixels each, where the scripts wrote glyph coordinates to
+full precision and the tool writes three decimals (measured 2026-12-03,
+ImageMagick's `compare -metric AE -fuzz 1%`). No script made the overview
+sheet; the tool draws it from the same parts, its layout measured off the
+first one, and differs where that sheet's two lower quarters had been
+scaled down as pictures and the tool draws them at their size.
 
 ### One shader source
 

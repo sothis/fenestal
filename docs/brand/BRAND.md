@@ -92,6 +92,10 @@ Plain, exact and short, like the project's own docs. Name what a thing does,
 give the number when there is one ("5 backends", "3 renderers"), and leave out
 superlatives.
 
-`source/` holds the Python scripts that generate every file (HarfBuzz and
-fontTools for the type, rsvg-convert for the PNGs), if the kit needs to be
-rebuilt.
+Every file here is made by `tools/mkbrand.c` (HarfBuzz for the type, set
+in Ubuntu Sans from `fonts/ubuntu/` and turned to outlines, and
+`rsvg-convert` for the PNGs). To rebuild the kit after a change there:
+
+```sh
+build/linux/release/mkbrand fonts/ubuntu docs/brand
+```

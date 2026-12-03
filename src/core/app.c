@@ -3442,8 +3442,13 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 		return fnl_fail(FNL_ERR_OUT_OF_MEMORY, "out of memory for the host");
 	memset(h, 0, sizeof(Host));
 	/* The identity is a program's, so the host's; copied, as the title is,
-	 * since the caller's strings may be locals. */
-	app_ident_copy(h->app_id, d.app_id, "fenestal");
+	 * since the caller's strings may be locals. Inside a Flatpak the
+	 * desktop file and the icons go by the application's ID, which
+	 * flatpak sets in every sandbox, so a program that names none is that
+	 * one: its window then finds both. */
+	const char *flatpak = getenv("FLATPAK_ID");
+	app_ident_copy(h->app_id, d.app_id,
+				   flatpak && flatpak[0] ? flatpak : "fenestal");
 	app_ident_copy(h->app_name, d.app_name, "Fenestal");
 	h->app_id_given = d.app_id && d.app_id[0];
 	h->renderer_setup = d.vulkan_setup;

@@ -184,8 +184,11 @@ desktops you ran it on, and what you looked at.
 
 ## Generated Files
 
-One generated file is tracked: `src/backend/keysym_table.h`, made by
-`tools/mkkeysyms.c` from X11's `keysymdef.h`. Change the generator and run it
+Two generated things are tracked: `src/backend/keysym_table.h`, made by
+`tools/mkkeysyms.c` from X11's `keysymdef.h`, and the brand kit under
+`docs/brand/` (all but `BRAND.md`), made by `tools/mkbrand.c` from the faces in
+`fonts/ubuntu/` -- `mkbrand fonts/ubuntu docs/brand`, which wants HarfBuzz's
+headers to build and `rsvg-convert` to run. Change the generator and run it
 again; a hand edit is lost at the next run.
 
 Everything under `build/<target>/<variant>/generated/` is made by the build

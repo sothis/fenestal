@@ -104,9 +104,11 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 # MSVC has C11 from VS 16.8 (19.28); CMake passes the switch itself only from
 # 3.21, and the tree configures from 3.18. Said here so a 3.18 configure is
-# C11 too, which every _Static_assert in it needs.
+# C11 too, which every _Static_assert in it needs. C's alone: a resource
+# script (the programs' icon) is compiled with the same options, and rc and
+# llvm-rc refuse them.
 if(MSVC)
-    add_compile_options(/std:c11)
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:/std:c11>)
     # The testbed, the harness's pace mode and two examples keep state in C11
     # atomics, which MSVC takes only behind this switch, from 19.35, and a
     # pointer's from 19.38: the floor (DESIGN *Building Windows with MSVC*).
@@ -114,7 +116,7 @@ if(MSVC)
     # nothing. clang's MSVC front end has them already and does not know the
     # switch.
     if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
-        add_compile_options(/experimental:c11atomics)
+        add_compile_options($<$<COMPILE_LANGUAGE:C>:/experimental:c11atomics>)
     endif()
 endif()
 
@@ -1688,6 +1690,19 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32 AND FNL_IS_TOP_LEVEL)
         target_compile_options(mkdist PRIVATE ${FNL_WARNINGS}
                                ${FNL_PREFIX_MAP})
     endif()
+    # The brand kit (docs/brand), run by hand as mkkeysyms is: HarfBuzz
+    # shapes and draws its type, rsvg-convert, run, makes its PNGs. A host
+    # without HarfBuzz's headers builds none; the kit is tracked.
+    find_package(PkgConfig QUIET)
+    if(PKG_CONFIG_FOUND)
+        pkg_check_modules(HARFBUZZ QUIET IMPORTED_TARGET harfbuzz)
+    endif()
+    if(HARFBUZZ_FOUND)
+        add_executable(mkbrand tools/mkbrand.c tools/fetchlib.c)
+        target_link_libraries(mkbrand PRIVATE PkgConfig::HARFBUZZ m)
+        target_compile_options(mkbrand PRIVATE ${FNL_WARNINGS}
+                               ${FNL_PREFIX_MAP})
+    endif()
     # The fetch tools: the pinned downloads and archives of the cross
     # trees, and the Linux and macOS packagers, built where they run;
     # build.sh compiles one with cc alone on a host that has built none.
@@ -2773,5 +2788,44 @@ if(FNL_IS_TOP_LEVEL)
     foreach(_demo ${_fnl_demos})
         get_filename_component(_dir ${_demo} DIRECTORY)
         add_subdirectory(${_dir})
+    endforeach()
+endif()
+
+# The programs' icon on Windows: the brand kit's .ico as each executable's
+# first icon group, which Explorer shows for the file and the window class
+# takes for the taskbar (win32.c's program_icon_found()). Every program this
+# tree builds for a person to open -- the testbed, fenestal-dev and each
+# demo, found from its directory -- and not the tools; a demo configured on
+# its own goes without, being a consumer's program. The script is written
+# here, so its path to the icon is absolute; it is an object library of its
+# own because a target's compile options reach its resource compiler too,
+# and windres refuses the warnings the programs are built with. The icon is
+# named as the script's dependency: windres reports no includes. macOS's
+# bundles take the .icns (tools/macpack.c) and the Linux packages the
+# hicolor PNGs (tools/linuxpack.c).
+if(WIN32)
+    set(_fnl_ico
+        ${CMAKE_CURRENT_SOURCE_DIR}/docs/brand/icon/windows/fenestal.ico)
+    set(_fnl_icon_rc ${FNL_GEN_DIR}/fenestal-icon.rc)
+    file(CONFIGURE OUTPUT ${_fnl_icon_rc}
+         CONTENT "1 ICON \"${_fnl_ico}\"\n" @ONLY)
+    set_source_files_properties(${_fnl_icon_rc} PROPERTIES
+                                OBJECT_DEPENDS ${_fnl_ico})
+    add_library(fenestal_icon OBJECT ${_fnl_icon_rc})
+    set(_fnl_icon_targets fenestal_testbed fenestal_dev)
+    if(FNL_IS_TOP_LEVEL)
+        foreach(_demo ${_fnl_demos})
+            get_filename_component(_dir ${_demo} DIRECTORY)
+            get_property(_ts DIRECTORY ${_dir} PROPERTY BUILDSYSTEM_TARGETS)
+            foreach(_t ${_ts})
+                get_target_property(_type ${_t} TYPE)
+                if(_type STREQUAL "EXECUTABLE")
+                    list(APPEND _fnl_icon_targets ${_t})
+                endif()
+            endforeach()
+        endforeach()
+    endif()
+    foreach(_t ${_fnl_icon_targets})
+        target_sources(${_t} PRIVATE $<TARGET_OBJECTS:fenestal_icon>)
     endforeach()
 endif()

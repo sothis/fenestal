@@ -22,6 +22,16 @@ promised: from 1.0, only additions within a major release.
   MoltenVK in its Frameworks where it has a Vulkan scene, signed ad hoc --
   by `codesign` on a Mac, by a pinned `rcodesign` elsewhere; the macOS
   archive takes them as they are.
+- **The programs carry the brand kit's icon on every system.** The
+  testbed, `fenestal-dev` and each demo have the `.ico` as a resource on
+  Windows, the macOS bundles the `.icns`, and the Linux packages the
+  hicolor theme at every size, in place of the window `linuxpack` drew.
+  On Win32 the window class takes the executable's first icon, so a
+  program with an icon of its own shows it in the taskbar and Alt+Tab.
+  Inside a Flatpak, a program that names no `FnlInitDesc::app_id` takes
+  the sandbox's `FLATPAK_ID`, the name its desktop entry and icon go by.
+  The kit itself is made by `tools/mkbrand.c`, in place of the Python
+  scripts; the Medium cuts of both faces are vendored for it.
 - **An antialiasing mode refused on the turn it is asked for is reported
   once, as none.** `FNL_EVENT_ANTIALIAS` waits for the renderer's answer
   on the mode's images, where it reported the mode and then, a frame later,

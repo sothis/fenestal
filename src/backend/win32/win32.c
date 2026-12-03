@@ -2656,6 +2656,30 @@ static const wchar_t FNL_WNDCLASS[] = L"FenestalWindow";
 /* The host's half: the process module, the per-monitor awareness, the window
  * class every window is made from, and the raw-input thread. The message
  * queue is the pump's thread's already, so nothing opens. */
+/* The program's icon, at both of the sizes a class carries. */
+typedef struct {
+	HICON icon, icon_sm; /* not `small`: rpcndr.h defines it as char */
+} ProgramIcon;
+
+/* The executable's first icon group, which is the one Explorer shows for
+ * the file: the window then has the program's icon in the taskbar and in
+ * Alt+Tab, from whatever resource script built it, with nothing to name.
+ * The name is valid only inside the enumeration, so the loads are here.
+ * LR_SHARED: the system's to free, as the default it stands in for is. */
+static BOOL CALLBACK program_icon_found(HMODULE mod, LPCWSTR type,
+										LPWSTR name, LONG_PTR lp)
+{
+	(void)type;
+	ProgramIcon *pi = (ProgramIcon *)lp;
+	pi->icon    = (HICON)LoadImageW(mod, name, IMAGE_ICON,
+								    GetSystemMetrics(SM_CXICON),
+								    GetSystemMetrics(SM_CYICON), LR_SHARED);
+	pi->icon_sm = (HICON)LoadImageW(mod, name, IMAGE_ICON,
+								    GetSystemMetrics(SM_CXSMICON),
+								    GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+	return FALSE;
+}
+
 static FnlResult win32_host_open(App *a)
 {
 	struct BackendHostState *hs = calloc(1, sizeof *hs);
@@ -2698,12 +2722,19 @@ static FnlResult win32_host_open(App *a)
 	 * would load it; the host registers the class before any window has one. */
 	HCURSOR def = LoadCursorW(
 		NULL, MAKEINTRESOURCEW(CALLER_CURSORS[FNL_CURSOR_DEFAULT]));
+	/* A program with no icon of its own stops the enumeration with
+	 * ERROR_RESOURCE_TYPE_NOT_FOUND and keeps the system's default. */
+	ProgramIcon icon = { 0 };
+	EnumResourceNamesW(hs->instance, (LPCWSTR)RT_GROUP_ICON,
+					   program_icon_found, (LONG_PTR)&icon);
 	WNDCLASSEXW wc = {
 		.cbSize        = sizeof wc,
 		.lpfnWndProc   = wnd_proc,
 		.hInstance     = hs->instance,
+		.hIcon         = icon.icon,
 		.hCursor       = def,
 		.lpszClassName = FNL_WNDCLASS,
+		.hIconSm       = icon.icon_sm,
 	};
 	hs->wndclass = RegisterClassExW(&wc);
 	/* RegisterClassExW returns no atom for a name that already exists -- a

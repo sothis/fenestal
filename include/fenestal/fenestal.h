@@ -489,7 +489,9 @@ typedef struct {
 	 * (Wayland's app id, the first half of X11's WM_CLASS, Win32's
 	 * AppUserModelID); app_name is the name to show (X11's second WM_CLASS
 	 * string, Vulkan's pApplicationName). NULL or empty is "fenestal" and
-	 * "Fenestal". Each is cut at 127 bytes, on a character boundary. Cocoa
+	 * "Fenestal" -- app_id inside a Flatpak is the sandbox's FLATPAK_ID,
+	 * which names its desktop file and icons. Each is cut at 127 bytes, on
+	 * a character boundary. Cocoa
 	 * and KMS have no such identity at run time and ignore both. A second
 	 * window has the host's: FnlWindowDesc has none. */
 	const char *app_id;

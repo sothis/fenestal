@@ -38,8 +38,11 @@
  * b3sum for the AppBundle's hash, zstd for pelf's tar, and flatpak.
  * build.sh asks which the host has and names the formats it can make.
  *
- * Inside every one: the program; a desktop entry and an icon (a window,
- * drawn here as a PNG); and the --doc files under share/doc/fenestal. The
+ * Inside every one: the program; a desktop entry and the icon, every size
+ * of the brand kit's hicolor tree (--icons, docs/brand/icon/linux/hicolor)
+ * -- under the Flatpak's ID there, which the window's app id is inside
+ * one (FLATPAK_ID, src/core/app.c), so the desktop finds it; and the --doc
+ * files under share/doc/fenestal. The
  * AppDir's AppRun is a symlink to usr/bin/<program> so /proc/self/exe
  * still names the program (src/core/rank.c keys its GPU ranking on that
  * name). Nothing else is bundled: the programs link the C library alone
@@ -49,6 +52,7 @@
  */
 #include "fetchlib.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -249,14 +253,6 @@ static void put8(Buf *b, unsigned v)
 	put(b, &c, 1);
 }
 
-static void put32be(Buf *b, uint32_t v)
-{
-	const unsigned char c[4] = { (unsigned char)(v >> 24),
-								 (unsigned char)(v >> 16),
-								 (unsigned char)(v >> 8), (unsigned char)v };
-	put(b, c, 4);
-}
-
 static uint64_t get_le(const unsigned char *p, int n)
 {
 	uint64_t v = 0;
@@ -453,119 +449,6 @@ static const Arch *arch_of(const char *program)
 	exit(1);
 }
 
-/* ---- the icon ----------------------------------------------------------- */
-
-static uint32_t crc32_of(const unsigned char *p, size_t n)
-{
-	static uint32_t table[256];
-	if (!table[1]) {
-		for (uint32_t i = 0; i < 256; i++) {
-			uint32_t c = i;
-			for (int k = 0; k < 8; k++)
-				c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-			table[i] = c;
-		}
-	}
-	uint32_t c = 0xFFFFFFFFu;
-	for (size_t i = 0; i < n; i++)
-		c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
-	return c ^ 0xFFFFFFFFu;
-}
-
-static void png_chunk(Buf *png, const char *type, const Buf *data)
-{
-	Buf c = { 0 };
-	put(&c, type, 4);
-	if (data)
-		put(&c, data->p, data->n);
-	put32be(png, (uint32_t)(c.n - 4));
-	put(png, c.p, c.n);
-	put32be(png, crc32_of(c.p, c.n));
-	free(c.p);
-}
-
-#define ICON 256
-
-/* A window, the library's subject and its name's: a dark body, a lighter
- * titlebar with one red control, and a blue triangle for the scene. Drawn
- * at the pixel centres with no antialiasing, which at 256 pixels reads as
- * the same picture. */
-static void icon_pixel(int x, int y, unsigned char rgba[4])
-{
-	const double px = x + 0.5, py = y + 0.5;
-	memset(rgba, 0, 4);
-	/* The rounded body: 16..240 by 32..224, corners of 12. */
-	const double cx = px < 28.0 ? 28.0 : px > 228.0 ? 228.0 : px;
-	const double cy = py < 44.0 ? 44.0 : py > 212.0 ? 212.0 : py;
-	if (px < 16.0 || px > 240.0 || py < 32.0 || py > 224.0 ||
-		(px - cx) * (px - cx) + (py - cy) * (py - cy) > 144.0)
-		return;
-	static const unsigned char BODY[4] = { 0x1e, 0x24, 0x30, 0xff };
-	static const unsigned char BAR[4]  = { 0x3a, 0x4a, 0x66, 0xff };
-	static const unsigned char DOT[4]  = { 0xe0, 0x6c, 0x5c, 0xff };
-	static const unsigned char TRI[4]  = { 0x6a, 0xa0, 0xe0, 0xff };
-	memcpy(rgba, py < 68.0 ? BAR : BODY, 4);
-	if ((px - 214.0) * (px - 214.0) + (py - 50.0) * (py - 50.0) <= 49.0)
-		memcpy(rgba, DOT, 4);
-	/* (60,196), (128,96), (196,196): under both slopes, above the base. */
-	if (py <= 196.0 && py >= 96.0 + (128.0 - px) * 100.0 / 68.0 &&
-		py >= 96.0 + (px - 128.0) * 100.0 / 68.0)
-		memcpy(rgba, TRI, 4);
-}
-
-/* The icon as a PNG: RGBA, its zlib stream made of stored blocks, which
- * needs no deflate -- 256 kB that the package's own compression takes
- * down to almost nothing. */
-static void icon_png(Buf *png)
-{
-	Buf raw = { 0 };
-	for (int y = 0; y < ICON; y++) {
-		put8(&raw, 0);
-		for (int x = 0; x < ICON; x++) {
-			unsigned char rgba[4];
-			icon_pixel(x, y, rgba);
-			put(&raw, rgba, 4);
-		}
-	}
-	Buf z = { 0 };
-	put8(&z, 0x78);
-	put8(&z, 0x01);
-	uint32_t s1 = 1, s2 = 0;
-	for (size_t i = 0; i < raw.n; i++) {
-		s1 = (s1 + raw.p[i]) % 65521u;
-		s2 = (s2 + s1) % 65521u;
-	}
-	for (size_t at = 0; at < raw.n;) {
-		const size_t len = raw.n - at < 65535 ? raw.n - at : 65535;
-		put8(&z, at + len == raw.n ? 1 : 0);
-		put8(&z, (unsigned)(len & 0xFF));
-		put8(&z, (unsigned)(len >> 8));
-		put8(&z, (unsigned)(~len & 0xFF));
-		put8(&z, (unsigned)((~len >> 8) & 0xFF));
-		put(&z, raw.p + at, len);
-		at += len;
-	}
-	put32be(&z, (s2 << 16) | s1);
-	free(raw.p);
-
-	static const unsigned char SIGNATURE[8] = { 0x89, 'P',  'N',  'G',
-												0x0d, 0x0a, 0x1a, 0x0a };
-	put(png, SIGNATURE, 8);
-	Buf ihdr = { 0 };
-	put32be(&ihdr, ICON);
-	put32be(&ihdr, ICON);
-	put8(&ihdr, 8); /* bits a channel */
-	put8(&ihdr, 6); /* RGBA */
-	put8(&ihdr, 0);
-	put8(&ihdr, 0);
-	put8(&ihdr, 0);
-	png_chunk(png, "IHDR", &ihdr);
-	png_chunk(png, "IDAT", &z);
-	png_chunk(png, "IEND", NULL);
-	free(ihdr.p);
-	free(z.p);
-}
-
 /* ---- the AppBundle's ELF section ---------------------------------------- */
 
 static void mp_str(Buf *b, const char *s)
@@ -667,7 +550,7 @@ typedef struct {
 	int                ndocs;
 	const Arch        *arch;
 	char               program[4096], epoch[32];
-	const Buf         *icon;
+	const char        *icons;
 } Job;
 
 static void copy_docs(const Job *j, const char *dir)
@@ -723,14 +606,26 @@ static void squash(const Job *j, const char *sqfs)
 			 "Comment=A program built on Fenestal\n"
 			 "Exec=%s\n"
 			 "Icon=fenestal\n"
+			 "StartupWMClass=fenestal\n"
 			 "Terminal=false\n"
 			 "Categories=Development;\n"
 			 "X-AppImage-Version=%s\n",
 			 j->name, j->name, j->version);
 	pathf(p, sizeof p, "%s/%s.desktop", dir, j->name);
 	write_text(p, desktop, 0644);
+	/* The theme for a desktop that installs the AppImage, and its 256
+	 * pixels at the root, where AppImage's tools look. */
+	pathf(p, sizeof p, "%s/usr/share/icons", dir);
+	fetch_mkdir_p(p);
+	pathf(p, sizeof p, "%s/usr/share/icons/hicolor", dir);
+	if (!fetch_copytree(j->icons, p)) {
+		fprintf(stderr, "linuxpack: %s: cannot copy it\n", j->icons);
+		exit(1);
+	}
+	char from[4096];
+	pathf(from, sizeof from, "%s/256x256/apps/fenestal.png", j->icons);
 	pathf(p, sizeof p, "%s/fenestal.png", dir);
-	write_bytes(p, j->icon->p, j->icon->n, 0644);
+	copy_file(from, p, 0644);
 	pathf(p, sizeof p, "%s/.DirIcon", dir);
 	link_to("fenestal.png", p);
 	pathf(p, sizeof p, "%s/usr/share/doc/fenestal", dir);
@@ -809,6 +704,40 @@ static void appbundle(const Job *j, const char *sqfs)
 	free(head.p);
 }
 
+/* Every size of the hicolor tree at icons, as dst's, under the name id:
+ * flatpak exports only what carries the application's ID. */
+static void export_icons(const char *icons, const char *dst, const char *id)
+{
+	DIR *d = opendir(icons);
+	if (!d) {
+		fprintf(stderr, "linuxpack: %s: %s\n", icons, strerror(errno));
+		exit(1);
+	}
+	int            found = 0;
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		static const char *const EXT[] = { "png", "svg" };
+		for (int k = 0; k < 2 && e->d_name[0] != '.'; k++) {
+			char from[4096], to[4096], to_dir[4096];
+			pathf(from, sizeof from, "%s/%s/apps/fenestal.%s", icons,
+				  e->d_name, EXT[k]);
+			if (!fetch_isfile(from))
+				continue;
+			pathf(to_dir, sizeof to_dir, "%s/%s/apps", dst, e->d_name);
+			fetch_mkdir_p(to_dir);
+			pathf(to, sizeof to, "%s/%s.%s", to_dir, id, EXT[k]);
+			copy_file(from, to, 0644);
+			found++;
+		}
+	}
+	closedir(d);
+	if (!found) {
+		fprintf(stderr, "linuxpack: %s: no <size>/apps/fenestal icon\n",
+				icons);
+		exit(1);
+	}
+}
+
 /* A build directory as build-init writes one -- metadata, files/ and
  * var/ -- for the program's processor, finished, exported into the work
  * repository and bundled with the runtime's repository named, so that
@@ -843,12 +772,8 @@ static void flatpak(const Job *j)
 			 j->name, j->name, id);
 	pathf(p, sizeof p, "%s/files/share/applications/%s.desktop", dir, id);
 	write_text(p, desktop, 0644);
-	pathf(p, sizeof p, "%s/files/share/icons/hicolor/%dx%d/apps", dir, ICON,
-		  ICON);
-	fetch_mkdir_p(p);
-	pathf(p, sizeof p, "%s/files/share/icons/hicolor/%dx%d/apps/%s.png",
-		  dir, ICON, ICON, id);
-	write_bytes(p, j->icon->p, j->icon->n, 0644);
+	pathf(p, sizeof p, "%s/files/share/icons/hicolor", dir);
+	export_icons(j->icons, p, id);
 	pathf(p, sizeof p, "%s/files/share/doc/fenestal", dir);
 	copy_docs(j, p);
 
@@ -875,7 +800,7 @@ static void flatpak(const Job *j)
 								   "--share=ipc", "--device=all", NULL };
 	run_or_die("flatpak build-finish", finish);
 	/* The icon validator's sandbox is bubblewrap, which a container may
-	 * not allow; the icon is this tool's own. */
+	 * not allow; the icons are the brand kit's, made by tools/mkbrand.c. */
 	const char *const export[] = { "flatpak", "build-export",
 								   "--disable-sandbox",
 								   "--no-update-summary", timestamp, repo,
@@ -940,8 +865,9 @@ static void pack(Job *j, unsigned formats)
 static void usage(FILE *f)
 {
 	fprintf(f, "usage: linuxpack [-h] [--fetch] [--status]\n"
-			   "       linuxpack --into TREE --version V [--formats LIST]\n"
-			   "                 [--doc FILE]... PROGRAM...\n");
+			   "       linuxpack --into TREE --version V --icons HICOLOR\n"
+			   "                 [--formats LIST] [--doc FILE]...\n"
+			   "                 PROGRAM...\n");
 }
 
 static bool parse_formats(const char *s, unsigned *out)
@@ -969,7 +895,7 @@ static bool parse_formats(const char *s, unsigned *out)
 static int run(int argc, char **argv, const char **docs, const char **progs)
 {
 	bool        want_fetch = false;
-	const char *tree = NULL, *version = NULL;
+	const char *tree = NULL, *version = NULL, *icons = NULL;
 	unsigned    formats = FMT_APPIMAGE | FMT_APPBUNDLE | FMT_FLATPAK;
 	int         ndocs = 0, nprogs = 0;
 	for (int i = 1; i < argc; i++) {
@@ -979,7 +905,8 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 		} else if (!strcmp(a, "--status")) {
 			/* the default */
 		} else if (!strcmp(a, "--into") || !strcmp(a, "--doc") ||
-				   !strcmp(a, "--version") || !strcmp(a, "--formats")) {
+				   !strcmp(a, "--version") || !strcmp(a, "--formats") ||
+				   !strcmp(a, "--icons")) {
 			if (i + 1 >= argc) {
 				usage(stderr);
 				fprintf(stderr,
@@ -995,6 +922,8 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 				docs[ndocs++] = v;
 			} else if (!strcmp(a, "--version")) {
 				version = v;
+			} else if (!strcmp(a, "--icons")) {
+				icons = v;
 			} else if (!parse_formats(v, &formats)) {
 				usage(stderr);
 				fprintf(stderr,
@@ -1016,14 +945,12 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 		}
 	}
 	if (tree) {
-		if (nprogs == 0 || !version) {
+		if (nprogs == 0 || !version || !icons) {
 			usage(stderr);
-			fprintf(stderr, "linuxpack: error: --into wants --version and "
-							"a program\n");
+			fprintf(stderr, "linuxpack: error: --into wants --version, "
+							"--icons and a program\n");
 			return 2;
 		}
-		Buf icon = { 0 };
-		icon_png(&icon);
 		char work[4096];
 		pathf(work, sizeof work, "%s/linuxpack-work", tree);
 		fetch_rm_rf(work);
@@ -1035,11 +962,10 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 					  .version = version,
 					  .docs    = docs,
 					  .ndocs   = ndocs,
-					  .icon    = &icon };
+					  .icons   = icons };
 			pack(&j, formats);
 		}
 		fetch_rm_rf(work);
-		free(icon.p);
 		return 0;
 	}
 	if (nprogs > 0) {

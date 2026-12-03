@@ -447,7 +447,8 @@ font_ready() {
             -newer tools/verifyfont.c 2>/dev/null)" ] || return 1
     for src in tools/mkfont.c tools/font_charset.h tools/font_codec.h \
                tools/font_raster.h \
-               fonts/ubuntu/*.ttf; do
+               fonts/ubuntu/UbuntuSans-Regular.ttf \
+               fonts/ubuntu/UbuntuSansMono-Regular.ttf; do
         [ -n "$(find "$1/font_atlas.bin" -newer "$src" 2>/dev/null)" ] \
             || return 1
     done
@@ -1390,7 +1391,8 @@ linux_packages() {
     lp_version=$(sed -n 's/^project(fenestal VERSION \([0-9.]*\).*/\1/p' \
                  CMakeLists.txt)
     fetchtool linuxpack --into "$DIR" --version "$lp_version" \
-        --formats "$lp_formats" --doc LICENSE \
+        --formats "$lp_formats" --icons docs/brand/icon/linux/hicolor \
+        --doc LICENSE \
         --doc THIRD_PARTY_NOTICES.md "$@"
 }
 if [ "$VARIANT" = release ]; then
