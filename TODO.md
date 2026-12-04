@@ -123,6 +123,15 @@ ledger, `tools/drive/status.c`); none of these is among them.
   a card (`strace`); a start with a ranking measured on the copy path opens on
   the GPU that owns the output (`#copy` lines, schenker's eDP); a testbed
   killed mid-round sends no key (schenker's VT watched).
+- **KMS's display hold on Intel, next**: the hold until the frame before is
+  shown and the pacing under vsync off (DESIGN *And on KMS's display path,
+  by the driver's wait for the present*) are measured on elitebook's RADV
+  alone. `bench_sweep.c --hands` on schenker's HD 630 and aspire's HD 530,
+  `kms-vulkan-bare` with vsync on and off against `x11-vulkan-bare` and
+  `wayland-vulkan-bare`, three runs each, before and after; anything `anv`
+  needs beyond what RADV did is implemented there. Then the copy path on
+  their NVIDIA GPUs, whose 1 % low of 30 the hold does not touch (*Open
+  questions*, the 33 ms hiccup).
 - **NVK before Turing**: a caller's image after an idle (schenker's GTX
   1050 Ti on nouveau).
 - **A bare Xorg**: a window manager killed and started again under a live
