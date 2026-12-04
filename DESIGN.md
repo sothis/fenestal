@@ -2295,11 +2295,18 @@ schenker, ten of them. The kernel's own record of a device,
 `EVIOCGBIT(0)` answers, so a node reporting none of `EV_KEY`, `EV_REL` and
 `EV_ABS` is now left unopened -- a proof and not a guess, as `device_kind()`
 gave those a kind of zero anyway (a node the kernel keeps no attributes for
-is opened as before). Twenty-four nodes became twelve. The window's exit
-closed the rest one after another, and that is a probe of each device in
-turn: twelve of them from three threads and the closing one at once
-(`inputs_close()`), which is a few of those 4 to 8 ms a thread instead of their
-sum. Warm open 230 to 129 ms, shutdown 166 to 100 ms; the cold open 275 to 157.
+is opened as before). Twenty-four nodes became twelve. The whole of
+`device_kind()`'s answer is in sysfs too -- `capabilities/key`, `rel`, `abs`
+and `properties` beside `ev` -- so it is now asked there first
+(`input_sysfs_kind()`), and a node with keys but no letters is left unopened
+as well: on elitebook the rfkill and Video Bus nodes, 5.5 and 7.2 ms to close,
+and the four nodes opened are the four read. A 32-bit program on a 64-bit
+kernel would read the kernel's words in halves, so it opens every node.
+The window's exit closed the rest one after another, and that is a probe
+of each device in turn: twelve of them from three threads and the closing
+one at once (`inputs_close()`), which is a few of those 4 to 8 ms a thread
+instead of their sum. Warm open 230 to 129 ms, shutdown 166 to 100 ms; the
+cold open 275 to 157.
 
 **The exit made a frame nobody would see.** On the display path the
 swapchain's destroy put a frame of the backend's own on the output
@@ -2314,18 +2321,31 @@ the exit is the driver's: `vkDestroySwapchainKHR` 33 ms on Mesa's display WSI,
 `vkDestroySurfaceKHR` 12, the console's restore one vblank (17), and the
 `vkDestroyInstance` that lets the loader go -- measured, not avoided.
 
-**The display path's hold is neutral, and that is worth knowing.** Its
+**The display path's hold is the driver's wait for the present.** Its
 present does not block (Mesa's display WSI returns once the flip is issued),
-so the late-latch controller is given no slack to spend, and the frame's
-state is latched a period before it is shown. Feeding it the *shown* stamps
-instead -- publishing `app_frame_answered()` from `app_frame_shown()` and
-declaring `display_waits` -- moved the wait from the acquire to the hold and
-changed nothing end to end (read-to-shown 22.7 ms against 23.2 measured both
-ways, with late latching off as a third check at 22.7); a swapchain of 3 or 4
-images instead of 2 was ignored by Mesa and changed nothing either. So the
-display path keeps its latch where it is, and the extra period it shows in
-`latch-to-shown` is the definition of where its latch sits, not latency an
-input event waits for.
+so the frame's state was latched a period before it was shown. An earlier try
+fed the hold the *shown* stamps -- publishing `app_frame_answered()` from
+`app_frame_shown()` and declaring `display_waits` -- and moved the wait from
+the acquire to the hold with nothing gained end to end (read-to-shown 22.7 ms
+against 23.2); a swapchain of 3 or 4 images instead of 2 was ignored by Mesa.
+What does gain is the frame held until `vkWaitForPresentKHR` says the one
+before it is on the screen (`FnlRendererVtbl::shown_wait`), and a FIFO the
+caller did not ask for paced as one it did: read-to-shown 23.0 to 11.3 ms on
+elitebook, latch-to-shown 20.8 to 4.8 (*So on X11 a frame is held*, its KMS
+table).
+
+**What is left of KMS's open and exit is amdgpu's plane change.** On elitebook
+(2026-12-04, RADV, its panel at 1920x1200) the open's init went from 43 to 24
+ms and the first frame still arrives about 50 ms after the call; the exit stays
+99 to 149 ms. The console's frame and Mesa's are the same mode -- the restore is
+a plane update, not a mode set, by the saved and live mode compared -- and yet
+the blocking commit between them takes 49 ms each way, three refreshes, a
+linear framebuffer for a tiled one. Made `NONBLOCK`, the restore returned in 15
+ms and the exit took as long: the next commit waited for it. The panel has no
+self-refresh (`psr_capability`, `replay_capability`: no sink support), so that
+is not the three refreshes. Measured and left: the open and the exit wait on
+the driver there, and what this library does before them is now quicker than
+that wait rather than part of it.
 
 **Not a bottleneck, measured.** A frame in steady state is at its floor: the
 desk's is 0.12 ms of CPU a frame with 0.04 in the library's own record, and
@@ -10699,8 +10719,12 @@ scene tone-maps to the panel rather than to the 1000-nit default.
 **The commits are atomic where the card has them.** `kms_atomic_enable()`
 sets `DRM_CLIENT_CAP_ATOMIC` on the card's descriptor at open and reads each
 CRTC's primary plane and the property ids a commit names by name
-(`kms_atomic.c`). A mode set is then one `DRM_IOCTL_MODE_ATOMIC`, asked first
-with `TEST_ONLY` so that a refusal comes before the screen changes, naming the
+(`kms_atomic.c`), each object's property list read once for every name asked
+of it (`at_props()`; a list a name was 889 ioctls for elitebook's card,
+182 now). A mode set is then one `DRM_IOCTL_MODE_ATOMIC` -- not asked first
+with `TEST_ONLY`: a commit the driver refuses applies nothing, so its refusal
+already comes before the screen changes, and amdgpu's check is 13 ms of
+bandwidth validation, paid twice where it was asked twice -- naming the
 CRTC's `ACTIVE` and `MODE_ID` (a blob, freed once the commit has issued), the
 connector's `CRTC_ID` and the plane's `CRTC_ID`, `FB_ID`, `SRC_*` and
 `CRTC_*`; a page flip names the plane's `CRTC_ID` and `FB_ID` and moves the

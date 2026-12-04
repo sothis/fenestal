@@ -2176,23 +2176,12 @@ static bool test_bit(const unsigned long *bits, unsigned i)
 }
 
 /* What a device is, from what it says it can report. A keyboard has the
- * letters, so a lid switch or a power button is not one. */
-static unsigned device_kind(int fd)
+ * letters, so a lid switch or a power button is not one. The bit sets are
+ * EVIOCGBIT's, from the device or from sysfs (input_sysfs_kind()). */
+static unsigned kind_of(const unsigned long *ev, const unsigned long *key,
+						const unsigned long *rel, const unsigned long *axes,
+						const unsigned long *prop)
 {
-	unsigned long ev[LONGS(EV_CNT)], key[LONGS(KEY_CNT)], rel[LONGS(REL_CNT)],
-		axes[LONGS(ABS_CNT)], prop[LONGS(INPUT_PROP_CNT)];
-	memset(ev, 0, sizeof ev);
-	memset(key, 0, sizeof key);
-	memset(rel, 0, sizeof rel);
-	memset(axes, 0, sizeof axes);
-	memset(prop, 0, sizeof prop);
-	if (ioctl(fd, EVIOCGBIT(0, sizeof ev), ev) < 0)
-		return 0;
-	ioctl(fd, EVIOCGBIT(EV_KEY, sizeof key), key);
-	ioctl(fd, EVIOCGBIT(EV_REL, sizeof rel), rel);
-	ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes);
-	ioctl(fd, EVIOCGPROP(sizeof prop), prop);
-
 	unsigned kind = 0;
 	if (test_bit(ev, EV_KEY) && test_bit(key, KEY_A) && test_bit(key, KEY_Z) &&
 		test_bit(key, KEY_SPACE))
@@ -2211,6 +2200,24 @@ static unsigned device_kind(int fd)
 	return kind;
 }
 
+static unsigned device_kind(int fd)
+{
+	unsigned long ev[LONGS(EV_CNT)], key[LONGS(KEY_CNT)], rel[LONGS(REL_CNT)],
+		axes[LONGS(ABS_CNT)], prop[LONGS(INPUT_PROP_CNT)];
+	memset(ev, 0, sizeof ev);
+	memset(key, 0, sizeof key);
+	memset(rel, 0, sizeof rel);
+	memset(axes, 0, sizeof axes);
+	memset(prop, 0, sizeof prop);
+	if (ioctl(fd, EVIOCGBIT(0, sizeof ev), ev) < 0)
+		return 0;
+	ioctl(fd, EVIOCGBIT(EV_KEY, sizeof key), key);
+	ioctl(fd, EVIOCGBIT(EV_REL, sizeof rel), rel);
+	ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes);
+	ioctl(fd, EVIOCGPROP(sizeof prop), prop);
+	return kind_of(ev, key, rel, axes, prop);
+}
+
 static KmsInput *input_by_fd(struct BackendHostState *hs, int fd)
 {
 	for (int i = 0; i < hs->input_count; i++)
@@ -2227,48 +2234,75 @@ static bool input_open_already(const struct BackendState *p, const char *node)
 	return false;
 }
 
-/* Whether the node can be anything device_kind() names, asked of the kernel's
- * own record of it before the device is opened. A device that reports none of
- * EV_KEY, EV_REL and EV_ABS is no keyboard, mouse, pad or tablet, and
- * device_kind() would close it unread -- but opening it has already cost
- * the driver's probe: the sound card's jack nodes are 4 to 8 ms each to open
- * and to close, ten of them on schenker, some 90 ms of a window's open and of
- * its exit (`open.c`). /sys/class/input/<node>/device/capabilities/ev is the
- * same bit set EVIOCGBIT(0) answers, as hex words most significant first, so
- * only the last word's low bits are asked for. True where it cannot be read:
- * a node the kernel keeps no attributes for is opened as it was. */
-static bool input_possible(const char *node)
+/* One of a device's capability sets as sysfs gives it (`file` under
+ * /sys/class/input/<node>/device/), into `bits`: EVIOCGBIT's set, printed as
+ * hex words of the kernel's long, most significant first, the zero words
+ * above the highest set bit left out. False where it cannot be read. */
+static bool sysfs_bits(const char *node, const char *file, unsigned long *bits,
+					   size_t longs)
 {
-	char path[96];
-	snprintf(path, sizeof path, "/sys/class/input/%s/device/capabilities/ev",
-			 node);
+	char path[128];
+	snprintf(path, sizeof path, "/sys/class/input/%s/device/%s", node, file);
 	FILE *f = fopen(path, "r");
 	if (!f)
-		return true;
-	char line[96] = "";
+		return false;
+	char line[512] = "";
 	const bool got = fgets(line, sizeof line, f) != NULL;
 	fclose(f);
-	if (!got)
-		return true;
-	/* The last word holds the bits below 64, where EV_KEY, EV_REL and
-	 * EV_ABS are. */
+	if (!got || !strchr(line, '\n'))
+		return false; /* nothing, or longer than any set this asks for */
+	memset(bits, 0, longs * sizeof *bits);
 	const char *end = line + strlen(line);
-	while (end > line && (end[-1] == '\n' || end[-1] == ' ' || end[-1] == '\t'))
-		end--;
-	const char *word = end;
-	while (word > line && word[-1] != ' ' && word[-1] != '\t')
-		word--;
-	char buf[24];
-	const size_t n = (size_t)(end - word);
-	if (n == 0 || n >= sizeof buf)
-		return true;
-	memcpy(buf, word, n);
-	buf[n] = '\0';
-	char *stop = NULL;
-	const unsigned long bits = strtoul(buf, &stop, 16);
-	if (stop == buf)
-		return true;
-	return (bits & 0xeul) != 0;
+	size_t word     = 0;
+	for (;;) {
+		while (end > line &&
+			   (end[-1] == '\n' || end[-1] == ' ' || end[-1] == '\t'))
+			end--;
+		if (end == line)
+			return word > 0;
+		const char *start = end;
+		while (start > line && start[-1] != ' ' && start[-1] != '\t')
+			start--;
+		char buf[24];
+		const size_t n = (size_t)(end - start);
+		if (n == 0 || n >= sizeof buf)
+			return false;
+		memcpy(buf, start, n);
+		buf[n] = '\0';
+		char *stop = NULL;
+		const unsigned long v = strtoul(buf, &stop, 16);
+		if (stop != buf + n)
+			return false;
+		if (word < longs)
+			bits[word] = v;
+		else if (v)
+			return false; /* a bit past what the set can hold */
+		word++;
+		end = start;
+	}
+}
+
+/* What device_kind() would make of the node, asked of the kernel's own
+ * record of it before the device is opened; -1 where that cannot be read,
+ * and the node is opened as before. Opening a node loads its driver and
+ * closing it unloads it: 4 to 8 ms each for the sound card's jack nodes on
+ * schenker, and for the rfkill and Video Bus nodes on elitebook, which
+ * report keys and are no keyboard. The words are the kernel's long, which
+ * a 32-bit program on a 64-bit kernel would read in two halves: that one
+ * opens every node. DESIGN *KMS opened every node of /dev/input*. */
+static int input_sysfs_kind(const char *node)
+{
+	if (sizeof(unsigned long) != 8)
+		return -1;
+	unsigned long ev[LONGS(EV_CNT)], key[LONGS(KEY_CNT)], rel[LONGS(REL_CNT)],
+		axes[LONGS(ABS_CNT)], prop[LONGS(INPUT_PROP_CNT)];
+	if (!sysfs_bits(node, "capabilities/ev", ev, LONGS(EV_CNT)) ||
+		!sysfs_bits(node, "capabilities/key", key, LONGS(KEY_CNT)) ||
+		!sysfs_bits(node, "capabilities/rel", rel, LONGS(REL_CNT)) ||
+		!sysfs_bits(node, "capabilities/abs", axes, LONGS(ABS_CNT)) ||
+		!sysfs_bits(node, "properties", prop, LONGS(INPUT_PROP_CNT)))
+		return -1;
+	return (int)kind_of(ev, key, rel, axes, prop);
 }
 
 /* Whether `node`, as `st` finds it, was opened before and found to be
@@ -2312,7 +2346,7 @@ static void input_add(App *a, const char *node)
 	struct BackendState *p = a->backend_state;
 	struct BackendHostState *hs = p->host;
 	if (strncmp(node, "event", 5) != 0 || input_open_already(p, node) ||
-		!input_possible(node))
+		input_sysfs_kind(node) == 0)
 		return;
 	char path[64];
 	snprintf(path, sizeof path, "/dev/input/%s", node);

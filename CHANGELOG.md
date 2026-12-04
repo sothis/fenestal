@@ -17,6 +17,13 @@ promised: from 1.0, only additions within a major release.
   rate 60 fps and the CPU the same. The frame-rate cap still applies with
   vsync off. The copy path, a GPU that does not drive the output, is
   unchanged.
+- **KMS's open does less before the first frame.** An input node that is
+  no keyboard, mouse, pad or tablet is known from sysfs and never opened
+  (each open and close is a probe of the device, 5 to 8 ms), the atomic
+  table is read in a fifth of the ioctls, and a mode set is one commit
+  rather than a test and then the commit. On a Radeon 760M the open's
+  own work went from 43 to 24 ms; the first frame still comes about 50 ms
+  after the call there, which is the driver's plane change.
 - **A program sets its icon: `fnl_set_icon()`, the first addition of
   1.1.** One picture at several sizes (`FnlIconImage`, frozen, up to
   `FNL_ICON_IMAGES_MAX` of them, each side to `FNL_ICON_IMAGE_MAX`),

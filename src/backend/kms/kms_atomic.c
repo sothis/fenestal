@@ -84,59 +84,78 @@ static int at_ioctl(int fd, unsigned long req, void *arg)
 	return r;
 }
 
-/* A property of `obj`/`kind` by name, and its current value, 0 for none. */
-static uint32_t at_prop(int fd, uint32_t obj, uint32_t kind, const char *name,
-						uint64_t *value)
+/* The properties of `obj`/`kind` named in `names`, into `ids` (0 for one it
+ * has not) and, where `values` is given, their current values: one list of
+ * the object's properties and one look at each, whatever the count asked
+ * for. Not a lookup a name: each lists the properties again and walks them
+ * to its name, 889 ioctls for elitebook's card against these 182. */
+static void at_props(int fd, uint32_t obj, uint32_t kind,
+					 const char *const *names, int n, uint32_t *ids,
+					 uint64_t *values)
 {
-	uint32_t ids[AT_MAX_PROPS];
+	for (int k = 0; k < n; k++)
+		ids[k] = 0;
+	uint32_t pids[AT_MAX_PROPS];
 	uint64_t vals[AT_MAX_PROPS];
 	struct drm_mode_obj_get_properties gp = {
-		.props_ptr       = kms_ptr(ids),
+		.props_ptr       = kms_ptr(pids),
 		.prop_values_ptr = kms_ptr(vals),
 		.count_props     = AT_MAX_PROPS,
 		.obj_id          = obj,
 		.obj_type        = kind,
 	};
 	if (at_ioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp) < 0)
-		return 0;
-	const uint32_t n =
+		return;
+	const uint32_t count =
 		gp.count_props < AT_MAX_PROPS ? gp.count_props : AT_MAX_PROPS;
-	for (uint32_t i = 0; i < n; i++) {
-		struct drm_mode_get_property prop = { .prop_id = ids[i] };
-		if (at_ioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &prop) == 0 &&
-			strcmp(prop.name, name) == 0) {
-			if (value)
-				*value = vals[i];
-			return ids[i];
-		}
+	int left = n;
+	for (uint32_t i = 0; i < count && left > 0; i++) {
+		struct drm_mode_get_property prop = { .prop_id = pids[i] };
+		if (at_ioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &prop) < 0)
+			continue;
+		for (int k = 0; k < n; k++)
+			if (!ids[k] && strcmp(prop.name, names[k]) == 0) {
+				ids[k] = pids[i];
+				if (values)
+					values[k] = vals[i];
+				left--;
+				break;
+			}
 	}
-	return 0;
 }
 
-/* A property of a CRTC, or of a plane: only the object kind differs. */
-static uint32_t at_cprop(int fd, uint32_t crtc, const char *name, uint64_t *v)
+/* One property of `obj`/`kind` by name, and its current value, 0 for none. */
+static uint32_t at_prop(int fd, uint32_t obj, uint32_t kind, const char *name,
+						uint64_t *value)
 {
-	return at_prop(fd, crtc, DRM_MODE_OBJECT_CRTC, name, v);
-}
-
-static uint32_t at_pprop(int fd, uint32_t plane, const char *name, uint64_t *v)
-{
-	return at_prop(fd, plane, DRM_MODE_OBJECT_PLANE, name, v);
+	uint32_t id = 0;
+	at_props(fd, obj, kind, &name, 1, &id, value);
+	return id;
 }
 
 /* A plane's type: 0 overlay, 1 primary, 2 cursor, -1 where it has none. */
 static int at_plane_type(int fd, uint32_t plane)
 {
 	uint64_t t = 0;
-	if (!at_pprop(fd, plane, "type", &t))
+	if (!at_prop(fd, plane, DRM_MODE_OBJECT_PLANE, "type", &t))
 		return -1;
 	return (int)t;
 }
 
-/* The plane of this id, if it is a primary plane of the card. */
-static bool at_is_primary(int fd, uint32_t plane)
+/* A plane's placement, the ten properties a commit names for it, in the
+ * order AtCrtc keeps them; false where it lacks any. */
+static const char *const PLANE_PROPS[10] = {
+	"CRTC_ID", "FB_ID",  "SRC_X",  "SRC_Y",  "SRC_W",
+	"SRC_H",   "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H",
+};
+
+static bool at_plane_props(int fd, uint32_t plane, uint32_t out[10])
 {
-	return at_plane_type(fd, plane) == (int)AT_PLANE_PRIMARY;
+	at_props(fd, plane, DRM_MODE_OBJECT_PLANE, PLANE_PROPS, 10, out, NULL);
+	for (int k = 0; k < 10; k++)
+		if (!out[k])
+			return false;
+	return true;
 }
 
 /* The card's CRTC ids into `crtcs`, its plane ids into `planes`, each
@@ -178,13 +197,15 @@ static int at_resources(int fd, uint32_t crtcs[AT_MAX_CRTCS],
  * taken: a driver whose primaries are all possible on every pipe would
  * otherwise give two CRTCs one plane, and the two windows' flips would fight
  * over it (EBUSY). A plane already bound to the CRTC is the driver's own
- * choice and preferred. */
-static bool at_crtc_read(int fd, AtCrtc *c, const uint32_t *planes, int nplane,
-						 int crtc_index, const struct KmsAtomic *at)
+ * choice and preferred. `types` is each plane's type, read once for the
+ * card (at_plane_type()). */
+static bool at_crtc_read(int fd, AtCrtc *c, const uint32_t *planes,
+						 const int *types, int nplane, int crtc_index,
+						 const struct KmsAtomic *at)
 {
 	uint32_t bound = 0, any = 0;
 	for (int i = 0; i < nplane && !bound; i++) {
-		if (!at_is_primary(fd, planes[i]))
+		if (types[i] != (int)AT_PLANE_PRIMARY)
 			continue;
 		bool taken = false;
 		for (int j = 0; j < at->count && !taken; j++)
@@ -209,31 +230,30 @@ static bool at_crtc_read(int fd, AtCrtc *c, const uint32_t *planes, int nplane,
 	c->plane_id = bound ? bound : any;
 	if (!c->plane_id)
 		return false;
-	uint64_t v;
-	const uint32_t pl = c->plane_id;
-	c->active  = at_cprop(fd, c->crtc_id, "ACTIVE", &v);
-	c->mode_id = at_cprop(fd, c->crtc_id, "MODE_ID", &v);
-	c->p_crtc_id = at_pprop(fd, pl, "CRTC_ID", &v);
-	c->p_fb_id   = at_pprop(fd, pl, "FB_ID", &v);
-	c->p_src_x   = at_pprop(fd, pl, "SRC_X", &v);
-	c->p_src_y   = at_pprop(fd, pl, "SRC_Y", &v);
-	c->p_src_w   = at_pprop(fd, pl, "SRC_W", &v);
-	c->p_src_h   = at_pprop(fd, pl, "SRC_H", &v);
-	c->p_crtc_x  = at_pprop(fd, pl, "CRTC_X", &v);
-	c->p_crtc_y  = at_pprop(fd, pl, "CRTC_Y", &v);
-	c->p_crtc_w  = at_pprop(fd, pl, "CRTC_W", &v);
-	c->p_crtc_h  = at_pprop(fd, pl, "CRTC_H", &v);
-	if (!(c->active && c->mode_id && c->p_crtc_id && c->p_fb_id &&
-		  c->p_src_x && c->p_src_y && c->p_src_w && c->p_src_h &&
-		  c->p_crtc_x && c->p_crtc_y && c->p_crtc_w && c->p_crtc_h))
+	static const char *const CRTC_PROPS[2] = { "ACTIVE", "MODE_ID" };
+	uint32_t cp[2], pp[10];
+	at_props(fd, c->crtc_id, DRM_MODE_OBJECT_CRTC, CRTC_PROPS, 2, cp, NULL);
+	c->active  = cp[0];
+	c->mode_id = cp[1];
+	if (!c->active || !c->mode_id || !at_plane_props(fd, c->plane_id, pp))
 		return false;
+	c->p_crtc_id = pp[0];
+	c->p_fb_id   = pp[1];
+	c->p_src_x   = pp[2];
+	c->p_src_y   = pp[3];
+	c->p_src_w   = pp[4];
+	c->p_src_h   = pp[5];
+	c->p_crtc_x  = pp[6];
+	c->p_crtc_y  = pp[7];
+	c->p_crtc_w  = pp[8];
+	c->p_crtc_h  = pp[9];
 
 	/* And the cursor plane over it, where the driver has one: a cursor plane
 	 * a CRTC may show and that no other has taken. Missing it leaves the
 	 * legacy cursor ioctl to this window. */
 	uint32_t cib = 0, cia = 0;
 	for (int i = 0; i < nplane; i++) {
-		if (at_plane_type(fd, planes[i]) != (int)AT_PLANE_CURSOR)
+		if (types[i] != (int)AT_PLANE_CURSOR)
 			continue;
 		bool taken = planes[i] == c->plane_id;
 		for (int j = 0; j < at->count && !taken; j++)
@@ -258,25 +278,22 @@ static bool at_crtc_read(int fd, AtCrtc *c, const uint32_t *planes, int nplane,
 			cia = planes[i];
 	}
 	c->cursor_plane = cib ? cib : cia;
-	if (c->cursor_plane) {
-		const uint32_t cp = c->cursor_plane;
-		c->c_crtc_id = at_pprop(fd, cp, "CRTC_ID", &v);
-		c->c_fb_id   = at_pprop(fd, cp, "FB_ID", &v);
-		c->c_src_x   = at_pprop(fd, cp, "SRC_X", &v);
-		c->c_src_y   = at_pprop(fd, cp, "SRC_Y", &v);
-		c->c_src_w   = at_pprop(fd, cp, "SRC_W", &v);
-		c->c_src_h   = at_pprop(fd, cp, "SRC_H", &v);
-		c->c_crtc_x  = at_pprop(fd, cp, "CRTC_X", &v);
-		c->c_crtc_y  = at_pprop(fd, cp, "CRTC_Y", &v);
-		c->c_crtc_w  = at_pprop(fd, cp, "CRTC_W", &v);
-		c->c_crtc_h  = at_pprop(fd, cp, "CRTC_H", &v);
-		/* Every property the commit names, or none: one missing is named as
-		 * property 0 and the commit refused (EINVAL) -- for good, after the
-		 * three refusals that take the window to the legacy ioctl. */
-		if (!(c->c_crtc_id && c->c_fb_id && c->c_src_x && c->c_src_y &&
-			  c->c_src_w && c->c_src_h && c->c_crtc_x && c->c_crtc_y &&
-			  c->c_crtc_w && c->c_crtc_h))
-			c->cursor_plane = 0;
+	/* Every property the commit names, or none: one missing is named as
+	 * property 0 and the commit refused (EINVAL) -- for good, after the
+	 * three refusals that take the window to the legacy ioctl. */
+	if (c->cursor_plane && at_plane_props(fd, c->cursor_plane, pp)) {
+		c->c_crtc_id = pp[0];
+		c->c_fb_id   = pp[1];
+		c->c_src_x   = pp[2];
+		c->c_src_y   = pp[3];
+		c->c_src_w   = pp[4];
+		c->c_src_h   = pp[5];
+		c->c_crtc_x  = pp[6];
+		c->c_crtc_y  = pp[7];
+		c->c_crtc_w  = pp[8];
+		c->c_crtc_h  = pp[9];
+	} else {
+		c->cursor_plane = 0;
 	}
 	return true;
 }
@@ -298,9 +315,12 @@ struct KmsAtomic *kms_atomic_enable(int fd)
 		return NULL;
 	at->fd = fd;
 	fnl_mutex_init(&at->lock);
+	int types[AT_MAX_PLANES];
+	for (int i = 0; i < nplane; i++)
+		types[i] = at_plane_type(fd, planes[i]);
 	for (int i = 0; i < ncrtc; i++) {
 		AtCrtc c = { .crtc_id = crtcs[i] };
-		if (at_crtc_read(fd, &c, planes, nplane, i, at))
+		if (at_crtc_read(fd, &c, planes, types, nplane, i, at))
 			at->crtcs[at->count++] = c;
 	}
 	if (!at->count) {
@@ -389,15 +409,12 @@ bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
 		0, 0, w << 16, h << 16,
 		0, 0, w, h,
 	};
-	/* Checked first with TEST_ONLY, which the kernel applies to nothing: a
-	 * mode or plane the driver will not take is refused before the screen
-	 * changes, rather than by a set that then has to be gone back from. */
-	bool ok = at_commit(at, DRM_MODE_ATOMIC_ALLOW_MODESET |
-								DRM_MODE_ATOMIC_TEST_ONLY,
-						0, objs, counts, props, vals, 3);
-	if (ok)
-		ok = at_commit(at, DRM_MODE_ATOMIC_ALLOW_MODESET, 0, objs, counts,
-					   props, vals, 3);
+	/* No TEST_ONLY first: a commit the driver refuses applies nothing, so
+	 * the refusal already comes before the screen changes, and the check is
+	 * the cost -- 13 ms of amdgpu's bandwidth validation on elitebook, which
+	 * asking it first pays twice. */
+	const bool ok = at_commit(at, DRM_MODE_ATOMIC_ALLOW_MODESET, 0, objs,
+							  counts, props, vals, 3);
 	struct drm_mode_destroy_blob db = { .blob_id = blob.blob_id };
 	at_ioctl(at->fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &db);
 	return ok;
