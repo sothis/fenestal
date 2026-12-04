@@ -3688,6 +3688,7 @@ const FnlBackendVtbl fnl_backend_x11 = {
 	.frame_cancel         = x11_frame_cancel,
 	.present_window_renew = backend_noop,
 	.present_window_hold  = backend_noop,
+	.present_due          = backend_noop,
 	.frame_wait           = backend_frame_wait_shown,
 	.window_on_screen     = x11_window_on_screen,
 	.pointer_warp         = x11_pointer_warp,

@@ -28,12 +28,12 @@
  *
  * Which thread: the pump's, except the entries the frame makes -- frame_wait,
  * frame_request, frame_cancel, window_on_screen, set_geometry, ack_configure,
- * apply_scale, present_pixels, present_window_renew, present_window_hold and
- * flush are the render thread's, which has been joined before window_close(),
- * and buffer_granularity is asked by whichever thread is building a
- * swapchain. update_scale is called twice from fnl_init() as well, ahead of
- * the first pump turn, so a backend that queues requests flushes for itself
- * there.
+ * apply_scale, present_pixels, present_window_renew, present_window_hold,
+ * present_due and flush are the render thread's, which has been joined
+ * before window_close(), and buffer_granularity is asked by whichever thread
+ * is building a swapchain. update_scale is called twice from fnl_init() as
+ * well, ahead of the first pump turn, so a backend that queues requests
+ * flushes for itself there.
  */
 
 #ifndef FNL_BACKEND_H
@@ -288,6 +288,14 @@ typedef struct FnlBackendVtbl {
 	 * where the window server keeps the last frame or fills the gap itself
 	 * (DESIGN *The veil*). */
 	void (*present_window_hold)(App *a);
+	/* A frame held back to be shown at the last moment that still makes its
+	 * refresh, its moment come (App::present_due_at) and no later frame drawn
+	 * to take its place: shown now. The loop calls it at a turn's top and
+	 * from its waits, none of which sleeps past the time, and clears the time
+	 * first. KMS's, where the copy path keeps the newest frame without vsync
+	 * on a CRTC that takes no asynchronous flip (scan_hold()); backend_noop
+	 * wherever nothing sets the time. */
+	void (*present_due)(App *a);
 
 	/* Send whatever has been queued onto the wire now, without waiting for
 	 * the next commit: the ack and the frame request must ride out with the
@@ -487,7 +495,7 @@ FNL_MUST_USE FnlResult backend_choose_and_open(App *a);
  *
  * backend_noop serves every `void (*)(App *)` entry: frame_request,
  * frame_cancel, flush, text_input_changed, present_window_renew,
- * present_window_hold, set_icon. backend_frame_wait_shown is
+ * present_window_hold, present_due, set_icon. backend_frame_wait_shown is
  * frame_wait where nothing invites a frame: it answers from the backend's own
  * window_on_screen, and waits out FRAME_WAIT_S before saying no. */
 void     backend_noop(App *a);

@@ -3544,6 +3544,7 @@ const FnlBackendVtbl fnl_backend_win32 = {
 	.frame_cancel         = backend_noop,
 	.present_window_renew = win32_present_window_renew,
 	.present_window_hold  = win32_present_window_hold,
+	.present_due          = backend_noop,
 	.frame_wait           = backend_frame_wait_shown,
 	.window_on_screen     = win32_window_on_screen,
 	.pointer_warp         = win32_pointer_warp,

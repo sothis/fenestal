@@ -2896,7 +2896,7 @@ static void scan_retire(struct BackendState *p,
 }
 
 /* A page-flip completion, given to the window whose flip it is: the event's
- * user_data was the token that flip was made with (kms_scan_show()), so a
+ * user_data was the token that flip was made with (scan_flip()), so a
  * wait reading another window's event clears the right pending flip and
  * counts the right frame, and one given up on -- its window has flipped
  * again since, under a new token -- is no one's. The list walked is the
@@ -2916,7 +2916,17 @@ static void flip_complete(App *a, const struct drm_event_vblank *v)
 		if (!q->flip_pending)
 			break; /* nobody's now */
 		q->flip_pending = false;
-		app_frame_shown(q->flip_app, q->flip_index, mono, !q->flip_async);
+		/* An asynchronous flip is shown as it is made, and its event
+		 * carries the stamp of the vblank before it (amdgpu's): a frame
+		 * shown before it was drawn, by that. The submit stands for it.
+		 * A vblank flip's stamp is the vblank's, which the hold counts
+		 * the next from (scan_next_vblank()). */
+		double shown = mono;
+		if (!q->flip_async)
+			q->flip_vblank = mono;
+		else if (q->flip_at > shown)
+			shown = q->flip_at;
+		app_frame_shown(q->flip_app, q->flip_index, shown, !q->flip_async);
 		break;
 	}
 	fnl_mutex_unlock(&hs->flip_lock);
@@ -3095,6 +3105,174 @@ static void scan_refuse(struct BackendState *p, const char *what)
 	p->scan_failed_at = now_seconds();
 }
 
+/* How long before the vblank begins a held frame is flipped at the latest:
+ * the nonblocking commit's work is a kernel worker's turn away, and a flip
+ * that reaches the hardware once the vblank has begun waits a refresh.
+ * Measured on i915 with its own GPU's frames and NVIDIA's: 0.25 ms missed
+ * one vblank in ten on schenker, 0.5 none on schenker or aspire, and this is
+ * half that again for a busier machine. */
+#define KMS_HOLD_MARGIN_S 0.00075
+
+/* A step of the loop longer than this is a pause, not a rate: the next
+ * frame flips at once, and the smoothing takes no part of it. */
+#define KMS_HOLD_PAUSE_S 0.1
+
+/* A stamp of the last vblank older than this is extrapolated no further:
+ * the mode's period and the display's clock part by a little each refresh,
+ * and the kernel is asked instead. */
+#define KMS_VBLANK_STALE_S 0.25
+
+/* How much of the longest step of late a figure keeps at each step. */
+#define KMS_HOLD_PEAK_KEEP 0.97
+
+/* `last` and the peak, a sample folded in. The peak is the longest step of
+ * late, let go of a little at each: a step guessed short is a frame a
+ * refresh old shown in place of the newest, where one guessed long costs a
+ * fraction of a step. Under the cap the longer of the last and a mean of
+ * eight showed the old frame at one refresh in four on schenker's Intel GPU,
+ * and this at one in eight, before the cap's own period (scan_skip()); a
+ * peak kept for half a second instead copied so many frames more that
+ * aspire's NVIDIA GPU drew 576 a second where this draws 888. */
+static void hold_fold(double f[2], double sample)
+{
+	f[0] = sample;
+	if (sample > KMS_HOLD_PAUSE_S)
+		return;
+	const double kept = f[1] * KMS_HOLD_PEAK_KEEP;
+	f[1]              = sample > kept ? sample : kept;
+}
+
+/* The figure a prediction takes: the peak, or a pause just taken. */
+static double hold_expect(const double f[2])
+{
+	return f[0] > f[1] ? f[0] : f[1];
+}
+
+/* When the next vblank begins after `now` on the copy path's CRTC, on the
+ * frame clock, or 0 where it cannot be said. The kernel's stamp is the end
+ * of a vblank, when the frame after it begins to scan out, while a flip is
+ * taken at a vblank's start: the blanking is taken off a refresh after the
+ * stamp. The stamp is the last flip's completion, or the kernel's count
+ * where that is stale. */
+static double scan_next_vblank(App *a, double now)
+{
+	struct BackendState *p               = a->backend_state;
+	const struct drm_mode_modeinfo *m    = kms_sel_mode(p, p->scan_sel);
+	const unsigned int mhz               = kms_refresh_mhz(m);
+	if (!mhz || !p->scan_crtc)
+		return 0.0;
+	fnl_mutex_lock(&p->host->flip_lock);
+	double stamp = p->flip_vblank;
+	fnl_mutex_unlock(&p->host->flip_lock);
+	if (stamp <= 0.0 || now - stamp > KMS_VBLANK_STALE_S) {
+		struct drm_crtc_get_sequence q = { .crtc_id = p->scan_crtc };
+		if (drm_ioctl(p->host->card_fd, DRM_IOCTL_CRTC_GET_SEQUENCE, &q) < 0 ||
+			!q.active || q.sequence_ns <= 0)
+			return 0.0;
+		stamp = (double)q.sequence_ns * 1e-9;
+		if (now - stamp > KMS_VBLANK_STALE_S)
+			return 0.0; /* a counter that has stopped, not a refresh */
+	}
+	const double period = 1000.0 / (double)mhz;
+	const double blank =
+		m->clock && m->vtotal > m->vdisplay
+			? (double)(m->vtotal - m->vdisplay) * (double)m->htotal /
+				  ((double)m->clock * 1000.0)
+			: 0.0;
+	double vb = stamp + period - blank;
+	if (vb <= now)
+		vb += period * (double)(1 + (long)((now - vb) / period));
+	return vb;
+}
+
+/* Whether the held frame is still the one to show: nothing has set the mode,
+ * retired the pair or flipped since it was held. */
+static bool hold_live(const struct BackendState *p)
+{
+	return p->scan_held >= 0 && p->scan_front >= 0 &&
+		   p->scan_held != p->scan_front && !p->scan_set_owed &&
+		   !p->scan_failed && p->held_gen == p->scan.gen &&
+		   p->scan.fb[p->scan_held];
+}
+
+static void hold_drop(App *a)
+{
+	a->backend_state->scan_held = -1;
+	a->present_due_at           = 0.0;
+}
+
+static void scan_flip(App *a, int back, uint64_t index);
+
+/* Frame `back`, done, kept in its buffer rather than flipped. Without vsync
+ * on a CRTC whose flips wait for the vblank anyway (flip_async_off), a frame
+ * flipped as soon as it is done is shown at the next vblank, and every frame
+ * done meanwhile finds that flip pending and is dropped: the one shown was
+ * the first done after a vblank, a whole refresh old by the next. Held while
+ * the loop, at the pace its last steps took, comes back for the next buffer
+ * before the vblank's margin: that frame is written over this one where it
+ * can be done in time, and where not this one is flipped then
+ * (kms_scan_begin()). A loop that does not come back in time -- at rest, or
+ * waiting on the cap -- shows it at the margin (kms_present_due()). Nothing
+ * waits: the loop draws on at the rate it would have. DESIGN *Where the flip
+ * cannot tear, the newest frame*. */
+static bool scan_hold(App *a, int back)
+{
+	struct BackendState *p = a->backend_state;
+	if (fnl_atomic_load_bool(&a->vsync) || !p->flip_async_off)
+		return false;
+	const double now  = now_seconds();
+	const double lead = hold_expect(p->hold_lead);
+	const double vb   = scan_next_vblank(a, now);
+	if (vb <= 0.0 || lead <= 0.0 || now + lead + KMS_HOLD_MARGIN_S >= vb)
+		return false;
+	p->scan_held      = back;
+	p->held_gen       = p->scan.gen;
+	p->held_index     = a->presents;
+	a->present_due_at = vb - KMS_HOLD_MARGIN_S;
+	return true;
+}
+
+/* Whether the frame about to be drawn goes without its copy into the
+ * scanout buffer, a frame being held there already: dropped, as one that
+ * finds a flip pending is. Where the next frame, at the pace a frame drawn
+ * so takes, still has the time for its copy before the vblank's margin, this
+ * one would be written over unseen, and the copy is most of a frame's
+ * cost: 3 ms of schenker's 4.5 on its Intel GPU, a bus crossed on NVIDIA's.
+ * Only beside a held frame, which is still flipped in time where the guess
+ * was wrong. */
+static bool scan_skip(App *a, double now, double vb)
+{
+	struct BackendState *p = a->backend_state;
+	double next            = hold_expect(p->hold_skip);
+	const double work      = hold_expect(p->hold_work);
+	/* Under the cap a step is the cap's period once the loop has caught
+	 * up, and shorter while it catches up: the shorter is the one measured
+	 * most, and the longer the one that comes when it matters. */
+	const uint32_t cap = fnl_atomic_load_u32(&a->fps_cap_mhz);
+	if (cap && next < 1000.0 / (double)cap)
+		next = 1000.0 / (double)cap;
+	if (next <= 0.0 || work <= 0.0 ||
+		now + next + work + KMS_HOLD_MARGIN_S >= vb)
+		return false;
+	p->hold_skipped = now;
+	return true;
+}
+
+/* [render] The held frame's margin has come and no frame came to take its
+ * place. */
+static void kms_present_due(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	if (!hold_live(p) || fnl_atomic_load_bool(&a->vsync)) {
+		hold_drop(a);
+		return;
+	}
+	const int slot = p->scan_held;
+	hold_drop(a);
+	scan_flip(a, slot, p->held_index);
+	p->hold_shown = 0.0;
+}
+
 /* Under vsync, a flip this frame waits out, as a FIFO present would. Without
  * it the flip is asynchronous -- the frame goes out at once and tears, as
  * IMMEDIATE does on a window server -- and a frame that still finds the
@@ -3102,7 +3280,8 @@ static void scan_refuse(struct BackendState *p, const char *what)
  * asynchronous flip (EINVAL: none of its own, or amdgpu's for an update
  * that is not "fast", which one between two dumb buffers of one size is)
  * by the atomic commit and the legacy ioctl alike gets the vblank flip until
- * the next mode set, with one line.
+ * the next mode set, with one line, and its frames are then held rather than
+ * flipped as they come, so that the vblank shows the newest (scan_hold()).
  *
  * In two halves: kms_scan_begin() is the buffer the frame goes into, the
  * selection adopted, the pair made and the last flip waited out;
@@ -3174,6 +3353,16 @@ static int kms_scan_begin(App *a)
 			return -1;
 		}
 	}
+	/* The loop's step from the last show to here, whether this frame is
+	 * dropped or not: after a flip, every frame until the vblank is. */
+	{
+		const double t = now_seconds();
+		if (p->hold_shown > 0.0)
+			hold_fold(p->hold_lead, t - p->hold_shown);
+		if (p->hold_skipped > 0.0)
+			hold_fold(p->hold_skip, t - p->hold_skipped);
+		p->hold_shown = p->hold_skipped = 0.0;
+	}
 	const bool vsync = fnl_atomic_load_bool(&a->vsync);
 	if (!flip_wait(a, vsync ? FLIP_WAIT_MS : 0)) {
 		if (vsync) {
@@ -3188,11 +3377,36 @@ static int kms_scan_begin(App *a)
 							  now_seconds() - p->flip_at >=
 								  (double)FLIP_WAIT_MS / 1000.0;
 			fnl_mutex_unlock(&p->host->flip_lock);
-			if (!lost)
+			if (!lost) {
+				/* A frame drawn without its copy: the step scan_skip()
+				 * guesses. */
+				p->hold_skipped = now_seconds();
 				return -1;
+			}
 			flip_give_up(a);
 		}
 	}
+	const double now = now_seconds();
+	if (p->scan_held >= 0) {
+		/* The frame held (scan_hold()) is this buffer: written over where
+		 * this frame, at the pace the last ones were done, makes the vblank
+		 * too, and flipped now where it would not, this one dropped. */
+		if (hold_live(p) && !vsync) {
+			const double vb = scan_next_vblank(a, now);
+			if (vb > 0.0 &&
+				now + hold_expect(p->hold_work) + KMS_HOLD_MARGIN_S >= vb) {
+				const int slot = p->scan_held;
+				hold_drop(a);
+				scan_flip(a, slot, p->held_index);
+				p->hold_skipped = now_seconds();
+				return -1;
+			}
+			if (scan_skip(a, now, vb))
+				return -1;
+		}
+		hold_drop(a);
+	}
+	p->hold_begun = now;
 	return p->scan_front == 0 ? 1 : 0;
 }
 
@@ -3384,7 +3598,6 @@ static void kms_scan_show(App *a, int back)
 	struct BackendHostState *hs       = p->host;
 	if (back < 0 || back > 1 || !p->scan.fb[back])
 		return;
-	const bool vsync                     = fnl_atomic_load_bool(&a->vsync);
 	const struct drm_mode_modeinfo *mode = kms_sel_mode(p, p->scan_sel);
 	const KmsOutput *out                 = kms_out(p, p->scan_sel);
 	if (p->scan_front < 0 || p->scan_set_owed) {
@@ -3471,8 +3684,26 @@ static void kms_scan_show(App *a, int back)
 		p->scan_set_owed  = false;
 		p->flip_async_off    = false;
 		p->flip_async_legacy = false;
+		p->hold_shown        = 0.0;
 		return;
 	}
+	const double now = now_seconds();
+	if (p->hold_begun > 0.0)
+		hold_fold(p->hold_work, now - p->hold_begun);
+	p->hold_begun = 0.0;
+	if (!scan_hold(a, back))
+		scan_flip(a, back, a->presents);
+	p->hold_shown = now_seconds();
+}
+
+/* Frame `index`, in buffer `back`, flipped to: without vsync as it is, where
+ * the CRTC takes that, and at the vblank otherwise. */
+static void scan_flip(App *a, int back, uint64_t index)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	const bool vsync            = fnl_atomic_load_bool(&a->vsync);
+	const KmsOutput *out        = kms_out(p, p->scan_sel);
 	const uint32_t crtc = p->scan_crtc ? p->scan_crtc : out->crtc_id;
 	const bool async    = !vsync && !p->flip_async_off;
 	bool async_now      = async;
@@ -3485,7 +3716,7 @@ static void kms_scan_show(App *a, int back)
 	 * owed, which no later flip could clear. */
 	fnl_mutex_lock(&hs->flip_lock);
 	p->flip_async   = async_now;
-	p->flip_index   = a->presents;
+	p->flip_index   = index;
 	p->flip_pending = true;
 	p->flip_at      = now_seconds();
 	const uint64_t token = p->flip_token = ++hs->flip_token_last;
@@ -3525,7 +3756,8 @@ static void kms_scan_show(App *a, int back)
 			p->flip_async_off = true;
 			fnl_log(FNL_LOG_INFO,
 					"KMS: %s takes no asynchronous flip; without "
-					"vsync a frame that finds one pending is dropped",
+					"vsync the newest frame done before each vblank "
+					"is shown",
 					kms_name(p, p->scan_sel));
 			async_now = false;
 			fnl_mutex_lock(&hs->flip_lock);
@@ -4961,6 +5193,7 @@ static FnlResult kms_window_open(App *a)
 	/* The host's held set: this window's output from here. */
 	outputs_hold(hs, -1, out);
 	p->disp_out = p->surf_sel = p->scan_sel = -1;
+	p->scan_held = -1;
 	mode_adopt(p, sel);
 	cursor_init(p);
 	/* The cursor plane is the library's own, so an image is a buffer like a
@@ -5143,6 +5376,10 @@ static void kms_present_window_renew(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	(void)fnl_atomic_add_u32(&p->scan_resets, 1);
+	/* A frame held for the vblank is not flipped after this: the reset is
+	 * seen at the next frame's buffer, and the held frame's time can come
+	 * before that, onto a CRTC the display path may by then be setting. */
+	hold_drop(a);
 	if (!flip_wait(a, FLIP_DRAIN_MS))
 		fnl_log(FNL_LOG_WARN,
 				"KMS: a flip's event did not come in %d ms; "
@@ -5489,6 +5726,7 @@ const FnlBackendVtbl fnl_backend_kms = {
 	.frame_cancel         = backend_noop,
 	.present_window_renew = kms_present_window_renew,
 	.present_window_hold  = backend_noop,
+	.present_due          = kms_present_due,
 	.frame_wait           = backend_frame_wait_shown,
 	.window_on_screen     = kms_window_on_screen,
 	.pointer_warp         = kms_pointer_warp,

@@ -162,6 +162,16 @@ static void hold_wait(App *a, double seconds, bool for_configure)
 	fnl_mutex_unlock(&a->lock);
 }
 
+/* The frame the backend holds, shown where its time has come
+ * (FnlBackendVtbl::present_due). */
+static void present_due_spend(App *a)
+{
+	if (a->present_due_at > 0.0 && now_seconds() >= a->present_due_at) {
+		a->present_due_at = 0.0;
+		BACKEND(a)->present_due(a);
+	}
+}
+
 /* A frame drawn without vsync waits for the cap's period since the last one
  * (App::fps_cap_mhz), or the loop would present as fast as the GPU lets
  * it. The schedule is kept where the wait ran a little long, so the rate is
@@ -176,6 +186,14 @@ static void frame_cap_wait(App *a)
 	const double period = 1000.0 / (double)mhz;
 	const double due    = a->cap_at + period;
 	double t            = now_seconds();
+	/* Not past a frame the backend holds to show by a time of its own: it
+	 * was held for a loop due back sooner, and a cap lowered since, or a
+	 * step that ran long, sleeps here past that time. */
+	if (t < due && a->present_due_at > 0.0 && a->present_due_at < due) {
+		hold_wait(a, a->present_due_at - t, false);
+		present_due_spend(a);
+		t = now_seconds();
+	}
 	if (t < due) {
 		hold_wait(a, due - t, false);
 		t = now_seconds();
@@ -2097,6 +2115,13 @@ static void rest_wait(App *a)
 		if (left < t)
 			t = left;
 	}
+	/* Nor past a frame the backend holds: no frame after it is coming to
+	 * take its place, and it is shown on waking (present_due_spend()). */
+	if (a->present_due_at > 0.0) {
+		const double left = a->present_due_at - now_seconds();
+		if (left < t)
+			t = left;
+	}
 	if (!a->quit && !a->want_urgent && !missed && t > 0.0) {
 		a->rest_waiting = true;
 		fnl_cond_wait_for(&a->cond, &a->lock, t);
@@ -2185,6 +2210,7 @@ void *render_loop(void *arg)
 		 * now, rather than the next turn waiting a whole period first. A
 		 * loop not at rest reaches this as it did. */
 		draw_time_spend(a);
+		present_due_spend(a);
 
 		/* First look, deliberately narrow: whether there is a frame to draw
 		 * and whether it waits. Everything the frame is *drawn from* is taken

@@ -4075,6 +4075,7 @@ const FnlBackendVtbl fnl_backend_wayland = {
 	.frame_cancel            = surface_frame_cancel,
 	.present_window_renew    = wl_present_window_renew,
 	.present_window_hold     = backend_noop,
+	.present_due             = backend_noop,
 	.frame_wait              = surface_frame_wait,
 	.window_on_screen        = wl_window_on_screen,
 	.pointer_warp         = wl_pointer_warp,

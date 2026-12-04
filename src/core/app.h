@@ -1595,6 +1595,11 @@ struct FnlApp {
 	 * told them apart (frame_present()). Zero where nothing measured it.
 	 * Render thread. */
 	double present_idle;
+	/* When a frame the backend holds back must be shown, in now_seconds()'s
+	 * base, 0 for none (FnlBackendVtbl::present_due): set by the backend from
+	 * its present, spent by the loop, and slept past by none of the loop's
+	 * waits. Render thread. */
+	double present_due_at;
 	/* The frame loop's hold on the queue ahead of the screen
 	 * (FnlBackendVtbl::display_waits, frame.c): how long this turn's wait
 	 * took, which the period estimate counts; how many frames may wait,

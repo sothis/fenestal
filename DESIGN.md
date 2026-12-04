@@ -5933,7 +5933,7 @@ span read as spare time the hold could spend, so the hold always aimed at
 0.75 of the period and the draw work after it pushed the frame past the
 vblank every few seconds -- 58.5 to 59.2 fps with a p99 of 33 ms against the
 display path's 60.0 and 16.8. The backend measures the flip's wait into
-`App::present_idle` (`kms_scan_show()`), the renderer takes the rest as the
+`App::present_idle` (`scan_flip()`), the renderer takes the rest as the
 device's block (`frame.c`), and the sums the controller uses still come to
 the period. On schenker's eDP, NVIDIA drawing and copying onto it: 60.0 fps,
 p99 16.9, the latch 9.9 ms before the frame was shown, against 13.8 before.
@@ -10690,7 +10690,8 @@ the other two are tried in turn:
   (`DRM_MODE_PAGE_FLIP_ASYNC`), out at once and tearing as IMMEDIATE does,
   and a frame that still finds the last flip pending is dropped, as a
   mailbox replaces one (*Vsync off is FIFO on the display path*, below,
-  has the driver's refusal and the fallback). The readback's buffers are
+  has the driver's refusal and the fallback, and *Where the flip cannot
+  tear, the newest frame* what is shown then). The readback's buffers are
   device-scoped and sized for the largest extent yet, for the per-image instance
   buffers' reason. The bridge's extensions are optional for this: it asks for
   the display set and the headless one together, and takes whichever way the
@@ -11320,7 +11321,7 @@ without vsync (`DRM_MODE_PAGE_FLIP_ASYNC`): the frame goes out at once and
 tears, as IMMEDIATE does on a window server, and a frame that finds the
 last flip pending -- the drop -- is the rare case rather than the rule.
 The flag goes on the atomic commit, or on the legacy flip where the card has no
-atomic (`kms_scan_show()`). `drm_mode_page_flip_ioctl()` refuses it
+atomic (`scan_flip()`). `drm_mode_page_flip_ioctl()` refuses it
 with `EINVAL` on a driver without `async_page_flip`, and amdgpu's
 atomic check refuses it for an update that is not fast -- a change of pitch,
 format or rotation, which a flip between two dumb buffers of one size
@@ -11331,6 +11332,86 @@ atomic commit refuses is asked of the legacy ioctl before that
 refused it both ways, `EINVAL` each, and the window flipped at the vblank
 with the one line. Vulkan's display path is untouched: FIFO is what Mesa
 offers.
+
+**Where the flip cannot tear, the newest frame.** Flipped at the vblank,
+each frame as it came, vsync off showed the first frame done after a
+vblank, a period old by the next, and dropped every frame done after it,
+which found the flip pending. i915 is such a CRTC for the copy path on both
+Intel laptops -- "pixel format XR24 / modifier 0x0 does not support async
+flip", its KMS debug says: no asynchronous flip of a linear buffer, which a
+dumb buffer is -- for the frames of its own GPU and NVIDIA's alike. So a
+frame done well before the vblank is now held in the back buffer rather than
+flipped (`scan_hold()`), where the loop is due back before the vblank's
+margin by the steps it has taken lately. The next frame's buffer is the held
+one: written over where that frame too is done before the margin, and
+flipped as it stands where not, the new frame dropped (`kms_scan_begin()`).
+The vblank is the last vblank flip's stamp a refresh on, less the blanking --
+the stamp is the vblank's end and a flip is taken at its start -- or the
+kernel's count (`DRM_IOCTL_CRTC_GET_SEQUENCE`) where that stamp is a quarter
+of a second old. A loop that does not come back in time, at rest or asleep
+on the cap, has the frame flipped at the margin: `FnlBackendVtbl::present_due`
+at `App::present_due_at`, which no wait of the frame loop sleeps past. In
+bursts of pointer motion at the testbed, its scene stopped, every frame
+flipped so was shown, eleven on each of schenker's GPUs.
+
+A frame drawn beside a held one, with time after it for one more, goes
+without its copy into the scanout buffer (`scan_skip()`): copied every
+frame, the copy cut the uncapped rate by half with NVIDIA's frames and by a
+third with Intel's, whose frame with its copy takes 4.5 ms from its buffer to
+its show against 2 for a step without. So two frames a refresh are copied:
+the first after the vblank, held as the fallback, and the newest that makes
+it. One copy a refresh, a step's slack in the fallback's place, kept the
+rates (schenker: 495 fps on Intel, 1207 on NVIDIA) for a millisecond more
+of age and no frame to fall back on; vsync off is asked for its latency, and
+it was not taken. The steps are guessed from the longest of late, kept by 97%
+a step (`hold_fold()`), and under the cap from none shorter than its period.
+There a loop catches up after a long frame, its steps a cap's period and
+then none: the longer of the last and a mean of eight showed the fallback, a
+refresh old, at one refresh in four on schenker's Intel GPU, the peak at one
+in eight, and with the cap's floor at none. A peak kept for half a second
+instead copied so many frames more that aspire's NVIDIA GPU drew 576 a
+second where this draws 884. The margin is 0.75 ms: at 0.25 one vblank in
+ten went by without its flip on schenker, at 0.5 none on schenker or aspire.
+
+From a frame's latch to the screen by `fenestal-dev pace --draw`, the
+median and p95 in ms and the frames drawn a second (2026-12-04, release,
+the copy path; 360 is the default cap):
+
+| | vsync, cap | before | now |
+|---|---|---|---|
+| schenker HD 630 | off, none | 16.5 (17.2), 495 | 6.7 (7.5), 376 |
+| | off, 360 | 15.8 (17.0), 360 | 8.0 (8.6), 358 |
+| schenker GTX 1050 Ti | off, none | 16.9 (17.2), 1211 | 3.8 (4.3), 1103 |
+| | off, 360 | 15.7 (17.1), 360 | 4.4 (5.7), 360 |
+| aspire HD 530 | off, none | 16.4 (17.2), 431 | 7.2 (8.1), 324 |
+| | off, 360 | 15.9 (17.2), 360 | 7.7 (8.6), 285 |
+| aspire GTX 960M | off, none | 16.9 (17.2), 966 | 3.8 (4.6), 884 |
+| | off, 360 | 15.8 (17.1), 360 | 4.5 (5.7), 360 |
+
+Vsync on does not hold: 4.6 and 4.7 ms on the Intel GPUs, 6.0 and 5.9 with
+NVIDIA's frames, as before. The testbed's CPU share and rate under the
+default cap are the same before and after within the runs' spread (15% at
+180 to 211 fps on schenker's Intel GPU, 17% at 360 on its NVIDIA, 16 to 17%
+on aspire's two). The gc tree under the validation layer ran both GPUs of
+both machines clean, uncapped and under the cap, and so did the asan tree
+with NVIDIA's driver kept loaded, as the harness keeps it; the tsan tree
+ran Intel's, and cannot run NVIDIA's (*NVIDIA's own driver is checked by
+ASan and not by TSan*). Ten changes of vsync on each of schenker's GPUs are
+clean.
+
+Intel's own GPU still shows a frame sooner with vsync on, on the display
+path, than with it off: 4.6 ms against 6.7, the difference its copy into the
+linear buffer. A buffer that tears there is a tiled one, which the GPU would
+make and the backend import, the other way round from the dumb buffers
+(`TODO.md`).
+
+**An asynchronous flip's stamp is its submit.** amdgpu's completion event
+for an asynchronous flip carries the stamp of the vblank before it, which
+put the frames it showed before their latch: elitebook's uncapped median
+read -7.4 ms. The flip takes effect as it is made, and its submit now
+stands for the moment (`flip_complete()`): 0.3 ms from latch to shown, at
+3636 fps. A vblank flip's stamp is the vblank's, which the hold counts the
+next from.
 
 **The live key on the same machine.** The thinkpad booted from
 the generic live key, since retired for the hosts' own sticks -- Arch,

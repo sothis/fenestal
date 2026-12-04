@@ -6,6 +6,18 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **KMS shows the newest frame with vsync off where the flip cannot tear.**
+  i915 takes no tearing flip of the copy path's buffers, so with vsync off
+  each frame was flipped at the vblank as it came, and the one shown was
+  the first done after the vblank before: a refresh old. The newest frame
+  done in time is now held for the vblank, the frames drawn meanwhile
+  taking its place, as a mailbox does. From a frame's latch to the screen
+  on an HD 630 under the default cap: 15.8 ms to 8.0, and with NVIDIA's
+  frames copied onto it 15.7 to 4.4. Uncapped, 16.5 to 6.7 and 16.9 to 3.8,
+  at a lower rate (495 to 376 fps, 1211 to 1103): two frames a refresh
+  are copied into the scanout buffer rather than one. A tearing flip's
+  frame is now reported shown (`fnl_frame_shown()`) when it is flipped,
+  no longer at the vblank before it.
 - **KMS shows a frame a refresh sooner where a GPU drives the display.**
   The display path kept one frame queued ahead of the screen; each frame
   is now held until the one before it is shown, as on X11, by the

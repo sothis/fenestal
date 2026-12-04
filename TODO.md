@@ -132,6 +132,15 @@ ledger, `tools/drive/status.c`); none of these is among them.
   against `x11-vulkan-bare` and `wayland-vulkan-bare`, three runs each, for
   the latency rows; and the direct copy on nouveau (`round --driver`), NVK
   importing i915's buffer, its scanout grabbed.
+- **KMS vsync off on Intel's own GPU, a tiled scanout**: the copy path's
+  newest frame is 6.7 ms from its latch to the screen on schenker's HD 630,
+  where the display path with vsync on is 4.6 -- the difference its copy
+  into the linear dumb buffer, of which i915 takes no tearing flip (DESIGN
+  *Where the flip cannot tear, the newest frame*). An X-tiled buffer made
+  by the GPU (`VK_EXT_image_drm_format_modifier`), exported, and added by
+  the backend with its modifier (`ADDFB2`) would take the asynchronous
+  flip and the copy's place. Owed: whether i915 there takes it, and the
+  age it gives.
 - **NVK before Turing**: a caller's image after an idle (schenker's GTX
   1050 Ti on nouveau).
 - **A bare Xorg**: a window manager killed and started again under a live

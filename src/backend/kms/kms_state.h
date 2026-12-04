@@ -512,7 +512,7 @@ struct BackendState {
 	 * gives a completion that never comes up once it is older than a vsync
 	 * wait), and the token the flip was submitted with.
 	 * All under BackendHostState::flip_lock: the event's user_data is the
-	 * token (kms_scan_show()), taken fresh from the host's counter at each
+	 * token (scan_flip()), taken fresh from the host's counter at each
 	 * submit, so whichever thread reads the completion clears the right
 	 * window's flag -- and a completion given up on (flip_give_up()) names
 	 * a token no window holds any more, and is dropped, never taken for the
@@ -534,6 +534,26 @@ struct BackendState {
 	 * ioctl is asked for it instead, which kernels before atomic async flips
 	 * take; until the next mode set, as flip_async_off. */
 	bool         flip_async_legacy;
+	/* [render] Without vsync where the flip waits for the vblank anyway
+	 * (flip_async_off), a frame done well before the vblank is held in the
+	 * back buffer rather than flipped, so that the one flipped is the newest
+	 * that makes the vblank (scan_hold()). `scan_held` is the buffer it is
+	 * in, -1 for none, of the pair `held_gen`, and `held_index` its frame.
+	 * The loop's steps, each the last and the peak ([0] and [1], hold_fold()):
+	 * `hold_lead` from a show to the next frame's buffer, `hold_work` from
+	 * that to its show, and `hold_skip` from a frame's buffer not given --
+	 * a frame drawn without its copy (scan_skip()) -- to the next one's;
+	 * `hold_shown`, `hold_begun` and `hold_skipped` when the last of each
+	 * began, 0 where the next is not measured. */
+	int          scan_held;
+	uint32_t     held_gen;
+	uint64_t     held_index;
+	double       hold_lead[2], hold_work[2], hold_skip[2];
+	double       hold_shown, hold_begun, hold_skipped;
+	/* The kernel's stamp of the last vblank a flip completed at, on the
+	 * frame clock; under BackendHostState::flip_lock, as flip_complete()
+	 * writes it on whichever thread reads the event. */
+	double       flip_vblank;
 };
 
 /* The refresh in millihertz, from the timings rather than the rounded

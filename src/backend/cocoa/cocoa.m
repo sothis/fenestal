@@ -2697,6 +2697,7 @@ const FnlBackendVtbl fnl_backend_cocoa = {
 	.frame_cancel       = backend_noop,
 	.present_window_renew = backend_noop,
 	.present_window_hold  = backend_noop,
+	.present_due          = backend_noop,
 	.frame_wait         = backend_frame_wait_shown,
 	.window_on_screen   = cocoa_window_on_screen,
 	.pointer_warp         = cocoa_pointer_warp,
