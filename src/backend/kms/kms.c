@@ -4616,6 +4616,51 @@ static bool gives_console_back(const App *a)
 		   fnl_atomic_load_u32(&a->host->window_count) == 1;
 }
 
+/* [render, crtc_lock held] A frame of the backend's own on `crtc` at mode
+ * `m`, selection `sel`'s: the pair kept or made at its size, the last frame
+ * read back (scan_fill()), and set, atomically where the card has it. The
+ * slot set, or -1 with a line saying why. */
+static int scan_take_at(App *a, uint32_t connector, uint32_t crtc,
+						const struct drm_mode_modeinfo *m, int sel)
+{
+	struct BackendState *p = a->backend_state;
+	scan_retire(p, m, false);
+	const uint32_t fourcc = scan_fourcc(a);
+	if (!p->scan.map[0] && (!scan_make(p, &p->scan, m, 0, fourcc) ||
+							!scan_make(p, &p->scan, m, 1, fourcc))) {
+		scan_free(p, &p->scan);
+		fnl_log(FNL_LOG_WARN, "KMS: no buffer to take %s back with at %dx%d "
+							  "(%s)",
+				kms_name(p, sel), m->hdisplay, m->vdisplay, strerror(errno));
+		return -1;
+	}
+	const int back = p->scan_front == 0 ? 1 : 0;
+	scan_fill(p, back, m, a);
+	bool took = false;
+	if (p->host->atomic)
+		took = kms_atomic_set(p->host->atomic, connector, crtc, m,
+							  p->scan.fb[back], KMS_COMMIT_WAIT);
+	if (!took) {
+		struct drm_mode_crtc set = {
+			.set_connectors_ptr = kms_ptr((void *)&connector),
+			.count_connectors   = 1,
+			.crtc_id            = crtc,
+			.fb_id              = p->scan.fb[back],
+			.mode_valid         = 1,
+			.mode               = *m,
+		};
+		took = drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_SETCRTC, &set) == 0;
+	}
+	if (!took) {
+		fnl_log(FNL_LOG_WARN,
+				"KMS: %s could not be taken back from the driver at %dx%d "
+				"(%s)",
+				kms_name(p, sel), m->hdisplay, m->vdisplay, strerror(errno));
+		return -1;
+	}
+	return back;
+}
+
 /* [render, or main at teardown] The output taken back before the driver's
  * swapchain on it goes
  * (VkBridge::scanout_take): a frame of the backend's own -- the last one
@@ -4623,11 +4668,11 @@ static bool gives_console_back(const App *a)
  * set and at the mode it set, so that the swapchain's framebuffers are on
  * no plane when the driver removes them (scan_free() says what removing a
  * shown one costs). The mode is read off the CRTC rather than taken from
- * the selection: only a mode equal to the one set makes the set a plane
- * update and not a mode set, and the driver's pick of the selection's size
- * may differ from the backend's in its timings. The copy path's next frame
- * finds the pair at its size and sets its own mode from it
- * (scan_set_owed). */
+ * the selection, unless the selection shown next is another mode (below):
+ * only a mode equal to the one set makes the set a plane update and not a
+ * mode set, and the driver's pick of the selection's size may differ from
+ * the backend's in its timings. The copy path's next frame finds the pair
+ * at its size and sets its own mode from it (scan_set_owed). */
 void kms_scanout_take(App *a)
 {
 	struct BackendState *p = a->backend_state;
@@ -4663,38 +4708,29 @@ void kms_scanout_take(App *a)
 		fnl_mutex_unlock(&p->host->crtc_lock);
 		return;
 	}
-	scan_retire(p, &on.mode, false);
-	const uint32_t fourcc = scan_fourcc(a);
-	if (!p->scan.map[0] && (!scan_make(p, &p->scan, &on.mode, 0, fourcc) ||
-							!scan_make(p, &p->scan, &on.mode, 1, fourcc))) {
-		scan_free(p, &p->scan);
-		fnl_log(FNL_LOG_WARN, "KMS: no buffer to take %s back with (%s)",
-				kms_name(p, sel), strerror(errno));
-		fnl_mutex_unlock(&p->host->crtc_lock);
-		return;
+	/* The mode it is taken back at: the CRTC's, unless the selection shown
+	 * next is another mode of this output. Mesa's display WSI page-flips
+	 * onto a connector it has lit and sets a mode only where the flip is
+	 * refused, and amdgpu takes a smaller framebuffer's flip: the new mode
+	 * was never set, and the frame sat unscaled in the old one's top left
+	 * (elitebook: 1920x1080 on its 1920x1200 panel, the bottom rows dark),
+	 * where the copy path's own mode set showed it scaled -- the picture
+	 * moved at every vsync toggle -- and the cursor lagged behind the mouse
+	 * there until the next surface (cursor_mover()). Set here, the driver's
+	 * flips land on it. Where the new mode is refused, the CRTC's. */
+	const int next   = kms_sel_to_show(p);
+	const bool other = KMS_SEL_OUT(next) == KMS_SEL_OUT(sel) &&
+					   !mode_same(kms_sel_mode(p, next), &on.mode);
+	int back         = -1, taken = sel;
+	if (other) {
+		back = scan_take_at(a, connector, on.crtc_id, kms_sel_mode(p, next),
+							next);
+		if (back >= 0)
+			taken = next;
 	}
-	const int back = p->scan_front == 0 ? 1 : 0;
-	scan_fill(p, back, &on.mode, a);
-	bool took = false;
-	if (p->host->atomic)
-		took = kms_atomic_set(p->host->atomic, connector, on.crtc_id,
-							  &on.mode, p->scan.fb[back], KMS_COMMIT_WAIT);
-	if (!took) {
-		struct drm_mode_crtc set = {
-			.set_connectors_ptr = kms_ptr((void *)&connector),
-			.count_connectors   = 1,
-			.crtc_id            = on.crtc_id,
-			.fb_id              = p->scan.fb[back],
-			.mode_valid         = 1,
-			.mode               = on.mode,
-		};
-		took = drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_SETCRTC, &set) == 0;
-	}
-	if (!took) {
-		fnl_log(FNL_LOG_WARN,
-				"KMS: %s could not be taken back from the "
-				"driver (%s)",
-				kms_name(p, sel), strerror(errno));
+	if (back < 0)
+		back = scan_take_at(a, connector, on.crtc_id, &on.mode, sel);
+	if (back < 0) {
 		fnl_mutex_unlock(&p->host->crtc_lock);
 		return;
 	}
@@ -4705,7 +4741,7 @@ void kms_scanout_take(App *a)
 	p->scan_crtc     = on.crtc_id;
 	p->scan_front    = back;
 	p->scan_prev     = -1;
-	p->scan_sel      = sel;
+	p->scan_sel      = taken;
 	p->scan_set_owed = true;
 }
 

@@ -10926,7 +10926,17 @@ that CRTC -- only a mode equal to the one set makes the set a plane update and
 not a mode set, and the driver's pick of the selection's size may differ from
 the backend's in its timings. Taken so, the connector stays bound to its CRTC,
 which is the state Mesa's next swapchain handles (`kms_output_off()` says what
-an unbound one does). At the last window's exit, where the open found a
+an unbound one does). Where the selection shown next is another mode of the
+same output, the take sets that mode instead, and falls back to the CRTC's
+where it is refused: Mesa page-flips onto a connector it has lit and sets a
+mode only where the flip is refused, and amdgpu takes a smaller
+framebuffer's flip. On elitebook (2026-12-05, read off
+`/sys/kernel/debug/dri/1/state`) a switch to 1920x1080 with vsync on left
+the CRTC at 1920x1200 with a 1920x1080 plane in its top left, unscaled,
+where the copy path's own mode set showed the frame scaled, so the picture
+moved at every vsync toggle. With the mode set by the take, the CRTC's mode
+is the selection's at every step on both paths, a change of refresh alone
+(60 to 40 Hz) included. At the last window's exit, where the open found a
 framebuffer and a mode on that CRTC, the console is set back in that frame's
 place (`crtc_restorable()`, *Opening a window*), ahead of the driver's removal,
 and asked for again at the window's close, which finds it done unless the driver

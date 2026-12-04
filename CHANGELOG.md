@@ -6,6 +6,12 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **KMS sets the mode it is switched to with vsync on.** Mesa's display
+  path page-flips onto an output it has lit, and amdgpu takes a smaller
+  frame's flip, so a switch to another mode of the same output left the
+  old mode on the CRTC with the frame in its top left, unscaled, and the
+  picture moved at every vsync toggle. The backend now sets the new mode
+  as it takes the output back from the old swapchain.
 - **KMS's cursor no longer falls behind the mouse.** Its moves are sent
   from a thread of their own, newest place first, where the input thread
   sent one for every report: where the driver made each wait for a vblank
