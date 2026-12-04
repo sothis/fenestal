@@ -95,7 +95,7 @@ struct VkHost {
 	 * fault site in the derivation fires for the first window alone, so the
 	 * second takes the lesser of the two (create_device()). */
 	bool             dual_src_blend, present_fence, present_wait;
-	bool             present_timing, google_timing, dmabuf;
+	bool             present_timing, google_timing, dmabuf, host_scan;
 	/* The physical device's extension names, asked once for every window
 	 * (device_has_extension()). */
 	VkExtensionProperties *dev_exts;
@@ -128,6 +128,10 @@ _Static_assert(GPU_NAME_MAX >= VK_MAX_PHYSICAL_DEVICE_NAME_SIZE,
 /* RendererState::scan_slot of a frame that went by the readback: not one
  * of the backend's slots, nor -1, a frame the direct copy dropped. */
 #define SCAN_READ_BACK (-2)
+
+/* The backend's scanout buffers a device may import, at most: KMS's pair
+ * and its third (KMS_SCAN_BUFS, which surface_kms.c holds this to). */
+#define SCAN_SLOTS 3
 /* Swapchains waiting for the reaper. A new one is retired every few frames
  * at most and destroyed in a third of that, so more than two waiting is a
  * reaper that has stopped; past this many they are destroyed in line. */
@@ -386,10 +390,15 @@ struct RendererState {
 
 	VkRenderPass          render_pass;
 	VkPipelineCache       pipeline_cache;
-	/* What the cache file held when create_pipeline_cache() read it, so a
-	 * run that compiled nothing new writes nothing back. The window's: two
-	 * windows read the one file, and each compares its own blob against what
-	 * it read (pipeline.c). */
+	/* The device's pipelines as create_device_objects() asks for them,
+	 * built together once every one is asked for (build_pipelines()); null
+	 * outside that. */
+	struct PipelineBatch *pipes;
+	/* What the cache file held when create_pipeline_cache() read it: its
+	 * size, so a run that compiled nothing new writes nothing back, and its
+	 * hash, so a file nobody wrote since is not merged in again. The
+	 * window's: two windows read the one file, and each compares against
+	 * what it read (pipeline.c). */
 	size_t                cache_loaded_size;
 	uint64_t              cache_loaded_hash;
 	VkCommandPool         cmd_pool;
@@ -545,10 +554,17 @@ struct RendererState {
 	bool                  dmabuf;
 	PFN_vkGetMemoryFdPropertiesKHR get_fd_props;
 	uint64_t              card_node;
+	/* A software rasteriser's alike, by VK_EXT_external_memory_host: a
+	 * mapping of each buffer imported as host memory, its pointer and size
+	 * whole multiples of `host_align`, the device's
+	 * minImportedHostPointerAlignment. */
+	bool                  host_scan;
+	PFN_vkGetMemoryHostPointerPropertiesEXT get_host_props;
+	VkDeviceSize          host_align;
 	/* The copy path written by the device, on the swapchain in force:
 	 * decided at its making (scan_direct, where the frame's bytes are the
 	 * scanout's), and given up on for the device at the first import that
-	 * fails (scan_refused). `scan_buf` and `scan_mem` are the two scanout
+	 * fails (scan_refused). `scan_buf` and `scan_mem` are the scanout
 	 * buffers imported, keyed by the pair they are of (scan_gen); `scan_cmd`
 	 * the per-slot copy into one, recorded each frame since the buffer
 	 * changes from frame to frame and the image's own command buffer is
@@ -558,9 +574,13 @@ struct RendererState {
 	 * too. Render thread. */
 	bool                  scan_direct, scan_refused, scan_snap;
 	int                   scan_slot;
-	VkBuffer              scan_buf[2];
-	VkDeviceMemory        scan_mem[2];
-	uint32_t              scan_gen[2];
+	VkBuffer              scan_buf[SCAN_SLOTS];
+	VkDeviceMemory        scan_mem[SCAN_SLOTS];
+	/* The mapping each was imported from where it was by host_scan, the
+	 * bridge's own and `scan_map_size` long, unmapped after the import. */
+	void                 *scan_map[SCAN_SLOTS];
+	size_t                scan_map_size[SCAN_SLOTS];
+	uint32_t              scan_gen[SCAN_SLOTS];
 	VkCommandBuffer       scan_cmd[MAX_FRAMES_IN_FLIGHT];
 	/* VK_EXT/KHR_swapchain_maintenance1's present fences, where the device
 	 * has the feature: every present names a slot's fence, which the

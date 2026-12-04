@@ -411,40 +411,23 @@ FnlResult create_text_pipeline(App *a)
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
 		.setLayoutCount = 1, .pSetLayouts = &VK(a)->text_set_layout,
 		.pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
-	/* The two modules are this function's, so the layout is not built through
-	 * VK_TRY: every child of a device must be destroyed before it, and a
-	 * module leaked here is one destroy_device_objects() cannot reach. */
 	/* Made aside and taken on success, as every handle is: a refused
 	 * create's out parameter may be anything, and the teardown destroys
-	 * what it finds. */
+	 * what it finds. The modules are the batch's, which destroys them. */
 	VkPipelineLayout tl = VK_NULL_HANDLE;
-	FnlResult rc = VKR(vkCreatePipelineLayout(VK(a)->device, &lci, NULL, &tl));
-	if (rc >= 0)
-		VK(a)->text_layout = tl;
-	if (rc >= 0) {
-		const VkVertexInputAttributeDescription va[3] = {
-			{ 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
-			  offsetof(GlyphInstance, rect) },
-			{ 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
-			  offsetof(GlyphInstance, uv) },
-			{ 2, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
-			  offsetof(GlyphInstance, color) },
-		};
-		VK(a)->text_pipeline =
-			make_overlay_pipeline(a, VK(a)->render_pass, vert, frag,
-								  VK(a)->text_layout,
-								  sizeof(GlyphInstance), va, 3,
-								  VK(a)->dual_src_blend ? OVERLAY_BLEND_DUAL_SRC
-													: OVERLAY_BLEND_ALPHA);
-	}
-
-	vkDestroyShaderModule(VK(a)->device, vert, NULL);
-	vkDestroyShaderModule(VK(a)->device, frag, NULL);
-
-	if (rc < 0)
-		return rc;
-	if (VK(a)->text_pipeline == VK_NULL_HANDLE)
-		return fnl_fail(FNL_ERR_SYSTEM, "the glyph pipeline did not build");
+	VK_TRY(vkCreatePipelineLayout(VK(a)->device, &lci, NULL, &tl));
+	VK(a)->text_layout = tl;
+	const VkVertexInputAttributeDescription va[3] = {
+		{ 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GlyphInstance, rect) },
+		{ 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GlyphInstance, uv) },
+		{ 2, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+		  offsetof(GlyphInstance, color) },
+	};
+	make_overlay_pipeline(a, &VK(a)->text_pipeline, "glyph", VK(a)->render_pass,
+						  vert, frag, VK(a)->text_layout,
+						  sizeof(GlyphInstance), va, 3,
+						  VK(a)->dual_src_blend ? OVERLAY_BLEND_DUAL_SRC
+												: OVERLAY_BLEND_ALPHA);
 	return FNL_OK;
 }
 

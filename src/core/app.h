@@ -3413,6 +3413,11 @@ bool deco_icon_fits(const App *a, int w);
  * clock. Any thread; kept only while the caller counts. api_state.c. */
 void app_frame_shown(App *a, uint64_t index, double mono, bool vblank);
 void app_frame_take_back(App *a); /* app.c */
+/* [render] The frame the backend holds, shown where its time has come
+ * (FnlBackendVtbl::present_due, App::present_due_at): from the frame loop's
+ * waits, and from a renderer's wait for a frame that may run past it.
+ * frame.c. */
+void app_present_due(App *a);
 /* The same for a swapchain that numbers its presents and says when a
  * number was shown -- DXGI's present count and frame statistics, which
  * tell only the last shown, and Vulkan's present ids with

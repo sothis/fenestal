@@ -53,12 +53,32 @@ struct KmsAtomic;
 struct KmsAtomic *kms_atomic_enable(int fd);
 void              kms_atomic_disable(struct KmsAtomic *at);
 
+/* How kms_atomic_set() and kms_atomic_crtc_off() commit.
+ *
+ * Without KMS_COMMIT_WAIT the call returns once the commit is queued, and
+ * the screen changes at the vblank. The kernel's state is the new one at
+ * once, so the framebuffers it replaces may be removed straight after: they
+ * are kept until the vblank, and are on no plane as far as a removal is
+ * concerned. It is for a commit nothing of this program's follows on the
+ * CRTC -- the console given back at close -- and one still pending there
+ * makes it wait after all.
+ *
+ * KMS_COMMIT_NO_CURSOR takes the CRTC's cursor plane off in the same
+ * commit, where the CRTC has one (kms_atomic_cursor_at()): taken off by a
+ * commit of its own just before, it left the CRTC busy until the vblank,
+ * and the commit after it a vblank behind. */
+enum {
+	KMS_COMMIT_WAIT      = 1u << 0,
+	KMS_COMMIT_NO_CURSOR = 1u << 1,
+};
+
 /* `mode` on `crtc` and its primary plane, showing `fb`, `connector` bound to
  * the CRTC: one commit. The mode travels as a property blob of its own,
  * freed once the commit has issued. False where the kernel refused it, as a
- * legacy set would have. */
+ * legacy set would have. `how` is KMS_COMMIT_*. */
 bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
-					const struct drm_mode_modeinfo *mode, uint32_t fb);
+					const struct drm_mode_modeinfo *mode, uint32_t fb,
+					unsigned how);
 
 /* `fb` onto the CRTC's active primary plane by a page flip, `stamp` the
  * event's user_data. `async` asks it to tear rather than wait the vblank; a
@@ -79,8 +99,8 @@ bool kms_atomic_unbind(struct KmsAtomic *at, uint32_t crtc,
 
 /* A CRTC switched off with its primary plane emptied and its connectors left
  * as they are: the console's where it will not come back, and a CRTC the open
- * found lit but the window never reached. */
-bool kms_atomic_crtc_off(struct KmsAtomic *at, uint32_t crtc);
+ * found lit but the window never reached. `how` as kms_atomic_set()'s. */
+bool kms_atomic_crtc_off(struct KmsAtomic *at, uint32_t crtc, unsigned how);
 
 /* The cursor plane over `crtc`: whether it has one, the glyph `fb` put on it
  * with its top-left at (x, y) in pixels, and it emptied. False where the CRTC

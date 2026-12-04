@@ -6,6 +6,32 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **KMS on FreeBSD and the Raspberry Pi 4 draws its frames into the
+  scanout.** A software rasteriser now writes the copy path's buffers
+  through a mapping of each (`VK_EXT_external_memory_host`), where it read
+  each frame back and the CPU copied it again; V3D, which wants room past
+  a buffer's end to import it, now gets it. On fpbox's lavapipe, vsync
+  off: 75 fps at a median of 22.3 ms from latch to screen, to 104 at
+  16.4. On the Pi 4: 36 fps at 39.5 ms, to 117 at 15.9. vc4 takes the
+  tearing flip and shows it at the vblank, which is now noticed and held
+  for as a vblank flip is.
+- **KMS's hold keeps a third buffer.** Where the flip cannot tear, a
+  frame done while the last flip is pending is held for the vblank after
+  it rather than dropped; a GPU slower than a refresh now has a new frame
+  at nearly every vblank (lavapipe: 257 vblanks of 360 before).
+- **KMS on FreeBSD hears of monitors and input devices from devd** as they
+  come and go, where it looked every two seconds; without devd it still
+  does.
+- **The exit and the open are shorter.** Vulkan's pipelines are built
+  side by side (fpbox's open 238 to 196 ms warm, a cold one on a GTX
+  1050 Ti 310 to 171); the pipeline cache is written only where it grew
+  (Mesa's Intel driver reorders the same cache each run, and it was
+  written at every exit); KMS's copy path makes its readback buffers only
+  when a frame reads back (the Pi's open 167 to 134 ms); and the console
+  is given back first at KMS's close, with the pointer, without waiting
+  for the vblank, the input devices closed beside the card. KMS's exit on
+  an HD 630 went from 78 ms to 45 with vsync off, and on fpbox from 61
+  to 44.
 - **KMS shows the newest frame with vsync off where the flip cannot tear.**
   i915 takes no tearing flip of the copy path's buffers, so with vsync off
   each frame was flipped at the vblank as it came, and the one shown was

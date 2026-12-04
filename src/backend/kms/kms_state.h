@@ -90,12 +90,14 @@ typedef struct {
 	unsigned     max_lum;
 } KmsOutput;
 
-/* A pair of dumb buffers of one mode's size: the copy path's scanout and the
+/* The dumb buffers of one mode's size, two and a third where the hold wants
+ * one (scan_third()), still called a pair: the copy path's scanout, and the
  * backend's own frame on an output a driver let go (kms_scanout_take()).
- * Shown one while the other is written. */
+ * Shown one while another is written. */
+#define KMS_SCAN_BUFS 3
 typedef struct {
-	uint32_t      handle[2], fb[2];
-	unsigned char *map[2];
+	uint32_t      handle[KMS_SCAN_BUFS], fb[KMS_SCAN_BUFS];
+	unsigned char *map[KMS_SCAN_BUFS];
 	size_t        size;
 	uint32_t      pitch;
 	/* DRM's fourcc of every buffer of the pair: XRGB8888, or XRGB2101010
@@ -220,9 +222,15 @@ struct BackendHostState {
 	/* /dev/input's watch where the system has inotify; -1 where it has
 	 * none, and the inputs are then rescanned on rescan_due. */
 	int          inotify_fd;
+	/* devd's socket, where the system has no inotify (FreeBSD): its
+	 * notices of nodes made and of DRM's hotplugs say when to look again
+	 * (devd_read()). -1 where devd would not answer, or has gone. */
+	int          devd_fd;
 	/* The next rescan of outputs and inputs, on now_seconds()'s clock:
 	 * FreeBSD has no netlink uevent and no inotify, so a monitor or a
-	 * keyboard that comes or goes is found by looking again. */
+	 * keyboard that comes or goes is found by looking again -- every
+	 * KMS_RESCAN_S without devd, and with it once after a node is made.
+	 * 0 for none owed. */
 	double       rescan_due;
 	/* The connectors' state as the last full rescan found it, hashed
 	 * without a probe (connectors_sig()): a rescan that finds it the same
@@ -319,7 +327,7 @@ struct BackendHostState {
 	KmsInput     inputs[KMS_MAX_INPUTS];
 	int          input_count;
 	/* The next of them to close at the host's close, shared by the threads
-	 * that close them side by side (inputs_close()): the kernel's release of
+	 * that close them side by side (inputs_close_begin()): the release of
 	 * a device is a probe of its own, and they were 44 to 48 ms in series
 	 * for this laptop's twelve. */
 	FnlAtomicU32 close_next;
@@ -404,6 +412,9 @@ struct BackendState {
 	uint32_t     glyph_handle[KMS_GLYPH_COUNT];
 	uint32_t     glyph_fb[KMS_GLYPH_COUNT];
 	KmsGlyph     glyph_shown;
+	/* The console's restore took the pointer off with it at the window's
+	 * close (crtcs_restore()): nothing shows or hides one after. */
+	bool         cursor_dropped;
 	/* KMS_GLYPH_IMAGE's: the App::cursor_image_gen its buffer was made
 	 * from, and the one whose buffer could not be made (not asked again);
 	 * its hot spot inside the plane, which a crop moves; and whether the
@@ -464,14 +475,14 @@ struct BackendState {
 	int          mv_x, mv_y;
 	FnlAtomicBool mv_failed;
 
-	/* [render] The copy path's two scanout buffers
+	/* [render] The copy path's scanout buffers
 	 * (RendererState::present_copy): made at the first frame, shown one
-	 * while the other is written, and swapped by a page flip. `scan_front`
-	 * is -1 while neither is on the plane, `scan_set_owed` says the next
-	 * frame sets the mode whichever is, and `scan_sel` is the selection they
-	 * are the size of, -1 before the first. `scan_old` is the pair of the
-	 * size before, held until the new one is on the plane: no framebuffer is
-	 * removed while a plane shows it (scan_free()). */
+	 * while another is written, and swapped by a page flip. `scan_set_owed`
+	 * says the next frame sets the mode whichever is on the plane, and
+	 * `scan_sel` is the selection they are the size of, -1 before the
+	 * first. `scan_old` is the pair of the size before, held until the new
+	 * one is on the plane: no framebuffer is removed while a plane shows it
+	 * (scan_free()). */
 	int          scan_sel;
 	uint32_t     scan_resets_seen;
 	/* [render] The CRTC the copy path's mode was last set on, 0 before the
@@ -487,7 +498,10 @@ struct BackendState {
 	 * the backend's frame on its plane (kms_output_off(), DPMS). Freed once
 	 * nothing shows them, and at close (scan_release()). */
 	KmsScan      scan_parked[KMS_PARKED];
-	int          scan_front;
+	/* `scan_front` is the buffer last set or flipped to, -1 for none, and
+	 * `scan_prev` the one that flip took the place of, on the plane until it
+	 * completes, -1 where none is. */
+	int          scan_front, scan_prev;
 	bool         scan_set_owed, flip_pending, scan_failed;
 	/* The console was given back already, ahead of the swapchain
 	 * (kms_scanout_take()). */
@@ -527,9 +541,14 @@ struct BackendState {
 	 * links it, kms_window_close() unlinks it before the state is freed). */
 	struct BackendState *flip_next;
 	App                 *flip_app;
-	/* The driver refused an asynchronous flip (EINVAL): vblank flips until
-	 * the next mode set, which asks again. */
+	/* The driver refused an asynchronous flip (EINVAL), or takes it and shows
+	 * it at the vblank all the same (flip_async_late): vblank flips until the
+	 * next mode set, which asks again. */
 	bool         flip_async_off;
+	/* Asynchronous flips in a row whose completion came later than a
+	 * tearing flip's does, under BackendHostState::flip_lock as
+	 * flip_complete() counts them. */
+	uint32_t     flip_async_late;
 	/* The atomic commit refused an asynchronous flip (EINVAL) and the legacy
 	 * ioctl is asked for it instead, which kernels before atomic async flips
 	 * take; until the next mode set, as flip_async_off. */
@@ -547,13 +566,20 @@ struct BackendState {
 	 * began, 0 where the next is not measured. */
 	int          scan_held;
 	uint32_t     held_gen;
+	/* The pair whose third buffer could not be made (scan_third()), 0 for
+	 * none. */
+	uint32_t     scan_third_refused;
 	uint64_t     held_index;
 	double       hold_lead[2], hold_work[2], hold_skip[2];
 	double       hold_shown, hold_begun, hold_skipped;
 	/* The kernel's stamp of the last vblank a flip completed at, on the
 	 * frame clock; under BackendHostState::flip_lock, as flip_complete()
-	 * writes it on whichever thread reads the event. */
+	 * writes it on whichever thread reads the event. `vb_est` is the end of
+	 * a vblank as the stamps have it, the earliest of them carried forward
+	 * by whole refreshes, and `vb_seen` the last stamp folded into it
+	 * (scan_next_vblank()). Render thread. */
 	double       flip_vblank;
+	double       vb_est, vb_seen;
 };
 
 /* The refresh in millihertz, from the timings rather than the rounded
@@ -646,10 +672,12 @@ bool kms_display_hdr(App *a, unsigned *max_lum);
 
 /* The copy path's frame written by the device into the scanout buffer it is
  * shown from, in place of a readback the CPU copies there
- * (FnlBackendVtbl::present_pixels): the buffer's pair and its layout. */
+ * (FnlBackendVtbl::present_pixels): the buffer's pair and its layout --
+ * `size` the buffer's bytes, which an import takes whole, and `frame` the
+ * frame's rows of them, which a copy writes. */
 typedef struct {
 	uint32_t gen, pitch;
-	size_t   size;
+	size_t   size, frame;
 	int      w, h;
 } KmsScanTarget;
 
@@ -659,10 +687,14 @@ typedef struct {
  * frame is to be dropped, as present_pixels() drops one, and -2 where the
  * pair is not XRGB8888, which a frame of BGRA8 is copied into unchanged and
  * no other is. kms_scan_dmabuf() is a slot's buffer as a dma-buf, the
- * caller's to close, or -1; kms_scan_direct_show() flips it once the device
- * has written it. */
-int  kms_scan_direct(App *a, KmsScanTarget *t);
-int  kms_scan_dmabuf(App *a, int slot);
-void kms_scan_direct_show(App *a, int slot);
+ * caller's to close, or -1, and kms_scan_map() a mapping of it of the
+ * caller's own, KmsScanTarget::size long and the caller's to unmap, or NULL:
+ * either keeps the buffer while the caller holds it, after the backend has
+ * let it go. kms_scan_direct_show() flips the slot once the device has
+ * written it. */
+int   kms_scan_direct(App *a, KmsScanTarget *t);
+int   kms_scan_dmabuf(App *a, int slot);
+void *kms_scan_map(App *a, int slot);
+void  kms_scan_direct_show(App *a, int slot);
 
 #endif /* FNL_KMS_STATE_H */

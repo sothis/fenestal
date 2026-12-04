@@ -259,53 +259,33 @@ FnlResult create_scene_objects(App *a)
 	/* The fetch, and the filter twice: for the pass that writes its own
 	 * image, and for the window's, where it runs when the scene is already
 	 * the size it lands at. None of them blends. */
-	VK(a)->blit_pipeline = make_overlay_pipeline(a, VK(a)->render_pass, vert,
-												 blit, VK(a)->blit_layout, 0,
-												 NULL, 0, OVERLAY_BLEND_NONE);
-	VK(a)->mlaa_pipeline = make_overlay_pipeline(a, VK(a)->post_pass, vert,
-												 mlaa, VK(a)->blit_layout, 0,
-												 NULL, 0, OVERLAY_BLEND_NONE);
-	VK(a)->mlaa_win_pipeline = make_overlay_pipeline(
-		a, VK(a)->render_pass, vert, mlaa, VK(a)->blit_layout, 0, NULL, 0,
-							  OVERLAY_BLEND_NONE);
+	make_overlay_pipeline(a, &VK(a)->blit_pipeline, "fetch", VK(a)->render_pass,
+						  vert, blit, VK(a)->blit_layout, 0, NULL, 0,
+						  OVERLAY_BLEND_NONE);
+	make_overlay_pipeline(a, &VK(a)->mlaa_pipeline, "MLAA", VK(a)->post_pass,
+						  vert, mlaa, VK(a)->blit_layout, 0, NULL, 0,
+						  OVERLAY_BLEND_NONE);
+	make_overlay_pipeline(a, &VK(a)->mlaa_win_pipeline, "window's MLAA",
+						  VK(a)->render_pass, vert, mlaa, VK(a)->blit_layout, 0,
+						  NULL, 0, OVERLAY_BLEND_NONE);
 	/* The resolve, against the filter's pass with a second attachment: it
 	 * writes every pixel of its colour and its depth and reads four images,
 	 * so it needs neither a clear nor a depth attachment. */
-	VK(a)->taau_pipeline = make_post_pipeline(a, VK(a)->taau_pass, vert, taau,
-											  VK(a)->taau_layout, 2);
+	make_post_pipeline(a, &VK(a)->taau_pipeline, "TAAU", VK(a)->taau_pass,
+					   vert, taau, VK(a)->taau_layout, 2);
 	/* The cover: the fetch's shaders once more, blended by a constant, for
 	 * the frame read back before a move over the first frames after it
 	 * (vk_overlay_cover()). */
-	VK(a)->cover_pipeline = make_overlay_pipeline(
-		a, VK(a)->render_pass, vert, blit, VK(a)->blit_layout, 0, NULL, 0,
-							  OVERLAY_BLEND_CONSTANT);
+	make_overlay_pipeline(a, &VK(a)->cover_pipeline, "cover",
+						  VK(a)->render_pass, vert, blit, VK(a)->blit_layout, 0,
+						  NULL, 0, OVERLAY_BLEND_CONSTANT);
 	/* Under HDR, the pass that takes the window's linear image into the PQ
 	 * swapchain: the fetch's triangle and one sampler, with BT.2020's
 	 * matrix and ST 2084 constants of the shader. */
 	if (VK(a)->hdr)
-		VK(a)->encode_pipeline = make_overlay_pipeline(
-			a, VK(a)->encode_pass, vert, enc, VK(a)->blit_layout, 0, NULL, 0,
-			OVERLAY_BLEND_NONE);
-
-	vkDestroyShaderModule(VK(a)->device, vert, NULL);
-	vkDestroyShaderModule(VK(a)->device, blit, NULL);
-	vkDestroyShaderModule(VK(a)->device, mlaa, NULL);
-	vkDestroyShaderModule(VK(a)->device, taau, NULL);
-	vkDestroyShaderModule(VK(a)->device, enc, NULL);
-
-	/* make_shader() and make_overlay_pipeline() report failure as
-	 * VK_NULL_HANDLE, so these are tested: the frame gates on the *image*
-	 * and would bind a null pipeline. */
-	if (VK(a)->blit_pipeline == VK_NULL_HANDLE ||
-		VK(a)->mlaa_pipeline == VK_NULL_HANDLE ||
-		VK(a)->mlaa_win_pipeline == VK_NULL_HANDLE ||
-		VK(a)->cover_pipeline == VK_NULL_HANDLE ||
-		VK(a)->taau_pipeline == VK_NULL_HANDLE ||
-		(VK(a)->hdr && VK(a)->encode_pipeline == VK_NULL_HANDLE))
-		return fnl_fail(
-			FNL_ERR_SYSTEM,
-			"the scene's fetch, filter and resolve pipelines did not "
-			"build");
+		make_overlay_pipeline(a, &VK(a)->encode_pipeline, "PQ encode",
+							  VK(a)->encode_pass, vert, enc, VK(a)->blit_layout,
+							  0, NULL, 0, OVERLAY_BLEND_NONE);
 	return FNL_OK;
 }
 

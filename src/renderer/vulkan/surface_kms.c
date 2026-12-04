@@ -27,12 +27,16 @@
 #include "backend/kms/kms_state.h"
 
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #ifdef __linux__
 #include <sys/sysmacros.h>
 #endif
 #include <unistd.h>
+
+_Static_assert(SCAN_SLOTS == KMS_SCAN_BUFS,
+			   "the renderer imports each of the backend's scanout buffers");
 
 /* Two ways onto the output, and none required, since either will do: the
  * display itself, through the three below -- direct mode is what acquiring
@@ -767,12 +771,143 @@ static bool scan_same_card(App *a)
 	return card == VK(a)->card_node;
 }
 
+/* One imported scanout buffer let go, with the mapping it was imported from
+ * (VkBridge::scan_free). */
+static void scan_free(App *a, int slot)
+{
+	if (VK(a)->scan_buf[slot] != VK_NULL_HANDLE)
+		vkDestroyBuffer(VK(a)->device, VK(a)->scan_buf[slot], NULL);
+	if (VK(a)->scan_mem[slot] != VK_NULL_HANDLE)
+		vkFreeMemory(VK(a)->device, VK(a)->scan_mem[slot], NULL);
+	if (VK(a)->scan_map[slot])
+		munmap(VK(a)->scan_map[slot], VK(a)->scan_map_size[slot]);
+	VK(a)->scan_buf[slot]      = VK_NULL_HANDLE;
+	VK(a)->scan_mem[slot]      = VK_NULL_HANDLE;
+	VK(a)->scan_map[slot]      = NULL;
+	VK(a)->scan_map_size[slot] = 0;
+	VK(a)->scan_gen[slot]      = 0;
+}
+
+/* The first of the memory types `bits` names. */
+static uint32_t scan_memory_type(uint32_t bits)
+{
+	uint32_t index = 0;
+	while (bits && !(bits >> index & 1u))
+		index++;
+	return index;
+}
+
+/* Slot `slot`'s buffer as a dma-buf, imported to back a buffer whose needs
+ * are `mr`; VK_NULL_HANDLE, said, where it cannot be. Dedicated: NVIDIA's
+ * driver (580) refuses another card's buffer otherwise,
+ * VK_ERROR_OUT_OF_DEVICE_MEMORY, and Vulkan 1.1, which the import rests on,
+ * has every driver take one. */
+static VkDeviceMemory scan_dmabuf_memory(App *a, int slot,
+										 const KmsScanTarget *t, VkBuffer buf,
+										 const VkMemoryRequirements *mr)
+{
+	const int fd = kms_scan_dmabuf(a, slot);
+	if (fd < 0) {
+		scan_say("the scanout buffer cannot be had as a dma-buf");
+		return VK_NULL_HANDLE;
+	}
+	const VkExternalMemoryHandleTypeFlagBits type =
+		VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+	VkMemoryFdPropertiesKHR fp = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
+	};
+	if (VK(a)->get_fd_props(VK(a)->device, type, fd, &fp) == VK_SUCCESS) {
+		const uint32_t bits = mr->memoryTypeBits & fp.memoryTypeBits;
+		const VkMemoryDedicatedAllocateInfo ded = {
+			.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+			.buffer = buf,
+		};
+		const VkImportMemoryFdInfoKHR imp = {
+			.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+			.pNext = &ded,
+			.handleType = type,
+			.fd = fd,
+		};
+		const VkMemoryAllocateInfo mai = {
+			.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+			.pNext = &imp,
+			.allocationSize = (VkDeviceSize)t->size,
+			.memoryTypeIndex = scan_memory_type(bits),
+		};
+		/* `fd` is the device's from an allocation that succeeds. */
+		VkDeviceMemory mem = VK_NULL_HANDLE;
+		if (bits && mr->size <= (VkDeviceSize)t->size &&
+			vkAllocateMemory(VK(a)->device, &mai, NULL, &mem) == VK_SUCCESS)
+			return mem;
+	}
+	close(fd);
+	scan_say("the device will not import the scanout buffer");
+	return VK_NULL_HANDLE;
+}
+
+/* Slot `slot`'s buffer as a mapping of the bridge's own, imported as host
+ * memory to back a buffer whose needs are `mr`, in whole pages of the
+ * device's (RendererState::host_align): the mapping is kept in the slot,
+ * since the import is only its pages, and keeps the buffer after the backend
+ * lets it go. VK_NULL_HANDLE, said, where it cannot be. Not dedicated: the
+ * specification has no such allocation of a host pointer. */
+static VkDeviceMemory scan_host_memory(App *a, int slot,
+									   const KmsScanTarget *t,
+									   const VkMemoryRequirements *mr)
+{
+	const VkDeviceSize align = VK(a)->host_align;
+	const VkDeviceSize size  = (VkDeviceSize)t->size / align * align;
+	void *map                = kms_scan_map(a, slot);
+	if (!map) {
+		scan_say("the scanout buffer cannot be mapped");
+		return VK_NULL_HANDLE;
+	}
+	const VkExternalMemoryHandleTypeFlagBits type =
+		VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+	VkMemoryHostPointerPropertiesEXT hp = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
+	};
+	if ((uintptr_t)map % align == 0 && size >= mr->size &&
+		VK(a)->get_host_props(VK(a)->device, type, map, &hp) == VK_SUCCESS) {
+		const uint32_t bits = mr->memoryTypeBits & hp.memoryTypeBits;
+		const VkImportMemoryHostPointerInfoEXT imp = {
+			.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+			.handleType = type,
+			.pHostPointer = map,
+		};
+		const VkMemoryAllocateInfo mai = {
+			.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+			.pNext = &imp,
+			.allocationSize = size,
+			.memoryTypeIndex = scan_memory_type(bits),
+		};
+		VkDeviceMemory mem = VK_NULL_HANDLE;
+		if (bits &&
+			vkAllocateMemory(VK(a)->device, &mai, NULL, &mem) == VK_SUCCESS) {
+			VK(a)->scan_map[slot]      = map;
+			VK(a)->scan_map_size[slot] = t->size;
+			return mem;
+		}
+	}
+	munmap(map, t->size);
+	scan_say("the device will not import the scanout buffer");
+	return VK_NULL_HANDLE;
+}
+
 /* Slot `slot`'s buffer of the backend's pair `t` as the memory of a buffer
- * of the device's, in that slot's place. The import of the pair before is
- * let go first, once the device has finished every frame: one whose
- * present failed was never waited for, and may still be copying into it. */
+ * of the device's, in that slot's place: a dma-buf of it, or for a software
+ * rasteriser a mapping (RendererState::host_scan). The buffer is the frame's
+ * rows, the memory the whole of the backend's buffer, which has room past
+ * them for a device that asks more than a buffer's bytes (scan_make()). The
+ * import of the pair before is let go first, once the device has finished
+ * every frame: one whose present failed was never waited for, and may still
+ * be copying into it. */
 static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 {
+	if (FNL_FAULT("kms-scan-refused")) {
+		scan_say("the scanout buffer's import was refused");
+		return false;
+	}
 	if (t->pitch % 4u != 0) {
 		scan_say("the scanout's pitch is no whole number of pixels");
 		return false;
@@ -780,85 +915,52 @@ static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 	if (VK(a)->scan_buf[slot] != VK_NULL_HANDLE) {
 		if (vk_frames_idle(a) != VK_SUCCESS)
 			return false;
-		vk_scan_free(a, slot);
+		scan_free(a, slot);
 	}
-	const bool first = VK(a)->scan_buf[0] == VK_NULL_HANDLE &&
-					   VK(a)->scan_buf[1] == VK_NULL_HANDLE;
-	const int fd = kms_scan_dmabuf(a, slot);
-	if (fd < 0) {
-		scan_say("the scanout buffer cannot be had as a dma-buf");
-		return false;
-	}
-	const VkExternalMemoryHandleTypeFlagBits type =
-		VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-	VkMemoryFdPropertiesKHR fp = {
-		.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
-	};
+	bool first = true;
+	for (int i = 0; i < SCAN_SLOTS; i++)
+		first = first && VK(a)->scan_buf[i] == VK_NULL_HANDLE;
+	const bool host  = VK(a)->host_scan;
 	const VkExternalMemoryBufferCreateInfo eb = {
 		.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-		.handleTypes = (VkExternalMemoryHandleTypeFlags)type,
+		.handleTypes =
+			host ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT
+				 : VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
 	};
 	const VkBufferCreateInfo bci = {
 		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
 		.pNext = &eb,
-		.size = (VkDeviceSize)t->size,
+		.size = (VkDeviceSize)t->frame,
 		.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
 	};
 	VkBuffer buf = VK_NULL_HANDLE;
-	if (VK(a)->get_fd_props(VK(a)->device, type, fd, &fp) != VK_SUCCESS ||
-		vkCreateBuffer(VK(a)->device, &bci, NULL, &buf) != VK_SUCCESS) {
-		close(fd);
+	if (vkCreateBuffer(VK(a)->device, &bci, NULL, &buf) != VK_SUCCESS) {
 		scan_say("the device will not import the scanout buffer");
 		return false;
 	}
 	VkMemoryRequirements mr;
 	vkGetBufferMemoryRequirements(VK(a)->device, buf, &mr);
-	const uint32_t bits = mr.memoryTypeBits & fp.memoryTypeBits;
-	uint32_t index      = 0;
-	while (bits && !(bits >> index & 1u))
-		index++;
-	/* Ownership of `fd` passes to the device only with an allocation that
-	 * succeeds. Dedicated: NVIDIA's driver (580) refuses another card's
-	 * buffer otherwise, VK_ERROR_OUT_OF_DEVICE_MEMORY, and Vulkan 1.1, which
-	 * the import rests on, has every driver take one. */
-	const VkMemoryDedicatedAllocateInfo ded = {
-		.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
-		.buffer = buf,
-	};
-	const VkImportMemoryFdInfoKHR imp = {
-		.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
-		.pNext = &ded,
-		.handleType = type,
-		.fd = fd,
-	};
-	const VkMemoryAllocateInfo mai = {
-		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-		.pNext = &imp,
-		.allocationSize = (VkDeviceSize)t->size,
-		.memoryTypeIndex = index,
-	};
-	VkDeviceMemory mem = VK_NULL_HANDLE;
-	if (!bits || mr.size > (VkDeviceSize)t->size ||
-		vkAllocateMemory(VK(a)->device, &mai, NULL, &mem) != VK_SUCCESS) {
-		close(fd);
+	const VkDeviceMemory mem = host ? scan_host_memory(a, slot, t, &mr)
+									: scan_dmabuf_memory(a, slot, t, buf, &mr);
+	if (mem == VK_NULL_HANDLE) {
 		vkDestroyBuffer(VK(a)->device, buf, NULL);
-		scan_say("the device will not import the scanout buffer");
-		return false;
-	}
-	if (vkBindBufferMemory(VK(a)->device, buf, mem, 0) != VK_SUCCESS) {
-		vkDestroyBuffer(VK(a)->device, buf, NULL);
-		vkFreeMemory(VK(a)->device, mem, NULL);
-		scan_say("the device will not bind the scanout buffer");
 		return false;
 	}
 	VK(a)->scan_buf[slot] = buf;
 	VK(a)->scan_mem[slot] = mem;
+	if (vkBindBufferMemory(VK(a)->device, buf, mem, 0) != VK_SUCCESS) {
+		scan_free(a, slot);
+		scan_say("the device will not bind the scanout buffer");
+		return false;
+	}
 	VK(a)->scan_gen[slot] = t->gen;
 	if (first)
-		fnl_log(FNL_LOG_INFO, "KMS: the GPU copies each frame into the "
+		fnl_log(FNL_LOG_INFO, "KMS: the %s copies each frame into the "
 				"scanout buffer itself%s",
-				scan_same_card(a) ? "" : ", from another card");
+				host ? "rasteriser" : "GPU",
+				host ? ", through a mapping of it"
+				: scan_same_card(a) ? "" : ", from another card");
 	return true;
 }
 
@@ -911,4 +1013,5 @@ const VkBridge vk_bridge_kms = {
 	.path_stale          = path_stale,
 	.scan_target         = scan_target,
 	.scan_show           = scan_show,
+	.scan_free           = scan_free,
 };

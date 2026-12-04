@@ -117,9 +117,11 @@ ledger, `tools/drive/status.c`); none of these is among them.
   another output's change (`outputs_rescan()` keeps `away_owed_app`) -- one
   output forced off, the window asked for it, the other changed, the first
   forced on, and the window must land there with the move in the log.
-- **KMS elsewhere**: on fpbox the rescan probes no connector every two
-  seconds (a hotplug still seen within one rescan), opens no rejected input
-  node again, and a busy or away output spins no core; the CRTC list read once
+- **KMS elsewhere**: on fpbox, devd stopped under a live window
+  (`service devd stop`), its one line and the deadline back, the rescan
+  every two seconds probing no connector (a hotplug still seen within one
+  rescan), opening no rejected input node again, and a busy or away output
+  spinning no core; the CRTC list read once
   a card (`strace`); a start with a ranking measured on the copy path opens on
   the GPU that owns the output (`#copy` lines, schenker's eDP); a testbed
   killed mid-round sends no key (schenker's VT watched).
@@ -141,6 +143,12 @@ ledger, `tools/drive/status.c`); none of these is among them.
   the backend with its modifier (`ADDFB2`) would take the asynchronous
   flip and the copy's place. Owed: whether i915 there takes it, and the
   age it gives.
+- **The rounds over KMS's third buffer, devd and the shorter exit**: the
+  pace and open instruments ran clean on schenker's and aspire's two GPUs,
+  fpbox and the Pi in the gc tree under the validation layer, and but for
+  fpbox under asan and tsan (2026-12-04, `bare-run`); `kms-vulkan-bare` in each checker there, and
+  its sizes, moves and pointer checks with the console given back first at
+  close, has not been run.
 - **NVK before Turing**: a caller's image after an idle (schenker's GTX
   1050 Ti on nouveau).
 - **A bare Xorg**: a window manager killed and started again under a live
@@ -229,6 +237,10 @@ Tools optional feature), so the checks that name it wait on that.
   smooth parts already delivered): the testbed's `EV scroll` echo against a
   hi-res and a notched wheel, on GNOME and weston -- whole notches in, whole
   notches out.
+- **A monitor plugged and unplugged on fpbox**: drm-kmod's
+  `system=DRM subsystem=CONNECTOR type=HOTPLUG` through devd, read at once
+  (`devd_read()`), where only a node's notice has been seen (a uinput
+  keyboard, typed into the window 0.3 s after it was made).
 - **A non-ASCII output name** in the titlebar, which wants a monitor or an
   EDID that names itself so.
 

@@ -49,6 +49,9 @@
 #include <sys/inotify.h>
 #include <sys/socket.h>
 #include <linux/netlink.h>
+#else
+#include <sys/socket.h>
+#include <sys/un.h>
 #endif
 
 #include <drm/drm.h>
@@ -93,6 +96,18 @@ static const char *const CONNECTOR_NAMES[] = {
  * refusal that is real costs one attempt a second rather than a blank
  * window for the window's life. */
 #define KMS_SCAN_RETRY_S 1.0
+
+/* What the copy path's scanout buffers have past the frame, at the least
+ * (scan_make()): a page, which is more than any device importing one has
+ * been seen to ask for beyond its bytes. */
+#define KMS_SCAN_SPARE 4096u
+
+/* An asynchronous flip completed this much after it was made waited for a
+ * vblank, and this many in a row say the CRTC shows each so (scan_flip()):
+ * a tearing flip completes as it is made, and a vblank flip made at random
+ * comes this close to its vblank one time in thirty. */
+#define KMS_ASYNC_LATE_S 0.0005
+#define KMS_ASYNC_LATE_FLIPS 16u
 
 /* A frame the copy path did not flip -- an output refused, busy or gone --
  * waits about a refresh before the next: the flip is that path's only
@@ -638,10 +653,31 @@ static bool crtc_restorable(const struct BackendState *p, uint32_t crtc)
  * framebuffers go, which are then on no plane (scan_free()); the kernel's
  * own restore at the last close then finds it done. The CRTC the window is
  * on is turned off instead where the open found it dark, or where the
- * console will not come back on it, and that restore lights it. */
-static void crtcs_restore(struct BackendState *p)
+ * console will not come back on it, and that restore lights it.
+ *
+ * The commits take the window's pointer off with them (KMS_COMMIT_*), and a
+ * pointer taken so is said gone (cursor_dropped): taken off by a commit of
+ * its own, at the focus's move, it was a vblank more of the exit on the
+ * display path, whose cursor commits wait, and on the copy path it left the
+ * CRTC busy and the restore a vblank behind it. At the window's close
+ * (`wait` false) the commits also return before their vblank: nothing of
+ * this program's follows them on the CRTCs, and the inputs and the card are
+ * let go meanwhile (kms_host_close()). Waited for, and behind the pointer's
+ * commit, the restore was 33 ms of schenker's exit and 31 of fpbox's. The
+ * display path's waits: the driver's last flip is still pending as its
+ * swapchain goes (kms_scanout_take()), and a commit that did not wait would
+ * be refused for it and wait all the same (console_back()). */
+static void crtcs_restore(struct BackendState *p, bool wait)
 {
 	struct BackendHostState *hs = p->host;
+	const unsigned how =
+		(wait ? KMS_COMMIT_WAIT : 0u) | KMS_COMMIT_NO_CURSOR;
+	/* The CRTC whose cursor plane shows the window's pointer, until a commit
+	 * below takes it; 0 where none does. */
+	uint32_t ptr = p->glyph_shown != KMS_GLYPH_NONE &&
+						   p->glyph_shown != KMS_GLYPH_UNSET
+					   ? p->cursor_on
+					   : 0;
 	uint32_t lit =
 		p->scan_sel >= 0
 			? connector_live_crtc(hs->card_fd, kms_out(p, p->scan_sel))
@@ -669,11 +705,13 @@ static void crtcs_restore(struct BackendState *p)
 			 * legacy set. */
 			const bool ok = shown
 				? kms_atomic_set(hs->atomic, s->connector_id, s->crtc_id,
-								 &s->mode, s->fb_id)
-				: kms_atomic_crtc_off(hs->atomic, s->crtc_id);
+								 &s->mode, s->fb_id, how)
+				: kms_atomic_crtc_off(hs->atomic, s->crtc_id, how);
 			if (ok) {
 				if (s->crtc_id == lit)
 					lit = 0;
+				if (s->crtc_id == ptr && kms_atomic_cursor_at(hs->atomic, ptr))
+					ptr = 0;
 				continue;
 			}
 		}
@@ -697,10 +735,17 @@ static void crtcs_restore(struct BackendState *p)
 			lit = 0;
 	}
 	if (lit) {
-		if (hs->atomic && kms_atomic_crtc_off(hs->atomic, lit))
-			return;
-		struct drm_mode_crtc off = { .crtc_id = lit };
-		drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_SETCRTC, &off);
+		if (hs->atomic && kms_atomic_crtc_off(hs->atomic, lit, how)) {
+			if (lit == ptr && kms_atomic_cursor_at(hs->atomic, ptr))
+				ptr = 0;
+		} else {
+			struct drm_mode_crtc off = { .crtc_id = lit };
+			drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_SETCRTC, &off);
+		}
+	}
+	if (!ptr) {
+		p->glyph_shown    = KMS_GLYPH_NONE;
+		p->cursor_dropped = true;
 	}
 }
 
@@ -1407,6 +1452,8 @@ static void cursor_shown(struct BackendState *p, KmsGlyph g, uint32_t crtc,
 static void cursor_show(App *a, KmsGlyph g)
 {
 	struct BackendState *p = a->backend_state;
+	if (p->cursor_dropped)
+		return;
 	/* One seat, one pointer: only the window the pointer is over shows one,
 	 * and the pump now rechecks every window (its output may come back) rather
 	 * than the one fnl_pump() was handed -- so a recheck for a window that is
@@ -2429,7 +2476,8 @@ static void input_add(App *a, const char *node)
 }
 
 /* Close one of the host's devices, then the next not yet taken, until there
- * are none: one thread of inputs_close()'s few. */
+ * are none: one of the threads inputs_close_begin() starts, or the
+ * caller's own share. */
 static void *input_closer(void *arg)
 {
 	struct BackendHostState *hs = arg;
@@ -2441,27 +2489,36 @@ static void *input_closer(void *arg)
 	}
 }
 
-/* Every device closed, by up to INPUT_CLOSERS threads and this one. The
- * kernel's release path is a probe of the device it lets go (a mouse's and a
- * touchpad's are 4 to 8 ms each on schenker), so a dozen of them one after
- * another was most of a window's exit; side by side it is a few of them a
- * thread. The pump has gone by the time this runs -- it is the thread closing
- * them -- so no wait on them is left behind. A thread that will not start
- * leaves the rest to this one. */
+/* Every device closed, by up to INPUT_CLOSERS threads begun here and the
+ * caller's own, which lets the card go meanwhile and then ends it
+ * (inputs_close_end()). The kernel's release path is a probe of the device
+ * it lets go (a mouse's and a touchpad's are 4 to 8 ms each on schenker, a
+ * grabbed keyboard's 13 to 15), so a dozen of them one after another was
+ * most of a window's exit; side by side it is a few of them a thread, beside
+ * the card's last close, which is the kernel's own restore of the console
+ * and a vblank. The pump has gone by the time this runs -- it is the thread
+ * closing them -- so no wait on them is left behind. A thread that will not
+ * start leaves the rest to the caller's. */
 #define INPUT_CLOSERS 3
-static void inputs_close(struct BackendHostState *hs)
-{
+typedef struct {
 	FnlThread th[INPUT_CLOSERS];
-	bool started[INPUT_CLOSERS] = { false };
+	bool      started[INPUT_CLOSERS];
+} InputClosers;
+
+static void inputs_close_begin(struct BackendHostState *hs, InputClosers *c)
+{
 	fnl_atomic_store_u32(&hs->close_next, 0);
-	if (hs->input_count > 1) {
-		for (int i = 0; i < INPUT_CLOSERS; i++)
-			started[i] = fnl_thread_start(&th[i], input_closer, hs);
-	}
-	input_closer(hs); /* this thread's share, and all of it alone if none */
 	for (int i = 0; i < INPUT_CLOSERS; i++)
-		if (started[i])
-			fnl_thread_join(th[i]);
+		c->started[i] = i < hs->input_count &&
+						fnl_thread_start(&c->th[i], input_closer, hs);
+}
+
+static void inputs_close_end(struct BackendHostState *hs, InputClosers *c)
+{
+	input_closer(hs); /* the caller's share, and all of it alone if none */
+	for (int i = 0; i < INPUT_CLOSERS; i++)
+		if (c->started[i])
+			fnl_thread_join(c->th[i]);
 	hs->input_count = 0;
 }
 
@@ -2726,14 +2783,20 @@ static uint32_t scan_fourcc(App *a)
 
 /* A buffer of mode `m`'s size into slot `i` of `s`, in `fourcc`. The 8-bit
  * one goes by the legacy add, which every driver takes; the 10-bit one needs
- * the fourcc, so it goes by ADDFB2. */
+ * the fourcc, so it goes by ADDFB2. Made at least KMS_SCAN_SPARE longer than
+ * the frame, in whole rows below it that the framebuffer leaves out: a
+ * device that imports the buffer to write its frames there
+ * (kms_scan_direct()) may ask for more memory than the frame's bytes -- V3D
+ * asks 256 past a buffer's end -- and one that imports a mapping of it
+ * takes whole pages. */
 static bool scan_make(struct BackendState *p, KmsScan *s,
 					  const struct drm_mode_modeinfo *m, int i,
 					  uint32_t fourcc)
 {
+	const uint32_t row = (uint32_t)m->hdisplay * 4u;
 	struct drm_mode_create_dumb cd = {
 		.width  = m->hdisplay,
-		.height = m->vdisplay,
+		.height = m->vdisplay + (KMS_SCAN_SPARE + row - 1u) / row,
 		.bpp    = 32,
 	};
 	if (drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd) < 0)
@@ -2758,7 +2821,7 @@ static bool scan_make(struct BackendState *p, KmsScan *s,
 	if (fourcc == DRM_FORMAT_XRGB2101010) {
 		struct drm_mode_fb_cmd2 fb = {
 			.width        = cd.width,
-			.height       = cd.height,
+			.height       = m->vdisplay,
 			.pixel_format = fourcc,
 			.handles      = { cd.handle },
 			.pitches      = { cd.pitch },
@@ -2770,7 +2833,7 @@ static bool scan_make(struct BackendState *p, KmsScan *s,
 	}
 	struct drm_mode_fb_cmd fb = {
 		.width  = cd.width,
-		.height = cd.height,
+		.height = m->vdisplay,
 		.pitch  = cd.pitch,
 		.bpp    = 32,
 		.depth  = 24,
@@ -2782,6 +2845,24 @@ static bool scan_make(struct BackendState *p, KmsScan *s,
 	return true;
 }
 
+/* Whether `fb` is one of the pair's framebuffers, and whether the pair has
+ * any buffer at all. */
+static bool scan_has_fb(const KmsScan *s, uint32_t fb)
+{
+	for (int i = 0; i < KMS_SCAN_BUFS; i++)
+		if (fb && s->fb[i] == fb)
+			return true;
+	return false;
+}
+
+static bool scan_empty(const KmsScan *s)
+{
+	for (int i = 0; i < KMS_SCAN_BUFS; i++)
+		if (s->fb[i] || s->map[i])
+			return false;
+	return true;
+}
+
 /* Only of a pair no plane shows. The kernel removes a framebuffer that is
  * shown by disabling its plane, and where the driver refuses a CRTC with
  * no primary plane -- amdgpu -- by disabling the CRTC, which there fails
@@ -2789,20 +2870,26 @@ static bool scan_make(struct BackendState *p, KmsScan *s,
  * window server*). So a pair goes once another is set in its place
  * (scan_retire()), or its CRTC is given back or turned off
  * (kms_window_close()). */
+static void scan_free_buf(struct BackendState *p, KmsScan *s, int i)
+{
+	if (s->fb[i]) {
+		uint32_t fb = s->fb[i];
+		drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_RMFB, &fb);
+	}
+	if (s->map[i])
+		munmap(s->map[i], s->size);
+	if (s->handle[i]) {
+		struct drm_mode_destroy_dumb dd = { .handle = s->handle[i] };
+		drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
+	}
+	s->fb[i] = s->handle[i] = 0;
+	s->map[i]               = NULL;
+}
+
 static void scan_free(struct BackendState *p, KmsScan *s)
 {
-	for (int i = 0; i < 2; i++) {
-		if (s->fb[i]) {
-			uint32_t fb = s->fb[i];
-			drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_RMFB, &fb);
-		}
-		if (s->map[i])
-			munmap(s->map[i], s->size);
-		if (s->handle[i]) {
-			struct drm_mode_destroy_dumb dd = { .handle = s->handle[i] };
-			drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dd);
-		}
-	}
+	for (int i = 0; i < KMS_SCAN_BUFS; i++)
+		scan_free_buf(p, s, i);
 	memset(s, 0, sizeof *s);
 }
 
@@ -2812,14 +2899,14 @@ static void scan_free(struct BackendState *p, KmsScan *s)
 static uint32_t scan_shown_on(const struct BackendState *p, const KmsScan *s)
 {
 	struct BackendHostState *hs = p->host;
-	if (!s->fb[0] && !s->fb[1])
+	if (scan_empty(s))
 		return 0;
 	const uint32_t *crtcs = hs->crtc_ids;
 	const uint32_t n      = hs->crtc_count;
 	for (uint32_t i = 0; i < n; i++) {
 		struct drm_mode_crtc c = { .crtc_id = crtcs[i] };
 		if (drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_GETCRTC, &c) == 0 &&
-			c.fb_id && (c.fb_id == s->fb[0] || c.fb_id == s->fb[1]))
+			scan_has_fb(s, c.fb_id))
 			return crtcs[i];
 	}
 	return 0;
@@ -2832,7 +2919,7 @@ static void scan_parked_tidy(struct BackendState *p, bool off)
 {
 	for (int i = 0; i < KMS_PARKED; i++) {
 		KmsScan *s = &p->scan_parked[i];
-		if (!s->fb[0] && !s->fb[1] && !s->map[0] && !s->map[1])
+		if (scan_empty(s))
 			continue;
 		const uint32_t crtc = scan_shown_on(p, s);
 		if (crtc && !off)
@@ -2840,7 +2927,8 @@ static void scan_parked_tidy(struct BackendState *p, bool off)
 		if (crtc) {
 			bool darkened = false;
 			if (p->host->atomic)
-				darkened = kms_atomic_crtc_off(p->host->atomic, crtc);
+				darkened = kms_atomic_crtc_off(p->host->atomic, crtc,
+											   KMS_COMMIT_WAIT);
 			if (!darkened) {
 				struct drm_mode_crtc dark = { .crtc_id = crtc };
 				drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_SETCRTC, &dark);
@@ -2860,8 +2948,7 @@ static void scan_release(struct BackendState *p, KmsScan *s)
 	if (scan_shown_on(p, s)) {
 		for (int i = 0; i < KMS_PARKED; i++) {
 			KmsScan *slot = &p->scan_parked[i];
-			if (!slot->fb[0] && !slot->fb[1] && !slot->map[0] &&
-				!slot->map[1]) {
+			if (scan_empty(slot)) {
 				*slot = *s;
 				memset(s, 0, sizeof *s);
 				return;
@@ -2893,6 +2980,7 @@ static void scan_retire(struct BackendState *p,
 		memset(&p->scan, 0, sizeof p->scan);
 	}
 	p->scan_front = -1;
+	p->scan_prev  = -1;
 }
 
 /* A page-flip completion, given to the window whose flip it is: the event's
@@ -2926,6 +3014,12 @@ static void flip_complete(App *a, const struct drm_event_vblank *v)
 			q->flip_vblank = mono;
 		else if (q->flip_at > shown)
 			shown = q->flip_at;
+		/* One completed well after it was made waited for the vblank
+		 * after all (scan_flip()). */
+		if (q->flip_async)
+			q->flip_async_late = mono > q->flip_at + KMS_ASYNC_LATE_S
+									 ? q->flip_async_late + 1
+									 : 0;
 		app_frame_shown(q->flip_app, q->flip_index, shown, !q->flip_async);
 		break;
 	}
@@ -3117,10 +3211,22 @@ static void scan_refuse(struct BackendState *p, const char *what)
  * frame flips at once, and the smoothing takes no part of it. */
 #define KMS_HOLD_PAUSE_S 0.1
 
+/* A held frame behind a flip still pending whose vblank cannot be said, or
+ * has come with its completion still to be read: looked at again this soon,
+ * which is a fraction of the margin. */
+#define KMS_HOLD_RETRY_S 0.00025
+
 /* A stamp of the last vblank older than this is extrapolated no further:
  * the mode's period and the display's clock part by a little each refresh,
  * and the kernel is asked instead. */
 #define KMS_VBLANK_STALE_S 0.25
+
+/* The vblank's estimate (scan_next_vblank()): how far it creeps forward at
+ * each stamp, far more than a display's clock and the CPU's part by in a
+ * refresh and a fraction of the margin, and how many refreshes on a stamp
+ * still carries it. */
+#define KMS_VB_CREEP_S 0.00005
+#define KMS_VB_FOLD_REFRESHES 60.0
 
 /* How much of the longest step of late a figure keeps at each step. */
 #define KMS_HOLD_PEAK_KEEP 0.97
@@ -3174,6 +3280,25 @@ static double scan_next_vblank(App *a, double now)
 			return 0.0; /* a counter that has stopped, not a refresh */
 	}
 	const double period = 1000.0 / (double)mhz;
+	/* The stamps the earliest of: FreeBSD's come rounded up to the
+	 * millisecond (drm-kmod 6.12, fpbox), which puts the vblank as much
+	 * later than it is and the flip made at its margin past it. Each is
+	 * carried to the newest by whole refreshes and crept forward a little,
+	 * so that the figure follows a display whose clock runs slower than the
+	 * CPU's; a stamp more than a second on starts it afresh. */
+	if (stamp != p->vb_seen) {
+		p->vb_seen     = stamp;
+		const double q = p->vb_est > 0.0 ? (stamp - p->vb_est) / period : -1.0;
+		if (q < -0.5 || q > KMS_VB_FOLD_REFRESHES) {
+			p->vb_est = stamp;
+		} else {
+			const double carried = p->vb_est +
+								   (double)(long)(q + 0.5) * period +
+								   KMS_VB_CREEP_S;
+			p->vb_est = stamp < carried ? stamp : carried;
+		}
+	}
+	stamp = p->vb_est;
 	const double blank =
 		m->clock && m->vtotal > m->vdisplay
 			? (double)(m->vtotal - m->vdisplay) * (double)m->htotal /
@@ -3203,68 +3328,233 @@ static void hold_drop(App *a)
 
 static void scan_flip(App *a, int back, uint64_t index);
 
+/* The refresh of the mode the pair is shown at, in seconds; 0 where it
+ * cannot be said. */
+static double scan_period(const struct BackendState *p)
+{
+	const unsigned int mhz = kms_refresh_mhz(kms_sel_mode(p, p->scan_sel));
+	return mhz ? 1000.0 / (double)mhz : 0.0;
+}
+
+/* Whether a flip is still pending, completions read without waiting: one
+ * unanswered longer than a vsync wait is given up on, as that wait's is, or
+ * a completion that never comes would hold every later frame back for the
+ * window's life. */
+static bool flip_pending_now(App *a)
+{
+	if (flip_wait(a, 0))
+		return false;
+	struct BackendState *p = a->backend_state;
+	fnl_mutex_lock(&p->host->flip_lock);
+	const bool lost = p->flip_pending && now_seconds() - p->flip_at >=
+											 (double)FLIP_WAIT_MS / 1000.0;
+	fnl_mutex_unlock(&p->host->flip_lock);
+	if (!lost)
+		return true;
+	flip_give_up(a);
+	return false;
+}
+
+/* The vblank a frame done at `now` is for: the next, or where a flip is
+ * still pending the one after that flip's. That flip's is the first after
+ * it was made, which may have come with its completion still to be read --
+ * fpbox's, half a millisecond after the vblank -- and the next is then this
+ * frame's. 0 where none can be said. */
+static double scan_vblank_for(App *a, double now, bool pending)
+{
+	struct BackendState *p = a->backend_state;
+	const double vb        = scan_next_vblank(a, now);
+	if (!pending || vb <= 0.0)
+		return vb;
+	fnl_mutex_lock(&p->host->flip_lock);
+	const double at = p->flip_at;
+	fnl_mutex_unlock(&p->host->flip_lock);
+	const double after = scan_next_vblank(a, at) + scan_period(p);
+	return after > vb ? after : vb;
+}
+
+/* When a frame held for vblank `vb` behind a pending flip is due. */
+static double hold_due(double vb, double now)
+{
+	return vb > 0.0 && vb - KMS_HOLD_MARGIN_S > now ? vb - KMS_HOLD_MARGIN_S
+												  : now + KMS_HOLD_RETRY_S;
+}
+
+/* A buffer of the pair the next frame may be written into: not the one
+ * last flipped to, nor the one it took the place of while that flip is
+ * pending, nor the held one; -1 where every buffer made is one of those. */
+static int scan_spare(const struct BackendState *p, bool pending)
+{
+	for (int i = 0; i < KMS_SCAN_BUFS; i++)
+		if (p->scan.fb[i] && i != p->scan_front &&
+			!(pending && i == p->scan_prev) && i != p->scan_held)
+			return i;
+	return -1;
+}
+
+/* The pair's third buffer, where the hold is in force (scan_hold()). With
+ * two, a frame the next vblank cannot take -- the last flip still pending,
+ * or the held frame flipped in its place -- had no buffer to go into and
+ * was dropped, and the frame after it began a frame's time late: fpbox's
+ * lavapipe, 10.7 ms a frame, then showed a new frame at 257 vblanks of 360.
+ * In a third it is the next vblank's but one. One that cannot be made
+ * leaves the two, and is not asked for again for the pair. */
+static void scan_third(struct BackendState *p)
+{
+	if (p->scan.fb[2] || p->scan_third_refused == p->scan.gen)
+		return;
+	if (!scan_make(p, &p->scan, kms_sel_mode(p, p->scan_sel), 2,
+				   p->scan.fourcc)) {
+		scan_free_buf(p, &p->scan, 2);
+		p->scan_third_refused = p->scan.gen;
+	}
+}
+
 /* Frame `back`, done, kept in its buffer rather than flipped. Without vsync
  * on a CRTC whose flips wait for the vblank anyway (flip_async_off), a frame
  * flipped as soon as it is done is shown at the next vblank, and every frame
- * done meanwhile finds that flip pending and is dropped: the one shown was
- * the first done after a vblank, a whole refresh old by the next. Held while
- * the loop, at the pace its last steps took, comes back for the next buffer
- * before the vblank's margin: that frame is written over this one where it
- * can be done in time, and where not this one is flipped then
- * (kms_scan_begin()). A loop that does not come back in time -- at rest, or
- * waiting on the cap -- shows it at the margin (kms_present_due()). Nothing
- * waits: the loop draws on at the rate it would have. DESIGN *Where the flip
- * cannot tear, the newest frame*. */
-static bool scan_hold(App *a, int back)
+ * done meanwhile finds that flip pending: the one shown was the first done
+ * after a vblank, a whole refresh old by the next. Held while the loop, at
+ * the pace its last steps took, comes back for the next buffer before the
+ * vblank's margin, and while a flip is still pending, which makes it the
+ * vblank's after (`pending`): a later frame done in time takes its place,
+ * and where the next is not this one is flipped then (scan_hold_slot()). A
+ * loop that does not come back in time -- at rest, waiting on the cap or on
+ * a frame -- shows it at the margin (kms_present_due()). Nothing waits: the
+ * loop draws on at the rate it would have. DESIGN *Where the flip cannot
+ * tear, the newest frame*. */
+static bool scan_hold(App *a, int back, bool pending)
 {
 	struct BackendState *p = a->backend_state;
 	if (fnl_atomic_load_bool(&a->vsync) || !p->flip_async_off)
 		return false;
 	const double now  = now_seconds();
 	const double lead = hold_expect(p->hold_lead);
-	const double vb   = scan_next_vblank(a, now);
-	if (vb <= 0.0 || lead <= 0.0 || now + lead + KMS_HOLD_MARGIN_S >= vb)
+	const double vb   = scan_vblank_for(a, now, pending);
+	double due;
+	if (pending)
+		due = hold_due(vb, now);
+	else if (vb > 0.0 && lead > 0.0 && now + lead + KMS_HOLD_MARGIN_S < vb)
+		due = vb - KMS_HOLD_MARGIN_S;
+	else
 		return false;
 	p->scan_held      = back;
 	p->held_gen       = p->scan.gen;
 	p->held_index     = a->presents;
-	a->present_due_at = vb - KMS_HOLD_MARGIN_S;
+	a->present_due_at = due;
 	return true;
 }
 
-/* Whether the frame about to be drawn goes without its copy into the
- * scanout buffer, a frame being held there already: dropped, as one that
- * finds a flip pending is. Where the next frame, at the pace a frame drawn
- * so takes, still has the time for its copy before the vblank's margin, this
- * one would be written over unseen, and the copy is most of a frame's
- * cost: 3 ms of schenker's 4.5 on its Intel GPU, a bus crossed on NVIDIA's.
- * Only beside a held frame, which is still flipped in time where the guess
- * was wrong. */
-static bool scan_skip(App *a, double now, double vb)
+/* Whether the frame about to be drawn for vblank `vb` goes without its copy
+ * into the scanout buffer: dropped, as one that finds no buffer is. Where
+ * the next frame, at the pace a frame drawn so takes, still has the time for
+ * its copy before the vblank's margin, this one would be written over unseen,
+ * and the copy is most of a frame's cost: 3 ms of schenker's 4.5 on its Intel
+ * GPU, a bus crossed on NVIDIA's. A guess wrong is that vblank shown no new
+ * frame, unless a frame is held for it.
+ *
+ * Where none is, no flip is pending and `vb` is the next (`alone`), this
+ * frame is what a guess wrong falls back on: copied where a frame after its
+ * copy still has the time to take its place -- dropping it there showed no
+ * new frame at 8 vblanks in 480 on schenker's Intel GPU and 12 on NVIDIA's
+ * -- and dropped only where it would be the vblank's frame itself: copied,
+ * it is one begun as much as two frames' time before its vblank, the Pi 4's
+ * V3D, 12 ms a frame at 60 Hz, showing frames begun 20 ms before it so.
+ *
+ * A frame for the vblank after the next, or behind a flip still pending, has
+ * every frame until its vblank to fall back on, and the first after the
+ * flip's completion is the one copied for it. Copied into a buffer a third
+ * makes free, it came straight after the copy that flip showed, and two
+ * copies in a row put the loop more than a period behind the cap, which
+ * restarts its schedule (frame_cap_wait()): schenker's Intel GPU drew 286
+ * frames a second where its cap was 360, and 358 with two buffers. */
+static bool scan_skip(App *a, double now, double vb, bool alone)
 {
 	struct BackendState *p = a->backend_state;
-	double next            = hold_expect(p->hold_skip);
 	const double work      = hold_expect(p->hold_work);
+	double step            = work + hold_expect(p->hold_lead);
+	/* A step without the copy is no longer than one with it: a peak taken
+	 * from a pause, which no step without the copy comes after to let go of
+	 * while the skip is refused for it, is cut to that. */
+	double next = hold_expect(p->hold_skip);
+	if (next <= 0.0 || next > step)
+		next = step;
 	/* Under the cap a step is the cap's period once the loop has caught
 	 * up, and shorter while it catches up: the shorter is the one measured
 	 * most, and the longer the one that comes when it matters. */
 	const uint32_t cap = fnl_atomic_load_u32(&a->fps_cap_mhz);
-	if (cap && next < 1000.0 / (double)cap)
-		next = 1000.0 / (double)cap;
+	if (cap) {
+		const double period = 1000.0 / (double)cap;
+		next                = next > period ? next : period;
+		step                = step > period ? step : period;
+	}
 	if (next <= 0.0 || work <= 0.0 ||
 		now + next + work + KMS_HOLD_MARGIN_S >= vb)
+		return false;
+	if (alone && now + step + work + KMS_HOLD_MARGIN_S < vb)
 		return false;
 	p->hold_skipped = now;
 	return true;
 }
 
+/* Where the hold is in force, the buffer the frame about to be drawn goes
+ * into, or -1 where it goes without its copy. It is the next vblank's where
+ * no flip is pending, and the one after's where one is. A held frame that
+ * vblank would go without, this one not done in time, is flipped now, and
+ * this one is the vblank's after; this one goes without its copy where a
+ * later frame has the time to take its place at the vblank it can be done
+ * by (scan_skip()); and otherwise
+ * a held frame stays in its buffer and this one goes into another, to
+ * fall back on where this one is late -- written over where there is no
+ * other and this one makes the vblank, and kept where not, this one
+ * dropped. */
+static int scan_hold_slot(App *a, double now, bool pending)
+{
+	struct BackendState *p = a->backend_state;
+	scan_third(p);
+	const double work = hold_expect(p->hold_work);
+	double vb         = scan_next_vblank(a, now);
+	if (p->scan_held >= 0 && !pending && vb > 0.0 &&
+		now + work + KMS_HOLD_MARGIN_S >= vb) {
+		const int held = p->scan_held;
+		hold_drop(a);
+		scan_flip(a, held, p->held_index);
+		pending = p->scan_front == held;
+	}
+	if (pending)
+		vb = scan_vblank_for(a, now, true);
+	const double mine = vb > 0.0 && now + work + KMS_HOLD_MARGIN_S >= vb
+							? vb + scan_period(p)
+							: vb;
+	const bool alone = mine == vb && p->scan_held < 0 && !pending;
+	if (mine > 0.0 && scan_skip(a, now, mine, alone))
+		return -1;
+	const int spare = scan_spare(p, pending);
+	if (spare >= 0)
+		return spare;
+	if (p->scan_held >= 0 && vb > 0.0 &&
+		now + work + KMS_HOLD_MARGIN_S < vb) {
+		const int held = p->scan_held;
+		hold_drop(a);
+		return held;
+	}
+	return -1;
+}
+
 /* [render] The held frame's margin has come and no frame came to take its
- * place. */
+ * place: flipped, unless the flip before it is still pending -- made late,
+ * its vblank still to come -- when it is the vblank's after that. */
 static void kms_present_due(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	if (!hold_live(p) || fnl_atomic_load_bool(&a->vsync)) {
 		hold_drop(a);
+		return;
+	}
+	if (flip_pending_now(a)) {
+		const double now  = now_seconds();
+		const double vb   = scan_vblank_for(a, now, true);
+		a->present_due_at = hold_due(vb, now);
 		return;
 	}
 	const int slot = p->scan_held;
@@ -3340,6 +3630,7 @@ static int kms_scan_begin(App *a)
 	const struct drm_mode_modeinfo *mode = kms_sel_mode(p, p->scan_sel);
 	if (!p->scan.map[0]) {
 		p->scan_front = -1;
+		p->scan_prev  = -1;
 		if (!scan_make(p, &p->scan, mode, 0, fourcc) ||
 			!scan_make(p, &p->scan, mode, 1, fourcc)) {
 			scan_free(p, &p->scan);
@@ -3363,51 +3654,30 @@ static int kms_scan_begin(App *a)
 			hold_fold(p->hold_skip, t - p->hold_skipped);
 		p->hold_shown = p->hold_skipped = 0.0;
 	}
-	const bool vsync = fnl_atomic_load_bool(&a->vsync);
-	if (!flip_wait(a, vsync ? FLIP_WAIT_MS : 0)) {
-		if (vsync) {
+	if (fnl_atomic_load_bool(&a->vsync)) {
+		if (!flip_wait(a, FLIP_WAIT_MS))
 			flip_give_up(a); /* lost: flip again regardless */
-		} else {
-			/* A frame that still finds the last flip pending is
-			 * dropped -- but a completion that never comes would drop
-			 * every frame for the window's life, so one older than a
-			 * vsync wait is given up on, as that path's is. */
-			fnl_mutex_lock(&p->host->flip_lock);
-			const bool lost = p->flip_pending &&
-							  now_seconds() - p->flip_at >=
-								  (double)FLIP_WAIT_MS / 1000.0;
-			fnl_mutex_unlock(&p->host->flip_lock);
-			if (!lost) {
-				/* A frame drawn without its copy: the step scan_skip()
-				 * guesses. */
-				p->hold_skipped = now_seconds();
-				return -1;
-			}
-			flip_give_up(a);
-		}
-	}
-	const double now = now_seconds();
-	if (p->scan_held >= 0) {
-		/* The frame held (scan_hold()) is this buffer: written over where
-		 * this frame, at the pace the last ones were done, makes the vblank
-		 * too, and flipped now where it would not, this one dropped. */
-		if (hold_live(p) && !vsync) {
-			const double vb = scan_next_vblank(a, now);
-			if (vb > 0.0 &&
-				now + hold_expect(p->hold_work) + KMS_HOLD_MARGIN_S >= vb) {
-				const int slot = p->scan_held;
-				hold_drop(a);
-				scan_flip(a, slot, p->held_index);
-				p->hold_skipped = now_seconds();
-				return -1;
-			}
-			if (scan_skip(a, now, vb))
-				return -1;
-		}
 		hold_drop(a);
+		p->hold_begun = now_seconds();
+		return scan_spare(p, false);
+	}
+	/* Without vsync nothing waits. A CRTC that takes the asynchronous flip
+	 * has a frame that finds the last one pending dropped; one that does
+	 * not has the hold choose (scan_hold_slot()). */
+	const bool pending = flip_pending_now(a);
+	if (p->scan_held >= 0 && !hold_live(p))
+		hold_drop(a);
+	const double now = now_seconds();
+	const int slot   = p->flip_async_off ? scan_hold_slot(a, now, pending)
+					   : pending         ? -1
+										 : scan_spare(p, false);
+	if (slot < 0) {
+		/* A frame drawn without its copy: the step scan_skip() guesses. */
+		p->hold_skipped = now;
+		return -1;
 	}
 	p->hold_begun = now;
-	return p->scan_front == 0 ? 1 : 0;
+	return slot;
 }
 
 /* The output told what is being shown in it: 10 bits a channel on the link,
@@ -3572,7 +3842,7 @@ static uint32_t scan_crtc_pick(const struct BackendState *p,
 static void scan_dark_elsewhere(struct BackendState *p, const KmsScan *s,
 								uint32_t keep)
 {
-	if (!s->fb[0] && !s->fb[1])
+	if (scan_empty(s))
 		return;
 	const uint32_t *crtcs = p->host->crtc_ids;
 	const uint32_t n      = p->host->crtc_count;
@@ -3581,10 +3851,11 @@ static void scan_dark_elsewhere(struct BackendState *p, const KmsScan *s,
 			continue;
 		struct drm_mode_crtc c = { .crtc_id = crtcs[i] };
 		if (drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_GETCRTC, &c) < 0 ||
-			!c.fb_id || (c.fb_id != s->fb[0] && c.fb_id != s->fb[1]))
+			!scan_has_fb(s, c.fb_id))
 			continue;
 		bool darkened = p->host->atomic &&
-						kms_atomic_crtc_off(p->host->atomic, crtcs[i]);
+						kms_atomic_crtc_off(p->host->atomic, crtcs[i],
+										KMS_COMMIT_WAIT);
 		if (!darkened) {
 			struct drm_mode_crtc off = { .crtc_id = crtcs[i] };
 			drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_SETCRTC, &off);
@@ -3596,7 +3867,7 @@ static void kms_scan_show(App *a, int back)
 {
 	struct BackendState *p            = a->backend_state;
 	struct BackendHostState *hs       = p->host;
-	if (back < 0 || back > 1 || !p->scan.fb[back])
+	if (back < 0 || back >= KMS_SCAN_BUFS || !p->scan.fb[back])
 		return;
 	const struct drm_mode_modeinfo *mode = kms_sel_mode(p, p->scan_sel);
 	const KmsOutput *out                 = kms_out(p, p->scan_sel);
@@ -3627,7 +3898,7 @@ static void kms_scan_show(App *a, int back)
 		int atomic_err   = 0;
 		if (hs->atomic && !forced && crtc) {
 			set_ok = kms_atomic_set(hs->atomic, out->connector_id, crtc, mode,
-									p->scan.fb[back]);
+									p->scan.fb[back], KMS_COMMIT_WAIT);
 			/* Kept: the legacy fallback below overwrites errno, and a
 			 * CRTC busy a moment ago is not a refusal. */
 			if (!set_ok)
@@ -3681,9 +3952,14 @@ static void kms_scan_show(App *a, int back)
 		fnl_mutex_unlock(&hs->crtc_lock);
 		kms_sel_shown(a, p->scan_sel);
 		p->scan_front     = back;
+		p->scan_prev      = -1;
+		p->vb_est         = 0.0;
 		p->scan_set_owed  = false;
 		p->flip_async_off    = false;
 		p->flip_async_legacy = false;
+		fnl_mutex_lock(&hs->flip_lock);
+		p->flip_async_late = 0;
+		fnl_mutex_unlock(&hs->flip_lock);
 		p->hold_shown        = 0.0;
 		return;
 	}
@@ -3691,8 +3967,19 @@ static void kms_scan_show(App *a, int back)
 	if (p->hold_begun > 0.0)
 		hold_fold(p->hold_work, now - p->hold_begun);
 	p->hold_begun = 0.0;
-	if (!scan_hold(a, back))
+	/* A flip still pending is asked after only where the hold is in force:
+	 * elsewhere the frame found none at its buffer, or waited it out. */
+	const bool pending = p->flip_async_off &&
+						 !fnl_atomic_load_bool(&a->vsync) &&
+						 flip_pending_now(a);
+	/* A frame still held is older than this one, drawn into the third
+	 * buffer meanwhile: let go, as a hold this one takes lets it go, or its
+	 * margin would flip it after this one and the screen step back a frame.
+	 */
+	if (!scan_hold(a, back, pending)) {
+		hold_drop(a);
 		scan_flip(a, back, a->presents);
+	}
 	p->hold_shown = now_seconds();
 }
 
@@ -3705,8 +3992,6 @@ static void scan_flip(App *a, int back, uint64_t index)
 	const bool vsync            = fnl_atomic_load_bool(&a->vsync);
 	const KmsOutput *out        = kms_out(p, p->scan_sel);
 	const uint32_t crtc = p->scan_crtc ? p->scan_crtc : out->crtc_id;
-	const bool async    = !vsync && !p->flip_async_off;
-	bool async_now      = async;
 	bool flipped      = false;
 	int atomic_err    = 0;
 	/* Published before the flip is submitted: the kernel may deliver the
@@ -3715,12 +4000,32 @@ static void scan_flip(App *a, int back, uint64_t index)
 	 * dropped as nobody's, leaving this window's flag set with no event
 	 * owed, which no later flip could clear. */
 	fnl_mutex_lock(&hs->flip_lock);
+	/* A CRTC that takes the asynchronous flip and shows it at the vblank
+	 * all the same -- vc4 on the Pi 4, whose completions come on the
+	 * refresh's grid, 1 to 17 ms after the flip -- is one that refuses it:
+	 * a frame that finds the last flip pending was dropped, and the one shown
+	 * was the first done after the vblank. A tearing flip's completion comes
+	 * as it is made, or names the vblank before it (amdgpu's). */
+	const bool late = !p->flip_async_off &&
+					  p->flip_async_late >= KMS_ASYNC_LATE_FLIPS;
+	if (late) {
+		p->flip_async_off  = true;
+		p->flip_async_late = 0;
+	}
+	const bool async = !vsync && !p->flip_async_off;
+	bool async_now   = async;
 	p->flip_async   = async_now;
 	p->flip_index   = index;
 	p->flip_pending = true;
 	p->flip_at      = now_seconds();
 	const uint64_t token = p->flip_token = ++hs->flip_token_last;
 	fnl_mutex_unlock(&hs->flip_lock);
+	if (late)
+		fnl_log(FNL_LOG_INFO,
+				"KMS: %s takes the asynchronous flip and shows it at the "
+				"vblank; without vsync the newest frame done before each "
+				"vblank is shown",
+				kms_name(p, p->scan_sel));
 	/* An async flip the atomic commit refuses (EINVAL) goes to the legacy
 	 * ioctl, which takes one on kernels whose atomic commit takes none; one
 	 * both refuse is the vblank flip, by the atomic commit where there is
@@ -3831,6 +4136,7 @@ static void scan_flip(App *a, int back, uint64_t index)
 	/* The pending flip was published with its index and whether it tears,
 	 * before the submit; a retry that turned async off updated the same
 	 * field under the same lock. */
+	p->scan_prev  = p->scan_front;
 	p->scan_front = back;
 	/* A frame reached the output: a refusal from here on is a new one. */
 	p->scan_said = false;
@@ -3961,6 +4267,7 @@ int kms_scan_direct(App *a, KmsScanTarget *t)
 	t->gen   = p->scan.gen;
 	t->pitch = p->scan.pitch;
 	t->size  = p->scan.size;
+	t->frame = (size_t)p->scan.pitch * (size_t)p->scan.h;
 	t->w     = p->scan.w;
 	t->h     = p->scan.h;
 	return back;
@@ -3969,7 +4276,7 @@ int kms_scan_direct(App *a, KmsScanTarget *t)
 int kms_scan_dmabuf(App *a, int slot)
 {
 	const struct BackendState *p = a->backend_state;
-	if (slot < 0 || slot > 1 || !p->scan.handle[slot])
+	if (slot < 0 || slot >= KMS_SCAN_BUFS || !p->scan.handle[slot])
 		return -1;
 	struct drm_prime_handle ph = {
 		.handle = p->scan.handle[slot],
@@ -3978,6 +4285,19 @@ int kms_scan_dmabuf(App *a, int slot)
 	if (drm_ioctl(p->host->card_fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &ph) < 0)
 		return -1;
 	return ph.fd;
+}
+
+void *kms_scan_map(App *a, int slot)
+{
+	const struct BackendState *p = a->backend_state;
+	if (slot < 0 || slot >= KMS_SCAN_BUFS || !p->scan.handle[slot])
+		return NULL;
+	struct drm_mode_map_dumb md = { .handle = p->scan.handle[slot] };
+	if (drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_MAP_DUMB, &md) < 0)
+		return NULL;
+	void *map = mmap(NULL, p->scan.size, PROT_READ | PROT_WRITE, MAP_SHARED,
+					 p->host->card_fd, (off_t)md.offset);
+	return map == MAP_FAILED ? NULL : map;
 }
 
 void kms_scan_direct_show(App *a, int slot)
@@ -4143,7 +4463,7 @@ static bool scan_shows_ours(const struct BackendState *p, uint32_t crtc)
 	for (int i = 0; i < KMS_PARKED; i++)
 		pairs[2 + i] = &p->scan_parked[i];
 	for (int i = 0; i < 2 + KMS_PARKED; i++)
-		if (c.fb_id == pairs[i]->fb[0] || c.fb_id == pairs[i]->fb[1])
+		if (scan_has_fb(pairs[i], c.fb_id))
 			return true;
 	return false;
 }
@@ -4293,7 +4613,11 @@ void kms_scanout_take(App *a)
 	 * no framebuffer at open (a dark output), which wants one of ours. */
 	if (a->tearing_down && crtc_restorable(p, on.crtc_id) &&
 		gives_console_back(a)) {
-		crtcs_restore(p);
+		/* The restore takes the pointer too: the mover stops first, so that
+		 * no move of its puts it back. */
+		cursor_quiesce(p);
+		cursor_mover_stop(p);
+		crtcs_restore(p, true);
 		p->console_given = true;
 		events_drain(a);
 		fnl_mutex_unlock(&p->host->crtc_lock);
@@ -4314,7 +4638,7 @@ void kms_scanout_take(App *a)
 	bool took = false;
 	if (p->host->atomic)
 		took = kms_atomic_set(p->host->atomic, connector, on.crtc_id,
-							  &on.mode, p->scan.fb[back]);
+							  &on.mode, p->scan.fb[back], KMS_COMMIT_WAIT);
 	if (!took) {
 		struct drm_mode_crtc set = {
 			.set_connectors_ptr = kms_ptr((void *)&connector),
@@ -4340,6 +4664,7 @@ void kms_scanout_take(App *a)
 	/* The CRTC the driver left the pair on is this window's from now. */
 	p->scan_crtc     = on.crtc_id;
 	p->scan_front    = back;
+	p->scan_prev     = -1;
 	p->scan_sel      = sel;
 	p->scan_set_owed = true;
 }
@@ -4635,6 +4960,10 @@ static int kms_outputs(const App *a, char (*names)[OUTPUT_NAME_MAX], int max,
  * probed, which takes tens of milliseconds for an HDMI EDID; on the pump's
  * thread, which has nothing else to do while monitors come and go. */
 
+#if !defined(__linux__)
+static void devd_open(struct BackendHostState *hs);
+#endif
+
 static void uevent_open(struct BackendHostState *hs)
 {
 #if defined(__linux__)
@@ -4659,11 +4988,9 @@ static void uevent_open(struct BackendHostState *hs)
 		hs->uevent_fd = -1;
 	}
 #else
-	/* No kobject uevent group here: outputs and inputs are looked at again
-	 * on rescan_due instead. */
-	(void)hs;
-	fnl_log(FNL_LOG_INFO,
-			"KMS: no uevents here; monitors are rescanned");
+	/* No kobject uevent group here: devd's notices, or a rescan on
+	 * rescan_due where it does not answer. */
+	devd_open(hs);
 #endif
 }
 
@@ -4686,6 +5013,116 @@ static bool uevent_is_ours(const struct BackendHostState *hs, const char *buf,
 		at += len + 1;
 	}
 	return drm && hotplug && card;
+}
+#endif
+
+#if !defined(__linux__)
+/* FreeBSD has no uevent socket, nor inotify for /dev/input, but devd hands
+ * every notice the kernel sends it to any program on its socket: DEVFS's
+ * for each node made or removed, and drm-kmod's for a hotplug
+ * (drm_sysfs_hotplug_event(): "system=DRM subsystem=CONNECTOR
+ * type=HOTPLUG", naming no card, so the card's own are compared before a
+ * probe). Where it answers, they take the place of the rescan on a
+ * deadline; where it does not, or a system has no devd, the deadline
+ * stands. */
+#define DEVD_SOCKET "/var/run/devd.seqpacket.pipe"
+
+static void devd_open(struct BackendHostState *hs)
+{
+	hs->devd_fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK,
+						 0);
+	struct sockaddr_un at = { .sun_family = AF_UNIX };
+	snprintf(at.sun_path, sizeof at.sun_path, "%s", DEVD_SOCKET);
+	if (hs->devd_fd < 0 ||
+		connect(hs->devd_fd, (const struct sockaddr *)&at, sizeof at) < 0 ||
+		!loop_add(&hs->loop, hs->devd_fd)) {
+		fnl_log(FNL_LOG_INFO,
+				"KMS: devd does not answer on " DEVD_SOCKET " (%s); "
+				"monitors and input devices are looked at again every "
+				"%.0f s",
+				strerror(errno), KMS_RESCAN_S);
+		if (hs->devd_fd >= 0)
+			close(hs->devd_fd);
+		hs->devd_fd = -1;
+		return;
+	}
+	hs->rescan_due = 0.0;
+	fnl_log(FNL_LOG_INFO,
+			"KMS: devd says when monitors and input devices come and go");
+}
+
+/* Whether devd's notice `s` has the word `w`, or one beginning with it
+ * where `prefix`: its words are separated by spaces, the first after its
+ * '!'. */
+static bool devd_word(const char *s, const char *w, bool prefix)
+{
+	const size_t n = strlen(w);
+	for (const char *at = s; (at = strstr(at, w)) != NULL; at++)
+		if ((at == s || at[-1] == ' ' || at[-1] == '!') &&
+			(prefix || at[n] == ' ' || at[n] == '\n' || at[n] == '\0'))
+			return true;
+	return false;
+}
+
+static void outputs_changed(App *a);
+
+/* [pump] Every notice devd has passed on, read, and one look at what they
+ * touch. A node made under /dev/input is read at once and again a rescan's
+ * period later, since devd's own rules may give it its group after the
+ * notice (Linux's IN_ATTRIB); one removed is found by its read failing. A
+ * card node made or removed is a GPU come or gone. devd gone, or having
+ * dropped this client for reading too slowly, loses the notices since:
+ * everything is looked at, and the deadline is back. */
+static void devd_read(App *a)
+{
+	struct BackendHostState *hs = app_backend_host(a);
+	bool outputs = false, inputs = false, gpu = false;
+	char buf[1024];
+	for (;;) {
+		const ssize_t got = recv(hs->devd_fd, buf, sizeof buf - 1, 0);
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			break;
+		if (got <= 0) {
+			fnl_log(FNL_LOG_INFO,
+					"KMS: devd's socket closed (%s); monitors and input "
+					"devices are looked at again every %.0f s",
+					got < 0 ? strerror(errno) : "end of file", KMS_RESCAN_S);
+			loop_del(&hs->loop, hs->devd_fd);
+			close(hs->devd_fd);
+			hs->devd_fd    = -1;
+			hs->rescan_due = now_seconds();
+			return;
+		}
+		buf[got] = '\0';
+		if (buf[0] != '!')
+			continue;
+		const bool made = devd_word(buf, "type=CREATE", false);
+		if (devd_word(buf, "system=DRM", false) &&
+			devd_word(buf, "subsystem=CONNECTOR", false) &&
+			devd_word(buf, "type=HOTPLUG", false)) {
+			outputs = true;
+		} else if (devd_word(buf, "system=DEVFS", false) &&
+				   devd_word(buf, "subsystem=CDEV", false) &&
+				   (made || devd_word(buf, "type=DESTROY", false))) {
+			inputs |= made && devd_word(buf, "cdev=input/", true);
+			gpu |= devd_word(buf, "cdev=dri/card", true);
+		}
+	}
+	if (outputs)
+		outputs_changed(a);
+	if (inputs) {
+		for (App *w = a->host->windows; w; w = w->next)
+			if (w->backend_state) {
+				inputs_scan(w);
+				break;
+			}
+		hs->rescan_due = now_seconds() + KMS_RESCAN_S;
+	}
+	if (gpu)
+		for (App *w = a->host->windows; w; w = w->next)
+			app_gpu_hotplug(w);
 }
 #endif
 
@@ -4836,6 +5273,18 @@ static uint64_t connectors_sig(int fd)
 	}
 #undef SIG_MIX
 	return h ? h : 1;
+}
+
+/* The outputs read afresh where their state moved since the last look:
+ * each read is a probe of the monitor (BackendHostState::conn_sig). */
+static void outputs_changed(App *a)
+{
+	struct BackendHostState *hs = app_backend_host(a);
+	const uint64_t sig          = connectors_sig(hs->card_fd);
+	if (!sig || sig != hs->conn_sig) {
+		outputs_rescan(a);
+		hs->conn_sig = connectors_sig(hs->card_fd);
+	}
 }
 #endif
 
@@ -5062,7 +5511,7 @@ static FnlResult kms_host_open(App *a)
 	keymap_note_roles(hs);
 	loop_init(&hs->loop);
 	hs->wake.fd = hs->wake.wfd = -1;
-	hs->card_fd = hs->inotify_fd = hs->uevent_fd = -1;
+	hs->card_fd = hs->inotify_fd = hs->uevent_fd = hs->devd_fd = -1;
 	hs->away_owed                               = -1;
 	fnl_mutex_init(&hs->flip_lock);
 	fnl_mutex_init(&hs->crtc_lock);
@@ -5194,6 +5643,7 @@ static FnlResult kms_window_open(App *a)
 	outputs_hold(hs, -1, out);
 	p->disp_out = p->surf_sel = p->scan_sel = -1;
 	p->scan_held = -1;
+	p->scan_front = p->scan_prev = -1;
 	mode_adopt(p, sel);
 	cursor_init(p);
 	/* The cursor plane is the library's own, so an image is a buffer like a
@@ -5245,6 +5695,36 @@ static FnlResult kms_window_open(App *a)
 /* The window's close: its scanout and its part of the display's state. The
  * host's card, inputs and event loop stay for the windows beside it and go
  * in kms_host_close(). */
+/* [main] The last window gives the console back, first of its close: the
+ * pointer taken off in the same commit (crtcs_restore()), and the vblank not
+ * waited for. Taken off alone, by the focus's move, the pointer's commit
+ * left the CRTC busy and the restore a vblank behind it. Not earlier, as
+ * the swapchain goes (VkBridge::scanout_take): the last frame's flip is
+ * still pending there, and the restore waited for it -- 23 ms of the Pi's
+ * exit and 11 of schenker's, the time the close no longer took. The mover
+ * stops first, so that no move of its follows the restore onto the CRTC. */
+static void console_back(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	cursor_quiesce(p);
+	cursor_mover_stop(p);
+	/* A pointer the restore's commit cannot take -- its CRTC has no cursor
+	 * plane the atomic table knows, and the legacy ioctl put it there -- is
+	 * taken off first, which leaves nothing pending (vc4's); after the
+	 * restore it waited out the restore's vblank and one of its own. */
+	const bool plane = p->host->atomic &&
+					   kms_atomic_cursor_at(p->host->atomic, p->cursor_on);
+	if (p->cursor_on && !plane) {
+		cursor_hide(p, true);
+		p->glyph_shown = KMS_GLYPH_NONE;
+	}
+	fnl_mutex_lock(&p->host->crtc_lock);
+	flip_wait(a, FLIP_WAIT_MS);
+	flip_give_up(a);
+	crtcs_restore(p, false);
+	fnl_mutex_unlock(&p->host->crtc_lock);
+}
+
 static void kms_window_close(App *a)
 {
 	struct BackendState *p = a->backend_state;
@@ -5258,6 +5738,9 @@ static void kms_window_close(App *a)
 		joined = w == a;
 	/* The output it held is the host's no longer, joined or not. */
 	outputs_hold(p->host, p->out_cur, -1);
+	const bool console = p->host->card_fd >= 0 && gives_console_back(a);
+	if (console)
+		console_back(a);
 	/* The keyboard and pointer move to a window still open, before this
 	 * one's cursor and state go. */
 	if (p->host->focus == a) {
@@ -5285,14 +5768,14 @@ static void kms_window_close(App *a)
 		 * flip -- an RMFB or SETCRTC on a buffer that thread is mid-flip
 		 * on. The lock is the outermost, as the order has it. */
 		fnl_mutex_lock(&p->host->crtc_lock);
-		flip_wait(a, FLIP_WAIT_MS);
-		flip_give_up(a);
-		if (gives_console_back(a))
-			crtcs_restore(p);
+		if (!console) {
+			flip_wait(a, FLIP_WAIT_MS);
+			flip_give_up(a);
+		}
 		scan_release(p, &p->scan_old);
 		scan_release(p, &p->scan);
 		scan_parked_tidy(p, true);
-		/* The output's colour statement goes with the window: left, it
+			/* The output's colour statement goes with the window: left, it
 		 * outlives this program on a connector the console or the next
 		 * program now shows in. clear() destroys the blob with it. */
 		if (p->hdr_set)
@@ -5337,16 +5820,21 @@ static void kms_host_close(App *a)
 		return;
 	/* The console is given back in kms_window_close(), the window's last
 	 * look at the card while its selection still stands; here the card and
-	 * the devices go. */
-	inputs_close(hs);
+	 * the devices go, the devices on threads of their own while this one
+	 * lets the card go (inputs_close_begin()). */
+	InputClosers closers;
+	inputs_close_begin(hs, &closers);
 	kms_atomic_disable(hs->atomic);
 	hs->atomic = NULL;
 	if (hs->inotify_fd >= 0)
 		close(hs->inotify_fd);
 	if (hs->uevent_fd >= 0)
 		close(hs->uevent_fd);
+	if (hs->devd_fd >= 0)
+		close(hs->devd_fd);
 	if (hs->card_fd >= 0)
 		close(hs->card_fd);
+	inputs_close_end(hs, &closers);
 	/* The two a signal handler may still be writing to: see wl_host_close(). */
 	if (!app_signals_installed(a)) {
 		loop_destroy(&hs->loop);
@@ -5433,7 +5921,7 @@ static void kms_pump(App *a, int timeout_ms)
 #if defined(__linux__)
 	const double rescan_at = -1.0;
 #else
-	const double rescan_at = hs->rescan_due;
+	const double rescan_at = hs->rescan_due > 0.0 ? hs->rescan_due : -1.0;
 #endif
 	const int ms =
 		loop_wait_ms(fnl_atomic_load_u32(&hs->outputs_away) ? away_at : -1.0,
@@ -5454,21 +5942,17 @@ static void kms_pump(App *a, int timeout_ms)
 		outputs_rescan(a);
 #if !defined(__linux__)
 	/* No uevent socket and no inotify: a monitor or a keyboard that came or
-	 * went is found by looking again, on the pump's thread, at this rate. */
-	if (now_seconds() >= hs->rescan_due) {
-		/* The outputs read afresh only where their state moved: each read
-		 * is a probe of the monitor (BackendHostState::conn_sig). */
-		const uint64_t sig = connectors_sig(hs->card_fd);
-		if (!sig || sig != hs->conn_sig) {
-			outputs_rescan(a);
-			hs->conn_sig = connectors_sig(hs->card_fd);
-		}
+	 * went is found by looking again, on the pump's thread -- at this rate
+	 * without devd, and once after a node it says was made with it. */
+	if (hs->rescan_due > 0.0 && now_seconds() >= hs->rescan_due) {
+		outputs_changed(a);
 		for (App *w = a->host->windows; w; w = w->next)
 			if (w->backend_state) {
 				inputs_scan(w);
 				break;
 			}
-		hs->rescan_due = now_seconds() + KMS_RESCAN_S;
+		hs->rescan_due =
+			hs->devd_fd >= 0 ? 0.0 : now_seconds() + KMS_RESCAN_S;
 	}
 #endif
 	for (int i = 0; i < n; i++) {
@@ -5506,6 +5990,10 @@ static void kms_pump(App *a, int timeout_ms)
 			ours |= got < 0 && errno == ENOBUFS;
 			if (ours)
 				outputs_rescan(a);
+		}
+#else
+		else if (fd == hs->devd_fd) {
+			devd_read(a);
 		}
 #endif
 		else {

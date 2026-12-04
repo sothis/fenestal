@@ -39,7 +39,7 @@ race_top:pthread_barrier_wait
 # and libwayland-client is then reported racing with itself, both accesses
 # holding the same mutex.
 
-# ---- RADV's per-device caches, reached from two windows --------------------
+# ---- Mesa's per-device caches, reached from two threads --------------------
 # Two windows now draw on one VkDevice (DESIGN *A second window*), so their
 # render threads record on the same device at once -- which the specification
 # allows and drivers are written for. Mesa's caches are the device's, not a
@@ -58,6 +58,13 @@ race_top:pthread_barrier_wait
 # src/). The pipeline cache is internally synchronised by the specification,
 # as vk_raw_data_cache_object_create's entry below says; two threads making
 # pipelines at once is the interface's, not a misuse of it.
+#
+# The library's own pipelines are made side by side at each device's build
+# (build_pipelines()), which meets the same keys from one window: on
+# schenker's HD 630 (ANV, Mesa 26.3.1, 2026-12-04), the drivers preloaded
+# as the harness preloads them, 17 matches of object_keys_equal at two opens
+# and nothing else of the kind. The keys are vk_pipeline_cache.c's, Mesa's
+# shared runtime, and RADV's reports above are the same function.
 race:object_keys_equal
 race:cache_key_equal
 race:radv_bind_dynamic_state
@@ -77,6 +84,22 @@ race:radv_bind_dynamic_state
 # the frame is <null> and the report fails the round as before.
 # `round --setup <machine>` fetches it (tools/drive/bare.c).
 race:util_vma_heap_free
+
+# ---- ANV's shader heap -----------------------------------------------------
+# Checked against a kms-vulkan tsan run on schenker's HD 630 (ANV, Mesa
+# 26.3.1, CachyOS, 2026-12-04), the library's pipelines built side by side
+# (build_pipelines()): two of those threads, each inside
+# vkCreateGraphicsPipelines, writing the same eight bytes in
+# anv_shader_heap_upload(). The heap hands a compiled shader its range in
+# anv_shader_heap_alloc() and takes it back in anv_shader_heap_free(), both
+# under the heap's own simple_mtx, a bare futex TSan does not see, and the
+# upload writes into the range just handed out: the same bytes written by
+# two threads are a range let go and handed out again, ordered by that lock.
+# Keyed on the function, Mesa's (src/intel/vulkan/anv_shader_heap.c): what it
+# writes is the driver's own mapping of its shader heap, and what it copies
+# from is the compiler's output, never memory of this project's. It matches
+# where the driver's debug info is installed, as the entry above does.
+race:anv_shader_heap_upload
 
 # ---- lavapipe and NVK: the drivers' own hand-overs --------------------------
 # Checked against the KMS tsan rounds on schenker's GTX 1050 Ti on nouveau

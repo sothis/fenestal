@@ -369,9 +369,46 @@ static bool at_commit(struct KmsAtomic *at, uint32_t flags, uint64_t stamp,
 	return ok;
 }
 
+/* The commit's flags for `how`, and its second try: a commit still pending
+ * on the CRTC refuses one that will not wait for it (EBUSY), and the call
+ * then waits after all. */
+static bool at_commit_how(struct KmsAtomic *at, unsigned how,
+						  const uint32_t *objs, const uint32_t *counts,
+						  const uint32_t *props, const uint64_t *values,
+						  int nobj)
+{
+	const bool wait = (how & KMS_COMMIT_WAIT) != 0;
+	const uint32_t flags =
+		DRM_MODE_ATOMIC_ALLOW_MODESET | (wait ? 0 : DRM_MODE_ATOMIC_NONBLOCK);
+	if (at_commit(at, flags, 0, objs, counts, props, values, nobj))
+		return true;
+	return !wait && errno == EBUSY &&
+		   at_commit(at, DRM_MODE_ATOMIC_ALLOW_MODESET, 0, objs, counts, props,
+					 values, nobj);
+}
+
+/* The CRTC's cursor plane emptied, as one more object of a commit being
+ * built: its id, its property count and the two properties, NULL ids'
+ * values. False where the CRTC has none. */
+static bool at_cursor_off(const AtCrtc *c, uint32_t *objs, uint32_t *counts,
+						  uint32_t *props, uint64_t *vals, int *nobj, int *np)
+{
+	if (!c->cursor_plane)
+		return false;
+	objs[*nobj]   = c->cursor_plane;
+	counts[*nobj] = 2;
+	(*nobj)++;
+	props[*np]   = c->c_crtc_id;
+	vals[(*np)++] = 0;
+	props[*np]   = c->c_fb_id;
+	vals[(*np)++] = 0;
+	return true;
+}
+
 /* The connector carries the CRTC it shows; the plane carries the frame. */
 bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
-					const struct drm_mode_modeinfo *mode, uint32_t fb)
+					const struct drm_mode_modeinfo *mode, uint32_t fb,
+					unsigned how)
 {
 	AtCrtc *c = at_crtc(at, crtc);
 	uint64_t cv;
@@ -393,28 +430,30 @@ bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
 	/* The CRTC takes its place in the mode; the plane its source in 16.16
 	 * fixed point and its destination in pixels, both at the origin. */
 	const uint64_t w = (uint64_t)mode->hdisplay, h = (uint64_t)mode->vdisplay;
-	const uint32_t objs[3]   = { crtc, connector, c->plane_id };
-	const uint32_t counts[3] = { 2, 1, 10 };
-	const uint32_t props[13] = {
+	uint32_t objs[4]   = { crtc, connector, c->plane_id };
+	uint32_t counts[4] = { 2, 1, 10 };
+	uint32_t props[15] = {
 		c->active, c->mode_id,
 		conn_crtc,
 		c->p_crtc_id, c->p_fb_id,
 		c->p_src_x, c->p_src_y, c->p_src_w, c->p_src_h,
 		c->p_crtc_x, c->p_crtc_y, c->p_crtc_w, c->p_crtc_h,
 	};
-	const uint64_t vals[13] = {
+	uint64_t vals[15] = {
 		1, blob.blob_id,
 		crtc,
 		crtc, fb,
 		0, 0, w << 16, h << 16,
 		0, 0, w, h,
 	};
+	int nobj = 3, np = 13;
+	if (how & KMS_COMMIT_NO_CURSOR)
+		(void)at_cursor_off(c, objs, counts, props, vals, &nobj, &np);
 	/* No TEST_ONLY first: a commit the driver refuses applies nothing, so
 	 * the refusal already comes before the screen changes, and the check is
 	 * the cost -- 13 ms of amdgpu's bandwidth validation on elitebook, which
 	 * asking it first pays twice. */
-	const bool ok = at_commit(at, DRM_MODE_ATOMIC_ALLOW_MODESET, 0, objs,
-							  counts, props, vals, 3);
+	const bool ok = at_commit_how(at, how, objs, counts, props, vals, nobj);
 	struct drm_mode_destroy_blob db = { .blob_id = blob.blob_id };
 	at_ioctl(at->fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &db);
 	return ok;
@@ -499,17 +538,19 @@ bool kms_atomic_unbind(struct KmsAtomic *at, uint32_t crtc,
 					 vals, n);
 }
 
-bool kms_atomic_crtc_off(struct KmsAtomic *at, uint32_t crtc)
+bool kms_atomic_crtc_off(struct KmsAtomic *at, uint32_t crtc, unsigned how)
 {
 	AtCrtc *c = at_crtc(at, crtc);
 	if (!c)
 		return false;
-	const uint32_t objs[2]   = { crtc, c->plane_id };
-	const uint32_t counts[2] = { 1, 2 };
-	const uint32_t props[3]  = { c->active, c->p_crtc_id, c->p_fb_id };
-	const uint64_t vals[3]   = { 0, 0, 0 };
-	return at_commit(at, DRM_MODE_ATOMIC_ALLOW_MODESET, 0, objs, counts, props,
-					 vals, 2);
+	uint32_t objs[3]   = { crtc, c->plane_id };
+	uint32_t counts[3] = { 1, 2 };
+	uint32_t props[5]  = { c->active, c->p_crtc_id, c->p_fb_id };
+	uint64_t vals[5]   = { 0, 0, 0 };
+	int nobj = 2, np = 3;
+	if (how & KMS_COMMIT_NO_CURSOR)
+		(void)at_cursor_off(c, objs, counts, props, vals, &nobj, &np);
+	return at_commit_how(at, how, objs, counts, props, vals, nobj);
 }
 
 bool kms_atomic_cursor_at(struct KmsAtomic *at, uint32_t crtc)

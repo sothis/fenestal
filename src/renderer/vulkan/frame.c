@@ -637,17 +637,6 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	return true;
 }
 
-void vk_scan_free(App *a, int slot)
-{
-	if (VK(a)->scan_buf[slot] != VK_NULL_HANDLE)
-		vkDestroyBuffer(VK(a)->device, VK(a)->scan_buf[slot], NULL);
-	if (VK(a)->scan_mem[slot] != VK_NULL_HANDLE)
-		vkFreeMemory(VK(a)->device, VK(a)->scan_mem[slot], NULL);
-	VK(a)->scan_buf[slot] = VK_NULL_HANDLE;
-	VK(a)->scan_mem[slot] = VK_NULL_HANDLE;
-	VK(a)->scan_gen[slot] = 0;
-}
-
 /* The copy path's second command buffer, where the device writes the frame
  * into the scanout buffer itself (RendererState::scan_direct): the copy into
  * the buffer the backend flips next, the end stamp after it, and a snapshot's
@@ -699,7 +688,9 @@ static VkCommandBuffer scan_record(App *a, uint32_t frame, uint32_t img)
 		record_copy_out(a, cb, img, buf, row, ext, true);
 		VK(a)->scan_slot = slot;
 	}
-	if (a->snap_owed && VK(a)->snap_usage) {
+	/* Before the frame's fence is reset (ensure_readback()); a readback
+	 * that cannot be made is a snapshot declined. */
+	if (a->snap_owed && VK(a)->snap_usage && ensure_readback(a) >= 0) {
 		record_readback(a, cb, img, VK(a)->readback[img]);
 		VK(a)->scan_snap = true;
 	}
@@ -726,8 +717,22 @@ static bool surface_bgra(const App *a)
  * The same pixels are the snapshot, where a move asked for one. */
 static void present_copied(App *a, uint32_t frame, uint32_t img)
 {
-	VkResult wr = vkWaitForFences(VK(a)->device, 1, &VK(a)->in_flight[frame],
-								  VK_TRUE, UINT64_MAX);
+	/* No later than a frame the backend holds is to be shown: this one was
+	 * drawn beside it to take its place, and where it runs late the held
+	 * one is the vblank's (app_present_due()). */
+	VkResult wr;
+	for (;;) {
+		const double due = a->present_due_at;
+		const double left = due > 0.0 ? due - now_seconds() : 0.0;
+		wr = vkWaitForFences(VK(a)->device, 1, &VK(a)->in_flight[frame],
+							 VK_TRUE,
+							 due <= 0.0  ? UINT64_MAX
+							 : left > 0.0 ? (uint64_t)(left * 1e9)
+										  : 0);
+		if (wr != VK_TIMEOUT || due <= 0.0)
+			break;
+		app_present_due(a);
+	}
 	if (vk_lost(a, wr) || wr != VK_SUCCESS)
 		return;
 	/* Written by the device into the buffer the backend shows: only the
@@ -1627,6 +1632,11 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	}
 	if (snap)
 		a->record_gen++;
+	/* A copy path that gave the direct copy up reads every frame back, into
+	 * buffers its swapchain did not make (ensure_readback()). */
+	if (VK(a)->present_copy && !VK(a)->scan_direct &&
+		ensure_readback(a) < 0)
+		return frame_bail(a, frame, false);
 	double t_rec = t_ready;
 	app_frame_mark(a, FRAME_MARK_REC);
 	if (!frame_record(a, img, ds, t_ready, &t_rec) ||

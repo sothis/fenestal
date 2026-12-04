@@ -152,6 +152,11 @@ typedef struct VkBridge {
 	int (*scan_target)(App *a, VkBuffer *buf, uint32_t *row,
 					   VkExtent2D *extent, int *slot);
 	void (*scan_show)(App *a, int slot);
+	/* One imported scanout buffer let go (RendererState::scan_buf), with
+	 * what it was imported from: only once no frame in flight copies into
+	 * it, which the copy path's wait for each frame's fence makes every
+	 * time but within a frame's recording. NULL where scan_target is. */
+	void (*scan_free)(App *a, int slot);
 	/* Whether the window server has said the window is covered, where it
 	 * says so and a present there is one to skip
 	 * (FnlRendererVtbl::occluded): AppKit's occlusion state on a Mac, read
@@ -202,6 +207,39 @@ typedef enum {
 	OVERLAY_BLEND_DUAL_SRC,  /* subpixel text: a weight per channel        */
 	OVERLAY_BLEND_CONSTANT,  /* the cover: one weight a draw, set dynamic  */
 } OverlayBlend;
+
+/* The most of each a device's pipelines are made of: text's one, the
+ * overlay's three and the scene's six, with the shader modules they read,
+ * and a pipeline's attributes. */
+#define PIPELINE_JOBS_MAX    12
+#define PIPELINE_MODULES_MAX 16
+#define PIPELINE_VA_MAX      5
+
+/* One pipeline asked for (make_overlay_pipeline()), kept until
+ * build_pipelines() builds it into `out`. */
+typedef struct {
+	App                              *a;
+	const char                       *name;
+	VkPipeline                       *out;
+	VkRenderPass                      pass;
+	VkShaderModule                    vert, frag;
+	VkPipelineLayout                  layout;
+	uint32_t                          stride, n_va, n_color;
+	VkVertexInputAttributeDescription va[PIPELINE_VA_MAX];
+	OverlayBlend                      blend;
+	VkPipeline                        built;
+} PipelineJob;
+
+/* The pipelines and modules of one create_device_objects(), whose builders
+ * ask for them and whose end builds them side by side. `full` is a builder
+ * that asked for more than the batch holds. */
+typedef struct PipelineBatch {
+	PipelineJob    jobs[PIPELINE_JOBS_MAX];
+	int            n_jobs;
+	VkShaderModule modules[PIPELINE_MODULES_MAX];
+	int            n_modules;
+	bool           full;
+} PipelineBatch;
 
 /* What tells the renderer's render passes apart; make_render_pass() holds
  * everything they share. */
@@ -335,6 +373,9 @@ const char *vk_result_str(VkResult r);
 FNL_MUST_USE FnlResult create_pipeline_cache(App *a);
 void save_pipeline_cache(App *a);
 
+/* A module for the batch's pipelines (RendererState::pipes), destroyed by
+ * build_pipelines() once they are built; VK_NULL_HANDLE with the failure
+ * recorded, which fails the pipelines made of it. */
 VkShaderModule make_shader(App *a, const uint32_t *code, size_t bytes);
 /* One of the three passes, or VK_NULL_HANDLE with the failure recorded. */
 VkRenderPass make_render_pass(App *a, const PassDesc *d);
@@ -343,21 +384,29 @@ VkRenderPass make_render_pass(App *a, const PassDesc *d);
  * dynamic viewport and scissor, no depth. With `n_va` attributes it is a
  * four-vertex strip taking one instance per primitive from a binding of
  * `stride` bytes; with none it is a three-vertex list and nothing is bound.
+ * Asked of the batch: `*out` is null until build_pipelines() builds it,
+ * and `name` is what a pipeline that did not build is reported as.
  *
  * A pipeline may only be bound inside a pass compatible with `pass`, which
  * includes the subpass dependencies, so the same shaders are built once per
  * pass they run in. */
-VkPipeline make_overlay_pipeline(App *a, VkRenderPass pass, VkShaderModule vert,
-								 VkShaderModule frag, VkPipelineLayout layout,
-								 uint32_t stride,
-								 const VkVertexInputAttributeDescription *va,
-								 uint32_t n_va, OverlayBlend blend);
+void make_overlay_pipeline(App *a, VkPipeline *out, const char *name,
+						   VkRenderPass pass, VkShaderModule vert,
+						   VkShaderModule frag, VkPipelineLayout layout,
+						   uint32_t stride,
+						   const VkVertexInputAttributeDescription *va,
+						   uint32_t n_va, OverlayBlend blend);
 /* The covering triangle into a pass of `n_color` colour attachments (one
  * or two), writing each and blending none: TAAU's resolve, whose pass is
  * PassDesc::second's. */
-VkPipeline make_post_pipeline(App *a, VkRenderPass pass, VkShaderModule vert,
-							  VkShaderModule frag, VkPipelineLayout layout,
-							  uint32_t n_color);
+void make_post_pipeline(App *a, VkPipeline *out, const char *name,
+						VkRenderPass pass, VkShaderModule vert,
+						VkShaderModule frag, VkPipelineLayout layout,
+						uint32_t n_color);
+/* The batch's pipelines built side by side, each into its `out`, where
+ * `build`; and its modules destroyed either way. Fails naming the first
+ * pipeline that did not build. */
+FNL_MUST_USE FnlResult build_pipelines(App *a, PipelineBatch *b, bool build);
 
 FNL_MUST_USE FnlResult find_memory_type(App *a, uint32_t bits,
 										VkMemoryPropertyFlags props,
@@ -410,6 +459,10 @@ FNL_MUST_USE FnlResult create_render_pass(App *a);
 /* The swapchain and everything per image of it, framebuffers included. A
  * failure leaves whatever was built for destroy_swapchain(). */
 FNL_MUST_USE FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain);
+/* The copy path's readback, one buffer an image at the extent, made where
+ * it is not: by a frame before it resets its fence, or by the swapchain's
+ * build. */
+FNL_MUST_USE FnlResult ensure_readback(App *a);
 void destroy_swapchain(App *a);
 bool recreate_swapchain(App *a);
 bool vk_present_mode_matches(const App *a, bool vsync);
@@ -482,10 +535,6 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 int  vk_max_samples(const App *a);
 int  vk_active_samples(const App *a, const FnlDrawState *ds);
 void vk_gpu_time_poll(App *a);
-/* One imported scanout buffer let go (RendererState::scan_buf): only once no
- * frame in flight copies into it, which the copy path's wait for each
- * frame's fence makes every time but within a frame's recording. */
-void vk_scan_free(App *a, int slot);
 
 /* The overlay's draws, the seam's last four entries. */
 void vk_overlay_flush_rects(App *a);

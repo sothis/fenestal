@@ -2304,7 +2304,7 @@ and the four nodes opened are the four read. A 32-bit program on a 64-bit
 kernel would read the kernel's words in halves, so it opens every node.
 The window's exit closed the rest one after another, and that is a probe
 of each device in turn: twelve of them from three threads and the closing
-one at once (`inputs_close()`), which is a few of those 4 to 8 ms a thread
+one at once (`inputs_close_begin()`), which is a few of those 4 to 8 ms a thread
 instead of their sum. Warm open 230 to 129 ms, shutdown 166 to 100 ms; the
 cold open 275 to 157.
 
@@ -2358,7 +2358,88 @@ main thread waits out. The devices' opens run beside it: schenker's USB
 mouse takes 50 ms to open (usbhid wakes it), and a run with no input scan
 at all had the same init, so they are not moved off the open. Each evdev
 close is a grace period in the kernel's release (4 to 12 ms), which is why
-`inputs_close()` closes them side by side.
+`inputs_close_begin()` closes them side by side.
+
+**The Vulkan pipelines are built side by side** (`build_pipelines()`), as
+Direct3D 12's states are. The library's nine -- the overlay's, the text's and
+the scene target's -- were made one after another as the device was built,
+which is where a cold cache pays for their shaders: on KMS (2026-12-04,
+release) 71 ms on schenker's HD 630 and 179 on its GTX 1050 Ti with no
+shader cache, and on fpbox's lavapipe, which compiles them at every open
+whatever its cache holds, 99 ms, MLAA's two 32 of it. Each builder now asks
+for its pipelines into a batch, built at the end on a thread each, the first
+on the caller's: a creation is free-threaded against one device and one
+cache. fpbox's init went from 296 to 262 ms cold and from 238 to 196 warm,
+schenker's cold one from 182 to 164 ms on Intel and from 310 to 171 on
+NVIDIA; with a warm cache a GPU's driver compiles nothing there, and the
+warm opens and the Pi's are as they were.
+
+**The copy path's readback is made by the first frame that reads back**
+(`ensure_readback()`). Where the device writes the scanout itself, nothing
+reads the readback buffers but a snapshot or a frame whose direct copy was
+given up, and they were made with every swapchain of the copy path: the Pi's
+warm open went from 167 to 134 ms to its second frame, its init from 128 to
+97, and its exit from 73 to 57. One is made before its frame's fence is
+reset, which a drain would otherwise wait on for good.
+`FNL_FAULT=kms-scan-refused` refuses the direct copy at a frame, the path
+that now makes one: under the gc tree and the validation layer on the Pi
+and fpbox, one line, then every frame read back, and nothing said.
+
+**What is left of the open is the loader's and the drivers'.** The Vulkan
+loader opens every installed driver at the first enumeration and keeps them:
+on schenker 86 to 127 ms, NVIDIA's 86 to 104 of it, Intel's 4, hasvk's 6,
+lavapipe's 13 and nouveau's 5 or 6 (`VK_LOADER_DRIVERS_DISABLE`, strace's
+times), which the prewarm thread already runs beside the open and which only
+the user's installation can make shorter. On FreeBSD a `dlopen` on that
+thread holds rtld's lock, and the main thread's first call of a lazily bound
+function waits for it; on fpbox the prewarm, lavapipe's LLVM, is the open's
+longest part anyway. The output the window opens on is probed afresh
+(`card_read_outputs()`), an EDID read, 41 ms of fpbox's open: left, as the
+modes the window opens at are then the monitor's as it is, not as the last
+hotplug found it.
+
+**The exit wrote a cache it had read, and waited on the console.** On KMS
+(2026-12-04, release, `fenestal-dev open`, four lifetimes each) the pipeline
+cache was written at every exit, 25 to 125 ms of it on schenker: ANV lays its
+entries out in another order each run, so the blob read and the blob kept
+never compared equal (*The pipeline cache is persisted*). And the last
+window's close set the console back by a blocking commit behind the
+pointer's: the focus's move had taken the pointer off the cursor plane by a
+commit of its own, NONBLOCK on the copy path, which left the CRTC busy, and
+the restore waited a vblank behind it -- 33 ms of schenker's exit and 31 of
+fpbox's. The console is now the close's first act (`console_back()`): the
+pointer's mover stopped, the cursor plane emptied in the restore's own
+commit (`KMS_COMMIT_NO_CURSOR`), and the commit not waited for, nothing of
+the program's following it on the CRTC. A pointer that commit cannot take
+-- vc4 lists no cursor plane in its atomic properties, and the legacy ioctl
+put it there -- is taken off first, which leaves nothing pending; taken off
+after the restore it waited out the restore's vblank and one of its own, 19
+to 33 ms on the Pi. On the display path the restore is made as the
+swapchain goes (`kms_scanout_take()`) and still waited for: Mesa's last flip
+is pending there, and a commit that did not wait would be refused for it
+(`EBUSY`) and wait all the same. Made as the copy path's swapchain goes too,
+it waited in the same way for the backend's last flip -- 23 ms of the Pi's
+exit and 11 of schenker's, the time the close no longer took -- and was not
+kept. The
+card's last close is the kernel's own restore of its console and a vblank,
+16 to 24 ms, and the input devices now close on their threads while this
+one lets the card go (`inputs_close_begin()`), where they were closed after
+it. The exit, before and now (ms):
+
+| | vsync | before | now |
+|---|---|---|---|
+| schenker HD 630 | on, the display path | 82 to 99 | 64 to 93 |
+| | off | 78 | 45 to 48 |
+| schenker GTX 1050 Ti | on | 67 to 83 | 50 to 58 |
+| fpbox lavapipe | off | 61 | 42 to 45 |
+| Pi 4 V3D | on, the display path | 63 to 80 | 63 to 80 |
+| | off | 57 | 56 |
+
+fpbox's with vsync is 33 ms, and schenker's GTX 1050 Ti's without 47 to 54.
+What is left on the display path is the driver's: Mesa's swapchain destroy,
+33 ms on schenker's HD 630 and 37 on the Pi, and the restore waited for
+behind its last flip; on the Pi, which moves in whole refreshes, V3D's
+teardown and the card's close are the rest.
 
 **Not a bottleneck, measured.** A frame in steady state is at its floor: the
 desk's is 0.12 ms of CPU a frame with 0.04 in the library's own record, and
@@ -8551,12 +8632,17 @@ lives in `$XDG_CACHE_HOME`, or `$HOME/.cache` where that is unset, and in
 nothing else changes. It is written to a temporary file beside the target and
 renamed over it, because another program shares the file and a reader must
 find the old cache or the new one, never part of either. And it is not written
-at all when the blob is what was loaded — its size and a hash are kept from
-the read, rather than a copy of what can be megabytes — so a run that compiled
-nothing new leaves the file alone. What another program saved meanwhile is
-merged in before the write (`merge_cache_file()`), or this one's save would take
-it back out. Windows' `rename()` replaces nothing, so there the target is
-removed first and a reader may find none. What is read is bounded at 64 MiB
+at all where the blob is the size that was loaded: a driver keeps an entry
+for each pipeline it compiled, so a run that compiled nothing new has the size
+it read, and leaves the file alone. Its bytes are no test of that: ANV lays
+its entries out in another order each run, 2,198,143 bytes with a new hash at
+each of six exits on schenker (2026-12-04), and compared so, the file was
+written at every exit, 25 to 125 ms of it. The size and a hash are kept from
+the read, rather than a copy of what can be megabytes, and the two say whether
+another program saved the file meanwhile, which is merged in before the write
+(`merge_cache_file()`), or this one's save would take it back out. Windows'
+`rename()` replaces nothing, so there the target is removed first and a
+reader may find none. What is read is bounded at 64 MiB
 before the driver validates it: the file is only semi-trusted.
 
 ## The scene
@@ -10445,9 +10531,14 @@ and given up, the window back at 3840x2160 on HDMI.
 **Monitors come and go.** The kernel says a connector changed with a
 uevent, `HOTPLUG=1` from the card's DRM device, on the netlink group udev
 itself reads; the pump reads it there, which needs no library, and reads
-the card's connectors again (`outputs_rescan()`); FreeBSD has no such socket,
-and there they are read again every two seconds (`KMS_RESCAN_S`). An output
-whose monitor went is marked gone (`outputs_gone`) and leaves both lists -- so
+the card's connectors again (`outputs_rescan()`). FreeBSD has no such
+socket, and there devd says it instead, to any program on its own
+(`/var/run/devd.seqpacket.pipe`): drm-kmod's notice of a hotplug is
+`system=DRM subsystem=CONNECTOR type=HOTPLUG`, naming no card, so the card's
+connectors are compared before a probe (`devd_read()`). Where devd does not
+answer, or goes, they are read again every two seconds (`KMS_RESCAN_S`). An
+output whose monitor went is marked gone (`outputs_gone`) and leaves both
+lists -- so
 is one whose connector the card no longer lists, as a DisplayPort MST sink's
 goes with its monitor, while one the kernel will not read is left as it was,
 since a failed read is not an unplug, and a uevent lost to an overrun
@@ -10796,6 +10887,15 @@ so once and every move after that is the synchronous commit, as before. The
 mover thread (`cursor_mover()`) stays for those, so that the pump does not sit
 in the commit; the copy path's moves are the pump's own, NONBLOCK.
 
+**A move a report.** A mouse at 1 kHz, a uinput device moving the pointer
+over the window (2026-12-04, release), keeps schenker's pump at 6.75% of a
+core, 67 µs a report, and at 1% at 125 Hz; fpbox's at 5% and 1.25%, the
+Pi's at 9.3%. Of schenker's, the cursor ioctl is a third and the wake from
+`epoll_wait` another, the reads 4% and the pump's own code 3. One move a
+refresh, at the vblank's margin, would take that to a refresh's worth and
+show the pointer where it was up to that margin earlier: measured and left,
+the pointer's age being what the move above was made for.
+
 **No framebuffer is removed while a plane shows it, and the console is
 given back at close.** The kernel removes a framebuffer that is shown by
 disabling its plane (`atomic_remove_fb()`), and where the driver refuses a
@@ -10873,7 +10973,13 @@ thinkpad (2026-10-18). Nothing is accelerated: a curve is a policy, and
 libinput's would be a library on the link line. `inotify` on `/dev/input`
 finds a device plugged in later, on `IN_ATTRIB` as well as `IN_CREATE`,
 since a new node is not the user's to open until udev has set its group;
-FreeBSD, with no `inotify`, looks again every two seconds (`KMS_RESCAN_S`).
+FreeBSD, with no `inotify`, hears of a node made from devd
+(`system=DEVFS subsystem=CDEV type=CREATE cdev=input/...`) and reads it at
+once and again two seconds on, since devd's own rules may give it its group
+after the notice; a card node made or gone is a GPU's hotplug, as Linux's
+uevent is. A uinput keyboard made on fpbox typed into the window 0.3 s
+later, three times in three, which a scan every two seconds does one time
+in seven; without devd that scan is the rule (`KMS_RESCAN_S`).
 `SYN_DROPPED` throws the rest of the report away and reads the keys held
 and the buttons afresh with `EVIOCGKEY`, the keys as focus arriving does on the
 other backends.
@@ -11224,7 +11330,7 @@ display path would want `DRM_MODE_PAGE_FLIP_ASYNC` in Mesa's WSI, which it
 does not have (26.0.8, main, 2026-10-24).
 
 **The copy path's frames are written where they are shown.** Where the
-device that draws is a GPU, the backend's two dumb buffers are its scanout
+device that draws is a GPU, the backend's dumb buffers are its scanout
 too: each is exported as a dma-buf (`kms_scan_dmabuf()`,
 `DRM_IOCTL_PRIME_HANDLE_TO_FD`) and imported as a buffer's memory
 (`VK_EXT_external_memory_dma_buf`), and the frame is copied by the device
@@ -11236,16 +11342,27 @@ buffer across the bus, and the display reads what it wrote. NVIDIA's driver
 refuses it otherwise with `VK_ERROR_OUT_OF_DEVICE_MEMORY`; every import is
 dedicated, which Vulkan 1.1, that the import rests on, has every driver take.
 A device with no DRM node of its own by `VK_EXT_physical_device_drm` is a
-software rasteriser, whose writes would go through a mapping that the CPU's
-caches stand between, and it reads back. Its images may be the swapchain's or
+software rasteriser, whose import of a dma-buf would write through the
+dma-buf's own mapping, with the CPU's caches between it and the display. It
+writes through a mapping of each buffer that the bridge makes as the backend
+makes its own (`kms_scan_map()`), imported as host memory
+(`VK_EXT_external_memory_host`), which takes the readback's copy and the
+CPU's in one. A GPU is not asked that way: its import pins the pages, and a
+mapping of a DRM buffer has none to pin. Each buffer has a page past its
+frame (`KMS_SCAN_SPARE`), the framebuffer its frame's rows alone: V3D asks
+for 256 bytes beyond a buffer's size to import it, and refused, the Pi read
+back. Its images may be the swapchain's or
 the renderer's own, NVIDIA having no headless surface. The frame's bytes must
 also be the buffer's: a BGRA8 frame into an XRGB8888 pair. HDR's 10-bit PQ
 is converted by the CPU and keeps the readback. The buffer
 changes from frame to frame and the image's command buffer is reused, so
 the copy is a command buffer of its own, recorded each frame and submitted
-with the image's (`scan_record()`). The backend chooses the buffer before
+with the image's (`scan_record()`). Recording it is 12 to 24 µs a frame on
+schenker (2026-12-04), so one kept for each buffer and submitted again would
+save 0.1% of a core at 60 Hz and under 1% at 360, and none is kept. The
+backend chooses the buffer before
 the submit (`kms_scan_direct()`, which is `kms_scan_begin()`'s choice:
-no flip pending, the one not shown) and flips it after the fence
+one on no plane, no flip's and holding no frame) and flips it after the fence
 (`kms_scan_direct_show()`), so nothing is written into a buffer on
 screen. The release to `VK_QUEUE_FAMILY_EXTERNAL` after the copy, and the
 take back before the next one, are what has the driver make the writes
@@ -11304,7 +11421,24 @@ under the validation layer and the asan tree ran it clean, and the forced
 readback (`kms-no-scan-import`) with it. Ten moves between the paths on each
 Intel GPU are clean. The 33 ms hiccup once seen on schenker's NVIDIA copy
 path did not come back: ten runs of the readback and ten of the copy, 60.0
-presents a second each.
+presents a second each. What is left of NVIDIA's CPU with vsync on, 6.9% of a
+core on schenker by `perf` (2026-12-04, the testbed, kernel included), is
+hardly the library's: it and the testbed are a tenth of the samples, the
+text's drawing 3.7 of it, against 22% in NVIDIA's driver, 17 on a thread of
+the driver's own and 28 in the kernel.
+
+And on fpbox (FreeBSD 15.1, drm-kmod 6.12, drawn by lavapipe with LLVM 19)
+and the Pi 4
+(V3D 4.2 on vc4, Mesa 26.3.1), both on HDMI at 1920x1080 and 60 Hz
+(2026-12-04, release, `fenestal-dev pace --draw`, median ms from latch to
+screen and frames a second): fpbox uncapped went from 22.3 ms at 75 fps to
+16.4 at 104, every refresh shown, 16.7 under the cap and 16.9 with vsync;
+the Pi uncapped from 39.5 at 36 to 15.9 at 117, 476 to 479 refreshes of 480
+shown, and 16.0 under the cap. Before, fpbox read back, a third of a core in
+libc's `memcpy`, and the Pi read back and flipped as it came (*A flip taken
+for a tearing one*, below). The Pi's vsync is the display path, which V3D
+does not stamp: it has neither `VK_EXT_present_timing` nor
+`VK_GOOGLE_display_timing`.
 
 **The copy path stays on the headless surface.** The renderer's own images
 end the window pass in the transfer layout, not the present layout, so they
@@ -11342,9 +11476,12 @@ flip", its KMS debug says: no asynchronous flip of a linear buffer, which a
 dumb buffer is -- for the frames of its own GPU and NVIDIA's alike. So a
 frame done well before the vblank is now held in the back buffer rather than
 flipped (`scan_hold()`), where the loop is due back before the vblank's
-margin by the steps it has taken lately. The next frame's buffer is the held
-one: written over where that frame too is done before the margin, and
-flipped as it stands where not, the new frame dropped (`kms_scan_begin()`).
+margin by the steps it has taken lately. A held frame the next one cannot
+be done in time to replace is flipped as it stands; otherwise the next frame
+goes into a buffer of its own, a third where the two are taken (*A third
+buffer where the hold is*, below), with the held one kept to fall back on,
+and where the card makes no third, into the held one where it too is done
+before the margin, and is dropped where not (`scan_hold_slot()`).
 The vblank is the last vblank flip's stamp a refresh on, less the blanking --
 the stamp is the vblank's end and a flip is taken at its start -- or the
 kernel's count (`DRM_IOCTL_CRTC_GET_SEQUENCE`) where that stamp is a quarter
@@ -11404,6 +11541,76 @@ path, than with it off: 4.6 ms against 6.7, the difference its copy into the
 linear buffer. A buffer that tears there is a tiled one, which the GPU would
 make and the backend import, the other way round from the dumb buffers
 (`TODO.md`).
+
+**A third buffer where the hold is.** With two, one on the plane and the
+other the held frame's or the pending flip's, a frame the next vblank could
+not take -- the last flip still pending, or the held frame flipped in its
+place -- had no buffer to go into and was dropped, and the frame after it
+began a frame's time late: fpbox's lavapipe, 10.7 ms a frame, showed a new
+frame at 257 vblanks of 360. Where the hold is in force the backend makes a
+third (`scan_third()`; one the card will not make leaves the two), and a
+frame done while the last flip is pending is held for the vblank after that
+flip's (`scan_vblank_for()`). The flip's vblank is the first after it was
+made, which may have come with its completion still to be read: fpbox's
+arrives half a millisecond after it. The held frame's margin bounds the wait
+for the next frame's copy (`present_copied()`, which spends
+`app_present_due()` from inside its fence wait), so a copy still on the GPU
+does not keep the held frame from its vblank. A frame flipped as it comes,
+done in the third buffer while one is held, lets the held one go
+(`kms_scan_show()`): flipped at its margin after the newer, it put the
+screen back a frame -- 31 to 43 stamps out of order in 480 under the gc tree
+and the validation layer on schenker's HD 630, and one with it let go.
+
+**The fallback is copied where it alone can be the vblank's.** A frame for
+the next vblank with nothing held and no flip pending is the one a wrong
+skip falls back on (`scan_skip()`, `alone`): it is copied where a frame
+after it still has the time to take its place, and goes without its copy
+only where it would itself be the vblank's frame. Skipped as the others
+are, it left 8 vblanks of 480 with no new frame on schenker's HD 630 and 12
+on its GTX 1050 Ti; copied always, the Pi's V3D, 12 ms a frame at 60 Hz,
+showed frames begun 20 ms before their vblank. A frame behind a pending
+flip is not that fallback: copied into the buffer a third makes free, it
+came straight after the copy the flip showed, and two copies in a row put
+the loop more than a period behind the cap, which restarts the cap's
+schedule (`frame_cap_wait()`) -- schenker's HD 630 drew 286 frames a
+second under a cap of 360, and 358 with that frame skipped. fpbox drew 104
+a second at a median of 16.4 ms from latch to screen so, and 95 at 15.1
+with it copied, every refresh shown both ways. The same table as above,
+with the third buffer and these rules (median ms and fps, uncapped and
+under the cap, and vsync's median):
+
+| | off, none | off, 360 | on |
+|---|---|---|---|
+| schenker HD 630 | 6.8, 373 | 7.9, 358 | 4.6 |
+| schenker GTX 1050 Ti | 3.8, 1111 | 4.4, 360 | 6.0 |
+| aspire HD 530 | 7.2, 328 | 7.8, 297 | 4.7 |
+| aspire GTX 960M | 3.7, 920 | 4.4, 360 | 5.9 |
+
+Every refresh had a new frame, 478 to 481 of 480, and the gc tree under the
+validation layer ran schenker's two GPUs, fpbox and the Pi clean, vsync on
+and off.
+
+**A flip taken for a tearing one and shown at the vblank.** vc4 on the Pi 4
+takes `DRM_MODE_PAGE_FLIP_ASYNC` and refuses nothing, and its completions
+come on the refresh's grid, 1 to 17 ms after each flip: the flip waits for
+the vblank, and vsync off showed the first frame done after each and dropped
+the rest, as i915's vblank flips did before the hold. A tearing flip
+completes as it is made, or names the vblank before it (amdgpu's), and a
+vblank flip made at a random moment completes within 0.5 ms of it one time
+in thirty-three: sixteen asynchronous completions in a row each more than
+0.5 ms after their flip (`KMS_ASYNC_LATE_S`, `KMS_ASYNC_LATE_FLIPS`) are
+taken for the CRTC's answer, and it is held as one that refuses the flip
+(`flip_async_off`), with one line, until the next mode set.
+
+**FreeBSD's vblank stamps are rounded up to the millisecond.** drm-kmod
+6.12's flip completions on fpbox carry their vblank's time rounded up to a
+whole millisecond, which put the vblank as much later than it was, and a
+held frame flipped at its margin of 0.75 ms after it, a refresh late. The
+estimate is the earliest of the stamps (`scan_next_vblank()`), each carried
+to the newest by whole refreshes and crept forward 50 µs at each -- far more
+than a display's clock and the CPU's part by in a refresh, so that the
+figure follows a display whose clock runs slower -- and a stamp more than
+60 refreshes on starts it afresh.
 
 **An asynchronous flip's stamp is its submit.** amdgpu's completion event
 for an asynchronous flip carries the stamp of the vblank before it, which
@@ -12958,6 +13165,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | KMS with no device for the display | `FNL_FAULT=kms-no-display` | `KMS: FNL_FAULT: no device takes …; drawing offscreen and copying each frame onto …`, and the copy path on a device that has a display |
 | KMS's copy path with no headless surface | `FNL_FAULT=kms-no-display,kms-no-headless` | `KMS: no headless surface for the GPU that will draw; it draws into images of its own`, and the frames by the copy path from the renderer's own images, as NVIDIA's own driver has them without the fault. Run under the fault on both laptops (gc, nouveau): Intel's, NVK and llvmpipe, each move |
 | KMS's copy path read back | `FNL_FAULT=kms-no-scan-import` | No `KMS: the GPU copies each frame into the scanout buffer itself`: the device is made without the dma-buf import, and each frame is read back and copied into the scanout buffer by the CPU. Run with vsync off on elitebook (gc, 2026-12-04): 1161 presents/s against 1611 written in place |
+| KMS's direct copy refused at a frame | `FNL_FAULT=kms-scan-refused`, a Debug tree on KMS with vsync off, where the device writes the scanout | `KMS: the scanout buffer's import was refused; each frame is read back and copied into the scanout buffer`, once, and every frame after it read back: the readback made by the first frame that needs it (`ensure_readback()`), before that frame's fence is reset. Run on the Pi and fpbox (gc, the validation layer, 2026-12-04): the one line, and nothing from the layer |
 | KMS with a mode or an output that will not show | `FNL_FAULT=kms-mode-refused`, and a mode or an output picked from the titlebar's lists | `KMS: … would not show WxH; back to … at WxH`, the lists' marks and the boxes back on what was, frames resume; on both paths |
 | KMS with an output whose monitor leaves as it is lit | `FNL_FAULT=kms-mode-refused,kms-output-dropped`, and an output picked from the titlebar's list | `KMS: … left as it was lit; the window waits for it on …` and the move made again, twice, then `would not show`; frames throughout |
 | KMS with a display mode whose swapchain the kernel refuses | `FNL_FAULT=kms-swapchain-refused`, and a mode or an output picked from the titlebar's lists | `the display refused a swapchain on its mode` twice, then `KMS: … would not show WxH; back to …`, frames resume; display path only |

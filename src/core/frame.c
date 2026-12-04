@@ -162,9 +162,7 @@ static void hold_wait(App *a, double seconds, bool for_configure)
 	fnl_mutex_unlock(&a->lock);
 }
 
-/* The frame the backend holds, shown where its time has come
- * (FnlBackendVtbl::present_due). */
-static void present_due_spend(App *a)
+void app_present_due(App *a)
 {
 	if (a->present_due_at > 0.0 && now_seconds() >= a->present_due_at) {
 		a->present_due_at = 0.0;
@@ -191,7 +189,7 @@ static void frame_cap_wait(App *a)
 	 * step that ran long, sleeps here past that time. */
 	if (t < due && a->present_due_at > 0.0 && a->present_due_at < due) {
 		hold_wait(a, a->present_due_at - t, false);
-		present_due_spend(a);
+		app_present_due(a);
 		t = now_seconds();
 	}
 	if (t < due) {
@@ -2116,7 +2114,7 @@ static void rest_wait(App *a)
 			t = left;
 	}
 	/* Nor past a frame the backend holds: no frame after it is coming to
-	 * take its place, and it is shown on waking (present_due_spend()). */
+	 * take its place, and it is shown on waking (app_present_due()). */
 	if (a->present_due_at > 0.0) {
 		const double left = a->present_due_at - now_seconds();
 		if (left < t)
@@ -2210,7 +2208,7 @@ void *render_loop(void *arg)
 		 * now, rather than the next turn waiting a whole period first. A
 		 * loop not at rest reaches this as it did. */
 		draw_time_spend(a);
-		present_due_spend(a);
+		app_present_due(a);
 
 		/* First look, deliberately narrow: whether there is a frame to draw
 		 * and whether it waits. Everything the frame is *drawn from* is taken

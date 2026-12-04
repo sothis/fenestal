@@ -313,11 +313,16 @@ static FnlResult create_framebuffers(App *a, bool images_new)
  * made the first time, and made again only for a larger one, or for more
  * images -- not OVERLAY_MAX_IMAGES of them, which at 4K is a quarter of a
  * gigabyte of host memory for the two or three the swapchain has. Again
- * after a
- * drain, since a retired swapchain's command buffers may still be copying
- * into the old ones; the window on a bare display keeps its size, so that is
- * a rebuild nobody sees twice. */
-static FnlResult ensure_readback(App *a)
+ * after a drain, since a retired swapchain's command buffers may still be
+ * copying into the old ones; the window on a bare display keeps its size,
+ * so that is a rebuild nobody sees twice.
+ *
+ * Made with the swapchain where every frame copies into them, and otherwise
+ * by the first frame that does -- a snapshot, or a direct copy given up --
+ * before that frame's fence is reset, which the drain would wait on for
+ * good. Where the device writes the scanout buffer itself they are bytes
+ * nothing reads: 25 MB at 1080p, 30 ms of the open on the Pi. */
+FnlResult ensure_readback(App *a)
 {
 	const VkDeviceSize need =
 		(VkDeviceSize)a->extent.w * 4u * (VkDeviceSize)a->extent.h;
@@ -917,21 +922,22 @@ FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain)
 		FNL_TRY(swapchain_make(a, &caps, b, mode, want, old_swapchain, scale));
 
 	FNL_TRY(create_image_objects(a));
-	FNL_TRY(ensure_readback(a));
 	/* The copy path written by the device into the backend's scanout
 	 * buffers, where the frame's bytes are theirs: BGRA8, which an XRGB8888
 	 * buffer takes unchanged, from the swapchain's images or the
 	 * renderer's own where there is no surface (NVIDIA's), but not HDR's,
 	 * whose 10-bit PQ the backend's pair is not -- and the device able to
-	 * import them, not having failed to. The readback stays made, for a
-	 * snapshot. */
+	 * import them, not having failed to. The readback is then made by the
+	 * first frame that copies into it (ensure_readback()). */
 	const VkFormat sf = VK(a)->surf_format.format;
 	VK(a)->scan_direct = VK(a)->present_copy && !VK(a)->hdr &&
-						 VK(a)->dmabuf &&
+						 (VK(a)->dmabuf || VK(a)->host_scan) &&
 						 !VK(a)->scan_refused &&
 						 VK(a)->bridge->scan_target != NULL &&
 						 (sf == VK_FORMAT_B8G8R8A8_UNORM ||
 						  sf == VK_FORMAT_B8G8R8A8_SRGB);
+	if (!VK(a)->scan_direct)
+		FNL_TRY(ensure_readback(a));
 
 	FNL_TRY(depth_ensure(a, e, &caps));
 	return create_framebuffers(a, true);

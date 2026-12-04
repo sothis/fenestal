@@ -3325,11 +3325,16 @@ int bare_run_stream(const char *name, const char *command, const char *prog,
 		if (got == pid || (got < 0 && errno != EINTR))
 			break;
 		if (mono_now() >= end) {
-			/* By its own name, as pkill knows it: fifteen characters. */
-			char name15[16], killcmd[300];
-			snprintf(name15, sizeof name15, "%.15s", prog);
+			/* By its own name, as pkill knows it: fifteen characters on
+			 * Linux, nineteen on FreeBSD (MAXCOMLEN), so a name longer
+			 * than fifteen is matched there by the longer cut alone. That
+			 * is asked only where the shorter matched nothing: a second
+			 * SIGTERM is not sent to a program ending on the first. */
+			char killcmd[300];
 			snprintf(killcmd, sizeof killcmd,
-					 "pkill -x '%s' 2>/dev/null", name15);
+					 "pkill -x '%.15s' 2>/dev/null || "
+					 "pkill -x '%.19s' 2>/dev/null",
+					 prog, prog);
 			Str o = { 0 };
 			int r = -1;
 			ssh_capture(dest, killcmd, &o, &r);

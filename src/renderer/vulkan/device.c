@@ -1404,8 +1404,9 @@ static FnlResult create_device(App *a, VkDevice borrow)
 	 * or another, writes them over the bus and the display reads what it
 	 * wrote; a device with no node of its own by VK_EXT_physical_device_drm
 	 * (a property that wants nothing enabled) is a software rasteriser,
-	 * whose writes would go through a mapping the CPU's caches stand
-	 * between, so it reads back. */
+	 * whose import of a dma-buf would write through the dma-buf's own
+	 * mapping, with the CPU's caches between it and the display: it takes
+	 * another way in, below (host_scan). */
 	VK(a)->card_node = 0;
 	VK(a)->dmabuf =
 		VK(a)->bridge->scan_target && VK(a)->get_features2 &&
@@ -1437,6 +1438,40 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		exts[n_exts++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
 		exts[n_exts++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
 	}
+	/* A software rasteriser writes them too, through a mapping of each
+	 * that the bridge makes as the backend makes its own, which the CPU's
+	 * copy of the readback writes through: imported as host memory, it
+	 * takes the readback's copy and the CPU's in one. A GPU is not asked:
+	 * its import pins the pages, which a mapping of a DRM buffer has none
+	 * of to pin. */
+	VkPhysicalDeviceProperties dp;
+	vkGetPhysicalDeviceProperties(VK(a)->phys, &dp);
+	VK(a)->host_scan =
+		!VK(a)->dmabuf && VK(a)->bridge->scan_target &&
+		VK(a)->get_features2 && n_exts + 1 <= 20 &&
+		VK(a)->api_version >= VK_API_VERSION_1_1 &&
+		dp.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU &&
+		device_has_extension(a, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) &&
+		!FNL_FAULT("kms-no-scan-import");
+	VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp = {
+		.sType =
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT,
+	};
+	if (VK(a)->host_scan) {
+		const PFN_vkGetPhysicalDeviceProperties2KHR props2 =
+			(PFN_vkGetPhysicalDeviceProperties2KHR)vkGetInstanceProcAddr(
+				VK(a)->instance, "vkGetPhysicalDeviceProperties2KHR");
+		VkPhysicalDeviceProperties2 p2 = {
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+			.pNext = &hp,
+		};
+		if (props2)
+			props2(VK(a)->phys, &p2);
+	}
+	VK(a)->host_align = hp.minImportedHostPointerAlignment;
+	VK(a)->host_scan  = VK(a)->host_scan && VK(a)->host_align != 0;
+	if (VK(a)->host_scan)
+		exts[n_exts++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
 	/* The scene's extensions, after the library's, so a name in both is
 	 * enabled once. */
 	for (uint32_t i = 0; i < setup.device_extension_count; i++) {
@@ -1490,6 +1525,7 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VK(a)->present_timing = VK(a)->present_timing && VKH(a)->present_timing;
 		VK(a)->google_timing  = VK(a)->google_timing && VKH(a)->google_timing;
 		VK(a)->dmabuf         = VK(a)->dmabuf && VKH(a)->dmabuf;
+		VK(a)->host_scan      = VK(a)->host_scan && VKH(a)->host_scan;
 	} else {
 		/* The handle a driver leaves on failure is undefined, and
 		 * destroy_device_objects() reads VK_NULL_HANDLE as "nothing to
@@ -1506,6 +1542,7 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VKH(a)->present_timing = VK(a)->present_timing;
 		VKH(a)->google_timing  = VK(a)->google_timing;
 		VKH(a)->dmabuf         = VK(a)->dmabuf;
+		VKH(a)->host_scan      = VK(a)->host_scan;
 	}
 	VK(a)->wait_for_present = NULL;
 	if (VK(a)->present_wait)
@@ -1517,6 +1554,12 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VK(a)->get_fd_props = (PFN_vkGetMemoryFdPropertiesKHR)
 			vkGetDeviceProcAddr(VK(a)->device, "vkGetMemoryFdPropertiesKHR");
 	VK(a)->dmabuf = VK(a)->get_fd_props != NULL;
+	VK(a)->get_host_props = NULL;
+	if (VK(a)->host_scan)
+		VK(a)->get_host_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)
+			vkGetDeviceProcAddr(VK(a)->device,
+								"vkGetMemoryHostPointerPropertiesEXT");
+	VK(a)->host_scan = VK(a)->get_host_props != NULL;
 #ifdef VK_EXT_present_timing
 	if (VK(a)->present_timing) {
 		VK(a)->timing_queue_size =
@@ -2033,11 +2076,22 @@ static FnlResult create_device_objects(App *a)
 	create_timestamps(a);
 	FNL_TRY(create_render_pass(a));
 	FNL_TRY(create_pipeline_cache(a));
-	FNL_TRY(create_text_pipeline(a));
-	FNL_TRY(create_overlay_pipelines(a));
+	/* The three ask for their pipelines, and the batch builds them once all
+	 * are asked for (build_pipelines()). It is built only where every one
+	 * of the three succeeded, and its modules go whichever failed. */
+	PipelineBatch batch = { .n_jobs = 0 };
+	VK(a)->pipes        = &batch;
+	FnlResult brc       = create_text_pipeline(a);
+	if (brc >= 0)
+		brc = create_overlay_pipelines(a);
 	/* After the render pass: the scene's passes reuse its depth format. The
 	 * images come and go with the scene resolution (see scene_set_size). */
-	FNL_TRY(create_scene_objects(a));
+	if (brc >= 0)
+		brc = create_scene_objects(a);
+	VK(a)->pipes        = NULL;
+	const FnlResult prc = build_pipelines(a, &batch, brc >= 0);
+	FNL_TRY(brc);
+	FNL_TRY(prc);
 
 	/* No unwinding on failure, deliberately: the caller pairs this with
 	 * destroy_device_objects(), which is safe on any prefix because every
@@ -2098,8 +2152,10 @@ static void destroy_device_objects(App *a, bool save_cache)
 	VK(a)->snap_bytes = 0;
 	/* The scanout buffers imported go with the device that imported them;
 	 * the backend's own stay. The next device asks for them afresh. */
-	vk_scan_free(a, 0);
-	vk_scan_free(a, 1);
+	if (VK(a)->bridge->scan_free) {
+		for (int i = 0; i < SCAN_SLOTS; i++)
+			VK(a)->bridge->scan_free(a, i);
+	}
 	VK(a)->scan_direct = VK(a)->scan_refused = false;
 	vkDestroyCommandPool(VK(a)->device, VK(a)->cmd_pool, NULL);
 	memset(VK(a)->scan_cmd, 0, sizeof VK(a)->scan_cmd);

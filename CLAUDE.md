@@ -244,9 +244,10 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   spelling the sources use; its evdev is the input
   (`src/backend/evdev_input.h`); its event loop is `poll()` and a pipe
   (`src/backend/loop_bsd.c`), not epoll and eventfd. There is no netlink
-  uevent socket and no inotify, so KMS rescans its outputs and
-  `/dev/input` on a deadline, and the NVIDIA/nouveau move is Linux's
-  alone. **Native it takes `release`, `asan`, `tsan` and `gc`; cross,
+  uevent socket and no inotify, so KMS hears of its outputs and of
+  `/dev/input` from devd's socket (`devd_read()`), rescanning on a
+  deadline where devd does not answer, and the NVIDIA/nouveau move is
+  Linux's alone. **Native it takes `release`, `asan`, `tsan` and `gc`; cross,
   `release` and `gc`**, the sysroot having no sanitizer runtime. CI builds
   the cross tree on Linux, as here, and the harness drives that tree on
   fpbox as a bare machine -- `x11-vulkan-bare`, `kms-vulkan-bare` and

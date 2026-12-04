@@ -68,11 +68,9 @@ FnlResult create_overlay_pipelines(App *a)
 		{ 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(RectInstance, rect) },
 		{ 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(RectInstance, color) },
 	};
-	VK(a)->rect_pipeline = make_overlay_pipeline(
-		a, VK(a)->render_pass, rv, rf, VK(a)->overlay_layout,
-		sizeof(RectInstance), rect_va, 2, OVERLAY_BLEND_NONE);
-	vkDestroyShaderModule(VK(a)->device, rv, NULL);
-	vkDestroyShaderModule(VK(a)->device, rf, NULL);
+	make_overlay_pipeline(a, &VK(a)->rect_pipeline, "rectangle",
+						  VK(a)->render_pass, rv, rf, VK(a)->overlay_layout,
+						  sizeof(RectInstance), rect_va, 2, OVERLAY_BLEND_NONE);
 
 	VkShaderModule sv = make_shader(a, shape_vert_spv, sizeof shape_vert_spv);
 	VkShaderModule sf = make_shader(a, shape_frag_spv, sizeof shape_frag_spv);
@@ -86,20 +84,10 @@ FnlResult create_overlay_pipelines(App *a)
 		{ 4, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
 		  offsetof(ShapeInstance, shape_kind) },
 	};
-	VK(a)->shape_pipeline = make_overlay_pipeline(
-		a, VK(a)->render_pass, sv, sf, VK(a)->overlay_layout,
-		sizeof(ShapeInstance), shape_va, 5, OVERLAY_BLEND_ALPHA);
-	vkDestroyShaderModule(VK(a)->device, sv, NULL);
-	vkDestroyShaderModule(VK(a)->device, sf, NULL);
-
-	/* make_shader() and make_overlay_pipeline() report failure as
-	 * VK_NULL_HANDLE, so a pipeline that did not build is a device that did
-	 * not build -- not a first frame that binds nothing. */
-	if (VK(a)->rect_pipeline == VK_NULL_HANDLE ||
-		VK(a)->shape_pipeline == VK_NULL_HANDLE)
-		return fnl_fail(FNL_ERR_SYSTEM,
-						"the overlay's rectangle and stroke pipelines did not "
-						"build");
+	make_overlay_pipeline(a, &VK(a)->shape_pipeline, "stroke",
+						  VK(a)->render_pass, sv, sf, VK(a)->overlay_layout,
+						  sizeof(ShapeInstance), shape_va, 5,
+						  OVERLAY_BLEND_ALPHA);
 
 	/* The image: one sampler and one rectangle, so its own layout -- its push
 	 * block carries the destination rectangle, where the instanced pipelines'
@@ -167,14 +155,9 @@ FnlResult create_overlay_pipelines(App *a)
 
 	VkShaderModule iv  = make_shader(a, image_vert_spv, sizeof image_vert_spv);
 	VkShaderModule ifr = make_shader(a, image_frag_spv, sizeof image_frag_spv);
-	VK(a)->image_pipeline = make_overlay_pipeline(a, VK(a)->render_pass, iv,
-												  ifr, VK(a)->image_layout, 0,
-												  NULL, 0, OVERLAY_BLEND_ALPHA);
-	vkDestroyShaderModule(VK(a)->device, iv, NULL);
-	vkDestroyShaderModule(VK(a)->device, ifr, NULL);
-	if (VK(a)->image_pipeline == VK_NULL_HANDLE)
-		return fnl_fail(FNL_ERR_SYSTEM,
-						"the overlay's image pipeline did not build");
+	make_overlay_pipeline(a, &VK(a)->image_pipeline, "image",
+						  VK(a)->render_pass, iv, ifr, VK(a)->image_layout, 0,
+						  NULL, 0, OVERLAY_BLEND_ALPHA);
 
 	FNL_TRY(create_instance_buffers(a, OVERLAY_ARENA_BYTES,
 									VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0,

@@ -74,11 +74,11 @@ static bool pipeline_cache_path(App *a, char *buf, size_t n, bool make_dir)
 
 /* The blob read at startup, as a size and a hash (FNV-1a over eight bytes a
  * step: a cache is megabytes, and the byte-serial form is a multiply a byte
- * at startup and again at exit) rather than a kept
- * copy, so a run that compiled nothing new writes nothing back. The
+ * at startup and again at exit) rather than a kept copy: the size says at
+ * exit whether the run compiled anything (save_pipeline_cache()), and the
+ * two whether the file was written since (merge_cache_file()). The
  * window's (RendererState::cache_loaded_*): two windows on one device share
- * the file but each reads it, and each compares its own blob against what
- * it read. */
+ * the file but each reads it, and each compares against what it read. */
 
 static uint64_t blob_hash(const void *data, size_t n)
 {
@@ -204,10 +204,16 @@ void save_pipeline_cache(App *a)
 	void *data = malloc(sz);
 	if (!data)
 		return;
+	/* Written only where the blob grew: a driver keeps an entry for each
+	 * pipeline it compiled, keyed by its shaders, so a run that compiled
+	 * nothing new -- the merge above brought nothing in -- has the size it
+	 * loaded. Its bytes are no test of that: anv lays its entries out in
+	 * another order each run, 2,198,143 bytes with a new hash at each of six
+	 * exits on schenker, and compared so the file was written at every
+	 * exit, 25 to 125 ms of it. */
 	if (vkGetPipelineCacheData(VK(a)->device, VK(a)->pipeline_cache, &sz,
 							   data) == VK_SUCCESS &&
-		(sz != VK(a)->cache_loaded_size ||
-		 blob_hash(data, sz) != VK(a)->cache_loaded_hash)) {
+		sz != VK(a)->cache_loaded_size) {
 		/* Written beside the target and renamed over it: another Fenestal
 		 * program shares the file, and a reader must find the old cache or
 		 * the new one, never part of either. The pid keeps two programs from
@@ -240,8 +246,18 @@ void save_pipeline_cache(App *a)
 
 /* ---- shaders and pipelines --------------------------------------------- */
 
+/* Every module and pipeline is asked for inside create_device_objects()'s
+ * batch, the one place they are made: a module or a pipeline the batch has
+ * no room for is no module, and the batch fails as `full`. */
 VkShaderModule make_shader(App *a, const uint32_t *code, size_t bytes)
 {
+	PipelineBatch *b = VK(a)->pipes;
+	FNL_ASSERT(b != NULL);
+	if (!b || b->n_modules >= PIPELINE_MODULES_MAX) {
+		if (b)
+			b->full = true;
+		return VK_NULL_HANDLE;
+	}
 	VkShaderModuleCreateInfo ci = {
 		.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
 		.codeSize = bytes,
@@ -249,6 +265,7 @@ VkShaderModule make_shader(App *a, const uint32_t *code, size_t bytes)
 	};
 	VkShaderModule mod;
 	VK_TRY_NULL(vkCreateShaderModule(VK(a)->device, &ci, NULL, &mod));
+	b->modules[b->n_modules++] = mod;
 	return mod;
 }
 
@@ -393,22 +410,102 @@ static VkPipeline overlay_pipeline(App *a, VkRenderPass pass,
 	return pipeline;
 }
 
-VkPipeline make_overlay_pipeline(App *a, VkRenderPass pass,
-								 VkShaderModule vert, VkShaderModule frag,
-								 VkPipelineLayout layout, uint32_t stride,
-								 const VkVertexInputAttributeDescription *va,
-								 uint32_t n_va, OverlayBlend blend)
+static void pipeline_ask(App *a, VkPipeline *out, const char *name,
+						 VkRenderPass pass, VkShaderModule vert,
+						 VkShaderModule frag, VkPipelineLayout layout,
+						 uint32_t stride,
+						 const VkVertexInputAttributeDescription *va,
+						 uint32_t n_va, OverlayBlend blend, uint32_t n_color)
 {
-	return overlay_pipeline(a, pass, vert, frag, layout, stride, va, n_va,
-							blend, 1);
+	*out             = VK_NULL_HANDLE;
+	PipelineBatch *b = VK(a)->pipes;
+	FNL_ASSERT(b != NULL);
+	if (!b || b->n_jobs >= PIPELINE_JOBS_MAX || n_va > PIPELINE_VA_MAX) {
+		if (b)
+			b->full = true;
+		return;
+	}
+	PipelineJob *j = &b->jobs[b->n_jobs++];
+	*j = (PipelineJob){ .a = a, .name = name, .out = out, .pass = pass,
+						.vert = vert, .frag = frag, .layout = layout,
+						.stride = stride, .n_va = n_va, .n_color = n_color,
+						.blend = blend };
+	for (uint32_t i = 0; i < n_va; i++)
+		j->va[i] = va[i];
 }
 
-VkPipeline make_post_pipeline(App *a, VkRenderPass pass, VkShaderModule vert,
-							  VkShaderModule frag, VkPipelineLayout layout,
-							  uint32_t n_color)
+void make_overlay_pipeline(App *a, VkPipeline *out, const char *name,
+						   VkRenderPass pass, VkShaderModule vert,
+						   VkShaderModule frag, VkPipelineLayout layout,
+						   uint32_t stride,
+						   const VkVertexInputAttributeDescription *va,
+						   uint32_t n_va, OverlayBlend blend)
 {
-	return overlay_pipeline(a, pass, vert, frag, layout, 0, NULL, 0,
-							OVERLAY_BLEND_NONE, n_color);
+	pipeline_ask(a, out, name, pass, vert, frag, layout, stride, va, n_va,
+				 blend, 1);
+}
+
+void make_post_pipeline(App *a, VkPipeline *out, const char *name,
+						VkRenderPass pass, VkShaderModule vert,
+						VkShaderModule frag, VkPipelineLayout layout,
+						uint32_t n_color)
+{
+	pipeline_ask(a, out, name, pass, vert, frag, layout, 0, NULL, 0,
+				 OVERLAY_BLEND_NONE, n_color);
+}
+
+static void *pipeline_job(void *arg)
+{
+	PipelineJob *j = arg;
+	j->built = overlay_pipeline(j->a, j->pass, j->vert, j->frag, j->layout,
+								j->stride, j->n_va ? j->va : NULL, j->n_va,
+								j->blend, j->n_color);
+	return NULL;
+}
+
+/* Side by side, as Direct3D 12's states are (d3d_create_overlay()): a driver
+ * compiles each pipeline's shaders as it is made, one after another, and a
+ * creation is free-threaded against one device and one cache, which Vulkan
+ * synchronises itself. Measured 2026-12-04, the nine one after another at
+ * the open: 71 ms on schenker's Intel GPU and 179 on its NVIDIA one with no
+ * shader cache, and on fpbox's lavapipe, which compiles them at every open
+ * whatever its cache holds, 99 ms -- MLAA's two 32 of it. The first is this
+ * thread's, and a thread that will not start leaves its pipeline to this
+ * one. */
+FnlResult build_pipelines(App *a, PipelineBatch *b, bool build)
+{
+	FnlResult rc = FNL_OK;
+	if (build) {
+		FnlThread workers[PIPELINE_JOBS_MAX];
+		bool started[PIPELINE_JOBS_MAX] = { false };
+		for (int i = 1; i < b->n_jobs; i++)
+			started[i] =
+				fnl_thread_start(&workers[i], pipeline_job, &b->jobs[i]);
+		if (b->n_jobs > 0)
+			pipeline_job(&b->jobs[0]);
+		for (int i = 1; i < b->n_jobs; i++) {
+			if (started[i])
+				fnl_thread_join(workers[i]);
+			else
+				pipeline_job(&b->jobs[i]);
+		}
+		for (int i = 0; i < b->n_jobs; i++) {
+			*b->jobs[i].out = b->jobs[i].built;
+			if (rc == FNL_OK && b->jobs[i].built == VK_NULL_HANDLE)
+				rc = fnl_fail(FNL_ERR_SYSTEM, "the %s pipeline did not build",
+							  b->jobs[i].name);
+		}
+		if (rc == FNL_OK && b->full)
+			rc = fnl_fail(FNL_ERR_SYSTEM,
+						  "more pipelines were asked for than %d, or modules "
+						  "than %d",
+						  PIPELINE_JOBS_MAX, PIPELINE_MODULES_MAX);
+	}
+	for (int i = 0; i < b->n_modules; i++)
+		vkDestroyShaderModule(VK(a)->device, b->modules[i], NULL);
+	b->n_modules = 0;
+	b->n_jobs    = 0;
+	return rc;
 }
 
 /* ---- memory ------------------------------------------------------------- */
