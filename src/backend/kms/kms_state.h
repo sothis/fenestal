@@ -102,6 +102,10 @@ typedef struct {
 	 * where the frame is a 10-bit PQ one (scan_fourcc()). */
 	uint32_t      fourcc;
 	int           w, h;
+	/* Which pair this is, never 0 and never another of the window's: what
+	 * a device that imported its buffers keys them by (kms_scan_direct()),
+	 * a pair kept for another size travelling with its own. */
+	uint32_t      gen;
 } KmsScan;
 
 /* A CRTC as the open found it -- what it showed, the console as a rule,
@@ -475,6 +479,8 @@ struct BackendState {
 	 * CRTC left scanning out the retired pair. Written and read by the
 	 * render thread alone. */
 	uint32_t     scan_crtc;
+	/* [render] The last KmsScan::gen given. */
+	uint32_t     scan_gens;
 
 	KmsScan      scan, scan_old;
 	/* Pairs let go while a CRTC still showed one: an output gone dark keeps
@@ -617,5 +623,26 @@ void kms_scanout_take(App *a);
  * HDR_OUTPUT_METADATA property, read afresh with the output list. `max_lum`
  * is cd/m², 0 where the EDID names none. */
 bool kms_display_hdr(App *a, unsigned *max_lum);
+
+/* The copy path's frame written by the device into the scanout buffer it is
+ * shown from, in place of a readback the CPU copies there
+ * (FnlBackendVtbl::present_pixels): the buffer's pair and its layout. */
+typedef struct {
+	uint32_t gen, pitch;
+	size_t   size;
+	int      w, h;
+} KmsScanTarget;
+
+/* [render] In kms.c. The buffer the next frame goes into, as
+ * present_pixels() would choose it -- the pair made, the selection adopted,
+ * the last flip waited out -- and nothing written: its slot, -1 where the
+ * frame is to be dropped, as present_pixels() drops one, and -2 where the
+ * pair is not XRGB8888, which a frame of BGRA8 is copied into unchanged and
+ * no other is. kms_scan_dmabuf() is a slot's buffer as a dma-buf, the
+ * caller's to close, or -1; kms_scan_direct_show() flips it once the device
+ * has written it. */
+int  kms_scan_direct(App *a, KmsScanTarget *t);
+int  kms_scan_dmabuf(App *a, int slot);
+void kms_scan_direct_show(App *a, int slot);
 
 #endif /* FNL_KMS_STATE_H */

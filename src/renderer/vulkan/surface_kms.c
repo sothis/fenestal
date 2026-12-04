@@ -27,6 +27,11 @@
 #include "backend/kms/kms_state.h"
 
 #include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#ifdef __linux__
+#include <sys/sysmacros.h>
+#endif
 #include <unistd.h>
 
 /* Two ways onto the output, and none required, since either will do: the
@@ -508,9 +513,10 @@ static void let_display_go(App *a)
 		if (fnl_atomic_load_ptr(&p->host->display_owner) == a)
 			fnl_atomic_store_ptr(&p->host->display_owner, NULL);
 	}
-	VK(a)->surface_phys = VK_NULL_HANDLE;
-	VK(a)->present_copy = false;
-	VK(a)->surfaceless = false;
+	VK(a)->surface_phys   = VK_NULL_HANDLE;
+	VK(a)->present_copy   = false;
+	VK(a)->copy_for_vsync = false;
+	VK(a)->surfaceless    = false;
 }
 
 /* Built into a local and assigned only on success: recover_from_loss()
@@ -554,8 +560,39 @@ static FnlResult create_surface(App *a)
 						 kms_sel_to_show(a->backend_state)));
 		VK(a)->present_copy = true;
 	}
-	/* Decided at the first surface and at a move: a rebuild after a loss
-	 * keeps whichever way the frames reached the output. */
+	/* Read once: the caller may change it while this runs. */
+	const bool vsync = fnl_atomic_load_bool(&a->vsync);
+	/* Vsync asked for again, and the copy path was vsync off's alone: the
+	 * display is asked for below as at the first surface. */
+	if (VK(a)->copy_for_vsync && vsync) {
+		fnl_log(FNL_LOG_INFO, "KMS: vsync is on, so the frames go by the "
+				"display path again onto %s",
+				kms_name(a->backend_state,
+						 kms_sel_to_show(a->backend_state)));
+		VK(a)->copy_for_vsync = false;
+		VK(a)->present_copy   = false;
+	}
+	/* Vsync off: the display's driver offers FIFO alone (Mesa's
+	 * wsi_display_surface_get_present_modes()), which holds every frame to
+	 * the refresh whatever was asked, so the frames go by the copy path,
+	 * whose flips are the backend's and go out as they come -- at the rate
+	 * the caller's cap allows, as on a window server. A display held -- a
+	 * move from the display path -- is let go with the descriptor it was
+	 * lent, and none is asked for where none is: whether a device would
+	 * take it, the frames are copied either way. */
+	if (!VK(a)->present_copy && !vsync) {
+		if (VK(a)->vk_display != VK_NULL_HANDLE)
+			let_display_go(a);
+		fnl_log(FNL_LOG_INFO, "KMS: vsync is off, so the frames go by the "
+				"copy path onto %s and are flipped as they come",
+				kms_name(a->backend_state,
+						 kms_sel_to_show(a->backend_state)));
+		VK(a)->present_copy   = true;
+		VK(a)->copy_for_vsync = true;
+	}
+	/* Decided at the first surface, at a move and where vsync changes which
+	 * way is wanted (path_stale()): a rebuild after a loss keeps whichever
+	 * way the frames reached the output. */
 	if (!VK(a)->present_copy && VK(a)->vk_display == VK_NULL_HANDLE) {
 		char why[256];
 		if (!acquire_display(a, why, sizeof why)) {
@@ -707,6 +744,155 @@ static bool display_hdr(App *a, unsigned *max_lum)
 	return kms_display_hdr(a, max_lum);
 }
 
+/* Why the copy path's frames go by the readback after all, said once for
+ * the device (RendererState::scan_refused follows). */
+static void scan_say(const char *why)
+{
+	fnl_log(FNL_LOG_INFO, "KMS: %s; each frame is read back and copied into "
+			"the scanout buffer", why);
+}
+
+/* The card's own GPU, which alone can write the backend's buffers in place:
+ * its primary node, as VK_EXT_physical_device_drm named the device's, is
+ * the descriptor's. */
+static bool scan_same_card(App *a)
+{
+	struct stat st;
+	if (fstat(a->backend_state->host->card_fd, &st) != 0)
+		return false;
+	const uint64_t card = ((uint64_t)major(st.st_rdev) << 32) |
+						  (uint32_t)minor(st.st_rdev);
+	return card == VK(a)->card_node;
+}
+
+/* Slot `slot`'s buffer of the backend's pair `t` as the memory of a buffer
+ * of the device's, in that slot's place. The import of the pair before is
+ * let go first, once the device has finished every frame: one whose
+ * present failed was never waited for, and may still be copying into it. */
+static bool scan_import(App *a, int slot, const KmsScanTarget *t)
+{
+	if (!scan_same_card(a)) {
+		scan_say("the GPU that draws is not the card's own");
+		return false;
+	}
+	if (t->pitch % 4u != 0) {
+		scan_say("the scanout's pitch is no whole number of pixels");
+		return false;
+	}
+	if (VK(a)->scan_buf[slot] != VK_NULL_HANDLE) {
+		if (vk_frames_idle(a) != VK_SUCCESS)
+			return false;
+		vk_scan_free(a, slot);
+	}
+	const bool first = VK(a)->scan_buf[0] == VK_NULL_HANDLE &&
+					   VK(a)->scan_buf[1] == VK_NULL_HANDLE;
+	const int fd = kms_scan_dmabuf(a, slot);
+	if (fd < 0) {
+		scan_say("the scanout buffer cannot be had as a dma-buf");
+		return false;
+	}
+	const VkExternalMemoryHandleTypeFlagBits type =
+		VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+	VkMemoryFdPropertiesKHR fp = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
+	};
+	const VkExternalMemoryBufferCreateInfo eb = {
+		.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+		.handleTypes = (VkExternalMemoryHandleTypeFlags)type,
+	};
+	const VkBufferCreateInfo bci = {
+		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+		.pNext = &eb,
+		.size = (VkDeviceSize)t->size,
+		.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+	};
+	VkBuffer buf = VK_NULL_HANDLE;
+	if (VK(a)->get_fd_props(VK(a)->device, type, fd, &fp) != VK_SUCCESS ||
+		vkCreateBuffer(VK(a)->device, &bci, NULL, &buf) != VK_SUCCESS) {
+		close(fd);
+		scan_say("the device will not import the scanout buffer");
+		return false;
+	}
+	VkMemoryRequirements mr;
+	vkGetBufferMemoryRequirements(VK(a)->device, buf, &mr);
+	const uint32_t bits = mr.memoryTypeBits & fp.memoryTypeBits;
+	uint32_t index      = 0;
+	while (bits && !(bits >> index & 1u))
+		index++;
+	/* Ownership of `fd` passes to the device only with an allocation that
+	 * succeeds. */
+	const VkImportMemoryFdInfoKHR imp = {
+		.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+		.handleType = type,
+		.fd = fd,
+	};
+	const VkMemoryAllocateInfo mai = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+		.pNext = &imp,
+		.allocationSize = (VkDeviceSize)t->size,
+		.memoryTypeIndex = index,
+	};
+	VkDeviceMemory mem = VK_NULL_HANDLE;
+	if (!bits || mr.size > (VkDeviceSize)t->size ||
+		vkAllocateMemory(VK(a)->device, &mai, NULL, &mem) != VK_SUCCESS) {
+		close(fd);
+		vkDestroyBuffer(VK(a)->device, buf, NULL);
+		scan_say("the device will not import the scanout buffer");
+		return false;
+	}
+	if (vkBindBufferMemory(VK(a)->device, buf, mem, 0) != VK_SUCCESS) {
+		vkDestroyBuffer(VK(a)->device, buf, NULL);
+		vkFreeMemory(VK(a)->device, mem, NULL);
+		scan_say("the device will not bind the scanout buffer");
+		return false;
+	}
+	VK(a)->scan_buf[slot] = buf;
+	VK(a)->scan_mem[slot] = mem;
+	VK(a)->scan_gen[slot] = t->gen;
+	if (first)
+		fnl_log(FNL_LOG_INFO, "KMS: the GPU copies each frame into the "
+				"scanout buffer itself");
+	return true;
+}
+
+static int scan_target(App *a, VkBuffer *buf, uint32_t *row,
+					   VkExtent2D *extent, int *slot)
+{
+	KmsScanTarget t;
+	const int got = kms_scan_direct(a, &t);
+	if (got == -1)
+		return 0;
+	if (got < 0) {
+		scan_say("the scanout is not XRGB8888");
+		return -1;
+	}
+	if (VK(a)->scan_gen[got] != t.gen && !scan_import(a, got, &t))
+		return -1;
+	*buf    = VK(a)->scan_buf[got];
+	*row    = t.pitch / 4u;
+	*extent = (VkExtent2D){ (uint32_t)t.w, (uint32_t)t.h };
+	*slot   = got;
+	return 1;
+}
+
+static void scan_show(App *a, int slot)
+{
+	kms_scan_direct_show(a, slot);
+}
+
+/* The display path where vsync is off, or the copy path taken for vsync off
+ * where it is on: either way the surface is made again, and create_surface()
+ * takes the other. A copy path taken for any other reason -- no device takes
+ * the display, a second window, HDR, a move -- is no vsync's to change. */
+static bool path_stale(const App *a, bool vsync)
+{
+	if (VK(a)->copy_for_vsync)
+		return vsync;
+	return !vsync && VK(a)->vk_display != VK_NULL_HANDLE &&
+		   !VK(a)->present_copy;
+}
+
 const VkBridge vk_bridge_kms = {
 	.backend            = BACKEND_KMS,
 	.instance_extensions = instance_extensions,
@@ -716,4 +902,7 @@ const VkBridge vk_bridge_kms = {
 	.scanout_take        = scanout_take,
 	.driver_stamps       = driver_stamps,
 	.display_hdr         = display_hdr,
+	.path_stale          = path_stale,
+	.scan_target         = scan_target,
+	.scan_show           = scan_show,
 };

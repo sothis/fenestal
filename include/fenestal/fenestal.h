@@ -2428,6 +2428,10 @@ FNL_API const char *fnl_present_mode(const FnlApp *app); /* [any] */
  * frame, which builds the swapchain again where the mode differs -- a
  * tearing mode's is not the vsynced one's -- though where Wayland offers
  * `MAILBOX`, on and off are both `MAILBOX` and nothing is rebuilt.
+ * Under KMS the two are two ways to the screen: off draws offscreen and
+ * flips each frame as it comes, at the rate the cap allows, and on hands the
+ * frames to the display's own driver, so a change makes the surface again
+ * and costs a mode set (DESIGN *So vsync off takes the copy path*).
  * fnl_present_mode() says what the renderer resolved to, and
  * fnl_frame_samples() what the pacing then cost. */
 FNL_API void fnl_set_vsync(FnlApp *app, bool on); /* [any] */

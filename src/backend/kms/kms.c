@@ -2743,6 +2743,8 @@ static bool scan_make(struct BackendState *p, KmsScan *s,
 	s->size                     = (size_t)cd.size;
 	s->w                        = m->hdisplay;
 	s->h                        = m->vdisplay;
+	if (i == 0 && (s->gen = ++p->scan_gens) == 0)
+		s->gen = ++p->scan_gens;
 	struct drm_mode_map_dumb md = { .handle = cd.handle };
 	if (drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_MAP_DUMB, &md) < 0)
 		return false;
@@ -3714,6 +3716,41 @@ static void kms_present_pixels(App *a, const void *px, int w, int h,
 		}
 	}
 	kms_scan_show(a, back);
+}
+
+int kms_scan_direct(App *a, KmsScanTarget *t)
+{
+	const int back = kms_scan_begin(a);
+	if (back < 0)
+		return -1;
+	const struct BackendState *p = a->backend_state;
+	if (p->scan.fourcc != DRM_FORMAT_XRGB8888)
+		return -2;
+	t->gen   = p->scan.gen;
+	t->pitch = p->scan.pitch;
+	t->size  = p->scan.size;
+	t->w     = p->scan.w;
+	t->h     = p->scan.h;
+	return back;
+}
+
+int kms_scan_dmabuf(App *a, int slot)
+{
+	const struct BackendState *p = a->backend_state;
+	if (slot < 0 || slot > 1 || !p->scan.handle[slot])
+		return -1;
+	struct drm_prime_handle ph = {
+		.handle = p->scan.handle[slot],
+		.flags  = DRM_CLOEXEC | DRM_RDWR,
+	};
+	if (drm_ioctl(p->host->card_fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &ph) < 0)
+		return -1;
+	return ph.fd;
+}
+
+void kms_scan_direct_show(App *a, int slot)
+{
+	kms_scan_show(a, slot);
 }
 
 bool kms_display_hdr(App *a, unsigned *max_lum)

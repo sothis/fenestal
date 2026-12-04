@@ -918,6 +918,19 @@ FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain)
 
 	FNL_TRY(create_image_objects(a));
 	FNL_TRY(ensure_readback(a));
+	/* The copy path written by the device into the backend's scanout
+	 * buffers, where the frame's bytes are theirs: BGRA8, which an XRGB8888
+	 * buffer takes unchanged, from the swapchain's images -- the renderer's
+	 * own are HDR's, whose 10-bit PQ the backend's pair is not -- and the
+	 * device able to import them, not having failed to. The readback stays
+	 * made, for a snapshot. */
+	const VkFormat sf = VK(a)->surf_format.format;
+	VK(a)->scan_direct = VK(a)->present_copy && !VK(a)->surfaceless &&
+						 !VK(a)->hdr && VK(a)->dmabuf &&
+						 !VK(a)->scan_refused &&
+						 VK(a)->bridge->scan_target != NULL &&
+						 (sf == VK_FORMAT_B8G8R8A8_UNORM ||
+						  sf == VK_FORMAT_B8G8R8A8_SRGB);
 
 	FNL_TRY(depth_ensure(a, e, &caps));
 	return create_framebuffers(a, true);
@@ -1268,6 +1281,19 @@ static int resize_in_place(App *a)
  * Destroying it immediately would race presents still in flight. */
 bool recreate_swapchain(App *a)
 {
+	/* The way to the output vsync asks for is another surface's: the surface
+	 * is made again, as for the output's new mode (vk_remake_surface()), and
+	 * the loop rebuilds on it once it finds the loss. False, so the size is
+	 * asked again after. */
+	if (VK(a)->bridge->path_stale &&
+		VK(a)->bridge->path_stale(a, fnl_atomic_load_bool(&a->vsync))) {
+		if (!a->surface_lost) {
+			a->surface_lost    = true;
+			a->surface_remake  = true;
+			VK(a)->path_switch = true;
+		}
+		return false;
+	}
 	const int in_place = resize_in_place(a);
 	if (in_place != 0)
 		return in_place > 0;
@@ -1306,6 +1332,8 @@ bool recreate_swapchain(App *a)
 
 bool vk_present_mode_matches(const App *a, bool vsync)
 {
+	if (VK(a)->bridge->path_stale && VK(a)->bridge->path_stale(a, vsync))
+		return false;
 	return vk_present_mode(a) == vk_wanted_present_mode(a, vsync);
 }
 

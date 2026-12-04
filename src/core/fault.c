@@ -64,6 +64,7 @@ static const char *const SITES[] = {
 	"kms-no-cursor-image",  /* image_make: the shape instead */
 	"kms-no-display",       /* acquire_display: the copy path instead */
 	"kms-no-headless",      /* copy_surface: images of the renderer's own */
+	"kms-no-scan-import",   /* create_device: the copy path read back */
 	"kms-mode-refused",     /* a mode switched to will not show */
 	"kms-output-dropped",   /* output_dropped: the monitor left as it was lit */
 	"kms-swapchain-refused", /* create_swapchain: a display mode's refused */

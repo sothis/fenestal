@@ -95,7 +95,7 @@ struct VkHost {
 	 * fault site in the derivation fires for the first window alone, so the
 	 * second takes the lesser of the two (create_device()). */
 	bool             dual_src_blend, present_fence, present_wait;
-	bool             present_timing, google_timing;
+	bool             present_timing, google_timing, dmabuf;
 	/* The physical device's extension names, asked once for every window
 	 * (device_has_extension()). */
 	VkExtensionProperties *dev_exts;
@@ -125,6 +125,9 @@ _Static_assert(GPU_NAME_MAX >= VK_MAX_PHYSICAL_DEVICE_NAME_SIZE,
 /* Caller images' uploads in flight at once; a burst past it waits the queue
  * out and goes on. */
 #define IMAGE_UPLOADS_MAX 32
+/* RendererState::scan_slot of a frame that went by the readback: not one
+ * of the backend's slots, nor -1, a frame the direct copy dropped. */
+#define SCAN_READ_BACK (-2)
 /* Swapchains waiting for the reaper. A new one is retired every few frames
  * at most and destroyed in a third of that, so more than two waiting is a
  * reaper that has stopped; past this many they are destroyed in line. */
@@ -189,6 +192,13 @@ struct RendererState {
 	 * finished the frame. The buffers are device-scoped, like the instance
 	 * buffers and for their reason, and sized for the largest extent yet. */
 	bool                  present_copy;
+	/* Set with present_copy where the device took the display and the copy
+	 * path was taken for vsync off alone (surface_kms.c): the path vsync on
+	 * goes back from (VkBridge::path_stale). */
+	bool                  copy_for_vsync;
+	/* Set where the surface is made again for that path (recreate_swapchain()),
+	 * so the remake says why; spent by recover_from_loss(). */
+	bool                  path_switch;
 	/* Set by the bridge with present_copy where the device presents to no
 	 * surface at all -- NVIDIA's own driver has no headless surface -- and
 	 * there is none: the frames are drawn into own[], images of the
@@ -525,6 +535,33 @@ struct RendererState {
 	uint64_t              hold_first, hold_last;
 	bool                  hold_off;
 	PFN_vkWaitForPresentKHR wait_for_present;
+	/* VK_KHR_external_memory_fd and VK_EXT_external_memory_dma_buf, enabled
+	 * where the bridge can hand the device the buffers it is to write its
+	 * frames into (VkBridge::scan_target) and the device has both: the copy
+	 * path then writes each frame straight into the buffer it is scanned out
+	 * from. `card_node` is the device's primary node, the one card it
+	 * can be the GPU of, by VK_EXT_physical_device_drm; zero where it does
+	 * not say. */
+	bool                  dmabuf;
+	PFN_vkGetMemoryFdPropertiesKHR get_fd_props;
+	uint64_t              card_node;
+	/* The copy path written by the device, on the swapchain in force:
+	 * decided at its making (scan_direct, where the frame's bytes are the
+	 * scanout's), and given up on for the device at the first import that
+	 * fails (scan_refused). `scan_buf` and `scan_mem` are the two scanout
+	 * buffers imported, keyed by the pair they are of (scan_gen); `scan_cmd`
+	 * the per-slot copy into one, recorded each frame since the buffer
+	 * changes from frame to frame and the image's own command buffer is
+	 * reused; `scan_slot` the buffer this frame was copied into, -1 for
+	 * none -- the frame dropped -- and SCAN_READ_BACK where it went by the
+	 * readback, and `scan_snap` whether it was read back for a snapshot
+	 * too. Render thread. */
+	bool                  scan_direct, scan_refused, scan_snap;
+	int                   scan_slot;
+	VkBuffer              scan_buf[2];
+	VkDeviceMemory        scan_mem[2];
+	uint32_t              scan_gen[2];
+	VkCommandBuffer       scan_cmd[MAX_FRAMES_IN_FLIGHT];
 	/* VK_EXT/KHR_swapchain_maintenance1's present fences, where the device
 	 * has the feature: every present names a slot's fence, which the
 	 * presentation engine signals when it has finished with that frame's

@@ -1396,6 +1396,44 @@ static FnlResult create_device(App *a, VkDevice borrow)
 							a, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
 	if (budget)
 		exts[n_exts++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+	/* The copy path's frames written by the device into the buffers they
+	 * are scanned out from, where the bridge has such buffers to hand over
+	 * (VkBridge::scan_target): a dma-buf of each imported as the memory of
+	 * a buffer. 1.1 for the external memory those two rest on. Which card
+	 * the device is, so that only that card's buffers are asked of it, is
+	 * VK_EXT_physical_device_drm's, a property that wants nothing
+	 * enabled. */
+	VK(a)->card_node = 0;
+	VK(a)->dmabuf =
+		VK(a)->bridge->scan_target && VK(a)->get_features2 &&
+		n_exts + 2 <= 20 && VK(a)->api_version >= VK_API_VERSION_1_1 &&
+		device_has_extension(a, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
+		device_has_extension(a,
+							 VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) &&
+		device_has_extension(a, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME) &&
+		!FNL_FAULT("kms-no-scan-import");
+	if (VK(a)->dmabuf) {
+		const PFN_vkGetPhysicalDeviceProperties2KHR props2 =
+			(PFN_vkGetPhysicalDeviceProperties2KHR)vkGetInstanceProcAddr(
+				VK(a)->instance, "vkGetPhysicalDeviceProperties2KHR");
+		VkPhysicalDeviceDrmPropertiesEXT drm = {
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT,
+		};
+		VkPhysicalDeviceProperties2 p2 = {
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+			.pNext = &drm,
+		};
+		if (props2)
+			props2(VK(a)->phys, &p2);
+		if (drm.hasPrimary)
+			VK(a)->card_node = ((uint64_t)(uint32_t)drm.primaryMajor << 32) |
+								 (uint32_t)drm.primaryMinor;
+		VK(a)->dmabuf = VK(a)->card_node != 0;
+	}
+	if (VK(a)->dmabuf) {
+		exts[n_exts++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+		exts[n_exts++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
+	}
 	/* The scene's extensions, after the library's, so a name in both is
 	 * enabled once. */
 	for (uint32_t i = 0; i < setup.device_extension_count; i++) {
@@ -1448,6 +1486,7 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VK(a)->present_wait   = VK(a)->present_wait && VKH(a)->present_wait;
 		VK(a)->present_timing = VK(a)->present_timing && VKH(a)->present_timing;
 		VK(a)->google_timing  = VK(a)->google_timing && VKH(a)->google_timing;
+		VK(a)->dmabuf         = VK(a)->dmabuf && VKH(a)->dmabuf;
 	} else {
 		/* The handle a driver leaves on failure is undefined, and
 		 * destroy_device_objects() reads VK_NULL_HANDLE as "nothing to
@@ -1463,12 +1502,18 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VKH(a)->present_wait   = VK(a)->present_wait;
 		VKH(a)->present_timing = VK(a)->present_timing;
 		VKH(a)->google_timing  = VK(a)->google_timing;
+		VKH(a)->dmabuf         = VK(a)->dmabuf;
 	}
 	VK(a)->wait_for_present = NULL;
 	if (VK(a)->present_wait)
 		VK(a)->wait_for_present = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(
 			VK(a)->device, "vkWaitForPresentKHR");
 	VK(a)->present_wait = VK(a)->wait_for_present != NULL;
+	VK(a)->get_fd_props = NULL;
+	if (VK(a)->dmabuf)
+		VK(a)->get_fd_props = (PFN_vkGetMemoryFdPropertiesKHR)
+			vkGetDeviceProcAddr(VK(a)->device, "vkGetMemoryFdPropertiesKHR");
+	VK(a)->dmabuf = VK(a)->get_fd_props != NULL;
 #ifdef VK_EXT_present_timing
 	if (VK(a)->present_timing) {
 		VK(a)->timing_queue_size =
@@ -2048,7 +2093,13 @@ static void destroy_device_objects(App *a, bool save_cache)
 	destroy_instance_buffers(a, 1, VK(a)->snap_buf, &VK(a)->snap_mem,
 							 VK(a)->snap_map);
 	VK(a)->snap_bytes = 0;
+	/* The scanout buffers imported go with the device that imported them;
+	 * the backend's own stay. The next device asks for them afresh. */
+	vk_scan_free(a, 0);
+	vk_scan_free(a, 1);
+	VK(a)->scan_direct = VK(a)->scan_refused = false;
 	vkDestroyCommandPool(VK(a)->device, VK(a)->cmd_pool, NULL);
+	memset(VK(a)->scan_cmd, 0, sizeof VK(a)->scan_cmd);
 	if (save_cache)
 		save_pipeline_cache(a);
 	vkDestroyPipelineCache(VK(a)->device, VK(a)->pipeline_cache, NULL);
@@ -2110,6 +2161,8 @@ static void recover_from_loss(App *a)
 	 * said as one and paced as one. */
 	const bool remake = a->surface_remake;
 	a->surface_remake = false;
+	const bool path_switch = VK(a)->path_switch;
+	VK(a)->path_switch     = false;
 	/* The device is every window's, so its rebuilding is too: a loss on one
 	 * window is the host's, and each other window on this generation finds
 	 * it through lost() and destroys its own objects, so that the last one
@@ -2131,8 +2184,9 @@ static void recover_from_loss(App *a)
 	}
 	/* A move to another GPU was said by the loop (gpu_switch_owed()). */
 	if (remake)
-		fnl_log(FNL_LOG_INFO, "the surface is made again for the output's "
-				"new mode");
+		fnl_log(FNL_LOG_INFO, "the surface is made again %s",
+				path_switch ? "for the way vsync asks for"
+							: "for the output's new mode");
 	else if (VK(a)->surface_tried && !a->device_lost)
 		fnl_log(FNL_LOG_INFO, "the surface tried is not to be had; made "
 							  "again");
@@ -2156,8 +2210,11 @@ static void recover_from_loss(App *a)
 		VK(a)->vk_surface = VK_NULL_HANDLE;
 		/* A move to another GPU presents into a window of its own, which a
 		 * driver before has not claimed (FnlBackendVtbl::
-		 * present_window_renew). */
-		if (a->gpu_switching)
+		 * present_window_renew); so does a move between KMS's two paths,
+		 * whose display path is lent the node the copy path's last flip may
+		 * still be owed on -- read by the driver's thread, that event is
+		 * handed to its handler as an image of its own. */
+		if (a->gpu_switching || path_switch)
 			BACKEND(a)->present_window_renew(a);
 		if (FNL_FAULT("create-surface") || create_surface(a) < 0)
 			return;        /* still gone; the loop retries and rechecks quit */

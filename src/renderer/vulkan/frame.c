@@ -395,9 +395,16 @@ static void record_encode_pass(App *a, VkCommandBuffer cb, uint32_t img)
  * layout. Legal because the image is this
  * frame's, acquired and not yet presented: a presented image is the
  * presentation engine's until it is acquired again, which is why the
- * snapshot is taken here and not at the teardown. */
-static void record_readback(App *a, VkCommandBuffer cb, uint32_t img,
-							VkBuffer dst)
+ * snapshot is taken here and not at the teardown.
+ *
+ * Into a scanout buffer (`scanout`, RendererState::scan_direct) the buffer
+ * is released to the external queue family instead: the display engine
+ * reads it, which no host access names, and the release is what has the
+ * driver make the writes visible outside the device. `row` is the buffer's
+ * pitch in texels, 0 for rows of the extent's width. */
+static void record_copy_out(App *a, VkCommandBuffer cb, uint32_t img,
+							VkBuffer dst, uint32_t row, VkExtent2D ext,
+							bool scanout)
 {
 	VkImageMemoryBarrier out = {
 		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -410,17 +417,29 @@ static void record_readback(App *a, VkCommandBuffer cb, uint32_t img,
 		.image = VK(a)->sc_images[img],
 		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
 	};
+	/* A scanout buffer is taken back from the external family it was
+	 * released to after the last copy into it, which the display has read
+	 * since. */
+	const VkBufferMemoryBarrier take = {
+		.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+		.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
+		.dstQueueFamilyIndex = VK(a)->queue_family,
+		.buffer = dst,
+		.size = VK_WHOLE_SIZE,
+	};
 	/* TRANSFER as well: the window's pass orders its writes and its final
 	 * layout change before the transfer stage (make_render_pass()), and this
 	 * barrier chains onto that dependency only through that stage. */
 	vkCmdPipelineBarrier(cb,
 						 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
 							 VK_PIPELINE_STAGE_TRANSFER_BIT,
-						 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
-						 &out);
+						 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL,
+						 scanout ? 1u : 0u, &take, 1, &out);
 	const VkBufferImageCopy region = {
+		.bufferRowLength = row,
 		.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-		.imageExtent = { (uint32_t)a->extent.w, (uint32_t)a->extent.h, 1 },
+		.imageExtent = { ext.width, ext.height, 1 },
 	};
 	vkCmdCopyImageToBuffer(cb, VK(a)->sc_images[img],
 						   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1,
@@ -430,7 +449,7 @@ static void record_readback(App *a, VkCommandBuffer cb, uint32_t img,
 	back.dstAccessMask = 0;
 	back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	back.newLayout = vk_window_layout(a);
-	const VkBufferMemoryBarrier host = {
+	VkBufferMemoryBarrier host = {
 		.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
 		.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
 		.dstAccessMask = VK_ACCESS_HOST_READ_BIT,
@@ -439,10 +458,23 @@ static void record_readback(App *a, VkCommandBuffer cb, uint32_t img,
 		.buffer = dst,
 		.size = VK_WHOLE_SIZE,
 	};
+	if (scanout) {
+		host.dstAccessMask       = 0;
+		host.srcQueueFamilyIndex = VK(a)->queue_family;
+		host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+	}
 	vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
 						 VK_PIPELINE_STAGE_HOST_BIT |
 						 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
 						 0, 0, NULL, 1, &host, 1, &back);
+}
+
+/* The window's whole image into a host buffer of its rows. */
+static void record_readback(App *a, VkCommandBuffer cb, uint32_t img,
+							VkBuffer dst)
+{
+	const VkExtent2D ext = { (uint32_t)a->extent.w, (uint32_t)a->extent.h };
+	record_copy_out(a, cb, img, dst, 0, ext, false);
 }
 
 static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
@@ -586,9 +618,13 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	 * the GPU's time on the frame holds it; a
 	 * snapshot's copy, once a move, is no part of drawing the frame and
 	 * comes after the end stamp (DESIGN *What a frame costs, compared*). */
-	if (VK(a)->present_copy)
+	/* Where the device copies into the scanout buffer itself, the copy and
+	 * the end stamp after it are the frame's second command buffer's
+	 * (scan_record()): the buffer is another each frame, and this one is
+	 * submitted again unrecorded. */
+	if (VK(a)->present_copy && !VK(a)->scan_direct)
 		record_readback(a, cb, img, VK(a)->readback[img]);
-	if (VK(a)->ts_pool)
+	if (VK(a)->ts_pool && !VK(a)->scan_direct)
 		vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
 							VK(a)->ts_pool, 2 * img + 1);
 	if (!VK(a)->present_copy && a->snap_owed &&
@@ -599,6 +635,82 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 		return false;
 	VK_TRY_FALSE(rr);
 	return true;
+}
+
+void vk_scan_free(App *a, int slot)
+{
+	if (VK(a)->scan_buf[slot] != VK_NULL_HANDLE)
+		vkDestroyBuffer(VK(a)->device, VK(a)->scan_buf[slot], NULL);
+	if (VK(a)->scan_mem[slot] != VK_NULL_HANDLE)
+		vkFreeMemory(VK(a)->device, VK(a)->scan_mem[slot], NULL);
+	VK(a)->scan_buf[slot] = VK_NULL_HANDLE;
+	VK(a)->scan_mem[slot] = VK_NULL_HANDLE;
+	VK(a)->scan_gen[slot] = 0;
+}
+
+/* The copy path's second command buffer, where the device writes the frame
+ * into the scanout buffer itself (RendererState::scan_direct): the copy into
+ * the buffer the backend flips next, the end stamp after it, and a snapshot's
+ * readback where one is owed. Recorded every frame, the buffer being another
+ * each time; the image's own is reused. A buffer that cannot be had gives
+ * up the direct copy for the device: the frame is dropped, and the image's
+ * command buffers are recorded again with the readback in them. NULL where
+ * the buffer could not be recorded at all. */
+static VkCommandBuffer scan_record(App *a, uint32_t frame, uint32_t img)
+{
+	VK(a)->scan_slot = -1;
+	VK(a)->scan_snap = false;
+	VkCommandBuffer cb = VK(a)->scan_cmd[frame];
+	if (cb == VK_NULL_HANDLE) {
+		const VkCommandBufferAllocateInfo ai = {
+			.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+			.commandPool = VK(a)->cmd_pool,
+			.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+			.commandBufferCount = 1,
+		};
+		if (vkAllocateCommandBuffers(VK(a)->device, &ai, &cb) != VK_SUCCESS)
+			return VK_NULL_HANDLE;
+		VK(a)->scan_cmd[frame] = cb;
+	}
+	VkBuffer buf = VK_NULL_HANDLE;
+	uint32_t row = 0;
+	VkExtent2D ext = { 0, 0 };
+	int slot = -1;
+	const int got = VK(a)->bridge->scan_target(a, &buf, &row, &ext, &slot);
+	if (got < 0) {
+		VK(a)->scan_direct  = false;
+		VK(a)->scan_refused = true;
+		a->record_gen++;
+	}
+	const VkCommandBufferBeginInfo bi = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+	};
+	if (vkResetCommandBuffer(cb, 0) != VK_SUCCESS ||
+		vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS)
+		return VK_NULL_HANDLE;
+	if (got > 0) {
+		/* No more than the frame: a frame smaller than the mode leaves the
+		 * rest of the buffer as it was, as the readback's copy does. */
+		if (ext.width > (uint32_t)a->extent.w)
+			ext.width = (uint32_t)a->extent.w;
+		if (ext.height > (uint32_t)a->extent.h)
+			ext.height = (uint32_t)a->extent.h;
+		record_copy_out(a, cb, img, buf, row, ext, true);
+		VK(a)->scan_slot = slot;
+	}
+	if (a->snap_owed && VK(a)->snap_usage) {
+		record_readback(a, cb, img, VK(a)->readback[img]);
+		VK(a)->scan_snap = true;
+	}
+	if (VK(a)->ts_pool)
+		vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+							VK(a)->ts_pool, 2 * img + 1);
+	if (vkEndCommandBuffer(cb) != VK_SUCCESS) {
+		VK(a)->scan_slot = -1;
+		return VK_NULL_HANDLE;
+	}
+	return cb;
 }
 
 /* Whether the window's bytes are blue first, as a readback hands them on. */
@@ -618,6 +730,21 @@ static void present_copied(App *a, uint32_t frame, uint32_t img)
 								  VK_TRUE, UINT64_MAX);
 	if (vk_lost(a, wr) || wr != VK_SUCCESS)
 		return;
+	/* Written by the device into the buffer the backend shows: only the
+	 * flip is left, and a snapshot's pixels are the readback beside it. */
+	if (VK(a)->scan_slot != SCAN_READ_BACK) {
+		if (VK(a)->scan_slot >= 0)
+			VK(a)->bridge->scan_show(a, VK(a)->scan_slot);
+		if (a->snap_owed) {
+			if (VK(a)->scan_snap)
+				app_snapshot_set(a, VK(a)->readback_map[img], a->extent.w,
+								 a->extent.h, (size_t)a->extent.w * 4u,
+								 surface_bgra(a));
+			else
+				app_snapshot_decline(a);
+		}
+		return;
+	}
 	/* An HDR frame is the 10-bit PQ the encode pass wrote; the two 8-bit
 	 * orders are the swapchain's own. */
 	const bool bgra = surface_bgra(a);
@@ -1505,6 +1632,15 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	if (!frame_record(a, img, ds, t_ready, &t_rec) ||
 		FNL_FAULT("frame-record"))
 		return frame_bail(a, frame, false);
+	/* The copy path written by the device: its copy is a command buffer of
+	 * its own, after the image's, in the same submit. */
+	VkCommandBuffer cbs[2] = { VK(a)->img_cmd[img], VK_NULL_HANDLE };
+	VK(a)->scan_slot = SCAN_READ_BACK;
+	if (VK(a)->present_copy && VK(a)->scan_direct) {
+		cbs[1] = scan_record(a, frame, img);
+		if (cbs[1] == VK_NULL_HANDLE)
+			return frame_bail(a, frame, false);
+	}
 	VK(a)->images_in_flight[img] = VK(a)->in_flight[frame];
 	VK(a)->img_serial[img] = VK(a)->slot_serial[frame] =
 		++VK(a)->submit_serial;
@@ -1526,8 +1662,8 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 		.waitSemaphoreCount = sems,
 		.pWaitSemaphores = &VK(a)->img_available[frame],
 		.pWaitDstStageMask = &wait_stage,
-		.commandBufferCount = 1,
-		.pCommandBuffers = &VK(a)->img_cmd[img],
+		.commandBufferCount = cbs[1] != VK_NULL_HANDLE ? 2u : 1u,
+		.pCommandBuffers = cbs,
 		.signalSemaphoreCount = sems,
 		.pSignalSemaphores = &VK(a)->render_done[img],
 	};

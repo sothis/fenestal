@@ -133,6 +133,25 @@ typedef struct VkBridge {
 	 * where the display names none. NULL where the frames reach the output
 	 * some other way, and NULL means no HDR. */
 	bool (*display_hdr)(App *a, unsigned *max_lum);
+	/* Whether the way the frames reach the output is no longer the one
+	 * `vsync` asks for: KMS's, where vsync off is the copy path -- the
+	 * backend's flips, which do not wait for the refresh -- and vsync on the
+	 * display path, whose driver offers FIFO alone. True has the surface
+	 * made again (recreate_swapchain()), and create_surface() then takes
+	 * the other. NULL where vsync is the present mode's alone. */
+	bool (*path_stale)(const App *a, bool vsync);
+	/* The copy path's frame written by the device straight into the buffer
+	 * the backend scans it out from (RendererState::scan_direct), where the
+	 * device is the card's own GPU and the frame's bytes are the scanout's:
+	 * the buffer the next frame goes into, imported, with the copy's row
+	 * length in texels and its extent, and its slot -- 1, the frame copied
+	 * there; 0, the frame dropped, as present_pixels() drops one; -1, not to
+	 * be had, and the frames are read back again. scan_show() flips the slot
+	 * once the device has finished. NULL where the frames are not the
+	 * backend's to scan out, which is every window server. */
+	int (*scan_target)(App *a, VkBuffer *buf, uint32_t *row,
+					   VkExtent2D *extent, int *slot);
+	void (*scan_show)(App *a, int slot);
 	/* Whether the window server has said the window is covered, where it
 	 * says so and a present there is one to skip
 	 * (FnlRendererVtbl::occluded): AppKit's occlusion state on a Mac, read
@@ -463,6 +482,10 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 int  vk_max_samples(const App *a);
 int  vk_active_samples(const App *a, const FnlDrawState *ds);
 void vk_gpu_time_poll(App *a);
+/* One imported scanout buffer let go (RendererState::scan_buf): only once no
+ * frame in flight copies into it, which the copy path's wait for each
+ * frame's fence makes every time but within a frame's recording. */
+void vk_scan_free(App *a, int slot);
 
 /* The overlay's draws, the seam's last four entries. */
 void vk_overlay_flush_rects(App *a);

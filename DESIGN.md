@@ -10683,7 +10683,10 @@ the other two are tried in turn:
   the display set and the headless one together, and takes whichever way the
   loader and the devices allow, saying at open where it is the copy. A device
   that presents to no headless surface either copies from images of the
-  renderer's own (*Moving to another GPU*).
+  renderer's own (*Moving to another GPU*). Where the device is the card's
+  own GPU it writes the frames into the dumb buffers itself, and neither the
+  readback nor the CPU's copy is made (*The copy path's frames are written
+  where they are shown*).
 
 **PQ is the copy path's, and the output is told what it shows.** An HDR ask
 on an output that can show it takes the copy path whatever device would have
@@ -11183,13 +11186,65 @@ the swapchain's rebuild and the frame-rate cap still read what was asked for, so
 a cap set under the refresh still holds. Measured in the table under *So on X11
 a frame is held*: 4.8 ms with vsync off as with it on.
 
-Two ways to an uncapped display path were set aside. The copy path while
-vsync is off -- a headless surface drawn flat out and the newest frame
-flipped at each vblank, mailbox in effect -- costs a readback a frame the
-display path exists to avoid, for a mode nothing here needs on a console.
-And an IMMEDIATE that tears wants `DRM_MODE_PAGE_FLIP_ASYNC` in Mesa's WSI,
-which is Mesa's to add; vsync off takes it unchanged the day it is
-offered (not on 26.0.8, not on main, 2026-10-24).
+**So vsync off takes the copy path, and vsync on the display path.** Asked
+for vsync off, `create_surface()` in `surface_kms.c` asks for no display
+and draws on the headless surface. The backend's flips then go out as the
+frames come, at the rate the frame-rate cap allows, as on a window server:
+elitebook's testbed runs at 360 fps under the default cap, 144 under
+`FNL_MAX_FPS=144`, and 2341 with no cap, against 60 on the display path
+either way. A change of vsync while the window is open is a change of path
+(`VkBridge::path_stale`). The swapchain reads as stale
+(`vk_present_mode_matches()`), and its rebuild has the surface made again
+(`recreate_swapchain()`), the display let go or taken back. Only a copy path
+taken for vsync alone goes back to the display (`copy_for_vsync`): one taken
+because no device takes the display, for a second window or for HDR stays
+where it is. The move drains the backend's last flip before the display is
+lent the node (`present_window_renew()`, as at a move between GPUs). The
+descriptor Mesa is lent shares the open file's event queue, so a completion
+still owed would be read by the driver's thread and handed to its handler
+as an image of its own: RADV segfaulted there in `drmHandleEvent` at the
+first move back, until the drain. Each move pays a mode set, amdgpu's 49 ms
+plane change on elitebook (*What is left of KMS's open and exit*). The
+readback this costs is the next paragraph's to avoid. An IMMEDIATE on the
+display path would want `DRM_MODE_PAGE_FLIP_ASYNC` in Mesa's WSI, which it
+does not have (26.0.8, main, 2026-10-24).
+
+**The copy path's frames are written where they are shown.** Where the
+device that draws is the card's own GPU, the backend's two dumb buffers
+are its scanout too: each is exported as a dma-buf
+(`kms_scan_dmabuf()`, `DRM_IOCTL_PRIME_HANDLE_TO_FD`) and imported as a
+buffer's memory (`VK_EXT_external_memory_dma_buf`), and the frame is
+copied by the device into the one the backend flips next. The CPU's copy
+of the readback into the dumb buffer is gone, 9 MB a frame at 1920x1200.
+The device is told the card by `VK_EXT_physical_device_drm`, whose primary
+node must be the descriptor's (`scan_same_card()`). The frame's bytes must
+also be the buffer's: a BGRA8 swapchain into an XRGB8888 pair. HDR's
+10-bit PQ is converted by the CPU and keeps the readback, as does a GPU
+that is not the card's — NVIDIA drawing for Intel's panel. The buffer
+changes from frame to frame and the image's command buffer is reused, so
+the copy is a command buffer of its own, recorded each frame and submitted
+with the image's (`scan_record()`). The backend chooses the buffer before
+the submit (`kms_scan_direct()`, which is `kms_scan_begin()`'s choice:
+no flip pending, the one not shown) and flips it after the fence
+(`kms_scan_direct_show()`), so nothing is written into a buffer on
+screen. The release to `VK_QUEUE_FAMILY_EXTERNAL` after the copy, and the
+take back before the next one, are what has the driver make the writes
+visible to the display engine. An import that fails gives the direct copy
+up for the device, with one line, and the frames are read back again;
+`FNL_FAULT=kms-no-scan-import` forces that.
+Measured on elitebook (Radeon 760M, 1920x1200, release, the testbed's CPU
+share by its port):
+
+| vsync, cap | read back | written in place |
+|---|---|---|
+| on (display path) | 60 fps, 4.5% | 60 fps, 4.3% |
+| off, 360 | 360 fps, 19.8% | 360 fps, 6.7% |
+| off, 144 | 144 fps, 12.2% | 144 fps, 4.1% |
+| off, none | 793 fps, 36.6% | 2341 fps, 21.9% |
+
+The scanout grabbed (`kms_grab`) is the frame. The validation layer said
+nothing in the gc tree, and the asan tree ran ten moves between the paths
+clean.
 
 The backend's own flip, the copy path's, is asynchronous
 without vsync (`DRM_MODE_PAGE_FLIP_ASYNC`): the frame goes out at once and
@@ -12752,6 +12807,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | the glyph atlas outside VRAM | `FNL_FAULT=atlas-out-of-vram` | `the glyph atlas is in system memory: …` where the device allows one (NVK); `… is in VRAM, the only memory this device allows it …` where it does not (`anv` on the HD 630); the text unchanged either way |
 | KMS with no device for the display | `FNL_FAULT=kms-no-display` | `KMS: FNL_FAULT: no device takes …; drawing offscreen and copying each frame onto …`, and the copy path on a device that has a display |
 | KMS's copy path with no headless surface | `FNL_FAULT=kms-no-display,kms-no-headless` | `KMS: no headless surface for the GPU that will draw; it draws into images of its own`, and the frames by the copy path from the renderer's own images, as NVIDIA's own driver has them without the fault. Run under the fault on both laptops (gc, nouveau): Intel's, NVK and llvmpipe, each move |
+| KMS's copy path read back | `FNL_FAULT=kms-no-scan-import` | No `KMS: the GPU copies each frame into the scanout buffer itself`: the device is made without the dma-buf import, and each frame is read back and copied into the scanout buffer by the CPU. Run with vsync off on elitebook (gc, 2026-12-04): 1161 presents/s against 1611 written in place |
 | KMS with a mode or an output that will not show | `FNL_FAULT=kms-mode-refused`, and a mode or an output picked from the titlebar's lists | `KMS: … would not show WxH; back to … at WxH`, the lists' marks and the boxes back on what was, frames resume; on both paths |
 | KMS with an output whose monitor leaves as it is lit | `FNL_FAULT=kms-mode-refused,kms-output-dropped`, and an output picked from the titlebar's list | `KMS: … left as it was lit; the window waits for it on …` and the move made again, twice, then `would not show`; frames throughout |
 | KMS with a display mode whose swapchain the kernel refuses | `FNL_FAULT=kms-swapchain-refused`, and a mode or an output picked from the titlebar's lists | `the display refused a swapchain on its mode` twice, then `KMS: … would not show WxH; back to …`, frames resume; display path only |

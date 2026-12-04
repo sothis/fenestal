@@ -24,6 +24,15 @@ promised: from 1.0, only additions within a major release.
   rather than a test and then the commit. On a Radeon 760M the open's
   own work went from 43 to 24 ms; the first frame still comes about 50 ms
   after the call there, which is the driver's plane change.
+- **KMS honours vsync off and the frame-rate cap.** With vsync off the
+  frames go by the copy path, flipped as they come, at the rate the cap
+  (`FNL_MAX_FPS`, the titlebar's spin box) allows, as on a window server;
+  with vsync on they stay on the display path at the refresh. Turning vsync
+  on or off moves between the two while the window is open. Where the GPU
+  is the card's own it now writes each frame into the scanout buffer
+  itself, with no readback and no copy by the CPU: on a Radeon 760M,
+  360 fps under the default cap at 6.7% of a core where the readback took
+  19.8%, and 2341 fps with no cap.
 - **A program sets its icon: `fnl_set_icon()`, the first addition of
   1.1.** One picture at several sizes (`FnlIconImage`, frozen, up to
   `FNL_ICON_IMAGES_MAX` of them, each side to `FNL_ICON_IMAGE_MAX`),
