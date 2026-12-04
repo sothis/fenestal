@@ -246,6 +246,14 @@ Tools optional feature), so the checks that name it wait on that.
 
 ## Open questions
 
+- **KMS's pointer, a move a report or one a refresh**: the user's to
+  decide. Each motion report moves the cursor plane (the legacy ioctl), 67
+  µs of the pump's a report: at 1 kHz 6.75% of a core on schenker, 5% on
+  fpbox and 9.3% on the Pi, at 125 Hz about 1% (DESIGN *A move a report*).
+  One move a refresh, at the vblank's margin, would take that to a
+  refresh's worth and show the pointer as it was up to that margin
+  earlier, where the move a report was made to keep it young (8.2 ms old
+  against the commit's 17.2). Left a move a report until decided.
 - **The copy path's 33 ms hiccup on schenker's eDP with the GTX 1050 Ti**:
   three or four runs in ten miss every vblank (p99 33.3 ms), the rest draw
   every frame in 16.7. Not the GPU clock, the ranking, a fixed hold, the
