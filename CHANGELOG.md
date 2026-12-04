@@ -6,6 +6,17 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **KMS shows a frame a refresh sooner where a GPU drives the display.**
+  The display path kept one frame queued ahead of the screen; each frame
+  is now held until the one before it is shown, as on X11, by the
+  driver's own wait for the present (`VK_KHR_present_wait`). And a window
+  with vsync off -- how one starts -- is paced as a vsynced one wherever
+  the present waits for the display anyway, as it always does there, since
+  Mesa offers FIFO alone. From a frame's latch to the screen on a Radeon
+  760M: 20.8 ms to 4.8 with vsync on, and 32.8 to 4.8 with it off, the
+  rate 60 fps and the CPU the same. The frame-rate cap still applies with
+  vsync off. The copy path, a GPU that does not drive the output, is
+  unchanged.
 - **A program sets its icon: `fnl_set_icon()`, the first addition of
   1.1.** One picture at several sizes (`FnlIconImage`, frozen, up to
   `FNL_ICON_IMAGES_MAX` of them, each side to `FNL_ICON_IMAGE_MAX`),

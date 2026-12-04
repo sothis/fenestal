@@ -523,6 +523,22 @@ static bool mt_present_mode_matches(const App *a, bool vsync)
 	return (int)fnl_atomic_load_u32(&a->present_mode) == (vsync ? 1 : 0);
 }
 
+/* displaySyncEnabled, which only vsync asks for. */
+static bool mt_present_waits(const App *a)
+{
+	return fnl_atomic_load_u32(&a->present_mode) == 1u;
+}
+
+/* No hold on macOS until one is measured there, as for the backend's
+ * (FnlBackendVtbl::display_waits). */
+static int mt_shown_wait(App *a, int ahead, double timeout_s)
+{
+	(void)a;
+	(void)ahead;
+	(void)timeout_s;
+	return -1;
+}
+
 /* Lost or not, as renderer.h asks of wait_idle before on_gpu_lost: a
  * removed device's buffers fail rather than hang (destroy_device_objects()). */
 static void mt_seam_wait_idle(App *a)
@@ -600,6 +616,8 @@ const FnlRendererVtbl fnl_renderer_metal = {
 	.destroy_device_objects = destroy_device_objects,
 	.recreate_swapchain    = mt_recreate_swapchain,
 	.present_mode_matches  = mt_present_mode_matches,
+	.present_waits         = mt_present_waits,
+	.shown_wait            = mt_shown_wait,
 	/* Nothing is retired: the command buffers keep what they name. */
 	.retire_tick           = renderer_noop,
 	.scale_changed         = mt_text_set_scale,

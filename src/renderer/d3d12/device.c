@@ -709,6 +709,22 @@ static bool d3d_present_mode_matches(const App *a, bool vsync)
 	return (int)fnl_atomic_load_u32(&a->present_mode) == (vsync ? 1 : 0);
 }
 
+/* Sync interval 1 is the only one that waits, and only vsync asks for it. */
+static bool d3d_present_waits(const App *a)
+{
+	return fnl_atomic_load_u32(&a->present_mode) == 1u;
+}
+
+/* No hold on Windows until one is measured there, as for the backend's
+ * (FnlBackendVtbl::display_waits). */
+static int d3d_shown_wait(App *a, int ahead, double timeout_s)
+{
+	(void)a;
+	(void)ahead;
+	(void)timeout_s;
+	return -1;
+}
+
 /* A loss included, as Vulkan's vkDeviceWaitIdle() is: a removed device
  * answers at once (d3d_wait_idle() reads its removed reason), and one only
  * said lost -- the device-lost fault site, a present that failed on a live
@@ -821,6 +837,8 @@ const FnlRendererVtbl fnl_renderer_d3d12 = {
 	.destroy_device_objects = destroy_device_objects,
 	.recreate_swapchain     = d3d_recreate_swapchain,
 	.present_mode_matches   = d3d_present_mode_matches,
+	.present_waits          = d3d_present_waits,
+	.shown_wait             = d3d_shown_wait,
 	/* Nothing is retired: a resize waits for the queue first (target.c). */
 	.retire_tick          = renderer_noop,
 	.scale_changed        = d3d_text_set_scale,

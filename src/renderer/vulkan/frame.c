@@ -1280,6 +1280,11 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 			app_present_numbered(a, a->presents, (uint32_t)present_id,
 								 t_present);
 		a->presents++;
+		if (VK(a)->present_wait) {
+			if (!VK(a)->hold_first)
+				VK(a)->hold_first = present_id;
+			VK(a)->hold_last = present_id;
+		}
 		/* Both halves of the throttle, added: which call a driver blocks in is
 		 * the driver's business (Mesa's FIFO waits in the acquire). Not on a
 		 * software device, whose present waits for the rasteriser: measured

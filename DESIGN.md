@@ -2134,6 +2134,37 @@ figures of the sweep's old count, which averaged lines picked by position;
 counted over the press (2026-10-31), as `pace_sweep.c` counts (`frames_line()`),
 the row reads 52 to 57.
 
+**And on KMS's display path, by the driver's wait for the present.** There
+the late latch held its 11.9 ms and the acquire after it still blocked
+4.1: Mesa's display WSI kept one frame queued, and a frame waited a whole
+refresh behind it. No window server answers there -- the flips are Mesa's,
+read on its own thread from the descriptor the backend lends it, and a flip
+event the backend took off that queue would be one Mesa never sees (*KMS: no
+window server*) -- so the hold asks the renderer (`FnlRendererVtbl::shown_wait`)
+wherever the backend gives no answers and frames are not invited, and Vulkan
+answers on a display surface alone, by `vkWaitForPresentKHR` on its last
+present. Mesa's display WSI completes that wait in its page flip's handler
+(`wsi_display_present_complete()`, read on Mesa's main, 2026-12-04), so it
+returns as the frame goes on the screen. Not on X11's surface, for the
+stall above, nor on Win32's or the Mac's until measured there; and a wait
+that runs out (100 ms, `DISPLAY_WAIT_MAX_S`) stops the hold on that
+swapchain, with one line (`shown-wait-timeout` forces it). Measured on
+elitebook (2026-12-04, RADV on a Radeon 760M, its panel at 1920x1200 and
+60 Hz, `bench_sweep.c --hands`, three runs each, figures ± their spread):
+
+| elitebook | latch→shown | read→shown | 1% low | acquire ms |
+|---|---|---|---|---|
+| X11, no manager | 4.5 ± 0.0 | 11.1 ± 0.1 | 55 | 0.04 |
+| weston | 11.8 ± 0.1 | -- | 49 ± 3 | |
+| KMS, vsync on, before | 20.8 ± 0.0 | 23.0 ± 0.0 | 57 | 4.07 |
+| KMS, vsync on, held | 4.8 ± 0.0 | 11.3 ± 0.2 | 56 | 0.04 |
+| KMS, vsync off, before | 32.8 ± 0.0 | 22.9 ± 0.2 | 57 | 16.14 |
+| KMS, vsync off, held | 4.8 ± 0.0 | 11.4 ± 0.1 | 56 | 0.04 |
+
+60 fps throughout, p99 17.4 to 17.7 ms, 4.9% of a core either way. The
+vsync off rows are the second half (*Vsync off is FIFO on the display
+path*): a FIFO the caller did not ask for was paced as no vsync at all.
+
 From the input itself, weston and Vulkan again (2026-10-29): 24.5 / 30.1
 ms, against 19.0 / 24.5 from the read in the same run -- 5.5 ms of
 weston's delivery, which the read could not see.
@@ -11117,6 +11148,17 @@ headless one and the flip is the backend's, and `kms@thinkpad` reached
 display path while `FNL_VSYNC` says off, which is the two answering
 their own questions: what was asked for, and what the surface gave.
 
+So the frame loop paces by the second (2026-12-04). Pacing by the first left
+such a turn unpaced -- no late latch, no display hold, the period sat out in the
+acquire -- so the window that starts with vsync off was the one that showed its
+input latest, 32.8 ms from latch to screen on elitebook against 20.8 with vsync
+on. The renderer says whether the swapchain in force waits for the display
+(`FnlRendererVtbl::present_waits`: FIFO or FIFO_RELAXED, not on the copy path
+or with no surface), and the loop paces a turn where it does as a vsynced one;
+the swapchain's rebuild and the frame-rate cap still read what was asked for, so
+a cap set under the refresh still holds. Measured in the table under *So on X11
+a frame is held*: 4.8 ms with vsync off as with it on.
+
 Two ways to an uncapped display path were set aside. The copy path while
 vsync is off -- a headless surface drawn flat out and the newest frame
 flipped at each vblank, mailbox in effect -- costs a readback a frame the
@@ -12693,6 +12735,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | no refresh rate known on X11 | `FNL_FAULT=x11-refresh`, a Debug tree, `FNL_BACKEND=x11` | every monitor's rate 0, read as unknown: the frames paced by the measured period alone |
 | no `FNL_STAMP` to take the clipboard's server time from (X11) | `FNL_FAULT=x11-clip-unstamped`, a Debug tree, `FNL_BACKEND=x11`, a copy and a paste | `the clipboard has no server time to stamp with; copy and paste at CurrentTime`, once; the selection taken and asked for at once, and every paste answered as before, none left to the deadline. Run 2026-11-03: `x11-vulkan`, `gc`, the line once and the round's clipboard checks and 107 others clean |
 | a swapchain stuck out of date | `FNL_FAULT=stale-swapchain%300` | `every swapchain at the window's own size is out of date at once (0 in a row); the window's size is nudged` each time; on X11 the window a pixel wider and back, ending at its own size, frames continuing; elsewhere nothing more |
+| the display hold's wait never answered (KMS's display path, Vulkan) | `FNL_FAULT=shown-wait-timeout`, a Debug tree on KMS with a device that takes the display | `Vulkan: present N not shown within 100 ms; no display hold on this swapchain`, once a swapchain; frames go on at the refresh, latched a frame earlier, until the next swapchain holds again |
 | a swapchain larger than the window refused (X11, Vulkan) | `FNL_FAULT=swapchain-scale-refused`, a Debug tree, `FNL_BACKEND=x11`, the border dragged | `a swapchain larger than the window was refused (FNL_FAULT); sizes recreate it`, once; sizes recreate the swapchain from then on |
 | text past the baked ladder | `--scale=3` | glyphs the size the layout wants, resampled and soft |
 | device-loss recovery | `FNL_FAULT=device-lost%300` | `device lost -- rebuilding`, then `rebuilt on …`, frames resume |

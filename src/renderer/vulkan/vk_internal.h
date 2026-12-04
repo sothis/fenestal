@@ -394,6 +394,9 @@ FNL_MUST_USE FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain);
 void destroy_swapchain(App *a);
 bool recreate_swapchain(App *a);
 bool vk_present_mode_matches(const App *a, bool vsync);
+/* FnlRendererVtbl::present_waits and ::shown_wait. */
+bool vk_present_waits(const App *a);
+int vk_shown_wait(App *a, int ahead, double timeout_s);
 void vk_retire_tick(App *a);
 void free_all_retired(App *a);
 void reap_stop(App *a);

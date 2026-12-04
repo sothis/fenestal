@@ -518,6 +518,12 @@ struct RendererState {
 	 * device, an extension's entry that vk_fns.h does not carry. */
 	bool                  present_wait;
 	uint64_t              present_id;
+	/* The display hold's ids on the swapchain in force (vk_shown_wait()):
+	 * the first and the last present it took, 0 before one, and whether a
+	 * wait ran out on it, which stops the hold until the next swapchain.
+	 * Render thread. */
+	uint64_t              hold_first, hold_last;
+	bool                  hold_off;
 	PFN_vkWaitForPresentKHR wait_for_present;
 	/* VK_EXT/KHR_swapchain_maintenance1's present fences, where the device
 	 * has the feature: every present names a slot's fence, which the

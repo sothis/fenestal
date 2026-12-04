@@ -1215,9 +1215,13 @@ static bool pace_space(App *a, double period, bool every)
  * is on the screen (app_frame_answered()), and is latched, drawn and
  * presented in the refresh that follows: 16.4 to 16.5 ms there for Vulkan with
  * Mesa's and NVIDIA's own driver alike, the rate unchanged. Not by the
- * graphics API's own wait for a present: asked every frame, Mesa's X11
- * WSI stalled the loop under ThreadSanitizer, and NVIDIA's driver has
- * none. That leaves the frame no overlap with the one before; one whose
+ * graphics API's own wait for a present there: asked every frame, Mesa's
+ * X11 WSI stalled the loop under ThreadSanitizer, and NVIDIA's driver has
+ * none. KMS's display path kept one frame queued the same way, 20.8 ms from
+ * latch to screen on elitebook's RADV against X11's 4.5 there, and no window
+ * server answers: the renderer's wait for its present says when instead
+ * (FnlRendererVtbl::shown_wait, Mesa's display WSI), and it is 4.8. That
+ * leaves the frame no overlap with the one before; one whose
  * work outruns the refresh misses every other, where a frame more ahead
  * would have kept the rate. So two waits in a row that come back over
  * LATE_MISS_FACTOR of the period after the last are a queue too short,
@@ -1249,12 +1253,17 @@ static bool pace_space(App *a, double period, bool every)
  * frames presented (app_frame_answered()), or the bound has gone by. False
  * where nothing was waited for: too few frames yet, or the server not
  * answering. On App::cond, which the answer signals from the main thread;
- * never on the graphics API's own wait, whose X11 WSI the loop stalled on
- * when asked every frame. */
+ * never on the graphics API's own wait where the window server answers,
+ * since asked every frame Mesa's X11 WSI stalled the loop. Where it answers
+ * nothing -- KMS, the display the driver's -- the renderer's own
+ * (FnlRendererVtbl::shown_wait), which names the frame it waits for and so
+ * is bounded by DISPLAY_WAIT_MAX_S alone. */
 static bool display_wait(App *a, int ahead, double period)
 {
 	if (a->presents < (uint64_t)ahead)
 		return false;
+	if (!BACKEND(a)->display_waits)
+		return RENDERER(a)->shown_wait(a, ahead, DISPLAY_WAIT_MAX_S) >= 0;
 	const uint32_t seen = fnl_atomic_load_u32(&a->frame_answered);
 	if (a->display_unanswered) {
 		if (seen == a->display_unanswered_at)
@@ -1346,7 +1355,10 @@ static bool pace_turn(App *a, bool rebuild, bool urgent, bool vsync,
 
 	const bool invited = BACKEND(a)->frame_wait(a, !rebuild);
 	a->display_block   = 0.0;
-	if (invited && vsync && !rebuild && BACKEND(a)->display_waits &&
+	/* The window server's answer, or the renderer's where none comes; never
+	 * where frames are invited, whose invitation is already the screen's. */
+	if (invited && vsync && !rebuild &&
+		(BACKEND(a)->display_waits || !BACKEND(a)->invites) &&
 		now_seconds() - a->rebuild_at >= PACE_HOLDOVER)
 		display_hold(a);
 
@@ -2266,7 +2278,14 @@ void *render_loop(void *arg)
 
 		/* Adopted at the rebuild, not here, so present_mode names the
 		 * swapchain that exists and a toggle and back costs no rebuild. */
-		bool vsync = fnl_atomic_load_bool(&a->vsync);
+		/* `asked` is the caller's vsync, which the swapchain and the cap
+		 * answer; `vsync` is whether the present waits for the display, which
+		 * the pacing does: a surface that offers FIFO alone (KMS's display
+		 * path) throttles with vsync off as well, and left unpaced its turns
+		 * sat out the period in the acquire with nothing held for the late
+		 * latch. */
+		bool asked = fnl_atomic_load_bool(&a->vsync);
+		bool vsync = asked || RENDERER(a)->present_waits(a);
 
 		int m = deco_margin(a, fs);
 
@@ -2278,7 +2297,7 @@ void *render_loop(void *arg)
 		 * replaces this one's. */
 		const bool settle =
 			a->buffer.w > 0 && !a->buffer_settled && app_buffer_at_rest(a);
-		bool rebuild = swapchain_stale(a, w, h, s, m, vsync) || settle;
+		bool rebuild = swapchain_stale(a, w, h, s, m, asked) || settle;
 
 		/* Every vsynced frame, not only the rebuilt ones: pacing only
 		 * rebuilds leaves the frames between them blocking in the FIFO
@@ -2340,7 +2359,7 @@ void *render_loop(void *arg)
 		/* Without vsync nothing above held the turn: the cap does. Not a
 		 * rebuild or an urgent frame, which answer the window server, and
 		 * not at rest, where the loop sleeps on its own. */
-		if (!vsync && !rebuild && !urgent && !a->resting)
+		if (!asked && !rebuild && !urgent && !a->resting)
 			frame_cap_wait(a);
 		/* Whether or not either ran: a tearing frame that waited for nothing
 		 * reads as zero rather than being left out of the mean. */
@@ -2386,9 +2405,10 @@ void *render_loop(void *arg)
 		if (urgent) /* including one that landed mid-wait */
 			a->transition_at = latched;
 
-		vsync   = fnl_atomic_load_bool(&a->vsync);
+		asked   = fnl_atomic_load_bool(&a->vsync);
+		vsync   = asked || RENDERER(a)->present_waits(a);
 		m       = deco_margin(a, l.fs);
-		rebuild = swapchain_stale(a, l.w, l.h, l.s, m, vsync) || settle;
+		rebuild = swapchain_stale(a, l.w, l.h, l.s, m, asked) || settle;
 
 		int scene_w, scene_h;
 		scene_resolve(&l, m, &scene_w, &scene_h);

@@ -69,6 +69,7 @@ static const char *const SITES[] = {
 	"kms-swapchain-refused", /* create_swapchain: a display mode's refused */
 	"atlas-out-of-vram",    /* build_atlas: the atlas in system memory */
 	"stale-swapchain",      /* swap_stale_note: the window's size nudged */
+	"shown-wait-timeout",   /* vk_shown_wait: the display hold switched off */
 	"swapchain-scale-refused", /* a larger swapchain the driver refused */
 	"occluded",             /* the frame loop: the renderer says covered */
 	"win32-no-raw-thread",  /* win32_open: input stamped by the tick alone */

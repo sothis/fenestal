@@ -132,6 +132,19 @@ typedef struct FnlRendererVtbl {
 	 * what a present mode *is* differs between graphics APIs. */
 	bool (*present_mode_matches)(const App *a, bool vsync);
 
+	/* Whether the swapchain that exists waits for the display at each
+	 * present, whatever vsync asked for: a surface that offers FIFO alone
+	 * (Mesa's display path) throttles with vsync off too, and the frame
+	 * loop paces such a turn as a vsynced one. Render thread. */
+	bool (*present_waits)(const App *a);
+
+	/* Wait until every present but the last `ahead` - 1 is on the screen,
+	 * for at most `timeout_s`: the display hold's answer where the backend
+	 * gives none (FnlBackendVtbl::display_waits). 1 shown, 0 ran out, -1
+	 * where this renderer cannot tell for the surface in force -- nothing is
+	 * then held. Render thread. */
+	int (*shown_wait)(App *a, int ahead, double timeout_s);
+
 	/* One frame has been submitted; age whatever the GPU is holding on to
 	 * until it is provably idle. Called only on real submissions: counting an
 	 * acquire that timed out would free resources that may still be in

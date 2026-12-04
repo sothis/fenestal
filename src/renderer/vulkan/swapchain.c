@@ -858,6 +858,9 @@ FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain)
 {
 	/* The swapchain a wait names is not to be retired under it. */
 	shown_idle(a);
+	/* A present id is waited for on the swapchain it went to. */
+	VK(a)->hold_first = VK(a)->hold_last = 0;
+	VK(a)->hold_off                      = false;
 	/* The present mode, read into a local once: a field another thread
 	 * observes is not a scratch variable. The capabilities are asked for
 	 * it, so it is decided first. */
@@ -1304,6 +1307,56 @@ bool recreate_swapchain(App *a)
 bool vk_present_mode_matches(const App *a, bool vsync)
 {
 	return vk_present_mode(a) == vk_wanted_present_mode(a, vsync);
+}
+
+/* FIFO and its relaxed twin wait for the display, the rest do not -- but
+ * not where the frame goes by the copy path or by none, whose headless
+ * surface the backend's flip, not the present, holds to the display. */
+bool vk_present_waits(const App *a)
+{
+	if (VK(a)->present_copy || VK(a)->surfaceless)
+		return false;
+	const VkPresentModeKHR m = vk_present_mode(a);
+	return m == VK_PRESENT_MODE_FIFO_KHR ||
+		   m == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+}
+
+/* By VK_KHR_present_wait, on a display surface alone: Mesa's display WSI
+ * marks a present done in its page flip's handler
+ * (wsi_display_present_complete()), so the wait returns as the frame goes
+ * on the screen. Not on X11's surface, whose WSI stalled the loop under
+ * ThreadSanitizer when asked every frame -- the backend answers there -- nor
+ * on any other until it is measured. A wait that runs out stops the hold
+ * until the next swapchain: a frame the display never takes would
+ * otherwise cost every turn the bound. */
+int vk_shown_wait(App *a, int ahead, double timeout_s)
+{
+	if (!BACKEND(a)->is_output || VK(a)->present_copy || VK(a)->surfaceless ||
+		!VK(a)->present_wait || VK(a)->hold_off || !VK(a)->hold_last ||
+		VK(a)->swapchain == VK_NULL_HANDLE || ahead < 1)
+		return -1;
+	const uint64_t back = (uint64_t)(ahead - 1);
+	if (VK(a)->hold_last - VK(a)->hold_first < back)
+		return -1;
+	const uint64_t want = VK(a)->hold_last - back;
+	const VkResult r =
+		FNL_FAULT("shown-wait-timeout")
+			? VK_TIMEOUT
+			: VK(a)->wait_for_present(
+				  VK(a)->device, VK(a)->swapchain, want,
+				  (uint64_t)(timeout_s > 0.0 ? timeout_s * 1e9 : 0.0));
+	if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)
+		return 1;
+	if (r == VK_TIMEOUT) {
+		VK(a)->hold_off = true;
+		fnl_log(FNL_LOG_WARN,
+				"Vulkan: present %llu not shown within %.0f ms; no display "
+				"hold on this swapchain",
+				(unsigned long long)want, timeout_s * 1e3);
+		return 0;
+	}
+	/* Out of date or lost: the next acquire says which, and rebuilds. */
+	return -1;
 }
 
 /* Whether a retired entry holds synchronisation -- a swapchain or the
