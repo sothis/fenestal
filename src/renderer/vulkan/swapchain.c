@@ -920,13 +920,14 @@ FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain)
 	FNL_TRY(ensure_readback(a));
 	/* The copy path written by the device into the backend's scanout
 	 * buffers, where the frame's bytes are theirs: BGRA8, which an XRGB8888
-	 * buffer takes unchanged, from the swapchain's images -- the renderer's
-	 * own are HDR's, whose 10-bit PQ the backend's pair is not -- and the
-	 * device able to import them, not having failed to. The readback stays
-	 * made, for a snapshot. */
+	 * buffer takes unchanged, from the swapchain's images or the
+	 * renderer's own where there is no surface (NVIDIA's), but not HDR's,
+	 * whose 10-bit PQ the backend's pair is not -- and the device able to
+	 * import them, not having failed to. The readback stays made, for a
+	 * snapshot. */
 	const VkFormat sf = VK(a)->surf_format.format;
-	VK(a)->scan_direct = VK(a)->present_copy && !VK(a)->surfaceless &&
-						 !VK(a)->hdr && VK(a)->dmabuf &&
+	VK(a)->scan_direct = VK(a)->present_copy && !VK(a)->hdr &&
+						 VK(a)->dmabuf &&
 						 !VK(a)->scan_refused &&
 						 VK(a)->bridge->scan_target != NULL &&
 						 (sf == VK_FORMAT_B8G8R8A8_UNORM ||

@@ -142,7 +142,7 @@ typedef struct VkBridge {
 	bool (*path_stale)(const App *a, bool vsync);
 	/* The copy path's frame written by the device straight into the buffer
 	 * the backend scans it out from (RendererState::scan_direct), where the
-	 * device is the card's own GPU and the frame's bytes are the scanout's:
+	 * device imports it and the frame's bytes are the scanout's:
 	 * the buffer the next frame goes into, imported, with the copy's row
 	 * length in texels and its extent, and its slot -- 1, the frame copied
 	 * there; 0, the frame dropped, as present_pixels() drops one; -1, not to

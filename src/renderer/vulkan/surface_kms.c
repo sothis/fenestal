@@ -752,9 +752,11 @@ static void scan_say(const char *why)
 			"the scanout buffer", why);
 }
 
-/* The card's own GPU, which alone can write the backend's buffers in place:
- * its primary node, as VK_EXT_physical_device_drm named the device's, is
- * the descriptor's. */
+/* Whether the device is the card's own GPU: its primary node, as
+ * VK_EXT_physical_device_drm named the device's, is the descriptor's.
+ * Another card's -- NVIDIA drawing for Intel's panel -- imports the buffers
+ * as well, and writes them across the bus: the answer only words the line
+ * the first import says. */
 static bool scan_same_card(App *a)
 {
 	struct stat st;
@@ -771,10 +773,6 @@ static bool scan_same_card(App *a)
  * present failed was never waited for, and may still be copying into it. */
 static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 {
-	if (!scan_same_card(a)) {
-		scan_say("the GPU that draws is not the card's own");
-		return false;
-	}
 	if (t->pitch % 4u != 0) {
 		scan_say("the scanout's pitch is no whole number of pixels");
 		return false;
@@ -821,9 +819,16 @@ static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 	while (bits && !(bits >> index & 1u))
 		index++;
 	/* Ownership of `fd` passes to the device only with an allocation that
-	 * succeeds. */
+	 * succeeds. Dedicated: NVIDIA's driver (580) refuses another card's
+	 * buffer otherwise, VK_ERROR_OUT_OF_DEVICE_MEMORY, and Vulkan 1.1, which
+	 * the import rests on, has every driver take one. */
+	const VkMemoryDedicatedAllocateInfo ded = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+		.buffer = buf,
+	};
 	const VkImportMemoryFdInfoKHR imp = {
 		.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+		.pNext = &ded,
 		.handleType = type,
 		.fd = fd,
 	};
@@ -852,7 +857,8 @@ static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 	VK(a)->scan_gen[slot] = t->gen;
 	if (first)
 		fnl_log(FNL_LOG_INFO, "KMS: the GPU copies each frame into the "
-				"scanout buffer itself");
+				"scanout buffer itself%s",
+				scan_same_card(a) ? "" : ", from another card");
 	return true;
 }
 

@@ -1399,10 +1399,13 @@ static FnlResult create_device(App *a, VkDevice borrow)
 	/* The copy path's frames written by the device into the buffers they
 	 * are scanned out from, where the bridge has such buffers to hand over
 	 * (VkBridge::scan_target): a dma-buf of each imported as the memory of
-	 * a buffer. 1.1 for the external memory those two rest on. Which card
-	 * the device is, so that only that card's buffers are asked of it, is
-	 * VK_EXT_physical_device_drm's, a property that wants nothing
-	 * enabled. */
+	 * a buffer. 1.1 for the external memory those two rest on, and the
+	 * dedicated allocation NVIDIA's import wants. A GPU of a card, its own
+	 * or another, writes them over the bus and the display reads what it
+	 * wrote; a device with no node of its own by VK_EXT_physical_device_drm
+	 * (a property that wants nothing enabled) is a software rasteriser,
+	 * whose writes would go through a mapping the CPU's caches stand
+	 * between, so it reads back. */
 	VK(a)->card_node = 0;
 	VK(a)->dmabuf =
 		VK(a)->bridge->scan_target && VK(a)->get_features2 &&

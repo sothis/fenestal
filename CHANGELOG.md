@@ -33,6 +33,11 @@ promised: from 1.0, only additions within a major release.
   itself, with no readback and no copy by the CPU: on a Radeon 760M,
   360 fps under the default cap at 6.7% of a core where the readback took
   19.8%, and 2341 fps with no cap.
+- **KMS: NVIDIA writes its frames into Intel's scanout buffer.** On a
+  laptop whose panel is on Intel's card, the NVIDIA GPU now copies each
+  frame into the buffer shown, across the bus, where the CPU used to copy
+  it: with vsync on, 5.2% of a core where it took 14.3% (GTX 1050 Ti),
+  and 928 fps with no cap where it reached 376.
 - **A program sets its icon: `fnl_set_icon()`, the first addition of
   1.1.** One picture at several sizes (`FnlIconImage`, frozen, up to
   `FNL_ICON_IMAGES_MAX` of them, each side to `FNL_ICON_IMAGE_MAX`),

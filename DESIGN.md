@@ -2347,6 +2347,19 @@ is not the three refreshes. Measured and left: the open and the exit wait on
 the driver there, and what this library does before them is now quicker than
 that wait rather than part of it.
 
+On i915 the same changes took aspire's init (HD 530, 2026-12-04) from 304 to
+329 ms down to 104 to 111, and schenker's (HD 630) from 109 to 122 down to
+102 to 106; its exit went from 115 to 149 ms to 94 to 128. Both are counted
+in refreshes there: the first frame is shown 133.4 ms after the call nearly
+every time, eight refreshes at 60 Hz, before and after, and the exit is 78,
+94, 111 or 128 ms. The init is the loader's warm-up on its thread
+(`prewarm_main()`) with the drivers it loads, NVIDIA's among them, which the
+main thread waits out. The devices' opens run beside it: schenker's USB
+mouse takes 50 ms to open (usbhid wakes it), and a run with no input scan
+at all had the same init, so they are not moved off the open. Each evdev
+close is a grace period in the kernel's release (4 to 12 ms), which is why
+`inputs_close()` closes them side by side.
+
 **Not a bottleneck, measured.** A frame in steady state is at its floor: the
 desk's is 0.12 ms of CPU a frame with 0.04 in the library's own record, and
 a profile of it is RADV. Intel's HD 630 draws the library alone (no scene,
@@ -11210,17 +11223,23 @@ display path would want `DRM_MODE_PAGE_FLIP_ASYNC` in Mesa's WSI, which it
 does not have (26.0.8, main, 2026-10-24).
 
 **The copy path's frames are written where they are shown.** Where the
-device that draws is the card's own GPU, the backend's two dumb buffers
-are its scanout too: each is exported as a dma-buf
-(`kms_scan_dmabuf()`, `DRM_IOCTL_PRIME_HANDLE_TO_FD`) and imported as a
-buffer's memory (`VK_EXT_external_memory_dma_buf`), and the frame is
-copied by the device into the one the backend flips next. The CPU's copy
-of the readback into the dumb buffer is gone, 9 MB a frame at 1920x1200.
-The device is told the card by `VK_EXT_physical_device_drm`, whose primary
-node must be the descriptor's (`scan_same_card()`). The frame's bytes must
-also be the buffer's: a BGRA8 swapchain into an XRGB8888 pair. HDR's
-10-bit PQ is converted by the CPU and keeps the readback, as does a GPU
-that is not the card's — NVIDIA drawing for Intel's panel. The buffer
+device that draws is a GPU, the backend's two dumb buffers are its scanout
+too: each is exported as a dma-buf (`kms_scan_dmabuf()`,
+`DRM_IOCTL_PRIME_HANDLE_TO_FD`) and imported as a buffer's memory
+(`VK_EXT_external_memory_dma_buf`), and the frame is copied by the device
+into the one the backend flips next. The CPU's copy of the readback into the
+dumb buffer is gone, 9 MB a frame at 1920x1200. The GPU may be the card's own
+or another card's: NVIDIA drawing for the panel on Intel's card writes the
+buffer across the bus, and the display reads what it wrote. NVIDIA's driver
+(580) takes another card's buffer only as a dedicated allocation, and
+refuses it otherwise with `VK_ERROR_OUT_OF_DEVICE_MEMORY`; every import is
+dedicated, which Vulkan 1.1, that the import rests on, has every driver take.
+A device with no DRM node of its own by `VK_EXT_physical_device_drm` is a
+software rasteriser, whose writes would go through a mapping that the CPU's
+caches stand between, and it reads back. Its images may be the swapchain's or
+the renderer's own, NVIDIA having no headless surface. The frame's bytes must
+also be the buffer's: a BGRA8 frame into an XRGB8888 pair. HDR's 10-bit PQ
+is converted by the CPU and keeps the readback. The buffer
 changes from frame to frame and the image's command buffer is reused, so
 the copy is a command buffer of its own, recorded each frame and submitted
 with the image's (`scan_record()`). The backend chooses the buffer before
@@ -11245,6 +11264,56 @@ share by its port):
 The scanout grabbed (`kms_grab`) is the frame. The validation layer said
 nothing in the gc tree, and the asan tree ran ten moves between the paths
 clean.
+
+And on the two Intel laptops (2026-12-04, release, eDP 1920x1080 on i915,
+NVIDIA 580, Mesa 26.3.1), the testbed by its port: the library before vsync
+off took the copy path and the GPU wrote it, against now. Intel's vsync off
+was then held on the display path at 60, and NVIDIA's frames, which take the
+copy path always, were read back; Intel's vsync on is the display path in
+both:
+
+| | vsync, cap | before | now |
+|---|---|---|---|
+| schenker HD 630 | on | 60 fps, 5.9% | 60 fps, 6.1% |
+| | off, 360 | 60 fps, 5.9% | 211 fps, 14.9% |
+| | off, 144 | 60 fps, 6.2% | 144 fps, 11.6% |
+| schenker GTX 1050 Ti | on | 60 fps, 14.3% | 60 fps, 5.2% |
+| | off, 360 | 360 fps, 26.2% | 360 fps, 17.4% |
+| | off, 144 | 144 fps, 17.9% | 144 fps, 8.8% |
+| | off, none | 376 fps, 26.8% | 928 fps, 31.3% |
+| aspire HD 530 | on | 60 fps, 7.3% | 60 fps, 7.3% |
+| | off, 360 | 60 fps, 7.7% | 195 fps, 17.7% |
+| | off, 144 | 60 fps, 7.4% | 144 fps, 13.7% |
+| aspire GTX 960M | on | 60 fps, 14.4% | 60 fps, 4.7% |
+| | off, 360 | 352 fps, 26.3% | 360 fps, 18.1% |
+| | off, 144 | 144 fps, 18.6% | 144 fps, 8.4% |
+| | off, none | 355 fps, 26.9% | 637 fps, 27.5% |
+
+NVIDIA's CPU was the readback's copy, 2.1 ms a frame of 8 MB; written by the
+GPU it is 0.45, and the copy across the bus is 2 ms of the GPU's. Intel's
+copy path stops at 210 and 195 fps uncapped because the GPU does: 4.1 ms a
+frame, of which the copy into the linear buffer is about 1.1. Its CPU, 0.65
+to 0.8 ms a frame against elitebook's 0.1, is ANV and i915 (half of it the
+kernel's): an execbuffer, the syncobj waits, and at the window pass's end a
+resolve of the compressed image (`blorp_ccs_resolve`) and a batch buffer
+mapped and unmapped each frame. `INTEL_DEBUG=noccs` takes 15% off that CPU
+and adds to the GPU's time, so compression stays. The scanout grabbed under
+NVIDIA's copy, vsync on and off, is the frame on both machines; the gc tree
+under the validation layer and the asan tree ran it clean, and the forced
+readback (`kms-no-scan-import`) with it. Ten moves between the paths on each
+Intel GPU are clean. The 33 ms hiccup once seen on schenker's NVIDIA copy
+path did not come back: ten runs of the readback and ten of the copy, 60.0
+presents a second each.
+
+**The copy path stays on the headless surface.** The renderer's own images
+end the window pass in the transfer layout, not the present layout, so they
+skip ANV's resolve, and need no acquire and no present. Tried in the headless
+surface's place wherever the GPU writes the scanout (2026-12-04, twice each):
+elitebook's CPU uncapped went from 22 to 17% at the same 2300 fps, while
+schenker's and aspire's Intel fell from 210 and 195 fps uncapped to 155,
+their GPU time a frame up by 1.2 ms, and their CPU the same. The headless
+swapchain has two images too, so the count is not it. Not taken: the
+swapchain stays the one every other backend has.
 
 The backend's own flip, the copy path's, is asynchronous
 without vsync (`DRM_MODE_PAGE_FLIP_ASYNC`): the frame goes out at once and

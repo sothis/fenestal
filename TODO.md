@@ -123,15 +123,15 @@ ledger, `tools/drive/status.c`); none of these is among them.
   a card (`strace`); a start with a ranking measured on the copy path opens on
   the GPU that owns the output (`#copy` lines, schenker's eDP); a testbed
   killed mid-round sends no key (schenker's VT watched).
-- **KMS's display hold on Intel, next**: the hold until the frame before is
-  shown and the pacing under vsync off (DESIGN *And on KMS's display path,
-  by the driver's wait for the present*) are measured on elitebook's RADV
-  alone. `bench_sweep.c --hands` on schenker's HD 630 and aspire's HD 530,
-  `kms-vulkan-bare` with vsync on and off against `x11-vulkan-bare` and
-  `wayland-vulkan-bare`, three runs each, before and after; anything `anv`
-  needs beyond what RADV did is implemented there. Then the copy path on
-  their NVIDIA GPUs, whose 1 % low of 30 the hold does not touch (*Open
-  questions*, the 33 ms hiccup).
+- **KMS against the window servers on Intel**: the hold until the frame
+  before is shown paces `anv` as it does RADV (600 of 600 presents at 60,
+  none missed, on schenker's HD 630 and aspire's HD 530 by `fenestal-dev
+  pace`), and their NVIDIA GPUs now write the copy path's frames in place
+  (DESIGN *The copy path's frames are written where they are shown*). Owed:
+  `bench_sweep.c --hands` there, `kms-vulkan-bare` with vsync on and off
+  against `x11-vulkan-bare` and `wayland-vulkan-bare`, three runs each, for
+  the latency rows; and the direct copy on nouveau (`round --driver`), NVK
+  importing i915's buffer, its scanout grabbed.
 - **NVK before Turing**: a caller's image after an idle (schenker's GTX
   1050 Ti on nouveau).
 - **A bare Xorg**: a window manager killed and started again under a live
@@ -231,7 +231,8 @@ Tools optional feature), so the checks that name it wait on that.
   controller's decision or the copy's serialisation (each measured); the bad
   runs have in common a whole-run GPU time of 1.82 ms against 2.9 to 3.7. It
   wants a trace of a bad run itself, or a comparison with another program
-  on that GPU.
+  on that GPU. Not seen on 2026-12-04: ten runs read back and ten written
+  in place, 60.0 presents a second each.
 - **macOS's latch to screen, 35.9 to 52.6 ms where Direct3D 12 is 19.8 to
   20.3** (DESIGN *Benchmarking*'s table, at the two drawables Metal keeps;
   69 to 70 at three). Cocoa invites no frames, its throttle being

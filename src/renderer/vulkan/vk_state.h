@@ -539,9 +539,9 @@ struct RendererState {
 	 * where the bridge can hand the device the buffers it is to write its
 	 * frames into (VkBridge::scan_target) and the device has both: the copy
 	 * path then writes each frame straight into the buffer it is scanned out
-	 * from. `card_node` is the device's primary node, the one card it
-	 * can be the GPU of, by VK_EXT_physical_device_drm; zero where it does
-	 * not say. */
+	 * from, its own card's or another's. `card_node` is the device's
+	 * primary node, by VK_EXT_physical_device_drm: a device with none is no
+	 * GPU of a card, and is not given them (device.c). */
 	bool                  dmabuf;
 	PFN_vkGetMemoryFdPropertiesKHR get_fd_props;
 	uint64_t              card_node;
