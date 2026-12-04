@@ -10027,8 +10027,10 @@ Vulkan.
 **And `noshm` tears unless the server is tear-free.** Each frame then
 arrives as a `PutImage` into the window, which the server copies to the
 screen when it comes and not at a refresh, so FIFO paces the frames and
-says nothing about when they are seen. Xorg's `modesetting` driver has no
-`TearFree`; the thinkpad runs the Intel driver instead, SNA with
+says nothing about when they are seen. xorg-server 21.1's `modesetting`
+driver has no `TearFree` and XLibre's has, which is fpbox's server (its
+`Option "TearFree"`, from the round's `-configdir`, logs `TearFree:
+enabled`); the thinkpad runs the Intel driver instead, SNA with
 `TearFree` on (`/etc/X11/xorg.conf.d/20-intel.conf` there), and the tearing
 is gone. The copy to the shadow buffer is the GPU's: `pace_sweep.c` read within
 a sweep's spread of the `modesetting` figures, on the panel and on the
@@ -13453,8 +13455,11 @@ sysfs's and the other Linux's DRM ioctls, and its line's own environment
 must carry the machine's, or name the modesetting driver itself: with
 xf86-video-intel installed, a start without it has Xorg autoselect the
 legacy DDX, and i915 faults on the GTT mapping it makes -- a kernel
-panic (fpbox, 2026-11-30, twice). On fpbox that is x11-bare 69 checks,
-KMS 47 and sway 50, the last with the two a floating view cannot do.
+panic (fpbox, 2026-11-30, twice). It names `TearFree` there too (*And
+`noshm` tears unless the server is tear-free*), which fpbox has from XLibre
+25.1 in xorg-server 21.1's place since 2026-12-05: that release's
+modesetting has none. On fpbox that is x11-bare 69 checks, KMS 47 and
+sway 50, the last with the two a floating view cannot do.
 
 And on the Mac a synthesized key of virtual keycode 0 (A's place on the
 board) never reaches an application, though every other key does and the

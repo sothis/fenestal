@@ -1440,13 +1440,19 @@ bool bare_up(const char *name)
 				 * drops the machine's own would leave Xorg
 				 * autoselecting, and with xf86-video-intel installed
 				 * that is the legacy DDX, whose GTT mapping i915
-				 * faults on -- a kernel panic (2026-11-30, fpbox). */
+				 * faults on -- a kernel panic (2026-11-30, fpbox).
+				 * TearFree with it, or lavapipe's noshm frames, drawn
+				 * as they come, tear: XLibre's modesetting has it and
+				 * xorg-server 21.1's does not, which ignores the option
+				 * with a line in its log. DESIGN *And noshm tears unless
+				 * the server is tear-free*. */
 				str_addf(&c,
 						 "cat > %s/xorg.conf.d/10-fenestal-video.conf "
 						 "<<'EOF'\n"
 						 "Section \"Device\"\n"
 						 "\tIdentifier \"fenestal-modesetting\"\n"
 						 "\tDriver \"modesetting\"\n"
+						 "\tOption \"TearFree\" \"true\"\n"
 						 "EndSection\nEOF\n",
 						 dq);
 			}
