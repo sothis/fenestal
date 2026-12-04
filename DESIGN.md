@@ -10883,18 +10883,29 @@ eDP, the harness's hands circling the window: the pointer's motion 8.2 ms old,
 mean, against 17.2, and the frame the latch reads it for shown 22.9 ms after the
 event against 39.4. A MOVE-only call uses the plane's current framebuffer,
 so a plane set atomically moves the same way; a driver that refuses it says
-so once and every move after that is the synchronous commit, as before. The
-mover thread (`cursor_mover()`) stays for those, so that the pump does not sit
-in the commit; the copy path's moves are the pump's own, NONBLOCK.
+so once and every move after that is the synchronous commit, as before.
+
+The MOVE is sent by the mover thread (`cursor_mover()`), as that commit is,
+and not by the pump: it is fast only where the driver takes it
+asynchronously. On elitebook (amdgpu, 2026-12-05) after a mode change on
+the display path it was not -- each move, by the lag, sat out a vblank --
+and with a move a report the cursor fell far behind the mouse and the keys
+behind it, until a vsync toggle made the surface again. The pump posts
+the newest place and goes on; the thread sends the newest it holds, a move
+a report where the driver keeps up and one a refresh where it does not.
+Where the legacy MOVE is refused, the copy path's moves are the pump's own,
+NONBLOCK, as before.
 
 **A move a report.** A mouse at 1 kHz, a uinput device moving the pointer
 over the window (2026-12-04, release), keeps schenker's pump at 6.75% of a
 core, 67 µs a report, and at 1% at 125 Hz; fpbox's at 5% and 1.25%, the
-Pi's at 9.3%. Of schenker's, the cursor ioctl is a third and the wake from
-`epoll_wait` another, the reads 4% and the pump's own code 3. One move a
-refresh, at the vblank's margin, would take that to a refresh's worth and
-show the pointer where it was up to that margin earlier: measured and left,
-the pointer's age being what the move above was made for.
+Pi's at 9.3%, when the pump still made the move. Of schenker's, the
+cursor ioctl was a third and the wake from `epoll_wait` another, the reads
+4% and the pump's own code 3; the ioctl is now the mover's, and the pump
+posts and signals it instead (not measured since). One move a refresh, at
+the vblank's margin, would take that to a refresh's worth and show the
+pointer where it was up to that margin earlier: measured and left, the
+pointer's age being what the move above was made for.
 
 **No framebuffer is removed while a plane shows it, and the console is
 given back at close.** The kernel removes a framebuffer that is shown by

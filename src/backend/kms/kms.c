@@ -1307,15 +1307,17 @@ static bool cursor_atomic_send(struct BackendState *p, uint32_t crtc,
 #define CURSOR_RECHECK_MS 50
 #define CURSOR_RECHECKS 100
 
-/* The display path's cursor moves, off the pump. A blocking atomic commit
- * waits for the CRTC's flip, up to a refresh, and the pump that sat in it
- * read no key and no button until it came back -- under a moving pointer,
- * every key was a vblank late. Only the *place* of an already-shown shape
- * goes this way; the thread sends the newest one it was handed, so moves
- * coalesce, and the commit is the synchronous one Mesa's flips need
- * (kms_atomic_cursor_set()). Anything else that touches the plane --
- * a shape, a hide, a legacy ioctl, the close -- calls cursor_quiesce()
- * first, which drops a move not yet begun and waits out one that has. */
+/* The cursor's moves, off the pump. A move can wait for the CRTC's flip, up
+ * to a refresh: a synchronous atomic commit always, and the legacy MOVE
+ * wherever the driver will not make it asynchronously -- elitebook's amdgpu,
+ * by the lag it showed after a mode change on the display path, until the
+ * next surface. The pump that sat in one read no key and no button until it
+ * came back, and with an ioctl a report, a 1 kHz mouse ran far ahead of the
+ * cursor. Only the *place* of an already-shown shape goes this way; the
+ * thread sends the newest one it was handed, so moves coalesce to one a
+ * frame at worst. Anything else that touches the plane -- a shape, a hide,
+ * the close -- calls cursor_quiesce() first, which drops a move not yet
+ * begun and waits out one that has. */
 static void *cursor_mover(void *arg)
 {
 	struct BackendState *p = arg;
@@ -1328,11 +1330,25 @@ static void *cursor_mover(void *arg)
 		const uint32_t crtc = p->mv_crtc, fb = p->mv_fb;
 		const uint32_t w = p->mv_w, h = p->mv_h;
 		const int x = p->mv_x, y = p->mv_y;
+		const bool legacy = p->mv_legacy;
 		p->mv_has  = false;
 		p->mv_busy = true;
 		fnl_mutex_unlock(&p->mv_lock);
-		const bool ok =
-			kms_atomic_cursor_set(p->host->atomic, crtc, fb, x, y, w, h, true);
+		bool ok;
+		if (legacy) {
+			struct drm_mode_cursor mv = { .flags   = DRM_MODE_CURSOR_MOVE,
+										  .crtc_id = crtc,
+										  .x       = x,
+										  .y       = y };
+			ok = drm_ioctl(p->host->card_fd, DRM_IOCTL_MODE_CURSOR, &mv) == 0;
+			if (!ok) {
+				fnl_atomic_store_u32(&p->mv_errno, (uint32_t)errno);
+				fnl_atomic_store_bool(&p->mv_move_refused, true);
+			}
+		} else {
+			ok = kms_atomic_cursor_set(p->host->atomic, crtc, fb, x, y, w, h,
+									   true);
+		}
 		if (!ok)
 			fnl_atomic_store_bool(&p->mv_failed, true);
 		fnl_mutex_lock(&p->mv_lock);
@@ -1355,10 +1371,11 @@ static void cursor_quiesce(struct BackendState *p)
 	fnl_mutex_unlock(&p->mv_lock);
 }
 
-/* Hand the thread the place; false where it cannot be started, and the
- * caller sends the move itself. */
+/* Hand the thread the place, to go by the MOVE ioctl where `legacy` and by
+ * the synchronous commit otherwise; false where it cannot be started, and
+ * the caller sends the move itself. */
 static bool cursor_move_post(struct BackendState *p, uint32_t crtc,
-							 KmsGlyph g, int x, int y)
+							 KmsGlyph g, int x, int y, bool legacy)
 {
 	if (!p->mv_inited) {
 		fnl_mutex_init(&p->mv_lock);
@@ -1373,13 +1390,14 @@ static bool cursor_move_post(struct BackendState *p, uint32_t crtc,
 			return false;
 	}
 	fnl_mutex_lock(&p->mv_lock);
-	p->mv_crtc = crtc;
-	p->mv_fb   = p->glyph_fb[g];
-	p->mv_w    = p->cursor_w;
-	p->mv_h    = p->cursor_h;
-	p->mv_x    = x;
-	p->mv_y    = y;
-	p->mv_has  = true;
+	p->mv_crtc   = crtc;
+	p->mv_fb     = p->glyph_fb[g];
+	p->mv_w      = p->cursor_w;
+	p->mv_h      = p->cursor_h;
+	p->mv_x      = x;
+	p->mv_y      = y;
+	p->mv_legacy = legacy;
+	p->mv_has    = true;
 	fnl_mutex_unlock(&p->mv_lock);
 	fnl_cond_signal(&p->mv_work); /* after the unlock: no held-lock wake */
 	return true;
@@ -1475,6 +1493,14 @@ static void cursor_show(App *a, KmsGlyph g)
 		cursor_quiesce(p);
 		fnl_atomic_store_bool(&p->mv_failed, false);
 		p->glyph_shown = KMS_GLYPH_UNSET;
+		if (fnl_atomic_load_bool(&p->mv_move_refused)) {
+			fnl_atomic_store_bool(&p->mv_move_refused, false);
+			p->cursor_move_refused = true;
+			fnl_log(FNL_LOG_INFO,
+					"KMS: the cursor would not move by the legacy ioctl (%s); "
+					"its moves are atomic commits",
+					strerror((int)fnl_atomic_load_u32(&p->mv_errno)));
+		}
 	}
 	/* The CRTC driving the output now, asked of the kernel until there is
 	 * one: after a switch the render thread sets the mode, and the display
@@ -1552,7 +1578,21 @@ static void cursor_show(App *a, KmsGlyph g)
 	 * (07807f3: a commit of ours left pending is Mesa's flip refused, and a
 	 * lost surface). Measured on schenker's eDP: the pointer's motion is
 	 * 8.2 ms old, mean, against 17.2. A driver that refuses it says so once
-	 * and the synchronous commit answers the moves. */
+	 * and the synchronous commit answers the moves.
+	 *
+	 * Sent by the mover, not here: MOVE is fast only where the driver takes
+	 * it asynchronously, and where it does not it waits for the vblank, one
+	 * a report, so the pump fell further behind the mouse with every frame
+	 * (cursor_mover()). The thread coalesces; inline is only where it cannot
+	 * be started. */
+	if (g != KMS_GLYPH_NONE && same && crtc == p->cursor_on &&
+		!p->cursor_move_refused &&
+		cursor_move_post(p, crtc, g, px - glyph_hot_x(p, g),
+						 py - glyph_hot_y(p, g), true)) {
+		p->cursor_at_x = px;
+		p->cursor_at_y = py;
+		return;
+	}
 	if (g != KMS_GLYPH_NONE && same && crtc == p->cursor_on &&
 		!p->cursor_move_refused) {
 		struct drm_mode_cursor mv = {
@@ -1578,7 +1618,7 @@ static void cursor_show(App *a, KmsGlyph g)
 	if (wait && g != KMS_GLYPH_NONE && same &&
 		crtc == p->cursor_on && p->glyph_fb[g] && cursor_atomic(p, crtc) &&
 		cursor_move_post(p, crtc, g, px - glyph_hot_x(p, g),
-						 py - glyph_hot_y(p, g))) {
+						 py - glyph_hot_y(p, g), false)) {
 		p->cursor_at_x = px;
 		p->cursor_at_y = py;
 		return;

@@ -248,8 +248,10 @@ Tools optional feature), so the checks that name it wait on that.
 
 - **KMS's pointer, a move a report or one a refresh**: the user's to
   decide. Each motion report moves the cursor plane (the legacy ioctl), 67
-  µs of the pump's a report: at 1 kHz 6.75% of a core on schenker, 5% on
-  fpbox and 9.3% on the Pi, at 125 Hz about 1% (DESIGN *A move a report*).
+  µs of the pump's a report when the pump made the move: at 1 kHz 6.75% of
+  a core on schenker, 5% on fpbox and 9.3% on the Pi, at 125 Hz about 1%
+  (DESIGN *A move a report*). The mover thread sends it now, coalescing
+  where the driver makes a move wait; the cost wants measuring again.
   One move a refresh, at the vblank's margin, would take that to a
   refresh's worth and show the pointer as it was up to that margin
   earlier, where the move a report was made to keep it young (8.2 ms old

@@ -6,6 +6,11 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **KMS's cursor no longer falls behind the mouse.** Its moves are sent
+  from a thread of their own, newest place first, where the input thread
+  sent one for every report: where the driver made each wait for a vblank
+  -- elitebook's amdgpu after a mode change with vsync on -- a 1 kHz mouse
+  ran far ahead of the cursor, and keys waited behind it.
 - **KMS on FreeBSD and the Raspberry Pi 4 draws its frames into the
   scanout.** A software rasteriser now writes the copy path's buffers
   through a mapping of each (`VK_EXT_external_memory_host`), where it read

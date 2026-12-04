@@ -54,6 +54,10 @@ static struct {
 	 * one and the crosshair is drawn outside the area and clipped away, which
 	 * is a captured pointer with no cursor and no crosshair on screen. */
 	_Atomic double reticle_x, reticle_y;
+	/* Whether the pointer is captured, as the queue has said so far: a press
+	 * is read against this and not fnl_is_pointer_captured(), which is already
+	 * true when the press that took the capture is drained. */
+	_Atomic bool captured;
 	/* O: the shapes panel -- the four filled forms, so that a round can be
 	 * shown to draw them. Off by default: the testbed's own panels are what a
 	 * round measures, and this is a picture of the primitives rather than a
@@ -937,9 +941,17 @@ void testbed_overlay_event(FnlApp *app, const FnlEvent *ev)
 		break;
 	}
 
+	case FNL_EVENT_CAPTURE:
+		atomic_store(&g_ui.captured, ev->capture.captured);
+		break;
+
 	case FNL_EVENT_BUTTON:
-		/* Start the reticle where the click landed. */
-		if (ev->button.pressed && ev->button.button == FNL_BUTTON_LEFT) {
+		/* Start the reticle where the click landed. A press while captured
+		 * has no position of its own (fenestal.h): its x and y are wherever
+		 * the backend froze the pointer -- where the capture began, on KMS
+		 * and Wayland -- and the crosshair would jump there. */
+		if (ev->button.pressed && ev->button.button == FNL_BUTTON_LEFT &&
+			!atomic_load(&g_ui.captured)) {
 			int cx, cy, cw, ch;
 			fnl_content_rect_pt(app, &cx, &cy, &cw, &ch);
 			if (cw > 0 && ch > 0) {

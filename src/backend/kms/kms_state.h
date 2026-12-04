@@ -460,20 +460,27 @@ struct BackendState {
 	int          cursor_refused;
 	/* The one line naming the atomic cursor plane, said at the first shape. */
 	bool         cursor_atomic_said;
-	/* The display path's moves, sent by a thread of their own (kms.c's
-	 * cursor_mover()): a synchronous commit sits out a vblank, and the pump
-	 * that waited on it read no key meanwhile. The pump posts the newest
-	 * place and goes on; every commit that is not a move quiesces the thread
-	 * first, so the two are never in flight together. `mv_failed` is the
-	 * thread's refusal, said to the pump, which sends the shape afresh. */
+	/* The cursor's moves, sent by a thread of their own (kms.c's
+	 * cursor_mover()): a move the driver makes wait for a vblank -- a
+	 * synchronous commit always, the legacy MOVE where the driver will not
+	 * take it asynchronously -- sits out a frame, and the pump that waited on
+	 * it read no key meanwhile, and fell a frame further behind a 1 kHz mouse
+	 * with every report. The pump posts the newest place and goes on, so moves
+	 * coalesce; every commit that is not a move quiesces the thread first, so
+	 * the two are never in flight together. `mv_legacy` is how the move goes
+	 * (the MOVE ioctl, or the synchronous atomic commit). `mv_failed` is the
+	 * thread's refusal, said to the pump, which sends the shape afresh;
+	 * `mv_move_refused` says it was the MOVE ioctl's, with `mv_errno`. */
 	FnlThread    mv_thread;
 	FnlMutex     mv_lock;
 	FnlCond      mv_work, mv_idle;
 	bool         mv_inited, mv_started, mv_has, mv_busy, mv_quit;
+	bool         mv_legacy;
 	bool         cursor_move_refused;
 	uint32_t     mv_crtc, mv_fb, mv_w, mv_h;
 	int          mv_x, mv_y;
-	FnlAtomicBool mv_failed;
+	FnlAtomicBool mv_failed, mv_move_refused;
+	FnlAtomicU32 mv_errno;
 
 	/* [render] The copy path's scanout buffers
 	 * (RendererState::present_copy): made at the first frame, shown one
