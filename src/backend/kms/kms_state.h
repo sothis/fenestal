@@ -470,12 +470,16 @@ struct BackendState {
 	 * the two are never in flight together. `mv_legacy` is how the move goes
 	 * (the MOVE ioctl, or the synchronous atomic commit). `mv_failed` is the
 	 * thread's refusal, said to the pump, which sends the shape afresh;
-	 * `mv_move_refused` says it was the MOVE ioctl's, with `mv_errno`. */
+	 * `mv_move_refused` says it was the MOVE ioctl's, with `mv_errno`.
+	 * `mv_sent_at` is when the last move went, which spaces the next
+	 * (CURSOR_MOVE_GAP_S); `mv_asleep` that the thread waits for work, the
+	 * only wait a post has to wake it from. */
 	FnlThread    mv_thread;
 	FnlMutex     mv_lock;
 	FnlCond      mv_work, mv_idle;
 	bool         mv_inited, mv_started, mv_has, mv_busy, mv_quit;
-	bool         mv_legacy;
+	bool         mv_legacy, mv_asleep;
+	double       mv_sent_at;
 	bool         cursor_move_refused;
 	uint32_t     mv_crtc, mv_fb, mv_w, mv_h;
 	int          mv_x, mv_y;

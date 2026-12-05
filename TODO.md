@@ -246,16 +246,6 @@ Tools optional feature), so the checks that name it wait on that.
 
 ## Open questions
 
-- **KMS's pointer, a move a report or one a refresh**: the user's to
-  decide. Each motion report moves the cursor plane (the legacy ioctl),
-  sent by the mover thread since 04952c71: at 1 kHz on elitebook the pump
-  1.1 to 1.4% of a core and the mover 6.4 to 8.0, where the pump alone
-  made it 6.5 to 8.3 (DESIGN *A move a report*; schenker's pump was 6.75%,
-  fpbox's 5, the Pi's 9.3, all before). One move a refresh, at the
-  vblank's margin, would take the mover's share to a refresh's worth and
-  show the pointer as it was up to that margin earlier, where the move a
-  report was made to keep it young (8.2 ms old against the commit's 17.2).
-  Left a move a report until decided.
 - **The copy path's 33 ms hiccup on schenker's eDP with the GTX 1050 Ti**:
   three or four runs in ten miss every vblank (p99 33.3 ms), the rest draw
   every frame in 16.7. Not the GPU clock, the ranking, a fixed hold, the

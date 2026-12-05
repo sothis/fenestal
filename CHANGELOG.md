@@ -6,6 +6,10 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **KMS's cursor costs the same whatever the mouse's rate.** Its moves are
+  sent at least 2 ms apart, the newest place each time: at a 4 kHz mouse
+  the moving thread takes 4.7% of a core where it took 29.3, and at 1 kHz
+  some 40% less; the cursor on screen is a millisecond older on average.
 - **KMS sets the mode it is switched to with vsync on.** Mesa's display
   path page-flips onto an output it has lit, and amdgpu takes a smaller
   frame's flip, so a switch to another mode of the same output left the

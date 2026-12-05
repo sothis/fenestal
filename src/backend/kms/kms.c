@@ -1307,6 +1307,18 @@ static bool cursor_atomic_send(struct BackendState *p, uint32_t crtc,
 #define CURSOR_RECHECK_MS 50
 #define CURSOR_RECHECKS 100
 
+/* The least time from one of the mover's moves to the next. The plane shows
+ * the place it holds once a refresh, so at 60 Hz all but one of a 1 kHz
+ * mouse's moves in a refresh are never seen, and each costs the mover
+ * 60-80 us (elitebook): spaced so, the moves are some 480 a second whatever
+ * the mouse's rate -- at 4 kHz the mover 4.7% of a core, against 29.3 with
+ * a move a report -- and the place shown is a millisecond older, mean, and
+ * two at most. One move a refresh, timed to the vblank, would cost less,
+ * but needs a refresh clock per CRTC, has none to follow under a variable
+ * refresh, and shows a whole frame late whenever its timer is. DESIGN *A
+ * move a report*. */
+#define CURSOR_MOVE_GAP_S 0.002
+
 /* The cursor's moves, off the pump. A move can wait for the CRTC's flips: a
  * synchronous atomic commit always, and the legacy MOVE wherever the driver
  * will not make it asynchronously -- amdgpu, while the primary plane leaves
@@ -1314,25 +1326,38 @@ static bool cursor_atomic_send(struct BackendState *p, uint32_t crtc,
  * took 33 ms on elitebook, against 0.05. The pump that sat in one read no
  * key and no button until it came back, and with an ioctl a report, a 1 kHz
  * mouse ran far ahead of the cursor. Only the *place* of an already-shown
- * shape goes this way; the thread sends the newest one it was handed, so
- * moves coalesce to one a frame at worst. Anything else that touches the
- * plane -- a shape, a hide, the close -- calls cursor_quiesce() first, which
- * drops a move not yet begun and waits out one that has. */
+ * shape goes this way; the thread sends the newest one it was handed, no
+ * sooner than CURSOR_MOVE_GAP_S after the last, so moves coalesce to one a
+ * gap where the driver keeps up and to one a frame where it does not.
+ * Anything else that touches the plane -- a shape, a hide, the close --
+ * calls cursor_quiesce() first, which drops a move not yet begun and waits
+ * out one that has. */
 static void *cursor_mover(void *arg)
 {
 	struct BackendState *p = arg;
 	fnl_mutex_lock(&p->mv_lock);
 	while (!p->mv_quit) {
 		if (!p->mv_has) {
+			p->mv_asleep = true;
 			fnl_cond_wait_for(&p->mv_work, &p->mv_lock, 0.5);
+			p->mv_asleep = false;
+			continue;
+		}
+		/* The gap since the last move waited out, unwoken: the posts that
+		 * arrive meanwhile only replace the place, and the newest goes. */
+		const double gap =
+			p->mv_sent_at + CURSOR_MOVE_GAP_S - now_seconds();
+		if (gap > 0.0) {
+			fnl_cond_wait_for(&p->mv_work, &p->mv_lock, gap);
 			continue;
 		}
 		const uint32_t crtc = p->mv_crtc, fb = p->mv_fb;
 		const uint32_t w = p->mv_w, h = p->mv_h;
 		const int x = p->mv_x, y = p->mv_y;
 		const bool legacy = p->mv_legacy;
-		p->mv_has  = false;
-		p->mv_busy = true;
+		p->mv_has     = false;
+		p->mv_busy    = true;
+		p->mv_sent_at = now_seconds();
 		fnl_mutex_unlock(&p->mv_lock);
 		bool ok;
 		if (legacy) {
@@ -1398,8 +1423,14 @@ static bool cursor_move_post(struct BackendState *p, uint32_t crtc,
 	p->mv_y      = y;
 	p->mv_legacy = legacy;
 	p->mv_has    = true;
+	/* Woken only from waiting for work: waiting out the gap, the thread
+	 * wakes on its own and takes the newest, and in a move it looks again
+	 * after -- a wake a report would be a futex call a report, the cost
+	 * the gap is there to bound. */
+	const bool wake = p->mv_asleep;
 	fnl_mutex_unlock(&p->mv_lock);
-	fnl_cond_signal(&p->mv_work); /* after the unlock: no held-lock wake */
+	if (wake)
+		fnl_cond_signal(&p->mv_work); /* after the unlock: no held-lock wake */
 	return true;
 }
 

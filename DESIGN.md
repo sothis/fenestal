@@ -10917,10 +10917,40 @@ after, the mover 6.4%; vsync on, 8.3% before and 1.1% after, the mover
 8.0%. The two together cost about a point more than the pump did alone,
 which is about what one more wake a report would cost, and the thread that
 reads the keys spends a fifth to an eighth of what it did; every report
-still makes its move (3,999 ioctls in 4 s, 0.05 ms median). One move a
-refresh, at the vblank's margin, would take that to a refresh's worth and
-show the pointer where it was up to that margin earlier: measured and left,
-the pointer's age being what the move above was made for.
+still makes its move (3,999 ioctls in 4 s, 0.05 ms median).
+
+**Two milliseconds between moves, not one a refresh.** The plane shows the
+place it holds once a refresh, so at 60 Hz all but one of a 1 kHz mouse's
+moves in a refresh are never seen, and the mover's cost grows with the
+mouse's rate. Of the two ways to bound it, one move a refresh, sent a
+margin before the vblank, would cost least, but it needs a refresh clock
+per CRTC (on the display path the flips are Mesa's, so the kernel's vblank
+queries and a prediction), has no refresh to aim at under a variable one,
+follows every mode and output change, and shows a whole frame late
+whenever its timer is -- likeliest where a software rasteriser holds every
+core, which is where the saving is wanted. The mover instead sends no
+sooner than `CURSOR_MOVE_GAP_S`, 2 ms, after its last move, the newest
+place each time, and is woken by a post only when it waits for work. A late
+wake costs the pointer's age only its lateness there, not a frame.
+
+Measured on elitebook (2026-12-05, release, the build before against the
+one after, three runs of 10 s each). The age of the place on screen at each
+refresh is read off amdgpu's cursor-update and vblank tracepoints on the
+monotonic clock, a uinput feed moving the pointer one pixel a report and
+logging each report's time: the latch taken 0.485 ms before each vblank
+stamp (the 36 blanking lines of 1920x1200 at 60 Hz), the place there the
+last update before it, its age the latch less the time of the report that
+made it, 297 refreshes a run. At 1 kHz, a move a report showed a place
+0.6 ms old, mean (p95 1.0, max 1.2), against 0.5 for the newest report --
+next to nothing added; with the gap, 1.5 ms (p95 2.8, max 3.2), a
+millisecond added on average and two at most, at 480 moves a second. The
+mover's CPU, vsync off then on: 6.0% and 8.1% of a core a move a report,
+3.5% and 4.7% with the gap, the pump 0.9 to 1.4% either way. At 4 kHz,
+vsync on: 29.3% a move a report, 4,000 ioctls a second, against 4.7% and
+484. On the Pi 4 at 1 kHz: 9.4% with vsync off and on, against 6.0% and
+5.8%, the pump 5.3 and 5.0. A pointer's motion-to-photon time is mostly the wait for the next
+refresh, half of one on average (8.3 ms at 60 Hz); the gap adds a
+millisecond to it and takes the cost off the mouse's rate.
 
 **No framebuffer is removed while a plane shows it, and the console is
 given back at close.** The kernel removes a framebuffer that is shown by
