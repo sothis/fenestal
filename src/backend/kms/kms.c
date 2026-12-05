@@ -1307,17 +1307,17 @@ static bool cursor_atomic_send(struct BackendState *p, uint32_t crtc,
 #define CURSOR_RECHECK_MS 50
 #define CURSOR_RECHECKS 100
 
-/* The cursor's moves, off the pump. A move can wait for the CRTC's flip, up
- * to a refresh: a synchronous atomic commit always, and the legacy MOVE
- * wherever the driver will not make it asynchronously -- elitebook's amdgpu,
- * by the lag it showed after a mode change on the display path, until the
- * next surface. The pump that sat in one read no key and no button until it
- * came back, and with an ioctl a report, a 1 kHz mouse ran far ahead of the
- * cursor. Only the *place* of an already-shown shape goes this way; the
- * thread sends the newest one it was handed, so moves coalesce to one a
- * frame at worst. Anything else that touches the plane -- a shape, a hide,
- * the close -- calls cursor_quiesce() first, which drops a move not yet
- * begun and waits out one that has. */
+/* The cursor's moves, off the pump. A move can wait for the CRTC's flips: a
+ * synchronous atomic commit always, and the legacy MOVE wherever the driver
+ * will not make it asynchronously -- amdgpu, while the primary plane leaves
+ * part of the CRTC uncovered: each MOVE then ran the whole atomic check and
+ * took 33 ms on elitebook, against 0.05. The pump that sat in one read no
+ * key and no button until it came back, and with an ioctl a report, a 1 kHz
+ * mouse ran far ahead of the cursor. Only the *place* of an already-shown
+ * shape goes this way; the thread sends the newest one it was handed, so
+ * moves coalesce to one a frame at worst. Anything else that touches the
+ * plane -- a shape, a hide, the close -- calls cursor_quiesce() first, which
+ * drops a move not yet begun and waits out one that has. */
 static void *cursor_mover(void *arg)
 {
 	struct BackendState *p = arg;
@@ -4715,9 +4715,10 @@ void kms_scanout_take(App *a)
 	 * was never set, and the frame sat unscaled in the old one's top left
 	 * (elitebook: 1920x1080 on its 1920x1200 panel, the bottom rows dark),
 	 * where the copy path's own mode set showed it scaled -- the picture
-	 * moved at every vsync toggle -- and the cursor lagged behind the mouse
-	 * there until the next surface (cursor_mover()). Set here, the driver's
-	 * flips land on it. Where the new mode is refused, the CRTC's. */
+	 * moved at every vsync toggle -- and amdgpu took no cursor move
+	 * asynchronously while the plane left the CRTC part uncovered
+	 * (cursor_mover()). Set here, the driver's flips land on it. Where the
+	 * new mode is refused, the CRTC's. */
 	const int next   = kms_sel_to_show(p);
 	const bool other = KMS_SEL_OUT(next) == KMS_SEL_OUT(sel) &&
 					   !mode_same(kms_sel_mode(p, next), &on.mode);

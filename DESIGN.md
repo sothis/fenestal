@@ -10889,25 +10889,38 @@ so once and every move after that is the synchronous commit, as before.
 
 The MOVE is sent by the mover thread (`cursor_mover()`), as that commit is,
 and not by the pump: it is fast only where the driver takes it
-asynchronously. On elitebook (amdgpu, 2026-12-05) after a mode change on
-the display path it was not -- each move, by the lag, sat out a vblank --
-and with a move a report the cursor fell far behind the mouse and the keys
-behind it, until a vsync toggle made the surface again. The pump posts
-the newest place and goes on; the thread sends the newest it holds, a move
-a report where the driver keeps up and one a refresh where it does not.
-Where the legacy MOVE is refused, the copy path's moves are the pump's own,
-NONBLOCK, as before.
+asynchronously. amdgpu does not while the primary plane leaves part of the
+CRTC uncovered, which a mode change on the display path left behind until
+the take-back set the mode (below). Measured on elitebook (2026-12-05,
+kernel 7.3.7, 1 kHz uinput motion, the CRTC at 1920x1200): with a
+1920x1080 plane on it, each MOVE took 33 ms, median, and amdgpu_dm's
+tracepoints showed every cursor commit run the whole atomic check
+(`async_update=0`), 49 in a second, the render thread's flips falling from
+60 a second to 26; with the plane covering the CRTC, 0.05 ms, and all
+1,001 cursor commits of the second left the check at its async return.
+With a move a report on the pump, the cursor fell far behind the mouse and
+the keys behind it. The pump posts the newest place and goes on; the
+thread sends the newest it holds, a move a report where the driver keeps up
+and one each time a move comes back where it does not. Where the legacy
+MOVE is refused, the copy path's moves are the pump's own, NONBLOCK, as
+before.
 
 **A move a report.** A mouse at 1 kHz, a uinput device moving the pointer
 over the window (2026-12-04, release), keeps schenker's pump at 6.75% of a
 core, 67 µs a report, and at 1% at 125 Hz; fpbox's at 5% and 1.25%, the
 Pi's at 9.3%, when the pump still made the move. Of schenker's, the
 cursor ioctl was a third and the wake from `epoll_wait` another, the reads
-4% and the pump's own code 3; the ioctl is now the mover's, and the pump
-posts and signals it instead (not measured since). One move a refresh, at
-the vblank's margin, would take that to a refresh's worth and show the
-pointer where it was up to that margin earlier: measured and left, the
-pointer's age being what the move above was made for.
+4% and the pump's own code 3. With the ioctl the mover's, elitebook at
+1 kHz (2026-12-05, release, 1920x1200, three runs of 10 s each, the build
+before against the one after): vsync off, the pump 6.5% before and 1.4%
+after, the mover 6.4%; vsync on, 8.3% before and 1.1% after, the mover
+8.0%. The two together cost about a point more than the pump did alone,
+which is about what one more wake a report would cost, and the thread that
+reads the keys spends a fifth to an eighth of what it did; every report
+still makes its move (3,999 ioctls in 4 s, 0.05 ms median). One move a
+refresh, at the vblank's margin, would take that to a refresh's worth and
+show the pointer where it was up to that margin earlier: measured and left,
+the pointer's age being what the move above was made for.
 
 **No framebuffer is removed while a plane shows it, and the console is
 given back at close.** The kernel removes a framebuffer that is shown by
