@@ -308,13 +308,18 @@ static void shq(char *out, size_t n, const char *s)
 /* Xorg stopped, as root, on FreeBSD, `%s` the staging directory quoted: the
  * server's pid daemon(8) wrote (-p), only while that is still the server --
  * the pidfile outlives a reboot, and its number is another process's by then
- * -- and any server left after it. */
+ * -- and any server left after it. Then waited for, up to ten seconds: a
+ * server still going holds the DRM master, and a KMS program opened in that
+ * time is refused the display. XLibre takes a second to close its input
+ * devices and outputs (fpbox, 2026-12-05). */
 #define XORG_STOP                                                          \
 	"p=$(cat %s/xorg.pid 2>/dev/null); "                                   \
 	"if [ -n \"$p\" ] && "                                                 \
 	"[ \"$(ps -o comm= -p $p 2>/dev/null)\" = Xorg ]; then "               \
 	"kill $p 2>/dev/null; fi; "                                            \
-	"pkill -x Xorg 2>/dev/null; "
+	"pkill -x Xorg 2>/dev/null; "                                          \
+	"i=0; while pgrep -x Xorg >/dev/null && [ $i -lt 100 ]; do "           \
+	"sleep 0.1; i=$((i+1)); done; "
 
 #define SWAY_STOP                                                          \
 	"pkill -x sway 2>/dev/null; "                                          \
