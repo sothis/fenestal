@@ -83,17 +83,25 @@ leak:wsi_display_setup_crtc
 leak:libvulkan_broadcom.so
 #
 # And by the module on elitebook, whose RADV is CachyOS's own build of Mesa
-# (3:26.3.1-5, BuildId 606bf25c49654e89), which Arch's debuginfod does not
-# serve: its frames are offsets, the allocation's at +0x1b1e41. Checked
-# against tools/probe/wsidisplay.c there, nothing of fenestal in it: 80
-# bytes (20 formats) at that offset under the formats query,
-# vkGetPhysicalDeviceSurfaceFormatsKHR, one block a round -- three for three
-# rounds, six for six -- and against the kms-vulkan-bare asan round's
-# report, 480 bytes in six blocks at the same offset, and nothing else. It
-# also hides any other leak of RADV's wherever RADV draws, this desktop's
-# console included, where the function's entry above would have matched on
-# its own.
-leak:libvulkan_radeon.so
+# (3:26.3.1-5, BuildId 606bf25c49654e89), whose debug info neither Arch's
+# debuginfod nor CachyOS's serves: its frames are offsets, the allocation's
+# at +0x1b1e41. Checked against tools/probe/wsidisplay.c there, nothing of
+# fenestal in it: 80 bytes (20 formats) at that offset under the formats
+# query, vkGetPhysicalDeviceSurfaceFormatsKHR, one block a round -- three
+# for three rounds, six for six -- and against the kms-vulkan-bare asan
+# round's report, 480 bytes in six blocks at the same offset, and nothing
+# else. A module key matches its text anywhere in the module's path, so the
+# entry is the whole path, anchored at both ends, where Arch's and
+# CachyOS's packages put the library: unanchored, it also hid any other
+# leak of RADV's on this desktop's console, whose Ubuntu library is under
+# /usr/lib/x86_64-linux-gnu and where the function's entry above matches on
+# its own. On elitebook it still hides any other leak of RADV's. The path is
+# the one the harness preloads, and the one the loader's bare name resolves
+# to; checked with GCC's AddressSanitizer on a library of that name in two
+# directories, preloaded by its path and opened by its bare name as the
+# harness and the loader do: the anchored path suppressed the one and not
+# the other.
+leak:^/usr/lib/libvulkan_radeon.so$
 #
 # ---- NVK's device creation -----------------------------------------------
 # 32 bytes, direct, at each device NVK builds: a round's GPU moves build
