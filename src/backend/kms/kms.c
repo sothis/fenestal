@@ -5528,11 +5528,11 @@ static void outputs_rescan(App *a)
  * VT left in graphics mode is a blank console, so the mode is the host's
  * close's to put back -- which SIGINT, SIGTERM and SIGHUP reach where the
  * caller asked for the library's handlers (FnlInitDesc::
- * install_signal_handlers, off by default), and its own handler or none
- * where not -- and a crash's handler's (console_crash()). SIGKILL, and a
- * termination signal with nobody to take it, leave it, as SIGKILL leaves
- * Xorg's and weston's: only a process of its own could watch for that.
- * DESIGN *The console stops drawing*. */
+ * install_signal_handlers, off by default), or its own handler where it has
+ * one -- and else the handler's that ends the program (console_crash()): a
+ * crash's, and a signal's whose default action ends the process. SIGKILL
+ * leaves it, as it leaves Xorg's and weston's: only a process of its own
+ * could watch for that. DESIGN *The console stops drawing*. */
 
 /* The VT's descriptor, -1 for none: the crash handler's to read, which can
  * reach no App. One card a process, so one VT. sig_atomic_t rather than an
@@ -5541,10 +5541,27 @@ static void outputs_rescan(App *a)
  * out, each a system call between it and any read. */
 static volatile sig_atomic_t crash_vt = -1;
 
-/* The signals a crash ends in, and what each was before ours: put back by
- * the handler before it hands the signal on, and by console_loud() where
- * ours is still the one installed. */
-static const int CRASH_SIGS[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
+/* The process that set the mode, written with crash_vt. A child forked
+ * without an exec inherits the handlers and the descriptor, and one that
+ * dies of a signal -- a worker the program kills -- is not the program
+ * ending: its handler puts nothing back. */
+static pid_t crash_pid;
+
+/* The signals that end the process, and what each was before ours: put back
+ * by the handler before it hands the signal on, and by console_loud() where
+ * ours is still the one installed. The first CRASH_FAULTS are a crash's,
+ * taken whatever was there and handed on to it. The rest end the process by
+ * their default action alone, and are taken only where that is still
+ * theirs: a handler the program has is its own close's, and a signal it
+ * ignores is one it was asked to survive. SIGTRAP and SIGSYS are among
+ * those, since a handler for them -- a debugger's helper, a seccomp
+ * emulation -- returns and the program runs on. */
+static const int CRASH_SIGS[] = {
+	SIGSEGV, SIGBUS,  SIGABRT, SIGILL,  SIGFPE,
+	SIGHUP,  SIGINT,  SIGQUIT, SIGTERM, SIGPIPE, SIGALRM, SIGUSR1, SIGUSR2,
+	SIGTRAP, SIGSYS,  SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF,
+};
+#define CRASH_FAULTS 5
 static struct sigaction crash_prev[sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]];
 
 /* The default disposition, static and so zeroed: SIG_DFL is 0 and an empty
@@ -5571,12 +5588,13 @@ static const struct sigaction crash_dfl;
  * instruction runs again. Raised whether a fault or a process sent it,
  * since si_code does not tell them apart portably -- SI_USER is 0 on Linux
  * and 0x10001 on FreeBSD, where a test for a code at most 0 returned into
- * a kill(1)'s SIGSEGV and the program ran on. Every call here is a system
- * call, safe in a handler. */
+ * a kill(1)'s SIGSEGV and the program ran on. A termination signal's
+ * disposition before was the default, so it takes the same path. Every
+ * call here is a system call, safe in a handler. */
 CRASH_BASELINE static void console_crash(int sig, siginfo_t *info, void *ctx)
 {
 	const int vt = crash_vt;
-	if (vt >= 0)
+	if (vt >= 0 && getpid() == crash_pid)
 		(void)ioctl(vt, KDSETMODE, KD_TEXT);
 	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++) {
 		if (CRASH_SIGS[i] != sig)
@@ -5608,6 +5626,9 @@ static void crash_handlers_install(void)
 	sigemptyset(&sa.sa_mask);
 	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++) {
 		if (sigaction(CRASH_SIGS[i], NULL, &crash_prev[i]) != 0)
+			continue;
+		if (i >= CRASH_FAULTS && ((crash_prev[i].sa_flags & SA_SIGINFO) ||
+								  crash_prev[i].sa_handler != SIG_DFL))
 			continue;
 		/* A stack overflowed is a SIGSEGV with no stack to run on, so
 		 * ours runs where the handler before it ran: on the alternate
@@ -5648,7 +5669,8 @@ static void console_quiet(struct BackendHostState *hs)
 		close(fd);
 		return;
 	}
-	crash_vt = fd;
+	crash_vt  = fd;
+	crash_pid = getpid();
 	crash_handlers_install();
 	if (ioctl(fd, KDSETMODE, KD_GRAPHICS) < 0) {
 		crash_handlers_remove();

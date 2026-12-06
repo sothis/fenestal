@@ -11747,34 +11747,45 @@ started over ssh or by a service has no VT and changes nothing, nor does one
 whose VT is in graphics mode already, which is another program's to put back.
 SIGINT, SIGTERM and SIGHUP end in the close where the program asked for the
 library's handlers (`FnlInitDesc::install_signal_handlers`, as the testbed
-does; off by default, and the host's own handler's to close otherwise -- with
-none, the VT stays blank, as after SIGKILL), and a crash -- SIGSEGV, SIGBUS,
-SIGABRT, SIGILL, SIGFPE -- in a handler that puts text mode back and hands the
+does; off by default) or has its own. A crash -- SIGSEGV, SIGBUS, SIGABRT,
+SIGILL, SIGFPE -- ends in a handler that puts text mode back and hands the
 signal on (`console_crash()`): to the handler before it, with the kernel's
 context, so a sanitizer still reports, or else to the disposition before,
 raised anew so the process still dies of it (on black, from VT 8: exit 139 and
 134, the VT in text mode after each; on fpbox from ttyv9, FreeBSD 15.1,
-signals 11, 6 and 4, likewise). It is raised whether a fault or a process sent
-it: `si_code` does not tell them apart portably -- `SI_USER` is 0 on Linux and
-0x10001 on FreeBSD -- and a handler that returned into what it took for a
-fault let fpbox's program run on through a `kill -SEGV`. Blocked while the
-handler runs, the raised signal is delivered as it returns, before a faulting
-instruction runs again. The handler takes the flags of the one before it but
-`SA_RESETHAND` and `SA_NODEFER`, so a stack overflow reaches it on the
-alternate stack a sanitizer or the caller set (`SA_ONSTACK` is XSI's, hidden
-from glibc's POSIX headers, so carried over rather than named), and a one-shot
-handler before it is called with the default already back, as the kernel would
-call it. The handler is compiled for x86-64's first level whatever the tree's
-`-march` (`CRASH_BASELINE`), and copies no struct: a SIGILL is most often a
-binary built for more than the CPU it runs on, and at `FNL_ARCH=x86-64-v3` gcc
-16 copied the saved `struct sigaction` with AVX, which on a v2 CPU faults
-again inside the handler, and the kernel ends a fault on a blocked signal with
-the default action, the console still blank. A `ud2` on a thread of its own --
-the kernel's `ILL_ILLOPN`, as an AVX2 instruction on a v2 CPU gives -- ended
-in exit 132, the VT in text mode. SIGKILL leaves the console blank, as it
-leaves Xorg's and weston's; only a process of its own watching the program's
-could put it back, which is what weston-launch and seatd are for a compositor,
-and a library starts none. On Linux a VT in graphics mode under the kernel's
+signals 11, 6 and 4, likewise). So does every other signal whose default
+action ends the process -- SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGPIPE, SIGALRM,
+SIGUSR1, SIGUSR2, SIGTRAP, SIGSYS, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF --
+where that default is still its disposition when the VT goes to graphics mode:
+a handler the program has is its own close's, or returns and the program runs
+on (a seccomp emulation's SIGSYS), and a signal it ignores, nohup's SIGHUP, is
+one it was asked to survive. Only the process that set the mode puts it back,
+so a child forked without an exec, which inherits the handler, dies of its
+signal and leaves the parent's VT as it was. The handlers cut out of the
+backend, with a pipe for the VT, showed each case: SIGTERM and a write's
+SIGPIPE ended in signals 15 and 13 with text mode asked for; a program's own
+SIGTERM handler, an ignored SIGHUP and a forked child's SIGTERM asked for
+nothing. It is raised whether a fault or a process sent it: `si_code` does not
+tell them apart portably -- `SI_USER` is 0 on Linux and 0x10001 on FreeBSD --
+and a handler that returned into what it took for a fault let fpbox's program
+run on through a `kill -SEGV`. Blocked while the handler runs, the raised
+signal is delivered as it returns, before a faulting instruction runs again.
+The handler takes the flags of the one before it but `SA_RESETHAND` and
+`SA_NODEFER`, so a stack overflow reaches it on the alternate stack a
+sanitizer or the caller set (`SA_ONSTACK` is XSI's, hidden from glibc's POSIX
+headers, so carried over rather than named), and a one-shot handler before it
+is called with the default already back, as the kernel would call it. The
+handler is compiled for x86-64's first level whatever the tree's `-march`
+(`CRASH_BASELINE`), and copies no struct: a SIGILL is most often a binary
+built for more than the CPU it runs on, and at `FNL_ARCH=x86-64-v3` gcc 16
+copied the saved `struct sigaction` with AVX, which on a v2 CPU faults again
+inside the handler, and the kernel ends a fault on a blocked signal with the
+default action, the console still blank. A `ud2` on a thread of its own -- the
+kernel's `ILL_ILLOPN`, as an AVX2 instruction on a v2 CPU gives -- ended in
+exit 132, the VT in text mode. SIGKILL leaves the console blank, as it leaves
+Xorg's and weston's; only a process of its own watching the program's could
+put it back, which is what weston-launch and seatd are for a compositor, and a
+library starts none. On Linux a VT in graphics mode under the kernel's
 automatic switching (`VT_AUTO`) is one the kernel will not switch away from
 (`change_console()`), so while the program runs a `chvt` or a display manager
 started from another session waits for its close; its own keys cannot ask, the
