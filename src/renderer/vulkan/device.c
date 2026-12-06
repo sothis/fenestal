@@ -1278,7 +1278,10 @@ static FnlResult create_device(App *a, VkDevice borrow)
 	 * VK_EXT_present_timing only where it says the instance can, since
 	 * VK_GOOGLE_display_timing, the fallback, rests on nothing of it. */
 	const bool stamps_wanted = VK(a)->bridge->driver_stamps != NULL;
-	const bool stamps_asked  = stamps_wanted && VK(a)->bridge->driver_stamps(a);
+	const bool stamps_asked =
+		stamps_wanted && (VK(a)->bridge->driver_stamps_any
+							  ? VK(a)->bridge->driver_stamps_any(a)
+							  : VK(a)->bridge->driver_stamps(a));
 #ifdef VK_EXT_present_timing
 	VkPhysicalDevicePresentTimingFeaturesEXT timing_have = {
 		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT,
@@ -2101,6 +2104,22 @@ static FnlResult create_device_objects(App *a)
 	return FNL_OK;
 }
 
+/* create_sync()'s objects, the frame slots': their acquires and presents
+ * named the swapchain just destroyed. */
+static void destroy_sync(App *a)
+{
+	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+		vkDestroySemaphore(VK(a)->device, VK(a)->img_available[i], NULL);
+		vkDestroyFence(VK(a)->device, VK(a)->in_flight[i], NULL);
+		vkDestroyFence(VK(a)->device, VK(a)->present_fence_of[i], NULL);
+		VK(a)->img_available[i]    = VK_NULL_HANDLE;
+		VK(a)->in_flight[i]        = VK_NULL_HANDLE;
+		VK(a)->present_fence_of[i] = VK_NULL_HANDLE;
+	}
+	VK(a)->sc_present_fence      = VK_NULL_HANDLE;
+	VK(a)->sc_present_fence_slot = -1;
+}
+
 /* The reverse, and safe on a lost device: destroying objects stays legal, and
  * the idle waits report the loss rather than blocking, so their results are
  * ignored. `save_cache` is false when the device is gone -- the read-back
@@ -2132,16 +2151,7 @@ static void destroy_device_objects(App *a, bool save_cache)
 	 * the swapchain with nothing waited -- the idle above is the queue's
 	 * word, not the engine's (vk_state.h, present_fence). */
 	destroy_swapchain(a);
-	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-		vkDestroySemaphore(VK(a)->device, VK(a)->img_available[i], NULL);
-		vkDestroyFence(VK(a)->device, VK(a)->in_flight[i], NULL);
-		vkDestroyFence(VK(a)->device, VK(a)->present_fence_of[i], NULL);
-		VK(a)->img_available[i]    = VK_NULL_HANDLE;
-		VK(a)->in_flight[i]        = VK_NULL_HANDLE;
-		VK(a)->present_fence_of[i] = VK_NULL_HANDLE;
-	}
-	VK(a)->sc_present_fence      = VK_NULL_HANDLE;
-	VK(a)->sc_present_fence_slot = -1;
+	destroy_sync(a);
 
 	destroy_instance_buffers(a, OVERLAY_MAX_IMAGES, VK(a)->readback,
 							 &VK(a)->readback_mem, VK(a)->readback_map);
@@ -2206,6 +2216,67 @@ static void destroy_device_objects(App *a, bool save_cache)
 	a->draw_scene_w = a->draw_scene_h = SCENE_NATIVE;
 }
 
+/* A move between KMS's two paths (VkBridge::path_stale), the device kept:
+ * the GPU is the same either way, so only the surface, the swapchain and
+ * the frame slots that named it are made again. Rebuilt whole, the device
+ * cost a single window 120 to 134 ms without a frame going to vsync on and
+ * 51 to 84 going off on black -- every GPU listed again, llvmpipe's too,
+ * and the device and its objects made anew (DESIGN *So vsync off takes
+ * the copy path*). 1 when done. 0 where the new surface is made but wants
+ * another device, queue or format: the whole rebuild follows on it, the
+ * flags saying so. -1 where no surface could be made: the flags say a
+ * surface lost, which the next pass rebuilds whole. */
+static int path_switch_keep(App *a)
+{
+	(void)vk_device_wait_idle(a);
+	shown_stop(a);
+	reap_stop(a);
+	free_all_retired(a);
+	destroy_swapchain(a);
+	destroy_sync(a);
+	/* The copy path's imports of the backend's pair: the display path
+	 * takes the CRTC, and the pair it comes back to may be another. */
+	if (VK(a)->bridge->scan_free)
+		for (int i = 0; i < SCAN_SLOTS; i++)
+			VK(a)->bridge->scan_free(a, i);
+	vkDestroySurfaceKHR(VK(a)->instance, VK(a)->vk_surface, NULL);
+	VK(a)->vk_surface = VK_NULL_HANDLE;
+	BACKEND(a)->present_window_renew(a);
+	if (FNL_FAULT("create-surface") || create_surface(a) < 0)
+		return -1;
+	a->surface_lost = false;
+	/* A display surface is one device's alone; any other is asked whether
+	 * the queue the device has can present to it. */
+	bool fits = VK(a)->surface_phys == VK_NULL_HANDLE ||
+				VK(a)->surface_phys == VK(a)->phys;
+	if (fits && !VK(a)->surfaceless) {
+		VkBool32 yes = VK_FALSE;
+		fits = vkGetPhysicalDeviceSurfaceSupportKHR(
+				   VK(a)->phys, VK(a)->queue_family, VK(a)->vk_surface,
+				   &yes) == VK_SUCCESS &&
+			   yes;
+	}
+	/* The render pass, the pipelines and the scene's targets are made in
+	 * the surface's format: another one rebuilds them all. */
+	const VkSurfaceFormatKHR was_format = VK(a)->surf_format;
+	const VkFormat was_color            = VK(a)->color_format;
+	const bool was_hdr                  = VK(a)->hdr;
+	if (fits && query_surface_info(a) < 0)
+		fits = false;
+	fits = fits && VK(a)->surf_format.format == was_format.format &&
+		   VK(a)->surf_format.colorSpace == was_format.colorSpace &&
+		   VK(a)->color_format == was_color && VK(a)->hdr == was_hdr;
+	if (!fits || create_swapchain(a, VK_NULL_HANDLE) < 0 ||
+		create_sync(a) < 0) {
+		a->device_lost = true;
+		return 0;
+	}
+	/* A fresh img_cmd_gen is all zeroes and record_gen is never zero, so
+	 * every command buffer of the new swapchain records afresh. */
+	a->record_gen++;
+	return 1;
+}
+
 /* Rebuild everything below the instance. The VkInstance and the native window
  * survive either loss; the physical device is re-picked, since a loss can mean
  * the GPU itself went.
@@ -2222,6 +2293,25 @@ static void recover_from_loss(App *a)
 	a->surface_remake = false;
 	const bool path_switch = VK(a)->path_switch;
 	VK(a)->path_switch     = false;
+	/* The device alive though a flag says it is to be made again: a kept
+	 * one the new surface did not fit, whose pipelines are worth saving. */
+	bool alive = false;
+	if (remake && path_switch && !a->device_lost && !a->gpu_switching &&
+		VK(a)->device != VK_NULL_HANDLE) {
+		const double t0 = now_seconds();
+		const int kept  = path_switch_keep(a);
+		if (kept > 0) {
+			fnl_log(FNL_LOG_INFO, "the surface is made again for the way "
+					"vsync asks for, the device kept (%.0f ms)",
+					(now_seconds() - t0) * 1e3);
+			return;
+		}
+		if (kept < 0)
+			return; /* still gone; the loop retries and rechecks quit */
+		fnl_log(FNL_LOG_INFO, "the surface made for the way vsync asks for "
+				"wants the device made again");
+		alive = true;
+	}
 	/* The device is every window's, so its rebuilding is too: a loss on one
 	 * window is the host's, and each other window on this generation finds
 	 * it through lost() and destroys its own objects, so that the last one
@@ -2261,7 +2351,8 @@ static void recover_from_loss(App *a)
 	 * pipelines it compiled are kept in its own cache file; a move to
 	 * another kernel driver is a renderer swap (renderer_swap()) and never
 	 * comes here. No read-back from a lost one. */
-	destroy_device_objects(a, (remake || a->gpu_switching) && !a->device_lost);
+	destroy_device_objects(a, (remake || a->gpu_switching) &&
+								  (!a->device_lost || alive));
 
 	/* After the swapchain that was using it, never before. */
 	if (a->surface_lost) {

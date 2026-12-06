@@ -5251,8 +5251,12 @@ takes more than half a second says how long, since no frame is shown
 meanwhile. The MCP port's `process` reports the frames that reached the
 screen, the longest step between two since the last ask and the program's
 clock, from which a client reads the pacing without the asking's latency in
-it (`App::shown_total`). With it, the walk of both outputs at once showed the
-rest: gaps of exactly 100 ms, and a rate halved under vsync, in a window
+it (`App::shown_total`). On the display path, whose flips are Mesa's, those
+are the driver's stamps (`VK_EXT_present_timing`), asked for while the port
+is open as while a caller counts: without them `shown` stood still there,
+and the first step on the copy path after it read as a gap of seconds.
+With it, the walk of both outputs at once showed the rest: gaps of exactly
+100 ms, and a rate halved under vsync, in a window
 whose flip completion the other window's thread had read off the card --
 routed to it, but between its look at the flag and its poll, so the card had
 nothing left to wake it with and it slept to the deadline. The routing now
@@ -11705,6 +11709,26 @@ plane change on elitebook (*What is left of KMS's open and exit*). The
 readback this costs is the next paragraph's to avoid. An IMMEDIATE on the
 display path would want `DRM_MODE_PAGE_FLIP_ASYNC` in Mesa's WSI, which it
 does not have (26.0.8, main, 2026-10-24).
+
+**A move between the paths keeps the device** (`path_switch_keep()`): the
+GPU is the same either way, so the surface, the swapchain and the frame
+slots that named it are made again and nothing else. Rebuilt whole, as a
+surface lost is, the device cost one window alone on black (2026-12-06,
+blink off, three switches each way on each monitor) 118 to 134 ms without a
+frame drawn going to vsync on and 51 to 84 going off: traced, the device
+torn down, every GPU listed again with llvmpipe, Mesa's display path reading
+every connector, property and plane, the device and its objects made anew;
+the kernel's commits were 0.5 and 0.75 ms. Kept, all 36 switches: 82 to 93
+ms without a frame drawn to vsync on, 68 to 81 of them the display surface's
+making, which is Mesa's; 10 to 42 going off, the keep 5 to 24 ms of it. On
+the screen, one step of 83 to 100 ms going on and 67 to 83 going off; a
+switch that keeps the path, the cap to none and back, shows one refresh at a
+time. Where the new surface wants another queue or format, or is another
+device's display, the device is made again on it as before. The device asks
+for the driver's present stamps whichever way it is made on
+(`VkBridge::driver_stamps_any`), the display path's swapchain alone asking
+them of the surface, so that a device kept from the copy path still stamps
+the display path's frames.
 
 **The copy path's frames are written where they are shown.** Where the
 device that draws is a GPU, the backend's dumb buffers are its scanout

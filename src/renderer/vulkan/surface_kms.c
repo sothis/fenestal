@@ -785,6 +785,13 @@ static bool driver_stamps(App *a)
 	return (VK(a)->backend_ext_on & EXT_CAPS2) && !VK(a)->present_copy;
 }
 
+/* The display path's, whichever way the frames go as the device is made:
+ * vsync switched on later keeps it (path_switch_keep()). */
+static bool driver_stamps_any(App *a)
+{
+	return (VK(a)->backend_ext_on & EXT_CAPS2) != 0;
+}
+
 /* The scanout's own answer: the connector's EDID and its HDR properties,
  * read by the backend. */
 static bool display_hdr(App *a, unsigned *max_lum)
@@ -1065,6 +1072,7 @@ const VkBridge vk_bridge_kms = {
 	.direct              = direct,
 	.scanout_take        = scanout_take,
 	.driver_stamps       = driver_stamps,
+	.driver_stamps_any   = driver_stamps_any,
 	.display_hdr         = display_hdr,
 	.path_stale          = path_stale,
 	.scan_target         = scan_target,

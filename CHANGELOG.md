@@ -67,6 +67,12 @@ promised: from 1.0, only additions within a major release.
 - **A KMS window beside another no longer hitches the first time vsync is
   switched on**: it asked for the display it could not have, and the device
   was rebuilt under both windows for nothing -- 267 ms in the other.
+- **A KMS window switching vsync keeps its Vulkan device**: the move between
+  the copy and the display path made the surface and the swapchain again
+  and rebuilt the device whole, 51 to 134 ms without a frame on black; 10 to
+  93 now.
+- **The MCP port's `process` counts the frames shown on KMS's display
+  path** too, by the driver's present stamps, which it stood still for.
 - **The MCP port's `window` sets the frame-rate cap** (`fps_cap`, in hertz,
   0 for none) and `state` reports it and the rates offered.
 - **640x480 at 60 Hz is set at a computer's timing on an HDMI monitor that

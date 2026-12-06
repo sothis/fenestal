@@ -1241,11 +1241,14 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 		.pImageIndices = &img,
 	};
 	/* Where the driver stamps the display path's frames, while the caller
-	 * counts: this present asked about, by the same id given the way the
-	 * extension reads it, unless the answers owed would fill the queue.
-	 * The display path has no ack to wait for, so present_id's struct is
-	 * not needed beside it. */
-	bool timed = false;
+	 * counts or the MCP port is open -- its `process` counts the frames
+	 * shown, which on the copy path the backend's flips report and here
+	 * only the driver can: this present asked about, by the same id given
+	 * the way the extension reads it, unless the answers owed would fill
+	 * the queue. The display path has no ack to wait for, so present_id's
+	 * struct is not needed beside it. */
+	const bool stamping = a->counting || a->mcp != NULL;
+	bool timed          = false;
 #ifdef VK_EXT_present_timing
 	const VkPresentTimingInfoEXT ti = {
 		.sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT,
@@ -1273,7 +1276,7 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 				VK(a)->timing_why);
 		VK(a)->timing_said = true;
 	}
-	if (VK(a)->timing_on && a->counting && !VK(a)->surfaceless) {
+	if (VK(a)->timing_on && stamping && !VK(a)->surfaceless) {
 		timing_take(a);
 		if (VK(a)->timing_owed < TIMING_QUEUE - 1) {
 			pi.pNext = &pid2;
@@ -1349,7 +1352,7 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 		.pTimes = &gt,
 	};
 	bool google = false;
-	if (VK(a)->google_timing && a->counting && !VK(a)->surfaceless) {
+	if (VK(a)->google_timing && stamping && !VK(a)->surfaceless) {
 		google_take(a);
 		gti.pNext = pi.pNext;
 		pi.pNext = &gti;

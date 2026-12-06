@@ -119,6 +119,11 @@ typedef struct VkBridge {
 	 * timing_take()): true once the instance has what the extension
 	 * depends on, the bridge's to enable. NULL elsewhere. */
 	bool (*driver_stamps)(App *a);
+	/* Whether either of the surface's ways to the output could want
+	 * driver_stamps, asked as the device is made: a move between them keeps
+	 * the device (path_switch_keep()), whose extensions are fixed. NULL
+	 * where driver_stamps alone answers. */
+	bool (*driver_stamps_any)(App *a);
 	/* A present time the driver gives by VK_GOOGLE_display_timing, in its
 	 * nanoseconds, on now_seconds()'s clock: that extension names no
 	 * clock, so the bridge, which knows whose driver it is, says. Asked
