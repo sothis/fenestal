@@ -3434,7 +3434,7 @@ static void fit_defaults(App *a)
 								  FNL_OVERSCAN_PC_TIMING));
 	fnl_atomic_store_u32(&a->rates_fit,
 						 env_word("FNL_KMS_RATES", RATES_WORDS, 2,
-								  FNL_RATES_ALL));
+								  FNL_RATES_NATIVE));
 	a->want_pixel_aspect = 1.0f;
 }
 

@@ -294,6 +294,16 @@ header's *stability* block lists most of them as what 1.0 is not:
   Vulkan's `FnlVulkanSetup` is (B25, B26);
 - gamepad, pen and touch; multi-card KMS;
 - a log sink and level per host, which are the process's (B8).
+- **KMS modes changed by scaling, with no mode set**: the monitor held at
+  its native timing and a mode drawn at its size and scaled by the display's
+  plane, as the squeeze is (`kms_atomic_set_src()`), so a switch is a plane
+  change amdgpu commits fast. On black a mode set holds the other output's
+  flips 83 to 167 ms (DESIGN *Each window sets its own mode*); scaled, none,
+  and no blank screen while the monitor resyncs, no DisplayPort link trained
+  again, and no TV timing sent, so overscan stops mattering. A choice beside
+  `FnlAspect`, the real set the opt-in for a program that wants the
+  monitor's own timing or scaler; frames by the copy path. The user's to
+  take up (2026-12-06).
 
 Android and iOS, which need touch and a text entry with no keyboard, are planned
 in `docs/mobile-plan.md`: Android first (1.1), iOS after (1.2), both additive.

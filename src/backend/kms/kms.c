@@ -3123,6 +3123,10 @@ static void flip_complete(App *a, const struct drm_event_vblank *v)
 	for (struct BackendState *q = hs->flip_windows; q; q = q->flip_next) {
 		if (q->flip_token != v->user_data)
 			continue;
+		/* One commit setting two CRTCs carries one token to both
+		 * (set_join()); the kernel names the CRTC beside it. */
+		if (v->crtc_id && q->flip_crtc && v->crtc_id != q->flip_crtc)
+			continue;
 		if (!q->flip_pending)
 			break; /* nobody's now */
 		q->flip_pending = false;
@@ -3764,6 +3768,10 @@ static int kms_scan_begin(App *a)
 			kms_output_off(a, KMS_SEL_OUT(was), show, true);
 		p->scan_set_owed = true;
 	}
+	/* Said before the frame is drawn, which is the time another window's
+	 * set has to wait for this one and share its commit (set_join()). */
+	if (p->scan_set_owed)
+		fnl_atomic_store_bool(&p->set_coming, true);
 	/* The pair at the frame's size: asked every frame, since a pair the
 	 * driver's mode was taken back with is the mode's (scan_take_at()). */
 	int fw, fh;
@@ -4051,10 +4059,121 @@ static void scan_pc_refused(App *a, int sel, const char *why)
  * does -- amdgpu programs one commit at a time -- and the other window then
  * drops the frames that find its flip still pending, rather than waiting
  * here on the lock with its frame. */
-static bool scan_set_fit(App *a, uint32_t crtc, int back, int *err)
+/* How long a set waits for another window's set on its way to share its
+ * commit (set_join()): three refreshes at 60 Hz, which a frame in flight
+ * takes no more than. Seconds. */
+#define KMS_SET_GATHER_S 0.05
+
+_Static_assert(KMS_SET_JOIN_MAX <= KMS_SET_PARTS_MAX,
+			   "a commit takes every set gathered");
+
+/* A window's mode set waiting to share a commit (set_join()): its part, and
+ * whether a commit has taken it and how that went. */
+struct KmsSetJoin {
+	struct BackendState *p;
+	KmsSetPart           part;
+	bool                 taken, ok;
+};
+
+/* Whether another window's set is on its way and not yet waiting here. */
+static bool set_others_coming(struct BackendHostState *hs,
+							  const struct BackendState *p)
+	FNL_REQUIRES(hs->crtc_lock)
 {
-	struct BackendState *p      = a->backend_state;
-	struct BackendHostState *hs = p->host;
+	bool coming = false;
+	fnl_mutex_lock(&hs->flip_lock);
+	for (const struct BackendState *q = hs->flip_windows; q && !coming;
+		 q = q->flip_next) {
+		if (q == p || !fnl_atomic_load_bool(&q->set_coming))
+			continue;
+		bool here = false;
+		for (int i = 0; i < hs->set_join_n; i++)
+			here = here || hs->set_joins[i]->p == q;
+		coming = !here;
+	}
+	fnl_mutex_unlock(&hs->flip_lock);
+	return coming;
+}
+
+/* [render, crtc_lock held] Another window's mode set coming at the same
+ * time goes in this one's commit: two commits each hold the other output's
+ * flips behind them on amdgpu, a hitch on both outputs where one commit is
+ * one. Waited for up to KMS_SET_GATHER_S, the lock let go meanwhile so the
+ * other can reach here; the thread whose wait ends first commits every set
+ * gathered, and the others find theirs made. True where a commit of two or
+ * more was made with this window's part in it, its completion published as
+ * this window's pending flip; false for a set to be made alone -- nothing
+ * else coming, or the joint commit refused, when each tries its own. */
+static bool set_join(App *a, struct BackendHostState *hs,
+					 const KmsSetPart *part) FNL_REQUIRES(hs->crtc_lock)
+{
+	struct BackendState *p = a->backend_state;
+	if ((hs->set_join_n == 0 && !set_others_coming(hs, p)) ||
+		hs->set_join_n >= KMS_SET_JOIN_MAX)
+		return false;
+	struct KmsSetJoin me = { .p = p, .part = *part };
+	hs->set_joins[hs->set_join_n++] = &me;
+	/* Each one waiting looks again: it may have been waiting for this. */
+	for (int i = 0; i < hs->set_join_n - 1; i++)
+		fnl_cond_signal(&hs->set_joins[i]->p->set_wake);
+	const double until = now_seconds() + KMS_SET_GATHER_S;
+	for (;;) {
+		if (me.taken)
+			return me.ok;
+		const double left = until - now_seconds();
+		if (left <= 0.0 || !set_others_coming(hs, p))
+			break;
+		(void)fnl_cond_wait_for(&p->set_wake, &hs->crtc_lock, left);
+	}
+	/* This thread's wait ended first: it commits every set gathered. */
+	const int n = hs->set_join_n;
+	struct KmsSetJoin *js[KMS_SET_JOIN_MAX];
+	KmsSetPart parts[KMS_SET_JOIN_MAX];
+	for (int i = 0; i < n; i++) {
+		js[i]        = hs->set_joins[i];
+		js[i]->taken = true;
+		parts[i]     = js[i]->part;
+	}
+	hs->set_join_n = 0;
+	if (n < 2)
+		return false;
+	fnl_mutex_lock(&hs->flip_lock);
+	const uint64_t token = ++hs->flip_token_last;
+	for (int i = 0; i < n; i++) {
+		struct BackendState *q = js[i]->p;
+		q->flip_pending        = true;
+		q->flip_quiet          = true;
+		q->flip_at             = now_seconds();
+		q->flip_token          = token;
+		q->flip_crtc           = js[i]->part.crtc;
+	}
+	fnl_mutex_unlock(&hs->flip_lock);
+	const bool ok =
+		kms_atomic_set_many(hs->atomic, parts, n, KMS_COMMIT_EVENT, token);
+	const int err = errno;
+	if (!ok) {
+		fnl_mutex_lock(&hs->flip_lock);
+		for (int i = 0; i < n; i++)
+			js[i]->p->flip_pending = false;
+		fnl_mutex_unlock(&hs->flip_lock);
+	}
+	for (int i = 0; i < n; i++) {
+		js[i]->ok = ok;
+		if (js[i]->p != p)
+			fnl_cond_signal(&js[i]->p->set_wake);
+	}
+	if (ok)
+		fnl_log(FNL_LOG_INFO, "KMS: %d outputs' modes set in one commit", n);
+	else
+		fnl_log(FNL_LOG_INFO, "KMS: %d outputs' modes refused in one commit "
+				"(%s); each is set alone", n, strerror(err));
+	return ok;
+}
+
+static bool scan_set_fit(App *a, struct BackendHostState *hs, uint32_t crtc,
+						 int back, int *err) FNL_REQUIRES(hs->crtc_lock)
+{
+	struct BackendState *p = a->backend_state;
 	const int sel                        = p->scan_sel;
 	const struct drm_mode_modeinfo *mode = kms_sel_mode(p, sel);
 	const struct drm_mode_modeinfo *pc   = kms_sel_timing(p, sel);
@@ -4076,25 +4195,38 @@ static bool scan_set_fit(App *a, uint32_t crtc, int back, int *err)
 			*err = EINVAL;
 			continue;
 		}
-		/* Published before the commit, as a flip's is (scan_flip()): its
-		 * completion may be read by another window's thread before the
-		 * ioctl returns. */
-		fnl_mutex_lock(&hs->flip_lock);
-		p->flip_pending = true;
-		p->flip_quiet   = true;
-		p->flip_at      = now_seconds();
-		const uint64_t token = p->flip_token = ++hs->flip_token_last;
-		fnl_mutex_unlock(&hs->flip_lock);
-		const bool ok = kms_atomic_set_src(
-			hs->atomic, kms_connector(p, sel), crtc, use_pc ? pc : mode,
-			p->scan.fb[back], use_sq ? p->scan.w : mode->hdisplay,
-			use_sq ? p->scan.h : mode->vdisplay, KMS_COMMIT_EVENT, token);
-		*err = ok ? 0 : errno;
-		if (!ok) {
-			flip_give_up(a); /* refused: no completion is owed */
-			if (*err == EBUSY)
-				return false;
-			continue;
+		const KmsSetPart part = {
+			.connector = kms_connector(p, sel),
+			.crtc      = crtc,
+			.fb        = p->scan.fb[back],
+			.mode      = use_pc ? pc : mode,
+			.src_w     = use_sq ? p->scan.w : mode->hdisplay,
+			.src_h     = use_sq ? p->scan.h : mode->vdisplay,
+		};
+		/* The first try may share another window's commit; a retry, which
+		 * drops part of what this window asked, is its own. */
+		if (drop == 0 && set_join(a, hs, &part)) {
+			*err = 0;
+		} else {
+			/* Published before the commit, as a flip's is (scan_flip()):
+			 * its completion may be read by another window's thread before
+			 * the ioctl returns. */
+			fnl_mutex_lock(&hs->flip_lock);
+			p->flip_pending = true;
+			p->flip_quiet   = true;
+			p->flip_at      = now_seconds();
+			p->flip_crtc    = crtc;
+			const uint64_t token = p->flip_token = ++hs->flip_token_last;
+			fnl_mutex_unlock(&hs->flip_lock);
+			const bool ok = kms_atomic_set_many(hs->atomic, &part, 1,
+												KMS_COMMIT_EVENT, token);
+			*err = ok ? 0 : errno;
+			if (!ok) {
+				flip_give_up(a); /* refused: no completion is owed */
+				if (*err == EBUSY)
+					return false;
+				continue;
+			}
 		}
 		/* The set on screen before it is said to be, as the blocking
 		 * commit's return said it: the round and the caller read the mode
@@ -4156,7 +4288,7 @@ static void kms_scan_show(App *a, int back)
 		bool set_ok      = false;
 		int atomic_err   = 0;
 		if (hs->atomic && !forced && crtc)
-			set_ok = scan_set_fit(a, crtc, back, &atomic_err);
+			set_ok = scan_set_fit(a, hs, crtc, back, &atomic_err);
 		/* The legacy set where the card has no atomic, and where one it
 		 * offered refused this commit: the same call the backend made before
 		 * atomic, so a mode it will not take is refused by both. It scales
@@ -4187,6 +4319,7 @@ static void kms_scan_show(App *a, int back)
 				scan_fit_refused(a, p->scan_sel, "the legacy set scales "
 								 "nothing");
 		}
+		fnl_atomic_store_bool(&p->set_coming, false);
 		if (!set_ok) {
 			const bool busy = crtc && !forced &&
 							  (atomic_err == EBUSY || errno == EBUSY);
@@ -4266,6 +4399,7 @@ static void scan_flip(App *a, int back, uint64_t index)
 	p->flip_pending = true;
 	p->flip_quiet   = false;
 	p->flip_at      = now_seconds();
+	p->flip_crtc    = crtc;
 	const uint64_t token = p->flip_token = ++hs->flip_token_last;
 	fnl_mutex_unlock(&hs->flip_lock);
 	if (hs->atomic) {
@@ -6582,6 +6716,7 @@ static FnlResult kms_window_open(App *a)
 	a->backend_state = p;
 	p->host          = hs;
 	p->flip_wake[0] = p->flip_wake[1] = -1;
+	fnl_cond_init(&p->set_wake);
 	{
 		int w[2];
 		if (pipe(w) == 0) {
@@ -6808,6 +6943,7 @@ static void kms_window_close(App *a)
 	for (int i = 0; i < 2; i++)
 		if (p->flip_wake[i] >= 0)
 			close(p->flip_wake[i]);
+	fnl_cond_destroy(&p->set_wake);
 	free(p);
 	a->backend_state = NULL;
 }

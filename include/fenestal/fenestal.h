@@ -2602,14 +2602,15 @@ typedef enum {
 } FnlOverscan;
 
 typedef enum {
-	/* The default. Offer every refresh the monitor lists: many panels run
-	 * at the rate they are sent, and a converted one is the user's choice
-	 * to make. */
+	/* Offer every refresh the monitor lists: many panels run at the rate
+	 * they are sent, where another rate is a real choice, and a converted
+	 * one is then the user's to make. */
 	FNL_RATES_ALL = 0,
-	/* Offer only the modes whose refresh is the panel's own, the preferred
-	 * one always: within 1% of the preferred mode's refresh, or on a monitor
-	 * whose connector says it can vary its refresh (vrr_capable) inside the
-	 * vertical range its EDID declares, where the panel follows the rate. */
+	/* The default. Offer only the modes whose refresh is the panel's own,
+	 * the preferred one always: within 1% of the preferred mode's refresh,
+	 * or on a monitor whose connector says it can vary its refresh
+	 * (vrr_capable) inside the vertical range its EDID declares, where the
+	 * panel follows the rate. No mode offered is one a panel converts. */
 	FNL_RATES_NATIVE = 1,
 } FnlRates;
 
@@ -2627,7 +2628,8 @@ FNL_API FnlOverscan fnl_overscan(const FnlApp *app); /* [any] */
 /* Choose which refreshes are offered; see FnlRates. A value out of range
  * does nothing. */
 FNL_API void fnl_set_rates(FnlApp *app, FnlRates which); /* [any] */
-/* The choice in force, as fnl_aspect() says its own: else FNL_RATES_ALL. */
+/* The choice in force, as fnl_aspect() says its own: else
+ * FNL_RATES_NATIVE. */
 FNL_API FnlRates fnl_rates(const FnlApp *app); /* [any] */
 /* How wide one of the window's pixels is shown, its height being 1: 1.0
  * where the panel shows the frame as drawn, 1.333 where a 1024x768 mode is

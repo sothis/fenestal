@@ -435,54 +435,99 @@ bool kms_atomic_set_src(struct KmsAtomic *at, uint32_t connector,
 						uint32_t fb, int src_w, int src_h, unsigned how,
 						uint64_t stamp)
 {
-	AtCrtc *c = at_crtc(at, crtc);
-	uint64_t cv;
-	const uint32_t conn_crtc =
-		at_prop(at->fd, connector, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", &cv);
-	if (!c || !conn_crtc || !fb || !mode || src_w <= 0 || src_h <= 0) {
-		/* The table's answer, not the kernel's: errno 0 tells the caller the
-		 * atomic path never ran, so a stale value is not taken for the
-		 * ioctl's. */
+	const KmsSetPart part = { connector, crtc, fb, mode, src_w, src_h };
+	return kms_atomic_set_many(at, &part, 1, how, stamp);
+}
+
+/* Each part's objects: its CRTC, its connector and its primary plane, and
+ * its cursor plane where KMS_COMMIT_NO_CURSOR asks. */
+#define AT_SET_OBJS  4
+#define AT_SET_PROPS 15
+
+bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
+						 unsigned how, uint64_t stamp)
+{
+	if (n <= 0 || n > KMS_SET_PARTS_MAX) {
 		errno = 0;
 		return false;
 	}
-	struct drm_mode_create_blob blob = {
-		.data   = kms_ptr((void *)mode),
-		.length = (uint32_t)sizeof *mode,
-	};
-	if (at_ioctl(at->fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &blob) < 0)
-		return false;
-	/* The CRTC takes its place in the mode; the plane its source in 16.16
-	 * fixed point and its destination in pixels, both at the origin. */
-	const uint64_t w = (uint64_t)mode->hdisplay, h = (uint64_t)mode->vdisplay;
-	const uint64_t sw = (uint64_t)src_w, sh = (uint64_t)src_h;
-	uint32_t objs[4]   = { crtc, connector, c->plane_id };
-	uint32_t counts[4] = { 2, 1, 10 };
-	uint32_t props[15] = {
-		c->active, c->mode_id,
-		conn_crtc,
-		c->p_crtc_id, c->p_fb_id,
-		c->p_src_x, c->p_src_y, c->p_src_w, c->p_src_h,
-		c->p_crtc_x, c->p_crtc_y, c->p_crtc_w, c->p_crtc_h,
-	};
-	uint64_t vals[15] = {
-		1, blob.blob_id,
-		crtc,
-		crtc, fb,
-		0, 0, sw << 16, sh << 16,
-		0, 0, w, h,
-	};
-	int nobj = 3, np = 13;
-	if (how & KMS_COMMIT_NO_CURSOR)
-		(void)at_cursor_off(c, objs, counts, props, vals, &nobj, &np);
+	uint32_t objs[KMS_SET_PARTS_MAX * AT_SET_OBJS];
+	uint32_t counts[KMS_SET_PARTS_MAX * AT_SET_OBJS];
+	uint32_t props[KMS_SET_PARTS_MAX * AT_SET_PROPS];
+	uint64_t vals[KMS_SET_PARTS_MAX * AT_SET_PROPS];
+	uint32_t blobs[KMS_SET_PARTS_MAX] = { 0 };
+	int nobj = 0, np = 0, made = 0;
+	bool ok = true;
+	for (int i = 0; i < n && ok; i++) {
+		const KmsSetPart *s = &parts[i];
+		AtCrtc *c = at_crtc(at, s->crtc);
+		uint64_t cv;
+		const uint32_t conn_crtc = at_prop(at->fd, s->connector,
+										   DRM_MODE_OBJECT_CONNECTOR,
+										   "CRTC_ID", &cv);
+		if (!c || !conn_crtc || !s->fb || !s->mode || s->src_w <= 0 ||
+			s->src_h <= 0) {
+			/* The table's answer, not the kernel's: errno 0 tells the
+			 * caller the atomic path never ran, so a stale value is not
+			 * taken for the ioctl's. */
+			errno = 0;
+			ok    = false;
+			break;
+		}
+		struct drm_mode_create_blob blob = {
+			.data   = kms_ptr((void *)s->mode),
+			.length = (uint32_t)sizeof *s->mode,
+		};
+		if (at_ioctl(at->fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &blob) < 0) {
+			ok = false;
+			break;
+		}
+		blobs[made++] = blob.blob_id;
+		/* The CRTC takes its place in the mode; the plane its source in
+		 * 16.16 fixed point and its destination in pixels, both at the
+		 * origin. */
+		const uint64_t w  = (uint64_t)s->mode->hdisplay;
+		const uint64_t h  = (uint64_t)s->mode->vdisplay;
+		const uint64_t sw = (uint64_t)s->src_w, sh = (uint64_t)s->src_h;
+		const uint32_t o[3] = { s->crtc, s->connector, c->plane_id };
+		const uint32_t k[3] = { 2, 1, 10 };
+		const uint32_t pr[13] = {
+			c->active, c->mode_id,
+			conn_crtc,
+			c->p_crtc_id, c->p_fb_id,
+			c->p_src_x, c->p_src_y, c->p_src_w, c->p_src_h,
+			c->p_crtc_x, c->p_crtc_y, c->p_crtc_w, c->p_crtc_h,
+		};
+		const uint64_t va[13] = {
+			1, blob.blob_id,
+			s->crtc,
+			s->crtc, s->fb,
+			0, 0, sw << 16, sh << 16,
+			0, 0, w, h,
+		};
+		for (int j = 0; j < 3; j++, nobj++) {
+			objs[nobj]   = o[j];
+			counts[nobj] = k[j];
+		}
+		for (int j = 0; j < 13; j++, np++) {
+			props[np] = pr[j];
+			vals[np]  = va[j];
+		}
+		if (how & KMS_COMMIT_NO_CURSOR)
+			(void)at_cursor_off(c, objs, counts, props, vals, &nobj, &np);
+	}
 	/* No TEST_ONLY first: a commit the driver refuses applies nothing, so
 	 * the refusal already comes before the screen changes, and the check is
 	 * the cost -- 13 ms of amdgpu's bandwidth validation on elitebook, which
 	 * asking it first pays twice. */
-	const bool ok =
-		at_commit_how(at, how, stamp, objs, counts, props, vals, nobj);
-	struct drm_mode_destroy_blob db = { .blob_id = blob.blob_id };
-	at_ioctl(at->fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &db);
+	if (ok)
+		ok = at_commit_how(at, how, stamp, objs, counts, props, vals, nobj);
+	const int err = errno;
+	for (int i = 0; i < made; i++) {
+		struct drm_mode_destroy_blob db = { .blob_id = blobs[i] };
+		at_ioctl(at->fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &db);
+	}
+	errno = err;
 	return ok;
 }
 

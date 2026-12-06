@@ -23,15 +23,16 @@ promised: from 1.0, only additions within a major release.
   `fnl_set_aspect()` with `FnlAspect` (`FNL_ASPECT_SQUEEZE`, `_NATIVE` to
   list only the panel's shape, `_STRETCH` to leave it to the monitor),
   `fnl_set_overscan()` with `FnlOverscan` (`FNL_OVERSCAN_PC_TIMING`,
-  `_DROP`, `_KEEP`), `fnl_set_rates()` with `FnlRates` (`FNL_RATES_ALL`,
-  `_NATIVE`: only the panel's own refresh offered, for a monitor that
-  tears or drops frames converting another), `fnl_aspect()`,
-  `fnl_overscan()`, `fnl_rates()`, and
+  `_DROP`, `_KEEP`), `fnl_set_rates()` with `FnlRates` (`FNL_RATES_NATIVE`,
+  the default: only the panel's own refresh offered, since a monitor that
+  tears or drops frames converting another says so nowhere; `_ALL`),
+  `fnl_aspect()`, `fnl_overscan()`, `fnl_rates()`, and
   `fnl_pixel_aspect()` for how wide a pixel is shown. `FNL_KMS_ASPECT`,
   `FNL_KMS_OVERSCAN` and `FNL_KMS_RATES` choose for a program that makes no
-  call; the testbed's `--aspect=`, `--overscan=` and `--rates=` set them. Such a mode is drawn by
-  the copy path whatever vsync asks. Under a window server the calls do
-  nothing. The shared object's new symbols are in `FENESTAL_1_2`.
+  call; the testbed's `--aspect=`, `--overscan=` and `--rates=` set them.
+  Such a mode is drawn by the copy path whatever vsync asks. Under a
+  window server the calls do nothing. The shared object's new symbols are
+  in `FENESTAL_1_2`.
 - **`FNL_EVENT_OUTPUT` is posted for a change of refresh alone**: a KMS
   mode set that keeps the size and changes the rate was announced by
   nothing.
@@ -61,6 +62,10 @@ promised: from 1.0, only additions within a major release.
   thread woke nothing, and the window waited 100 ms for it, a stutter and
   half the rate under vsync. The MCP port's `process` reports frames shown
   and the longest gap between two.
+- **Two KMS windows whose modes change together set them in one commit**,
+  where each set held the other output's flips behind it, a hitch on both.
+- **The MCP port's `window` sets the frame-rate cap** (`fps_cap`, in hertz,
+  0 for none) and `state` reports it and the rates offered.
 - **640x480 at 60 Hz is set at a computer's timing on an HDMI monitor that
   overscans TV timings**: it is CTA-861's first video format to the pixel,
   and the Samsung here overscanned it.

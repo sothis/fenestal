@@ -96,6 +96,22 @@ bool kms_atomic_set_src(struct KmsAtomic *at, uint32_t connector,
 						uint32_t crtc, const struct drm_mode_modeinfo *mode,
 						uint32_t fb, int src_w, int src_h, unsigned how,
 						uint64_t stamp);
+/* One CRTC's part of a mode set, as kms_atomic_set_src() takes it. */
+typedef struct {
+	uint32_t connector, crtc, fb;
+	const struct drm_mode_modeinfo *mode;
+	int src_w, src_h;
+} KmsSetPart;
+/* The most parts one commit takes: the windows a card's CRTCs could hold
+ * at once, as this backend opens them. */
+#define KMS_SET_PARTS_MAX 4
+/* `n` parts, each as kms_atomic_set_src() sets its one, in one commit: the
+ * kernel programs them together, where two commits made one after the
+ * other each hold the other CRTC's flips behind it (amdgpu, DESIGN *Each
+ * window sets its own mode*). Under KMS_COMMIT_EVENT each CRTC's
+ * completion carries `stamp` and its own CRTC id. All or none. */
+bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
+						 unsigned how, uint64_t stamp);
 
 /* `fb` onto the CRTC's active primary plane by a page flip, `stamp` the
  * event's user_data, at the vblank: nothing of this library tears (DESIGN

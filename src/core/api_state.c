@@ -1216,7 +1216,8 @@ void fnl_set_rates(FnlApp *app, FnlRates which)
 FnlRates fnl_rates(const FnlApp *app)
 {
 	const App *a = (const App *)app;
-	return a ? (FnlRates)fnl_atomic_load_u32(&a->rates_fit) : FNL_RATES_ALL;
+	return a ? (FnlRates)fnl_atomic_load_u32(&a->rates_fit)
+			 : FNL_RATES_NATIVE;
 }
 
 float fnl_pixel_aspect(const FnlApp *app)

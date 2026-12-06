@@ -38,6 +38,9 @@ struct KmsAtomic;
  * the window has left, so as many as outputs at most, and four is more
  * than a card has been seen to light at once. */
 #define KMS_PARKED 4
+/* The most mode sets one commit gathers (set_join()), as many as
+ * KMS_SET_PARTS_MAX in kms_atomic.h. */
+#define KMS_SET_JOIN_MAX 4
 /* How long an output may be gone before it counts as unplugged, since a
  * monitor leaves the bus for a moment as it falls asleep and as it wakes,
  * which the kernel reports as an unplug and a plug. One left dark: black's
@@ -325,6 +328,11 @@ struct BackendHostState {
 	 * about to bind, nor darken one it has just bound. Holds before
 	 * flip_lock and KmsAtomic::lock, never after either. */
 	FnlMutex crtc_lock;
+	/* The mode sets waiting to go in one commit (set_join()), each on the
+	 * stack of the thread whose set it is, which waits under crtc_lock
+	 * until a commit has taken it. Under crtc_lock. */
+	struct KmsSetJoin *set_joins[KMS_SET_JOIN_MAX];
+	int                set_join_n;
 	/* The card's CRTCs as GETRESOURCES lists them, read once as the card is
 	 * taken: a card's CRTCs are fixed for its life, where its connectors
 	 * are not. Written before any window opens and read only after. */
@@ -593,6 +601,18 @@ struct BackendState {
 	 * gaps, and half rates at vsync, with two windows on one card. -1 where
 	 * the pipe could not be made, and the card alone is polled. */
 	int                  flip_wake[2];
+	/* The CRTC the pending flip or set is on: one commit can set two CRTCs
+	 * under one token (set_join()), and each CRTC's completion is its own
+	 * window's. Under flip_lock, with the token. */
+	uint32_t             flip_crtc;
+	/* [any] A mode set is owed and this window's thread is on its way to it
+	 * (kms_scan_begin()), so another window's set may wait for it and go in
+	 * the same commit (set_join()); cleared once its set is made or
+	 * refused. */
+	FnlAtomicBool        set_coming;
+	/* What set_join() waits on, under the host's crtc_lock: one waiter, this
+	 * window's render thread, as FnlCond takes on every system. */
+	FnlCond              set_wake;
 	/* [render] Without vsync, a frame done well before the vblank is held in
 	 * the back buffer rather than flipped, so that the one flipped is the
 	 * newest that makes the vblank (scan_hold()). `scan_held` is the buffer

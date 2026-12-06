@@ -5257,18 +5257,40 @@ whose flip completion the other window's thread had read off the card --
 routed to it, but between its look at the flag and its poll, so the card had
 nothing left to wake it with and it slept to the deadline. The routing now
 writes a byte to the window's own pipe (`flip_wake`), polled beside the
-card. Measured again: no window runs below 95 % of its refresh in either vsync, where 12 to
-40 frames a second of 60 were read before, and with neither output's mode
-moving, 20 s of each at vsync on and off show every vblank -- the longest
-step one period, 14.27 ms at 70 Hz and 16.67 at 60. What is left is one step
-of 70 to 200 ms in a window while the other output's mode is set, which is
-the driver's one commit at a time and not ours to take away. A tear seen
+card. Measured again: no window runs below 95 % of its refresh in either
+vsync, where 12 to 40 frames a second of 60 were read before, and with
+neither output's mode moving, 20 s of each at vsync on and off show every
+vblank -- the longest step one period, 14.27 ms at 70 Hz and 16.67 at 60.
+What is left is one step of 70 to 200 ms in a window while the other
+output's mode is set, which is the driver's one commit at a time and not
+ours to take away. A tear seen
 in the walk on the Samsung is the monitor's: 1280x1024 at 75 Hz with
 vsync on tore by eye on the copy path and on Mesa's display path alike, one
 frame flipped at every vblank on each, and at 60.02 Hz the copy path
 showed it whole -- its scaler converts a rate not its panel's mid-picture
 (2026-12-06). `crtc_lock` still makes two windows' sets one at a time,
-since each chooses its CRTC under it. The testbed's
+since each chooses its CRTC under it.
+
+Two windows whose sets come together share one commit (`set_join()`,
+`kms_atomic_set_many()`): a window owing a set says so before it draws
+(`set_coming`), and a set that finds another on its way waits for it under
+`crtc_lock`, the lock let go meanwhile, up to 50 ms
+(`KMS_SET_GATHER_S`); whichever wait ends first commits every set gathered,
+one token for all and each CRTC's completion routed by the CRTC the event
+names (`flip_crtc`). Made one after the other, each set holds the other
+output's flips behind it on amdgpu, a hitch on both; made together, the
+kernel programs both at once. A joint commit refused is each window's own
+again, and a set with nothing else coming waits for nothing. The two-output
+walk (black, mirror view, native rates, blink off, three measures a mode,
+2026-12-06) saw 17 hitches in 93 measures, 83 to 100 ms on the iiyama and
+133 to 150 on the Samsung, each with the other output changing -- 20 before
+-- and one joint commit: its walks change mode on their own clocks, which
+rarely meet. Rejected: a set made the moment the other windows' pending
+flips have landed (up to 50 ms waited), so that only the commit's time is
+theirs and not a queued frame's as well. Measured in the same walk, no hitch
+shorter; the kernel's programming is the hitch, and the frame saved is lost
+in it. Nothing short of no mode set takes it away: a mode drawn at its size
+and scaled by the plane at the monitor's own timing (`TODO.md`). The testbed's
 `--every-output` opens a window on every output and on each plugged in later,
 each with its own scene; `round`'s two-window program walks each window's
 modes while the other's frames are counted and its mode is checked unmoved,
@@ -10731,14 +10753,14 @@ that leave a picture whole and undistorted with nothing the caller must do:
   preferred mode's within 1 % (59.94 and 60.32 Hz beside 59.95 are one
   rate a panel locks to), or, where the connector's `vrr_capable` is set,
   the EDID's vertical range, the one the kernel varies the refresh in
-  (`output_fit_probe()`, `rate_off`). Opt-in, `FNL_RATES_ALL` the default:
-  a monitor that converts a rate says so nowhere -- not in its EDID, whose
-  range limits are its input's, nor over DDC/CI, which has no code for
-  the panel's refresh -- and from this side its picture is the same either
-  way, a frame flipped at each vblank. The Samsung here tears at 75 Hz on
-  both paths (*Each window sets its own mode*), and many newer monitors
-  run their panel at the rate they are sent, where 75 Hz is a real gain;
-  and 50 Hz is a choice for 50 Hz video. Neither monitor here is
+  (`output_fit_probe()`, `rate_off`). The default, since a monitor that
+  converts a rate says so nowhere -- not in its EDID, whose range limits
+  are its input's, nor over DDC/CI, which has no code for the panel's
+  refresh -- and from this side its picture is the same either way, a
+  frame flipped at each vblank: the Samsung here tears at 75 Hz on both
+  paths (*Each window sets its own mode*). `FNL_RATES_ALL` offers every
+  refresh, for a monitor whose panel runs at the rate it is sent, where 75
+  Hz is a real gain, and for 50 Hz video. Neither monitor here is
   `vrr_capable`, so the range branch has not run on a monitor.
 - `FNL_ASPECT_NATIVE` lists only the modes of the panel's shape;
   `FNL_ASPECT_STRETCH` sets the mode as it is, and `fnl_pixel_aspect()`

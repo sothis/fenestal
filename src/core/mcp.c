@@ -1309,6 +1309,8 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	sb_jstr(&s, fnl_present_mode(a));
 	sb_key(&s, "vsync");
 	sb_bool(&s, fnl_vsync(a));
+	sb_key(&s, "fps_cap");
+	sb_num(&s, fnl_atomic_load_u32(&a->fps_cap_mhz) / 1000.0);
 	sb_key(&s, "window_pt");
 	sb_f(&s, "[%d,%d]", ww, wh);
 	sb_key(&s, "content_rect_pt");
@@ -2116,6 +2118,18 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 		fnl_set_vsync(a, bv);
 		sb_s(done, " vsync");
 	}
+	if ((v = json_get(args, "fps_cap"))) {
+		/* The titlebar's spin box, which writes the same figure: the cap
+		 * a frame drawn without vsync keeps to, 0 for none. Its range is
+		 * fps_cap_mhz()'s for FNL_MAX_FPS. */
+		double hz;
+		if (!json_num(v, &hz) || !(hz >= 0.0) || hz > 4294967.0)
+			return say(c, "fps_cap: hertz, 0 for none");
+		fnl_atomic_store_u32(&a->fps_cap_mhz,
+							 (uint32_t)(hz * 1000.0 + 0.5));
+		fnl_invalidate(a);
+		sb_s(done, " fps_cap");
+	}
 	if ((v = json_get(args, "aspect"))) {
 		int k = -1;
 		if (json_str(v, buf, sizeof buf))
@@ -2237,7 +2251,8 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 	bool bad = true;
 	if (none)
 		say(c, "window: none of fullscreen, maximized, minimize, antialias, "
-			   "title, vsync, aspect, overscan, rates, metrics_panel, "
+			   "title, vsync, fps_cap, aspect, overscan, rates, "
+			   "metrics_panel, "
 			   "text_input, "
 			   "gpu, output, mode, size, release_pointer, close");
 	else if (!ok)
@@ -2375,7 +2390,8 @@ static const struct {
 	  "{\"type\":\"object\",\"properties\":{}}" },
 	{ "window", tool_window,
 	  "The window's own knobs, as the titlebar and a caller drive them: "
-	  "fullscreen, maximized, minimize, antialias, title, vsync, aspect, "
+	  "fullscreen, maximized, minimize, antialias, title, vsync, fps_cap "
+	  "(hertz without vsync, 0 for none), aspect, "
 	  "overscan and rates (how a display mode is shown and which refreshes "
 	  "are offered, where the window is the "
 	  "output), metrics_panel, text_input, gpu (an index into state's gpus "
@@ -2387,7 +2403,8 @@ static const struct {
 	  "\"boolean\"},\"maximized\":{\"type\":\"boolean\"},\"minimize\":{"
 	  "\"type\":\"boolean\"},\"antialias\":{\"type\":\"string\",\"enum\":["
 	  "\"none\",\"fsaa\",\"mlaa\",\"taau\"]},\"title\":{\"type\":\"string\"},"
-	  "\"vsync\":{\"type\":\"boolean\"},\"aspect\":{\"type\":\"string\","
+	  "\"vsync\":{\"type\":\"boolean\"},\"fps_cap\":{\"type\":\"number\"},"
+	  "\"aspect\":{\"type\":\"string\","
 	  "\"enum\":[\"squeeze\",\"native\",\"stretch\"]},\"overscan\":{\"type\":"
 	  "\"string\",\"enum\":[\"pc\",\"drop\",\"keep\"]},\"rates\":{\"type\":"
 	  "\"string\",\"enum\":[\"all\",\"native\"]},\"metrics_panel\":{"

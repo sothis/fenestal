@@ -439,9 +439,9 @@ computer's timing of the same size and refresh, so its edges are not cut off;
 `fnl_set_aspect()` and `fnl_set_overscan()` choose otherwise (`FNL_KMS_ASPECT`
 and `FNL_KMS_OVERSCAN` for a program that does not), and `fnl_pixel_aspect()`
 says how wide a pixel is shown where the stretch is left to the monitor.
-`fnl_set_rates()` (`FNL_KMS_RATES`) offers only the panel's own refresh, for
-a monitor that converts the others -- tearing or dropping frames -- which
-nothing it sends says. A
+Only the panel's own refresh is offered, since a monitor that converts the
+others -- tearing or dropping frames -- says so nowhere; `fnl_set_rates()`
+(`FNL_KMS_RATES=all`) offers every refresh it lists. A
 monitor plugged in joins the list, and the window leaves one unplugged for
 another, or waits for one. `FNL_KMS_OUTPUT=HDMI-A-1` picks the output it opens
 on by the kernel's name for it, where the default is the first panel
@@ -516,7 +516,7 @@ Its options, beside the environment variables above:
 | `--gpu=<n>` / `--gpu=<name>` | the device by its number in the startup log, or by part of its name (also `FNL_GPU`) |
 | `--layout=<spec>` | KMS: type through this layout instead of the console's, `de(nodeadkeys)`, `de,us` for two groups, XKB options after a space (also `FNL_KMS_LAYOUT`; KMS's alone) |
 | `--aspect=<how>`, `--overscan=<how>` | KMS: a mode of another shape than the panel's squeezed (the default), left out or stretched; a TV timing an HDMI monitor overscans set at a computer's timing (the default), left out or kept (also `FNL_KMS_ASPECT`, `FNL_KMS_OVERSCAN`) |
-| `--rates=<which>` | KMS: every refresh the monitor lists (`all`, the default), or the panel's own alone (`native`; also `FNL_KMS_RATES`) |
+| `--rates=<which>` | KMS: the panel's own refresh alone (`native`, the default), or every refresh the monitor lists (`all`; also `FNL_KMS_RATES`) |
 | `--gpu-driver=<d>` | KMS: offer a move of an NVIDIA GPU between nouveau and NVIDIA's driver with the window open, an entry in the GPU box for each renderer, `nouveau`/`nvidia` binding it first (also `FNL_GPU_DRIVER`) |
 | `--gpu-rank=<r>` | the GPU box ranked by each entry's measured frame rate, kept in the user's cache, best first, every start opened on the first; measured only where it is asked for, the window showing the time left and taking no input meanwhile. `calibrate`: measure every entry on this display, as the box's last row does; `keep`: use it, never measure; `order`: order the box by it and start as without; `off`: use none (also `FNL_GPU_RANK`) |
 | `--no-late-latch`, `--late-latch=<ms>` | sample state at the top of the frame, or at a fixed delay |
