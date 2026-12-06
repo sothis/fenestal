@@ -5560,9 +5560,13 @@ static struct sigaction crash_prev[sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]];
 /* Text mode, then the signal handed on as though this were never in the
  * way: to the handler before ours, called with what the kernel gave -- a
  * sanitizer's report reads the faulting context from it -- or else to the
- * disposition before, by returning into the fault again where the kernel
- * raised it and by raising it anew where a process sent it. Every call here
- * is a system call, safe in a handler. */
+ * disposition before, by raising it anew: blocked while this runs, it is
+ * delivered under that disposition as this returns, before a faulting
+ * instruction runs again. Raised whether a fault or a process sent it,
+ * since si_code does not tell them apart portably -- SI_USER is 0 on Linux
+ * and 0x10001 on FreeBSD, where a test for a code at most 0 returned into
+ * a kill(1)'s SIGSEGV and the program ran on. Every call here is a system
+ * call, safe in a handler. */
 CRASH_BASELINE static void console_crash(int sig, siginfo_t *info, void *ctx)
 {
 	const int vt = crash_vt;
@@ -5579,7 +5583,7 @@ CRASH_BASELINE static void console_crash(int sig, siginfo_t *info, void *ctx)
 		} else if (prev->sa_handler != SIG_DFL &&
 				   prev->sa_handler != SIG_IGN) {
 			prev->sa_handler(sig);
-		} else if (!info || info->si_code <= 0) {
+		} else {
 			(void)raise(sig);
 		}
 		return;

@@ -11714,8 +11714,14 @@ SIGINT, SIGTERM and SIGHUP end in the close, and a crash -- SIGSEGV,
 SIGBUS, SIGABRT, SIGILL, SIGFPE -- in a handler that puts text mode back and
 hands the signal on (`console_crash()`): to the handler before it, with the
 kernel's context, so a sanitizer still reports, or else to the disposition
-before, so the process still dies of it (on black, from VT 8: exit 139 and
-134, the VT in text mode after each). The handler is compiled for x86-64's
+before, raised anew so the process still dies of it (on black, from VT 8:
+exit 139 and 134, the VT in text mode after each; on fpbox from ttyv9,
+FreeBSD 15.1, signals 11, 6 and 4, likewise). It is raised whether a fault
+or a process sent it: `si_code` does not tell them apart portably --
+`SI_USER` is 0 on Linux and 0x10001 on FreeBSD -- and a handler that
+returned into what it took for a fault let fpbox's program run on through
+a `kill -SEGV`. Blocked while the handler runs, the raised signal is
+delivered as it returns, before a faulting instruction runs again. The handler is compiled for x86-64's
 first level whatever the tree's `-march` (`CRASH_BASELINE`), and copies no
 struct: a SIGILL is most often a binary built for more than the CPU it runs
 on, and at `FNL_ARCH=x86-64-v3` gcc 16 copied the saved `struct sigaction`
