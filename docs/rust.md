@@ -577,8 +577,8 @@ crates directly.
   into a driver.
 - **Toolchains.** The tree insists on the Universal CRT. Rust's
   `x86_64-pc-windows-gnullvm` target matches llvm-mingw's UCRT release,
-  but whether its tier and tooling are enough for the `win64` tree needs
-  checking. The MSVC, macOS and FreeBSD trees would reuse the SDKs and
+  but whether its tier and tooling are enough for the `win64-clang` tree
+  needs checking. The MSVC, macOS and FreeBSD trees would reuse the SDKs and
   sysroot the tree already fetches.
 
 ### B.6 How it would proceed, if chosen

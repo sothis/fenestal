@@ -913,14 +913,24 @@ static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 		scan_say("the scanout's pitch is no whole number of pixels");
 		return false;
 	}
-	if (VK(a)->scan_buf[slot] != VK_NULL_HANDLE) {
+	/* The slot's own import, and every other of a pair before this one:
+	 * one the new pair has no third buffer for is never imported again,
+	 * and would hold the backend's buffer it was made from until the
+	 * device goes. */
+	bool first = true, stale = false;
+	for (int i = 0; i < SCAN_SLOTS; i++) {
+		const bool held = VK(a)->scan_buf[i] != VK_NULL_HANDLE;
+		first = first && !held;
+		stale = stale || (held && (i == slot || VK(a)->scan_gen[i] != t->gen));
+	}
+	if (stale) {
 		if (vk_frames_idle(a) != VK_SUCCESS)
 			return false;
-		scan_free(a, slot);
+		for (int i = 0; i < SCAN_SLOTS; i++)
+			if (VK(a)->scan_buf[i] != VK_NULL_HANDLE &&
+				(i == slot || VK(a)->scan_gen[i] != t->gen))
+				scan_free(a, i);
 	}
-	bool first = true;
-	for (int i = 0; i < SCAN_SLOTS; i++)
-		first = first && VK(a)->scan_buf[i] == VK_NULL_HANDLE;
 	const bool host  = VK(a)->host_scan;
 	const VkExternalMemoryBufferCreateInfo eb = {
 		.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
@@ -974,7 +984,7 @@ static int scan_target(App *a, VkBuffer *buf, uint32_t *row,
 		return 0;
 	if (got < 0) {
 		scan_say("the scanout is not XRGB8888");
-		return -1;
+		return -2;
 	}
 	if (VK(a)->scan_gen[got] != t.gen && !scan_import(a, got, &t))
 		return -1;

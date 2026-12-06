@@ -667,8 +667,12 @@ static VkCommandBuffer scan_record(App *a, uint32_t frame, uint32_t img)
 	int slot = -1;
 	const int got = VK(a)->bridge->scan_target(a, &buf, &row, &ext, &slot);
 	if (got < 0) {
-		VK(a)->scan_direct  = false;
-		VK(a)->scan_refused = true;
+		/* An import refused is the device's answer for good; a pair of
+		 * another format is this moment's, and the next swapchain asks
+		 * again (swapchain.c). */
+		VK(a)->scan_direct = false;
+		if (got == -1)
+			VK(a)->scan_refused = true;
 		a->record_gen++;
 	}
 	const VkCommandBufferBeginInfo bi = {

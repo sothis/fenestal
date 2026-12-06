@@ -24,7 +24,6 @@ promised: from 1.0, only additions within a major release.
   capture asked of a block with no pixels no longer divides by zero,
   `FNL_MCP_WARP` is read once, and the testbed's benchmark panel takes its
   button labels from the same layout as their count.
-
 - **64-bit ARM builds target the Raspberry Pi 4** (`armv8-a+crc`, tuned
   for the Cortex-A72), as x86-64 builds target `x86-64-v2`. `FNL_ARCH`'s
   default is now empty, meaning that baseline for the processor; a value
@@ -41,7 +40,11 @@ promised: from 1.0, only additions within a major release.
   while it holds the card, and back to text at its close, as Xorg and
   weston do. The console's blinking cursor on another output had held
   one frame in twenty or so a refresh too long on amdgpu, with vsync on or
-  off. A crash puts text mode back too; SIGKILL leaves the console blank.
+  off. A crash puts text mode back too, then reaches the handler that was
+  there before, on its alternate stack where it had one; SIGINT, SIGTERM
+  and SIGHUP do through `install_signal_handlers` or the program's own
+  close, and SIGKILL leaves the console blank. While it holds the VT, a
+  switch away from it waits for the close.
 - **KMS's cursor costs the same whatever the mouse's rate.** Its moves are
   sent at least 2 ms apart, the newest place each time: at a 4 kHz mouse
   the moving thread takes 4.7% of a core where it took 29.3, and at 1 kHz
@@ -105,7 +108,7 @@ promised: from 1.0, only additions within a major release.
   unchanged.
 - **KMS's open does less before the first frame.** An input node that is
   no keyboard, mouse, pad or tablet is known from sysfs and never opened
-  (each open and close is a probe of the device, 5 to 8 ms), the atomic
+  (each open and close is a probe of the device, 4 to 8 ms), the atomic
   table is read in a fifth of the ioctls, and a mode set is one commit
   rather than a test and then the commit. On a Radeon 760M the open's
   own work went from 43 to 24 ms; the first frame still comes about 50 ms

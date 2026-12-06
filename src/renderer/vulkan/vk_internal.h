@@ -145,8 +145,11 @@ typedef struct VkBridge {
 	 * device imports it and the frame's bytes are the scanout's:
 	 * the buffer the next frame goes into, imported, with the copy's row
 	 * length in texels and its extent, and its slot -- 1, the frame copied
-	 * there; 0, the frame dropped, as present_pixels() drops one; -1, not to
-	 * be had, and the frames are read back again. scan_show() flips the slot
+	 * there; 0, the frame dropped, as present_pixels() drops one; -1, the
+	 * import refused, and the frames are read back again for the device's
+	 * life; -2, not this pair (not XRGB8888, as for a moment while HDR comes
+	 * or goes), read back until the next swapchain decides again.
+	 * scan_show() flips the slot
 	 * once the device has finished. NULL where the frames are not the
 	 * backend's to scan out, which is every window server. */
 	int (*scan_target)(App *a, VkBuffer *buf, uint32_t *row,

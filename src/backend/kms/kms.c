@@ -4123,9 +4123,8 @@ static void scan_flip(App *a, int back, uint64_t index)
 		scan_refuse(p, "the flip was refused");
 		return;
 	}
-	/* The pending flip was published with its index and whether it tears,
-	 * before the submit; a retry that turned async off updated the same
-	 * field under the same lock. */
+	/* The pending flip was published with its index and token before the
+	 * submit (above), so the completion has nothing left to learn here. */
 	p->scan_prev  = p->scan_front;
 	p->scan_front = back;
 	/* A frame reached the output: a refusal from here on is a new one. */
@@ -5527,8 +5526,11 @@ static void outputs_rescan(App *a)
  * controlling terminal, so this is a program started on the console's VT;
  * one started over ssh or by a service has none and changes nothing. A
  * VT left in graphics mode is a blank console, so the mode is the host's
- * close's to put back, which SIGINT, SIGTERM and SIGHUP reach as well, and
- * a crash's handler's (console_crash()). SIGKILL leaves it, as it leaves
+ * close's to put back -- which SIGINT, SIGTERM and SIGHUP reach where the
+ * caller asked for the library's handlers (FnlInitDesc::
+ * install_signal_handlers, off by default), and its own handler or none
+ * where not -- and a crash's handler's (console_crash()). SIGKILL, and a
+ * termination signal with nobody to take it, leave it, as SIGKILL leaves
  * Xorg's and weston's: only a process of its own could watch for that.
  * DESIGN *The console stops drawing*. */
 
@@ -5544,6 +5546,10 @@ static volatile sig_atomic_t crash_vt = -1;
  * ours is still the one installed. */
 static const int CRASH_SIGS[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
 static struct sigaction crash_prev[sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]];
+
+/* The default disposition, static and so zeroed: SIG_DFL is 0 and an empty
+ * mask no bits on both systems. */
+static const struct sigaction crash_dfl;
 
 /* The crash handler compiled for the processor's first level, whatever the
  * tree's -march: a SIGILL is often a binary built for more than the CPU it
@@ -5576,16 +5582,21 @@ CRASH_BASELINE static void console_crash(int sig, siginfo_t *info, void *ctx)
 		if (CRASH_SIGS[i] != sig)
 			continue;
 		const struct sigaction *prev = &crash_prev[i];
-		(void)sigaction(sig, prev, NULL);
-		if (prev->sa_flags & SA_SIGINFO) {
-			if (prev->sa_sigaction)
-				prev->sa_sigaction(sig, info, ctx);
-		} else if (prev->sa_handler != SIG_DFL &&
-				   prev->sa_handler != SIG_IGN) {
-			prev->sa_handler(sig);
-		} else {
+		/* A one-shot handler before ours is called as the kernel would
+		 * call it, its disposition already the default, so one that
+		 * raises the signal again ends the program rather than running
+		 * twice. sa_handler and sa_sigaction share their storage on
+		 * Linux and FreeBSD, so SIG_DFL and SIG_IGN read the same
+		 * either way and are never called. */
+		(void)sigaction(sig, (prev->sa_flags & SA_RESETHAND) ? &crash_dfl
+															 : prev,
+						NULL);
+		if (prev->sa_handler == SIG_DFL || prev->sa_handler == SIG_IGN)
 			(void)raise(sig);
-		}
+		else if (prev->sa_flags & SA_SIGINFO)
+			prev->sa_sigaction(sig, info, ctx);
+		else
+			prev->sa_handler(sig);
 		return;
 	}
 }
@@ -5594,17 +5605,22 @@ static void crash_handlers_install(void)
 {
 	struct sigaction sa = { 0 };
 	sa.sa_sigaction     = console_crash;
-	sa.sa_flags         = SA_SIGINFO;
-	/* A stack overflowed is a SIGSEGV with no stack to run on, so this
-	 * runs on the alternate one where a sanitizer or the caller set one.
-	 * SA_ONSTACK is XSI's, which app.h's POSIX leaves out of glibc's
-	 * headers: there an overflow ends as it would with no handler. */
-#if defined(SA_ONSTACK)
-	sa.sa_flags |= SA_ONSTACK;
-#endif
 	sigemptyset(&sa.sa_mask);
-	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++)
-		(void)sigaction(CRASH_SIGS[i], &sa, &crash_prev[i]);
+	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++) {
+		if (sigaction(CRASH_SIGS[i], NULL, &crash_prev[i]) != 0)
+			continue;
+		/* A stack overflowed is a SIGSEGV with no stack to run on, so
+		 * ours runs where the handler before it ran: on the alternate
+		 * stack a sanitizer or the caller set, by that handler's own
+		 * flags. SA_ONSTACK is XSI's, which app.h's POSIX leaves out of
+		 * glibc's headers, so it is carried over rather than named, and
+		 * only the two that would change how ours runs are left out.
+		 * With no handler before, an overflow ends as it would without
+		 * ours. */
+		sa.sa_flags = SA_SIGINFO |
+					  (crash_prev[i].sa_flags & ~(SA_RESETHAND | SA_NODEFER));
+		(void)sigaction(CRASH_SIGS[i], &sa, NULL);
+	}
 }
 
 /* Each disposition put back where ours is still the one installed: a

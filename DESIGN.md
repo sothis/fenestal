@@ -10932,10 +10932,11 @@ tracepoints showed every cursor commit run the whole atomic check
 1,001 cursor commits of the second left the check at its async return.
 With a move a report on the pump, the cursor fell far behind the mouse and
 the keys behind it. The pump posts the newest place and goes on; the
-thread sends the newest it holds, a move a report where the driver keeps up
-and one each time a move comes back where it does not. Where the legacy
-MOVE is refused, the copy path's moves are the pump's own, NONBLOCK, as
-before.
+thread sends the newest it holds, no sooner than 2 ms after the last
+(`CURSOR_MOVE_GAP_S`, *A move a report* below), so one a gap where the
+driver keeps up and one each time a move comes back where it does not.
+Where the legacy MOVE is refused, the copy path's moves are the pump's own,
+NONBLOCK, as before.
 
 **A move a report.** A mouse at 1 kHz, a uinput device moving the pointer
 over the window (2026-12-04, release), keeps schenker's pump at 6.75% of a
@@ -11744,32 +11745,46 @@ window does not take. The kernel lets a process set the mode of its
 controlling terminal alone, so this is a program started on the console; one
 started over ssh or by a service has no VT and changes nothing, nor does one
 whose VT is in graphics mode already, which is another program's to put back.
-SIGINT, SIGTERM and SIGHUP end in the close, and a crash -- SIGSEGV,
-SIGBUS, SIGABRT, SIGILL, SIGFPE -- in a handler that puts text mode back and
-hands the signal on (`console_crash()`): to the handler before it, with the
-kernel's context, so a sanitizer still reports, or else to the disposition
-before, raised anew so the process still dies of it (on black, from VT 8:
-exit 139 and 134, the VT in text mode after each; on fpbox from ttyv9,
-FreeBSD 15.1, signals 11, 6 and 4, likewise). It is raised whether a fault
-or a process sent it: `si_code` does not tell them apart portably --
-`SI_USER` is 0 on Linux and 0x10001 on FreeBSD -- and a handler that
-returned into what it took for a fault let fpbox's program run on through
-a `kill -SEGV`. Blocked while the handler runs, the raised signal is
-delivered as it returns, before a faulting instruction runs again. The handler is compiled for x86-64's
-first level whatever the tree's `-march` (`CRASH_BASELINE`), and copies no
-struct: a SIGILL is most often a binary built for more than the CPU it runs
-on, and at `FNL_ARCH=x86-64-v3` gcc 16 copied the saved `struct sigaction`
-with AVX, which on a v2 CPU faults again inside the handler, and the kernel
-ends a fault on a blocked signal with the default action, the console still
-blank. A `ud2` on a thread of its own -- the kernel's `ILL_ILLOPN`, as an
-AVX2 instruction on a v2 CPU gives -- ended in exit 132, the VT in text mode. SIGKILL leaves the console blank, as
-it leaves Xorg's and weston's; only a process of its own watching the
-program's could put it back, which is what weston-launch and seatd are for a
-compositor, and a library starts none. Turning off the other outputs
-was the rejected alternative: it reaches a program from ssh as well, and
-blacks out a monitor the window was not asked onto. The harness's KMS round,
-whose program is started over ssh, turns the blink off as root for the round
-and puts it back after (`bare_console_blink()`).
+SIGINT, SIGTERM and SIGHUP end in the close where the program asked for the
+library's handlers (`FnlInitDesc::install_signal_handlers`, as the testbed
+does; off by default, and the host's own handler's to close otherwise -- with
+none, the VT stays blank, as after SIGKILL), and a crash -- SIGSEGV, SIGBUS,
+SIGABRT, SIGILL, SIGFPE -- in a handler that puts text mode back and hands the
+signal on (`console_crash()`): to the handler before it, with the kernel's
+context, so a sanitizer still reports, or else to the disposition before,
+raised anew so the process still dies of it (on black, from VT 8: exit 139 and
+134, the VT in text mode after each; on fpbox from ttyv9, FreeBSD 15.1,
+signals 11, 6 and 4, likewise). It is raised whether a fault or a process sent
+it: `si_code` does not tell them apart portably -- `SI_USER` is 0 on Linux and
+0x10001 on FreeBSD -- and a handler that returned into what it took for a
+fault let fpbox's program run on through a `kill -SEGV`. Blocked while the
+handler runs, the raised signal is delivered as it returns, before a faulting
+instruction runs again. The handler takes the flags of the one before it but
+`SA_RESETHAND` and `SA_NODEFER`, so a stack overflow reaches it on the
+alternate stack a sanitizer or the caller set (`SA_ONSTACK` is XSI's, hidden
+from glibc's POSIX headers, so carried over rather than named), and a one-shot
+handler before it is called with the default already back, as the kernel would
+call it. The handler is compiled for x86-64's first level whatever the tree's
+`-march` (`CRASH_BASELINE`), and copies no struct: a SIGILL is most often a
+binary built for more than the CPU it runs on, and at `FNL_ARCH=x86-64-v3` gcc
+16 copied the saved `struct sigaction` with AVX, which on a v2 CPU faults
+again inside the handler, and the kernel ends a fault on a blocked signal with
+the default action, the console still blank. A `ud2` on a thread of its own --
+the kernel's `ILL_ILLOPN`, as an AVX2 instruction on a v2 CPU gives -- ended
+in exit 132, the VT in text mode. SIGKILL leaves the console blank, as it
+leaves Xorg's and weston's; only a process of its own watching the program's
+could put it back, which is what weston-launch and seatd are for a compositor,
+and a library starts none. On Linux a VT in graphics mode under the kernel's
+automatic switching (`VT_AUTO`) is one the kernel will not switch away from
+(`change_console()`), so while the program runs a `chvt` or a display manager
+started from another session waits for its close; its own keys cannot ask, the
+keyboards being grabbed. Xorg and weston take `VT_PROCESS` and give the VT up
+on request; this backend holds the card for the window's life and takes
+nothing of the kind. Turning off the other outputs was the rejected
+alternative: it reaches a program from ssh as well, and blacks out a monitor
+the window was not asked onto. The harness's KMS round, whose program is
+started over ssh, turns the blink off as root for the round and puts it back
+after (`bare_console_blink()`).
 
 **The live key on the same machine.** The thinkpad booted from
 the generic live key, since retired for the hosts' own sticks -- Arch,
@@ -13309,7 +13324,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | no `wp_viewporter` | `FNL_FAULT=no-viewporter` | integer `set_buffer_scale`; `--scale=1.25` rounds **up** to 2.00 |
 | no unaccelerated relative motion (Wayland) | `FNL_FAULT=wl-accelerated-relative`, a Debug tree on Wayland, the pointer captured | `relative motion: the compositor gives no unaccelerated delta; accelerated instead`, once; the reticle moved by the desktop's curve. Run 2026-11-03: `wayland-vulkan` on the `gc` tree, the line once and the round's 75 checks otherwise clean |
 | the first backend finds no window server | `FNL_FAULT=backend-no-display@1` on a desktop with `WAYLAND_DISPLAY` and `DISPLAY` both set, `FNL_BACKEND` unset | `Wayland refused (FNL_FAULT)`, then `backend: X11; passed over Wayland: Wayland refused (FNL_FAULT)` and an X11 window |
-| the first renderer will not draw here (a build of several) | `FNL_FAULT=renderer-refused@1` in a Debug `win64` tree, `FNL_RENDERER` unset | `renderer: Vulkan; passed over Direct3D 12: Direct3D 12 refused (FNL_FAULT)`, on the same window |
+| the first renderer will not draw here (a build of several) | `FNL_FAULT=renderer-refused@1` in a Debug `win64-gcc` or `win64-clang` tree, `FNL_RENDERER` unset | `renderer: Vulkan; passed over Direct3D 12: Direct3D 12 refused (FNL_FAULT)`, on the same window |
 | a move to another kernel driver is refused | `FNL_FAULT=gpu-driver-refused` in a Debug tree with `FNL_GPU_DRIVER=switch`, then the GPU box onto `<GPU>, on <driver>` | drawn across first where it can be (`GPU driver: drawn on … while … moves to …`), then `GPU driver: … stays on … (FNL_FAULT)`, `Vulkan would not draw here (the GPU did not move); back to …`, and the window drawn again on the GPU it had; nothing run as root. Run on schenker, KMS, with `tools/probe/drivermove.c` in place of the box |
 | a move to another kernel driver lands on another GPU | `FNL_FAULT=gpu-driver-missed`, the same | `Vulkan would not draw here (drawn on …, not on the GPU moved); back to …`, then `GPU driver: … back to …`, the GPU on the driver it left and the window drawn again where it was. Run on schenker, KMS, as above |
 | a move to another kernel driver is not drawn across | `FNL_FAULT=gpu-driver-uncrossed`, the same | `GPU driver: not drawn across the move (FNL_FAULT)`, `GPU driver: the frames pause for this move and every later one`, and the move made as before, the window drawn on the GPU moved; the next move paused without asking. Run on schenker, KMS, gc tree, a move each way: 1.40 and 0.77 s without a frame |
@@ -13346,14 +13361,14 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | no buffer for the caller's cursor image (Wayland) | `FNL_FAULT=wl-no-cursor-image`, a Debug tree on Wayland, the testbed's `--cursor-image` | `cursor image: no buffer for it; the shape instead`, and the shape over the content |
 | no RENDER cursor for the caller's cursor image (X11) | `FNL_FAULT=x11-no-cursor-image`, a Debug tree, `FNL_BACKEND=x11`, the testbed's `--cursor-image` | `X11: no RENDER cursor; a cursor image is shown as the shape`, once |
 | no cursor-plane buffer for the caller's cursor image (KMS) | `FNL_FAULT=kms-no-cursor-image`, a Debug tree, `FNL_BACKEND=kms`, the testbed's `--cursor-image` | `KMS: no buffer for the cursor image (…); the shape instead`, once an image, and the glyph over the content. Not run |
-| no cursor made from the caller's cursor image (Win32) | `FNL_FAULT=win32-no-cursor-image`, a Debug `win64` tree, the testbed's `--cursor-image` | `Win32: no cursor made from the cursor image (error …); the shape instead`, once an image. Not run |
+| no cursor made from the caller's cursor image (Win32) | `FNL_FAULT=win32-no-cursor-image`, a Debug `win64-gcc` or `win64-clang` tree, the testbed's `--cursor-image` | `Win32: no cursor made from the cursor image (error …); the shape instead`, once an image. Not run |
 | no `NSCursor` made from the caller's cursor image (Cocoa) | `FNL_FAULT=cocoa-no-cursor-image`, the `macos gc` tree, the testbed's `--cursor-image` | `Cocoa: no cursor made from the cursor image; the shape instead`, once an image. Not run |
 | the renderer says the window is not shown | `FNL_FAULT=occluded`, any Debug tree, under `fenestal-dev pace 0 6 --settle 1 --draw --no-vsync` | after the first frame nothing is drawn and the loop parks in `FRAME_WAIT_S` turns: 0.08 s of CPU in 7 s against 7.3 without, on this desktop's X11. Run |
-| Direct3D 12 failed on a window with its swapchain on it | `FNL_FAULT=d3d12-after-swapchain@1`, a Debug `win64` tree, no renderer named and Direct3D 12 first | `renderer: Vulkan; passed over Direct3D 12: FNL_FAULT: after the swapchain`, and Vulkan's frames on the same window. Seen on aspire's HD 530 and GTX 960M (2026-10-31, `FNL_GPU_RANK=off`); a later move to the 960M's Direct3D 12 lands on that window too, and back to Vulkan, no sample black |
+| Direct3D 12 failed on a window with its swapchain on it | `FNL_FAULT=d3d12-after-swapchain@1`, a Debug `win64-gcc` or `win64-clang` tree, no renderer named and Direct3D 12 first | `renderer: Vulkan; passed over Direct3D 12: FNL_FAULT: after the swapchain`, and Vulkan's frames on the same window. Seen on aspire's HD 530 and GTX 960M (2026-10-31, `FNL_GPU_RANK=off`); a later move to the 960M's Direct3D 12 lands on that window too, and back to Vulkan, no sample black |
 | Metal failed on a window with its layer given the device | `FNL_FAULT=metal-after-layer@1`, the `macos gc` tree, no renderer named | `renderer: Vulkan; passed over Metal: FNL_FAULT: after the layer`, MoltenVK drawing the same NSWindow (schenker, 2026-11-01) |
 | a frame's Metal command buffer failed, the GPU still there | `FNL_FAULT=metal-cb-failed%120`, the `macos gc` tree, `FNL_RENDERER=metal` | `a frame's command buffer failed: FNL_FAULT`, once in the run, and every frame drawn as before: no loss, no rebuild. Run 2026-12-03 on schenker's HD 630 under macOS 26.7.1: the line once in twenty firings, about 130 frames a second through them, nothing lost or rebuilt. Most buffers are let go by `mt_gpu_time_poll()`, not `wait_slot()`, so both ask `mt_cb_lost()`: asked by the second alone, the site was never reached |
-| input stamped by the tick alone on Windows (Win32) | `FNL_FAULT=win32-no-raw-thread`, a Debug `win64` tree on Windows, with `--frame-times` | `no raw input thread (FNL_FAULT); input latency is read in the tick's steps`, once; no `raw input:` tally at close, a key's `input` figure 0 or about 16 ms over one, and a capture registered on the window as before. Run 2026-11-03: `win64-vulkan-vm` on win10 and win11, `gc`, the line once and 91 checks otherwise clean each |
-| no input method composition reported (Win32) | `FNL_FAULT=win32-no-imm32`, a Debug `win64` tree, a dead key typed | `no input method composition (FNL_FAULT): the system shows it in a window of its own`, once, and no `FNL_EVENT_COMPOSE`; the letter after it typed accented as before |
+| input stamped by the tick alone on Windows (Win32) | `FNL_FAULT=win32-no-raw-thread`, a Debug `win64-gcc` or `win64-clang` tree on Windows, with `--frame-times` | `no raw input thread (FNL_FAULT); input latency is read in the tick's steps`, once; no `raw input:` tally at close, a key's `input` figure 0 or about 16 ms over one, and a capture registered on the window as before. Run 2026-11-03: `win64-vulkan-vm` on win10 and win11, `gc`, the line once and 91 checks otherwise clean each |
+| no input method composition reported (Win32) | `FNL_FAULT=win32-no-imm32`, a Debug `win64-gcc` or `win64-clang` tree, a dead key typed | `no input method composition (FNL_FAULT): the system shows it in a window of its own`, once, and no `FNL_EVENT_COMPOSE`; the letter after it typed accented as before |
 | any one of the out-of-memory unwinds | `LD_PRELOAD` a `malloc` that fails the *n*th allocation whose caller `dladdr` places inside `libfenestal`, and sweep *n* | a clean `FNL_ERR_OUT_OF_MEMORY` out of `fnl_init()`, or one of the documented tolerances — `vk_find_present_queue()`, at each of its four call sites, and the pipeline cache's read-back and write-out. Never a crash, and nothing left behind across repeated lifetimes |
 
 Five parsers are worth fuzzing rather than reading, each load-bearing on
