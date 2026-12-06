@@ -11774,28 +11774,43 @@ The handler takes the flags of the one before it but `SA_RESETHAND` and
 `SA_NODEFER`, so a stack overflow reaches it on the alternate stack a
 sanitizer or the caller set (`SA_ONSTACK` is XSI's, hidden from glibc's POSIX
 headers, so carried over rather than named), and a one-shot handler before it
-is called with the default already back, as the kernel would call it. The
-handler is compiled for x86-64's first level whatever the tree's `-march`
-(`CRASH_BASELINE`), and copies no struct: a SIGILL is most often a binary
-built for more than the CPU it runs on, and at `FNL_ARCH=x86-64-v3` gcc 16
-copied the saved `struct sigaction` with AVX, which on a v2 CPU faults again
-inside the handler, and the kernel ends a fault on a blocked signal with the
-default action, the console still blank. A `ud2` on a thread of its own -- the
-kernel's `ILL_ILLOPN`, as an AVX2 instruction on a v2 CPU gives -- ended in
-exit 132, the VT in text mode. SIGKILL leaves the console blank, as it leaves
-Xorg's and weston's; only a process of its own watching the program's could
-put it back, which is what weston-launch and seatd are for a compositor, and a
-library starts none. On Linux a VT in graphics mode under the kernel's
-automatic switching (`VT_AUTO`) is one the kernel will not switch away from
-(`change_console()`), so while the program runs a `chvt` or a display manager
-started from another session waits for its close; its own keys cannot ask, the
-keyboards being grabbed. Xorg and weston take `VT_PROCESS` and give the VT up
-on request; this backend holds the card for the window's life and takes
-nothing of the kind. Turning off the other outputs was the rejected
-alternative: it reaches a program from ssh as well, and blacks out a monitor
-the window was not asked onto. The harness's KMS round, whose program is
-started over ssh, turns the blink off as root for the round and puts it back
-after (`bare_console_blink()`).
+is called with the default already back, as the kernel would call it. A
+handler before it that returns has either handed the signal on -- put another
+disposition in its place, the default most often, for the fault to meet again
+-- or taken it, as a JIT's guard page or a garbage collector's write barrier
+does, and the program runs on: its own disposition still there as it returns.
+Then ours goes back in and the console back to graphics mode, where text mode
+had stayed, drawing over a running program, with the handler gone for the next
+crash. Text mode still goes first, since a handler may never return -- a
+sanitizer's report ends in `_exit()`, as many a program's own does -- but not
+once the handler has taken that signal: a runtime that faults by design would
+switch the mode twice a fault, and its fatal faults end by `abort()`, whose
+SIGABRT is ours, or by handing on, which the handler sees as it returns and
+puts text mode back then. Checked with the handlers cut out of the backend, a
+pipe for the VT: a thousand faults a handler took switched the mode to text
+and back once, and a NULL write after three of them, handed on, ended in
+signal 11 with text mode asked for; a handler that called `_exit(3)` exited 3
+after text mode. The handler is compiled for x86-64's first level whatever the
+tree's `-march` (`CRASH_BASELINE`), and copies no struct: a SIGILL is most
+often a binary built for more than the CPU it runs on, and at
+`FNL_ARCH=x86-64-v3` gcc 16 copied the saved `struct sigaction` with AVX,
+which on a v2 CPU faults again inside the handler, and the kernel ends a fault
+on a blocked signal with the default action, the console still blank. A `ud2`
+on a thread of its own -- the kernel's `ILL_ILLOPN`, as an AVX2 instruction on
+a v2 CPU gives -- ended in exit 132, the VT in text mode. SIGKILL leaves the
+console blank, as it leaves Xorg's and weston's; only a process of its own
+watching the program's could put it back, which is what weston-launch and
+seatd are for a compositor, and a library starts none. On Linux a VT in
+graphics mode under the kernel's automatic switching (`VT_AUTO`) is one the
+kernel will not switch away from (`change_console()`), so while the program
+runs a `chvt` or a display manager started from another session waits for its
+close; its own keys cannot ask, the keyboards being grabbed. Xorg and weston
+take `VT_PROCESS` and give the VT up on request; this backend holds the card
+for the window's life and takes nothing of the kind. Turning off the other
+outputs was the rejected alternative: it reaches a program from ssh as well,
+and blacks out a monitor the window was not asked onto. The harness's KMS
+round, whose program is started over ssh, turns the blink off as root for the
+round and puts it back after (`bare_console_blink()`).
 
 **The live key on the same machine.** The thinkpad booted from
 the generic live key, since retired for the hosts' own sticks -- Arch,

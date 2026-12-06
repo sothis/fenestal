@@ -44,9 +44,11 @@ promised: from 1.0, only additions within a major release.
   there before, on its alternate stack where it had one; SIGINT, SIGTERM
   and SIGHUP do through `install_signal_handlers` or the program's own
   close, and a signal that ends the process by its default action, the
-  program having no handler for it, puts it back before it does. SIGKILL
-  leaves the console blank. While it holds the VT, a switch away from it
-  waits for the close.
+  program having no handler for it, puts it back before it does. A fault
+  the program's own handler recovers from, as a JIT's or a garbage
+  collector's does, leaves the VT in graphics mode, and the crash handler
+  in place. SIGKILL leaves the console blank. While it holds the VT, a
+  switch away from it waits for the close.
 - **KMS's cursor costs the same whatever the mouse's rate.** Its moves are
   sent at least 2 ms apart, the newest place each time: at a 4 kHz mouse
   the moving thread takes 4.7% of a core where it took 29.3, and at 1 kHz

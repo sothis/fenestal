@@ -5562,7 +5562,16 @@ static const int CRASH_SIGS[] = {
 	SIGTRAP, SIGSYS,  SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF,
 };
 #define CRASH_FAULTS 5
-static struct sigaction crash_prev[sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]];
+#define CRASH_N (sizeof CRASH_SIGS / sizeof CRASH_SIGS[0])
+static struct sigaction crash_prev[CRASH_N];
+/* Ours as installed for each, to put back after a handler before it took a
+ * fault and returned (console_crash()). */
+static struct sigaction crash_ours[CRASH_N];
+/* Whether the handler before ours has returned from this signal with its
+ * disposition kept: a fault it recovers from, as a JIT's or a garbage
+ * collector's handler does, and so a handler called before the console is
+ * touched from then on. Set by the handler, cleared at the install. */
+static volatile sig_atomic_t crash_recovers[CRASH_N];
 
 /* The default disposition, static and so zeroed: SIG_DFL is 0 and an empty
  * mask no bits on both systems. */
@@ -5580,6 +5589,15 @@ static const struct sigaction crash_dfl;
 #define CRASH_BASELINE
 #endif
 
+/* The console's mode, from a handler: the VT's descriptor read once, and
+ * nothing done in a process that did not set it. */
+CRASH_BASELINE static void crash_mode(int mode)
+{
+	const int vt = crash_vt;
+	if (vt >= 0 && getpid() == crash_pid)
+		(void)ioctl(vt, KDSETMODE, mode);
+}
+
 /* Text mode, then the signal handed on as though this were never in the
  * way: to the handler before ours, called with what the kernel gave -- a
  * sanitizer's report reads the faulting context from it -- or else to the
@@ -5589,32 +5607,59 @@ static const struct sigaction crash_dfl;
  * since si_code does not tell them apart portably -- SI_USER is 0 on Linux
  * and 0x10001 on FreeBSD, where a test for a code at most 0 returned into
  * a kill(1)'s SIGSEGV and the program ran on. A termination signal's
- * disposition before was the default, so it takes the same path. Every
- * call here is a system call, safe in a handler. */
+ * disposition before was the default, so it takes the same path.
+ *
+ * A handler before ours that returns has either handed the signal on --
+ * put another disposition in its place, the default most often, for the
+ * fault to meet again -- or taken it: a JIT's guard page, a collector's
+ * write barrier, after which the program runs on. Taken is its own
+ * disposition still there as it returns, and then ours goes back in and
+ * the console back to graphics mode, where text mode left it drawing over
+ * a running program and the next crash with no handler of ours. Text mode
+ * goes first all the same, as a handler may never return -- a sanitizer's
+ * report ends in _exit(), as does many a program's own -- but not once
+ * the handler has taken this signal: a runtime that faults by design
+ * would switch the mode twice a fault, and its fatal faults end by
+ * abort(), whose SIGABRT is ours, or by handing on, which this sees.
+ * Every call here is a system call, safe in a handler. */
 CRASH_BASELINE static void console_crash(int sig, siginfo_t *info, void *ctx)
 {
-	const int vt = crash_vt;
-	if (vt >= 0 && getpid() == crash_pid)
-		(void)ioctl(vt, KDSETMODE, KD_TEXT);
-	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++) {
+	for (size_t i = 0; i < CRASH_N; i++) {
 		if (CRASH_SIGS[i] != sig)
 			continue;
 		const struct sigaction *prev = &crash_prev[i];
+		const bool handler =
+			prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN;
+		const bool first = !crash_recovers[i];
+		if (!handler || first)
+			crash_mode(KD_TEXT);
 		/* A one-shot handler before ours is called as the kernel would
 		 * call it, its disposition already the default, so one that
 		 * raises the signal again ends the program rather than running
 		 * twice. sa_handler and sa_sigaction share their storage on
 		 * Linux and FreeBSD, so SIG_DFL and SIG_IGN read the same
 		 * either way and are never called. */
-		(void)sigaction(sig, (prev->sa_flags & SA_RESETHAND) ? &crash_dfl
-															 : prev,
-						NULL);
-		if (prev->sa_handler == SIG_DFL || prev->sa_handler == SIG_IGN)
+		const bool once = (prev->sa_flags & SA_RESETHAND) != 0;
+		(void)sigaction(sig, once ? &crash_dfl : prev, NULL);
+		if (!handler) {
 			(void)raise(sig);
-		else if (prev->sa_flags & SA_SIGINFO)
+			return;
+		}
+		if (prev->sa_flags & SA_SIGINFO)
 			prev->sa_sigaction(sig, info, ctx);
 		else
 			prev->sa_handler(sig);
+		/* Returned. Read, not copied: a local the kernel fills. */
+		struct sigaction now;
+		if (!once && sigaction(sig, NULL, &now) == 0 &&
+			now.sa_handler == prev->sa_handler) {
+			crash_recovers[i] = 1;
+			(void)sigaction(sig, &crash_ours[i], NULL);
+			if (first)
+				crash_mode(KD_GRAPHICS);
+		} else if (!first) {
+			crash_mode(KD_TEXT);
+		}
 		return;
 	}
 }
@@ -5624,7 +5669,8 @@ static void crash_handlers_install(void)
 	struct sigaction sa = { 0 };
 	sa.sa_sigaction     = console_crash;
 	sigemptyset(&sa.sa_mask);
-	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++) {
+	for (size_t i = 0; i < CRASH_N; i++) {
+		crash_recovers[i] = 0;
 		if (sigaction(CRASH_SIGS[i], NULL, &crash_prev[i]) != 0)
 			continue;
 		if (i >= CRASH_FAULTS && ((crash_prev[i].sa_flags & SA_SIGINFO) ||
@@ -5640,6 +5686,7 @@ static void crash_handlers_install(void)
 		 * ours. */
 		sa.sa_flags = SA_SIGINFO |
 					  (crash_prev[i].sa_flags & ~(SA_RESETHAND | SA_NODEFER));
+		crash_ours[i] = sa;
 		(void)sigaction(CRASH_SIGS[i], &sa, NULL);
 	}
 }
@@ -5648,7 +5695,7 @@ static void crash_handlers_install(void)
  * handler the caller set after ours is the caller's, and stays. */
 static void crash_handlers_remove(void)
 {
-	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++) {
+	for (size_t i = 0; i < CRASH_N; i++) {
 		struct sigaction cur;
 		if (sigaction(CRASH_SIGS[i], NULL, &cur) == 0 &&
 			(cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == console_crash)
