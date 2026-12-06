@@ -130,6 +130,9 @@ typedef struct Env {
 	double gain;      /* portal points per window point */
 	bool   slow;
 	bool   remote;
+	/* The console's blink was put out for a KMS round (bare_start()) and
+	 * is owed back, however the start ended. */
+	bool   blink_owed;
 	char   bridge[2300]; /* the command round reaches the port through */
 	bool   bridge_set;
 	bool   freebsd; /* the machine's system, where it is a bare one's */

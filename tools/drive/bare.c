@@ -1677,19 +1677,21 @@ bool bare_console_blink(const char *name, bool quiet)
 	snprintf(saved, sizeof saved, "%s/%s", there, BLINK_SAVED);
 	shq(q, sizeof q, saved);
 	/* Saved once, so a second round's quiet does not save its own 0 over
-	 * what the machine had; given back only from what was saved. */
+	 * what the machine had; given back only from what was saved, so the
+	 * blink goes out only once the save is made. */
 	char script[1200];
 	if (quiet)
 		snprintf(script, sizeof script,
 				 "f=/sys/class/graphics/fbcon/cursor_blink; s=%s; "
-				 "[ -w $f ] || exit 0; [ -e $s ] || cat $f > $s; "
-				 "echo 0 > $f",
+				 "[ -w \"$f\" ] || exit 0; "
+				 "{ [ -e \"$s\" ] || cat \"$f\" > \"$s\"; } && "
+				 "echo 0 > \"$f\"",
 				 q);
 	else
 		snprintf(script, sizeof script,
 				 "f=/sys/class/graphics/fbcon/cursor_blink; s=%s; "
-				 "v=$(cat $s 2>/dev/null); rm -f $s; "
-				 "case $v in 0|1) echo $v > $f ;; esac; true",
+				 "v=$(cat \"$s\" 2>/dev/null); rm -f \"$s\"; "
+				 "case $v in 0|1) echo \"$v\" > \"$f\" ;; esac; true",
 				 q);
 	Str  o  = { 0 };
 	int  r  = -1;
@@ -2737,6 +2739,14 @@ static const char *win64_tree(const char *root, const char *variant)
 	const char *named = getenv("FNL_DRIVE_WIN64");
 	if (named && (!strcmp(named, "win64-clang") || !strcmp(named, "win64-gcc")))
 		return named;
+	/* Any other word -- a typo, or win64-msvc, whose tree this does not
+	 * choose -- is said once rather than passed over unseen. */
+	static bool told;
+	if (named && named[0] && !told) {
+		told = true;
+		printf("  FNL_DRIVE_WIN64=%s is neither win64-clang nor win64-gcc; "
+			   "the tree is chosen as if unset\n", named);
+	}
 	static const char *const TREES[] = { "win64-clang", "win64-gcc" };
 	for (size_t i = 0; i < sizeof TREES / sizeof TREES[0]; i++) {
 		char        p[1400];

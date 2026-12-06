@@ -57,8 +57,10 @@ void dbuf_put(DBuf *b, const void *p, size_t n)
 		while (cap < b->n + n + 1)
 			cap *= 2;
 		char *q = realloc(b->p, cap);
-		if (!q)
+		if (!q) {
+			b->lost = true;
 			return;
+		}
 		b->p   = q;
 		b->cap = cap;
 	}
@@ -71,6 +73,7 @@ void dbuf_free(DBuf *b)
 	free(b->p);
 	b->p = NULL;
 	b->n = b->cap = 0;
+	b->lost = false;
 }
 
 static void put_u32(DBuf *b, uint32_t v)
@@ -390,7 +393,8 @@ bool dbus_read_message(Dbus *b, DBuf *out, DMsg *m)
 	 * handset saying something that is not one of these calls. */
 	if (rest > 16u * 1024u * 1024u)
 		return false;
-	out->n = 0;
+	out->n    = 0;
+	out->lost = false;
 	dbuf_put(out, head, sizeof head);
 	char *tail = malloc(rest ? rest : 1);
 	if (!tail)
@@ -432,6 +436,9 @@ bool dbus_read_message(Dbus *b, DBuf *out, DMsg *m)
 	}
 	dbuf_put(out, tail, rest);
 	free(tail);
+	/* Read whole off the socket but not held: dropped, never parsed short. */
+	if (out->lost)
+		return false;
 
 	memset(m, 0, sizeof *m);
 	m->type   = head[1];
@@ -639,8 +646,8 @@ static bool header_write(DBuf *out, unsigned char type, unsigned char flags,
 		put_signature_raw(out, sig);
 	}
 	/* dbuf_put() drops what it has no memory for, so the length's own four
-	 * bytes may never have been written. */
-	if (out->n < len_at + sizeof(uint32_t))
+	 * bytes, or any field after them, may never have been written. */
+	if (out->lost || out->n < len_at + sizeof(uint32_t))
 		return false;
 	/* The field array's length is the bytes from its first element to the
 	 * last field's value's end -- the padding up to the body's eight is not
@@ -667,12 +674,14 @@ static bool call_bytes(DBuf *h, unsigned char flags, uint32_t serial,
 	 * length is the body's own; the bus reads exactly the header, the pad to
 	 * the body, and the body -- nothing after it. */
 	align_to(h, 8);
+	if (body && body->lost)
+		return false;
 	if (body && body->n) {
 		const uint32_t len = (uint32_t)body->n;
 		memcpy(h->p + 4, &len, sizeof len);
 		dbuf_put(h, body->p, body->n);
 	}
-	return true;
+	return !h->lost;
 }
 
 bool dbus_call_with(Dbus *b, const char *dest, const char *path,

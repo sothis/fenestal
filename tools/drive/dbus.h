@@ -22,6 +22,9 @@
 typedef struct {
 	char  *p;
 	size_t n, cap;
+	/* A put found no memory and dropped its bytes: whatever was built
+	 * since is short, and is never sent. Cleared by dbuf_free(). */
+	bool   lost;
 } DBuf;
 
 /* One message, whole. Its strings point into `raw`, which D-Bus terminates
