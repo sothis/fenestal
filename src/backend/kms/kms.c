@@ -5532,9 +5532,12 @@ static void outputs_rescan(App *a)
  * Xorg's and weston's: only a process of its own could watch for that.
  * DESIGN *The console stops drawing*. */
 
-/* The VT's descriptor plus one, 0 for none: the crash handler's to read,
- * which can reach no App. One card a process, so one VT. */
-static FnlAtomicU32 crash_vt;
+/* The VT's descriptor, -1 for none: the crash handler's to read, which can
+ * reach no App. One card a process, so one VT. sig_atomic_t rather than an
+ * FnlAtomicU32, whose inline helper is compiled for the tree's -march
+ * (CRASH_BASELINE). Written before the handlers go in and after they come
+ * out, each a system call between it and any read. */
+static volatile sig_atomic_t crash_vt = -1;
 
 /* The signals a crash ends in, and what each was before ours: put back by
  * the handler before it hands the signal on, and by console_loud() where
@@ -5542,27 +5545,40 @@ static FnlAtomicU32 crash_vt;
 static const int CRASH_SIGS[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
 static struct sigaction crash_prev[sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]];
 
+/* The crash handler compiled for the processor's first level, whatever the
+ * tree's -march: a SIGILL is often a binary built for more than the CPU it
+ * runs on, and a handler with an instruction of that level in it faults
+ * again, which the kernel ends with the default action before the console
+ * is put back. At x86-64-v3 gcc 16 copied a struct sigaction with AVX
+ * (vmovdqu on ymm), so nothing here is copied either. */
+#if defined(__x86_64__) && defined(__GNUC__)
+#define CRASH_BASELINE __attribute__((target("arch=x86-64")))
+#else
+#define CRASH_BASELINE
+#endif
+
 /* Text mode, then the signal handed on as though this were never in the
  * way: to the handler before ours, called with what the kernel gave -- a
  * sanitizer's report reads the faulting context from it -- or else to the
  * disposition before, by returning into the fault again where the kernel
  * raised it and by raising it anew where a process sent it. Every call here
  * is a system call, safe in a handler. */
-static void console_crash(int sig, siginfo_t *info, void *ctx)
+CRASH_BASELINE static void console_crash(int sig, siginfo_t *info, void *ctx)
 {
-	const uint32_t vt = fnl_atomic_load_u32(&crash_vt);
-	if (vt != 0)
-		(void)ioctl((int)vt - 1, KDSETMODE, KD_TEXT);
+	const int vt = crash_vt;
+	if (vt >= 0)
+		(void)ioctl(vt, KDSETMODE, KD_TEXT);
 	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++) {
 		if (CRASH_SIGS[i] != sig)
 			continue;
-		const struct sigaction prev = crash_prev[i];
-		(void)sigaction(sig, &prev, NULL);
-		if (prev.sa_flags & SA_SIGINFO) {
-			if (prev.sa_sigaction)
-				prev.sa_sigaction(sig, info, ctx);
-		} else if (prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN) {
-			prev.sa_handler(sig);
+		const struct sigaction *prev = &crash_prev[i];
+		(void)sigaction(sig, prev, NULL);
+		if (prev->sa_flags & SA_SIGINFO) {
+			if (prev->sa_sigaction)
+				prev->sa_sigaction(sig, info, ctx);
+		} else if (prev->sa_handler != SIG_DFL &&
+				   prev->sa_handler != SIG_IGN) {
+			prev->sa_handler(sig);
 		} else if (!info || info->si_code <= 0) {
 			(void)raise(sig);
 		}
@@ -5612,11 +5628,11 @@ static void console_quiet(struct BackendHostState *hs)
 		close(fd);
 		return;
 	}
-	fnl_atomic_store_u32(&crash_vt, (uint32_t)fd + 1u);
+	crash_vt = fd;
 	crash_handlers_install();
 	if (ioctl(fd, KDSETMODE, KD_GRAPHICS) < 0) {
 		crash_handlers_remove();
-		fnl_atomic_store_u32(&crash_vt, 0);
+		crash_vt = -1;
 		close(fd);
 		return;
 	}
@@ -5636,7 +5652,7 @@ static void console_loud(struct BackendHostState *hs)
 	/* The handlers out and the descriptor forgotten before it is closed:
 	 * a crash after this has nothing to put back. */
 	crash_handlers_remove();
-	fnl_atomic_store_u32(&crash_vt, 0);
+	crash_vt = -1;
 	close(hs->vt_fd);
 	hs->vt_fd = -1;
 }

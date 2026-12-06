@@ -11715,7 +11715,14 @@ SIGBUS, SIGABRT, SIGILL, SIGFPE -- in a handler that puts text mode back and
 hands the signal on (`console_crash()`): to the handler before it, with the
 kernel's context, so a sanitizer still reports, or else to the disposition
 before, so the process still dies of it (on black, from VT 8: exit 139 and
-134, the VT in text mode after each). SIGKILL leaves the console blank, as
+134, the VT in text mode after each). The handler is compiled for x86-64's
+first level whatever the tree's `-march` (`CRASH_BASELINE`), and copies no
+struct: a SIGILL is most often a binary built for more than the CPU it runs
+on, and at `FNL_ARCH=x86-64-v3` gcc 16 copied the saved `struct sigaction`
+with AVX, which on a v2 CPU faults again inside the handler, and the kernel
+ends a fault on a blocked signal with the default action, the console still
+blank. A `ud2` on a thread of its own -- the kernel's `ILL_ILLOPN`, as an
+AVX2 instruction on a v2 CPU gives -- ended in exit 132, the VT in text mode. SIGKILL leaves the console blank, as
 it leaves Xorg's and weston's; only a process of its own watching the
 program's could put it back, which is what weston-launch and seatd are for a
 compositor, and a library starts none. Turning off the other outputs
