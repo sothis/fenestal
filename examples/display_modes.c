@@ -11,14 +11,15 @@
  * Up and Down step through the modes of the monitor the window is on; Tab
  * moves the window to the next monitor. A cycles what a mode of another
  * shape than the panel's does -- squeezed, left out, stretched -- and O
- * what a TV timing an HDMI monitor overscans does. The list is printed
+ * what a TV timing an HDMI monitor overscans does, and R whether only the
+ * panel's own refresh is offered. The list is printed
  * when it changes, which is what FNL_EVENT_OUTPUT, FNL_EVENT_OUTPUT_LIST
  * and FNL_EVENT_RESIZE say.
  *
  * Shows: fnl_mode_count fnl_mode_get fnl_mode_current fnl_request_mode
  *        fnl_output_count fnl_output_name_at fnl_request_output
  *        fnl_set_aspect fnl_aspect fnl_set_overscan fnl_overscan
- *        fnl_pixel_aspect
+ *        fnl_set_rates fnl_rates fnl_pixel_aspect
  */
 
 #include <fenestal/fenestal.h>
@@ -73,8 +74,9 @@ static void print_list(FnlApp *app)
 	fnl_mode_current(app, &now);
 	/* A pixel shown wider than tall, under FNL_ASPECT_STRETCH: a scene that
 	 * wants circles round divides its horizontal extent by this. */
-	printf("aspect %s, overscan %s, pixels %.3f wide\n",
+	printf("aspect %s, overscan %s, rates %s, pixels %.3f wide\n",
 		   ASPECT[fnl_aspect(app) % 3], OVERSCAN[fnl_overscan(app) % 3],
+		   fnl_rates(app) == FNL_RATES_NATIVE ? "native" : "all",
 		   (double)fnl_pixel_aspect(app));
 	printf("on %s, %d outputs:", fnl_output_name(app),
 		   fnl_output_count(app));
@@ -109,6 +111,10 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 		else if (ev.key.key == FNL_KEY_O)
 			fnl_set_overscan(app,
 							 (FnlOverscan)((fnl_overscan(app) + 1) % 3));
+		else if (ev.key.key == FNL_KEY_R)
+			fnl_set_rates(app, fnl_rates(app) == FNL_RATES_ALL
+								   ? FNL_RATES_NATIVE
+								   : FNL_RATES_ALL);
 	}
 }
 

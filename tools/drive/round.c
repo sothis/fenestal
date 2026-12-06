@@ -2908,8 +2908,18 @@ int main(int argc, char **argv)
 	snprintf(log_path, sizeof log_path, "%.500s\\fenestal-round-%s-%s.log",
 			 socket_dir(), backend, variant);
 #else
-	snprintf(log_path, sizeof log_path, "build/drive/round-%s-%s.log", backend,
-			 variant);
+	/* build/drive/ where it is started from the checkout, as the harness
+	 * does; beside the ports where it is not -- a copy run by hand on
+	 * another machine -- since a log that cannot be written leaves the
+	 * checks that read it nothing to read. */
+	struct stat drive;
+	if (stat("build/drive", &drive) == 0 && S_ISDIR(drive.st_mode))
+		snprintf(log_path, sizeof log_path, "build/drive/round-%s-%s.log",
+				 backend, variant);
+	else
+		snprintf(log_path, sizeof log_path,
+				 "%.500s/fenestal-round-%s-%s.log", socket_dir(), backend,
+				 variant);
 #endif
 	const double t_start = now_s();
 	const int rc = round_one(variant, backend, renderer, prog_argv, envp,

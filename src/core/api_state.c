@@ -582,10 +582,16 @@ int fnl_frame_samples(FnlApp *app, FnlFrameSample *out, int max, size_t stride,
 
 void app_frame_shown(App *a, uint64_t index, double mono, bool vblank)
 {
-	if (!fnl_atomic_load_bool(&a->stats_on))
-		return;
-	const FnlFrameShown s = { index, mono - a->started_at, vblank };
 	fnl_mutex_lock(&a->lock);
+	a->shown_total++;
+	if (a->shown_last > 0.0 && mono - a->shown_last > a->shown_gap_max)
+		a->shown_gap_max = mono - a->shown_last;
+	a->shown_last = mono;
+	if (!fnl_atomic_load_bool(&a->stats_on)) {
+		fnl_mutex_unlock(&a->lock);
+		return;
+	}
+	const FnlFrameShown s = { index, mono - a->started_at, vblank };
 	a->shown[a->shown_head] = s;
 	a->shown_head = (a->shown_head + 1) % FRAME_RING;
 	if (a->shown_n < FRAME_RING)
@@ -1196,6 +1202,21 @@ FnlOverscan fnl_overscan(const FnlApp *app)
 	const App *a = (const App *)app;
 	return a ? (FnlOverscan)fnl_atomic_load_u32(&a->overscan_fit)
 			 : FNL_OVERSCAN_PC_TIMING;
+}
+
+void fnl_set_rates(FnlApp *app, FnlRates which)
+{
+	App *a = (App *)app;
+	if (!a || !a->host->backend ||
+		(unsigned)which > (unsigned)FNL_RATES_NATIVE)
+		return;
+	fit_request(a, &a->rates_fit, (uint32_t)which);
+}
+
+FnlRates fnl_rates(const FnlApp *app)
+{
+	const App *a = (const App *)app;
+	return a ? (FnlRates)fnl_atomic_load_u32(&a->rates_fit) : FNL_RATES_ALL;
 }
 
 float fnl_pixel_aspect(const FnlApp *app)

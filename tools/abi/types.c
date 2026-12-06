@@ -348,6 +348,8 @@ FUNC(fnl_set_aspect, void, (FnlApp *app, FnlAspect how));
 FUNC(fnl_aspect, FnlAspect, (const FnlApp *app));
 FUNC(fnl_set_overscan, void, (FnlApp *app, FnlOverscan how));
 FUNC(fnl_overscan, FnlOverscan, (const FnlApp *app));
+FUNC(fnl_set_rates, void, (FnlApp *app, FnlRates which));
+FUNC(fnl_rates, FnlRates, (const FnlApp *app));
 FUNC(fnl_pixel_aspect, float, (const FnlApp *app));
 FUNC(fnl_scale120, int, (const FnlApp *app));
 FUNC(fnl_output_color, bool, (const FnlApp *app, FnlOutputColor *out));

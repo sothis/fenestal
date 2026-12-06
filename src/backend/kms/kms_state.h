@@ -66,6 +66,7 @@ enum {
 	KMS_PROP_EDID,       /* EDID: the blob output_edid_probe() reads */
 	KMS_PROP_COLORSPACE, /* Colorspace: BT.2020 RGB for a PQ frame */
 	KMS_PROP_MAX_BPC,    /* max bpc: 10 for a 10-bit pair */
+	KMS_PROP_VRR,        /* vrr_capable: a panel that follows the rate */
 	KMS_PROP_COUNT
 };
 
@@ -94,8 +95,9 @@ typedef struct {
 	 * (FnlAspect); `tv_timed`, the TV timings an HDMI sink that does not
 	 * say it underscans them overscans (FnlOverscan); and `pc_ok`, those of
 	 * them whose computer timing, in `pc`, is inside the range the EDID
-	 * declares. The preferred mode is in none of them. */
-	uint32_t     shape_off, tv_timed, pc_ok;
+	 * declares; and `rate_off`, those at a refresh not the panel's own
+	 * (FnlRates). The preferred mode is in none of them. */
+	uint32_t     shape_off, tv_timed, pc_ok, rate_off;
 	struct drm_mode_modeinfo pc[KMS_MAX_MODES];
 } KmsOutput;
 
@@ -392,11 +394,12 @@ struct BackendState {
 	int          disp_w, disp_h;    /* pixels */
 	unsigned int refresh_mhz;
 
-	/* [any] The window's FnlAspect and FnlOverscan as the pump last spent
-	 * them (kms_set_fit()): what the render thread sets a mode by, so it is
-	 * the pump's copy and not App's, which a caller may store between the
-	 * pump publishing a size and the render thread making the pair. */
-	FnlAtomicU32 aspect, overscan;
+	/* [any] The window's FnlAspect, FnlOverscan and FnlRates as the pump
+	 * last spent them (kms_set_fit()): what the render thread sets a mode
+	 * by, so it is the pump's copy and not App's, which a caller may store
+	 * between the pump publishing a size and the render thread making the
+	 * pair. */
+	FnlAtomicU32 aspect, overscan, rates;
 	/* [render writes] The modes, a bit each by output, whose squeeze or
 	 * whose computer timing the driver refused (scan_set_fit()): shown as
 	 * FNL_ASPECT_STRETCH and at the TV timing from then on. The squeeze's
@@ -583,6 +586,13 @@ struct BackendState {
 	 * links it, kms_window_close() unlinks it before the state is freed). */
 	struct BackendState *flip_next;
 	App                 *flip_app;
+	/* A pipe, non-blocking, polled beside the card in flip_wait() and
+	 * written by flip_complete() when another window's thread routes this
+	 * window's completion: that thread read the event off the card, so the
+	 * card no longer wakes this one, which slept to its deadline -- 100 ms
+	 * gaps, and half rates at vsync, with two windows on one card. -1 where
+	 * the pipe could not be made, and the card alone is polled. */
+	int                  flip_wake[2];
 	/* [render] Without vsync, a frame done well before the vblank is held in
 	 * the back buffer rather than flipped, so that the one flipped is the
 	 * newest that makes the vblank (scan_hold()). `scan_held` is the buffer
@@ -708,8 +718,8 @@ static inline bool kms_sel_fit_copy(const struct BackendState *p, int sel)
 }
 
 /* Whether the window's choices leave mode `m` of output `o` out of the list
- * (FNL_ASPECT_NATIVE, FNL_OVERSCAN_DROP); never the preferred mode, which
- * neither mask has. */
+ * (FNL_ASPECT_NATIVE, FNL_OVERSCAN_DROP, FNL_RATES_NATIVE); never the
+ * preferred mode, which no mask has. */
 static inline bool kms_mode_hidden(const struct BackendState *p, int o,
 								   int m)
 {
@@ -719,7 +729,9 @@ static inline bool kms_mode_hidden(const struct BackendState *p, int o,
 			((out->shape_off >> m) & 1u)) ||
 		   (fnl_atomic_load_u32(&p->overscan) ==
 				(uint32_t)FNL_OVERSCAN_DROP &&
-			((out->tv_timed >> m) & 1u));
+			((out->tv_timed >> m) & 1u)) ||
+		   (fnl_atomic_load_u32(&p->rates) == (uint32_t)FNL_RATES_NATIVE &&
+			((out->rate_off >> m) & 1u));
 }
 
 /* A selection's size in pixels and refresh in millihertz, its connector and

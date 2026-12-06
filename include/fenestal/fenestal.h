@@ -2550,14 +2550,20 @@ FNL_API void fnl_request_output(FnlApp *app, const char *name);   /* [any] */
  *   timings -- 1080p, 720p, 576p and 480p as television sets them --
  *   overscanned, a few percent larger than the panel, the edges cut off.
  *
+ * And a third habit changes its motion: a monitor whose panel runs at one
+ * rate converts a mode of another -- 75 Hz into its 60 -- dropping or
+ * repeating frames, or tearing mid-picture where its scaler switches
+ * frames as they come. Nothing a monitor sends says which it does.
+ *
  * FnlAspect chooses what the library does about the first, FnlOverscan about
- * the second. Both are KMS's alone: under a window server the window server
- * owns the modes, the calls do nothing and fnl_pixel_aspect() is 1. Both
- * are spent on the pump's next turn, as fnl_request_mode() is, and the
- * window takes the result as a resize where the size moved
- * (FNL_EVENT_RESIZE); FNL_KMS_ASPECT and FNL_KMS_OVERSCAN in the environment
- * ("squeeze", "native", "stretch"; "pc", "drop", "keep") choose them for a
- * program that makes neither call, read as the window is made.
+ * the second and FnlRates about the third. All three are KMS's alone: under
+ * a window server the window server owns the modes, the calls do nothing
+ * and fnl_pixel_aspect() is 1. They are spent on the pump's next turn, as
+ * fnl_request_mode() is, and the window takes the result as a resize where
+ * the size moved (FNL_EVENT_RESIZE); FNL_KMS_ASPECT, FNL_KMS_OVERSCAN and
+ * FNL_KMS_RATES in the environment ("squeeze", "native", "stretch"; "pc",
+ * "drop", "keep"; "all", "native") choose them for a program that makes no
+ * call, read as the window is made.
  * Since 1.2. */
 typedef enum {
 	/* The default. Where the mode's shape is not the panel's, the window
@@ -2595,6 +2601,18 @@ typedef enum {
 	FNL_OVERSCAN_KEEP = 2,
 } FnlOverscan;
 
+typedef enum {
+	/* The default. Offer every refresh the monitor lists: many panels run
+	 * at the rate they are sent, and a converted one is the user's choice
+	 * to make. */
+	FNL_RATES_ALL = 0,
+	/* Offer only the modes whose refresh is the panel's own, the preferred
+	 * one always: within 1% of the preferred mode's refresh, or on a monitor
+	 * whose connector says it can vary its refresh (vrr_capable) inside the
+	 * vertical range its EDID declares, where the panel follows the rate. */
+	FNL_RATES_NATIVE = 1,
+} FnlRates;
+
 /* Choose what a mode of another shape than the panel's does; see FnlAspect.
  * A value out of range does nothing. */
 FNL_API void fnl_set_aspect(FnlApp *app, FnlAspect how); /* [any] */
@@ -2606,6 +2624,11 @@ FNL_API FnlAspect fnl_aspect(const FnlApp *app); /* [any] */
 FNL_API void fnl_set_overscan(FnlApp *app, FnlOverscan how); /* [any] */
 /* The choice in force, as fnl_aspect() says its own. */
 FNL_API FnlOverscan fnl_overscan(const FnlApp *app); /* [any] */
+/* Choose which refreshes are offered; see FnlRates. A value out of range
+ * does nothing. */
+FNL_API void fnl_set_rates(FnlApp *app, FnlRates which); /* [any] */
+/* The choice in force, as fnl_aspect() says its own: else FNL_RATES_ALL. */
+FNL_API FnlRates fnl_rates(const FnlApp *app); /* [any] */
 /* How wide one of the window's pixels is shown, its height being 1: 1.0
  * where the panel shows the frame as drawn, 1.333 where a 1024x768 mode is
  * stretched over a 16:9 panel. A scene that wants circles round under

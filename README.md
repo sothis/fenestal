@@ -357,7 +357,7 @@ The library reads these in every program's environment.
 | `FNL_COST_PARTS=1` | in the frame-times log (the testbed's `--frame-times`), what the two cost figures are made of (`docs/comparable-frame-costs.md`) |
 | `FNL_GPU_RANK` | the GPU list ranked by measured frame rate (the testbed's `--gpu-rank`) |
 | `FNL_KMS_OUTPUT`, `FNL_KMS_LAYOUT`, `FNL_GPU_DRIVER` | KMS: the output, the keyboard layout, a move between kernel drivers (*On a bare display*) |
-| `FNL_KMS_ASPECT`, `FNL_KMS_OVERSCAN` | KMS: what a mode of another shape than the panel's does (`squeeze`, `native`, `stretch`) and what a TV timing an HDMI monitor overscans does (`pc`, `drop`, `keep`), for a program that does not call `fnl_set_aspect()` and `fnl_set_overscan()` (*On a bare display*) |
+| `FNL_KMS_ASPECT`, `FNL_KMS_OVERSCAN`, `FNL_KMS_RATES` | KMS: what a mode of another shape than the panel's does (`squeeze`, `native`, `stretch`), what a TV timing an HDMI monitor overscans does (`pc`, `drop`, `keep`) and which refreshes are offered (`all`, `native`), for a program that does not call `fnl_set_aspect()`, `fnl_set_overscan()` and `fnl_set_rates()` (*On a bare display*) |
 | `FNL_NO_INPUT_METHOD=1` | Wayland: leave the compositor's input method unbound, so the library composes text itself |
 | `FNL_VK_VALIDATION=1` | Khronos' validation layer in the library's Vulkan instance alone, and so in a caller's scene drawn on it; a loader without the layer makes the instance without it and says so |
 | `FNL_FAULT=<name>` | a Debug tree: force the named fallback path (DESIGN *Forcing the paths that never run*) |
@@ -438,7 +438,10 @@ circles round, and a TV timing an HDMI monitor would overscan is set at a
 computer's timing of the same size and refresh, so its edges are not cut off;
 `fnl_set_aspect()` and `fnl_set_overscan()` choose otherwise (`FNL_KMS_ASPECT`
 and `FNL_KMS_OVERSCAN` for a program that does not), and `fnl_pixel_aspect()`
-says how wide a pixel is shown where the stretch is left to the monitor. A
+says how wide a pixel is shown where the stretch is left to the monitor.
+`fnl_set_rates()` (`FNL_KMS_RATES`) offers only the panel's own refresh, for
+a monitor that converts the others -- tearing or dropping frames -- which
+nothing it sends says. A
 monitor plugged in joins the list, and the window leaves one unplugged for
 another, or waits for one. `FNL_KMS_OUTPUT=HDMI-A-1` picks the output it opens
 on by the kernel's name for it, where the default is the first panel
@@ -513,6 +516,7 @@ Its options, beside the environment variables above:
 | `--gpu=<n>` / `--gpu=<name>` | the device by its number in the startup log, or by part of its name (also `FNL_GPU`) |
 | `--layout=<spec>` | KMS: type through this layout instead of the console's, `de(nodeadkeys)`, `de,us` for two groups, XKB options after a space (also `FNL_KMS_LAYOUT`; KMS's alone) |
 | `--aspect=<how>`, `--overscan=<how>` | KMS: a mode of another shape than the panel's squeezed (the default), left out or stretched; a TV timing an HDMI monitor overscans set at a computer's timing (the default), left out or kept (also `FNL_KMS_ASPECT`, `FNL_KMS_OVERSCAN`) |
+| `--rates=<which>` | KMS: every refresh the monitor lists (`all`, the default), or the panel's own alone (`native`; also `FNL_KMS_RATES`) |
 | `--gpu-driver=<d>` | KMS: offer a move of an NVIDIA GPU between nouveau and NVIDIA's driver with the window open, an entry in the GPU box for each renderer, `nouveau`/`nvidia` binding it first (also `FNL_GPU_DRIVER`) |
 | `--gpu-rank=<r>` | the GPU box ranked by each entry's measured frame rate, kept in the user's cache, best first, every start opened on the first; measured only where it is asked for, the window showing the time left and taking no input meanwhile. `calibrate`: measure every entry on this display, as the box's last row does; `keep`: use it, never measure; `order`: order the box by it and start as without; `off`: use none (also `FNL_GPU_RANK`) |
 | `--no-late-latch`, `--late-latch=<ms>` | sample state at the top of the frame, or at a fixed delay |
@@ -521,7 +525,7 @@ Its options, beside the environment variables above:
 | `--app-id=<id>`, `--app-name=<name>` | the program's identity to the desktop, and the name to show |
 | `--second-window` | open a second window on the same host; `F10` shows and hides it, `F12` cycles what it draws |
 | `--every-output` | open a window on every output the first can be moved to, and on each plugged in later, each drawing its own picture and setting its own mode -- on KMS a window a monitor; `F10` hides and shows them all, a close button hides one |
-| `--view=<v>` | what the other windows draw from the start, as `F12` cycles it: `own` (the default), `join` or `mirror` |
+| `--view=<v>` | what the other windows draw from the start, as `F12` cycles it: `own` (the default), `join` or `mirror`; `own-pattern` is `own` with the test pattern in place of the cube |
 | `--frame-times` | where each frame's time went, a line each half second on stderr (`FNL_COST_PARTS=1` adds what the two cost figures are made of) |
 | `--frame-cpu-log` | `fnl_frame_cpu_ms()` on stderr twice a second |
 | `--frame-stats-log` | the frame loop's totals and the rows they are made of, twice a second on stderr |

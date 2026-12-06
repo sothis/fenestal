@@ -15,16 +15,21 @@ promised: from 1.0, only additions within a major release.
   say it underscans them -- was shown with its edges cut off; it is now set
   at a computer's timing (VESA CVT, reduced blanking, with the frame's blank
   lines raised as far as the monitor allows, since a monitor tells a TV
-  signal by its line rate) of the same size and refresh. A monitor that
+  signal by its line rate, but for a mode nearly the panel's height,
+  which the Samsung here showed as noise with any line more) of the same
+  size and refresh. A monitor that
   knows a TV signal by its refresh alone still overscans it: the Samsung
   here does at 1080p50. Both are defaults, and new calls choose otherwise:
   `fnl_set_aspect()` with `FnlAspect` (`FNL_ASPECT_SQUEEZE`, `_NATIVE` to
   list only the panel's shape, `_STRETCH` to leave it to the monitor),
   `fnl_set_overscan()` with `FnlOverscan` (`FNL_OVERSCAN_PC_TIMING`,
-  `_DROP`, `_KEEP`), `fnl_aspect()` and `fnl_overscan()`, and
-  `fnl_pixel_aspect()` for how wide a pixel is shown. `FNL_KMS_ASPECT` and
-  `FNL_KMS_OVERSCAN` choose for a program that makes neither call; the
-  testbed's `--aspect=` and `--overscan=` set them. Such a mode is drawn by
+  `_DROP`, `_KEEP`), `fnl_set_rates()` with `FnlRates` (`FNL_RATES_ALL`,
+  `_NATIVE`: only the panel's own refresh offered, for a monitor that
+  tears or drops frames converting another), `fnl_aspect()`,
+  `fnl_overscan()`, `fnl_rates()`, and
+  `fnl_pixel_aspect()` for how wide a pixel is shown. `FNL_KMS_ASPECT`,
+  `FNL_KMS_OVERSCAN` and `FNL_KMS_RATES` choose for a program that makes no
+  call; the testbed's `--aspect=`, `--overscan=` and `--rates=` set them. Such a mode is drawn by
   the copy path whatever vsync asks. Under a window server the calls do
   nothing. The shared object's new symbols are in `FENESTAL_1_2`.
 - **`FNL_EVENT_OUTPUT` is posted for a change of refresh alone**: a KMS
@@ -47,6 +52,20 @@ promised: from 1.0, only additions within a major release.
 - **A KMS window closed beside others gives its output the console back**,
   as the last window's close does, rather than leaving that monitor with no
   signal.
+- **A KMS window no longer tears or stutters while another window's mode is
+  set**: its flip, held behind that set by the driver, was given up after
+  100 ms and the buffer still on the screen drawn into. It is now waited out,
+  the frames meanwhile dropped, and a mode set that takes over half a second
+  says how long. And two KMS windows on one card no longer lose each
+  other's flip completions: one read off the card by the other window's
+  thread woke nothing, and the window waited 100 ms for it, a stutter and
+  half the rate under vsync. The MCP port's `process` reports frames shown
+  and the longest gap between two.
+- **640x480 at 60 Hz is set at a computer's timing on an HDMI monitor that
+  overscans TV timings**: it is CTA-861's first video format to the pixel,
+  and the Samsung here overscanned it.
+- **The testbed shows the output's refresh** after the size in its status
+  panel.
 - **The testbed's `--every-output`** opens a window on every output and on
   each plugged in later, each drawing its own scene and setting its own
   mode; `F10` hides and shows them all.

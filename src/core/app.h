@@ -2168,6 +2168,11 @@ struct FnlApp {
 	FnlFrameShown shown[FRAME_RING];
 	uint32_t shown_head, shown_n;
 	uint64_t shown_lost;
+	/* Every frame shown, frame statistics on or off, and the longest step
+	 * between two since the MCP port last asked (tool_process()): the
+	 * pacing a client can read without turning the statistics on. */
+	uint64_t shown_total;
+	double   shown_last, shown_gap_max;
 	/* The presents a swapchain numbered, newest at numbered_head - 1, and
 	 * the number last stamped (app_present_numbered()). Render thread. */
 	struct {
@@ -2688,10 +2693,11 @@ struct FnlApp {
 	/* Off unless FNL_VSYNC says otherwise at fnl_init(); fnl_set_vsync()
 	 * and the titlebar's box store it after, which is why it is atomic. */
 	FnlAtomicBool vsync;
-	/* FnlAspect and FnlOverscan in force: the environment's at fnl_init(),
-	 * then fnl_set_aspect() and fnl_set_overscan()'s, which also record a
-	 * request (PendingReq::fit) the pump spends on the backend. */
-	FnlAtomicU32 aspect_fit, overscan_fit;
+	/* FnlAspect, FnlOverscan and FnlRates in force: the environment's at
+	 * fnl_init(), then fnl_set_aspect(), fnl_set_overscan() and
+	 * fnl_set_rates()'s, which also record a request (PendingReq::fit) the
+	 * pump spends on the backend. */
+	FnlAtomicU32 aspect_fit, overscan_fit, rates_fit;
 	/* The frame rate cap, in millihertz, for a frame drawn without vsync;
 	 * 0 for none. fnl_init() sets it from the environment and the titlebar's
 	 * spin box changes it live; the render thread reads it and keeps

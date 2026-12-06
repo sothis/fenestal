@@ -1168,10 +1168,11 @@ static int grab_margin_px(const App *a)
 /* ---- state --------------------------------------------------------------- */
 
 static const char *const AA_NAMES[]   = { "none", "fsaa", "mlaa", "taau" };
-/* FnlAspect and FnlOverscan by value, as FNL_KMS_ASPECT and FNL_KMS_OVERSCAN
- * spell them. */
+/* FnlAspect, FnlOverscan and FnlRates by value, as FNL_KMS_ASPECT,
+ * FNL_KMS_OVERSCAN and FNL_KMS_RATES spell them. */
 static const char *const ASPECT_NAMES[]   = { "squeeze", "native", "stretch" };
 static const char *const OVERSCAN_NAMES[] = { "pc", "drop", "keep" };
+static const char *const RATES_NAMES[]    = { "all", "native" };
 static const char *const GPU_KINDS[]  = { "unknown", "integrated", "discrete",
 										  "virtual", "software" };
 
@@ -1333,6 +1334,8 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	sb_jstr(&s, ASPECT_NAMES[(unsigned)fnl_aspect(a) % 3u]);
 	sb_key(&s, "overscan");
 	sb_jstr(&s, OVERSCAN_NAMES[(unsigned)fnl_overscan(a) % 3u]);
+	sb_key(&s, "rates");
+	sb_jstr(&s, RATES_NAMES[(unsigned)fnl_rates(a) % 2u]);
 	sb_key(&s, "pixel_aspect");
 	sb_num(&s, (double)fnl_pixel_aspect(a));
 	sb_key(&s, "fullscreen");
@@ -1941,7 +1944,11 @@ static bool tool_capture(Mcp *m, const char *args, Sb *c)
  * the CPU share of one core since the last ask (tenths of a percent, -1
  * where the system will not say or on the first ask, which has nothing to
  * measure from), its resident memory in MiB, and the frames the window has
- * presented: what a second program's /proc would have to be read for. */
+ * presented: what a second program's /proc would have to be read for. And
+ * the frames that reached the screen where the backend hears of them (0
+ * where it does not), the longest step between two since the last ask, and
+ * the program's clock, so that a rate is the window's and not the asking's
+ * latency. */
 static bool tool_process(Mcp *m, const char *args, Sb *c)
 {
 	(void)args;
@@ -1952,7 +1959,11 @@ static bool tool_process(Mcp *m, const char *args, Sb *c)
 	 * is the render thread's alone (see App::pub_presents). */
 	fnl_mutex_lock(&a->lock);
 	const uint64_t frames = a->pub_presents;
+	const uint64_t shown  = a->shown_total;
+	const double gap      = a->shown_gap_max;
+	a->shown_gap_max      = 0.0;
 	fnl_mutex_unlock(&a->lock);
+	const double at = now_seconds() - a->started_at;
 	Sb s = { 0 };
 	sb_s(&s, "{");
 	sb_key(&s, "cpu_pm");
@@ -1961,6 +1972,12 @@ static bool tool_process(Mcp *m, const char *args, Sb *c)
 	sb_f(&s, "%d", ram == METRICS_UNKNOWN ? -1 : (int)ram);
 	sb_key(&s, "frames");
 	sb_f(&s, "%llu", (unsigned long long)frames);
+	sb_key(&s, "shown");
+	sb_f(&s, "%llu", (unsigned long long)shown);
+	sb_key(&s, "shown_gap_ms");
+	sb_num(&s, gap * 1000.0);
+	sb_key(&s, "at_s");
+	sb_num(&s, at);
 	sb_s(&s, "}");
 	const bool bad = s.bad;
 	if (!bad)
@@ -2121,6 +2138,17 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 		fnl_set_overscan(a, (FnlOverscan)k);
 		sb_s(done, " overscan");
 	}
+	if ((v = json_get(args, "rates"))) {
+		int k = -1;
+		if (json_str(v, buf, sizeof buf))
+			for (int i = 0; i < 2; i++)
+				if (ieq(buf, RATES_NAMES[i]))
+					k = i;
+		if (k < 0)
+			return say(c, "rates: all or native");
+		fnl_set_rates(a, (FnlRates)k);
+		sb_s(done, " rates");
+	}
 	if ((v = json_get(args, "metrics_panel"))) {
 		if (!json_bool(v, &bv))
 			return say(c, "metrics_panel: true or false");
@@ -2209,7 +2237,8 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 	bool bad = true;
 	if (none)
 		say(c, "window: none of fullscreen, maximized, minimize, antialias, "
-			   "title, vsync, aspect, overscan, metrics_panel, text_input, "
+			   "title, vsync, aspect, overscan, rates, metrics_panel, "
+			   "text_input, "
 			   "gpu, output, mode, size, release_pointer, close");
 	else if (!ok)
 		say(c, "out of memory");
@@ -2346,8 +2375,9 @@ static const struct {
 	  "{\"type\":\"object\",\"properties\":{}}" },
 	{ "window", tool_window,
 	  "The window's own knobs, as the titlebar and a caller drive them: "
-	  "fullscreen, maximized, minimize, antialias, title, vsync, aspect "
-	  "and overscan (how a display mode is shown, where the window is the "
+	  "fullscreen, maximized, minimize, antialias, title, vsync, aspect, "
+	  "overscan and rates (how a display mode is shown and which refreshes "
+	  "are offered, where the window is the "
 	  "output), metrics_panel, text_input, gpu (an index into state's gpus "
 	  "or part of a name), output, mode ({w,h,hz}: a display mode, where "
 	  "the window is the output), size ({w,h} in points), release_pointer, "
@@ -2359,7 +2389,8 @@ static const struct {
 	  "\"none\",\"fsaa\",\"mlaa\",\"taau\"]},\"title\":{\"type\":\"string\"},"
 	  "\"vsync\":{\"type\":\"boolean\"},\"aspect\":{\"type\":\"string\","
 	  "\"enum\":[\"squeeze\",\"native\",\"stretch\"]},\"overscan\":{\"type\":"
-	  "\"string\",\"enum\":[\"pc\",\"drop\",\"keep\"]},\"metrics_panel\":{"
+	  "\"string\",\"enum\":[\"pc\",\"drop\",\"keep\"]},\"rates\":{\"type\":"
+	  "\"string\",\"enum\":[\"all\",\"native\"]},\"metrics_panel\":{"
 	  "\"type\":"
 	  "\"boolean\"},\"text_input\":{\"type\":\"boolean\"},\"gpu\":{\"type\":["
 	  "\"integer\",\"string\"]},\"output\":{\"type\":\"string\"},\"mode\":{"

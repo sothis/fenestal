@@ -400,8 +400,15 @@ static void draw_status(FnlApp *app, const FnlFrame *f)
 				 atomic_load(&g_motion) ? "" : "  (F2 for the jitter)");
 	}
 
-	snprintf(mode, sizeof mode, "%dx%d px   %s%s%s%s", f->area_w_px,
-			 f->area_h_px, scene, aa, mo, fnl_present_mode(app));
+	/* The output's refresh beside the size, to the hundredth: a mode list
+	 * holds 60 and 59.94 Hz of one size, and only this tells them apart. */
+	char hz[32] = "";
+	const unsigned mhz = fnl_output_refresh_mhz(app);
+	const unsigned centi = (mhz + 5u) / 10u;
+	if (mhz)
+		snprintf(hz, sizeof hz, " @ %u.%02u Hz", centi / 100u, centi % 100u);
+	snprintf(mode, sizeof mode, "%dx%d px%s   %s%s%s%s", f->area_w_px,
+			 f->area_h_px, hz, scene, aa, mo, fnl_present_mode(app));
 
 	/* What this window draws of the pattern, and where it sits on the canvas
 	 * a join shares: the one fact an echo and a row cannot carry, and the

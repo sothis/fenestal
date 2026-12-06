@@ -3401,7 +3401,8 @@ static bool vsync_default(void)
 	return vs && vs[0] && !(vs[0] == '0' && !vs[1]);
 }
 
-/* FNL_KMS_ASPECT and FNL_KMS_OVERSCAN, read as the window is made: the
+/* FNL_KMS_ASPECT, FNL_KMS_OVERSCAN and FNL_KMS_RATES, read as the window
+ * is made: the
  * value of the word in `words` the variable names, else `dflt`. A word not
  * among them is said and the default kept -- a knob of one backend's is no
  * reason to refuse a window on another. */
@@ -3421,6 +3422,7 @@ static uint32_t env_word(const char *name, const char *const *words, int n,
 
 static const char *const ASPECT_WORDS[]   = { "squeeze", "native", "stretch" };
 static const char *const OVERSCAN_WORDS[] = { "pc", "drop", "keep" };
+static const char *const RATES_WORDS[]    = { "all", "native" };
 
 static void fit_defaults(App *a)
 {
@@ -3430,6 +3432,9 @@ static void fit_defaults(App *a)
 	fnl_atomic_store_u32(&a->overscan_fit,
 						 env_word("FNL_KMS_OVERSCAN", OVERSCAN_WORDS, 3,
 								  FNL_OVERSCAN_PC_TIMING));
+	fnl_atomic_store_u32(&a->rates_fit,
+						 env_word("FNL_KMS_RATES", RATES_WORDS, 2,
+								  FNL_RATES_ALL));
 	a->want_pixel_aspect = 1.0f;
 }
 

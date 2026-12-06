@@ -393,7 +393,33 @@ static void output_props_read(int fd, KmsOutput *o)
 			o->prop[KMS_PROP_COLORSPACE] = ids[i];
 		else if (strcmp(prop.name, "max bpc") == 0)
 			o->prop[KMS_PROP_MAX_BPC] = ids[i];
+		else if (strcmp(prop.name, "vrr_capable") == 0)
+			o->prop[KMS_PROP_VRR] = ids[i];
 	}
+}
+
+/* Whether connector property `which` (KMS_PROP_*) is set now: false where
+ * the connector has none, or the read fails. Read live, as the value moves
+ * with the monitor plugged in where the id does not. */
+static bool connector_prop_on(int fd, const KmsOutput *o, int which)
+{
+	const uint32_t want = o->prop[which];
+	uint32_t ids[64];
+	uint64_t vals[64];
+	struct drm_mode_obj_get_properties gp = {
+		.props_ptr       = kms_ptr(ids),
+		.prop_values_ptr = kms_ptr(vals),
+		.count_props     = 64,
+		.obj_id          = o->connector_id,
+		.obj_type        = DRM_MODE_OBJECT_CONNECTOR,
+	};
+	if (!want || drm_ioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp) < 0)
+		return false;
+	const uint32_t n = gp.count_props < 64 ? gp.count_props : 64;
+	for (uint32_t i = 0; i < n; i++)
+		if (ids[i] == want)
+			return vals[i] != 0;
+	return false;
 }
 
 /* The CRTC driving a connector now, or 0: what lit it, the console or a mode
@@ -2837,6 +2863,13 @@ static bool input_read(App *a, KmsInput *d)
  * lost there is read by the driver and not by the next frame. */
 #define FLIP_WAIT_MS 100
 #define FLIP_DRAIN_MS 500
+/* How long a flip may stay pending before its completion is taken for
+ * lost. Not FLIP_WAIT_MS: amdgpu programs one commit at a time, so another
+ * output's mode set -- a DisplayPort link trained, a second or more on the
+ * iiyama -- holds this output's flip, which still lands. A buffer such a
+ * flip leaves on the screen is written into only once it is lost: before,
+ * the frame is dropped, since writing it is a tear (scan_spare()). */
+#define FLIP_LOST_MS 3000
 /* How long a mode set's completion is waited for (scan_set_fit()): a
  * DisplayPort link trained again, hundreds of milliseconds, with room. */
 #define KMS_SET_WAIT_MS 3000
@@ -3099,6 +3132,11 @@ static void flip_complete(App *a, const struct drm_event_vblank *v)
 		if (!q->flip_quiet)
 			app_frame_shown(q->flip_app, q->flip_index, mono, true);
 		q->flip_quiet = false;
+		if (q->flip_app != a && q->flip_wake[1] >= 0) {
+			const char b = 1;
+			/* Full is fine: a byte unread already wakes it. */
+			(void)!write(q->flip_wake[1], &b, 1);
+		}
 		break;
 	}
 	fnl_mutex_unlock(&hs->flip_lock);
@@ -3127,7 +3165,10 @@ static void flip_give_up(App *a)
  * the queue is shared too, so a poll and the read it licenses are one
  * thread's (BackendHostState::ev_lock): a completion one window's read
  * takes away is routed to the other by flip_complete(), where a read begun
- * after that drain would block for an event no one still owes. */
+ * after that drain would block for an event no one still owes, and the
+ * routing wakes this wait through the window's own pipe (flip_wake): taken
+ * between the look at the flag and the poll, it left the card nothing to
+ * wake this thread with. */
 static bool flip_wait(App *a, int ms)
 {
 	struct BackendState *p      = a->backend_state;
@@ -3147,6 +3188,11 @@ static bool flip_wait(App *a, int ms)
 		if (!pending)
 			return true;
 		struct pollfd pf = { .fd = hs->card_fd, .events = POLLIN };
+		struct pollfd pw[2] = {
+			{ .fd = hs->card_fd, .events = POLLIN },
+			{ .fd = p->flip_wake[0], .events = POLLIN },
+		};
+		const nfds_t nw = p->flip_wake[0] >= 0 ? 2 : 1;
 		const double left = deadline - now_seconds();
 		/* Waited for with no lock held: ev_lock across this poll made every
 		 * window's flip wait out the slowest output's vblank, a completion
@@ -3157,9 +3203,17 @@ static bool flip_wait(App *a, int ms)
 		if (raced && wait_ms > 1)
 			wait_ms = 1;
 		raced = false;
-		const int r = poll(&pf, 1, wait_ms);
+		const int r = poll(pw, nw, wait_ms);
 		if (r < 0 && errno == EINTR)
 			continue;
+		if (r > 0 && nw == 2 && (pw[1].revents & POLLIN)) {
+			/* Routed by another thread: the flag at the top says. */
+			char drain[16];
+			while (read(p->flip_wake[0], drain, sizeof drain) > 0)
+				;
+			if (!(pw[0].revents & POLLIN))
+				continue;
+		}
 		if (r == 0 && wait_ms > 0 && left > 0.0 &&
 			(int)(left * 1000.0) + 1 > wait_ms)
 			continue; /* the short wait of a race: look at the flag again */
@@ -3418,6 +3472,15 @@ static double scan_period(const struct BackendState *p)
  * unanswered longer than a vsync wait is given up on, as that wait's is, or
  * a completion that never comes would hold every later frame back for the
  * window's life. */
+/* The pending flip waited out before the buffers or the mode change under
+ * it, as long as it may still land (FLIP_LOST_MS): a buffer kept across the
+ * change is otherwise written while it is on the screen. */
+static void flip_settle(App *a)
+{
+	if (!flip_wait(a, FLIP_LOST_MS))
+		flip_give_up(a);
+}
+
 static bool flip_pending_now(App *a)
 {
 	if (flip_wait(a, 0))
@@ -3425,7 +3488,7 @@ static bool flip_pending_now(App *a)
 	struct BackendState *p = a->backend_state;
 	fnl_mutex_lock(&p->host->flip_lock);
 	const bool lost = p->flip_pending && now_seconds() - p->flip_at >=
-											 (double)FLIP_WAIT_MS / 1000.0;
+											 (double)FLIP_LOST_MS / 1000.0;
 	fnl_mutex_unlock(&p->host->flip_lock);
 	if (!lost)
 		return true;
@@ -3681,8 +3744,7 @@ static int kms_scan_begin(App *a)
 	 * another size's is. The same frame then sets the mode again. */
 	const uint32_t fourcc = scan_fourcc(a);
 	if (p->scan.map[0] && p->scan.fourcc != fourcc) {
-		flip_wait(a, FLIP_WAIT_MS);
-		flip_give_up(a);
+		flip_settle(a);
 		scan_retire(p, 0, 0, true);
 		p->scan_set_owed = true;
 	}
@@ -3695,8 +3757,7 @@ static int kms_scan_begin(App *a)
 	const uint32_t resets = fnl_atomic_load_u32(&p->scan_resets);
 	if (show != p->scan_sel || resets != p->scan_resets_seen) {
 		p->scan_resets_seen = resets;
-		flip_wait(a, FLIP_WAIT_MS);
-		flip_give_up(a);
+		flip_settle(a);
 		const int was   = p->scan_sel;
 		p->scan_sel     = show;
 		if (was >= 0 && KMS_SEL_OUT(was) != KMS_SEL_OUT(show))
@@ -3735,8 +3796,10 @@ static int kms_scan_begin(App *a)
 		p->hold_shown = p->hold_skipped = 0.0;
 	}
 	if (fnl_atomic_load_bool(&a->vsync)) {
-		if (!flip_wait(a, FLIP_WAIT_MS))
-			flip_give_up(a); /* lost: flip again regardless */
+		/* A flip late but not lost still shows the buffer before it, the
+		 * one the spare would be: this frame is dropped instead. */
+		if (!flip_wait(a, FLIP_WAIT_MS) && flip_pending_now(a))
+			return -1;
 		hold_drop(a);
 		p->hold_begun = now_seconds();
 		return scan_spare(p, false);
@@ -4038,11 +4101,17 @@ static bool scan_set_fit(App *a, uint32_t crtc, int back, int *err)
 		 * in force from what is published after this. A completion that
 		 * never comes is given up on, and the set taken as made, which the
 		 * kernel's acceptance of it already was. */
+		const double t_set = now_seconds();
 		if (!flip_wait(a, KMS_SET_WAIT_MS)) {
 			flip_give_up(a);
 			fnl_log(FNL_LOG_WARN, "KMS: %s: the mode set's completion did "
 					"not come in %d ms; taken as made",
 					kms_name(p, sel), KMS_SET_WAIT_MS);
+		} else if (now_seconds() - t_set > 0.5) {
+			/* No frame is shown meanwhile, and nothing else says why. */
+			fnl_log(FNL_LOG_INFO, "KMS: %s: the mode set took %.0f ms to "
+					"complete", kms_name(p, sel),
+					(now_seconds() - t_set) * 1000.0);
 		}
 		if (drop & 1u)
 			scan_pc_refused(a, sel, "the atomic commit");
@@ -4581,6 +4650,10 @@ static bool edid_hdr_ok(const unsigned char *e, size_t n, unsigned *max_lum)
 static const struct {
 	uint16_t w, h, htotal, vtotal;
 } TV_TIMINGS[] = {
+	/* VGA's 640x480 at 60 Hz is CTA-861's first video format to the pixel,
+	 * and a monitor that knows it by its table takes it for video: the
+	 * Samsung here overscans it at 60 and 59.94 Hz. */
+	{  640,  480,  800,  525 },
 	{  720,  480,  858,  525 }, /* 480p */
 	{ 1440,  480, 1716,  525 },
 	{  720,  576,  864,  625 }, /* 576p */
@@ -4774,20 +4847,41 @@ static bool listed_rates_cover(const KmsOutput *o,
 	return line && clock;
 }
 
+/* A TV mode at least this share of the panel's height, in percent, gets no
+ * blank lines beyond the reduced blank's own (output_fit_probe()). */
+#define KMS_TALL_PCT 85u
+
 /* The output's modes as FnlAspect and FnlOverscan read them (KmsOutput's
  * masks): the shape of each against the preferred mode's, and on an HDMI
  * sink that overscans the TV timings, which of its modes are those and the
  * computer's timing for each. DisplayPort sinks are left alone: none here
  * overscans, and the EDID a DP monitor sends is often a TV's in part. */
 static void output_fit_probe(KmsOutput *o, const unsigned char *edid,
-							 size_t n, uint32_t type)
+							 size_t n, uint32_t type, bool vrr)
 {
-	o->shape_off = o->tv_timed = o->pc_ok = 0;
+	o->shape_off = o->tv_timed = o->pc_ok = o->rate_off = 0;
 	if (o->mode_count <= 0)
 		return;
 	const struct drm_mode_modeinfo *pm = &o->modes[o->mode_pref];
 	EdidScan s;
 	edid_scan(edid, n, &s);
+	/* The panel's own rates (FnlRates): the preferred mode's within 1 % --
+	 * 59.94 Hz and 60.32 beside 59.95 are one panel rate, which a monitor
+	 * locks to -- or, where the connector says the refresh may vary, the
+	 * EDID's vertical range, which is the one the kernel varies it in. The
+	 * Samsung here tears at 75 Hz on its 60 Hz panel; nothing it sends says
+	 * so, and nothing a monitor sends says the panel follows a fixed rate
+	 * other than this. */
+	const unsigned pmhz = kms_refresh_mhz(pm);
+	const bool ranged   = vrr && s.vmin && s.vmax;
+	for (int i = 0; i < o->mode_count; i++) {
+		const unsigned mhz = kms_refresh_mhz(&o->modes[i]);
+		const bool off =
+			ranged ? mhz + 500u < s.vmin * 1000u || mhz > s.vmax * 1000u + 500u
+				   : (mhz > pmhz ? mhz - pmhz : pmhz - mhz) * 100u > pmhz;
+		if (i != o->mode_pref && pmhz && off)
+			o->rate_off |= 1u << i;
+	}
 	const bool hdmi = type == DRM_MODE_CONNECTOR_HDMIA ||
 					  type == DRM_MODE_CONNECTOR_HDMIB;
 	for (int i = 0; i < o->mode_count; i++) {
@@ -4811,10 +4905,20 @@ static void output_fit_probe(KmsOutput *o, const unsigned char *edid,
 		/* The most blank lines the monitor's limits allow: on the Samsung
 		 * here 720p60 is shown as a computer's at 3 % more lines than the
 		 * TV timing's, 576p50 at 6 % and 480p60 at 30 %, and none of
-		 * them at the reduced blank alone. */
+		 * them at the reduced blank alone. A mode nearly the panel's
+		 * height takes the reduced blank and nothing more: 1080p60 on its
+		 * 1200 lines was shown whole at 1111 lines in all and as noise at
+		 * 1193 and 1294, each of which it called a computer's signal over
+		 * DDC/CI, where 720p60 at 975, 130 %, is whole. One monitor's
+		 * rule, from the one monitor here that overscans. */
 		static const unsigned LINES_PCT[] = { 130, 115, 106, 103, 100 };
-		for (size_t k = 0; k < sizeof LINES_PCT / sizeof LINES_PCT[0]; k++)
-			if (cvt_rb(m, LINES_PCT[k], &o->pc[i]) &&
+		static const unsigned TALL_PCT[]  = { 0 };
+		const bool tall = (uint64_t)m->vdisplay * 100u >= ph * KMS_TALL_PCT;
+		const unsigned *pct = tall ? TALL_PCT : LINES_PCT;
+		const size_t npct   = tall ? sizeof TALL_PCT / sizeof TALL_PCT[0]
+								   : sizeof LINES_PCT / sizeof LINES_PCT[0];
+		for (size_t k = 0; k < npct; k++)
+			if (cvt_rb(m, pct[k], &o->pc[i]) &&
 				edid_in_range(&s, &o->pc[i]) &&
 				listed_rates_cover(o, &o->pc[i])) {
 				o->pc_ok |= 1u << i;
@@ -4832,7 +4936,8 @@ static void output_edid_probe(int fd, KmsOutput *o, uint32_t type)
 	const size_t n = edid_read(fd, o, edid, sizeof edid);
 	o->hdr_ok = edid_hdr_ok(edid, n, &o->max_lum) &&
 				o->prop[KMS_PROP_HDR] != 0;
-	output_fit_probe(o, edid, n, type);
+	output_fit_probe(o, edid, n, type,
+					 connector_prop_on(fd, o, KMS_PROP_VRR));
 }
 
 /* Whether `crtc` scans out nothing or one of this window's pairs. The pump
@@ -5402,7 +5507,8 @@ static void output_pick(App *a, int o)
 		sel_set(a, KMS_SEL(o, m));
 }
 
-/* What the log says of each FnlAspect and FnlOverscan, by value. */
+/* What the log says of each FnlAspect, FnlOverscan and FnlRates, by
+ * value. */
 static const char *const ASPECT_SAY[] = {
 	"are drawn at the panel's shape and squeezed into the mode",
 	"are left out",
@@ -5413,8 +5519,13 @@ static const char *const OVERSCAN_SAY[] = {
 	"left out",
 	"set as they are",
 };
+static const char *const RATES_SAY[] = {
+	"every refresh the monitor lists",
+	"only the panel's own refresh",
+};
 
-/* FnlAspect or FnlOverscan changed: stored where both threads read them, and
+/* FnlAspect, FnlOverscan or FnlRates changed: stored where both threads
+ * read them, and
  * the mode shown again by them -- the preferred one where the mode shown has
  * left the list, and otherwise the same mode, where its frame or timing
  * moved: the copy path's pair made again (scan_resets) and the surface
@@ -5425,9 +5536,12 @@ static void kms_set_fit(App *a)
 	struct BackendState *p = a->backend_state;
 	const uint32_t as = fnl_atomic_load_u32(&a->aspect_fit);
 	const uint32_t ov = fnl_atomic_load_u32(&a->overscan_fit);
+	const uint32_t ra = fnl_atomic_load_u32(&a->rates_fit);
 	if ((as == fnl_atomic_load_u32(&p->aspect) &&
-		 ov == fnl_atomic_load_u32(&p->overscan)) ||
-		as > (uint32_t)FNL_ASPECT_STRETCH || ov > (uint32_t)FNL_OVERSCAN_KEEP)
+		 ov == fnl_atomic_load_u32(&p->overscan) &&
+		 ra == fnl_atomic_load_u32(&p->rates)) ||
+		as > (uint32_t)FNL_ASPECT_STRETCH ||
+		ov > (uint32_t)FNL_OVERSCAN_KEEP || ra > (uint32_t)FNL_RATES_NATIVE)
 		return;
 	const int sel = KMS_SEL(p->out_cur, p->mode_cur);
 	int was_w, was_h;
@@ -5435,9 +5549,10 @@ static void kms_set_fit(App *a)
 	const struct drm_mode_modeinfo *was_timing = kms_sel_timing(p, sel);
 	fnl_atomic_store_u32(&p->aspect, as);
 	fnl_atomic_store_u32(&p->overscan, ov);
+	fnl_atomic_store_u32(&p->rates, ra);
 	fnl_log(FNL_LOG_INFO, "KMS: modes of another shape than the panel's %s; "
-			"TV timings an HDMI monitor overscans are %s", ASPECT_SAY[as],
-			OVERSCAN_SAY[ov]);
+			"TV timings an HDMI monitor overscans are %s; offered: %s",
+			ASPECT_SAY[as], OVERSCAN_SAY[ov], RATES_SAY[ra]);
 	if (kms_mode_hidden(p, p->out_cur, p->mode_cur)) {
 		output_pick(a, p->out_cur);
 		return;
@@ -6466,6 +6581,18 @@ static FnlResult kms_window_open(App *a)
 						"out of memory for the KMS backend state");
 	a->backend_state = p;
 	p->host          = hs;
+	p->flip_wake[0] = p->flip_wake[1] = -1;
+	{
+		int w[2];
+		if (pipe(w) == 0) {
+			for (int i = 0; i < 2; i++) {
+				(void)fcntl(w[i], F_SETFL, O_NONBLOCK);
+				(void)fcntl(w[i], F_SETFD, FD_CLOEXEC);
+			}
+			p->flip_wake[0] = w[0];
+			p->flip_wake[1] = w[1];
+		}
+	}
 	/* In the host's flip list from before its first frame: a completion is
 	 * routed by the list, whichever window's thread reads it. */
 	p->flip_app = a;
@@ -6499,6 +6626,7 @@ static FnlResult kms_window_open(App *a)
 	 * adoption sizes the window by them. */
 	fnl_atomic_store_u32(&p->aspect, fnl_atomic_load_u32(&a->aspect_fit));
 	fnl_atomic_store_u32(&p->overscan, fnl_atomic_load_u32(&a->overscan_fit));
+	fnl_atomic_store_u32(&p->rates, fnl_atomic_load_u32(&a->rates_fit));
 	mode_adopt(p, sel);
 	cursor_init(p);
 	/* The cursor plane is the library's own, so an image is a buffer like a
@@ -6677,6 +6805,9 @@ static void kms_window_close(App *a)
 			break;
 		}
 	fnl_mutex_unlock(&p->host->flip_lock);
+	for (int i = 0; i < 2; i++)
+		if (p->flip_wake[i] >= 0)
+			close(p->flip_wake[i]);
 	free(p);
 	a->backend_state = NULL;
 }

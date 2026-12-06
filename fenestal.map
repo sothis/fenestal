@@ -186,5 +186,7 @@ FENESTAL_1_2 {
 		fnl_aspect;
 		fnl_set_overscan;
 		fnl_overscan;
+		fnl_set_rates;
+		fnl_rates;
 		fnl_pixel_aspect;
 } FENESTAL_1_1;

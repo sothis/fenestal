@@ -209,6 +209,11 @@ static int window_slot(const FnlApp *app)
  * opened beside the first shows different content rather than a copy of the
  * first's picture. */
 static _Atomic int g_view_mode = TESTBED_VIEW_OWN;
+/* --view=own-pattern: under OWN the windows beside the first draw the test
+ * pattern on their own canvas and clock rather than the cube, so a mode
+ * walk reads the same picture in every window without a mirror's shared
+ * clock. */
+static _Atomic bool g_own_pattern;
 /* F12's view, as a generation both windows catch up with: the key may be
  * taken by either window's render thread, and the run's loop -- the main
  * thread, which owns both apps -- is what calls fnl_invalidate(), since
@@ -388,7 +393,7 @@ void testbed_scene_view(FnlApp *app, const FnlFrame *frame,
 		 * before this was a choice. */
 		v->canvas[0] = v->size[0];
 		v->canvas[1] = v->size[1];
-		if (slot)
+		if (slot && !atomic_load(&g_own_pattern))
 			v->content = 1u;
 		break;
 	case TESTBED_VIEW_MIRROR:
@@ -508,6 +513,9 @@ static void usage(FILE *f, const char *prog)
 		"                     computer's timing, drop leaves it out, keep\n"
 		"                     sets it as it is. FNL_KMS_OVERSCAN is the\n"
 		"                     same.\n"
+		"  --rates=<which>    on KMS, which refreshes are offered: all (the\n"
+		"                     default), or native, the panel's own alone.\n"
+		"                     FNL_KMS_RATES is the same.\n"
 		"  --gpu-driver=<d>   on KMS, offer a move of an NVIDIA GPU to its\n"
 		"                     other kernel driver -- nouveau or NVIDIA's own\n"
 		"                     -- with the window open: the GPU box lists\n"
@@ -562,7 +570,8 @@ static void usage(FILE *f, const char *prog)
 		"\n"
 		"  --view=<v>         what the other windows draw from the start, as\n"
 		"                     F12 cycles it: own (the default), join or\n"
-		"                     mirror.\n"
+		"                     mirror; own-pattern is own with the test\n"
+		"                     pattern in place of the cube.\n"
 		"\n"
 		"  --footprint-log    print this process's CPU, RAM and VRAM -- the\n"
 		"                     metrics panel's figures -- to stderr twice a\n"
@@ -694,6 +703,7 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 	static const char LAYOUT[]     = "--layout=";
 	static const char ASPECT[]     = "--aspect=";
 	static const char OVERSCAN[]   = "--overscan=";
+	static const char RATES[]      = "--rates=";
 	static const char TRANSITION[] = "--transition=";
 	static const char VIEW[]       = "--view=";
 
@@ -890,9 +900,12 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 				atomic_store(&g_view_mode, TESTBED_VIEW_JOIN);
 			else if (!strcmp(v, "own"))
 				atomic_store(&g_view_mode, TESTBED_VIEW_OWN);
-			else {
-				fprintf(stderr, "--view: mirror, join or own; got \"%s\"\n",
-						v);
+			else if (!strcmp(v, "own-pattern")) {
+				atomic_store(&g_view_mode, TESTBED_VIEW_OWN);
+				atomic_store(&g_own_pattern, true);
+			} else {
+				fprintf(stderr, "--view: mirror, join, own or own-pattern; "
+						"got \"%s\"\n", v);
 				*status = EXIT_FAILURE;
 				return false;
 			}
@@ -1047,6 +1060,17 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 				return false;
 			}
 			set_env_text(aspect ? "FNL_KMS_ASPECT" : "FNL_KMS_OVERSCAN", v);
+			continue;
+		}
+		if (!strncmp(arg, RATES, sizeof RATES - 1)) {
+			const char *v = arg + sizeof RATES - 1;
+			if (strcmp(v, "all") && strcmp(v, "native")) {
+				fprintf(stderr, "--rates: expected all or native; got "
+						"\"%s\"\n", v);
+				*status = EXIT_FAILURE;
+				return false;
+			}
+			set_env_text("FNL_KMS_RATES", v);
 			continue;
 		}
 		if (!strncmp(arg, APP_ID, sizeof APP_ID - 1)) {

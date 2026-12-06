@@ -1831,7 +1831,7 @@ over, and averages to `Get-Process`'s.
 | `--app-id=<id>`, `--app-name=<name>` | the program's identity to the desktop and the name to show (`FnlInitDesc::app_id`, `::app_name`) |
 | `--second-window` | a second window on the same host, which `F10` shows and hides and `F12` changes |
 | `--every-output` | a window on every output the first can be moved to and on each plugged in later, each its own picture and mode; `F10` hides and shows them all |
-| `--view=<v>` | the other windows' picture from the start: `own`, `join` or `mirror`, as `F12` cycles it |
+| `--view=<v>` | the other windows' picture from the start: `own`, `join` or `mirror`, as `F12` cycles it; `own-pattern`, `own` with the pattern in place of the cube |
 | `--width=<pt>` | open at this presentable width in points, 320 to 7680 |
 | `--fps=<n>` | hold the window to `<n>` presents a second, 1 to 1000, sleeping out the rest of each frame |
 | `--freeze` | draw the scene at a fixed clock while the library's runs, so that the antialiasing modes frame one pose |
@@ -5240,8 +5240,35 @@ commits behind it for as long as the kernel took -- on DisplayPort, the link
 trained again. What the kernel serialises between two CRTCs it still does
 (amdgpu programs one commit at a time), so the other window may drop the
 frames that find its flip still pending, but its render thread draws on
-rather than waiting on the lock. `crtc_lock` still makes two windows' sets one
-at a time, since each chooses its CRTC under it. The testbed's
+rather than waiting on the lock. Such a flip is late, not lost: it was given
+up after 100 ms (`FLIP_WAIT_MS`), and the buffer still on the screen until it
+landed was then the spare the next frame was drawn into -- a tear, and the
+Samsung tore and stuttered as the iiyama's modes were walked beside it. A
+flip is now taken for lost only after `FLIP_LOST_MS` (3 s, a link trained with
+room); until then the frame is dropped, and a mode or format change waits it
+out before it touches the buffers (`flip_settle()`). A set whose completion
+takes more than half a second says how long, since no frame is shown
+meanwhile. The MCP port's `process` reports the frames that reached the
+screen, the longest step between two since the last ask and the program's
+clock, from which a client reads the pacing without the asking's latency in
+it (`App::shown_total`). With it, the walk of both outputs at once showed the
+rest: gaps of exactly 100 ms, and a rate halved under vsync, in a window
+whose flip completion the other window's thread had read off the card --
+routed to it, but between its look at the flag and its poll, so the card had
+nothing left to wake it with and it slept to the deadline. The routing now
+writes a byte to the window's own pipe (`flip_wake`), polled beside the
+card. Measured again: no window runs below 95 % of its refresh in either vsync, where 12 to
+40 frames a second of 60 were read before, and with neither output's mode
+moving, 20 s of each at vsync on and off show every vblank -- the longest
+step one period, 14.27 ms at 70 Hz and 16.67 at 60. What is left is one step
+of 70 to 200 ms in a window while the other output's mode is set, which is
+the driver's one commit at a time and not ours to take away. A tear seen
+in the walk on the Samsung is the monitor's: 1280x1024 at 75 Hz with
+vsync on tore by eye on the copy path and on Mesa's display path alike, one
+frame flipped at every vblank on each, and at 60.02 Hz the copy path
+showed it whole -- its scaler converts a rate not its panel's mid-picture
+(2026-12-06). `crtc_lock` still makes two windows' sets one at a time,
+since each chooses its CRTC under it. The testbed's
 `--every-output` opens a window on every output and on each plugged in later,
 each with its own scene; `round`'s two-window program walks each window's
 modes while the other's frames are counted and its mode is checked unmoved,
@@ -10700,6 +10727,19 @@ that leave a picture whole and undistorted with nothing the caller must do:
   pixels and the cursor plane placed in the mode's, which the monitor then
   stretches as it does the frame. Wrong only for a monitor set to show a
   mode 1:1 or with bars, which no EDID says.
+- `FNL_RATES_NATIVE` lists only the modes at the panel's own refresh: the
+  preferred mode's within 1 % (59.94 and 60.32 Hz beside 59.95 are one
+  rate a panel locks to), or, where the connector's `vrr_capable` is set,
+  the EDID's vertical range, the one the kernel varies the refresh in
+  (`output_fit_probe()`, `rate_off`). Opt-in, `FNL_RATES_ALL` the default:
+  a monitor that converts a rate says so nowhere -- not in its EDID, whose
+  range limits are its input's, nor over DDC/CI, which has no code for
+  the panel's refresh -- and from this side its picture is the same either
+  way, a frame flipped at each vblank. The Samsung here tears at 75 Hz on
+  both paths (*Each window sets its own mode*), and many newer monitors
+  run their panel at the rate they are sent, where 75 Hz is a real gain;
+  and 50 Hz is a choice for 50 Hz video. Neither monitor here is
+  `vrr_capable`, so the range branch has not run on a monitor.
 - `FNL_ASPECT_NATIVE` lists only the modes of the panel's shape;
   `FNL_ASPECT_STRETCH` sets the mode as it is, and `fnl_pixel_aspect()`
   says how wide a pixel is shown, for a scene that draws square itself.
@@ -10713,10 +10753,16 @@ that leave a picture whole and undistorted with nothing the caller must do:
   step, so the refresh is the TV timing's within a millihertz or two) and
   then given blank lines, as many as the monitor allows of 130, 115, 106
   and 103 percent of the TV timing's lines -- within the EDID's range
-  limits (`edid_in_range()`) and within the highest line rate and pixel
-  clock of the monitor's own modes (`listed_rates_cover()`) -- and kept as
-  the TV timing where even the reduced blank alone is ruled out. The lines
-  are what the monitor goes by. Measured on the Samsung SyncMaster over
+  limits (`edid_in_range()`) and the highest line rate and pixel clock of
+  the monitor's own modes (`listed_rates_cover()`) -- and kept as the TV
+  timing where even the reduced blank alone is ruled out. A mode at least
+  85 % of the panel's height (`KMS_TALL_PCT`) gets the reduced blank and no
+  line more: the Samsung showed 1080p60 whole at 1111 lines in all and as
+  noise -- one colour, dark vertical bars at its right -- at 1193 (106 %)
+  and 1294 (115 %), and said over DDC/CI that all three were a computer's
+  signal; 720p60 at 975 lines, 130 %, is shown whole (2026-12-06, by eye).
+  Why only the near-native height fails is not known; one monitor's rule.
+  The lines are what the monitor goes by. Measured on the Samsung SyncMaster over
   DDC/CI, which reports there whether it takes the signal for a computer's
   or a TV's (VCP 0xF2: 0 or 1, with its picture preset moving), confirmed by
   eye -- a frame on the mode's edge cut off at 1, whole at 0 -- each
@@ -11936,6 +11982,18 @@ to 1.5 ms before its vblank, as many that made it were; the vblank estimate
 was within 2 µs of the stamps, and a margin of 4 ms in place of 0.75 changed
 nothing. With the blink off, or the VT in graphics mode, 480 of 480, p95
 2.6 ms, vsync on 483 of 483. The asynchronous flip had hidden it.
+
+A program started over ssh is one the console keeps drawing beside, and a
+measurement of it there is the console's. The testbed alone on the Samsung
+(HDMI-A-1, 1920x1200 at 59.95 Hz, vsync on, Mesa's display path; the
+console on the iiyama at 60 Hz; 2026-12-06) stuttered by eye: traced, 133
+of about 2,300 atomic commits blocked over 4 ms, to 18, every 200 or 217
+ms -- 12 or 13 of its refreshes -- each block 0.17 ms shorter than the one
+before, which is the two outputs' vblanks drifting apart at 0.05 Hz; and
+with late latching off the same. With the blink off as root
+(`/sys/class/graphics/fbcon/cursor_blink` 0) every half second was 16.68
+ms and the stutter gone by eye. A round started over ssh on a desk whose
+console is up switches the blink off for its length.
 
 So the backend puts the program's own VT in graphics mode (`KDSETMODE
 KD_GRAPHICS`) while it holds the card, as Xorg and weston put theirs, and
