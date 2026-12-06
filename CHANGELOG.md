@@ -71,6 +71,16 @@ promised: from 1.0, only additions within a major release.
   the copy and the display path made the surface and the swapchain again
   and rebuilt the device whole, 51 to 134 ms without a frame on black; 10 to
   93 now.
+- **A KMS window switching vsync off shows no black frame**: the display
+  path's last frame stays on the screen until the copy path's first takes
+  its place, where a refresh of black came between them.
+- **A KMS window switching vsync on misses one refresh** where it showed
+  nothing for 83 to 100 ms, and switching it off misses none: the display
+  path's driver is lent a lease of the output, kept across the copy path,
+  rather than a copy of the card's descriptor.
+- **The MCP port's `shown_gap_ms` says what KMS showed across a vsync
+  switch**: the display path's last frames and the copy path's first went
+  uncounted, and going to vsync off read 67 ms where the screen showed 33.
 - **The MCP port's `process` counts the frames shown on KMS's display
   path** too, by the driver's present stamps, which it stood still for.
 - **The MCP port's `window` sets the frame-rate cap** (`fps_cap`, in hertz,

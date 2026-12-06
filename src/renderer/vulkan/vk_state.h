@@ -185,6 +185,44 @@ struct RendererState {
 	 * once and survives a lost device. */
 	VkPhysicalDevice      surface_phys;
 	VkDisplayKHR          vk_display;
+	/* Whether the display held was lent to its driver as a lease of the
+	 * output, whose events are the driver's own (kms_lease_make()), and not
+	 * as a duplicate of the backend's descriptor. */
+	bool                  display_leased;
+	/* The display path's display, its device, the surface made on it and
+	 * the swapchain, set aside across a move to the copy path until its
+	 * first frame is on the output in their place (vk_handover_begin()).
+	 * Render thread's. */
+	VkPhysicalDevice      kept_phys;
+	VkDisplayKHR          kept_display;
+	bool                  kept_leased;
+	int                   kept_sel;
+	/* The display kept acquired on its lease while the frames go by the
+	 * copy path for vsync (display_let_go()), the device holding it and the
+	 * selection its surface showed last: taken back as it is when vsync is
+	 * on again (acquire_display()). Render thread's. */
+	VkPhysicalDevice      parked_phys;
+	VkDisplayKHR          parked_display;
+	int                   parked_sel;
+	/* A thread asking for the parked display's formats, so that its driver
+	 * chooses the display's CRTC then and not at the switch back
+	 * (crtc_ask()), and the surface it asks of: made from the last display
+	 * surface's, `display_ci`. Joined before the display is touched again.
+	 * Render thread's. */
+	VkDisplaySurfaceCreateInfoKHR display_ci;
+	VkSurfaceKHR          crtc_surface;
+	FnlThread             crtc_thread;
+	bool                  crtc_asking;
+	VkSurfaceKHR          handover_surface;
+	RetiredSwapchain      handover;
+	bool                  handover_live;
+	double                handover_at;
+	/* Its presents asked about and not yet answered, and the time domain
+	 * and offset they are answered in: the next swapchain's making resets
+	 * the live ones (vk_handover_stamps()). */
+	uint32_t              handover_owed;
+	uint64_t              handover_domain;
+	int64_t               handover_offset_ns;
 	/* Which of the bridge's optional instance extensions the loader had and
 	 * the instance enabled, by their place in the bridge's list past the
 	 * required ones (see VkBridge::instance_extensions). */

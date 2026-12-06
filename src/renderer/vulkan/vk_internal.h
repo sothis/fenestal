@@ -124,6 +124,23 @@ typedef struct VkBridge {
 	 * the device (path_switch_keep()), whose extensions are fixed. NULL
 	 * where driver_stamps alone answers. */
 	bool (*driver_stamps_any)(App *a);
+	/* A move from the display path to the copy path that leaves the
+	 * driver's frame on the output until the copy path's first takes its
+	 * place (vk_handover_begin()), where a frame of the backend's own would
+	 * be one refresh of black between them. display_keep sets the display
+	 * aside, unreleased, and has the backend's next set made quietly --
+	 * false where there is none to keep; display_kept is whether that set
+	 * is still owed; display_take puts the backend's own frame on the
+	 * output, the fallback where it never came; display_let_go, once the
+	 * swapchain and the surface made on it are gone, releases the display
+	 * or keeps it acquired where vsync on would take it back; display_end
+	 * releases one kept so, at the instance's end. NULL where the bridge
+	 * has no display path. */
+	bool (*display_keep)(App *a);
+	bool (*display_kept)(App *a);
+	void (*display_take)(App *a);
+	void (*display_let_go)(App *a);
+	void (*display_end)(App *a);
 	/* A present time the driver gives by VK_GOOGLE_display_timing, in its
 	 * nanoseconds, on now_seconds()'s clock: that extension names no
 	 * clock, so the bridge, which knows whose driver it is, says. Asked
@@ -473,6 +490,13 @@ FNL_MUST_USE FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain);
 FNL_MUST_USE FnlResult ensure_readback(App *a);
 void destroy_swapchain(App *a);
 bool recreate_swapchain(App *a);
+/* The display path's swapchain left on the output across a move to the
+ * copy path, until the copy path's first frame replaces it (swapchain.c,
+ * VkBridge::display_keep). */
+void vk_handover_begin(App *a);
+void vk_handover_end(App *a, bool take);
+void vk_handover_tick(App *a);
+void vk_handover_stamps(App *a); /* frame.c */
 bool vk_present_mode_matches(const App *a, bool vsync);
 /* FnlRendererVtbl::present_waits and ::shown_wait. */
 bool vk_present_waits(const App *a);

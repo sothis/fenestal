@@ -5175,8 +5175,9 @@ output whole. So:
   is a *selection* — one output and one of its modes — and `KMS_SEL()`'s
   packing, `sel_want`, `mode_w`, the cursor plane and the copy path's `KmsScan`
   pair are the window's half of the state. The bridge reads the window's
-  selection and dups the host's `card_fd` (`fcntl(F_DUPFD_CLOEXEC)` in
-  `surface_kms.c`).
+  selection and lends the driver a lease of its output made on the host's
+  `card_fd` (`kms_lease_make()`), or where none is made a dup of it
+  (`fcntl(F_DUPFD_CLOEXEC)` in `surface_kms.c`).
 - **A second window is a second output, never a second card.** It opens on an
   output no other window holds, at that output's preferred mode; two windows on
   one output, and a second window with every output taken, are refused with the
@@ -11730,6 +11731,86 @@ for the driver's present stamps whichever way it is made on
 them of the surface, so that a device kept from the copy path still stamps
 the display path's frames.
 
+**Going to the copy path, the display path's frame stays up until the copy
+path's first replaces it** (`vk_handover_begin()`). The output was taken
+back before the driver's swapchain went (`kms_scanout_take()`), with a
+frame of the backend's own, which is black unless a GPU move read the last
+one back: traced on black, the driver's last frame, then a refresh of
+black, then the copy path's first frame at the next. Now the swapchain,
+the surface made on it and the display are set aside unreleased
+(`VkBridge::display_keep`), the copy path's surface and swapchain are made
+beside them, and its first frame takes the output by a commit that waits
+for its vblank and asks for no event (`BackendState::set_quiet`): the
+descriptor lent to the driver is still read by its thread, and an event of
+ours read there is what RADV faulted on (`kms_present_window_renew()`).
+Once that set is made, the driver's objects go and the display is
+released, before the next frame's flip asks for an event. A set not made
+in half a second -- refused, or a hold that drops every frame -- has the
+backend's own frame take the output after all, as before. The bound is
+time, not frames: with vsync off and no cap the testbed draws hundreds a
+second and the hold shows only the vblank's, so eight frames ran out
+before a set was tried, once in six switches. Traced (2026-12-06, black,
+DP-1): the driver's last frame at 3 ms, the quiet set at 25 returning at
+the vblank of 37 with the new frame, the driver's framebuffers removed
+after it; no black, the driver's frame held one refresh longer instead. All
+36 switches again: 10 to 34 ms without a frame drawn going off, the
+fallback never taken.
+
+The count of frames shown said 67 to 83 ms for that step, where the screen
+showed 33: the driver's stamps come a frame or two after their presents
+and went with its swapchain unread, and a mode set's completion reported
+no frame shown. The set-aside swapchain's stamps are now read before the
+copy path's first frame is shown (`vk_handover_stamps()`), with the count
+of them owed and their time domain kept from it, which the next
+swapchain's making resets. And a set on a CRTC already scanning out its
+timing (`crtc_timing_same()`) counts its frame, at the vblank it returned
+at or its completion's: it is a frame's change, shown at the next vblank
+as the trace showed, where a set of another timing has the monitor sync
+again and still counts none. All 36 switches, both monitors: 33 ms going
+off, the trace's figure, and 83 to 100 going on, as before.
+
+**Going back to the display path, the display is kept on a lease, and the
+switch's own work is 2 ms.** The 83 to 100 ms going to vsync on were
+Mesa's: each of its questions about a display found again --
+`vkGetDrmDisplayEXT`, the planes, the surface's formats -- began by probing
+every connector its descriptor shows, a detect and a read of the monitor's
+EDID, 15 to 20 ms each on black's DisplayPort and 11 to 15 on its HDMI, five
+of them to a switch (traced with stacks, 2026-12-06). Keeping what the
+driver answered across the copy path was tried first and faulted: Mesa
+frees a display it imported when it is released (`wsi_ReleaseDisplayEXT()`),
+and the handle kept dangles. Keeping the display acquired instead needs the
+driver's descriptor to be a file of its own, since its thread reads that
+descriptor's events for as long as it holds a display, and on a duplicate of
+the backend's those are the copy path's flips. So the driver is lent a lease
+of the output -- its connector, the CRTC that drives it and that CRTC's
+primary plane (`kms_lease_make()`; the call's flags take `O_CLOEXEC` and
+refuse `O_RDWR`) -- a lessee whose events are its own and which sees the
+leased connector alone; the backend, the lessor, still commits to all three.
+That alone made the first switch 49 to 51 ms on DP-1 and 38 on HDMI-A-1. The
+display set aside for vsync off is then parked (`display_let_go()`), kept
+acquired, and taken back as it is (`acquire_display()`) where the output
+still shows the selection it showed, on the CRTC it leased, at that
+selection's own timing (`kms_lease_shows()`): Mesa's connector is still lit
+for it and flips with no mode set, so after a squeeze's or a computer's
+timing, which only the copy path sets, it is let go and found again. One
+probe was left, Mesa choosing the CRTC again because its last swapchain on
+the display went (`wsi_display_setup_crtc()`), and a thread asking for the
+parked display's formats has it chosen at once (`crtc_ask()`). A swapchain
+kept on the display to hold the choice would cost the mode's images, which
+Mesa test-commits at the mode's size: two at black's 4K are 63 MiB, and one
+of 64 pixels square fails that test and leaks the reference that holds the
+choice. And the frame after every switch made the swapchain again before a
+frame went to it: the rebuild that finds the path stale asks for the size
+again, and the switch left that asked (`path_switch_keep()` now answers it,
+as a whole rebuild does). All 36 switches (2026-12-06, black, both
+monitors): the switch's own work 2 ms going on and 1 going off; the screen
+17 ms between frames going off, no refresh missed, where it was 33; 33 going
+on, where it was 83 to 100, and 50 to 67 at the first, which acquires. The
+refresh still missed going on is the loop's: `pace_space()` holds the first
+turn after the switch a display period from the turn that switched, and the
+frame drawn then lands a vblank late.
+
+
 **The copy path's frames are written where they are shown.** Where the
 device that draws is a GPU, the backend's dumb buffers are its scanout
 too: each is exported as a dma-buf (`kms_scan_dmabuf()`,
@@ -13676,6 +13757,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | the glyph atlas outside VRAM | `FNL_FAULT=atlas-out-of-vram` | `the glyph atlas is in system memory: …` where the device allows one (NVK); `… is in VRAM, the only memory this device allows it …` where it does not (`anv` on the HD 630); the text unchanged either way |
 | KMS with no device for the display | `FNL_FAULT=kms-no-display` | `KMS: FNL_FAULT: no device takes …; drawing offscreen and copying each frame onto …`, and the copy path on a device that has a display |
 | KMS's copy path with no headless surface | `FNL_FAULT=kms-no-display,kms-no-headless` | `KMS: no headless surface for the GPU that will draw; it draws into images of its own`, and the frames by the copy path from the renderer's own images, as NVIDIA's own driver has them without the fault. Run under the fault on both laptops (gc, nouveau): Intel's, NVK and llvmpipe, each move |
+| KMS's display path on a duplicate of the card's descriptor | `FNL_FAULT=kms-no-lease`, a Debug tree on KMS, vsync switched off and on | `KMS: … will not be leased (FNL_FAULT); the display path's driver is lent the card's descriptor`, once; the display released at each switch to vsync off and found again at each switch on, 83 to 100 ms as before the lease. Not yet run |
 | KMS's copy path read back | `FNL_FAULT=kms-no-scan-import` | No `KMS: the GPU copies each frame into the scanout buffer itself`: the device is made without the dma-buf import, and each frame is read back and copied into the scanout buffer by the CPU. Run with vsync off on elitebook (gc, 2026-12-04): 1161 presents/s against 1611 written in place |
 | KMS's direct copy refused at a frame | `FNL_FAULT=kms-scan-refused`, a Debug tree on KMS with vsync off, where the device writes the scanout | `KMS: the scanout buffer's import was refused; each frame is read back and copied into the scanout buffer`, once, and every frame after it read back: the readback made by the first frame that needs it (`ensure_readback()`), before that frame's fence is reset. Run on the Pi and fpbox (gc, the validation layer, 2026-12-04): the one line, and nothing from the layer |
 | KMS with a mode or an output that will not show | `FNL_FAULT=kms-mode-refused`, and a mode or an output picked from the titlebar's lists | `KMS: … would not show WxH; back to … at WxH`, the lists' marks and the boxes back on what was, frames resume; on both paths |

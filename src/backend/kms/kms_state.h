@@ -197,7 +197,8 @@ struct BackendHostState {
 	 * plugged in after (outputs_rescan()). [any] after that: the bridge reads
 	 * them on the render thread while building a surface, and a slot published
 	 * is not written again. card_fd is master, and what the bridge
-	 * lends Vulkan is a dup of it -- one open file, so one master. */
+	 * lends Vulkan is a lease of the window's output made on it
+	 * (kms_lease_make()), or where none is made a dup of it. */
 	int          card_fd, card_index;
 	/* The program's own VT, put in graphics mode while the card is ours,
 	 * or -1 (console_quiet()). */
@@ -222,6 +223,8 @@ struct BackendHostState {
 	 * socket would not open, and outputs are then those of the open. */
 	int          uevent_fd;
 	bool         slots_warned;
+	/* [render] A lease refused, said once (kms_lease_make()). */
+	bool         lease_said;
 	/* Outputs whose monitor left within KMS_AWAY_S, or KMS_AWAY_LIT_S for
 	 * the one the window was on, a bit each: still listed and not gone,
 	 * each with the time on now_seconds()'s clock at which it is
@@ -438,6 +441,8 @@ struct BackendState {
 	int          surf_sel;
 	uint64_t     surf_presents;
 	int          surf_unshown;      /* surfaces running for it, none shown */
+	/* [render] The CRTC leased with the output last (kms_lease_make()). */
+	uint32_t     lease_crtc;
 
 	/* The pointer, in pixels of the output. */
 	double       ptr_x, ptr_y;
@@ -553,6 +558,12 @@ struct BackendState {
 	 * completes, -1 where none is. */
 	int          scan_front, scan_prev;
 	bool         scan_set_owed, flip_pending, scan_failed;
+	/* [render] The display driver's swapchain is set aside and still on the
+	 * output, and the descriptor lent it still read by its thread: the next
+	 * mode set takes the output from its frame by a commit that waits for
+	 * its vblank and asks for no event, which that thread would read as one
+	 * of its own (kms_scan_quiet()). Cleared once a set is made. */
+	bool         set_quiet;
 	/* The console was given back already, ahead of the swapchain
 	 * (kms_scanout_take()). */
 	bool         console_given;
@@ -584,9 +595,9 @@ struct BackendState {
 	uint64_t     flip_index;
 	double       flip_at;
 	uint64_t     flip_token;
-	/* The pending completion is a mode set's (scan_set_fit()), whose first
-	 * frame is shown by no flip: its vblank is kept, and no frame is
-	 * reported shown by it. */
+	/* The pending completion is a mode set's (scan_set_fit()) that changes
+	 * the timing, which the monitor syncs to again: its vblank is kept, and
+	 * no frame is reported shown by it (crtc_timing_same()). */
 	bool         flip_quiet;
 	/* This window in the host's flip list, and the App a completion is
 	 * reported to: the routing is a render thread's, so it walks the host's
@@ -801,6 +812,17 @@ void kms_sel_refused(App *a, int sel, bool whole);
 void kms_sel_shown(App *a, int sel);
 void kms_output_off(App *a, int out, int shown, bool unbind);
 void kms_scanout_take(App *a);
+/* [render] A lease of output `out` for a display path's driver, in place of
+ * a duplicate of the card's descriptor; the lessee's descriptor, or -1. */
+int  kms_lease_make(App *a, int out);
+/* [render] Whether selection `sel`'s output is still driven by the CRTC
+ * leased with it last, at that selection's own timing. */
+bool kms_lease_shows(App *a, int sel);
+/* [render] The display driver's frame left on the output for the copy
+ * path's first frame to replace by a quiet set (BackendState::set_quiet),
+ * and whether that set is still owed. */
+void kms_scan_quiet(App *a, bool on);
+bool kms_scan_quiet_owed(const App *a);
 
 /* Whether the output the copy path will scan out can take HDR, and the light
  * it says it has: the EDID's HDR static metadata block and the connector's

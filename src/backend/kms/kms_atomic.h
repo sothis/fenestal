@@ -150,6 +150,8 @@ bool kms_atomic_crtc_off(struct KmsAtomic *at, uint32_t crtc, unsigned how);
  * cursor commit would sit out a vblank behind the render thread's flip, which
  * is the lag f035cb9 took out. */
 bool kms_atomic_cursor_at(struct KmsAtomic *at, uint32_t crtc);
+/* The primary plane that drives `crtc`, or 0 where the table has none. */
+uint32_t kms_atomic_primary(struct KmsAtomic *at, uint32_t crtc);
 bool kms_atomic_cursor_set(struct KmsAtomic *at, uint32_t crtc, uint32_t fb,
 						   int x, int y, uint32_t w, uint32_t h, bool wait);
 bool kms_atomic_cursor_off(struct KmsAtomic *at, uint32_t crtc, bool wait);

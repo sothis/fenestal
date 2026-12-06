@@ -13,8 +13,8 @@
  * output's modes, chosen by set_mode, and set_output moves it to another
  * connected output of the card. Fullscreen is the one state left, and takes
  * the titlebar away. This file holds the DRM node, as master, and the
- * display is shown one of two ways: by Vulkan, lent a duplicate of the
- * node through VK_EXT_acquire_drm_display (surface_kms.c); by the copy
+ * display is shown one of two ways: by Vulkan, lent a lease of the output
+ * through VK_EXT_acquire_drm_display (surface_kms.c); by the copy
  * path, a frame drawn headless and its pixels put in a pair of dumb buffers
  * here (kms_present_pixels()), where no Vulkan device drives the output.
  *
@@ -4170,6 +4170,41 @@ static bool set_join(App *a, struct BackendHostState *hs,
 	return ok;
 }
 
+/* [render] Whether `crtc` scans out `m`'s timing already: a set of it there
+ * is no mode change but a frame's, which the driver shows at the next
+ * vblank without the link retrained (amdgpu's stream found unchanged,
+ * i915's fastset) -- the display path's mode taken over by the copy path,
+ * traced on black returning at the next vblank. Its frame is then counted
+ * as shown, as a flip's is; a set that changes the timing has the monitor
+ * sync again and counts none. The name and the type are not the timing. */
+static bool crtc_timing_same(int fd, uint32_t crtc,
+							 const struct drm_mode_modeinfo *m)
+{
+	struct drm_mode_crtc c = { .crtc_id = crtc };
+	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &c) < 0 || !c.mode_valid)
+		return false;
+	const struct drm_mode_modeinfo *o = &c.mode;
+	return o->clock == m->clock && o->hdisplay == m->hdisplay &&
+		   o->hsync_start == m->hsync_start && o->hsync_end == m->hsync_end &&
+		   o->htotal == m->htotal && o->hskew == m->hskew &&
+		   o->vdisplay == m->vdisplay && o->vsync_start == m->vsync_start &&
+		   o->vsync_end == m->vsync_end && o->vtotal == m->vtotal &&
+		   o->vscan == m->vscan && o->flags == m->flags;
+}
+
+/* [render] The vblank a blocking set returned at, on the frame clock: the
+ * kernel's stamp of the CRTC's last, or now where it has none so recent. */
+static double set_vblank(const struct BackendHostState *hs, uint32_t crtc)
+{
+	const double now = now_seconds();
+	struct drm_crtc_get_sequence q = { .crtc_id = crtc };
+	if (drm_ioctl(hs->card_fd, DRM_IOCTL_CRTC_GET_SEQUENCE, &q) < 0 ||
+		!q.active || q.sequence_ns <= 0)
+		return now;
+	const double stamp = (double)q.sequence_ns * 1e-9;
+	return stamp <= now && now - stamp < KMS_VBLANK_STALE_S ? stamp : now;
+}
+
 static bool scan_set_fit(App *a, struct BackendHostState *hs, uint32_t crtc,
 						 int back, int *err) FNL_REQUIRES(hs->crtc_lock)
 {
@@ -4180,6 +4215,7 @@ static bool scan_set_fit(App *a, struct BackendHostState *hs, uint32_t crtc,
 	const bool has_pc = pc != mode;
 	const bool has_sq =
 		p->scan.w != mode->hdisplay || p->scan.h != mode->vdisplay;
+	const bool quiet = p->set_quiet;
 	/* This window's own last flip, which a queued commit on its CRTC would
 	 * find pending: the blocking set waited for it, and so does this. */
 	if (flip_pending_now(a))
@@ -4203,9 +4239,26 @@ static bool scan_set_fit(App *a, struct BackendHostState *hs, uint32_t crtc,
 			.src_w     = use_sq ? p->scan.w : mode->hdisplay,
 			.src_h     = use_sq ? p->scan.h : mode->vdisplay,
 		};
+		const bool same = crtc_timing_same(hs->card_fd, crtc, part.mode);
 		/* The first try may share another window's commit; a retry, which
-		 * drops part of what this window asked, is its own. */
-		if (drop == 0 && set_join(a, hs, &part)) {
+		 * drops part of what this window asked, is its own. A quiet set
+		 * shares none: it waits on the ioctl, and no completion is owed. */
+		if (quiet) {
+			if (!kms_atomic_set_many(hs->atomic, &part, 1, KMS_COMMIT_WAIT,
+									 0)) {
+				*err = errno;
+				if (*err == EBUSY)
+					return false;
+				continue;
+			}
+			*err = 0;
+			const double vb = set_vblank(hs, crtc);
+			fnl_mutex_lock(&hs->flip_lock);
+			p->flip_vblank = vb;
+			fnl_mutex_unlock(&hs->flip_lock);
+			if (same)
+				app_frame_shown(a, a->presents, vb, true);
+		} else if (drop == 0 && set_join(a, hs, &part)) {
 			*err = 0;
 		} else {
 			/* Published before the commit, as a flip's is (scan_flip()):
@@ -4213,7 +4266,8 @@ static bool scan_set_fit(App *a, struct BackendHostState *hs, uint32_t crtc,
 			 * the ioctl returns. */
 			fnl_mutex_lock(&hs->flip_lock);
 			p->flip_pending = true;
-			p->flip_quiet   = true;
+			p->flip_quiet   = !same;
+			p->flip_index   = a->presents;
 			p->flip_at      = now_seconds();
 			p->flip_crtc    = crtc;
 			const uint64_t token = p->flip_token = ++hs->flip_token_last;
@@ -4234,7 +4288,9 @@ static bool scan_set_fit(App *a, struct BackendHostState *hs, uint32_t crtc,
 		 * never comes is given up on, and the set taken as made, which the
 		 * kernel's acceptance of it already was. */
 		const double t_set = now_seconds();
-		if (!flip_wait(a, KMS_SET_WAIT_MS)) {
+		if (quiet) {
+			/* Returned at the vblank that showed it. */
+		} else if (!flip_wait(a, KMS_SET_WAIT_MS)) {
 			flip_give_up(a);
 			fnl_log(FNL_LOG_WARN, "KMS: %s: the mode set's completion did "
 					"not come in %d ms; taken as made",
@@ -4320,6 +4376,8 @@ static void kms_scan_show(App *a, int back)
 								 "nothing");
 		}
 		fnl_atomic_store_bool(&p->set_coming, false);
+		if (set_ok)
+			p->set_quiet = false;
 		if (!set_ok) {
 			const bool busy = crtc && !forced &&
 							  (atomic_err == EBUSY || errno == EBUSY);
@@ -4642,6 +4700,89 @@ void *kms_scan_map(App *a, int slot)
 void kms_scan_direct_show(App *a, int slot)
 {
 	kms_scan_show(a, slot);
+}
+
+/* ---- the display path's lease ---------------------------------------------
+ *
+ * The display path's driver is lent the output as a lease (DRM leases,
+ * DRM_IOCTL_MODE_CREATE_LEASE) of its connector, the CRTC that drives it
+ * and that CRTC's primary plane, rather than as a duplicate of this
+ * backend's descriptor. A duplicate is the same open file, so the two
+ * read one event queue: Mesa's thread, which reads its descriptor while the
+ * display is held, took a completion of this backend's for its own and
+ * RADV faulted (kms_present_window_renew()'s drain). A lessee is a file of
+ * its own, whose events are its own. And it sees only what it was lent,
+ * so the connectors the driver probes when it lists them -- each a full
+ * detect and a read of the monitor's EDID -- are the output's alone. This
+ * backend is the lessor and keeps every object: its commits on the leased
+ * CRTC are taken as before (drm_lease.c holds every object for a master
+ * with no lessor). The CRTC is the one the copy path would choose, which
+ * is the one driving the connector where any is, so that the driver's own
+ * choice among the CRTCs it can see (Mesa's wsi_display_select_crtc())
+ * finds it. The lease ends when the driver closes the descriptor, at the
+ * display's release. */
+int kms_lease_make(App *a, int out)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	if (!hs->atomic || out < 0)
+		return -1;
+	const KmsOutput *o = &hs->outputs[out];
+	fnl_mutex_lock(&hs->crtc_lock);
+	const uint32_t crtc = scan_crtc_pick(p, o);
+	fnl_mutex_unlock(&hs->crtc_lock);
+	const uint32_t plane = crtc ? kms_atomic_primary(hs->atomic, crtc) : 0;
+	if (!plane)
+		return -1;
+	p->lease_crtc = crtc;
+	uint32_t objs[3] = { o->connector_id, crtc, plane };
+	struct drm_mode_create_lease cl = {
+		.object_ids   = kms_ptr(objs),
+		.object_count = 3,
+		/* O_CLOEXEC alone: the kernel refuses any flag but it and O_NONBLOCK,
+		 * the lessee being read and written whatever is asked. */
+		.flags        = O_CLOEXEC,
+	};
+	const bool fault = FNL_FAULT("kms-no-lease");
+	if (fault ||
+		drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_CREATE_LEASE, &cl) < 0) {
+		if (!hs->lease_said)
+			fnl_log(FNL_LOG_INFO, "KMS: %s will not be leased (%s); the "
+					"display path's driver is lent the card's descriptor",
+					o->name, fault ? "FNL_FAULT" : strerror(errno));
+		hs->lease_said = true;
+		return -1;
+	}
+	return (int)cl.fd;
+}
+
+/* The display path's driver flips onto a display it held across a stint of
+ * the copy path with no mode set: its connector is still the one it lit
+ * (Mesa's wsi_display_connector::active). So it is handed back only where
+ * the output is on the CRTC it leased, at the timing of the selection it
+ * showed -- not after a squeeze's or a computer's timing, which only the
+ * copy path sets, nor after the console took the output meanwhile. */
+bool kms_lease_shows(App *a, int sel)
+{
+	const struct BackendState *p      = a->backend_state;
+	const struct BackendHostState *hs = p->host;
+	const int out = KMS_SEL_OUT(sel), m = KMS_SEL_MODE(sel);
+	if (out < 0 || out >= (int)fnl_atomic_load_u32(&hs->output_count))
+		return false;
+	const KmsOutput *o  = &hs->outputs[out];
+	const uint32_t crtc = connector_live_crtc(hs->card_fd, o);
+	return crtc && crtc == p->lease_crtc && m < o->mode_count &&
+		   crtc_timing_same(hs->card_fd, crtc, &o->modes[m]);
+}
+
+void kms_scan_quiet(App *a, bool on)
+{
+	a->backend_state->set_quiet = on;
+}
+
+bool kms_scan_quiet_owed(const App *a)
+{
+	return a->backend_state->set_quiet;
 }
 
 bool kms_display_hdr(App *a, unsigned *max_lum)

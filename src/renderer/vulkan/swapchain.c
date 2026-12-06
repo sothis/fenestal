@@ -1181,6 +1181,86 @@ static void retired_destroy(App *a, RetiredSwapchain *r, bool may_defer)
 		VK(a)->reap_async = true;
 }
 
+/* ---- the display path's swapchain left on the output ----------------------
+ *
+ * A move from the display path to the copy path took the output back with
+ * a frame of the backend's own before the driver's swapchain went
+ * (VkBridge::scanout_take): black, since nothing was read back, for one
+ * refresh between the driver's last frame and the copy path's first. So
+ * the swapchain, the surface and the display are set aside instead, the
+ * driver's frame left on the output, and the copy path's first frame takes
+ * its place by a quiet set (VkBridge::display_keep); then they go. */
+
+/* How long the copy path has to take the output before the backend's own
+ * frame does it after all, a set refused. Time and not frames: with vsync
+ * off and no cap a window draws hundreds a second, and the hold shows only
+ * the vblank's (kms_scan_begin()), so a count runs out before a set is
+ * tried. */
+#define HANDOVER_S 0.5
+
+/* The live swapchain set aside, nothing of it destroyed and its frame left
+ * on the output. The device is idle; the display is set aside already. */
+void vk_handover_begin(App *a)
+{
+	shown_idle(a);
+	/* Its stamps' bookkeeping, which the copy path's swapchain resets. */
+	VK(a)->handover_owed      = VK(a)->timing_on ? VK(a)->timing_owed : 0;
+	VK(a)->handover_domain    = VK(a)->timing_domain;
+	VK(a)->handover_offset_ns = VK(a)->timing_offset_ns;
+	RetiredSwapchain *r = &VK(a)->handover;
+	swapchain_hand_over(a, r);
+	const Extent none = { 0, 0 };
+	const VkExtent2D no_extent = { 0, 0 };
+	a->buffer        = none;
+	VK(a)->sc_extent = no_extent;
+	r->depth         = VK(a)->depth;
+	memset(&VK(a)->depth, 0, sizeof VK(a)->depth);
+	VK(a)->depth_w = VK(a)->depth_h = 0;
+	memset(VK(a)->images_in_flight, 0, sizeof VK(a)->images_in_flight);
+	memset(VK(a)->img_serial, 0, sizeof VK(a)->img_serial);
+	memset(VK(a)->img_cmd_gen, 0, sizeof VK(a)->img_cmd_gen);
+	VK(a)->handover_surface = VK(a)->vk_surface;
+	VK(a)->vk_surface       = VK_NULL_HANDLE;
+	VK(a)->handover_live    = true;
+	VK(a)->handover_at      = now_seconds();
+	vk_handover_stamps(a);
+}
+
+/* What was set aside, gone: `take` puts the backend's own frame on the
+ * output first, where the copy path's never took it. */
+void vk_handover_end(App *a, bool take)
+{
+	if (!VK(a)->handover_live)
+		return;
+	VK(a)->handover_live = false;
+	if (take && VK(a)->bridge->display_take)
+		VK(a)->bridge->display_take(a);
+	(void)vk_queue_wait_idle(a);
+	retired_destroy(a, &VK(a)->handover, false);
+	memset(&VK(a)->handover, 0, sizeof VK(a)->handover);
+	vkDestroySurfaceKHR(VK(a)->instance, VK(a)->handover_surface, NULL);
+	VK(a)->handover_surface = VK_NULL_HANDLE;
+	if (VK(a)->bridge->display_let_go)
+		VK(a)->bridge->display_let_go(a);
+}
+
+/* After a copy-path frame is shown: once the set that took the output from
+ * the driver's frame is made, the driver's objects go before the next
+ * frame's flip, whose event its thread would otherwise read. */
+void vk_handover_tick(App *a)
+{
+	if (!VK(a)->handover_live)
+		return;
+	const bool owed = VK(a)->bridge->display_kept(a);
+	if (owed && now_seconds() - VK(a)->handover_at < HANDOVER_S)
+		return;
+	if (owed)
+		fnl_log(FNL_LOG_INFO, "KMS: the copy path did not take the output "
+				"from the display path's frame in %.0f ms; the backend's "
+				"own frame does", HANDOVER_S * 1000.0);
+	vk_handover_end(a, owed);
+}
+
 /* The live swapchain, at teardown. The caller has idled the device. */
 void destroy_swapchain(App *a)
 {

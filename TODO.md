@@ -51,6 +51,15 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### This desk
 
+- **The display path's lease on KMS** (DESIGN *Going back to the display
+  path, the display is kept on a lease*), written 2026-12-06 and run on
+  black's console in a release tree alone, vsync switched by the MCP port:
+  the `kms-no-lease` fault site in a `gc` tree, switched off and on; a
+  `tsan` round over the switches, for the thread that asks the parked
+  display's formats; and a display parked across an output picked from the
+  titlebar's list, a mode picked there, a second window opening, a VT switch
+  and a move to llvmpipe, each taken back or let go as
+  `kms_lease_shows()` says.
 - **The mode fit on KMS** (DESIGN *A mode the panel shows otherwise than it
   is drawn*), written 2026-12-06 and never run: `round --modes all` on
   black's console, both outputs; a 4:3 and a 5:4 mode on the iiyama drawn

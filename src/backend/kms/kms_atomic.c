@@ -625,6 +625,12 @@ bool kms_atomic_crtc_off(struct KmsAtomic *at, uint32_t crtc, unsigned how)
 						 props, vals, nobj);
 }
 
+uint32_t kms_atomic_primary(struct KmsAtomic *at, uint32_t crtc)
+{
+	const AtCrtc *c = at_crtc(at, crtc);
+	return c ? c->plane_id : 0;
+}
+
 bool kms_atomic_cursor_at(struct KmsAtomic *at, uint32_t crtc)
 {
 	AtCrtc *c = at_crtc(at, crtc);

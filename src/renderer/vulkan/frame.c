@@ -1001,11 +1001,16 @@ static bool frame_record(App *a, uint32_t img, const FnlDrawState *ds,
  * when each one's first pixel went out, on CLOCK_MONOTONIC, handed to
  * fnl_frame_shown() by its present id (app_present_numbered()). Only
  * complete answers come, in order, and each once; a present that was
- * never shown answers with no time. Never waits. */
-static void timing_take(App *a)
+ * never shown answers with no time. Never waits. Of `sc`, whose presents
+ * owed answers are counted in `owed`, the time domain `domain` (`local`
+ * where it is the present stage's own clock, put on CLOCK_MONOTONIC by
+ * `offset_ns`); `live` where it is the swapchain drawn to, whose offset is
+ * calibrated again as it ages. */
+static void timing_read(App *a, VkSwapchainKHR sc, uint32_t *owed,
+						uint64_t domain, const int64_t *offset_ns, bool live)
 {
 #ifdef VK_EXT_present_timing
-	if (!VK(a)->timing_owed)
+	if (!*owed)
 		return;
 	VkPresentStageTimeEXT st[TIMING_QUEUE];
 	VkPastPresentationTimingEXT t[TIMING_QUEUE];
@@ -1019,7 +1024,7 @@ static void timing_take(App *a)
 	}
 	const VkPastPresentationTimingInfoEXT info = {
 		.sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_INFO_EXT,
-		.swapchain = VK(a)->swapchain,
+		.swapchain = sc,
 	};
 	VkPastPresentationTimingPropertiesEXT got = {
 		.sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_PROPERTIES_EXT,
@@ -1031,26 +1036,44 @@ static void timing_take(App *a)
 		return;
 	/* The stage's own clock, onto CLOCK_MONOTONIC; a calibration that
 	 * fails keeps the last offset. */
-	if (VK(a)->timing_local &&
+	if (live && VK(a)->timing_local &&
 		now_seconds() - VK(a)->timing_cal_at >= TIMING_CALIBRATE_S)
 		(void)vk_timing_calibrate(a);
 	for (uint32_t i = 0; i < got.presentationTimingCount && i < TIMING_QUEUE;
 		 i++) {
 		if (!t[i].reportComplete)
 			continue;
-		if (VK(a)->timing_owed)
-			VK(a)->timing_owed--;
-		if (t[i].timeDomainId == VK(a)->timing_domain &&
+		if (*owed)
+			(*owed)--;
+		if (t[i].timeDomainId == domain &&
 			t[i].presentStageCount >= 1 && st[i].time &&
 			st[i].stage == VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT)
 			app_present_number_shown(
 				a, (uint32_t)t[i].presentId,
-				(double)((int64_t)st[i].time + VK(a)->timing_offset_ns) * 1e-9,
-				true);
+				(double)((int64_t)st[i].time + *offset_ns) * 1e-9, true);
 	}
 #else
-	(void)a;
+	(void)a, (void)sc, (void)owed, (void)domain, (void)offset_ns,
+		(void)live;
 #endif
+}
+
+static void timing_take(App *a)
+{
+	timing_read(a, VK(a)->swapchain, &VK(a)->timing_owed,
+				VK(a)->timing_domain, &VK(a)->timing_offset_ns, true);
+}
+
+/* The display path's swapchain set aside (vk_handover_begin()): the
+ * answers to its last presents, which come a frame or two after them, read
+ * before the copy path's first frame is reported shown, so that the count
+ * runs in order and the step between the two paths is the screen's. */
+void vk_handover_stamps(App *a)
+{
+	if (!VK(a)->handover_live)
+		return;
+	timing_read(a, VK(a)->handover.swapchain, &VK(a)->handover_owed,
+				VK(a)->handover_domain, &VK(a)->handover_offset_ns, false);
 }
 
 /* The same of VK_GOOGLE_display_timing: each past present once, by its id,
@@ -1392,8 +1415,11 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 		}
 	}
 	a->present_calls++;
-	if (VK(a)->present_copy && (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR))
+	if (VK(a)->present_copy && (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR)) {
+		vk_handover_stamps(a);
 		present_copied(a, frame, img);
+		vk_handover_tick(a);
+	}
 	/* What the copy path's present was: the fence wait and the copy are work
 	 * the hold cannot spend, and only the flip's wait for the vblank -- which
 	 * the backend measures into present_idle -- is the display blocking. The

@@ -110,10 +110,100 @@ static VkPhysicalDevice wanted_device(App *a, const VkPhysicalDevice *devs,
 	return VK_NULL_HANDLE;
 }
 
+/* `d`, output `out`'s display, acquired by `phys`'s driver on a lease of the
+ * output (kms_lease_make()), or where none is made or the driver will not
+ * take one, on a duplicate of the backend's descriptor: one open file, so
+ * one master, and the driver may close its copy when it releases the
+ * display without closing the backend's. The driver owns what it is lent
+ * once it takes it; what it refuses is closed here. */
+static VkResult display_lend(App *a, PFN_vkAcquireDrmDisplayEXT acquire,
+							 VkPhysicalDevice phys, int out, VkDisplayKHR d)
+{
+	VK(a)->display_leased = false;
+	const int lease = kms_lease_make(a, out);
+	if (lease >= 0) {
+		const VkResult r = acquire(phys, lease, d);
+		if (r == VK_SUCCESS) {
+			VK(a)->display_leased = true;
+			return r;
+		}
+		close(lease);
+		fnl_log(FNL_LOG_INFO, "KMS: the driver will not take %s on a lease "
+				"(%s); it is lent the card's descriptor",
+				app_backend_host(a)->outputs[out].name, vk_result_str(r));
+	}
+	const int lent = fcntl(a->backend_state->host->card_fd, F_DUPFD_CLOEXEC, 3);
+	if (lent < 0)
+		return VK_ERROR_INITIALIZATION_FAILED;
+	const VkResult r = acquire(phys, lent, d);
+	if (r != VK_SUCCESS)
+		close(lent);
+	return r;
+}
+
+/* ---- the parked display's CRTC ---------------------------------------------
+ *
+ * Mesa forgets the CRTC it chose for a display when the last swapchain on
+ * it goes (wsi_display_swapchain_destroy()), and chooses again when next
+ * asked for the display's formats, beginning with a probe of the monitor
+ * (wsi_display_setup_crtc()): 15 to 20 ms of the switch back on black,
+ * which with it missed a refresh. So the parked display is asked for its
+ * formats at once, by a thread of its own -- the copy path is drawing --
+ * and the choice is kept until a swapchain on the display goes again. The
+ * choice touches nothing of the device, and Mesa takes no lock for it, so
+ * the thread is joined before anything else asks of the display: at the
+ * switch back, at its release and at the instance's end. A swapchain made
+ * on the parked display to hold the choice instead costs the mode's images
+ * -- two at black's 4K are 63 MiB -- since Mesa test-commits each at the
+ * mode's size. */
+static void *crtc_ask(void *arg)
+{
+	App *a     = arg;
+	uint32_t n = 0;
+	(void)vkGetPhysicalDeviceSurfaceFormatsKHR(VK(a)->parked_phys,
+											   VK(a)->crtc_surface, &n, NULL);
+	return NULL;
+}
+
+static void crtc_ask_start(App *a)
+{
+	const PFN_vkCreateDisplayPlaneSurfaceKHR make =
+		(PFN_vkCreateDisplayPlaneSurfaceKHR)vkGetInstanceProcAddr(
+			VK(a)->instance, "vkCreateDisplayPlaneSurfaceKHR");
+	if (!make || VK(a)->display_ci.displayMode == VK_NULL_HANDLE ||
+		make(VK(a)->instance, &VK(a)->display_ci, NULL,
+			 &VK(a)->crtc_surface) != VK_SUCCESS)
+		return;
+	VK(a)->crtc_asking =
+		fnl_thread_start(&VK(a)->crtc_thread, crtc_ask, a);
+}
+
+static void crtc_ask_join(App *a)
+{
+	if (VK(a)->crtc_asking)
+		fnl_thread_join(VK(a)->crtc_thread);
+	VK(a)->crtc_asking = false;
+	if (VK(a)->crtc_surface != VK_NULL_HANDLE)
+		vkDestroySurfaceKHR(VK(a)->instance, VK(a)->crtc_surface, NULL);
+	VK(a)->crtc_surface = VK_NULL_HANDLE;
+}
+
+/* The parked display let go, which ends its lease (display_let_go()). */
+static void parked_let_go(App *a)
+{
+	crtc_ask_join(a);
+	if (VK(a)->parked_display == VK_NULL_HANDLE)
+		return;
+	PFN_vkReleaseDisplayEXT release = (PFN_vkReleaseDisplayEXT)
+		vkGetInstanceProcAddr(VK(a)->instance, "vkReleaseDisplayEXT");
+	if (release)
+		release(VK(a)->parked_phys, VK(a)->parked_display);
+	VK(a)->parked_display = VK_NULL_HANDLE;
+	VK(a)->parked_phys    = VK_NULL_HANDLE;
+}
+
 /* The display behind the backend's connector, on the first device that
- * will take it, acquired with a duplicate of the backend's descriptor: one
- * open file, so one master, and the driver may close its copy when it
- * releases the display without closing the backend's.
+ * will take it, acquired on what display_lend() lends.
  *
  * A device chosen by name is the only one asked, where one carries the
  * name: a surface on a device's display is that device's alone, so the
@@ -156,6 +246,27 @@ static bool acquire_display(App *a, char *why, size_t size)
 	if (own && own != a) {
 		snprintf(why, size, "another window has the display");
 		return false;
+	}
+	/* The display parked on the copy path for vsync (display_let_go()),
+	 * taken back as it is: found again, it would be a probe of the
+	 * monitor's EDID for each of the driver's questions -- vkGetDrmDisplayEXT
+	 * and the planes, 15 to 20 ms each on black's DisplayPort -- and
+	 * acquired anew. Only where the output still shows the
+	 * selection it showed (kms_lease_shows()); otherwise it is let go and
+	 * the output's display found below. */
+	if (VK(a)->parked_display != VK_NULL_HANDLE) {
+		if (sel == VK(a)->parked_sel && kms_lease_shows(a, sel)) {
+			crtc_ask_join(a);
+			VK(a)->surface_phys   = VK(a)->parked_phys;
+			VK(a)->vk_display     = VK(a)->parked_display;
+			VK(a)->display_leased = true;
+			VK(a)->parked_display = VK_NULL_HANDLE;
+			VK(a)->parked_phys    = VK_NULL_HANDLE;
+			p->disp_out           = KMS_SEL_OUT(sel);
+			fnl_atomic_store_ptr(&p->host->display_owner, a);
+			return true;
+		}
+		parked_let_go(a);
 	}
 	if ((VK(a)->backend_ext_on & EXT_DISPLAY_ALL) != EXT_DISPLAY_ALL) {
 		snprintf(why, size, "the Vulkan loader has no "
@@ -204,15 +315,8 @@ static bool acquire_display(App *a, char *why, size_t size)
 				refused = "vkGetDrmDisplayEXT";
 				continue;
 			}
-			const int lent = fcntl(p->host->card_fd, F_DUPFD_CLOEXEC, 3);
-			if (lent < 0) {
-				refused = "dup of the DRM descriptor";
-				last = VK_ERROR_INITIALIZATION_FAILED;
-				continue;
-			}
-			last = acquire(devs[i], lent, d);
+			last = display_lend(a, acquire, devs[i], KMS_SEL_OUT(sel), d);
 			if (last != VK_SUCCESS) {
-				close(lent);
 				refused = "vkAcquireDrmDisplayEXT";
 				continue;
 			}
@@ -242,8 +346,9 @@ static bool acquire_display(App *a, char *why, size_t size)
 /* Move the display the device holds to output `out`'s, on the same device:
  * the old one released -- which is also where the driver lets go of the
  * descriptor it was lent -- and the new one found by its connector and
- * acquired with a fresh duplicate. On a refusal the old one is taken back,
- * so the device still has a display to make a surface on, and false. */
+ * acquired on a fresh lease (display_lend()). On a refusal the old one is
+ * taken back, so the device still has a display to make a surface on, and
+ * false. */
 static bool take_display(App *a, struct BackendState *p, int out)
 {
 	PFN_vkGetDrmDisplayEXT get_display = (PFN_vkGetDrmDisplayEXT)
@@ -269,17 +374,14 @@ static bool take_display(App *a, struct BackendState *p, int out)
 		VkDisplayKHR d = VK_NULL_HANDLE;
 		VkResult r = get_display(VK(a)->surface_phys, p->host->card_fd,
 								 p->host->outputs[to].connector_id, &d);
-		const int lent = r == VK_SUCCESS && d != VK_NULL_HANDLE
-							 ? fcntl(p->host->card_fd, F_DUPFD_CLOEXEC, 3) : -1;
-		if (lent >= 0) {
-			r = acquire(VK(a)->surface_phys, lent, d);
+		if (r == VK_SUCCESS && d != VK_NULL_HANDLE) {
+			r = display_lend(a, acquire, VK(a)->surface_phys, to, d);
 			if (r == VK_SUCCESS) {
 				VK(a)->vk_display = d;
 				p->disp_out = to;
 				fnl_atomic_store_ptr(&p->host->display_owner, a);
 				return to == out;
 			}
-			close(lent);
 		}
 		if (pass == 0)
 			fnl_log(FNL_LOG_WARN, "KMS: %s will not be taken by %s: %s "
@@ -505,6 +607,7 @@ static FnlResult pick_plane(App *a, const DisplayFns *d, int which,
 static void let_display_go(App *a)
 {
 	struct BackendState *p = a->backend_state;
+	parked_let_go(a);
 	if (VK(a)->vk_display != VK_NULL_HANDLE) {
 		/* The display path's refusal note goes with the display. */
 		VK(a)->swapchain_refusal_lost = false;
@@ -522,6 +625,74 @@ static void let_display_go(App *a)
 	VK(a)->copy_for_vsync = false;
 	VK(a)->copy_for_fit   = false;
 	VK(a)->surfaceless    = false;
+}
+
+/* The display set aside rather than let go (VkBridge::display_keep): its
+ * swapchain stays on the output, and the backend's next set takes the
+ * output from it without an event, which the driver's thread reading the
+ * lent descriptor would take for one of its own -- RADV faulted on that
+ * (present_window_renew()'s drain). The window still owns the display
+ * meanwhile, so the pointer's commits stay synchronous. */
+static bool display_keep(App *a)
+{
+	if (VK(a)->vk_display == VK_NULL_HANDLE || VK(a)->present_copy)
+		return false;
+	VK(a)->kept_display = VK(a)->vk_display;
+	VK(a)->kept_phys    = VK(a)->surface_phys;
+	VK(a)->kept_leased  = VK(a)->display_leased;
+	VK(a)->kept_sel     = a->backend_state->surf_sel;
+	VK(a)->vk_display   = VK_NULL_HANDLE;
+	VK(a)->surface_phys = VK_NULL_HANDLE;
+	VK(a)->swapchain_refusal_lost = false;
+	kms_scan_quiet(a, true);
+	return true;
+}
+
+static bool display_kept(App *a)
+{
+	return kms_scan_quiet_owed(a);
+}
+
+static void display_take(App *a)
+{
+	kms_scan_quiet(a, false);
+	kms_scanout_take(a);
+}
+
+/* The display set aside, its swapchain and surface gone: released
+ * (let_display_go()'s release), or parked where the copy path was taken for
+ * vsync and the display is on a lease, kept acquired for vsync on to take
+ * back (acquire_display()). A lease is what makes that safe: the driver's
+ * thread reads its descriptor for as long as it holds the display, and a
+ * duplicate of the backend's would hand it the copy path's flips, while a
+ * lessee's events are its own (kms_lease_make()). Not for a copy path taken
+ * for the mode, which sets a timing the driver would not set again. */
+static void display_let_go(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	kms_scan_quiet(a, false);
+	if (VK(a)->kept_display != VK_NULL_HANDLE && VK(a)->kept_leased &&
+		VK(a)->copy_for_vsync && VK(a)->present_copy &&
+		VK(a)->vk_display == VK_NULL_HANDLE) {
+		parked_let_go(a);
+		VK(a)->parked_display = VK(a)->kept_display;
+		VK(a)->parked_phys    = VK(a)->kept_phys;
+		VK(a)->parked_sel     = VK(a)->kept_sel;
+		crtc_ask_start(a);
+	} else if (VK(a)->kept_display != VK_NULL_HANDLE) {
+		PFN_vkReleaseDisplayEXT release = (PFN_vkReleaseDisplayEXT)
+			vkGetInstanceProcAddr(VK(a)->instance, "vkReleaseDisplayEXT");
+		if (release)
+			release(VK(a)->kept_phys, VK(a)->kept_display);
+	}
+	VK(a)->kept_display = VK_NULL_HANDLE;
+	VK(a)->kept_phys    = VK_NULL_HANDLE;
+	/* Unless the window took a display again since, which it would own. */
+	if (VK(a)->vk_display == VK_NULL_HANDLE) {
+		p->disp_out = -1;
+		if (fnl_atomic_load_ptr(&p->host->display_owner) == a)
+			fnl_atomic_store_ptr(&p->host->display_owner, NULL);
+	}
 }
 
 /* Whether the selection to show wants the copy path whatever vsync asks
@@ -555,7 +726,8 @@ static FnlResult create_surface(App *a)
 	 * path (kms_window_open() sets force_copy). */
 	if (!a->gpu_switching &&
 		fnl_atomic_load_bool(&a->backend_state->host->force_copy) &&
-		VK(a)->vk_display != VK_NULL_HANDLE)
+		(VK(a)->vk_display != VK_NULL_HANDLE ||
+		 VK(a)->parked_display != VK_NULL_HANDLE))
 		let_display_go(a);
 	/* Across a move to another kernel driver the renderer drawn meanwhile
 	 * takes the copy path whatever it could take: the backend's own pair
@@ -651,8 +823,12 @@ static FnlResult create_surface(App *a)
 			VK(a)->present_copy = true;
 		}
 	}
-	if (VK(a)->present_copy)
+	if (VK(a)->present_copy) {
+		/* A display parked waits for vsync alone (display_let_go()). */
+		if (!VK(a)->copy_for_vsync)
+			parked_let_go(a);
 		return copy_surface(a);
+	}
 	DisplayFns d;
 	FNL_TRY(display_fns(a, &d));
 
@@ -743,6 +919,7 @@ static FnlResult create_surface(App *a)
 	VkSurfaceKHR s = VK_NULL_HANDLE;
 	VK_TRY(d.make(VK(a)->instance, &ci, NULL, &s));
 	VK(a)->vk_surface = s;
+	VK(a)->display_ci = ci;
 	p->surf_sel = show;
 	p->surf_presents = a->presents;
 	return FNL_OK;
@@ -1073,6 +1250,11 @@ const VkBridge vk_bridge_kms = {
 	.scanout_take        = scanout_take,
 	.driver_stamps       = driver_stamps,
 	.driver_stamps_any   = driver_stamps_any,
+	.display_keep        = display_keep,
+	.display_kept        = display_kept,
+	.display_take        = display_take,
+	.display_let_go      = display_let_go,
+	.display_end         = parked_let_go,
 	.display_hdr         = display_hdr,
 	.path_stale          = path_stale,
 	.scan_target         = scan_target,

@@ -2134,6 +2134,7 @@ static void destroy_device_objects(App *a, bool save_cache)
 	 * the caller expected of it. */
 	if (vk_device_wait_idle(a) == VK_ERROR_DEVICE_LOST)
 		save_cache = false;
+	vk_handover_end(a, true);
 	vkDestroyQueryPool(VK(a)->device, VK(a)->ts_pool, NULL);
 	VK(a)->ts_pool = VK_NULL_HANDLE;
 	vkDestroyQueryPool(VK(a)->device, VK(a)->ts_parts, NULL);
@@ -2228,22 +2229,35 @@ static void destroy_device_objects(App *a, bool save_cache)
  * surface lost, which the next pass rebuilds whole. */
 static int path_switch_keep(App *a)
 {
+	/* One still held from a switch before: the output is the backend's
+	 * again before this one decides anything. */
+	vk_handover_end(a, true);
 	(void)vk_device_wait_idle(a);
 	shown_stop(a);
 	reap_stop(a);
 	free_all_retired(a);
-	destroy_swapchain(a);
+	/* From the display path, its frame stays on the output for the copy
+	 * path's first to replace (vk_handover_begin()). */
+	const bool aside =
+		VK(a)->bridge->display_keep && VK(a)->bridge->display_keep(a);
+	if (aside)
+		vk_handover_begin(a);
+	else
+		destroy_swapchain(a);
 	destroy_sync(a);
 	/* The copy path's imports of the backend's pair: the display path
 	 * takes the CRTC, and the pair it comes back to may be another. */
 	if (VK(a)->bridge->scan_free)
 		for (int i = 0; i < SCAN_SLOTS; i++)
 			VK(a)->bridge->scan_free(a, i);
-	vkDestroySurfaceKHR(VK(a)->instance, VK(a)->vk_surface, NULL);
+	if (!aside)
+		vkDestroySurfaceKHR(VK(a)->instance, VK(a)->vk_surface, NULL);
 	VK(a)->vk_surface = VK_NULL_HANDLE;
 	BACKEND(a)->present_window_renew(a);
-	if (FNL_FAULT("create-surface") || create_surface(a) < 0)
+	if (FNL_FAULT("create-surface") || create_surface(a) < 0) {
+		vk_handover_end(a, true);
 		return -1;
+	}
 	a->surface_lost = false;
 	/* A display surface is one device's alone; any other is asked whether
 	 * the queue the device has can present to it. */
@@ -2268,12 +2282,20 @@ static int path_switch_keep(App *a)
 		   VK(a)->color_format == was_color && VK(a)->hdr == was_hdr;
 	if (!fits || create_swapchain(a, VK_NULL_HANDLE) < 0 ||
 		create_sync(a) < 0) {
+		vk_handover_end(a, true);
 		a->device_lost = true;
 		return 0;
 	}
 	/* A fresh img_cmd_gen is all zeroes and record_gen is never zero, so
 	 * every command buffer of the new swapchain records afresh. */
 	a->record_gen++;
+	/* The size asked again after the swapchain that found the path stale
+	 * (recreate_swapchain()) is the swapchain just made, as after a whole
+	 * rebuild (destroy_device_objects()). Left asked, the next frame made
+	 * the swapchain again before a frame went to it: a refresh more of
+	 * every switch, and a second display swapchain's images and checking
+	 * commits. */
+	a->resized = false;
 	return 1;
 }
 
@@ -2431,6 +2453,10 @@ static void vk_destroy_instance(App *a)
 			if (release)
 				release(VK(a)->surface_phys, VK(a)->vk_display);
 		}
+		/* And one kept for vsync on to take back (surface_kms.c). */
+		if (VK(a)->instance && VK(a)->bridge &&
+			VK(a)->bridge->display_end)
+			VK(a)->bridge->display_end(a);
 		if (h->users > 0)
 			h->users--;
 		last = h->users == 0;
