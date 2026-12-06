@@ -3040,27 +3040,30 @@ static void log_tail_print(Env *e, int n)
 		str_free(&log);
 		return;
 	}
+	/* The last n lines, kept as a ring: `seen` counts every line, and line
+	 * k is slot k % n. */
 	const char *lines[64];
-	int         have = 0;
+	size_t      seen = 0;
 	if (n > 64)
 		n = 64;
+	if (n <= 0) {
+		str_free(&log);
+		return;
+	}
 	for (char *p = log.p; *p;) {
 		char *nl = strchr(p, '\n');
 		if (nl)
 			*nl = '\0';
-		if (*p && strncmp(p, "EV ", 3) != 0) {
-			if (have == n) {
-				memmove(lines, lines + 1, (size_t)(n - 1) * sizeof lines[0]);
-				have--;
-			}
-			lines[have++] = p;
-		}
+		if (*p && strncmp(p, "EV ", 3) != 0)
+			lines[seen++ % (size_t)n] = p;
 		if (!nl)
 			break;
 		p = nl + 1;
 	}
-	for (int i = 0; i < have; i++)
-		printf("      %s\n", lines[i]);
+	const size_t have  = seen < (size_t)n ? seen : (size_t)n;
+	const size_t first = seen - have;
+	for (size_t i = 0; i < have; i++)
+		printf("      %s\n", lines[(first + i) % (size_t)n]);
 	str_free(&log);
 }
 

@@ -50,7 +50,9 @@
 
 void dbuf_put(DBuf *b, const void *p, size_t n)
 {
-	if (b->n + n + 1 > b->cap) {
+	/* No storage is a buffer to grow whatever its count says: -fanalyzer
+	 * does not tie `cap` to `p`. */
+	if (!b->p || b->n + n + 1 > b->cap) {
 		size_t cap = b->cap ? b->cap : 256;
 		while (cap < b->n + n + 1)
 			cap *= 2;
@@ -579,7 +581,7 @@ void dbus_msg_free(DMsg *m)
 
 /* ---- a method call ------------------------------------------------------- */
 
-static void header_write(DBuf *out, unsigned char type, unsigned char flags,
+static bool header_write(DBuf *out, unsigned char type, unsigned char flags,
 						 uint32_t serial, const char *path,
 						 const char *iface, const char *member,
 						 const char *dest, const char *sig)
@@ -636,11 +638,16 @@ static void header_write(DBuf *out, unsigned char type, unsigned char flags,
 		put_signature_raw(out, "g");
 		put_signature_raw(out, sig);
 	}
+	/* dbuf_put() drops what it has no memory for, so the length's own four
+	 * bytes may never have been written. */
+	if (out->n < len_at + sizeof(uint32_t))
+		return false;
 	/* The field array's length is the bytes from its first element to the
 	 * last field's value's end -- the padding up to the body's eight is not
 	 * in it, and the body begins at the next eight after the array. */
 	const uint32_t fields = (uint32_t)(out->n - elems_at);
 	memcpy(out->p + len_at, &fields, sizeof fields);
+	return true;
 }
 
 /* The bytes of one call, body included, into `h`. False where the buffer
@@ -651,11 +658,10 @@ static bool call_bytes(DBuf *h, unsigned char flags, uint32_t serial,
 					   const char *iface, const char *member,
 					   const char *sig, const DBuf *body)
 {
-	header_write(h, MSG_METHOD_CALL, flags, serial, path, iface, member, dest,
-				 sig);
-	/* dbuf_put() stops quietly when it has no memory, so a header built
-	 * into a null buffer is caught here and not sent. */
-	if (!h->p)
+	/* dbuf_put() stops quietly when it has no memory, so a header it cut
+	 * short is caught here and not sent. */
+	if (!header_write(h, MSG_METHOD_CALL, flags, serial, path, iface, member,
+					  dest, sig))
 		return false;
 	/* The body begins at its own eight, whatever its length. Its byte
 	 * length is the body's own; the bus reads exactly the header, the pad to

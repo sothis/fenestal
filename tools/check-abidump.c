@@ -782,7 +782,7 @@ int main(int argc, char **argv)
 				}
 			nwant_e = w;
 			for (int k = 0; k < w; k++)
-				snprintf(want_e[k], 96, "%s", sorted[k]);
+				snprintf(want_e[k], 96, "%.95s", sorted[k]);
 		}
 		for (int a = 0; a < nwant_e; a++) {
 			bool have = false;

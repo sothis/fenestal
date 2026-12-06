@@ -3602,7 +3602,12 @@ bool env_layout_get(Env *e, char *out, size_t n)
 	char *sp = strchr(said, ' ');
 	if (sp)
 		*sp = '\0';
-	snprintf(out, n, "%.200s", said);
+	/* A name cut short is not the layout: no answer rather than a wrong
+	 * one. */
+	if (snprintf(out, n, "%s", said) >= (int)n) {
+		out[0] = '\0';
+		return false;
+	}
 	return out[0] != '\0';
 }
 

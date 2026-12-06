@@ -34,7 +34,9 @@ typedef struct {
 
 static void buf_add(Buf *b, const char *s, size_t n)
 {
-	if (b->n + n + 1 > b->cap) {
+	/* No storage is a buffer to grow whatever its count says: -fanalyzer
+	 * does not tie `cap` to `p`. */
+	if (!b->p || b->n + n + 1 > b->cap) {
 		size_t cap = b->cap ? b->cap : 1 << 20;
 		while (cap < b->n + n + 1)
 			cap *= 2;

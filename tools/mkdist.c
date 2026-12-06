@@ -114,7 +114,9 @@ static void buf_add(Buf *b, const char *s, size_t n)
 	 * and the sum below would wrap before the buffer grew. */
 	if (n > SIZE_MAX / 2)
 		die("out of memory\n");
-	if (b->n + n + 1 > b->cap) {
+	/* No storage is a buffer to grow whatever its count says: -fanalyzer
+	 * does not tie `cap` to `p`. */
+	if (!b->p || b->n + n + 1 > b->cap) {
 		size_t cap = b->cap ? b->cap : 4096;
 		while (cap < b->n + n + 1)
 			cap *= 2;
@@ -271,31 +273,36 @@ static int run_capture(const char *const *argv, const char *cwd,
 	if (input)
 		close(inp[0]);
 	*exec_errno = 0;
+	/* Which ends are still open, as flags rather than descriptors set to -1:
+	 * -fanalyzer cannot tell pipe()'s descriptors are not negative, and on a
+	 * test of their sign takes a path on which none is ever closed. */
 	struct pollfd pfd[4];
 	int           nfd = 0;
-	int           in_fd = input ? inp[1] : -1;
+	const int     in_fd = input ? inp[1] : -1;
+	const int     exec_fd = execp[0];
+	const int     out_fd = outp[0], err_fd = errp[0];
+	bool          open_i = input != NULL, open_x = true;
+	bool          open_o = true, open_e = true;
 	size_t        in_at = 0;
-	int           exec_fd = execp[0];
-	int           out_fd = outp[0], err_fd = errp[0];
-	while (out_fd >= 0 || err_fd >= 0 || exec_fd >= 0 || in_fd >= 0) {
+	while (open_o || open_e || open_x || open_i) {
 		nfd = 0;
 		int oi = -1, ei = -1, xi = -1, ii = -1;
-		if (out_fd >= 0) {
+		if (open_o) {
 			pfd[nfd].fd     = out_fd;
 			pfd[nfd].events = POLLIN;
 			oi              = nfd++;
 		}
-		if (err_fd >= 0) {
+		if (open_e) {
 			pfd[nfd].fd     = err_fd;
 			pfd[nfd].events = POLLIN;
 			ei              = nfd++;
 		}
-		if (exec_fd >= 0) {
+		if (open_x) {
 			pfd[nfd].fd     = exec_fd;
 			pfd[nfd].events = POLLIN;
 			xi              = nfd++;
 		}
-		if (in_fd >= 0) {
+		if (open_i) {
 			pfd[nfd].fd     = in_fd;
 			pfd[nfd].events = POLLOUT;
 			ii              = nfd++;
@@ -312,7 +319,7 @@ static int run_capture(const char *const *argv, const char *cwd,
 				buf_add(out, chunk, (size_t)got);
 			else {
 				close(out_fd);
-				out_fd = -1;
+				open_o = false;
 			}
 		}
 		if (ei >= 0 && (pfd[ei].revents & (POLLIN | POLLHUP))) {
@@ -321,7 +328,7 @@ static int run_capture(const char *const *argv, const char *cwd,
 				buf_add(err, chunk, (size_t)got);
 			else {
 				close(err_fd);
-				err_fd = -1;
+				open_e = false;
 			}
 		}
 		if (xi >= 0 && (pfd[xi].revents & (POLLIN | POLLHUP))) {
@@ -331,7 +338,7 @@ static int run_capture(const char *const *argv, const char *cwd,
 			if (r == (ssize_t)sizeof got)
 				*exec_errno = got;
 			close(exec_fd);
-			exec_fd = -1;
+			open_x = false;
 		}
 		if (ii >= 0 && (pfd[ii].revents & (POLLOUT | POLLERR |
 										   POLLHUP))) {
@@ -343,10 +350,21 @@ static int run_capture(const char *const *argv, const char *cwd,
 				in_at += (size_t)put;
 			if (put <= 0 || in_at >= inlen) {
 				close(in_fd);
-				in_fd = -1;
+				open_i = false;
 			}
 		}
 	}
+	/* A poll that failed leaves the loop with these still open; closed
+	 * before the wait, a child writing to a pipe no one reads is ended by
+	 * SIGPIPE rather than blocking the wait for good. */
+	if (open_o)
+		close(out_fd);
+	if (open_e)
+		close(err_fd);
+	if (open_x)
+		close(exec_fd);
+	if (open_i)
+		close(in_fd);
 	int status = 0;
 	waitpid(pid, &status, 0);
 	if (WIFEXITED(status))

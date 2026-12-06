@@ -107,7 +107,9 @@ void sleep_s(double s)
 
 static void str_need(Str *s, size_t more)
 {
-	if (s->n + more + 1 <= s->cap)
+	/* No storage is a string to grow whatever its count says: -fanalyzer
+	 * does not tie `cap` to `p`. */
+	if (s->p && s->n + more + 1 <= s->cap)
 		return;
 	size_t cap = s->cap ? s->cap : 256;
 	while (cap < s->n + more + 1)

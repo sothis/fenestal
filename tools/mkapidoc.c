@@ -93,6 +93,17 @@ static void die(const char *fmt, ...)
 	exit(1);
 }
 
+/* strdup() that dies rather than hand back NULL. */
+static char *xstrdup(const char *s)
+{
+	const size_t n = strlen(s) + 1;
+	char        *p = malloc(n);
+	if (!p)
+		die("out of memory\n");
+	memcpy(p, s, n);
+	return p;
+}
+
 static char *xread(const char *rel)
 {
 	char path[ROOT_MAX + 600];
@@ -131,7 +142,9 @@ typedef struct {
 
 static void buf_add(Buf *b, const char *s, size_t n)
 {
-	if (b->n + n + 1 > b->cap) {
+	/* No storage is a buffer to grow whatever its count says: -fanalyzer
+	 * does not tie `cap` to `p`. */
+	if (!b->p || b->n + n + 1 > b->cap) {
 		size_t cap = b->cap ? b->cap : 4096;
 		while (cap < b->n + n + 1)
 			cap *= 2;
@@ -559,7 +572,7 @@ static int parse_header(const char *rel, Section *out)
 		const char *base = strrchr(rel, '/');
 		base             = base ? base + 1 : rel;
 		snprintf(out[0].title, sizeof out[0].title, "%s", base);
-		out[0].prose = strdup("");
+		out[0].prose = xstrdup("");
 		out[0].n     = 0;
 		ns           = 1;
 	}
@@ -572,7 +585,7 @@ static int parse_header(const char *rel, Section *out)
 						SECTION_MAX);
 				snprintf(out[ns].title, sizeof out[ns].title, "%.*s",
 						 (int)m.tlen, m.title);
-				out[ns].prose = strdup(m.prose);
+				out[ns].prose = xstrdup(m.prose);
 				out[ns].n     = 0;
 				ns++;
 			}
@@ -646,10 +659,11 @@ static int parse_header(const char *rel, Section *out)
 	/* The kept sections: those with items or prose. */
 	int w = 0;
 	for (int i = 0; i < ns; i++) {
-		bool keep = out[i].n > 0;
-		for (const char *p = out[i].prose; *p; p++)
-			if (!ws(*p))
-				keep = true;
+		/* ws()'s set, by strspn(): a byte loop to the nul reads, to
+		 * -fanalyzer, past a copy of "" it cannot see the bytes of. */
+		const char *prose = out[i].prose;
+		const bool  keep =
+			out[i].n > 0 || prose[strspn(prose, " \t\n\r\v\f")] != '\0';
 		if (keep && w != i)
 			out[w] = out[i];
 		if (keep)
@@ -1254,8 +1268,10 @@ static const char CSS[] =
 	"@media (max-width: 800px) { nav { display:none; }\n"
 	"  main { margin-left:0; padding:1rem; } }\n";
 
-/* sec- then every run of non-word characters as '-', trimmed. */
-static void section_id(char *out, size_t n, const char *title)
+/* sec- then every run of non-word characters as '-', trimmed, cut to fit
+ * `out`; its length, which the caller appends by: -fanalyzer cannot bound
+ * a strlen() of `out`. */
+static size_t section_id(char *out, size_t n, const char *title)
 {
 	Buf  b      = { 0 };
 	bool in_run = false;
@@ -1275,8 +1291,12 @@ static void section_id(char *out, size_t n, const char *title)
 	size_t l = strlen(s);
 	while (l && s[l - 1] == '-')
 		s[--l] = '\0';
-	snprintf(out, n, "%s", s);
+	if (l >= n)
+		l = n - 1;
+	memcpy(out, s, l);
+	out[l] = '\0';
 	free(b.p);
+	return l;
 }
 
 typedef struct {
@@ -1323,11 +1343,11 @@ static void render(Buf *out, Section *all, int nall, Snippet *snips,
 	for (int s = 0; s < nall; s++) {
 		Section *sec = &all[s];
 		char     sid[600];
-		section_id(sid, sizeof sid, sec->title);
+		const size_t sid_n = section_id(sid, sizeof sid, sec->title);
 		{
 			Buf e = { 0 };
 			buf_adds(&e, "<a class=\"sec\" href=\"#");
-			buf_adds(&e, sid);
+			buf_addn(&e, sid, sid_n);
 			buf_adds(&e, "\">");
 			html_escape(&e, sec->title);
 			buf_adds(&e, "</a>");
@@ -1337,7 +1357,7 @@ static void render(Buf *out, Section *all, int nall, Snippet *snips,
 		{
 			Buf e = { 0 };
 			buf_adds(&e, "<h2 id=\"");
-			buf_adds(&e, sid);
+			buf_addn(&e, sid, sid_n);
 			buf_adds(&e, "\">");
 			html_escape(&e, sec->title);
 			buf_adds(&e, "</h2>");

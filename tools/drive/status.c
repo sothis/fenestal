@@ -481,7 +481,7 @@ static Block *block_of(const char *env)
 		return NULL;
 	Block *b = &blocks[nblocks++];
 	memset(b, 0, sizeof *b);
-	snprintf(b->name, sizeof b->name, "%s", env);
+	snprintf(b->name, sizeof b->name, "%.255s", env);
 	return b;
 }
 
