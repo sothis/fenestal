@@ -138,6 +138,9 @@ static void selftest(void)
 	const char *what = getenv("FNL_SELFTEST");
 	if (!what || !*what)
 		return;
+	/* Each of them a bug on purpose, which the Clang Static Analyzer finds
+	 * as it should and its tree must not fail on. */
+#if !defined(__clang_analyzer__)
 	fnl_log(FNL_LOG_WARN, "FNL_SELFTEST: committing '%s'", what);
 
 	if (!strcmp(what, "asan")) {
@@ -164,6 +167,7 @@ static void selftest(void)
 	} else {
 		fnl_log(FNL_LOG_WARN, "FNL_SELFTEST: no such test '%s'", what);
 	}
+#endif
 }
 
 bool fault_selftest(const char *name)

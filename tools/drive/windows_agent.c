@@ -176,8 +176,9 @@ static wchar_t *wide(const char *s)
 	return w;
 }
 
-/* `len` UTF-16 units of `w` (-1: to its NUL) as UTF-8, malloc'd. */
-static char *narrow(const wchar_t *w, int len)
+/* `len` UTF-16 units of `w` (-1: to its NUL) as UTF-8, malloc'd; its
+ * length in bytes in `*out_n` where that is asked. */
+static char *narrow(const wchar_t *w, int len, size_t *out_n)
 {
 	const int n = WideCharToMultiByte(CP_UTF8, 0, w, len, NULL, 0, NULL,
 									  NULL);
@@ -187,6 +188,8 @@ static char *narrow(const wchar_t *w, int len)
 	if (n > 0)
 		WideCharToMultiByte(CP_UTF8, 0, w, len, s, n, NULL, NULL);
 	s[n > 0 ? n : 0] = '\0';
+	if (out_n)
+		*out_n = n > 0 ? strnlen(s, (size_t)n) : 0;
 	return s;
 }
 
@@ -208,7 +211,7 @@ static void win_error(Buf *r, DWORD code)
 		  FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
 			  FORMAT_MESSAGE_IGNORE_INSERTS,
 		  NULL, code, 0, (LPWSTR)&msg, 0, NULL);
-	char *u = n ? narrow(msg, (int)n) : NULL;
+	char *u = n ? narrow(msg, (int)n, NULL) : NULL;
 	if (msg)
 		LocalFree(msg);
 	/* One line: the message's own line ends go. */
@@ -359,21 +362,22 @@ static void clip_get(Buf *r)
 		buf_adds(r, "err the clipboard stayed busy");
 		return;
 	}
-	char  *u = NULL;
-	HANDLE h = GetClipboardData(CF_UNICODETEXT);
+	char  *u  = NULL;
+	size_t un = 0;
+	HANDLE h  = GetClipboardData(CF_UNICODETEXT);
 	if (h) {
 		const wchar_t *p = GlobalLock(h);
 		if (p) {
 			/* No further than the memory, whether or not it ends. */
 			const size_t cap = GlobalSize(h) / sizeof(wchar_t);
 			const size_t len = wcsnlen(p, cap);
-			u = narrow(p, len < INT_MAX ? (int)len : INT_MAX);
+			u = narrow(p, len < INT_MAX ? (int)len : INT_MAX, &un);
 			GlobalUnlock(h);
 		}
 	}
 	CloseClipboard();
 	buf_adds(r, "ok ");
-	b64_enc(r, (const unsigned char *)(u ? u : ""), u ? strlen(u) : 0);
+	b64_enc(r, (const unsigned char *)(u ? u : ""), u ? un : 0);
 	free(u);
 }
 
@@ -437,7 +441,7 @@ static void mon_name(const MONITORINFOEXW *mi, char *out, size_t n)
 	const wchar_t *d = mi->szDevice;
 	if (!wcsncmp(d, L"\\\\.\\", 4))
 		d += 4;
-	char *u = narrow(d, -1);
+	char *u = narrow(d, -1, NULL);
 	snprintf(out, n, "%s", u ? u : "");
 	free(u);
 }

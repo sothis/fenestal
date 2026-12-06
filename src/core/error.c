@@ -221,6 +221,12 @@ void fnl_assert_fail(const char *expr, const char *file, int line,
 	abort();
 }
 
+/* The functions themselves, not app.h's analyser macros for them. */
+#if defined(__clang_analyzer__)
+#undef fnl_fail
+#undef fnl_fail_quiet
+#endif
+
 FnlResult fnl_fail(FnlResult code, const char *fmt, ...)
 {
 	va_list ap;

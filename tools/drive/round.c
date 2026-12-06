@@ -934,8 +934,8 @@ static void window_maximize(Port *p)
 	check("maximized", maxed, "");
 	/* The size comes with the manager's configure, which may land after the
 	 * state that says maximized: waited for, as any size is here. */
-	char sizes[64];
-	bool wide = false;
+	char sizes[64] = "";
+	bool wide      = false;
 	const double wend = now_s() + 15.0 * patience();
 	while (now_s() < wend && !wide) {
 		state_read(&st, state_json());
@@ -2383,7 +2383,6 @@ int main(int argc, char **argv)
 #else
 		snprintf(testbed, sizeof testbed, "%.900s/fenestal-testbed", own_dir);
 #endif
-		program               = testbed;
 		prog_argv[n_prog++]   = testbed;
 		prog_argv[n_prog++]   = frame_times;
 		prog_argv[n_prog]     = NULL;
@@ -2392,7 +2391,8 @@ int main(int argc, char **argv)
 	/* The environment: the port on, the backend and renderer named, the
 	 * echo on (the round reads what it puts in), the ranking off as a
 	 * stress round has it, and the layer where the tree is a checker's. */
-	char env_mcp[32], env_backend[64], env_renderer[64], env_val[32];
+	/* Static, as envp is: it outlives this frame's every return. */
+	static char env_mcp[32], env_backend[64], env_renderer[64], env_val[32];
 	snprintf(env_mcp, sizeof env_mcp, "FNL_MCP=1");
 	snprintf(env_backend, sizeof env_backend, "FNL_BACKEND=%s", backend);
 	snprintf(env_renderer, sizeof env_renderer, "FNL_RENDERER=%s", renderer);

@@ -943,11 +943,13 @@ static unsigned char *shrink(const unsigned char *px, int w, bool bgra, int x0,
 							 int y0, int cw, int ch, int f, int *ow, int *oh,
 							 size_t *raw_n)
 {
+	if (cw <= 0 || ch <= 0 || f <= 0)
+		return NULL;
 	const int W = (cw + f - 1) / f, H = (ch + f - 1) / f;
 	const size_t row = (size_t)W * 3u + 1u;
 	if ((size_t)H > SIZE_MAX / row)
 		return NULL;
-	unsigned char *raw = malloc(row * (size_t)H);
+	unsigned char *raw = calloc((size_t)H, row);
 	if (!raw)
 		return NULL;
 	const int r = bgra ? 2 : 0, bl = bgra ? 0 : 2;
@@ -972,7 +974,7 @@ static unsigned char *shrink(const unsigned char *px, int w, bool bgra, int x0,
 				}
 			for (int c = 0; c < 3; c++) {
 				const unsigned char v =
-					(unsigned char)((sum[c] + cnt / 2) / cnt);
+					cnt ? (unsigned char)((sum[c] + cnt / 2) / cnt) : 0;
 				*out++  = (unsigned char)(v - last[c]);
 				last[c] = v;
 			}
@@ -2901,8 +2903,8 @@ void mcp_open(App *a)
 		return;
 	}
 	m->app       = a;
-	m->warp      = want_of(getenv("FNL_MCP_WARP") ? getenv("FNL_MCP_WARP")
-												  : "0") == MCP_DEFAULT;
+	const char *warp = getenv("FNL_MCP_WARP");
+	m->warp          = want_of(warp ? warp : "0") == MCP_DEFAULT;
 	m->listen_fd = SOCK_NONE;
 	m->cur       = SOCK_NONE;
 	m->addr.sun_family = AF_UNIX;

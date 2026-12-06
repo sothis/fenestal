@@ -344,6 +344,16 @@ FnlImage *fnl_image_create(FnlApp *app, int w, int h, FnlImageFormat fmt,
 	return img;
 }
 
+/* An image off its list: its device object, if the renderer made one, and
+ * its memory. */
+static void image_drop(App *a, FnlImage *img)
+{
+	if (img->gpu && a->renderer && RENDERER(a)->image_free)
+		RENDERER(a)->image_free(a, img);
+	free(img->pixels);
+	free(img);
+}
+
 void fnl_image_destroy(FnlImage *img)
 {
 	if (!img)
@@ -364,10 +374,7 @@ void fnl_image_destroy(FnlImage *img)
 			*pp = img->next;
 			break;
 		}
-	if (img->gpu && a->renderer && RENDERER(a)->image_free)
-		RENDERER(a)->image_free(a, img);
-	free(img->pixels);
-	free(img);
+	image_drop(a, img);
 	/* Every image's recording may name the picture -- it is drawn in call
 	 * order through the overlay, and a recording is kept until the draw
 	 * state moves -- so all of them re-record. Not by bumping record_gen
@@ -381,11 +388,16 @@ void fnl_image_destroy(FnlImage *img)
 }
 
 /* What is left at teardown, after the render thread has been joined and
- * before the device goes: fnl_image_destroy() on each. */
+ * before the device goes, each taken off the list here: fnl_image_destroy()
+ * returns early on a thread not the renderer's, and the list would then
+ * never empty. */
 void app_images_free(App *a)
 {
-	while (a->images)
-		fnl_image_destroy(a->images);
+	while (a->images) {
+		FnlImage *img = a->images;
+		a->images     = img->next;
+		image_drop(a, img);
+	}
 	a->bar_icon_img = NULL; /* the bar's, on the same list */
 }
 

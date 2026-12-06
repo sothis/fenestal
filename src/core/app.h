@@ -66,6 +66,15 @@ FNL_MUST_USE FnlResult fnl_fail(FnlResult code, const char *fmt, ...)
  * whose reason the caller still wants for its own line. */
 FNL_MUST_USE FnlResult fnl_fail_quiet(FnlResult code, const char *fmt, ...)
 	FNL_PRINTF(2, 3);
+/* Both return the code they are given, which the Clang Static Analyzer
+ * cannot see from another file: without this it walks paths on which a
+ * failure came back as success. Its tree alone (build.sh's analyzer on
+ * win64-clang); the call is the same one. */
+#if defined(__clang_analyzer__)
+#define fnl_fail(code, ...) ((void)fnl_fail(code, __VA_ARGS__), (code))
+#define fnl_fail_quiet(code, ...) \
+	((void)fnl_fail_quiet(code, __VA_ARGS__), (code))
+#endif
 /* One line, for the degradable tier. Goes to the log callback, or to stderr
  * when none is set. Nothing in the tree writes to stderr directly. */
 void fnl_log(FnlLogLevel lvl, const char *fmt, ...) FNL_PRINTF(2, 3);

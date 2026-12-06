@@ -284,6 +284,7 @@ FnlResult d3d_bridge_swapchain(App *a, bool recolour)
 	}
 
 	FNL_TRY(swapchain_create(a));
+	FNL_ASSERT(g->swapchain); /* made, where the create succeeded */
 	if (g->hdr) {
 		UINT support = 0;
 		const bool ok =

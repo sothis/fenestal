@@ -329,6 +329,8 @@ void bench_opt_step(BenchConfig *c, BenchOptId id, int dir)
 		break;
 	case BENCH_ENUM: {
 		const int n = names_count(o->names);
+		if (n == 0)
+			return;
 		x = (double)((((int)x + dir) % n + n) % n);
 		break;
 	}

@@ -161,7 +161,11 @@ void str_addf(Str *s, const char *fmt, ...)
 
 void str_free(Str *s)
 {
-	free(s->p);
+	/* Only storage there is: on mingw's headers gcc 16's -fanalyzer takes a
+	 * realloc() of NULL and a later free() of NULL, both nothing, for two
+	 * frees of one pointer. */
+	if (s->p)
+		free(s->p);
 	s->p = NULL;
 	s->n = s->cap = 0;
 }

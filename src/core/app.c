@@ -1711,7 +1711,10 @@ void renderer_swap(App *a)
 	/* Back to the renderer before, on the GPU it drew on, in this turn:
 	 * there is nothing of the one asked for to come back to. Marked as the
 	 * way back, so that device_recover() goes back no further. A GPU moved
-	 * to another driver for it goes back to its own first. */
+	 * to another driver for it goes back to its own first. There is one:
+	 * a window without a renderer owes one (renderer_owed), and frame.c
+	 * builds that before any swap. */
+	FNL_ASSERT(from);
 	fnl_log(FNL_LOG_WARN, "%s would not draw here (%s); back to %s", to->name,
 			fnl_last_error(), from->name);
 	app_gpu_driver_undo(a);
@@ -4108,6 +4111,7 @@ static FnlResult window_start(App *a)
 		if (created) {
 			a->cb_gpu_created = false;
 			if (a->cb.on_gpu_lost) {
+				FNL_ASSERT(a->renderer); /* created says so */
 				RENDERER(a)->wait_idle(a);
 				deliver_gpu_lost(a);
 			}
@@ -4142,7 +4146,7 @@ static void window_stop(App *a)
 	 * would destroy objects a submitted command buffer is still executing
 	 * (VUID-vkDestroyPipeline-pipeline-00765). Only where the caller still
 	 * holds the device: an unrecovered loss has delivered its on_gpu_lost. */
-	if (a->renderer_ready && a->cb_gpu_created) {
+	if (a->renderer && a->renderer_ready && a->cb_gpu_created) {
 		RENDERER(a)->wait_idle(a);
 		a->cb_gpu_created = false;
 		deliver_gpu_lost(a);

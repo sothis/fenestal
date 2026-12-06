@@ -53,6 +53,8 @@ typedef struct {
 	int  count;
 	Rect buttons[BUTTONS];
 	int  button_count;
+	/* Their labels, from the same page as the count. */
+	const char *const *button_names;
 	int  help_y;
 } Layout;
 
@@ -81,6 +83,11 @@ static int longest_page(void)
 	}
 	return most < ROWS_MAX ? most : ROWS_MAX;
 }
+
+static const char *const SETUP_BUTTONS[] = { "Start  F5", "Quit  Esc" };
+static const char *const RESULT_BUTTONS[] = {
+	"Run again  R", "Setup  B", "Quit  Q",
+};
 
 static void layout(FnlApp *app, const BenchPanel *p, Layout *l)
 {
@@ -118,11 +125,13 @@ static void layout(FnlApp *app, const BenchPanel *p, Layout *l)
 		l->help_y = y;
 		y += 2 * line + PAD;
 		l->button_count = 2;
+		l->button_names = SETUP_BUTTONS;
 	} else {
 		y += RESULT_ROWS * line + PAD;
 		l->help_y = y;
 		y += 3 * line + PAD;
 		l->button_count = 3;
+		l->button_names = RESULT_BUTTONS;
 	}
 	const int bw = (w - 2 * PAD - (l->button_count - 1) * PAD) /
 				   l->button_count;
@@ -134,11 +143,6 @@ static void layout(FnlApp *app, const BenchPanel *p, Layout *l)
 	const Rect panel = { x, top, w, y - top };
 	l->panel = panel;
 }
-
-static const char *const SETUP_BUTTONS[] = { "Start  F5", "Quit  Esc" };
-static const char *const RESULT_BUTTONS[] = {
-	"Run again  R", "Setup  B", "Quit  Q",
-};
 
 /* ---- acting -------------------------------------------------------------- */
 
@@ -564,7 +568,7 @@ void bench_panel_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 					 l.panel.y + PAD + (fnl_text_line(FNL_TEXT_LARGE) -
 										fnl_text_line(FNL_TEXT_BODY)) / 2,
 					 FNL_TEXT_BODY, COL_TITLE, title);
-	const char *const *names = p->result ? RESULT_BUTTONS : SETUP_BUTTONS;
+	const char *const *names = l.button_names;
 	const int line = fnl_text_line(FNL_TEXT_BODY);
 	for (int i = 0; i < l.button_count; i++) {
 		const Rect *r = &l.buttons[i];

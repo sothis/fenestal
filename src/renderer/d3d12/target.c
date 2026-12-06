@@ -343,6 +343,7 @@ FnlResult d3d_window_images(App *a)
 					a->device_lost = true;
 				return rr;
 			}
+			FNL_ASSERT(g->swapchain); /* a remake that succeeded made one */
 		}
 		/* After a remake the buffers are the room's already -- where the
 		 * room it sized itself by is this one: it asks again after the
