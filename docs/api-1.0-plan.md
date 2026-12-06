@@ -554,7 +554,8 @@ Do not start these unasked. When asked:
 
 - Build every target and variant this host can build: `linux`
   release/clang/asan/tsan/analyzer/gc; `linux-arm64` release/asan/tsan/gc;
-  `win64` release/analyzer/gc; `macos` release/gc (both slices); `freebsd`
+  `win64-gcc` release/analyzer/gc; `win64-clang` release/asan/analyzer/gc;
+  `macos` release/gc (both slices); `freebsd`
   release/asan/tsan/gc; and `win64-msvc` release/gc on Windows or CI.
 - Add a native macOS `abidump` step to the `macos` CI job: compile
   `tools/abidump.c` with the system compiler against `include` and
@@ -638,8 +639,8 @@ cp build/linux/release/generated/fenestal.syms tools/abi/fenestal-1.syms
 # Windows (mingw), Direct3D 12 and Vulkan: exports
 # fenestal-1-d3d12-vulkan.syms; the layout is dumped by a mingw abidump
 # run on Windows itself
-./build.sh win64 release
-cp build/win64/release/generated/fenestal.syms \
+./build.sh win64-clang release
+cp build/win64-clang/release/generated/fenestal.syms \
     tools/abi/fenestal-1-d3d12-vulkan.syms
 x86_64-w64-mingw32-gcc -std=c11 -I include -I <vulkan headers> \
     -DFNL_ABI_D3D12 -DFNL_ABI_VULKAN tools/abidump.c -o /tmp/abidump.exe
@@ -650,8 +651,9 @@ cp /path/to/fenestal-d3d12-vulkan.abi \
 
 # Windows, Direct3D 12 only: exports fenestal-1-d3d12.syms, layout
 # fenestal-1-d3d12.abi
-./build.sh win64 release -DFNL_RENDERER=d3d12
-cp build/win64/release/generated/fenestal.syms tools/abi/fenestal-1-d3d12.syms
+./build.sh win64-clang release -DFNL_RENDERER=d3d12
+cp build/win64-clang/release/generated/fenestal.syms \
+    tools/abi/fenestal-1-d3d12.syms
 x86_64-w64-mingw32-gcc -std=c11 -I include -DFNL_ABI_D3D12 \
     tools/abidump.c -o /tmp/abidump.exe
 # then, on Windows, with abidump.exe copied over:

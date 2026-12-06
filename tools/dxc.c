@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * Microsoft's DirectX shader compiler, for the win64 tree.
+ * Microsoft's DirectX shader compiler, for the Windows trees.
  *
  *     dxc --fetch     # download, check, unpack
  *     dxc --path      # the dxc to run, fetched first if need be

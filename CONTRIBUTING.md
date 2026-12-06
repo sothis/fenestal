@@ -138,7 +138,8 @@ SDK for macOS.
 ```sh
 ./build.sh linux                  # the release tree: Wayland, X11, KMS
 ./build.sh linux asan             # the same under AddressSanitizer
-./build.sh win64                  # Windows, cross on the UCRT
+./build.sh win64-gcc              # Windows, cross on the UCRT, by gcc
+./build.sh win64-clang            # the same, by llvm-mingw's clang
 ./build.sh win64-msvc             # Windows: cl.exe there, or clang-cl cross
                                   # here against the fetched SDK
 ./build.sh freebsd                # FreeBSD, native
@@ -168,7 +169,8 @@ ARM Linux and macOS; the checker trees are yours to run:
 ./build.sh linux asan             # AddressSanitizer and UBSan
 ./build.sh linux tsan             # ThreadSanitizer, under tsan.supp
 ./build.sh linux analyzer         # gcc's -fanalyzer
-./build.sh win64                  # if you touched Windows or a shared file
+./build.sh win64-gcc              # if you touched Windows or a shared file,
+./build.sh win64-clang            # both compilers
 ```
 
 A build that succeeds has already run most of what there is to run: the
@@ -177,7 +179,8 @@ the ABI and export-list comparison, the API reference's caller check,
 `tools/check-layering.c` (core names no window server or graphics API, a
 backend no graphics API, a renderer no window server outside its bridges)
 and `tools/check-tables.c`. The tree is warning-clean under gcc and clang
-alike; please keep it so.
+alike, and `build.sh` builds every gcc tree and the clang tree with
+`-Werror`; please keep it so.
 
 There is no test target. For a change in how a window behaves, say which
 desktops you ran it on, and what you looked at.

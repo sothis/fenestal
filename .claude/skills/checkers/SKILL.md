@@ -24,11 +24,13 @@ configures and builds it with the right flags. The variants below are what that
 wrapper sets; the raw cmake is shown so the flags are visible, not because it
 has to be typed.
 
-Only the Linux trees take the sanitizer runtimes -- `linux`, and
-`linux-arm64`, whose checker rounds run on the Pi's own. mingw-w64 has none,
-so `win64` takes `release`, `analyzer` and `gc` alone (its `gc` with UBSan
-in trap mode, which needs no runtime); `macos` takes `release` and `gc`;
-`build.sh` refuses the rest.
+The Linux trees take the sanitizer runtimes -- `linux`, and
+`linux-arm64`, whose checker rounds run on the Pi's own -- and of the
+Windows ones `win64-clang`, whose llvm-mingw ships AddressSanitizer's and
+UBSan's (`asan`; no ThreadSanitizer for Windows). mingw-w64's gcc has none,
+so `win64-gcc` takes `release`, `analyzer` and `gc` alone; both `gc` trees
+carry UBSan in trap mode, which needs no runtime. `macos` takes `release`
+and `gc`; `build.sh` refuses the rest.
 
 ## Vulkan validation
 
@@ -90,11 +92,13 @@ Build-only; nothing is run.
 One tree compiles every Linux backend, so one analyser run reads Wayland's,
 X11's and KMS's code together.
 
-The Windows target takes it, since `-fanalyzer` is a compile-time pass and
-needs no runtime:
+Both Windows targets take it, as a compile-time pass needs no runtime:
+`win64-gcc`'s is gcc's `-fanalyzer`, and `win64-clang`'s the Clang Static
+Analyzer (`tools/analyze-cc.sh`), a second reading by another engine:
 
 ```sh
-./build.sh win64 analyzer
+./build.sh win64-gcc analyzer
+./build.sh win64-clang analyzer
 ```
 
 **Build it from scratch when the claim matters.** The analyser tree is an

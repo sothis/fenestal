@@ -421,9 +421,10 @@ static bool ssh_master(Agent *a, const char *forward)
  * variant is the testbed's, not the agent's. */
 static bool agent_exe(const char *root, char *out, size_t n)
 {
-	static const char *const TREES[] = { "win64/release",
-										 "win64-msvc/release", "win64/gc",
-										 "win64-msvc/gc" };
+	static const char *const TREES[] = {
+		"win64-clang/release", "win64-gcc/release", "win64-msvc/release",
+		"win64-clang/gc",      "win64-gcc/gc",      "win64-msvc/gc",
+	};
 	time_t newest = 0;
 	out[0]        = '\0';
 	for (size_t i = 0; i < sizeof TREES / sizeof TREES[0]; i++) {
@@ -512,7 +513,7 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 	char agent_src[1200];
 	if (!agent_exe(root, agent_src, sizeof agent_src)) {
 		snprintf(why, n,
-				 "no %s is built here -- ./build.sh win64 builds it",
+				 "no %s is built here -- ./build.sh win64-clang builds it",
 				 AGENT_EXE);
 		agent_close(a);
 		return NULL;

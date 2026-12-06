@@ -20,12 +20,12 @@ CompileFlags:
 # The two scenes that are not this machine's are one directory with the rest,
 # so they get their flags from a condition rather than a directory of their
 # own as src/renderer/d3d12/ and src/renderer/metal/ do. The cross builds are
-# the authority (./build.sh win64, ./build.sh macos); these are so the editor
-# agrees with them.
+# the authority (./build.sh win64-gcc, ./build.sh macos); these are so the
+# editor agrees with them.
 
 # Direct3D 12, compiled by mingw: without a target and mingw's headers a Linux
 # clangd cannot find d3d12.h and reports the whole file as broken. The
-# generated dir is the *win64* tree's, where dxil/ is made -- the Linux tree
+# generated dir is the *win64-gcc* tree's, where dxil/ is made -- the Linux tree
 # translates for Vulkan only.
 ---
 If:
@@ -38,7 +38,7 @@ CompileFlags:
     - -D_WIN32_WINNT=0x0A00
     - -DWINVER=0x0A00
     - -D__USE_MINGW_ANSI_STDIO=1
-    - -I/home/json/ws/fenestal/build/win64/release/testbed
+    - -I/home/json/ws/fenestal/build/win64-gcc/release/testbed
 
 # Metal, compiled by clang against Apple's SDK, which a Linux clangd has to be
 # told about. The path is what `build/linux/release/macos_sdk --path` answers,

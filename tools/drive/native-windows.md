@@ -29,7 +29,7 @@ Before any figure, because every figure is read against these:
 ## Phase 1 — first contact, by hand
 
 No harness, an hour, and it answers the two questions that matter most.
-Copy `build/win64/release/` and the built `tools/probe/` programs to
+Copy `build/win64-clang/release/` and the built `tools/probe/` programs to
 the laptop on a stick and run, from a console:
 
 1. `fenestal-testbed.exe --frame-times` — keep the `renderer:` line, the
@@ -72,7 +72,7 @@ desktop (the agent's `run`), what only that desktop knows (the agent), and
 keys and pointer (the agent's `SendInput`).
 
 So it is one path, the agent (`windows_agent.c`, built as
-`fenestal-agent.exe` in the `win64` tree), and
+`fenestal-agent.exe` in the mingw-w64 and MSVC trees), and
 `win64-vulkan-native` in `env.c`. `agent.c` is what it asks by and the
 laptop's way in. tools/drive/README.md *Driving a window* has how it works
 and why.
@@ -186,7 +186,7 @@ Then, on the harness machine, as for any other target:
 build/linux/release/stress win64-vulkan-native --capture
 build/linux/release/pace-sweep win64-vulkan-native
 build/linux/release/stress --validation on win64-vulkan-native
-build/linux/release/native-run build/win64/release/fenestal-testbed.exe 10 \
+build/linux/release/native-run build/win64-clang/release/fenestal-testbed.exe 10 \
   --env FNL_RENDERER=vulkan --frame-times
 ```
 

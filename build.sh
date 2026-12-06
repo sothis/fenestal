@@ -9,9 +9,10 @@
 #   ./build.sh all                    those and every checker tree
 #   ./build.sh linux                  that target, release: Wayland, X11
 #                                     and KMS, drawn with Vulkan
-#   ./build.sh win64                  that target, release: Win32 with
-#                                     mingw-w64 on the Universal CRT, drawn
-#                                     with Direct3D 12 and Vulkan
+#   ./build.sh win64-gcc              that target, release: Win32 with
+#                                     mingw-w64's gcc on the Universal CRT,
+#                                     drawn with Direct3D 12 and Vulkan
+#   ./build.sh win64-clang            the same, built by llvm-mingw's clang
 #   ./build.sh win64-msvc             the same, built natively by MSVC, or
 #                                     by clang-cl from Linux
 #   ./build.sh macos                  that target: Cocoa drawn with Metal,
@@ -96,7 +97,8 @@ SELF="$PWD/${0##*/}"
 # refuses them out loud, and the two must not disagree.
 refused() {
     case "$1:$2" in
-        win64:asan|win64:tsan|win64:clang) return 0 ;;
+        win64-gcc:asan|win64-gcc:tsan|win64-gcc:clang) return 0 ;;
+        win64-clang:tsan|win64-clang:clang) return 0 ;;
         win64-msvc:release|win64-msvc:gc) return 1 ;;
         win64-msvc:*) return 0 ;;
         macos:release|macos:gc) return 1 ;;
@@ -219,39 +221,40 @@ have_msvc_x() {
     fetchtool msvc_sdk --status >/dev/null 2>&1
 }
 
-# The mingw tree links the Universal CRT, not msvcrt.dll: a compiler built
+# The mingw trees link the Universal CRT, not msvcrt.dll: a compiler built
 # for it ships mingw-w64's headers configured for the UCRT, whose _mingw.h
 # defines _UCRT and names the runtime's __MSVCRT_VERSION__ 0xE00. That is a
 # header's to say, not a builtin macro's, so the probe includes it.
-# Ubuntu's mingw is built for msvcrt and answers neither; llvm-mingw's UCRT
-# release and MSYS2's UCRT64 do. FNL_MINGW_PREFIX names one by path and
-# prefix, as the toolchain file takes it:
-# /opt/llvm-mingw/bin/x86_64-w64-mingw32-.
-find_ucrt_gcc() {
-    if [ -n "${FNL_MINGW_PREFIX:-}" ]; then
-        p="${FNL_MINGW_PREFIX}gcc"
-        [ -x "$p" ] || return 1
-        ucrt_compiler "$p" && { printf '%s\n' "$p"; return 0; }
-        return 1
-    fi
-    for c in x86_64-w64-mingw32ucrt-gcc x86_64-w64-mingw32-gcc; do
-        p=$(command -v "$c" 2>/dev/null) || continue
-        ucrt_compiler "$p" && { printf '%s\n' "$p"; return 0; }
-    done
-    # Neither of the names PATH takes: llvm-mingw's UCRT release, where CI
-    # unpacks it (/opt) and where a machine keeps its own (~/.local/opt).
-    # The system prefix's compiler is refused by ucrt_compiler, as it must
-    # be: Ubuntu's mingw is msvcrt's.
-    llvm_mingw="${HOME:-/nonexistent}/.local/opt/llvm-mingw/bin/x86_64-w64-mingw32-gcc"
-    for c in /opt/llvm-mingw/bin/x86_64-w64-mingw32-gcc "$llvm_mingw"; do
-        [ -x "$c" ] || continue
+# Ubuntu's mingw is built for msvcrt and answers neither; MSYS2's UCRT64,
+# Arch's mingw-w64-gcc and llvm-mingw's UCRT release do.
+#
+# win64-gcc's compiler: a UCRT gcc, FNL_MINGW_PREFIX where it names one --
+# by path and prefix, as the toolchain file takes it -- else either usual
+# name in any directory of PATH: every one, since llvm-mingw's clang answers
+# to the same names and may come first.
+find_mingw_gcc() {
+    for c in "${FNL_MINGW_PREFIX:+${FNL_MINGW_PREFIX}gcc}"; do
+        [ -n "$c" ] && [ -x "$c" ] || continue
+        cc_is_clang "$c" && continue
         ucrt_compiler "$c" && { printf '%s\n' "$c"; return 0; }
     done
+    old_ifs=$IFS
+    IFS=:
+    for d in $PATH; do
+        IFS=$old_ifs
+        for n in x86_64-w64-mingw32ucrt-gcc x86_64-w64-mingw32-gcc; do
+            c=${d:-.}/$n
+            [ -x "$c" ] || continue
+            cc_is_clang "$c" && continue
+            ucrt_compiler "$c" && { printf '%s\n' "$c"; return 0; }
+        done
+    done
+    IFS=$old_ifs
     return 1
 }
 
 # Whether a mingw-w64 compiler targets the Universal CRT, which is a
-# header's answer: see find_ucrt_gcc.
+# header's answer: see find_mingw_gcc.
 ucrt_compiler() {
     "$1" -E -dM -include _mingw.h -x c /dev/null 2>/dev/null |
         grep -qE '^#define (_UCRT|__MSVCRT_VERSION__ 0x[Ee]00)'
@@ -263,26 +266,25 @@ mingw_prefix_of() {
     printf '%s\n' "${1%gcc}"
 }
 
-# A compiler that is not the distribution's own has a sysroot of its own
-# (llvm-mingw keeps its here), and the configure is told which by its
-# prefix: the toolchain file looks for the two usual names on PATH, which
-# this one need not be on. A /usr/bin one is named by CMake's own search,
-# and its root is /usr/<prefix> as the toolchain file says.
+# The configure is told the compiler chosen here by its prefix, always: the
+# toolchain file's own probe takes the first of the usual names on PATH,
+# which for win64-gcc may be llvm-mingw's clang, and llvm-mingw keeps a
+# sysroot of its own that only its prefix finds.
 say_mingw_prefix() {
+    FNL_MINGW_PREFIX=$(mingw_prefix_of "$1")
+    export FNL_MINGW_PREFIX
+}
+
+# Whether a Windows target's compiler is here, and for win64-clang what
+# llvm-mingw's clang wants beside it (need_mingw_binutils).
+have_win64() {
     case $1 in
-    /usr/bin/*) ;;
-    *) FNL_MINGW_PREFIX=$(mingw_prefix_of "$1"); export FNL_MINGW_PREFIX ;;
+    win64-gcc) find_mingw_gcc >/dev/null 2>&1 ;;
+    win64-clang)
+        find_llvm_mingw >/dev/null 2>&1 &&
+            find_mingw_ld >/dev/null 2>&1 &&
+            find_mingw_objcopy >/dev/null 2>&1 ;;
     esac
-}
-
-have_ucrt() {
-    find_ucrt_gcc >/dev/null 2>&1
-}
-
-# And what llvm-mingw's clang wants beside it (need_mingw_binutils).
-have_ucrt_tools() {
-    ucrt_is_clang || return 0
-    find_mingw_ld >/dev/null 2>&1 && find_mingw_objcopy >/dev/null 2>&1
 }
 
 # Whether the configure will have Direct3D 12 in its renderers: Windows' set
@@ -303,12 +305,44 @@ want_d3d12() {
     esac
 }
 
-# llvm-mingw's UCRT release is clang, which has no gcc -fanalyzer: the win64
-# analyser tree needs a gcc-based UCRT compiler (MSYS2's UCRT64, or Debian's
-# UCRT variant where a distribution has one).
-ucrt_is_clang() {
-    g=$(find_ucrt_gcc) || return 1
-    "$g" --version 2>/dev/null | grep -qi clang
+cc_is_clang() {
+    "$1" --version 2>/dev/null | grep -qi clang
+}
+
+# win64-clang's compiler: llvm-mingw's UCRT release and nothing else.
+# FNL_MINGW_PREFIX where it names one, else where CI unpacks it (/opt) and
+# where a machine keeps its own (~/.local/opt).
+LLVM_MINGW_CC=x86_64-w64-mingw32-gcc
+find_llvm_mingw() {
+    home=${HOME:-/nonexistent}/.local/opt
+    for c in "${FNL_MINGW_PREFIX:+${FNL_MINGW_PREFIX}gcc}" \
+             "/opt/llvm-mingw/bin/$LLVM_MINGW_CC" \
+             "$home/llvm-mingw/bin/$LLVM_MINGW_CC"; do
+        [ -n "$c" ] && [ -x "$c" ] || continue
+        cc_is_clang "$c" && ucrt_compiler "$c" &&
+            { printf '%s\n' "$c"; return 0; }
+    done
+    return 1
+}
+
+# The Windows target's compiler, and what to say where it is missing.
+win64_compiler() {
+    case $TARGET in
+    win64-gcc) find_mingw_gcc ;;
+    win64-clang) find_llvm_mingw ;;
+    esac
+}
+win64_missing() {
+    if [ "$TARGET" = win64-clang ]; then
+        echo "build.sh: win64-clang needs llvm-mingw's UCRT release:" >&2
+        echo "          /opt/llvm-mingw, ~/.local/opt/llvm-mingw or" >&2
+        echo "          FNL_MINGW_PREFIX" >&2
+    else
+        echo "build.sh: win64-gcc needs a UCRT-targeted mingw-w64 gcc:" >&2
+        echo "          MSYS2's UCRT64, Arch's mingw-w64-gcc, or" >&2
+        echo "          FNL_MINGW_PREFIX" >&2
+    fi
+    exit 1
 }
 
 # clang's MinGW link is lld's, and lld's MinGW driver has no -r; llvm-objcopy
@@ -739,11 +773,12 @@ if [ -n "$SWEEP" ]; then
     FreeBSD)
         targets="freebsd" ;;
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
-        targets="win64 win64-msvc" ;;
+        targets="win64-gcc win64-clang win64-msvc" ;;
     Darwin)
         targets="macos" ;;
     *)
-        targets="linux linux-arm64 win64 win64-msvc macos freebsd" ;;
+        targets="linux linux-arm64 win64-gcc win64-clang win64-msvc macos"
+        targets="$targets freebsd" ;;
     esac
     for target in $targets; do
         case $target in
@@ -751,14 +786,15 @@ if [ -n "$SWEEP" ]; then
             have_arm64 || {
                 printf '\n==> linux-arm64 skipped: no aarch64-linux-gnu-gcc\n'
                 continue; } ;;
-        win64)
-            have_ucrt || {
-                printf '\n==> win64 skipped: no UCRT mingw-w64'
-                printf ' compiler (FNL_MINGW_PREFIX)\n'
-                continue; }
-            have_ucrt_tools || {
-                printf '\n==> win64 skipped: no PE ld and objcopy of'
-                printf ' binutils beside llvm-mingw\n'
+        win64-gcc)
+            have_win64 win64-gcc || {
+                printf '\n==> win64-gcc skipped: no UCRT mingw-w64 gcc'
+                printf ' (FNL_MINGW_PREFIX)\n'
+                continue; } ;;
+        win64-clang)
+            have_win64 win64-clang || {
+                printf '\n==> win64-clang skipped: no llvm-mingw, or no'
+                printf ' PE ld and objcopy of binutils beside it\n'
                 continue; } ;;
         win64-msvc)
             have_msvc_x || {
@@ -813,12 +849,6 @@ if [ -n "$SWEEP" ]; then
                 printf ' no sanitizer runtime for aarch64\n'
                 continue
             fi
-            if [ "$target" = win64 ] && [ "$variant" = analyzer ] &&
-               ucrt_is_clang; then
-                printf '\n==> win64 analyzer skipped: the UCRT compiler'
-                printf ' is clang\n'
-                continue
-            fi
             # The tsan tree links as the gc one does, so where it is built a
             # gc tree beside it adds only an uninstrumented Debug program,
             # which is asked for by name.
@@ -844,7 +874,13 @@ fi
 
 TARGET=$1; shift
 case $TARGET in
-    linux|win64|win64-msvc|macos|freebsd|linux-arm64) ;;
+    linux|win64-gcc|win64-clang|win64-msvc|macos|freebsd|linux-arm64) ;;
+    win64)
+        # One target for each compiler now, each tree under its own name.
+        echo "build.sh: the mingw-w64 tree is two targets now, one for" >&2
+        echo "          each compiler: ./build.sh win64-gcc, or" >&2
+        echo "          ./build.sh win64-clang (llvm-mingw)" >&2
+        exit 1 ;;
     macos-arm64|macos-universal)
         # Both slices are this one target's now.
         echo "build.sh: ./build.sh macos builds both processors' trees" >&2
@@ -857,7 +893,7 @@ case $TARGET in
         # renderer; said rather than refused bare, since the hand still
         # types them.
         case $TARGET in
-        win64-*) SYSTEM=win64 ;;
+        win64-*) SYSTEM=win64-clang ;;
         macos-*) SYSTEM=macos ;;
         *)       SYSTEM=linux ;;
         esac
@@ -868,8 +904,8 @@ case $TARGET in
         exit 1 ;;
     *)
         echo "build.sh: unknown target '$TARGET'" >&2
-        echo "          linux | win64 | win64-msvc | macos |" \
-             "freebsd | linux-arm64 | all | dist" >&2
+        echo "          linux | win64-gcc | win64-clang | win64-msvc |" \
+             "macos | freebsd | linux-arm64 | all | dist" >&2
         exit 1 ;;
 esac
 
@@ -920,14 +956,15 @@ if refused "$TARGET" "$VARIANT"; then
         echo "          analyser's findings are the native tree's." >&2
         exit 1 ;;
     esac
-    if [ "$VARIANT" = clang ]; then
-        echo "build.sh: no clang tree for the cross target; the native" >&2
-        echo "          target takes one: ./build.sh linux clang" >&2
+    if [ "$TARGET" = win64-clang ]; then
+        echo "build.sh: win64-clang takes release, asan, analyzer and" >&2
+        echo "          gc: LLVM has no ThreadSanitizer for Windows, and" >&2
+        echo "          its release is clang's already." >&2
     else
-        echo "build.sh: $VARIANT needs a sanitizer runtime mingw-w64" >&2
-        echo "          does not have (no libasan/libubsan/libtsan)." >&2
+        echo "build.sh: win64-gcc takes release, analyzer and gc:" >&2
+        echo "          mingw-w64's gcc has no sanitizer runtime, and" >&2
+        echo "          clang's tree is win64-clang." >&2
     fi
-    echo "          win64 takes: release | analyzer | gc" >&2
     exit 1
 fi
 
@@ -1052,13 +1089,31 @@ tsan)
            "-DCMAKE_EXE_LINKER_FLAGS=$TSAN_LINK" \
            "-DCMAKE_SHARED_LINKER_FLAGS=$TSAN_LINK" "$@" ;;
 analyzer)
-    if [ "$TARGET" = win64 ] && ucrt_is_clang; then
-        echo "build.sh: the win64 analyser tree needs a gcc-based UCRT" >&2
-        echo "          compiler; the one found is clang's (llvm-mingw)." >&2
-        exit 1
+    # clang has no -fanalyzer: its tree runs the Clang Static Analyzer over
+    # each file before the compile, by a launcher (tools/analyze-cc.sh), and
+    # the flags are emptied of a gcc tree's. A Debug tree, so FNL_ASSERT is
+    # there: fnl_assert_fail() does not return, and each assertion is an
+    # invariant the analyser then holds the code to.
+    if [ "$TARGET" = win64-clang ]; then
+        set -- -DCMAKE_BUILD_TYPE=Debug -DFNL_NATIVE_ARCH=OFF -DFNL_HARDEN=OFF \
+               "-DCMAKE_C_FLAGS=" \
+               "-DCMAKE_C_COMPILER_LAUNCHER=$PWD/tools/analyze-cc.sh" "$@"
+    else
+    # And on Windows without the file descriptor checks: their model is
+    # POSIX's socket(), an int that fails as -1 and goes by close(), where
+    # Winsock's is a SOCKET that fails as INVALID_SOCKET and goes by
+    # closesocket(), so every checked socket reads as unchecked and every
+    # closed one as leaked. Nothing there is a POSIX descriptor.
+    AN_C=-fanalyzer
+    if [ "$TARGET" = win64-gcc ]; then
+        for w in leak use-without-check double-close use-after-close \
+                 access-mode-mismatch phase-mismatch type-mismatch; do
+            AN_C="$AN_C -Wno-analyzer-fd-$w"
+        done
     fi
     set -- -DFNL_NATIVE_ARCH=OFF -DFNL_HARDEN=OFF \
-           "-DCMAKE_C_FLAGS=-fanalyzer" "$@" ;;
+           "-DCMAKE_C_FLAGS=$AN_C" "-DCMAKE_C_COMPILER_LAUNCHER=" "$@"
+    fi ;;
 gc)
     # --gc-sections is the check: the tree has to link with every
     # unreferenced section discarded. --print-gc-sections is the report, and
@@ -1079,7 +1134,8 @@ gc)
     GC_C="-ffunction-sections -fdata-sections"
     GC_LINK="-Wl,--gc-sections$GC_PRINT"
     case $TARGET in
-    win64) GC_C="$GC_C -fsanitize=undefined -fsanitize-trap=all" ;;
+    win64-gcc|win64-clang)
+        GC_C="$GC_C -fsanitize=undefined -fsanitize-trap=all" ;;
     win64-msvc) GC_C=; GC_LINK="/OPT:REF /OPT:ICF" ;;
     # Mach-O keeps each function apart already; ld64 strips by -dead_strip.
     # The linker named again: these flags take the place of the toolchain
@@ -1108,22 +1164,33 @@ for _a in "$@"; do
     esac
 done
 
+# ---- what every tree is told ------------------------------------------------
+# The instruction set: the processor's baseline (CMakeLists.txt's FNL_ARCH),
+# said rather than left to the cache, so a tree once configured for a newer
+# one comes back to it; `./build.sh <target> release -DFNL_ARCH=x86-64-v3`
+# goes last and wins. And warnings as errors in every tree gcc builds and
+# in llvm-mingw's, as the clang tree has them: warning-clean under both
+# compilers is the rule, and only a failure makes it one. Said OFF where
+# the compiler is another, so no tree keeps a stale ON; the clang variant's
+# ON comes after this.
+case $TARGET in
+linux|linux-arm64|win64-gcc|win64-clang) WERROR=ON ;;
+*) WERROR=OFF ;;
+esac
+set -- -DFNL_ARCH= -DFNL_TUNE= -DFNL_WERROR=$WERROR "$@"
+
 # ---- the target flags ------------------------------------------------------
 # The backend and the renderer are always named, so no tree depends on
 # what the cache default was on the day it was configured.
 case $TARGET in
 linux)
     set -- -DFNL_BACKEND=linux -DFNL_RENDERER=all "$@" ;;
-win64)
-    # On Windows itself this is MSYS2's UCRT64 compiler, native; on Linux it
-    # is a cross compiler and must be UCRT too. Both link ucrtbase and not
+win64-gcc|win64-clang)
+    # On Windows itself this is MSYS2's UCRT64 gcc or llvm-mingw, native; on
+    # Linux a cross compiler, and must be UCRT too. Both link ucrtbase and not
     # msvcrt.dll, which is what tools/check-crt.cmake proves.
     if host_windows; then
-        UCRT=$(find_ucrt_gcc) || {
-            echo "build.sh: win64 needs a UCRT-targeted mingw-w64" >&2
-            echo "          compiler: MSYS2's UCRT64, llvm-mingw's UCRT" >&2
-            echo "          release, or FNL_MINGW_PREFIX" >&2
-            exit 1; }
+        UCRT=$(win64_compiler) || win64_missing
         say_mingw_prefix "$UCRT"
         # CMake is a native program here, and an MSYS path is not one it
         # reads.
@@ -1134,7 +1201,7 @@ win64)
             DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
-        if ucrt_is_clang; then
+        if cc_is_clang "$UCRT"; then
             GNU_LD=$(find_mingw_ld) || need_mingw_binutils
             GNU_OBJCOPY=$(find_mingw_objcopy) || need_mingw_binutils
             if command -v cygpath >/dev/null 2>&1; then
@@ -1149,11 +1216,7 @@ win64)
                "-DCMAKE_ASM_COMPILER=$UCRT" \
                -DFNL_RENDERER=all "$@"
     else
-        UCRT=$(find_ucrt_gcc) || {
-            echo "build.sh: win64 needs a UCRT-targeted mingw-w64" >&2
-            echo "          compiler: MSYS2's UCRT64, llvm-mingw's UCRT" >&2
-            echo "          release, or FNL_MINGW_PREFIX" >&2
-            exit 1; }
+        UCRT=$(win64_compiler) || win64_missing
         say_mingw_prefix "$UCRT"
         # mkfont links FreeType and runs *during* the build; compiled for
         # Windows it would not run, so the host bakes and this tree takes
@@ -1168,7 +1231,7 @@ win64)
             DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
-        if ucrt_is_clang; then
+        if cc_is_clang "$UCRT"; then
             GNU_LD=$(find_mingw_ld) || need_mingw_binutils
             GNU_OBJCOPY=$(find_mingw_objcopy) || need_mingw_binutils
             set -- "-DFNL_MINGW_LD=$GNU_LD" \
@@ -1310,7 +1373,7 @@ borrow=false
 case $TARGET:$VARIANT in
 macos:*|linux-arm64:*|*:release|*:analyzer)
     borrow=false ;;
-win64:*|win64-msvc:*)
+win64-gcc:*|win64-clang:*|win64-msvc:*)
     # The cross tree borrows FNL_GENERATED_DIR's bake; the native UCRT64
     # tree on Windows is a native checker's, and takes its own release.
     [ "${WIN64_CROSS:-}" = 1 ] && borrow=false || borrow=true ;;

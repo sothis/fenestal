@@ -24,7 +24,8 @@
  * fills (win32.c, present_erase()):
  *
  *   x86_64-w64-mingw32-gcc -std=gnu11 -O2 -D_WIN32_WINNT=0x0A00 -DFNL_STATIC \
- *      -Iinclude tools/probe/dissolve.c build/win64/release/libfenestal.a \
+ *      -Iinclude tools/probe/dissolve.c \
+ *      build/win64-gcc/release/libfenestal.a \
  *      -ld3d12 -ldxgi -ldxguid -luser32 -lgdi32 -static -o dissolve.exe
  *   build/linux/release/native-run dissolve.exe 40 --env FNL_GPU=intel NVIDIA
  *

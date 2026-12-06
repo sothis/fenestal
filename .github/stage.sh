@@ -14,10 +14,10 @@
 #                                archive of its own
 #   .github/stage.sh <target>    stage/fenestal-<target>-<commit>.tar.xz
 #                                for linux, linux-arm64 and freebsd, .zip
-#                                for win64, win64-msvc and macos: common,
-#                                the library, static and shared, in lib/,
-#                                and the programs linked with the static
-#                                one in bin/
+#                                for win64-clang, win64-gcc, win64-msvc
+#                                and macos: common, the library, static
+#                                and shared, in lib/, and the programs
+#                                linked with the static one in bin/
 #
 # The programs are the testbed, fenestal-dev and each demo, never a demo's
 # -dyn twin, which wants the shared library beside it; on Linux, x86-64 and
@@ -71,7 +71,7 @@ NAME=fenestal-$TARGET
 DIR=$OUT/$NAME
 EXE=
 case $TARGET in
-win64|win64-msvc) EXE=.exe ;;
+win64-clang|win64-gcc|win64-msvc) EXE=.exe ;;
 esac
 if [ ! -d "$OUT/common" ]; then
     echo "stage.sh: no $OUT/common; .github/stage.sh common first" >&2
@@ -134,7 +134,7 @@ if [ "$TARGET" = win64-msvc ]; then
     for f in libfenestal.dll fenestal.lib libfenestal-static.lib; do
         cp "$TREE/$f" "$DIR/lib/"
     done
-elif [ "$TARGET" = win64 ]; then
+elif [ "$TARGET" = win64-clang ] || [ "$TARGET" = win64-gcc ]; then
     for f in libfenestal.a libfenestal.dll libfenestal.dll.a; do
         cp -P "$TREE/$f" "$DIR/lib/"
     done
@@ -169,7 +169,7 @@ fi
 
 cd "$OUT"
 case $TARGET in
-win64|win64-msvc)
+win64-clang|win64-gcc|win64-msvc)
     rm -f "$NAME-$COMMIT.zip"
     zip -qry "$NAME-$COMMIT.zip" "$NAME" ;;
 *)

@@ -6,6 +6,28 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **The mingw-w64 build is two targets, one for each compiler**:
+  `win64-gcc`, by mingw-w64's gcc (release, analyzer and gc), and
+  `win64-clang`, by llvm-mingw's clang (release, asan, analyzer and gc),
+  each under `build/<target>/`. `win64-clang` adds an AddressSanitizer
+  tree and the Clang Static Analyzer's, failing on any finding, beside
+  `win64-gcc`'s `-fanalyzer`. `./build.sh win64` is refused with the two
+  names. **The Windows release archive is
+  `fenestal-win64-clang-<tag>.zip`**, where it was
+  `fenestal-win64-<tag>.zip`; the build in it is llvm-mingw's, as before.
+- **Fixes the Clang Static Analyzer found.** Freeing the overlay's images
+  at teardown no longer depends on `fnl_image_destroy()` taking each off
+  the list: one that returned early would have spun there. A frame
+  capture asked of a block with no pixels no longer divides by zero,
+  `FNL_MCP_WARP` is read once, and the testbed's benchmark panel takes its
+  button labels from the same layout as their count.
+
+- **64-bit ARM builds target the Raspberry Pi 4** (`armv8-a+crc`, tuned
+  for the Cortex-A72), as x86-64 builds target `x86-64-v2`. `FNL_ARCH`'s
+  default is now empty, meaning that baseline for the processor; a value
+  is the `-march` of a newer one, with `FNL_TUNE` for `-mtune`, and
+  `none` the compiler's own default, which an empty value meant before. A
+  clang-cl build is `-O3` and takes `FNL_ARCH` as the others do.
 - **KMS with vsync off no longer tears.** The newest frame done before
   each refresh is shown, as vsync off does on Wayland and X11, where the
   copy path flipped each frame at once on a driver that allowed it

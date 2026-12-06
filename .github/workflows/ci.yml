@@ -28,23 +28,23 @@
 # harness (tools/drive/) drives desktops and machines of its own; a change in
 # how a window behaves is still checked by hand.
 #
-# Every tree a Linux machine can build is built on the Linux runner, by the
-# same cross compiles `./build.sh` runs there: linux, linux-arm64, win64,
-# win64-msvc (clang-cl against the MSVC CRT and SDK tools/msvc_sdk.c
-# fetches) and freebsd (clang-21 and lld against tools/freebsd_sysroot.c's
-# sysroot). The fetched halves are cached, keyed on their pins. Because
-# every Windows tree here is cross-compiled, the abidump that compares a
-# tree's ABI layouts against its baseline runs only in a native build: the
-# Direct3D 12 layout baselines (tools/abi/fenestal-1-d3d12*.abi) are not
-# compared by CI, and a native win64-msvc build on Windows is what checks
-# them. Linux runs in Ubuntu 26.04, the release the tree is developed on,
-# so gcc's warnings are the ones a developer sees. Only the macOS tree needs
-# a runner that is not Linux: Apple's SDK is licensed to Apple's machines,
-# so it is never copied to Linux here, where a cache or an artifact would
-# hand it to anyone. It is still the cross build, clang-21 and ld64.lld,
-# both processors' slices joined by lipo, with what a Linux machine
-# supplies to it -- the baked font, handed over as an artifact -- and the
-# Vulkan headers from Homebrew on the Mac.
+# Every tree a Linux machine can build is built on the Linux runner, by the same
+# cross compiles `./build.sh` runs there: linux, linux-arm64, win64-clang
+# (llvm-mingw; win64-gcc wants a UCRT gcc, which Ubuntu's mingw-w64 is not),
+# win64-msvc (clang-cl against the MSVC CRT and SDK tools/msvc_sdk.c fetches)
+# and freebsd (clang-21 and lld against tools/freebsd_sysroot.c's sysroot). The
+# fetched halves are cached, keyed on their pins. Because every Windows tree
+# here is cross-compiled, the abidump that compares a tree's ABI layouts against
+# its baseline runs only in a native build: the Direct3D 12 layout baselines
+# (tools/abi/fenestal-1-d3d12*.abi) are not compared by CI, and a native
+# win64-msvc build on Windows is what checks them. Linux runs in Ubuntu 26.04,
+# the release the tree is developed on, so gcc's warnings are the ones a
+# developer sees. Only the macOS tree needs a runner that is not Linux: Apple's
+# SDK is licensed to Apple's machines, so it is never copied to Linux here,
+# where a cache or an artifact would hand it to anyone. It is still the cross
+# build, clang-21 and ld64.lld, both processors' slices joined by lipo, with
+# what a Linux machine supplies to it -- the baked font, handed over as an
+# artifact -- and the Vulkan headers from Homebrew on the Mac.
 #
 # Actions are pinned by commit, the tag above each.
 
@@ -443,8 +443,8 @@ jobs:
                   archive: false
                   if-no-files-found: error
 
-    win64:
-        name: win64
+    win64-clang:
+        name: win64-clang
         needs: [fetch, bake]
         runs-on: ubuntu-latest
         timeout-minutes: 60
@@ -503,7 +503,7 @@ jobs:
                   apt-get install -qy "$@"
             # mingw-w64's Ubuntu packaging is built for msvcrt, and the tree
             # links the Universal CRT. llvm-mingw's UCRT release is the cross
-            # compiler the win64 tree takes; build.sh refuses any other.
+            # compiler the win64-clang tree takes; build.sh refuses any other.
             - name: Install llvm-mingw's UCRT toolchain
               run: |
                   url=https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
@@ -543,18 +543,18 @@ jobs:
                   cc -O2 -o build/host/mkapidoc tools/mkapidoc.c
                   build/host/mkapidoc --quiet
                   .github/stage.sh common
-            - name: win64 release
-              id: win64
+            - name: win64-clang release
+              id: win64-clang
               run: |
                   git config --global --add safe.directory "$GITHUB_WORKSPACE"
-                  ./build.sh win64 release
-                  .github/stage.sh win64
-            - name: Keep the win64 archive
+                  ./build.sh win64-clang release
+                  .github/stage.sh win64-clang
+            - name: Keep the win64-clang archive
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
-                  name: win64-archive
-                  path: ${{ steps.win64.outputs.archive }}
+                  name: win64-clang-archive
+                  path: ${{ steps.win64-clang.outputs.archive }}
                   archive: false
                   if-no-files-found: error
 
@@ -839,8 +839,9 @@ jobs:
                       done
                   done
                   apt-get install -qy "$@"
-            # The win64 checker trees need the same UCRT compiler the win64
-            # job builds the release tree with; see that job's step.
+            # The win64-clang checker trees need the same UCRT compiler the
+            # win64-clang job builds the release tree with; see that job's
+            # step.
             - name: Install llvm-mingw's UCRT toolchain
               run: |
                   url=https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
@@ -898,17 +899,11 @@ jobs:
                       ./build.sh linux-arm64 $v
                       echo "::endgroup::"
                   done
-                  for v in analyzer gc; do
-                      if [ "$v" = analyzer ] &&
-                         "${FNL_MINGW_PREFIX}gcc" --version |
-                         grep -qi clang; then
-                          echo "::group::win64 analyzer skipped"
-                          echo "clang-based UCRT has no -fanalyzer"
-                          echo "::endgroup::"
-                          continue
-                      fi
-                      echo "::group::win64 $v"
-                      ./build.sh win64 $v
+                  # llvm-mingw's: AddressSanitizer, the Clang Static
+                  # Analyzer and gc; LLVM has no ThreadSanitizer for Windows.
+                  for v in asan analyzer gc; do
+                      echo "::group::win64-clang $v"
+                      ./build.sh win64-clang $v
                       echo "::endgroup::"
                   done
                   # The cross trees whose release trees the Linux job makes:
@@ -1061,7 +1056,7 @@ jobs:
     release:
         name: publish
         needs:
-            [linux, linux-arm64, win64, win64-msvc, freebsd, macos,
+            [linux, linux-arm64, win64-clang, win64-msvc, freebsd, macos,
              checkers]
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         runs-on: ubuntu-latest
@@ -1140,8 +1135,8 @@ jobs:
         # and when the retry job's `if` then skips it GitHub still creates the
         # run and lists it as skipped.
         needs:
-            [fetch, bake, linux, linux-arm64, win64, win64-msvc, freebsd,
-             checkers, macos, release]
+            [fetch, bake, linux, linux-arm64, win64-clang, win64-msvc,
+             freebsd, checkers, macos, release]
         # A real failure is handed over too; the retry workflow tells it apart
         # and leaves the run alone, as it does a hand cancellation and a
         # superseded run. The condition asks each job for `success` rather
@@ -1163,7 +1158,7 @@ jobs:
                  needs.bake.result != 'success' ||
                  needs.linux.result != 'success' ||
                  needs.linux-arm64.result != 'success' ||
-                 needs.win64.result != 'success' ||
+                 needs.win64-clang.result != 'success' ||
                  needs.win64-msvc.result != 'success' ||
                  needs.freebsd.result != 'success' ||
                  needs.macos.result != 'success' ||

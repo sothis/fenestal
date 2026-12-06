@@ -195,9 +195,10 @@ none; the variable is kept from it, since such a build refuses a name it has
 not got.
 
 **And every environment names its renderer.** Every tree has every renderer of
-its system in each program -- `win64` Direct3D 12 and Vulkan, `linux` Vulkan,
-`macos` Metal and Vulkan -- so `win64-vulkan-native` and `win64-d3d12-native`,
-and `macos-metal-native` and `macos-vulkan-native`, are each one tree told
+its system in each program -- the Windows ones Direct3D 12 and Vulkan, `linux`
+Vulkan, `macos` Metal and Vulkan -- so `win64-vulkan-native` and
+`win64-d3d12-native`, and `macos-metal-native` and `macos-vulkan-native`,
+are each one tree told
 `FNL_RENDERER=vulkan`, `d3d12` or `metal`. Left to itself the library takes
 the first renderer of its system's order and steps down on a failure, so a
 round of one renderer under another's name would pass for it. Neither variable
@@ -536,9 +537,12 @@ which needs nothing from the application; and by where the library says the
 pointer is, the port's `state`, where no server answers.
 
 **The Win32 build is driven on Windows itself.** `win64-vulkan-native` and
-`win64-d3d12-native` are the one `win64` tree on a Windows laptop reached over
-ssh. What only that desktop knows -- the rectangle, the foreground window, the
-monitor, the pointer, the clipboard -- is answered by `fenestal-agent.exe`
+`win64-d3d12-native` are one mingw-w64 tree on a Windows laptop reached over
+ssh: `win64-clang`'s, or `win64-gcc`'s where only that one has the round's
+variant or `FNL_DRIVE_WIN64=win64-gcc` names it (`win64_tree()` in
+`bare.c`). What only that desktop knows -- the rectangle, the foreground
+window, the monitor, the pointer, the clipboard -- is answered by
+`fenestal-agent.exe`
 (`windows_agent.c`, built in the Windows trees beside `fenestal-mcp`, so the
 laptop compiles nothing and needs no runtime but the system's), which the
 harness copies in and which connects *out* to it, because Windows' firewall

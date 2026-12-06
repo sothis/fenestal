@@ -9,7 +9,7 @@ CompileFlags:
 
 # fnl_d3d12.h includes <d3d12.h> and <dxgi1_4.h>, which only mingw has on this
 # machine: without a target and its headers the editor reports the whole header
-# as broken. The cross build (./build.sh win64) is the authority.
+# as broken. The cross build (./build.sh win64-gcc) is the authority.
 ---
 If:
   PathMatch: fnl_d3d12\.h

@@ -379,11 +379,11 @@ int main(int argc, char **argv)
 	if (testbed) {
 		if (!strcmp(testbed, "DEFAULT"))
 			snprintf(testbed_exe, sizeof testbed_exe,
-					 "%s/build/win64/release/fenestal-testbed.exe", root);
+					 "%s/build/win64-clang/release/fenestal-testbed.exe", root);
 		else
 			snprintf(testbed_exe, sizeof testbed_exe, "%s", testbed);
 		if (access(testbed_exe, R_OK) != 0) {
-			fprintf(stderr, "no %s to run -- ./build.sh win64\n",
+			fprintf(stderr, "no %s to run -- ./build.sh win64-clang\n",
 					testbed_exe);
 			return 1;
 		}

@@ -2690,7 +2690,8 @@ static const char *tree_for(System sys, const char *arch, unsigned *machine)
 }
 
 /* A program and the bridge staged on a machine whose system is not Linux's:
- * the macOS tree's universal binary, or the win64 tree's .exe. No runtime
+ * the macOS tree's universal binary, or a mingw-w64 tree's .exe
+ * (win64_tree()). No runtime
  * and no suppressions: those are the checkers' and the bare machines'.
  * `there` is the path the program took, as the round's --remote-dir and the
  * agent's own start want it. */
@@ -2727,11 +2728,31 @@ bool bare_mac_loader_dir(char *out, size_t n)
 	return true;
 }
 
+/* Which mingw-w64 tree a Windows round's program comes from: the one
+ * FNL_DRIVE_WIN64 names (win64-clang or win64-gcc), else llvm-mingw's,
+ * which CI builds and the release is packed from, else gcc's -- the first
+ * with the round's variant built. */
+static const char *win64_tree(const char *root, const char *variant)
+{
+	const char *named = getenv("FNL_DRIVE_WIN64");
+	if (named && (!strcmp(named, "win64-clang") || !strcmp(named, "win64-gcc")))
+		return named;
+	static const char *const TREES[] = { "win64-clang", "win64-gcc" };
+	for (size_t i = 0; i < sizeof TREES / sizeof TREES[0]; i++) {
+		char        p[1400];
+		struct stat st;
+		snprintf(p, sizeof p, "%.1000s/build/%s/%.64s/fenestal-testbed.exe",
+				 root, TREES[i], variant);
+		if (stat(p, &st) == 0)
+			return TREES[i];
+	}
+	return TREES[0];
+}
+
 static bool stage_other(const char *dest, System sys, const char *variant,
 						char *there, size_t n)
 {
 	const bool mac = sys == SYS_MAC;
-	const char *tree = mac ? "macos" : "win64";
 	char self[1024], root[1024], dir[1200], exe[1400], mcp[1400];
 	char dev[1400];
 	if (!pf_self_dir(self, sizeof self)) {
@@ -2739,6 +2760,7 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 		return false;
 	}
 	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	const char *tree = mac ? "macos" : win64_tree(root, variant);
 	snprintf(dir, sizeof dir, "%s/build/%s/%s", root, tree, variant);
 	snprintf(exe, sizeof exe, "%s/fenestal-testbed%s", dir, mac ? "" : ".exe");
 	snprintf(mcp, sizeof mcp, "%s/fenestal-mcp%s", dir, mac ? "" : ".exe");

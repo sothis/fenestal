@@ -5,13 +5,14 @@
 # mingw-w64 compiler that targets the Universal CRT.
 #
 #   ./build.sh bake                  # the font, where no build has made it
-#   ./build.sh win64                 # which is these two lines, spelled out
+#   ./build.sh win64-gcc             # which is these two lines, spelled out
+#                                    # (win64-clang for llvm-mingw's)
 #
-#   cmake -S . -B build/win64/release \
+#   cmake -S . -B build/win64-gcc/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
 #         -DFNL_GENERATED_DIR=$PWD/build/bake/generated \
 #         -DFNL_DXC=$(build/<tree>/<variant>/dxc --path)
-#   cmake --build build/win64/release -j
+#   cmake --build build/win64-gcc/release -j
 #
 # FNL_GENERATED_DIR is not optional and the configure step says so: the font
 # is baked by a tool that runs *during* the build, which a cross build would
@@ -19,9 +20,10 @@
 # architecture-independent and glslangValidator on PATH is the host's.
 #
 # **The compiler must target the UCRT.** Ubuntu's mingw-w64 is configured
-# for msvcrt and will not do, though its sysroot has the UCRT libraries; the
-# one that does is MSYS2's UCRT64 or llvm-mingw's UCRT release, named by
-# FNL_MINGW_PREFIX as a path and prefix:
+# for msvcrt and will not do, though its sysroot has the UCRT libraries; one
+# that does is MSYS2's UCRT64, Arch's mingw-w64-gcc or llvm-mingw's UCRT
+# release, named by FNL_MINGW_PREFIX as a path and prefix -- which build.sh
+# always does, for the compiler its target takes:
 #
 #   -DFNL_MINGW_PREFIX=/opt/llvm-mingw/bin/x86_64-w64-mingw32-
 #

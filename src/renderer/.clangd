@@ -20,7 +20,7 @@ CompileFlags:
 # src/renderer/vulkan/ beside portable files, so they cannot be given their
 # flags by a directory of their own as src/renderer/d3d12/ and metal/ are --
 # a .clangd takes the place of the flags above for *every* file below it. They
-# take them by a condition instead, and the cross builds (./build.sh win64,
+# take them by a condition instead, and the cross builds (./build.sh win64-gcc,
 # ./build.sh macos) are the authority.
 #
 # The Vulkan headers are the host's and target-agnostic: mingw has none, and
@@ -40,7 +40,7 @@ CompileFlags:
     - -DWINVER=0x0A00
     - -D__USE_MINGW_ANSI_STDIO=1
     - -DCOBJMACROS
-    - -I/home/json/ws/fenestal/build/win64/release/generated
+    - -I/home/json/ws/fenestal/build/win64-gcc/release/generated
 
 # -F as well as -isysroot: the framework headers are found through the
 # framework search path and not the SDK's include path.

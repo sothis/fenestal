@@ -1,7 +1,7 @@
 # This directory is a Windows renderer compiled by mingw, which is what a
 # Linux clangd needs told: without a target and mingw's headers it cannot find
 # d3d12.h and reports the whole file as broken. The cross build is the
-# authority (./build.sh win64); this is so the editor agrees with it. The
+# authority (./build.sh win64-gcc); this is so the editor agrees with it. The
 # flags are src/backend/win32/.clangd's, which has the same problem.
 #
 # The generated dir is this target's and not src/renderer/.clangd's, which
@@ -15,4 +15,4 @@ CompileFlags:
     - -D_WIN32_WINNT=0x0A00
     - -DWINVER=0x0A00
     - -D__USE_MINGW_ANSI_STDIO=1
-    - -I/home/json/ws/fenestal/build/win64/release/generated
+    - -I/home/json/ws/fenestal/build/win64-gcc/release/generated

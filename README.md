@@ -92,7 +92,8 @@ MSVC), and:
 ```sh
 ./build.sh linux                  # one target, release: Wayland, X11, KMS
 ./build.sh linux asan             # one target under a checker
-./build.sh win64                  # cross build on UCRT
+./build.sh win64-gcc              # cross build on UCRT, by mingw-w64's gcc
+./build.sh win64-clang            # the same, by llvm-mingw's clang
 ./build.sh win64-msvc             # MSVC's tree: cl on Windows, else clang-cl
                                   # here against the CRT and the SDK
 ./build.sh macos                  # cross build for macOS, both processors
@@ -122,16 +123,18 @@ FNL_BACKEND=x11 build/linux/release/fenestal-testbed
 Every tree lands under `build/<target>/<variant>`. The targets are one
 per operating system, plus the native-Windows and universal builds:
 `linux` (Wayland, X11 and KMS, drawn with Vulkan),
-`win64` (mingw-w64 on the Universal CRT, Win32 drawn with Direct3D 12 or
-Vulkan) and `win64-msvc` (the same, built by cl.exe on Windows and by
+`win64-gcc` (mingw-w64's gcc on the Universal CRT, Win32 drawn with
+Direct3D 12 or Vulkan), `win64-clang` (the same, built by llvm-mingw's
+clang) and `win64-msvc` (the same, built by cl.exe on Windows and by
 clang-cl here), `macos` (Cocoa drawn with Metal or Vulkan on MoltenVK,
 both processors' slices joined into universal binaries by lipo), and
 `freebsd` (Wayland, X11 and KMS, drawn with Vulkan; natively
 or cross from Linux), with `linux-arm64` the `linux` tree cross-compiled for
 the Raspberry Pi 4. Variants are `release`, `clang`, `asan`, `tsan`,
 `analyzer` and `gc`: `linux` takes all six, `linux-arm64` release, asan,
-tsan and gc where its cross compiler is, `win64` release, analyzer and
-gc, `win64-msvc` release and gc, `freebsd` release, asan, tsan and gc,
+tsan and gc where its cross compiler is, `win64-gcc` release, analyzer
+and gc, `win64-clang` release, asan, analyzer (the Clang Static Analyzer)
+and gc, `win64-msvc` release and gc, `freebsd` release, asan, tsan and gc,
 and `macos` release and gc, each building both slices. Cross-compiled,
 `freebsd` takes release and gc: a checker tree needs runtimes a sysroot
 has none of. A Linux or FreeBSD program opens the backend its session has
@@ -145,11 +148,11 @@ and FreeBSD; Metal, Vulkan on macOS -- and says which;
 Arguments after the target and variant go to the configure step. Clean is
 `rm -rf build`.
 
-A cross build -- `win64`, `win64-msvc` and `freebsd` from Linux, `macos` and
+A cross build -- the Windows ones and `freebsd` from Linux, `macos` and
 `linux-arm64` -- takes a baked font rather than making one, since the font
 tool runs during the build and would otherwise be compiled for the target.
 `./build.sh bake` makes it alone, and a cross build makes one when none
-is there. The `win64` tree produces `libfenestal.dll`, `libfenestal.a`
+is there. A mingw-w64 tree produces `libfenestal.dll`, `libfenestal.a`
 and the `.exe` programs, the library importing only Windows' own DLLs --
 `KERNEL32`,
 the UCRT's `api-ms-win-crt-*` contracts, `USER32`, `GDI32`, `WS2_32`, `d3d12`
@@ -221,10 +224,16 @@ the FUSE module is loaded and user mounts are allowed (`kldload fusefs`,
 `sysctl vfs.usermount=1`, as root), and extracts itself where not.
 `DESIGN.md` *FreeBSD AppBundles*.
 
-Optimised builds are hardened (`-DFNL_HARDEN=OFF` to leave that out), and
-on x86-64 target `x86-64-v2` (`-DFNL_NATIVE_ARCH=ON` for the build
-machine's own CPU). MSVC's tree is the exception: MSVC has no `-march`, so
-`win64-msvc` is baseline x86-64 and `FNL_NATIVE_ARCH` does nothing there.
+Optimised builds are `-O3` and hardened (`-DFNL_HARDEN=OFF` to leave that
+out). The library, and the programs and demos built beside it, target the
+oldest processor the project runs on:
+`x86-64-v2` on x86-64, and on 64-bit ARM the Raspberry Pi 4's
+`armv8-a+crc`, tuned for its Cortex-A72; a Mac's ARM slice keeps Apple's
+M1. `-DFNL_ARCH=` names a newer one (`x86-64-v3`, or `armv8.2-a` with
+`-DFNL_TUNE=cortex-a76` for a Pi 5), `-DFNL_ARCH=none` takes the compiler's
+own default, and `-DFNL_NATIVE_ARCH=ON` the build machine's CPU. cl itself
+has no `-march` and nothing above `/O2`, so a `win64-msvc` tree built by cl
+is baseline x86-64 at `/O2`; built by clang-cl, as here, it is the others'.
 
 ## Using it from another project
 

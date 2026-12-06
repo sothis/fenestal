@@ -38,9 +38,10 @@ and KMS are the library's *backends* (`src/backend/<name>/`, the seam
 build has every one of for its system too and `fnl_init()` chooses among
 on the open window). A *platform* is one of each -- X11 with Vulkan, Win32
 with Direct3D 12 -- and a build target, one per operating system (`linux`,
-`win64`, `freebsd`, `macos`), builds every platform its system has (*One build
-per operating system*). A *GPU* is the device that does the drawing, hardware
-or a software rasteriser such as lavapipe or WARP.
+`win64-gcc`, `freebsd`, `macos`, and the other compilers' trees of a system:
+`win64-clang`, `win64-msvc`), builds every platform its system has (*One
+build per operating system*). A *GPU* is the device that does the drawing,
+hardware or a software rasteriser such as lavapipe or WARP.
 
 Four headers ship: `include/fenestal/fenestal.h`, the portable surface, which
 includes no window-system or graphics header at all; and one interop header
@@ -78,7 +79,8 @@ Requires CMake ≥ 3.18, a C11 compiler, and:
 ./build.sh linux                  # that target, release
 ./build.sh linux asan             # that target, that checker
 ./build.sh linux clang            # that target, built by clang
-./build.sh win64                  # Windows, cross, on the UCRT
+./build.sh win64-gcc              # Windows, cross, on the UCRT, by gcc
+./build.sh win64-clang            # the same, by llvm-mingw's clang
 ./build.sh win64-msvc             # the MSVC tree: cl.exe, or clang-cl here
 ./build.sh macos                  # macOS, both processors, joined by lipo
 ./build.sh freebsd                # FreeBSD, natively or cross
@@ -90,31 +92,48 @@ FNL_BACKEND=x11 FNL_RENDERER=vulkan ./build/linux/release/fenestal-testbed
 
 Every tree lands under `build/<target>/<variant>`. Targets are `linux`,
 with Wayland, X11 and KMS and Vulkan in it, `linux-arm64`, the same tree for
-64-bit ARM, `win64` and `win64-msvc`, with Direct3D 12 and Vulkan, `freebsd`,
+64-bit ARM, `win64-gcc`, `win64-clang` and `win64-msvc`, with Direct3D 12
+and Vulkan, one for each compiler (`win64` alone is refused), `freebsd`,
 with the same three backends and renderer as Linux, and `macos`, with Metal and
 Vulkan on MoltenVK; variants are `release`, `clang`, `asan`, `tsan`, `analyzer`
 and `gc`. `linux` takes all six, `linux-arm64` four (release, asan, tsan and gc)
-where its cross compiler is, `win64` three (release, analyzer and gc: mingw-w64
-ships no sanitizer runtime, and clang against it would want a sysroot of its
-own; the analyser wants a UCRT gcc, which llvm-mingw's clang is not),
+where its cross compiler is, `win64-gcc` three (release, analyzer and gc:
+mingw-w64's gcc ships no sanitizer runtime, and its analyser runs without
+the file descriptor checks, whose model is POSIX's `socket()` and not
+Winsock's `SOCKET`, `INVALID_SOCKET` and `closesocket()`; Arch's
+`mingw-w64-gcc` is one, gcc 16.2 on the UCRT), `win64-clang` four (release,
+asan, analyzer and gc: llvm-mingw brings its own sysroot and ships
+AddressSanitizer's and UBSan's runtimes as DLLs, and no ThreadSanitizer,
+which LLVM has not for Windows; its analyser is the Clang Static Analyzer,
+which `tools/analyze-cc.sh` runs over each file before the compile, as the
+compiler launcher, in a Debug tree so that the analyser holds the code to
+every `FNL_ASSERT`, without the `unix.Stream` checker, whose findings were
+the tree's reading loop -- `fread()` until it returns 0 -- and with its
+findings errors),
 `win64-msvc` two (release and gc), `freebsd` four natively (release, asan, tsan
 and gc: its release already uses clang) and two cross-compiled (release and gc:
 the sysroot has no sanitizer runtime), and `macos` two (release and gc),
 each building both slices and joining them. The `clang` tree is the
-release build compiled by `clang-21` (or `FNL_CLANG`) with
+release build compiled by `clang-21` (or `FNL_CLANG`), with
 `-Wthread-safety` and `-Werror`: the tree is warning-clean under both
-compilers, and that tree is the check.
+compilers, and that tree is the check for clang's half, as every
+`win64-clang` tree is for llvm-mingw's. Every tree gcc builds -- `linux`'s,
+`linux-arm64`'s and `win64-gcc`'s -- has `-Werror` too (`build.sh`), as
+`win64-clang`'s do, which makes gcc's half one: a warning only printed is a
+rule nobody sees broken.
+`FNL_WERROR` stays off by default, since a consumer's newer compiler must
+not fail on a warning nobody here has seen.
 
 The target and the optional variant are positional and come first; anything
 after them is forwarded to the configure step, so a flag on the command line
 beats one the script chose. A bare `./build.sh` sweeps every target this host
-can build -- on Linux `linux` and every cross tree, the ARM one, the two Windows
-ones, the macOS one and `freebsd`; `freebsd` on FreeBSD; the two Windows trees
-on Windows; the macOS tree on a Mac where a bake has been placed for it -- host
-target first, each one's `release` tree and `linux`'s `clang`: eight builds on a
-Linux host with every cross compiler, macOS's two slices counted as two.
-`./build.sh all` adds the checker trees, eighteen builds there with
-llvm-mingw's compiler, `release` first within each target. The checkers are
+can build -- on Linux `linux` and every cross tree, the ARM one, the three
+Windows ones, the macOS one and `freebsd`; `freebsd` on FreeBSD; the three
+Windows trees on Windows; the macOS tree on a Mac where a bake has been placed
+for it -- host target first, each one's `release` tree and `linux`'s `clang`
+tree: nine builds on a Linux host with every cross compiler, macOS's two
+slices counted as two. `./build.sh all` adds the checker trees, twenty-three
+builds there, `release` first within each target. The checkers are
 worth their builds when they are going to be run or a release is near, and CI
 draws the same line: a push builds the release trees alone. The `clang` tree
 stays in the bare sweep, being a check made by building and by nothing else. A
@@ -158,17 +177,32 @@ yet. `-DFNL_VERIFY_FONT=OFF` skips the in-build bake check, which is otherwise
 run on every build that re-bakes; a bake it did not check is lent to no other
 tree (`build.sh`'s `font_ready()`).
 
-**The library is compiled for `x86-64-v2`** (`FNL_ARCH`): SSE4.2 and POPCNT,
-every x86-64 processor since about 2009, so a binary built on any machine
-runs on every x86-64 machine the project is driven on -- this Sandy Bridge
-desktop, the laptops. `-DFNL_NATIVE_ARCH=ON` builds for the processor
-doing the build instead, whose binary may not run on an older one; `build.sh`
-passes it `OFF` for every variant, and a command-line `-D` wins. MSVC has no
-`-march`, so the MSVC trees are the exception: `win64-msvc` is baseline
-x86-64, and `FNL_NATIVE_ARCH` does nothing there. Native was the default,
-and what it bought is nothing that shows: two `pace_sweep.c` sweeps each
-way on this desktop, CPU per environment averaged over the pair, every cell
-at 60 fps in both:
+**The library and its programs are compiled for the oldest processor the
+project runs on** (`FNL_ARCH` empty, its default) -- the testbed,
+`fenestal-dev`, `fenestal-mcp` and each demo built in the tree take the
+library's flags (`FNL_ARCH_FLAGS`), and a demo configured on its own is a
+consumer's program and takes none: `x86-64-v2` on x86-64 -- SSE4.2 and POPCNT,
+every x86-64 processor since about 2009 -- so a binary built on any machine
+runs on every x86-64 machine the project is driven on, this Sandy Bridge
+desktop and the laptops; and on 64-bit ARM the Raspberry Pi 4's Cortex-A72,
+`-march=armv8-a+crc -mtune=cortex-a72`: ARMv8.0 with CRC32 and without the
+crypto extension, which the Pi 4's BCM2711 leaves out. A Mac's ARM slice
+keeps Apple's own default, the M1, which every Mac with an ARM processor
+is; the Pi's level would be below all of them. A value of `FNL_ARCH` is
+the `-march` of a newer baseline -- `x86-64-v3`, `armv8.2-a` with
+`FNL_TUNE=cortex-a76` for a Pi 5 -- and `none` the compiler's default.
+`-DFNL_NATIVE_ARCH=ON` builds for the processor doing the build instead,
+whose binary may not run on an older one. `build.sh` passes `FNL_ARCH` and
+`FNL_TUNE` empty and `FNL_NATIVE_ARCH` `OFF` for every variant, so a tree
+once configured for another comes back to the baseline, and a command-line
+`-D` wins. clang-cl takes `-march` and `-O3` behind `/clang:`, so the
+`win64-msvc` tree built here is the others'; cl itself has no `-march` and
+nothing above `/O2`, so a tree it builds is baseline x86-64 at `/O2`, and
+`FNL_NATIVE_ARCH` does nothing there. The ARM baseline has not been
+measured against the compiler's `armv8-a` default; native on x86-64 was the
+default once, and what it bought is nothing that shows: two `pace_sweep.c`
+sweeps each way on this desktop, CPU per environment averaged over the
+pair, every cell at 60 fps in both:
 
 | sizes/s | Wayland native | v2 | X11 native | v2 | win64 native | v2 |
 |---|---|---|---|---|---|---|
@@ -263,7 +297,7 @@ Clean means `rm -rf build`. `build/` is one gitignore entry for every tree, and
 ### Cross-compiling for Windows
 
 ```sh
-./build.sh win64                  # a fresh bake is made where there is none
+./build.sh win64-gcc              # a fresh bake is made where there is none
 ```
 
 The compiler is a mingw-w64 configured for the **Universal CRT** -- MSYS2's
@@ -2802,19 +2836,19 @@ state left more than a second later, has not been run.
 
 ### One build per operating system
 
-One build per operating system -- `linux`, `win64` (and its MSVC twin),
-`freebsd`, `macos` -- holding every backend and every renderer that system has,
-with the platform chosen in `fnl_init()`. The first of the three steps below is
-built and driven: a Linux build has Wayland, X11 and KMS, and the backend is
-chosen when the program starts. The second -- every runtime opened at run time,
-none linked -- and the third for Windows -- Direct3D 12 and Vulkan in one build,
-the renderer chosen on the open window -- are built and driven on this desktop,
-the bare machines, the Windows guests (since retired) and the Windows laptops.
-The third, for macOS -- Metal and Vulkan -- is built and driven too,
-Linux having Vulkan alone. What follows is that design, and the order it was
-built in. One platform per build had a caller shipping for Linux pick Wayland,
-X11 or KMS before it could know which one the user's machine runs, and made a
-target and a set of trees for every pair.
+One build per operating system -- `linux`, Windows (`win64-gcc`, and its
+llvm-mingw and MSVC twins), `freebsd`, `macos` -- holding every backend and
+every renderer that system has, with the platform chosen in `fnl_init()`. The
+first of the three steps below is built and driven: a Linux build has Wayland,
+X11 and KMS, and the backend is chosen when the program starts. The second --
+every runtime opened at run time, none linked -- and the third for Windows --
+Direct3D 12 and Vulkan in one build, the renderer chosen on the open window --
+are built and driven on this desktop, the bare machines, the Windows guests
+(since retired) and the Windows laptops. The third, for macOS -- Metal and
+Vulkan -- is built and driven too, Linux having Vulkan alone. What follows is
+that design, and the order it was built in. One platform per build had a caller
+shipping for Linux pick Wayland, X11 or KMS before it could know which one the
+user's machine runs, and made a target and a set of trees for every pair.
 
 | system  | backends          | renderers                    |
 |---|---|---|
@@ -13038,6 +13072,8 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json FNL_BACKEND=x11 \
 
 # Two more static analysers, beside -fanalyzer below: clang's, on a throwaway
 # Debug tree, and cppcheck. Both reported what is now fixed and nothing else.
+# Clang's on the Windows code is a tree of its own (win64-clang analyzer,
+# below).
 scan-build-21 --use-cc=clang-21 cmake -S . -B /tmp/sb \
   -DCMAKE_BUILD_TYPE=Debug \
   -DFNL_FONT_DIR=$PWD/build/linux/release/generated
@@ -13050,11 +13086,15 @@ cppcheck --std=c11 --enable=warning,portability,performance -D__GNUC__ \
 
 # GCC's static analyser, and a link with every unreferenced section discarded.
 # Both are compile- and link-time passes with no runtime behind them, which is
-# why the cross target takes them. The tsan tree is linked the gc way too.
+# why the mingw-w64 targets take them; win64-clang's analyser is the Clang
+# Static Analyzer, failing on any finding. The tsan tree is linked the gc way
+# too.
 ./build.sh linux analyzer
-./build.sh win64 analyzer
+./build.sh win64-gcc analyzer
+./build.sh win64-clang analyzer
 ./build.sh linux gc
-./build.sh win64 gc
+./build.sh win64-gcc gc
+./build.sh win64-clang gc
 
 # What gc discarded. Off by default: it runs to tens of thousands of lines over
 # a sweep, of which about ten are this project's own functions.

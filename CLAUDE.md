@@ -74,8 +74,10 @@ list; hardware the lab does not have is recorded in `DESIGN.md` *Compatibility*,
 ./build.sh all                    # those and every checker tree
 ./build.sh linux                  # that target, release: Wayland, X11 and
                                   # KMS, drawn with Vulkan
-./build.sh win64                  # that target: Win32 on the UCRT, drawn
-                                  # with Direct3D 12 and Vulkan
+./build.sh win64-gcc              # that target: Win32 on the UCRT, drawn
+                                  # with Direct3D 12 and Vulkan, by
+                                  # mingw-w64's gcc
+./build.sh win64-clang            # the same, by llvm-mingw's clang
 ./build.sh win64-msvc             # the same: cl.exe on Windows, or clang-cl
                                   # cross here against the CRT and the SDK
 ./build.sh macos                  # that target: Cocoa, drawn with Metal,
@@ -95,7 +97,8 @@ list; hardware the lab does not have is recorded in `DESIGN.md` *Compatibility*,
 ```
 
 Every tree lands under **`build/<target>/<variant>`**. Targets are
-`linux`, `win64`, `win64-msvc`, `macos`, `freebsd` and `linux-arm64`;
+`linux`, `win64-gcc`, `win64-clang`, `win64-msvc`, `macos`, `freebsd` and
+`linux-arm64` (`win64` alone is refused with the two names);
 variants are `release`, `clang`, `asan`, `tsan`, `analyzer` and `gc`, each
 target taking the ones it can (below). Each tree holds `libfenestal.a` (or
 `libfenestal-static.lib` under MSVC), the shared object and two programs --
@@ -143,14 +146,15 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   are refused with the new one. `FNL_GPU` in a program's environment is
   the *device*.
 - A bare `./build.sh` sweeps every target this host can build, **release
-  trees and the `linux` `clang` tree alone** (eight builds here, macOS's two
+  trees and the `clang` trees alone** (nine builds here, macOS's two
   slices as two): on Linux `linux`, `linux-arm64` (where its compiler is),
-  `win64` (where a UCRT compiler is), `win64-msvc` (where clang-cl and the
-  MSVC SDK are), `macos` and `freebsd` (against the sysroot); on FreeBSD
-  `freebsd`; on Windows `win64` and `win64-msvc`; on a Mac the macOS tree,
+  `win64-gcc` (where a UCRT gcc is), `win64-clang` (where llvm-mingw is),
+  `win64-msvc` (where clang-cl and the MSVC SDK are), `macos` and
+  `freebsd` (against the sysroot); on FreeBSD `freebsd`; on Windows the
+  three Windows targets; on a Mac the macOS tree,
   where a bake has been placed for it to take (CI hands one over; a bare Mac
   checkout builds none and says so). **`./build.sh all` adds every checker
-  tree** (eighteen builds here), `release` first within each target, the
+  tree** (twenty-three builds here), `release` first within each target, the
   checker trees taking its baked font; a cross tree takes — or makes once —
   the shared bake under `build/bake`, so no target waits on another's build
   — and a tree whose compiler or runtime is missing is skipped with one
@@ -171,16 +175,24 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `analyzer` trees; its `clang`, `asan`, `tsan` and `gc` trees take the
   release tree's bake when it is there and fresh (`FNL_FONT_DIR`), else
   the shared one, and bake their own when neither is.
-- mingw-w64 has **no sanitizer runtimes**, so `win64` refuses `asan` and
-  `tsan` and takes `release`, `analyzer` and `gc` — both of the latter are
-  compile- and link-time passes needing no runtime. Its `gc` tree also
-  carries UBSan in trap mode, which needs none: the one runtime check
-  `win32.c` runs under. It refuses `clang` too:
-  clang against mingw-w64 wants a sysroot of its own. `analyzer` wants a
-  gcc-based UCRT compiler: where the one found is llvm-mingw's clang, the sweep
-  skips it with a line. **Its compiler must target the Universal CRT** — MSYS2's
-  UCRT64 or llvm-mingw's UCRT release, named by `FNL_MINGW_PREFIX` or probed
-  for; Ubuntu's is msvcrt's and is refused, as is a configure that names one.
+- **mingw-w64 is two targets, one for each compiler.** `win64-gcc` is
+  mingw-w64's gcc (`find_mingw_gcc()` in `build.sh`; Arch's
+  `mingw-w64-gcc` here), which has **no sanitizer runtimes**: it takes
+  `release`, `analyzer` (gcc's `-fanalyzer`, without its file-descriptor
+  checks, whose POSIX model reads every Winsock socket as leaked) and `gc`.
+  `win64-clang` is llvm-mingw's clang (`find_llvm_mingw()`), CI's and the
+  release archive's: it takes `release`, `asan` (AddressSanitizer and
+  UBSan, whose runtimes llvm-mingw ships as DLLs beside the program),
+  `analyzer` -- the Clang Static Analyzer, run over each file before its
+  compile by `tools/analyze-cc.sh` as the compiler launcher, in a Debug
+  tree so `FNL_ASSERT`'s invariants hold it -- and `gc`. Neither has
+  `tsan` (LLVM has no ThreadSanitizer for Windows) or `clang`. Both `gc`
+  trees carry UBSan in trap mode, which needs no runtime: the one runtime
+  check `win32.c` runs under. `build.sh` always passes the chosen
+  compiler's `FNL_MINGW_PREFIX`, so one named in the environment for the
+  other target cannot leak in. **Both must target the Universal CRT** —
+  MSYS2's UCRT64, Arch's `mingw-w64-gcc` or llvm-mingw's UCRT release;
+  Ubuntu's is msvcrt's and is refused, as is a configure that names one.
   `tools/check-crt.cmake` then proves the built image imports the UCRT and not
   `msvcrt.dll`. llvm-mingw links with lld, whose MinGW driver has no relocatable
   link, so the archive's one object needs binutils' PE `ld` and `objcopy` beside
@@ -207,7 +219,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   DESIGN *Building Windows with MSVC*, *Cross-compiling the MSVC tree*. CI
   builds the cross one on Linux, as here; no cl.exe is exercised there.
 - Counts: `linux` six variants, `linux-arm64` four where its compiler is,
-  `win64` three, `win64-msvc` two, `freebsd` four natively and two cross,
+  `win64` four, `win64-msvc` two, `freebsd` four natively and two cross,
   and the macOS tree two, each building both slices. `./build.sh all`
   builds the ones its host has, but for `gc` beside `tsan`.
 - **The macOS tree is cross-compiled here**, by clang-21 and `ld64.lld`
@@ -335,10 +347,12 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   backend by `FNL_BACKEND`.
   Unlike the native Wayland window this one can be captured directly,
   which makes it the cheapest way to *look* at a frame.
-  The Win32 environments have a Direct3D 12 twin, the same `win64` tree
-  told `FNL_RENDERER=d3d12`: `win64-vulkan-native` and
-  `win64-d3d12-native`. Its shaders are DXIL from Microsoft's `dxc`
-  (`tools/dxc.c`, pinned, which `build.sh` names as `FNL_DXC`).
+  The Win32 environments have a Direct3D 12 twin, the same tree told
+  `FNL_RENDERER=d3d12` -- `win64-clang`'s, or `win64-gcc`'s where that one
+  has the round's variant or `FNL_DRIVE_WIN64` names it:
+  `win64-vulkan-native` and `win64-d3d12-native`. Its shaders are DXIL from
+  Microsoft's `dxc` (`tools/dxc.c`, pinned, which `build.sh` names as
+  `FNL_DXC`).
 - **And on a Windows laptop with a GPU of its own, over ssh.**
   `win64-vulkan-native` is a Windows desktop asked by an agent
   (`tools/drive/agent.c`): the same agent, which there also sends
@@ -662,7 +676,8 @@ that list is the baseline: a finding not on it is new.
 - The tree is **warning-clean** under the shared set in `CMakeLists.txt`
   (`-Wall -Wextra -Wshadow -Wstrict-prototypes -Wdouble-promotion -Wformat=2`
   and more), generated protocol stubs included, **under gcc and under clang
-  alike** -- the `clang` trees build with `-Werror`. Keep it that way.
+  alike** -- every tree gcc builds and the `clang` trees build with
+  `-Werror` (`build.sh`). Keep it that way.
 - A recovery or fallback path is forced by a named fault site,
   `FNL_FAULT("name")`, listed in `src/core/fault.c` and switched on by
   `FNL_FAULT` in a Debug tree's environment (DESIGN *Forcing the paths that

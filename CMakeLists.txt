@@ -307,17 +307,32 @@ if(FNL_IS_TOP_LEVEL AND NOT _multi_config AND NOT CMAKE_BUILD_TYPE)
     message(STATUS
         "No CMAKE_BUILD_TYPE set; defaulting to Release (-O3 -DNDEBUG)")
 endif()
+# Release is -O3 everywhere gcc and clang build it, and clang-cl is clang:
+# its /O2 is clang's -O2, so -O3 is asked for behind /clang:, after it, where
+# the later one wins. cl itself has nothing above /O2.
+if(MSVC AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+   NOT CMAKE_C_FLAGS_RELEASE MATCHES "/clang:-O3")
+    string(APPEND CMAKE_C_FLAGS_RELEASE " /clang:-O3")
+endif()
 
-# The instruction set the library is compiled for. x86-64-v2 by default:
-# SSE4.2 and POPCNT, every x86-64 CPU since about 2009, this project's
-# Sandy Bridge desktop included, so a binary built anywhere runs on every
-# machine the project is driven on. FNL_NATIVE_ARCH=ON is the opt-in for the
-# machine doing the build (-march=native), whose binary may not run on an
-# older CPU and need not on a newer one's peers. DESIGN *Building* has what
-# the choice measured. Empty FNL_ARCH leaves the compiler's own default.
+# The instruction set the library is compiled for. Empty FNL_ARCH is the
+# processor's baseline, the oldest the project runs on, so a binary built
+# anywhere runs on every machine it is driven on: x86-64-v2 on x86-64 --
+# SSE4.2 and POPCNT, every CPU since about 2009, this project's Sandy Bridge
+# desktop included -- and on 64-bit ARM the Raspberry Pi 4's Cortex-A72,
+# armv8-a with CRC and no crypto extension, tuned for that core. A Mac's
+# ARM slice keeps Apple's own, the M1, which every such Mac is. A value is
+# the -march for a newer baseline (x86-64-v3, armv8.2-a+...), FNL_TUNE the
+# -mtune beside it, and "none" the compiler's default. FNL_NATIVE_ARCH=ON
+# is the machine doing the build (-march=native), whose binary may not run
+# on an older CPU. DESIGN *Building* has what the choice measured.
 option(FNL_NATIVE_ARCH "Optimize for the host CPU (-march=native)" OFF)
-set(FNL_ARCH "x86-64-v2" CACHE STRING
-    "-march for the library when FNL_NATIVE_ARCH is off; empty for none")
+set(FNL_ARCH "" CACHE STRING
+    "-march for the library when FNL_NATIVE_ARCH is off: empty for the \
+processor's baseline, none for the compiler's default")
+set(FNL_TUNE "" CACHE STRING
+    "-mtune beside FNL_ARCH: empty for the baseline's (cortex-a72 on 64-bit \
+ARM, none on x86-64)")
 
 # -DFNL_VERIFY_FONT=OFF skips the check on the bake; see verifyfont below.
 option(FNL_VERIFY_FONT "Check the baked font atlases against FreeType" ON)
@@ -906,9 +921,10 @@ else()
                                  -Wstringop-overflow=4 -Walloca)
     endif()
 endif()
-# The clang trees build with this ON (build.sh), which is what makes the rule
-# a check: a warning there fails the build. Off by default, because a
-# consumer's newer compiler must not fail on a warning nobody here has seen.
+# Every tree gcc or clang builds here has this ON (build.sh), which is what
+# makes the rule a check: a warning there fails the build. Off by default,
+# because a consumer's newer compiler must not fail on a warning nobody here
+# has seen.
 option(FNL_WERROR "Treat warnings as errors" OFF)
 if(FNL_WERROR)
     if(MSVC)
@@ -2479,6 +2495,24 @@ elseif(MINGW)
                     "check is not made (set CMAKE_OBJDUMP)")
 endif()
 
+# llvm-mingw's AddressSanitizer is a DLL every instrumented image imports
+# (libclang_rt.asan_dynamic-x86_64.dll), kept in its sysroot's bin/: put
+# beside the programs, so the tree runs as it is copied to Windows.
+if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+   CMAKE_C_FLAGS MATCHES "-fsanitize=[^ ]*address")
+    get_filename_component(_cc_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+    find_file(FNL_ASAN_DLL libclang_rt.asan_dynamic-x86_64.dll
+              HINTS "${_cc_dir}/../x86_64-w64-mingw32/bin" "${_cc_dir}"
+              NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    if(FNL_ASAN_DLL)
+        file(COPY "${FNL_ASAN_DLL}" DESTINATION "${CMAKE_BINARY_DIR}")
+    else()
+        message(WARNING "no libclang_rt.asan_dynamic-x86_64.dll beside "
+                        "${CMAKE_C_COMPILER}: the programs will not start "
+                        "on Windows without it beside them")
+    endif()
+endif()
+
 # ---- The development instruments -------------------------------------------
 # fenestal-dev, one program with a mode each (tools/drive/dev.c):
 #
@@ -2570,22 +2604,58 @@ set_source_files_properties(${FNL_LICENCE_STUB} PROPERTIES
     "${FONT_LICENCE_DIR}/COPYRIGHT.txt;${FONT_LICENCE_DIR}/LICENCE.txt")
 
 # ---- Optimization flags (applied on top of the build-type -O level) --------
-if(MSVC)
+# clang-cl takes clang's own options behind /clang:, which is how its tree
+# gets the -march the others have; cl itself has none.
+if(MSVC AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    set(_arch_pfx "/clang:")
+else()
+    set(_arch_pfx "")
+endif()
+set(_arch_flags "")
+# What the library is compiled with, and the programs this tree builds for a
+# person to run: the testbed, fenestal-dev, the MCP bridge and the demos,
+# below. Empty where the compiler has nothing to say it with.
+set(FNL_ARCH_FLAGS "")
+if(MSVC AND NOT _arch_pfx)
     # cl's /arch: names instruction set extensions (AVX2), not the
     # microarchitecture levels -march names, and it has no native form; an
     # unknown option is a warning, which a flag probe counts as success.
     # MSVC's default is the answer.
 elseif(FNL_NATIVE_ARCH)
-    check_c_compiler_flag("-march=native" _has_march_native)
-    if(_has_march_native)
-        target_compile_options(fenestal_objects PRIVATE -march=native)
+    set(_arch_flags "${_arch_pfx}-march=native")
+else()
+    set(_arch "${FNL_ARCH}")
+    set(_tune "${FNL_TUNE}")
+    if(_arch STREQUAL "")
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+            set(_arch "x86-64-v2")
+        elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"
+               AND NOT APPLE)
+            set(_arch "armv8-a+crc")
+            if(_tune STREQUAL "")
+                set(_tune "cortex-a72")
+            endif()
+        endif()
     endif()
-elseif(FNL_ARCH AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    check_c_compiler_flag("-march=${FNL_ARCH}" _has_march_level)
-    if(_has_march_level)
-        target_compile_options(fenestal_objects PRIVATE -march=${FNL_ARCH})
+    if(_arch AND NOT _arch STREQUAL "none")
+        list(APPEND _arch_flags "${_arch_pfx}-march=${_arch}")
+    endif()
+    if(_tune AND NOT _tune STREQUAL "none")
+        list(APPEND _arch_flags "${_arch_pfx}-mtune=${_tune}")
+    endif()
+endif()
+if(_arch_flags)
+    # Probed under a name of its own: a cached answer for one value is no
+    # answer for the next.
+    string(JOIN " " _arch_str ${_arch_flags})
+    string(MAKE_C_IDENTIFIER "FNL_HAS_ARCH_${_arch_str}" _arch_ok)
+    check_c_compiler_flag("${_arch_str}" ${_arch_ok})
+    if(${_arch_ok})
+        set(FNL_ARCH_FLAGS ${_arch_flags})
+        target_compile_options(fenestal_objects PRIVATE ${FNL_ARCH_FLAGS})
+        message(STATUS "Instruction set: ${_arch_str}")
     else()
-        message(STATUS "-march=${FNL_ARCH} unsupported; compiler default")
+        message(WARNING "${_arch_str} unsupported; the compiler's default")
     endif()
 endif()
 
@@ -2652,8 +2722,15 @@ if(MSVC)
     message(STATUS "Hardening (optimised builds): ${FNL_HARDEN_C}")
 else()
     set(CMAKE_REQUIRED_FLAGS "-O2")
-    check_c_compiler_flag("-fhardened" FNL_HAS_FHARDENED)
-    if(FNL_HAS_FHARDENED)
+    # Probed with -Werror: mingw's gcc takes -fhardened and only warns that
+    # the target has none of it, which a probe without it counts as yes and
+    # a -Werror tree then fails on. -Wno-hardened, because Ubuntu's gcc
+    # notes its own _FORTIFY_SOURCE under it (below), which is no refusal.
+    set(_req "${CMAKE_REQUIRED_FLAGS}")
+    set(CMAKE_REQUIRED_FLAGS "${_req} -Werror -Wno-hardened")
+    check_c_compiler_flag("-fhardened" FNL_HAS_FHARDENED_CLEAN)
+    set(CMAKE_REQUIRED_FLAGS "${_req}")
+    if(FNL_HAS_FHARDENED_CLEAN)
         set(FNL_HARDEN_C -fhardened)
         set(FNL_HARDEN_EXE_LINK -fhardened)
         # Ubuntu's gcc passes -D_FORTIFY_SOURCE=3 itself at -O, and
@@ -2673,14 +2750,17 @@ else()
     else()
         # An argument clang takes and then ignores for the target -- the
         # stack-clash probe on Darwin -- is a warning on every file, so the
-        # probe fails on it there.
+        # probe fails on it there; and gcc's for a part it has nothing of on
+        # the target, mingw's, likewise, which a -Werror tree fails on.
         if(CMAKE_C_COMPILER_ID MATCHES "Clang")
             set(CMAKE_REQUIRED_FLAGS
                 "-O2 -Werror=unused-command-line-argument")
+        else()
+            set(CMAKE_REQUIRED_FLAGS "-O2 -Werror")
         endif()
         foreach(_f -fstack-protector-strong -fstack-clash-protection
                    -fcf-protection=full -ftrivial-auto-var-init=zero)
-            string(MAKE_C_IDENTIFIER "FNL_HAS${_f}" _var)
+            string(MAKE_C_IDENTIFIER "FNL_HAS_CLEAN${_f}" _var)
             check_c_compiler_flag("${_f}" ${_var})
             if(${_var})
                 list(APPEND FNL_HARDEN_C ${_f})
@@ -2715,7 +2795,7 @@ else()
         check_linker_flag(C "${_f}" ${_var})
         if(${_var})
             list(APPEND FNL_HARDEN_SO_LINK ${_f})
-            if(NOT FNL_HAS_FHARDENED)
+            if(NOT FNL_HAS_FHARDENED_CLEAN)
                 list(APPEND FNL_HARDEN_EXE_LINK ${_f})
             endif()
         endif()
@@ -2756,9 +2836,11 @@ target_link_options(fenestal_shared PRIVATE
 foreach(_t fenestal_testbed fenestal_dev)
     target_compile_options(${_t} PRIVATE
         "$<${_fnl_opt}:${FNL_HARDEN_C}>")
+    target_compile_options(${_t} PRIVATE ${FNL_ARCH_FLAGS})
     target_link_options(${_t} PRIVATE
         "$<${_fnl_opt}:${FNL_HARDEN_EXE_LINK}>")
 endforeach()
+target_compile_options(fenestal_mcp PRIVATE ${FNL_ARCH_FLAGS})
 
 # ---- As a dependency, and the example that is one ---------------------------
 # No install() and no package config: the supported way in is
@@ -2794,6 +2876,18 @@ if(FNL_IS_TOP_LEVEL)
     foreach(_demo ${_fnl_demos})
         get_filename_component(_dir ${_demo} DIRECTORY)
         add_subdirectory(${_dir})
+        # The library's instruction set for the demo's programs too, from
+        # here and not from its own lines: configured on its own a demo is
+        # a consumer's program, whose instruction set is the consumer's.
+        if(FNL_ARCH_FLAGS)
+            get_property(_ts DIRECTORY ${_dir} PROPERTY BUILDSYSTEM_TARGETS)
+            foreach(_t ${_ts})
+                get_target_property(_type ${_t} TYPE)
+                if(_type STREQUAL "EXECUTABLE")
+                    target_compile_options(${_t} PRIVATE ${FNL_ARCH_FLAGS})
+                endif()
+            endforeach()
+        endif()
     endforeach()
 endif()
 
