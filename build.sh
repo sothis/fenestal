@@ -231,7 +231,11 @@ have_msvc_x() {
 # win64-gcc's compiler: a UCRT gcc, FNL_MINGW_PREFIX where it names one --
 # by path and prefix, as the toolchain file takes it -- else either usual
 # name in any directory of PATH: every one, since llvm-mingw's clang answers
-# to the same names and may come first.
+# to the same names and may come first. Last, one a machine keeps beside
+# llvm-mingw, in /opt or ~/.local/opt as mingw-w64-ucrt-gcc/bin, with the
+# UCRT binutils under the same prefix: where the distribution has no UCRT
+# gcc -- Ubuntu 26.04 has the UCRT's headers and binutils and not its gcc,
+# which Debian's gcc-mingw-w64-ucrt64 unpacked there is.
 find_mingw_gcc() {
     for c in "${FNL_MINGW_PREFIX:+${FNL_MINGW_PREFIX}gcc}"; do
         [ -n "$c" ] && [ -x "$c" ] || continue
@@ -250,6 +254,14 @@ find_mingw_gcc() {
         done
     done
     IFS=$old_ifs
+    for d in /opt/mingw-w64-ucrt-gcc/bin "$HOME/.local/opt/mingw-w64-ucrt-gcc/bin"
+    do
+        for n in x86_64-w64-mingw32ucrt-gcc x86_64-w64-mingw32-gcc; do
+            c=$d/$n
+            [ -x "$c" ] || continue
+            ucrt_compiler "$c" && { printf '%s\n' "$c"; return 0; }
+        done
+    done
     return 1
 }
 
@@ -339,7 +351,8 @@ win64_missing() {
         echo "          FNL_MINGW_PREFIX" >&2
     else
         echo "build.sh: win64-gcc needs a UCRT-targeted mingw-w64 gcc:" >&2
-        echo "          MSYS2's UCRT64, Arch's mingw-w64-gcc, or" >&2
+        echo "          MSYS2's UCRT64, Arch's mingw-w64-gcc, one in" >&2
+        echo "          ~/.local/opt/mingw-w64-ucrt-gcc/bin, or" >&2
         echo "          FNL_MINGW_PREFIX" >&2
     fi
     exit 1
