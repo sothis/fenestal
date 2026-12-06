@@ -112,11 +112,10 @@ bool kms_atomic_crtc_off(struct KmsAtomic *at, uint32_t crtc, unsigned how);
  * issued stops the kernel taking that flip (a commit is already pending on
  * the CRTC), which Mesa reports as a lost surface and rebuilds. Our own cursor
  * commits were seen refused with EBUSY in those rounds, the same collision
- * from the other side. The copy path flips through this table, so a pending
- * commit there is nobody else's: a blocking cursor commit would sit out a
- * vblank behind the render thread's flip, which is the lag f035cb9 took out.
- * A blocking one holds no other CRTC's commits: flips and cursor commits
- * share at_commit's lock, which only a mode set takes alone. */
+ * from the other side. The copy path flips through this table under
+ * at_commit's lock, so a pending commit there is nobody else's: a blocking
+ * cursor commit would sit out a vblank behind the render thread's flip, which
+ * is the lag f035cb9 took out. */
 bool kms_atomic_cursor_at(struct KmsAtomic *at, uint32_t crtc);
 bool kms_atomic_cursor_set(struct KmsAtomic *at, uint32_t crtc, uint32_t fb,
 						   int x, int y, uint32_t w, uint32_t h, bool wait);
