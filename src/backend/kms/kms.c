@@ -41,6 +41,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -48,8 +49,10 @@
 #if defined(__linux__)
 #include <sys/inotify.h>
 #include <sys/socket.h>
+#include <linux/kd.h>
 #include <linux/netlink.h>
 #else
+#include <sys/consio.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #endif
@@ -5512,6 +5515,132 @@ static void outputs_rescan(App *a)
 	}
 }
 
+/* ---- the console's own drawing ------------------------------------------
+ *
+ * The program's VT in graphics mode (KDSETMODE KD_GRAPHICS) while the card
+ * is ours, as Xorg and weston put theirs: in text mode the console keeps
+ * drawing -- its cursor blinks every 200 ms -- on the outputs the window
+ * does not take, and on amdgpu each redraw is a commit of the card's that
+ * held a vblank flip of the window's a refresh (black's RX 580, the console
+ * on HDMI-A-1: 452 to 475 of 480 refreshes with a new frame, 480 in
+ * graphics mode). The kernel lets a process set the mode of its own
+ * controlling terminal, so this is a program started on the console's VT;
+ * one started over ssh or by a service has none and changes nothing. A
+ * VT left in graphics mode is a blank console, so the mode is the host's
+ * close's to put back, which SIGINT, SIGTERM and SIGHUP reach as well, and
+ * a crash's handler's (console_crash()). SIGKILL leaves it, as it leaves
+ * Xorg's and weston's: only a process of its own could watch for that.
+ * DESIGN *The console stops drawing*. */
+
+/* The VT's descriptor plus one, 0 for none: the crash handler's to read,
+ * which can reach no App. One card a process, so one VT. */
+static FnlAtomicU32 crash_vt;
+
+/* The signals a crash ends in, and what each was before ours: put back by
+ * the handler before it hands the signal on, and by console_loud() where
+ * ours is still the one installed. */
+static const int CRASH_SIGS[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
+static struct sigaction crash_prev[sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]];
+
+/* Text mode, then the signal handed on as though this were never in the
+ * way: to the handler before ours, called with what the kernel gave -- a
+ * sanitizer's report reads the faulting context from it -- or else to the
+ * disposition before, by returning into the fault again where the kernel
+ * raised it and by raising it anew where a process sent it. Every call here
+ * is a system call, safe in a handler. */
+static void console_crash(int sig, siginfo_t *info, void *ctx)
+{
+	const uint32_t vt = fnl_atomic_load_u32(&crash_vt);
+	if (vt != 0)
+		(void)ioctl((int)vt - 1, KDSETMODE, KD_TEXT);
+	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++) {
+		if (CRASH_SIGS[i] != sig)
+			continue;
+		const struct sigaction prev = crash_prev[i];
+		(void)sigaction(sig, &prev, NULL);
+		if (prev.sa_flags & SA_SIGINFO) {
+			if (prev.sa_sigaction)
+				prev.sa_sigaction(sig, info, ctx);
+		} else if (prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN) {
+			prev.sa_handler(sig);
+		} else if (!info || info->si_code <= 0) {
+			(void)raise(sig);
+		}
+		return;
+	}
+}
+
+static void crash_handlers_install(void)
+{
+	struct sigaction sa = { 0 };
+	sa.sa_sigaction     = console_crash;
+	sa.sa_flags         = SA_SIGINFO;
+	/* A stack overflowed is a SIGSEGV with no stack to run on, so this
+	 * runs on the alternate one where a sanitizer or the caller set one.
+	 * SA_ONSTACK is XSI's, which app.h's POSIX leaves out of glibc's
+	 * headers: there an overflow ends as it would with no handler. */
+#if defined(SA_ONSTACK)
+	sa.sa_flags |= SA_ONSTACK;
+#endif
+	sigemptyset(&sa.sa_mask);
+	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++)
+		(void)sigaction(CRASH_SIGS[i], &sa, &crash_prev[i]);
+}
+
+/* Each disposition put back where ours is still the one installed: a
+ * handler the caller set after ours is the caller's, and stays. */
+static void crash_handlers_remove(void)
+{
+	for (size_t i = 0; i < sizeof CRASH_SIGS / sizeof CRASH_SIGS[0]; i++) {
+		struct sigaction cur;
+		if (sigaction(CRASH_SIGS[i], NULL, &cur) == 0 &&
+			(cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == console_crash)
+			(void)sigaction(CRASH_SIGS[i], &crash_prev[i], NULL);
+	}
+}
+
+static void console_quiet(struct BackendHostState *hs)
+{
+	const int fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (fd < 0)
+		return; /* no controlling terminal */
+	/* A pseudo-terminal answers KDGETMODE with an error, and a VT already
+	 * in graphics mode is another program's to put back. The handlers go
+	 * in first, so no crash finds the mode set and nobody to put it back. */
+	int mode = -1;
+	if (ioctl(fd, KDGETMODE, &mode) < 0 || mode != KD_TEXT) {
+		close(fd);
+		return;
+	}
+	fnl_atomic_store_u32(&crash_vt, (uint32_t)fd + 1u);
+	crash_handlers_install();
+	if (ioctl(fd, KDSETMODE, KD_GRAPHICS) < 0) {
+		crash_handlers_remove();
+		fnl_atomic_store_u32(&crash_vt, 0);
+		close(fd);
+		return;
+	}
+	hs->vt_fd = fd;
+	fnl_log(FNL_LOG_INFO, "KMS: the console's VT is in graphics mode until "
+						  "the close");
+}
+
+static void console_loud(struct BackendHostState *hs)
+{
+	if (hs->vt_fd < 0)
+		return;
+	if (ioctl(hs->vt_fd, KDSETMODE, KD_TEXT) < 0)
+		fnl_log(FNL_LOG_WARN, "KMS: the console's VT would not go back to "
+							  "text mode: %s",
+				strerror(errno));
+	/* The handlers out and the descriptor forgotten before it is closed:
+	 * a crash after this has nothing to put back. */
+	crash_handlers_remove();
+	fnl_atomic_store_u32(&crash_vt, 0);
+	close(hs->vt_fd);
+	hs->vt_fd = -1;
+}
+
 /* ---- the seam ------------------------------------------------------------ */
 
 /* The host's half: the card and its outputs, the event loop, the inputs and
@@ -5536,6 +5665,7 @@ static FnlResult kms_host_open(App *a)
 	loop_init(&hs->loop);
 	hs->wake.fd = hs->wake.wfd = -1;
 	hs->card_fd = hs->inotify_fd = hs->uevent_fd = hs->devd_fd = -1;
+	hs->vt_fd                                   = -1;
 	hs->away_owed                               = -1;
 	fnl_mutex_init(&hs->flip_lock);
 	fnl_mutex_init(&hs->crtc_lock);
@@ -5554,6 +5684,9 @@ static FnlResult kms_host_open(App *a)
 		kms_host_close(a);
 		return rc;
 	}
+	/* The card is ours: the console stops drawing. It stays on screen until
+	 * the first frame replaces it, unchanging. */
+	console_quiet(hs);
 	/* The card's atomic state, where the driver offers it. NULL leaves every
 	 * mode set, flip and darkening to the legacy ioctls, which is nouveau
 	 * without nouveau.atomic=1 and any driver that never took atomic. */
@@ -5843,9 +5976,11 @@ static void kms_host_close(App *a)
 	if (!hs)
 		return;
 	/* The console is given back in kms_window_close(), the window's last
-	 * look at the card while its selection still stands; here the card and
+	 * look at the card while its selection still stands; here it draws
+	 * again (console_loud()), onto the frame given back, and the card and
 	 * the devices go, the devices on threads of their own while this one
 	 * lets the card go (inputs_close_begin()). */
+	console_loud(hs);
 	InputClosers closers;
 	inputs_close_begin(hs, &closers);
 	kms_atomic_disable(hs->atomic);

@@ -185,6 +185,9 @@ struct BackendHostState {
 	 * is not written again. card_fd is master, and what the bridge
 	 * lends Vulkan is a dup of it -- one open file, so one master. */
 	int          card_fd, card_index;
+	/* The program's own VT, put in graphics mode while the card is ours,
+	 * or -1 (console_quiet()). */
+	int          vt_fd;
 	KmsOutput    outputs[KMS_MAX_OUTPUTS];
 	/* The card's atomic state -- the CRTCs, their primary planes and the
 	 * properties a commit names -- where the driver took the atomic client

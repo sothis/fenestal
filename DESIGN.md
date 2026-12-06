@@ -11687,6 +11687,43 @@ flip carried the stamp of the vblank before it, which put the frames it
 showed before their latch -- elitebook's uncapped median read -7.4 ms -- and
 the submit stood for the moment while that flip was made.
 
+**The console stops drawing.** The window takes one output; the console
+stays on the others, and in text mode it keeps drawing there -- its cursor
+blinks every 200 ms. On amdgpu each redraw is a commit of the card's, and
+one in every so many held a vblank flip of the window's past its vblank, so
+the frame before was shown a refresh more: the sweeping bar stuttered. On
+black's RX 580 (the window on DP-1, the console on HDMI-A-1, 2026-12-06),
+`fenestal-dev pace 0 8 --draw` showed a new frame at 452 to 475 of 480
+refreshes with vsync off, its p95 from latch to shown 19 ms, and 462 to 471
+with vsync on, whose display path is Mesa's. The misses fell 12, 13 or 25
+refreshes apart, the blink's period, and each flip that missed was made 0.1
+to 1.5 ms before its vblank, as many that made it were; the vblank estimate
+was within 2 µs of the stamps, and a margin of 4 ms in place of 0.75 changed
+nothing. With the blink off, or the VT in graphics mode, 480 of 480, p95
+2.6 ms, vsync on 483 of 483. The asynchronous flip had hidden it.
+
+So the backend puts the program's own VT in graphics mode (`KDSETMODE
+KD_GRAPHICS`) while it holds the card, as Xorg and weston put theirs, and
+back to text at the host's close (`console_quiet()`, `console_loud()`): the
+console then draws nothing, and its last picture stays on the outputs the
+window does not take. The kernel lets a process set the mode of its
+controlling terminal alone, so this is a program started on the console; one
+started over ssh or by a service has no VT and changes nothing, nor does one
+whose VT is in graphics mode already, which is another program's to put back.
+SIGINT, SIGTERM and SIGHUP end in the close, and a crash -- SIGSEGV,
+SIGBUS, SIGABRT, SIGILL, SIGFPE -- in a handler that puts text mode back and
+hands the signal on (`console_crash()`): to the handler before it, with the
+kernel's context, so a sanitizer still reports, or else to the disposition
+before, so the process still dies of it (on black, from VT 8: exit 139 and
+134, the VT in text mode after each). SIGKILL leaves the console blank, as
+it leaves Xorg's and weston's; only a process of its own watching the
+program's could put it back, which is what weston-launch and seatd are for a
+compositor, and a library starts none. Turning off the other outputs
+was the rejected alternative: it reaches a program from ssh as well, and
+blacks out a monitor the window was not asked onto. The harness's KMS round,
+whose program is started over ssh, turns the blink off as root for the round
+and puts it back after (`bare_console_blink()`).
+
 **The live key on the same machine.** The thinkpad booted from
 the generic live key, since retired for the hosts' own sticks -- Arch,
 kernel 7.2.9, Mesa 26.2.4 with LLVM 23, Xorg 21.1.25, weston 15.0.1,

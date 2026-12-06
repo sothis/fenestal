@@ -12,6 +12,11 @@ promised: from 1.0, only additions within a major release.
   (amdgpu) and tore. Nothing waits; a frame reaches the screen at the
   refresh after it is done, up to a refresh later than the tearing flip
   showed it.
+- **A KMS program started on the console puts its VT in graphics mode**
+  while it holds the card, and back to text at its close, as Xorg and
+  weston do. The console's blinking cursor on another output had held
+  one frame in twenty or so a refresh too long on amdgpu, with vsync on or
+  off. A crash puts text mode back too; SIGKILL leaves the console blank.
 - **KMS's cursor costs the same whatever the mouse's rate.** Its moves are
   sent at least 2 ms apart, the newest place each time: at a 4 kHz mouse
   the moving thread takes 4.7% of a core where it took 29.3, and at 1 kHz
