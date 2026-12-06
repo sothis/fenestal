@@ -3558,6 +3558,7 @@ const FnlBackendVtbl fnl_backend_win32 = {
 	.outputs              = backend_published_outputs,
 	.set_mode             = backend_noop_set_mode,
 	.set_output           = win32_set_output,
+	.set_fit              = backend_noop,
 	.begin_move           = win32_begin_move,
 	.begin_resize         = win32_begin_resize,
 	.apply_size_bounds    = win32_apply_size_bounds,

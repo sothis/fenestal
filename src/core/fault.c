@@ -69,6 +69,9 @@ static const char *const SITES[] = {
 	"kms-mode-refused",     /* a mode switched to will not show */
 	"kms-output-dropped",   /* output_dropped: the monitor left as it was lit */
 	"kms-swapchain-refused", /* create_swapchain: a display mode's refused */
+	"kms-console-back",     /* kms_output_off: the output left goes dark */
+	"kms-fit-refused",      /* scan_show: a squeezed plane shown unscaled */
+	"kms-pc-timing-refused", /* scan_show: the TV timing set instead */
 	"atlas-out-of-vram",    /* build_atlas: the atlas in system memory */
 	"stale-swapchain",      /* swap_stale_note: the window's size nudged */
 	"shown-wait-timeout",   /* vk_shown_wait: the display hold switched off */

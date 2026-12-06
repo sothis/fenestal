@@ -9,12 +9,16 @@
  * there -- and the outputs are its monitors.
  *
  * Up and Down step through the modes of the monitor the window is on; Tab
- * moves the window to the next monitor. The list is printed when it
- * changes, which is what FNL_EVENT_OUTPUT, FNL_EVENT_OUTPUT_LIST and
- * FNL_EVENT_RESIZE say.
+ * moves the window to the next monitor. A cycles what a mode of another
+ * shape than the panel's does -- squeezed, left out, stretched -- and O
+ * what a TV timing an HDMI monitor overscans does. The list is printed
+ * when it changes, which is what FNL_EVENT_OUTPUT, FNL_EVENT_OUTPUT_LIST
+ * and FNL_EVENT_RESIZE say.
  *
  * Shows: fnl_mode_count fnl_mode_get fnl_mode_current fnl_request_mode
  *        fnl_output_count fnl_output_name_at fnl_request_output
+ *        fnl_set_aspect fnl_aspect fnl_set_overscan fnl_overscan
+ *        fnl_pixel_aspect
  */
 
 #include <fenestal/fenestal.h>
@@ -63,8 +67,15 @@ static void next_output(FnlApp *app)
 
 static void print_list(FnlApp *app)
 {
+	static const char *const ASPECT[]   = { "squeeze", "native", "stretch" };
+	static const char *const OVERSCAN[] = { "pc timing", "drop", "keep" };
 	FnlMode now = { 0, 0, 0 }, m;
 	fnl_mode_current(app, &now);
+	/* A pixel shown wider than tall, under FNL_ASPECT_STRETCH: a scene that
+	 * wants circles round divides its horizontal extent by this. */
+	printf("aspect %s, overscan %s, pixels %.3f wide\n",
+		   ASPECT[fnl_aspect(app) % 3], OVERSCAN[fnl_overscan(app) % 3],
+		   (double)fnl_pixel_aspect(app));
 	printf("on %s, %d outputs:", fnl_output_name(app),
 		   fnl_output_count(app));
 	for (int i = 0; i < fnl_output_count(app); i++)
@@ -93,6 +104,11 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 			step_mode(app, 1);
 		else if (ev.key.key == FNL_KEY_TAB)
 			next_output(app);
+		else if (ev.key.key == FNL_KEY_A)
+			fnl_set_aspect(app, (FnlAspect)((fnl_aspect(app) + 1) % 3));
+		else if (ev.key.key == FNL_KEY_O)
+			fnl_set_overscan(app,
+							 (FnlOverscan)((fnl_overscan(app) + 1) % 3));
 	}
 }
 

@@ -42,6 +42,12 @@
  *     --timeout <s>      how long a wait stretches (a checker's patience is
  *                        3x this; 5)
  *     --quiet            only the failures and the total
+ *     --modes <m>        where the window is the output (KMS), the display
+ *                        modes walked on every output with the titlebar
+ *                        hidden, vsync off and on: spread (the default) a
+ *                        few that stand for the rest, all every one, none;
+ *                        and in the two-window program, each window's
+ *                        while the other draws on, then both at once
  *
  *   round --status | --setup | --stage | --up | --down | --weston <machine>
  *   round --driver <machine> <nouveau|nvidia>
@@ -1510,6 +1516,263 @@ static void section_output(Port *p, const char *backend)
 	}
 }
 
+/* ---- the output's display modes, where the window is the output ---------- */
+
+typedef struct {
+	int    w, h;
+	double hz;
+	bool   current;
+} Mode;
+
+#define MODES_MAX 64
+
+/* The modes `state` lists for the output the window is on, in its order --
+ * largest first, the faster first within a size -- each
+ * {"w":..,"h":..,"hz":..,"current":..}. */
+static int modes_of(const char *json, Mode *out, int max)
+{
+	const char *at = json ? strstr(json, "\"modes\":[") : NULL;
+	int         n  = 0;
+	if (!at)
+		return 0;
+	at += strlen("\"modes\":[");
+	while (n < max && *at == '{') {
+		Mode m;
+		memset(&m, 0, sizeof m);
+		const char *end = strchr(at, '}');
+		if (!end ||
+			sscanf(at, "{\"w\":%d,\"h\":%d,\"hz\":%lf", &m.w, &m.h, &m.hz) !=
+				3)
+			break;
+		const char *cur = strstr(at, "\"current\":true");
+		m.current       = cur && cur < end;
+		out[n++]        = m;
+		at              = end + 1;
+		if (*at == ',')
+			at++;
+	}
+	return n;
+}
+
+static bool mode_same(const Mode *a, const Mode *b)
+{
+	const double d = a->hz - b->hz;
+	return a->w == b->w && a->h == b->h && d > -0.01 && d < 0.01;
+}
+
+/* The mode in force is `ud`, and the output's refresh is its. */
+static bool mode_is(void *ud)
+{
+	const Mode *want = ud;
+	const char *json = state_json();
+	Mode        m[MODES_MAX];
+	const int   n  = modes_of(json, m, MODES_MAX);
+	const double hz = json_num_at(json, "output_hz", 0.0);
+	for (int i = 0; i < n; i++)
+		if (m[i].current)
+			return mode_same(&m[i], want) && hz > want->hz - 0.01 &&
+				   hz < want->hz + 0.01;
+	return false;
+}
+
+/* --modes: the walk's breadth. */
+static enum { MODES_NONE, MODES_SPREAD, MODES_ALL } g_modes = MODES_SPREAD;
+
+/* The modes walked on one output, from the one the window came in at,
+ * `home` -- its preferred mode -- back to it. Every one with --modes all;
+ * otherwise a spread that stands for the rest: another refresh of the home
+ * size, which is a change of refresh alone; a mode of another shape than
+ * the first's, which the library squeezes into the mode by default
+ * (FnlAspect); the smallest; and one between. */
+static int modes_walk_list(const Mode *m, int n, const Mode *home, Mode *out)
+{
+	int k = 0;
+	if (g_modes == MODES_ALL) {
+		for (int i = 0; i < n && k < MODES_MAX - 1; i++)
+			if (!mode_same(&m[i], home))
+				out[k++] = m[i];
+		out[k++] = *home;
+		return k;
+	}
+	int refresh = -1, shape = -1, mid = -1;
+	const int small = n - 1;
+	for (int i = 0; i < n; i++) {
+		if (refresh < 0 && m[i].w == home->w && m[i].h == home->h &&
+			!mode_same(&m[i], home))
+			refresh = i;
+		if (shape < 0 && (long)m[i].w * m[0].h != (long)m[i].h * m[0].w)
+			shape = i;
+	}
+	for (int i = n / 2; i < n && mid < 0; i++)
+		if ((m[i].w != home->w || m[i].h != home->h) && i != shape &&
+			i != small)
+			mid = i;
+	const int pick[] = { refresh, shape, mid, small };
+	for (size_t j = 0; j < sizeof pick / sizeof pick[0]; j++) {
+		const int i = pick[j];
+		bool seen   = i < 0 || mode_same(&m[i], home);
+		for (int q = 0; q < k && !seen; q++)
+			seen = mode_same(&out[q], &m[i]);
+		if (!seen)
+			out[k++] = m[i];
+	}
+	/* The refresh alone first, from home, so its event is a refresh's. */
+	out[k++] = *home;
+	return k;
+}
+
+/* The size a mode's window is drawn at under the default FnlAspect, as
+ * kms_sel_frame() makes it: the mode's own where that is the panel's shape,
+ * otherwise one edge grown to the panel's shape and rounded, with square
+ * pixels. The panel's shape is the largest mode's, which is the preferred
+ * one on every monitor here. Waited for, not read once: the mode in force
+ * is published as it is set, and the window's size with the first frame
+ * drawn in it, so a state read between the two has the last mode's size. */
+typedef struct {
+	Mode mode, panel;
+	char seen[80];
+} FitWant;
+
+static bool fit_is(void *ud)
+{
+	FitWant *f = ud;
+	State    s;
+	state_read(&s, state_json());
+	const double par = json_num_at(s.raw, "pixel_aspect", 1.0);
+	long w = f->mode.w, h = f->mode.h;
+	const long pw = f->panel.w, ph = f->panel.h;
+	if (pw > 0 && ph > 0) {
+		if (w * ph < h * pw)
+			w = (h * pw + ph / 2) / ph;
+		else
+			h = (w * ph + pw / 2) / pw;
+	}
+	snprintf(f->seen, sizeof f->seen, "%.0fx%.0f, %ldx%ld wanted, pixels "
+			 "%.3f wide", s.width, s.height, w, h, par);
+	return s.width == (double)w && s.height == (double)h && par > 0.999 &&
+		   par < 1.001;
+}
+
+/* One mode set and what comes of it: the mode in force and its refresh
+ * published, a frame read back in it, the window the size fit_is() says
+ * with square pixels (FnlAspect), and where the size stayed and the
+ * refresh moved, an output event saying so. `panel` is the output's
+ * largest mode. */
+static void mode_set_one(Port *p, const Mode *m, const Mode *panel,
+						 const Mode *was, const char *out, bool vsync)
+{
+	char what[96], args[160];
+	snprintf(what, sizeof what, "%s %dx%d %.2f Hz%s", out, m->w, m->h, m->hz,
+			 vsync ? ", vsync" : "");
+	(void)events_text(p, 0, NULL);
+	snprintf(args, sizeof args, "{\"mode\":{\"w\":%d,\"h\":%d,\"hz\":%.3f}}",
+			 m->w, m->h, m->hz);
+	ask(p, "window", "%s", args);
+	Mode want = *m;
+	if (!check("the mode is set, at its refresh", until(mode_is, &want, 20.0),
+			   what))
+		return;
+	check("and a frame reads back in it",
+		  ask(p, "capture", "{\"max_width\":200}") && p->image.n > 0, what);
+	FitWant fit;
+	memset(&fit, 0, sizeof fit);
+	fit.mode  = *m;
+	fit.panel = *panel;
+	const bool fits = until(fit_is, &fit, 10.0);
+	check("the window the mode's size, or grown to the panel's shape",
+		  fits, fit.seen);
+	if (was && was->w == m->w && was->h == m->h && !mode_same(was, m))
+		check("a refresh alone moved is an output event",
+			  strstr(events_text(p, (int)(3000 * patience()), "output "),
+					 "output ") != NULL,
+			  what);
+}
+
+/* The modes of every output, set one after another with the titlebar
+ * hidden -- the window fullscreen, which on KMS is the bar off and the
+ * output whole -- with vsync off, the copy path, and on, the display path
+ * where the mode is shown as it is. The window, the output, the mode and
+ * vsync are put back as they were. */
+static void section_modes(Port *p)
+{
+	if (g_modes == MODES_NONE)
+		return;
+	section("modes");
+	g_port = p;
+	Mode m[MODES_MAX];
+	int  n = modes_of(ask(p, "state", "{\"live\":false}"), m, MODES_MAX);
+	if (!n) {
+		check("display modes to walk", true,
+			  "none: the window server owns the modes");
+		return;
+	}
+	char names[8][32], home_out[32];
+	const int outs = outputs_get(p, names, 8, home_out, sizeof home_out);
+	State st;
+	state_read(&st, state_json());
+	const bool vsync_was = st.vsync, fs_was = st.fullscreen;
+	bool on = true;
+	ask(p, "window", "{\"fullscreen\":true}");
+	if (!check("the titlebar hidden for the walk",
+			   until(fullscreen_is, &on, 15.0), ""))
+		return;
+	const char *home_name = NULL;
+	for (int o = 0; o < outs; o++)
+		if (output_name_is(home_out, strlen(home_out), names[o]))
+			home_name = names[o];
+	/* The output the window opened on last, so the walk ends there. */
+	for (int pass = 0; pass < 2; pass++)
+		for (int o = 0; o < outs; o++) {
+			const bool is_home = names[o] == home_name;
+			if (is_home != (pass == 1))
+				continue;
+			if (!output_is(names[o])) {
+				ask(p, "window", "{\"output\":\"%s\"}", names[o]);
+				bool there = false;
+				const double end = now_s() + 20.0 * patience();
+				while (now_s() < end && !(there = output_is(names[o])))
+					sleep_s(0.05);
+				if (!check("the window moves to the output", there,
+						   names[o]))
+					continue;
+			}
+			Mode here[MODES_MAX];
+			const int k =
+				modes_of(ask(p, "state", "{\"live\":false}"), here,
+						 MODES_MAX);
+			Mode home;
+			memset(&home, 0, sizeof home);
+			for (int i = 0; i < k; i++)
+				if (here[i].current)
+					home = here[i];
+			if (!check("a mode in force there", home.w > 0, names[o]))
+				continue;
+			Mode walk[MODES_MAX];
+			const int w = modes_walk_list(here, k, &home, walk);
+			for (int v = 0; v < 2; v++) {
+				const bool vsync = v == 1;
+				ask(p, "window", "%s",
+					vsync ? "{\"vsync\":true}" : "{\"vsync\":false}");
+				const Mode *was = &home;
+				for (int i = 0; i < w; i++) {
+					mode_set_one(p, &walk[i], &here[0], was, names[o],
+								 vsync);
+					was = &walk[i];
+				}
+			}
+		}
+	ask(p, "window", "%s",
+		vsync_was ? "{\"vsync\":true}" : "{\"vsync\":false}");
+	if (home_name && !output_is(home_name))
+		ask(p, "window", "{\"output\":\"%s\"}", home_name);
+	if (!fs_was) {
+		bool off = false;
+		ask(p, "window", "{\"fullscreen\":false}");
+		check("and the titlebar back after it",
+			  until(fullscreen_is, &off, 15.0), "");
+	}
+}
+
 /* ---- the faults a Debug tree can be made to take ------------------------- */
 
 static void section_faults(Port *p, Prog *pr, const char *variant)
@@ -1570,6 +1833,122 @@ static void section_faults(Port *p, Prog *pr, const char *variant)
 		check("and a frame reads back from it",
 			  ask(p, "capture", "{\"max_width\":200}") && p->image.n > 0, "");
 	}
+}
+
+/* ---- the modes of two windows, each an output ---------------------------- */
+
+/* The frames `p`'s window has presented, from its port's `process`. */
+static double frames_of(Port *p)
+{
+	return json_num_at(ask(p, "process", "{}"), "frames", -1.0);
+}
+
+/* Both windows fullscreen, or both back: the bar off for the walk, as in
+ * section_modes(), so the content is the window whole. */
+static bool modes_two_fullscreen(Port *const ports[2], bool on)
+{
+	bool ok = true;
+	for (int i = 0; i < 2; i++) {
+		g_port = ports[i];
+		ask(ports[i], "window", "%s",
+			on ? "{\"fullscreen\":true}" : "{\"fullscreen\":false}");
+		bool want = on;
+		ok = until(fullscreen_is, &want, 15.0) && ok;
+	}
+	return ok;
+}
+
+/* Where each of two windows is an output of its own -- KMS, every output a
+ * window -- each one's modes set while the other draws on: the first's
+ * walked, the second's frames counted through every set and its mode left
+ * as it was, then the second's the same way, then both at once, a mode each
+ * from their walks, which their render threads commit side by side. Both
+ * walks end at the modes they came in at. Whether the section ran. */
+static bool section_modes_two(Port *one, Port *two)
+{
+	if (g_modes == MODES_NONE)
+		return false;
+	Port *const ports[2] = { one, two };
+	Mode homes[2], panels[2], walks[2][MODES_MAX];
+	int  nw[2];
+	char outs[2][32];
+	bool vsync[2];
+	for (int i = 0; i < 2; i++) {
+		g_port = ports[i];
+		const char *json = ask(ports[i], "state", "{\"live\":false}");
+		Mode m[MODES_MAX];
+		const int n = modes_of(json, m, MODES_MAX);
+		if (!n)
+			return false; /* a window server's: section_modes() said so */
+		State st;
+		state_read(&st, json);
+		vsync[i] = st.vsync;
+		Str s    = { 0 };
+		outs[i][0] = '\0';
+		if (json_str_at(json, "output", &s) && s.p)
+			snprintf(outs[i], sizeof outs[i], "%s", s.p);
+		str_free(&s);
+		memset(&homes[i], 0, sizeof homes[i]);
+		panels[i] = m[0];
+		for (int j = 0; j < n; j++)
+			if (m[j].current)
+				homes[i] = m[j];
+		nw[i] = homes[i].w > 0 ? modes_walk_list(m, n, &homes[i], walks[i])
+							   : 0;
+	}
+	section("modes, a window each");
+	if (!check("the two windows on two outputs",
+			   outs[0][0] && outs[1][0] && strcmp(outs[0], outs[1]) != 0,
+			   outs[1]) ||
+		!check("each with a mode in force", nw[0] > 0 && nw[1] > 0, ""))
+		return true;
+	if (!check("both titlebars hidden for the walk",
+			   modes_two_fullscreen(ports, true), ""))
+		return true;
+	for (int i = 0; i < 2; i++) {
+		Port *p = ports[i], *q = ports[1 - i];
+		const Mode *was = &homes[i];
+		for (int j = 0; j < nw[i]; j++) {
+			g_port = q;
+			const double before = frames_of(q);
+			g_port = p;
+			mode_set_one(p, &walks[i][j], &panels[i], was, outs[i],
+						 vsync[i]);
+			was = &walks[i][j];
+			g_port = q;
+			char what[96];
+			snprintf(what, sizeof what, "%s while %s is %dx%d %.2f Hz",
+					 outs[1 - i], outs[i], walks[i][j].w, walks[i][j].h,
+					 walks[i][j].hz);
+			check("the other window draws on through the set",
+				  frames_of(q) > before, what);
+			Mode keep = homes[1 - i];
+			check("and keeps its own mode", until(mode_is, &keep, 5.0),
+				  what);
+		}
+	}
+	/* Both at once: the two asks sent before either is waited for. The
+	 * walks' last modes are the homes, so both end where they began. */
+	const int steps = nw[0] < nw[1] ? nw[1] : nw[0];
+	for (int j = 0; j < steps; j++) {
+		const Mode *m[2] = { &walks[0][j < nw[0] ? j : nw[0] - 1],
+							 &walks[1][j < nw[1] ? j : nw[1] - 1] };
+		for (int i = 0; i < 2; i++)
+			ask(ports[i], "window", "{\"mode\":{\"w\":%d,\"h\":%d,"
+				"\"hz\":%.3f}}", m[i]->w, m[i]->h, m[i]->hz);
+		for (int i = 0; i < 2; i++) {
+			g_port = ports[i];
+			Mode want = *m[i];
+			char what[96];
+			snprintf(what, sizeof what, "%s %dx%d %.2f Hz, both at once",
+					 outs[i], want.w, want.h, want.hz);
+			check("each window's mode is set beside the other's",
+				  until(mode_is, &want, 20.0), what);
+		}
+	}
+	check("and both titlebars back after it",
+		  modes_two_fullscreen(ports, false), "");
+	return true;
 }
 
 /* ---- the second window, through the port of its own ---------------------- */
@@ -1663,6 +2042,8 @@ static int round_second(char *const envp[], const char *log_path)
 	state_read(&a2, ask(&one, "state", "{\"live\":false}"));
 	check("and the first window's pointer is not captured", !a2.captured, "");
 	ask(&two, "window", "{\"release_pointer\":true}");
+	if (section_modes_two(&one, &two))
+		section("second window"); /* the rest of it */
 	/* F10 through the first's port hides it, and its port goes with it. */
 	g_port = &one;
 	tap(&one, "F10");
@@ -1793,6 +2174,7 @@ static int sections_over(Prog *pr, Port *p, const char *backend,
 	section_capture(p);
 	section_gpus(p, variant);
 	section_output(p, backend);
+	section_modes(p);
 	section_log(p);
 	section_faults(p, pr, variant);
 	if (!g_keep_alive)
@@ -2205,6 +2587,7 @@ static int round_one(const char *variant, const char *backend,
 	section_capture(&p);
 	section_gpus(&p, variant);
 	section_output(&p, backend);
+	section_modes(&p);
 	section_log(&p);
 	section_faults(&p, &pr, variant);
 	section_leaving(&pr, &p);
@@ -2295,6 +2678,17 @@ int main(int argc, char **argv)
 		}
 		else if (!strcmp(a, "--quiet"))
 			g_quiet = true;
+		else if (!strcmp(a, "--modes") && i + 1 < argc) {
+			const char *v = argv[++i];
+			if (!strcmp(v, "none"))
+				g_modes = MODES_NONE;
+			else if (!strcmp(v, "spread"))
+				g_modes = MODES_SPREAD;
+			else if (!strcmp(v, "all"))
+				g_modes = MODES_ALL;
+			else
+				DIE("--modes none, spread or all");
+		}
 		else if (!strcmp(a, "--gpu") && i + 1 < argc)
 			g_gpu = argv[++i];
 		else if (!strcmp(a, "--kernel-driver") && i + 1 < argc)

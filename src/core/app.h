@@ -450,6 +450,7 @@ typedef struct {
 	bool nudge_size; /* the render thread's; app_request_size_nudge() */
 	bool title;      /* App::title, which the drain copies under the lock */
 	bool icon;       /* App::icon_set, which the drain takes a reference to */
+	bool fit;        /* App::aspect_fit or overscan_fit, stored already */
 } PendingReq;
 
 /* How many drawn frames fnl_frame_samples() keeps unread: seventeen
@@ -870,6 +871,9 @@ typedef struct {
 	 * 0 in fullscreen. Latched with the size. */
 	int bar_h;
 	int out_w_pt, out_h_pt; /* the output, in logical points */
+	/* The output's refresh in millihertz: a change of it alone is an
+	 * FNL_EVENT_OUTPUT, and re-records a bar whose spin box names it. */
+	unsigned out_mhz;
 	/* What fnl_fps() reports. It must stay here: a caller can compare the
 	 * reading against the one it drew only inside on_overlay, which runs only
 	 * when the frame is already being re-recorded. Moves with the window's
@@ -938,7 +942,7 @@ typedef struct {
  * overlay that stops refreshing when that field alone changes, so the size is
  * pinned and adding a field fails the build here. Update the comparison,
  * then the number. */
-_Static_assert(sizeof(FnlDrawState) == 404,
+_Static_assert(sizeof(FnlDrawState) == 408,
 			   "FnlDrawState changed -- keep "
 			   "fnl_draw_state_eq() in step, then update this size");
 
@@ -954,6 +958,7 @@ static inline bool fnl_draw_state_eq(const FnlDrawState *x,
 		   x->icon == y->icon &&
 		   x->hovered_button == y->hovered_button && x->bar_h == y->bar_h &&
 		   x->out_w_pt == y->out_w_pt && x->out_h_pt == y->out_h_pt &&
+		   x->out_mhz == y->out_mhz &&
 		   x->fps == y->fps && x->cost_gpu_us == y->cost_gpu_us &&
 		   x->cost_cpu_us == y->cost_cpu_us &&
 		   x->cost_turn_us == y->cost_turn_us &&
@@ -2027,6 +2032,7 @@ struct FnlApp {
 	bool ev_last_captured;
 	char ev_last_output[OUTPUT_NAME_MAX];
 	int ev_last_out_w_pt, ev_last_out_h_pt;
+	unsigned ev_last_out_mhz;
 	uint32_t ev_last_out_list_gen;
 	/* The GPU in use as last reported, by name and renderer: not by
 	 * index, which the list can change around it, and not by how often it
@@ -2384,6 +2390,12 @@ struct FnlApp {
 	 * is being followed first. Published for the status line. */
 	char want_output[OUTPUT_NAME_MAX];
 	int want_out_w_pt, want_out_h_pt;
+	/* The output's refresh in millihertz and how wide the window's pixels are
+	 * shown, published under this lock beside the size (app_publish_refresh(),
+	 * app_publish_pixel_aspect()) so a frame latches all three together and
+	 * one change is one FNL_EVENT_OUTPUT. */
+	unsigned want_out_mhz;
+	float want_pixel_aspect;
 	/* The followed output's own mode in pixels, where the backend knows it
 	 * apart from the room above -- Wayland, whose room is the compositor's
 	 * bounds for the window, which may be another output's -- and 0 by 0
@@ -2676,6 +2688,10 @@ struct FnlApp {
 	/* Off unless FNL_VSYNC says otherwise at fnl_init(); fnl_set_vsync()
 	 * and the titlebar's box store it after, which is why it is atomic. */
 	FnlAtomicBool vsync;
+	/* FnlAspect and FnlOverscan in force: the environment's at fnl_init(),
+	 * then fnl_set_aspect() and fnl_set_overscan()'s, which also record a
+	 * request (PendingReq::fit) the pump spends on the backend. */
+	FnlAtomicU32 aspect_fit, overscan_fit;
 	/* The frame rate cap, in millihertz, for a frame drawn without vsync;
 	 * 0 for none. fnl_init() sets it from the environment and the titlebar's
 	 * spin box changes it live; the render thread reads it and keeps
@@ -3253,6 +3269,7 @@ void app_publish_output(App *a, const char *name, int w_pt, int h_pt);
 void app_publish_output_mode(App *a, const char *name, int mode_w, int mode_h);
 /* The refresh rate of the window's monitor in millihertz, 0 for unknown. */
 void app_publish_refresh(App *a, unsigned int mhz);
+void app_publish_pixel_aspect(App *a, float par);
 /* A window server's monitors, by the names fnl_output_name_at() gives, and
  * the one the window is on (-1 for none known), for the titlebar's output
  * box and the public list. From the pump, whenever either changes: a

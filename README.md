@@ -357,6 +357,7 @@ The library reads these in every program's environment.
 | `FNL_COST_PARTS=1` | in the frame-times log (the testbed's `--frame-times`), what the two cost figures are made of (`docs/comparable-frame-costs.md`) |
 | `FNL_GPU_RANK` | the GPU list ranked by measured frame rate (the testbed's `--gpu-rank`) |
 | `FNL_KMS_OUTPUT`, `FNL_KMS_LAYOUT`, `FNL_GPU_DRIVER` | KMS: the output, the keyboard layout, a move between kernel drivers (*On a bare display*) |
+| `FNL_KMS_ASPECT`, `FNL_KMS_OVERSCAN` | KMS: what a mode of another shape than the panel's does (`squeeze`, `native`, `stretch`) and what a TV timing an HDMI monitor overscans does (`pc`, `drop`, `keep`), for a program that does not call `fnl_set_aspect()` and `fnl_set_overscan()` (*On a bare display*) |
 | `FNL_NO_INPUT_METHOD=1` | Wayland: leave the compositor's input method unbound, so the library composes text itself |
 | `FNL_VK_VALIDATION=1` | Khronos' validation layer in the library's Vulkan instance alone, and so in a caller's scene drawn on it; a loader without the layer makes the instance without it and says so |
 | `FNL_FAULT=<name>` | a Debug tree: force the named fallback path (DESIGN *Forcing the paths that never run*) |
@@ -405,11 +406,11 @@ compiles and links each of them that its renderers allow.
 
 ## Compatibility
 
-Fenestal is 1.1. A program built against 1.x builds and runs against every
+Fenestal is 1.2. A program built against 1.x builds and runs against every
 later 1.y, at the source and at the binary: `fnl_init()` accepts a header whose
 minor is not above the library's, the shared object's symbols are versioned by
-the release that added them (nodes `FENESTAL_1_0` and `FENESTAL_1_1`, in
-`libfenestal.so.1`), and only additions are made.
+the release that added them (nodes `FENESTAL_1_0`, `FENESTAL_1_1` and
+`FENESTAL_1_2`, in `libfenestal.so.1`), and only additions are made.
 The header's *stability* block is the promise, and says what 1.0 is not
 (gamepad and touch, a runtime move, per-pixel TAAU motion) and
 what is experimental (HDR). `CHANGELOG.md` says what each release added. The
@@ -429,8 +430,15 @@ titlebar has fullscreen and close and no minimize or maximize; `F11` takes the
 titlebar away and brings it back. Beside the controls the titlebar lists the
 output's display modes, refresh and all, and the card's other connected
 outputs: a pick sets the mode, or moves the window to that output at its
-preferred mode and turns the one left off -- what `fnl_request_mode()` and
-`fnl_request_output()` do for a program; there is no `Fs Upsample` box. A
+preferred mode and gives the one left back to the console -- what
+`fnl_request_mode()` and `fnl_request_output()` do for a program; there is no
+`Fs Upsample` box. A mode of another shape than the panel's is drawn at the
+panel's shape and squeezed into the mode, so the monitor's stretch leaves
+circles round, and a TV timing an HDMI monitor would overscan is set at a
+computer's timing of the same size and refresh, so its edges are not cut off;
+`fnl_set_aspect()` and `fnl_set_overscan()` choose otherwise (`FNL_KMS_ASPECT`
+and `FNL_KMS_OVERSCAN` for a program that does not), and `fnl_pixel_aspect()`
+says how wide a pixel is shown where the stretch is left to the monitor. A
 monitor plugged in joins the list, and the window leaves one unplugged for
 another, or waits for one. `FNL_KMS_OUTPUT=HDMI-A-1` picks the output it opens
 on by the kernel's name for it, where the default is the first panel
@@ -486,7 +494,7 @@ window. Drag it to move, double-click to maximize.
 | `F4` / `F6` | testbed | copy a fixed string / paste |
 | `F7` | testbed | move the window to the next output |
 | `F8` | testbed | step the scene-motion vector TAAU reprojects by (`Shift` steps back) |
-| `F10` | testbed | the second window shown and hidden (`--second-window`) |
+| `F10` | testbed | the other windows shown and hidden (`--second-window`, `--every-output`) |
 | `F12` | testbed | what the second window draws: its own scene, a joined canvas, a mirror |
 | `I` | testbed | the picture on and off |
 | `O` | testbed | the shapes panel on and off |
@@ -504,6 +512,7 @@ Its options, beside the environment variables above:
 | `--colour=<space>` | present in `srgb` (the default), `linear` (an extended-range HDR output) or `pq` (BT.2020 and ST 2084) where the output offers it; a request, and `FNL_COLOR` in the environment names one that is taken or fails |
 | `--gpu=<n>` / `--gpu=<name>` | the device by its number in the startup log, or by part of its name (also `FNL_GPU`) |
 | `--layout=<spec>` | KMS: type through this layout instead of the console's, `de(nodeadkeys)`, `de,us` for two groups, XKB options after a space (also `FNL_KMS_LAYOUT`; KMS's alone) |
+| `--aspect=<how>`, `--overscan=<how>` | KMS: a mode of another shape than the panel's squeezed (the default), left out or stretched; a TV timing an HDMI monitor overscans set at a computer's timing (the default), left out or kept (also `FNL_KMS_ASPECT`, `FNL_KMS_OVERSCAN`) |
 | `--gpu-driver=<d>` | KMS: offer a move of an NVIDIA GPU between nouveau and NVIDIA's driver with the window open, an entry in the GPU box for each renderer, `nouveau`/`nvidia` binding it first (also `FNL_GPU_DRIVER`) |
 | `--gpu-rank=<r>` | the GPU box ranked by each entry's measured frame rate, kept in the user's cache, best first, every start opened on the first; measured only where it is asked for, the window showing the time left and taking no input meanwhile. `calibrate`: measure every entry on this display, as the box's last row does; `keep`: use it, never measure; `order`: order the box by it and start as without; `off`: use none (also `FNL_GPU_RANK`) |
 | `--no-late-latch`, `--late-latch=<ms>` | sample state at the top of the frame, or at a fixed delay |
@@ -511,6 +520,8 @@ Its options, beside the environment variables above:
 | `--bare-titlebar` | the library's bar with none of its own controls in it (`no_titlebar_controls`) |
 | `--app-id=<id>`, `--app-name=<name>` | the program's identity to the desktop, and the name to show |
 | `--second-window` | open a second window on the same host; `F10` shows and hides it, `F12` cycles what it draws |
+| `--every-output` | open a window on every output the first can be moved to, and on each plugged in later, each drawing its own picture and setting its own mode -- on KMS a window a monitor; `F10` hides and shows them all, a close button hides one |
+| `--view=<v>` | what the other windows draw from the start, as `F12` cycles it: `own` (the default), `join` or `mirror` |
 | `--frame-times` | where each frame's time went, a line each half second on stderr (`FNL_COST_PARTS=1` adds what the two cost figures are made of) |
 | `--frame-cpu-log` | `fnl_frame_cpu_ms()` on stderr twice a second |
 | `--frame-stats-log` | the frame loop's totals and the rows they are made of, twice a second on stderr |

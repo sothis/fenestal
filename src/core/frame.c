@@ -1415,6 +1415,7 @@ typedef struct {
 	bool fs, act, mx, cap;
 	Zone hb;
 	int ow, oh, curx, cury;
+	unsigned omhz;
 	int pin_w, pin_h;
 	FnlAntialias aa;
 	float motion_x, motion_y;
@@ -1444,6 +1445,7 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 	l->cap          = a->want_captured;
 	l->ow           = a->want_out_w_pt;
 	l->oh           = a->want_out_h_pt;
+	l->omhz         = a->want_out_mhz;
 	l->curx         = a->want_cursor_x;
 	l->cury         = a->want_cursor_y;
 	l->pin_w        = a->want_scene_w;
@@ -1884,6 +1886,7 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		.user_gen         = l->user_gen,
 		.out_w_pt         = l->ow,
 		.out_h_pt         = l->oh,
+		.out_mhz          = l->omhz,
 		/* So a caller drawing fnl_fps() gets a frame when it moves, and
 		 * one drawing fnl_frame_gpu_ms(), fnl_frame_cpu_ms() and
 		 * fnl_input_latency_ms() too. */

@@ -344,6 +344,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 		memcpy(a->ev_last_output, ds->output, sizeof a->ev_last_output);
 		a->ev_last_out_w_pt   = ds->out_w_pt;
 		a->ev_last_out_h_pt   = ds->out_h_pt;
+		a->ev_last_out_mhz    = ds->out_mhz;
 		a->ev_last_out_list_gen = out_list_gen;
 		memcpy(a->ev_last_gpu, gpu_now, sizeof a->ev_last_gpu);
 		a->ev_last_gpu_renderer = gpu_rnd;
@@ -376,10 +377,13 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 	const bool d_scene   = ds->scene_w != a->ev_last_scene_w ||
 						   ds->scene_h != a->ev_last_scene_h;
 	const bool d_capture = ds->pointer_captured != a->ev_last_captured;
-	/* By name and by size: two monitors alike in size are still two. */
+	/* By name, by size and by refresh: two monitors alike in size are still
+	 * two, and a mode set that keeps the size and changes the rate is a
+	 * change of the output a caller pacing by it must hear of. */
 	const bool d_output  = strcmp(ds->output, a->ev_last_output) != 0 ||
 						   ds->out_w_pt != a->ev_last_out_w_pt ||
-						   ds->out_h_pt != a->ev_last_out_h_pt;
+						   ds->out_h_pt != a->ev_last_out_h_pt ||
+						   ds->out_mhz != a->ev_last_out_mhz;
 	/* By name, renderer and place in the list: a rebuild back onto the
 	 * same GPU, after a loss or a move that went back, is no event, and
 	 * the list ordered again for another display, which moves the GPU in
@@ -478,6 +482,7 @@ void events_post_state(App *a, const FnlDrawState *ds, int area_w_pt,
 			memcpy(a->ev_last_output, ds->output, sizeof a->ev_last_output);
 			a->ev_last_out_w_pt = ds->out_w_pt;
 			a->ev_last_out_h_pt = ds->out_h_pt;
+			a->ev_last_out_mhz  = ds->out_mhz;
 		}
 	}
 

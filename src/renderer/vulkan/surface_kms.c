@@ -520,7 +520,16 @@ static void let_display_go(App *a)
 	VK(a)->surface_phys   = VK_NULL_HANDLE;
 	VK(a)->present_copy   = false;
 	VK(a)->copy_for_vsync = false;
+	VK(a)->copy_for_fit   = false;
 	VK(a)->surfaceless    = false;
+}
+
+/* Whether the selection to show wants the copy path whatever vsync asks
+ * (kms_sel_fit_copy()). */
+static bool fit_wants_copy(const App *a)
+{
+	const struct BackendState *p = a->backend_state;
+	return p && kms_sel_fit_copy(p, kms_sel_to_show(p));
 }
 
 /* Built into a local and assigned only on success: recover_from_loss()
@@ -566,15 +575,36 @@ static FnlResult create_surface(App *a)
 	}
 	/* Read once: the caller may change it while this runs. */
 	const bool vsync = fnl_atomic_load_bool(&a->vsync);
-	/* Vsync asked for again, and the copy path was vsync off's alone: the
-	 * display is asked for below as at the first surface. */
-	if (VK(a)->copy_for_vsync && vsync) {
-		fnl_log(FNL_LOG_INFO, "KMS: vsync is on, so the frames go by the "
-				"display path again onto %s",
+	const bool fit   = fit_wants_copy(a);
+	/* Vsync asked for again, or a mode shown that no longer wants the copy
+	 * path, and the copy path was taken for nothing else: the display is
+	 * asked for below as at the first surface. */
+	if ((VK(a)->copy_for_vsync || VK(a)->copy_for_fit) && vsync && !fit) {
+		fnl_log(FNL_LOG_INFO, "KMS: %s, so the frames go by the display "
+				"path again onto %s",
+				VK(a)->copy_for_vsync ? "vsync is on"
+									  : "the mode is shown as it is",
 				kms_name(a->backend_state,
 						 kms_sel_to_show(a->backend_state)));
 		VK(a)->copy_for_vsync = false;
+		VK(a)->copy_for_fit   = false;
 		VK(a)->present_copy   = false;
+	}
+	/* A mode shown squeezed or at a computer's timing: only the backend's
+	 * own scanout asks the kernel for either -- a display surface sets the
+	 * connector's own timing, its plane unscaled -- so the frames go by the
+	 * copy path, as for HDR's statement, and come back when the mode is
+	 * shown as it is with vsync on (path_stale()). */
+	if (!VK(a)->present_copy && fit) {
+		if (VK(a)->vk_display != VK_NULL_HANDLE)
+			let_display_go(a);
+		fnl_log(FNL_LOG_INFO, "KMS: the mode is squeezed or set at a "
+				"computer's timing, which only the copy path asks for, so "
+				"the frames go by it onto %s",
+				kms_name(a->backend_state,
+						 kms_sel_to_show(a->backend_state)));
+		VK(a)->present_copy = true;
+		VK(a)->copy_for_fit = true;
 	}
 	/* Vsync off: the display's driver offers FIFO alone (Mesa's
 	 * wsi_display_surface_get_present_modes()), which holds every frame to
@@ -1000,15 +1030,17 @@ static void scan_show(App *a, int slot)
 	kms_scan_direct_show(a, slot);
 }
 
-/* The display path where vsync is off, or the copy path taken for vsync off
- * where it is on: either way the surface is made again, and create_surface()
- * takes the other. A copy path taken for any other reason -- no device takes
- * the display, a second window, HDR, a move -- is no vsync's to change. */
+/* The display path where vsync is off or the mode wants the copy path, or
+ * the copy path taken for those where neither holds now: either way the
+ * surface is made again, and create_surface() takes the other. A copy path
+ * taken for any other reason -- no device takes the display, a second
+ * window, HDR, a move -- is no vsync's to change. */
 static bool path_stale(const App *a, bool vsync)
 {
-	if (VK(a)->copy_for_vsync)
-		return vsync;
-	return !vsync && VK(a)->vk_display != VK_NULL_HANDLE &&
+	const bool fit = fit_wants_copy(a);
+	if (VK(a)->copy_for_vsync || VK(a)->copy_for_fit)
+		return vsync && !fit;
+	return (!vsync || fit) && VK(a)->vk_display != VK_NULL_HANDLE &&
 		   !VK(a)->present_copy;
 }
 

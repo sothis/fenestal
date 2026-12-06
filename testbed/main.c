@@ -149,36 +149,59 @@ static int g_fps;
 /* Each window's render thread paces its own window: one deadline shared by
  * two windows would present at N a second between them. */
 static TESTBED_TLS double g_fps_next;
-/* The second window on this host: opened by --second-window, or by F10, which
- * shows and hides it. g_second is the app while it is open, NULL while it is
- * not. It draws a picture of its own -- its own scene, a joined part of the
- * first's canvas, or a mirror -- and F12 cycles the three
- * (testbed_scene_view() says what each draws). Its close button hides it, as
- * F10 does: an additional window closed is one hidden, and F10 shows it again.
- * The keys and the close arrive on the render thread and window creation and
- * shutdown are the main thread's, so they only record what was asked for in
- * g_second_want, and the run's loop below creates or destroys the window on
- * its own thread. */
-static bool g_second_window; /* --second-window: open it at startup */
-/* The window settings a second window wears too, held from the options as
- * they are parsed: the first window's descriptor has them; the second's is
+/* The windows beside the first on this host: the second, opened by
+ * --second-window or by F10, or one on every output the first can be moved
+ * to, by --every-output, which follows the outputs as they come. F10 hides
+ * them all and shows them again. Each draws a picture of its own -- its own
+ * scene, its part of the first's canvas, or a mirror -- and F12 cycles the
+ * three (testbed_scene_view() says what each draws). A window's own close
+ * button hides that one: an additional window closed is one hidden, and F10
+ * shows it again. The keys and the closes arrive on the render threads and
+ * window creation and shutdown are the main thread's, so they only record
+ * what was asked for in g_extras_want, and the run's loop below creates or
+ * destroys the windows on its own thread. */
+#define EXTRA_MAX 7          /* windows beside the first */
+static bool g_second_window; /* --second-window: open one at startup */
+static bool g_every_output;  /* --every-output: one on every output */
+/* The window settings the other windows wear too, held from the options as
+ * they are parsed: the first window's descriptor has them; the others' are
  * made later, without it. */
 static uint32_t g_no_titlebar_controls;
 static bool     g_frame_times;
-static FnlApp *g_second;     /* the second window's app, main thread's own */
+/* Each window's app, the main thread's own, NULL in a slot holding none;
+ * the output --every-output opened it for, which counts as taken while a
+ * move there is still to be spent (output_held()); and whether it has been
+ * asked to close, to be freed on the turn after (extra_hide()). Slot 0 is
+ * the one --second-window and F10 open, "Second window" by its title, as a
+ * harness names it. */
+static FnlApp *g_extra[EXTRA_MAX];
+static char    g_extra_for[EXTRA_MAX][64];
+static bool    g_extra_hiding[EXTRA_MAX];
 
-/* What the keys have asked the loop for: -1 leave the second window as it is,
- * 0 hide it, 1 show it. Written from a key on the render thread and spent on
- * the main thread, so atomic; a press either way lands once. */
-static _Atomic int g_second_want = -1;
-/* Whether a second window is open, read by every window's view (which the
- * render threads compute) and written by the loop that opens and closes it.
- * An int, so a scene on a render thread can tell a joined picture from a
- * window that is alone. g_second_atomic is the second window's app itself,
- * for the same cross-thread read: g_second is the main thread's own handle to
- * it and is written only there. */
-static _Atomic int g_second_open;
-static _Atomic(FnlApp *) g_second_atomic;
+/* What the keys have asked the loop for: -1 leave the windows as they are,
+ * 0 hide them, 1 show them. Written from a key on a render thread and spent
+ * on the main thread, so atomic; a press either way lands once. */
+static _Atomic int g_extras_want = -1;
+/* How many are shown, and each slot's app and whether it is shown, read by
+ * every window's view (which the render threads compute) and written by the
+ * loop that opens and closes them: a scene on a render thread tells a joined
+ * picture from a window that is alone by them, and which window it is by
+ * the app (window_slot()). g_extra is the main thread's own handle to the
+ * same apps and is written only there. An app stays in g_extra_atomic until
+ * it is freed, so a window that is closing is still told from the first. */
+static _Atomic int g_extras_open;
+static _Atomic(FnlApp *) g_extra_atomic[EXTRA_MAX];
+static _Atomic bool g_extra_shown[EXTRA_MAX];
+
+/* Which window `app` is: 0 the first, 1 + its slot for one beside it. Asked
+ * of the atomics, so from any window's render thread. */
+static int window_slot(const FnlApp *app)
+{
+	for (int k = 0; k < EXTRA_MAX; k++)
+		if (app == atomic_load(&g_extra_atomic[k]))
+			return k + 1;
+	return 0;
+}
 /* How the second window is to draw, as F12 cycles it: its own scene -- the
  * scene shader's other picture -- joined to the first's canvas, or a mirror of
  * it. Read by every window's scene_*.c through testbed_scene_view(); written
@@ -193,12 +216,15 @@ static _Atomic int g_view_mode = TESTBED_VIEW_OWN;
 static _Atomic unsigned g_view_gen;
 static unsigned g_view_seen; /* the main thread's own */
 
-/* A JOIN lays the pattern on a canvas as wide as the first window twice over,
- * so the first shows its left half and the second its right and the seam falls
- * at the first window's own width: the star sits on the seam and the sweep
- * crosses it, which is what tells a joined picture from two mirrors. The first
- * window publishes its scene size for the second to place itself against; one
- * frame stale during a resize, which a testbed does not care about. */
+/* A JOIN lays the pattern on a canvas as wide as the first window times the
+ * windows shown, each showing the part at its place left to right -- the
+ * first, then the others by slot -- so a seam falls at each multiple of the
+ * first window's own width: the star sits on the first seam and the sweep
+ * crosses them, which is what tells a joined picture from mirrors. The first
+ * window publishes its scene size for the others to place themselves against;
+ * one frame stale during a resize, and windows of other sizes than the
+ * first's overlap or leave a gap at their seams, which a testbed does not
+ * care about. */
 static _Atomic int g_join_w, g_join_h;
 
 /* The --bench* arguments, in order, for bench.c; and the first option given
@@ -294,12 +320,12 @@ float testbed_scene_time(const FnlFrame *frame)
 }
 
 /* The first window publishes the scene size a join is measured against, once
- * a frame, so the second window's half starts where the first's ends. Written
- * only by the first window's own frame -- the second never overwrites it -- and
- * read by either window's view. */
+ * a frame, so each other window's part starts where the one before it ends.
+ * Written only by the first window's own frame -- no other overwrites it --
+ * and read by every window's view. */
 static void join_publish(FnlApp *app, const FnlFrame *frame)
 {
-	if (app != atomic_load(&g_second_atomic)) {
+	if (window_slot(app) == 0) {
 		atomic_store(&g_join_w, frame->scene_w_px);
 		atomic_store(&g_join_h, frame->scene_h_px);
 	}
@@ -310,14 +336,14 @@ void testbed_scene_view(FnlApp *app, const FnlFrame *frame,
 {
 	memset(v, 0, sizeof *v);
 	const TestbedView kind = (TestbedView)atomic_load(&g_view_mode);
-	/* The second window is the one these kinds are about; the first is a
-	 * plain mirror of the pattern whatever the second draws, unless the kind
-	 * is JOIN, where both windows share one canvas. That is what lets one key
-	 * make the three kinds visible: F12 says how the second draws, and the
-	 * first follows only for a join. Asked of the atomic rather than g_second,
-	 * which this runs beside: a render thread, where g_second is not its
-	 * own. */
-	const bool second = app == atomic_load(&g_second_atomic);
+	/* The windows beside the first are the ones these kinds are about; the
+	 * first is a plain mirror of the pattern whatever they draw, unless the
+	 * kind is JOIN, where every window shows its part of one canvas. That is
+	 * what lets one key make the three kinds visible: F12 says how the others
+	 * draw, and the first follows only for a join. Asked of the atomics
+	 * rather than g_extra, which this runs beside: a render thread, where
+	 * g_extra is not its own. */
+	const int slot = window_slot(app);
 
 	v->kind    = kind;
 	v->size[0] = (float)frame->scene_w_px;
@@ -326,31 +352,43 @@ void testbed_scene_view(FnlApp *app, const FnlFrame *frame,
 
 	switch (kind) {
 	case TESTBED_VIEW_JOIN: {
-		/* One canvas two first-windows wide: the first window shows its
-		 * left half, the second its right, so the seam falls at the first
-		 * window's own width and the star sits on it. A lone first window
-		 * -- no second open, or its size not yet published -- shows the
-		 * whole of a canvas the width of one window, which is the pattern
-		 * as a mirror. */
+		/* One canvas as many first-windows wide as there are windows
+		 * shown: the first window shows its left part and each other the
+		 * part at its place, so the seams fall at the first window's own
+		 * width and the star sits on the first. A lone first window -- no
+		 * other shown, or its size not yet published -- shows the whole of
+		 * a canvas the width of one window, which is the pattern as a
+		 * mirror. A window closing counts no more, and draws its frames
+		 * until it goes as the first's left part. */
+		int place = 0, shown = 1;
+		for (int k = 0; k < EXTRA_MAX; k++)
+			if (atomic_load(&g_extra_shown[k])) {
+				shown++;
+				if (k + 1 <= slot)
+					place++;
+			}
+		if (slot && !atomic_load(&g_extra_shown[slot - 1]))
+			place = 0;
 		const int w1   = atomic_load(&g_join_w);
 		const int hh   = atomic_load(&g_join_h);
-		const bool two = atomic_load(&g_second_open);
 		const float cw = w1 > 0 ? (float)w1 : v->size[0];
-		v->canvas[0]   = two ? cw * 2.0f : cw;
+		v->canvas[0]   = cw * (float)shown;
 		v->canvas[1]   = hh > 0 ? (float)hh : v->size[1];
-		v->origin[0]   = (two && second) ? cw : 0.0f;
+		v->origin[0]   = cw * (float)place;
 		break;
 	}
 	case TESTBED_VIEW_OWN:
 		/* A window's own canvas is its own size, so no part of it is
-		 * another's; the second window additionally draws the scene shader's
-		 * other scene -- content of its own, not this pattern at all -- so
-		 * what the two windows show is told apart without the title. The
-		 * first keeps the pattern's own colours and clock, so a mirror of the
-		 * first is exactly what the testbed drew before this was a choice. */
+		 * another's; every window beside the first additionally draws the
+		 * scene shader's other scene -- content of its own, not this pattern
+		 * at all -- so what the first and the others show is told apart
+		 * without the title. Each draws it with its own render thread, device
+		 * state and clock. The first keeps the pattern's own colours and
+		 * clock, so a mirror of the first is exactly what the testbed drew
+		 * before this was a choice. */
 		v->canvas[0] = v->size[0];
 		v->canvas[1] = v->size[1];
-		if (second)
+		if (slot)
 			v->content = 1u;
 		break;
 	case TESTBED_VIEW_MIRROR:
@@ -459,6 +497,17 @@ static void usage(FILE *f, const char *prog)
 		"                     layout is the session's, as it should be.\n"
 		"                     FNL_KMS_LAYOUT in the environment is the\n"
 		"                     same.\n"
+		"  --aspect=<how>     on KMS, what a mode of another shape than the\n"
+		"                     panel's does: squeeze (the default) draws at\n"
+		"                     the panel's shape and has the plane squeeze\n"
+		"                     it into the mode, native leaves such modes\n"
+		"                     out, stretch leaves the monitor to stretch\n"
+		"                     them. FNL_KMS_ASPECT is the same.\n"
+		"  --overscan=<how>   on KMS, what a TV timing an HDMI monitor\n"
+		"                     overscans does: pc (the default) sets it at a\n"
+		"                     computer's timing, drop leaves it out, keep\n"
+		"                     sets it as it is. FNL_KMS_OVERSCAN is the\n"
+		"                     same.\n"
 		"  --gpu-driver=<d>   on KMS, offer a move of an NVIDIA GPU to its\n"
 		"                     other kernel driver -- nouveau or NVIDIA's own\n"
 		"                     -- with the window open: the GPU box lists\n"
@@ -502,6 +551,18 @@ static void usage(FILE *f, const char *prog)
 		"                     canvas, or a mirror of this window. A backend\n"
 		"                     that does not route a second window refuses it,\n"
 		"                     and F10 then says so and nothing opens.\n"
+		"\n"
+		"  --every-output     open a window on every output the first can be\n"
+		"                     moved to, and on each plugged in later, each\n"
+		"                     drawing a picture of its own and setting its\n"
+		"                     own mode -- on KMS a window a monitor -- from\n"
+		"                     its titlebar or its MCP port. F10 hides and\n"
+		"                     shows them all; a window's close button hides\n"
+		"                     that one until F10 shows them again.\n"
+		"\n"
+		"  --view=<v>         what the other windows draw from the start, as\n"
+		"                     F12 cycles it: own (the default), join or\n"
+		"                     mirror.\n"
 		"\n"
 		"  --footprint-log    print this process's CPU, RAM and VRAM -- the\n"
 		"                     metrics panel's figures -- to stderr twice a\n"
@@ -631,7 +692,10 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 	static const char DRIVER[]     = "--gpu-driver=";
 	static const char RANK[]       = "--gpu-rank=";
 	static const char LAYOUT[]     = "--layout=";
+	static const char ASPECT[]     = "--aspect=";
+	static const char OVERSCAN[]   = "--overscan=";
 	static const char TRANSITION[] = "--transition=";
+	static const char VIEW[]       = "--view=";
 
 	*status = EXIT_SUCCESS;
 
@@ -644,7 +708,8 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 		"--frame-times",   "--no-vsync", "--vsync",        "--transition=",
 		"--footprint-log", "--frame-cpu-log",   "--frame-stats-log",
 		"--reserve-log",   "--shapes",          "--freeze",
-		"--second-window", "--fps=",            "--width=",
+		"--second-window", "--every-output",    "--view=", "--fps=",
+		"--width=",
 		/* These change the run and have no row of their own: an identity,
 		 * a bar of the caller's, the caller's cursor, the event echo. */
 		"--app-id=",       "--app-name=",       "--bare-titlebar",
@@ -701,6 +766,10 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 		}
 		if (!strcmp(arg, "--second-window")) {
 			g_second_window = true;
+			continue;
+		}
+		if (!strcmp(arg, "--every-output")) {
+			g_every_output = true;
 			continue;
 		}
 		if (!strcmp(arg, "--footprint-log")) {
@@ -808,6 +877,25 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 #else
 			setenv("FNL_GPU_RANK", v, 1);
 #endif
+			continue;
+		}
+		if (!strncmp(arg, VIEW, sizeof VIEW - 1)) {
+			/* What the other windows draw from the start, as F12 would
+			 * cycle it: a harness that drives the windows through their
+			 * ports alone has no key to press. */
+			const char *v = arg + sizeof VIEW - 1;
+			if (!strcmp(v, "mirror"))
+				atomic_store(&g_view_mode, TESTBED_VIEW_MIRROR);
+			else if (!strcmp(v, "join"))
+				atomic_store(&g_view_mode, TESTBED_VIEW_JOIN);
+			else if (!strcmp(v, "own"))
+				atomic_store(&g_view_mode, TESTBED_VIEW_OWN);
+			else {
+				fprintf(stderr, "--view: mirror, join or own; got \"%s\"\n",
+						v);
+				*status = EXIT_FAILURE;
+				return false;
+			}
 			continue;
 		}
 		if (!strncmp(arg, TRANSITION, sizeof TRANSITION - 1)) {
@@ -936,6 +1024,31 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 			continue;
 #endif
 		}
+		/* Read by the library as the window is made, as --layout's is; the
+		 * words are checked here so a typo is refused rather than said in
+		 * the log and passed over. */
+		if (!strncmp(arg, ASPECT, sizeof ASPECT - 1) ||
+			!strncmp(arg, OVERSCAN, sizeof OVERSCAN - 1)) {
+			const bool aspect = !strncmp(arg, ASPECT, sizeof ASPECT - 1);
+			const char *v     = arg + (aspect ? sizeof ASPECT - 1
+										  : sizeof OVERSCAN - 1);
+			const bool ok =
+				aspect ? !strcmp(v, "squeeze") || !strcmp(v, "native") ||
+							 !strcmp(v, "stretch")
+					   : !strcmp(v, "pc") || !strcmp(v, "drop") ||
+							 !strcmp(v, "keep");
+			if (!ok) {
+				fprintf(stderr, "%s expected %s; got \"%s\"\n",
+						aspect ? "--aspect:" : "--overscan:",
+						aspect ? "squeeze, native or stretch"
+							   : "pc, drop or keep",
+						v);
+				*status = EXIT_FAILURE;
+				return false;
+			}
+			set_env_text(aspect ? "FNL_KMS_ASPECT" : "FNL_KMS_OVERSCAN", v);
+			continue;
+		}
 		if (!strncmp(arg, APP_ID, sizeof APP_ID - 1)) {
 			/* argv outlives the library, so the pointer is kept; the
 			 * library copies it anyway. */
@@ -1021,10 +1134,9 @@ static void testbed_drain(FnlApp *app)
 	FnlEvent ev;
 	while (fnl_poll_event(app, &ev)) {
 		/* The first window names itself after the GPU it landed on; the
-		 * second keeps the title it was opened with, which is how a harness
-		 * tells the two apart (_NET_WM_PID is the process's for both). */
-		if (ev.type == FNL_EVENT_GPU &&
-			app != atomic_load(&g_second_atomic))
+		 * others keep the titles they were opened with, which is how a
+		 * harness tells them apart (_NET_WM_PID is the process's for all). */
+		if (ev.type == FNL_EVENT_GPU && window_slot(app) == 0)
 			name_window(app);
 		/* Which window has the keyboard, on a line a harness can attribute:
 		 * the echo's focus event is each window's own, and with two windows
@@ -1032,10 +1144,9 @@ static void testbed_drain(FnlApp *app)
 		 * "EV focus" is no longer the last focus event. A window number makes
 		 * the two orders separate again. */
 		if (ev.type == FNL_EVENT_FOCUS)
-			fprintf(stderr, "window %d: focus %d\n",
-					app == atomic_load(&g_second_atomic) ? 2 : 1,
+			fprintf(stderr, "window %d: focus %d\n", window_slot(app) + 1,
 					ev.focus.focused ? 1 : 0);
-		/* F10 shows and hides the second window; F12 cycles what it draws.
+		/* F10 shows and hides the other windows; F12 cycles what they draw.
 		 * Both are the testbed's own, and both are recorded here and spent
 		 * by the run's loop: the key arrives on a render thread, and a
 		 * window is opened and freed on the main thread, so neither acts
@@ -1043,13 +1154,13 @@ static void testbed_drain(FnlApp *app)
 		 * lights the row in its panel. */
 		if (ev.type == FNL_EVENT_KEY && ev.key.pressed && !ev.key.repeat) {
 			if (ev.key.key == FNL_KEY_F10) {
-				/* Open (or about to be) means this press hides it, and the
-				 * reverse: asked of the atomics, which this render thread may
-				 * read. The loop resolves the wish against the window it
+				/* Open (or about to be) means this press hides them, and
+				 * the reverse: asked of the atomics, which this render thread
+				 * may read. The loop resolves the wish against the windows it
 				 * actually has. */
-				const bool open = atomic_load(&g_second_open) ||
-								  atomic_load(&g_second_want) == 1;
-				atomic_store(&g_second_want, open ? 0 : 1);
+				const bool open = atomic_load(&g_extras_open) > 0 ||
+								  atomic_load(&g_extras_want) == 1;
+				atomic_store(&g_extras_want, open ? 0 : 1);
 			}
 			if (ev.key.key == FNL_KEY_F12) {
 				const int m = (atomic_load(&g_view_mode) + 1) % 3;
@@ -1125,24 +1236,31 @@ static void testbed_overlay(void *ud, FnlApp *app, const FnlFrame *f)
 	}
 }
 
-/* The second window draws the same scene as the first (its callbacks below),
- * on its own render thread and device. Its overlay is the first's -- the
- * drain and the UI overlay -- with one thing added: it watches whether the
- * library has taken the pointer here. The library takes it on a content click
- * and gives it back on F9 without the application asking, so this only
+/* The other windows draw the same scene as the first (their callbacks below),
+ * each on its own render thread and device. Their overlay is the first's --
+ * the drain and the UI overlay -- with one thing added: each watches whether
+ * the library has taken the pointer there. The library takes it on a content
+ * click and gives it back on F9 without the application asking, so this only
  * reports: "second capture: 1" and ": 0" on stderr as it changes, for the
- * two-window check. */
-/* Written here, on the second window's render thread, and cleared by the
- * main thread when the window is opened and when it is reaped: atomic, so
- * neither is a race. */
-static _Atomic bool g_second_captured;
+ * two-window check, and "window <n> capture:" for the windows after it. */
+/* Written here, on each window's render thread, and cleared by the main
+ * thread when the window is opened and when it is reaped: atomic, so neither
+ * is a race. */
+static _Atomic bool g_extra_captured[EXTRA_MAX];
 
-static void second_overlay(void *ud, FnlApp *app, const FnlFrame *f)
+static void extra_overlay(void *ud, FnlApp *app, const FnlFrame *f)
 {
 	testbed_overlay(ud, app, f);
+	const int slot = window_slot(app);
+	if (!slot)
+		return;
 	const bool c = fnl_is_pointer_captured(app);
-	if (atomic_exchange(&g_second_captured, c) != c)
+	if (atomic_exchange(&g_extra_captured[slot - 1], c) == c)
+		return;
+	if (slot == 1)
 		fprintf(stderr, "second capture: %d\n", c ? 1 : 0);
+	else
+		fprintf(stderr, "window %d capture: %d\n", slot + 1, c ? 1 : 0);
 }
 
 #ifdef _WIN32
@@ -1184,34 +1302,69 @@ __declspec(dllexport) unsigned long NvOptimusEnablement        = 0x00000001;
 __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #endif /* _WIN32 */
 
-/* ---- the run, and the second window it shows and hides -------------------
+/* ---- the run, and the other windows it shows and hides -------------------
  *
  * fnl_run() is fnl_start(), a loop of fnl_pump()s and fnl_stop(), and this
- * program writes the loop itself so that it can open and close the second
- * window between two turns: F10 asks for one or the other, and a window is
- * created and freed on this, the main thread, never from a callback. The
- * loop is what fenestal.h documents as fnl_run() in three. */
+ * program writes the loop itself so that it can open and close the other
+ * windows between two turns: F10 asks for one or the other, a monitor
+ * plugged in asks --every-output for one more, and a window is created and
+ * freed on this, the main thread, never from a callback. The loop is what
+ * fenestal.h documents as fnl_run() in three. */
 
 /* The failure the run ended on, held for main() to print after the library's
  * message has been copied past fnl_shutdown(). */
 static char g_run_why[512];
 
-/* A window beside `sibling` -- the first at startup, again after F10 hid the
- * last -- with the scene and the capture-reporting overlay. The descriptor is
- * the same every time, so a hidden-and-shown window opens where the one
- * before it did. */
-static FnlResult second_open(FnlApp *sibling)
+/* Whether `name` has a window of this program's, or should have none: the
+ * first's own output, one another window is on or was opened for (a move
+ * there may not be spent yet), or one whose window's own close button
+ * declined it until F10 shows the windows again. Slot `skip` is left out:
+ * the window being placed. */
+static char g_declined[EXTRA_MAX + 1][64];
+static int  g_declined_n;
+
+static bool output_held(FnlApp *first, const char *name, int skip)
 {
-	if (g_second)
+	if (!strcmp(fnl_output_name(first), name))
+		return true;
+	for (int k = 0; k < EXTRA_MAX; k++) {
+		if (k == skip || !g_extra[k] || g_extra_hiding[k])
+			continue;
+		if (!strcmp(g_extra_for[k], name) ||
+			!strcmp(fnl_output_name(g_extra[k]), name))
+			return true;
+	}
+	for (int i = 0; i < g_declined_n; i++)
+		if (!strcmp(g_declined[i], name))
+			return true;
+	return false;
+}
+
+/* A window beside `sibling` in slot `k`, with the scene and the
+ * capture-reporting overlay, and where `output` names one, on that output.
+ * The descriptor is the slot's every time, so a hidden-and-shown window
+ * opens where the one before it did. Where the backend placed it on an
+ * output that wants a window too -- KMS opens one on the first output no
+ * window holds -- it stays there; elsewhere it is moved to `output`. */
+static FnlResult extra_open(FnlApp *sibling, int k, const char *output)
+{
+	if (g_extra[k])
 		return FNL_OK;
+	/* The descriptor's title is copied at the create, but kept per slot so
+	 * that nothing here depends on that. */
+	static char titles[EXTRA_MAX][32];
+	if (k == 0)
+		snprintf(titles[k], sizeof titles[k], "Second window");
+	else
+		snprintf(titles[k], sizeof titles[k], "Window %d", k + 2);
 	FnlWindowDesc wd = {
 		.size           = sizeof wd,
 		.header_version = FNL_VERSION,
-		.title          = "Second window",
+		.title          = titles[k],
 		.width_pt       = 800,
 		.height_pt      = 600,
-		.x_pt           = 120,
-		.y_pt           = 120,
+		.x_pt           = 120 + 40 * k,
+		.y_pt           = 120 + 40 * k,
 		.positioned     = true,
 		/* The settings the first window was given, as FnlWindowDesc's own:
 		 * a bar with its controls left out, a scale, frame times. The
@@ -1219,28 +1372,47 @@ static FnlResult second_open(FnlApp *sibling)
 		.no_titlebar_controls = g_no_titlebar_controls,
 		.frame_times          = g_frame_times,
 	};
-	const FnlCallbacks second_cb = {
-		.size           = sizeof second_cb,
+	const FnlCallbacks extra_cb = {
+		.size           = sizeof extra_cb,
 		.on_gpu_created = scene_on_gpu_created,
 		.on_gpu_lost    = scene_on_gpu_lost,
 		.on_record      = testbed_record,
-		.on_overlay     = second_overlay,
+		.on_overlay     = extra_overlay,
 	};
-	FnlResult rc = fnl_window_create(sibling, &wd, &second_cb, &g_second);
+	FnlResult rc = fnl_window_create(sibling, &wd, &extra_cb, &g_extra[k]);
 	if (rc < 0)
 		return rc;
 	/* The bar the first window wears, where it is the program's: before
 	 * the window's first frame, as the first's is taken before fnl_run().
 	 * Without it, this window would wear both bars at once. */
 	if (testbed_titlebar_custom_enabled())
-		fnl_titlebar_custom(g_second, testbed_titlebar_custom_height(),
+		fnl_titlebar_custom(g_extra[k], testbed_titlebar_custom_height(),
 							testbed_titlebar_custom_min_width());
+	g_extra_for[k][0] = '\0';
+	if (output && output[0]) {
+		char on[64];
+		snprintf(on, sizeof on, "%.63s", fnl_output_name(g_extra[k]));
+		if (on[0] && strcmp(on, output) != 0 &&
+			!output_held(sibling, on, k)) {
+			snprintf(g_extra_for[k], sizeof g_extra_for[k], "%.63s", on);
+		} else {
+			snprintf(g_extra_for[k], sizeof g_extra_for[k], "%.63s", output);
+			if (strcmp(on, output) != 0)
+				fnl_request_output(g_extra[k], output);
+		}
+	}
 	/* Read by every window's view on its render thread: a joined picture is
-	 * two windows' parts of one canvas only while both are open. */
-	atomic_store(&g_second_open, 1);
-	atomic_store(&g_second_atomic, g_second);
-	atomic_store(&g_second_captured, false);
-	fprintf(stderr, "second window: shown (F10 hides it)\n");
+	 * the parts of one canvas of the windows shown. */
+	atomic_store(&g_extra_captured[k], false);
+	atomic_store(&g_extra_atomic[k], g_extra[k]);
+	atomic_store(&g_extra_shown[k], true);
+	atomic_fetch_add(&g_extras_open, 1);
+	if (k == 0)
+		fprintf(stderr, "second window: shown (F10 hides it)\n");
+	else
+		fprintf(stderr, "window %d: shown (F10 hides it)\n", k + 2);
+	if (g_extra_for[k][0])
+		fprintf(stderr, "window %d: on %s\n", k + 2, g_extra_for[k]);
 	/* What the window that just opened draws, since a hidden and shown window
 	 * keeps the kind F12 last chose rather than starting over. */
 	fprintf(stderr, "scene view: %s\n", testbed_view_name());
@@ -1248,48 +1420,132 @@ static FnlResult second_open(FnlApp *sibling)
 }
 
 /* F10 hid it, or its own close button did: close the app and free it, so the
- * run goes on with the first window, which is what a host of one window always
- * did. Two steps, because fnl_shutdown() refuses a window still running: ask
- * it to close, let the pump stop its render thread, and free it on the turn
- * after. g_second_hiding is that "on the turn after". */
-static bool g_second_hiding;
-
-static void second_hide(void)
+ * run goes on with the windows left, which is what a host of one window
+ * always did. Two steps, because fnl_shutdown() refuses a window still
+ * running: ask it to close, let the pump stop its render thread, and free it
+ * on the turn after. g_extra_hiding is that "on the turn after". */
+static void extra_hide(int k)
 {
-	if (!g_second || g_second_hiding)
+	if (!g_extra[k] || g_extra_hiding[k])
 		return;
-	/* Read by every window's view on its render thread: a joined picture is
-	 * two windows' parts of one canvas only while both are open. */
-	atomic_store(&g_second_open, 0);
-	fnl_quit(g_second);
-	g_second_hiding = true;
-	fprintf(stderr, "second window: hidden (F10 shows it)\n");
+	/* Read by every window's view on its render thread: a window closing is
+	 * no part of a joined picture any more. */
+	if (atomic_exchange(&g_extra_shown[k], false))
+		atomic_fetch_sub(&g_extras_open, 1);
+	fnl_quit(g_extra[k]);
+	g_extra_hiding[k] = true;
+	if (k == 0)
+		fprintf(stderr, "second window: hidden (F10 shows it)\n");
+	else
+		fprintf(stderr, "window %d: hidden (F10 shows it)\n", k + 2);
 }
 
 /* The second half of a hide, and the give-back at the program's end: the
  * window is stopped (fnl_pump() stopped it, or fnl_stop() joined it) and its
  * app may now be freed. Idempotent over a window already gone. */
-static void second_reap(void)
+static void extra_reap(int k)
 {
-	if (!g_second)
+	if (!g_extra[k])
 		return;
 	/* The picture slot must not outlive the window: its app is about to be
 	 * freed, and the address reused for the next window, which would then
 	 * draw an image made on this window's dead device. The image itself is
 	 * the library's to free in fnl_shutdown(). */
-	testbed_overlay_picture_forget(g_second);
-	fnl_shutdown(g_second);
-	atomic_store(&g_second_atomic, NULL);
-	atomic_store(&g_second_open, 0);
-	g_second          = NULL;
-	g_second_hiding   = false;
-	atomic_store(&g_second_captured, false);
+	testbed_overlay_picture_forget(g_extra[k]);
+	fnl_shutdown(g_extra[k]);
+	if (atomic_exchange(&g_extra_shown[k], false))
+		atomic_fetch_sub(&g_extras_open, 1);
+	atomic_store(&g_extra_atomic[k], NULL);
+	atomic_store(&g_extra_captured[k], false);
+	g_extra[k]        = NULL;
+	g_extra_hiding[k] = false;
+	g_extra_for[k][0] = '\0';
 }
 
-/* fnl_run()'s loop, with the second window opened and closed between turns.
+/* Whether a window beside the first is open and not on its way out. */
+static bool extras_any(void)
+{
+	for (int k = 0; k < EXTRA_MAX; k++)
+		if (g_extra[k] && !g_extra_hiding[k])
+			return true;
+	return false;
+}
+
+/* --every-output: a window on every output in the first window's list that
+ * has none (output_held()), while F10 has them shown. Looked at again only
+ * when the list's names change, so an output a window cannot be opened on
+ * -- one the program's own window waiting for an output takes first, or
+ * one the backend refuses -- costs one line, not one a turn; on KMS the
+ * list is the outputs no window holds and the window's own, so a window
+ * opened or closed there changes it too. */
+#define FOLLOW_MAX 16
+static bool          g_follow_on;  /* F10's state, the main thread's */
+static unsigned long g_follow_sig; /* the list last looked at; 0 none */
+
+static void extras_follow(FnlApp *app)
+{
+	if (!g_every_output || !g_follow_on)
+		return;
+	char names[FOLLOW_MAX][64];
+	int  n = fnl_output_count(app);
+	if (n > FOLLOW_MAX)
+		n = FOLLOW_MAX;
+	unsigned long sig = 5381;
+	for (int i = 0; i < n; i++) {
+		snprintf(names[i], sizeof names[i], "%.63s",
+				 fnl_output_name_at(app, i));
+		for (const char *c = names[i]; *c; c++)
+			sig = sig * 33u + (unsigned char)*c;
+		sig = sig * 33u + 1u;
+	}
+	if (sig == g_follow_sig)
+		return;
+	g_follow_sig = sig;
+	for (int tries = 0; tries < n; tries++) {
+		const char *want = NULL;
+		for (int i = 0; i < n && !want; i++)
+			if (names[i][0] && !output_held(app, names[i], -1))
+				want = names[i];
+		if (!want)
+			return;
+		int k = 0;
+		while (k < EXTRA_MAX && g_extra[k])
+			k++;
+		if (k == EXTRA_MAX) {
+			fprintf(stderr, "window on %s: no more than %d windows beside "
+					"the first\n", want, EXTRA_MAX);
+			return;
+		}
+		const FnlResult cr = extra_open(app, k, want);
+		if (cr < 0) {
+			fprintf(stderr, "window on %s: %s: %s\n", want,
+					fnl_result_str(cr), fnl_last_error());
+			return;
+		}
+	}
+}
+
+/* F10's show: --every-output follows the outputs again, every one declined
+ * by a close button included; otherwise the second window opens. */
+static void extras_show(FnlApp *app)
+{
+	if (g_every_output) {
+		g_follow_on  = true;
+		g_declined_n = 0;
+		g_follow_sig = 0;
+		extras_follow(app);
+		return;
+	}
+	const FnlResult cr = extra_open(app, 0, NULL);
+	if (cr < 0)
+		fprintf(stderr, "second window: %s: %s\n", fnl_result_str(cr),
+				fnl_last_error());
+}
+
+/* fnl_run()'s loop, with the other windows opened and closed between turns.
  * `cb` is the first window's callbacks, as fnl_run() takes; `--second-window`
- * opened one before this, and F10 toggles it either way. Closing the second
- * window with its own close button is the same hide. */
+ * or `--every-output` opened them before this, and F10 toggles them either
+ * way. Closing one with its own close button hides that one. */
 static FnlResult run(FnlApp *app, const FnlCallbacks *cb)
 {
 	FnlResult rc = fnl_start(app, cb);
@@ -1298,45 +1554,66 @@ static FnlResult run(FnlApp *app, const FnlCallbacks *cb)
 	for (;;) {
 		/* The key's wish, spent before the turn that would draw the run with
 		 * it: a window opened here draws from this turn on. A hide asks the
-		 * window to close and lets the pump below stop it; the reap is after
-		 * the pump, once its render thread is joined. The window server's
-		 * close button asks the same of the second window -- an additional
+		 * windows to close and lets the pump below stop them; the reap is
+		 * after the pump, once their render threads are joined. The window
+		 * server's close button asks the same of one window -- an additional
 		 * window is hidden rather than closed, and F10 shows it again --
 		 * and is asked of fnl_is_closing() rather than of FNL_EVENT_CLOSE,
 		 * which that window's stopped render thread may never drain. The
-		 * first window's close still ends the run: it asks the second to
-		 * close too, so the pump's cue comes and both are given back. */
-		const int want = atomic_exchange(&g_second_want, -1);
-		if (want == 1 && !g_second) {
-			const FnlResult cr = second_open(app);
-			if (cr < 0)
-				fprintf(stderr, "second window: %s: %s\n",
-						fnl_result_str(cr), fnl_last_error());
-		} else if (g_second && (want == 0 || fnl_is_closing(g_second))) {
-			second_hide();
+		 * first window's close still ends the run: it asks the others to
+		 * close too, so the pump's cue comes and all are given back. */
+		const int want = atomic_exchange(&g_extras_want, -1);
+		if (want == 1 && !extras_any()) {
+			extras_show(app);
+		} else if (want == 0) {
+			g_follow_on = false;
+			for (int k = 0; k < EXTRA_MAX; k++)
+				extra_hide(k);
 		}
-		if (g_second && fnl_is_closing(app))
-			fnl_quit(g_second);
-		/* A bounded wait, not -1: F12 may be taken by the second window's
+		const bool ending = fnl_is_closing(app);
+		for (int k = 0; k < EXTRA_MAX; k++) {
+			if (!g_extra[k] || g_extra_hiding[k])
+				continue;
+			if (ending) {
+				if (!fnl_is_closing(g_extra[k]))
+					fnl_quit(g_extra[k]);
+			} else if (fnl_is_closing(g_extra[k])) {
+				/* Closed by its own button: --every-output leaves its output
+				 * be until F10 shows the windows again. */
+				const char *on = g_extra_for[k][0]
+									 ? g_extra_for[k]
+									 : fnl_output_name(g_extra[k]);
+				if (on[0] && g_declined_n < EXTRA_MAX + 1)
+					snprintf(g_declined[g_declined_n++],
+							 sizeof g_declined[0], "%.63s", on);
+				extra_hide(k);
+			}
+		}
+		if (!ending)
+			extras_follow(app);
+		/* A bounded wait, not -1: F12 may be taken by another window's
 		 * render thread after this pump returned, and on Win32 and Cocoa
 		 * nothing the render thread writes wakes a pump blocked for ever.
-		 * The tenth of a second is the longest the other window's picture
-		 * waits for this loop to catch up with it. */
+		 * The tenth of a second is the longest another window's picture
+		 * waits for this loop to catch up with it, and a monitor plugged in
+		 * for its window. */
 		rc = fnl_pump(app, 100);
-		/* F12's view caught up with, both windows, before anything here
+		/* F12's view caught up with, every window, before anything here
 		 * may free one of them: the key was taken by a render thread. */
 		const unsigned gen = atomic_load(&g_view_gen);
 		if (gen != g_view_seen) {
 			g_view_seen = gen;
 			fnl_invalidate(app);
-			if (g_second)
-				fnl_invalidate(g_second);
+			for (int k = 0; k < EXTRA_MAX; k++)
+				if (g_extra[k])
+					fnl_invalidate(g_extra[k]);
 		}
 		/* The pump stops a window whose close was asked for at its turn's
 		 * top, so a window hidden before it is stopped by the time it
 		 * returns -- and only then may fnl_shutdown() free it. */
-		if (g_second_hiding)
-			second_reap();
+		for (int k = 0; k < EXTRA_MAX; k++)
+			if (g_extra_hiding[k])
+				extra_reap(k);
 		if (rc != FNL_OK)
 			break;
 	}
@@ -1348,7 +1625,8 @@ static FnlResult run(FnlApp *app, const FnlCallbacks *cb)
 	/* A hide asked for on the very last turn, whose pump turn never came: the
 	 * window still holds its app, and fnl_stop() above joined its thread, so
 	 * it may be freed now. */
-	second_reap();
+	for (int k = 0; k < EXTRA_MAX; k++)
+		extra_reap(k);
 	return rc == FNL_SKIPPED ? FNL_OK : rc;
 }
 
@@ -1441,13 +1719,18 @@ int main(int argc, char **argv)
 	};
 
 	/* --second-window: a window beside the first on the same host, before the
-	 * run starts, so both draw from the same pump. It draws a picture of its
-	 * own -- its own scene, joined to the first's canvas, or a mirror, as F12
-	 * says -- on its own render thread and device. A position on the desktop
-	 * is asked for, where the backend honours one, so the two do not land on
-	 * top of each other. */
-	if (g_second_window) {
-		rc = second_open(app);
+	 * run starts, so both draw from the same pump; --every-output, one on
+	 * every other output there is. Each draws a picture of its own -- its
+	 * own scene, its part of the first's canvas, or a mirror, as F12 says --
+	 * on its own render thread and device. A position on the desktop is asked
+	 * for, where the backend honours one, so they do not land on top of each
+	 * other. An output a window cannot be opened on is said and the run goes
+	 * on, since a monitor plugged in later is asked for again. */
+	if (g_every_output) {
+		g_follow_on = true;
+		extras_follow(app);
+	} else if (g_second_window) {
+		rc = extra_open(app, 0, NULL);
 		if (rc < 0) {
 			fprintf(stderr, "second window: %s: %s\n", fnl_result_str(rc),
 					fnl_last_error());
@@ -1458,10 +1741,11 @@ int main(int argc, char **argv)
 
 	rc = run(app, &cb);
 
-	/* The second window first: the host goes with its last window, so the
+	/* The other windows first: the host goes with its last window, so the
 	 * first's shutdown frees it. A window F10 hid already gave its app back
-	 * from the loop, and second_reap() is idempotent over that. */
-	second_reap();
+	 * from the loop, and extra_reap() is idempotent over that. */
+	for (int k = 0; k < EXTRA_MAX; k++)
+		extra_reap(k);
 	fnl_shutdown(app);
 
 	if (rc < 0) {

@@ -66,10 +66,19 @@ void              kms_atomic_disable(struct KmsAtomic *at);
  * KMS_COMMIT_NO_CURSOR takes the CRTC's cursor plane off in the same
  * commit, where the CRTC has one (kms_atomic_cursor_at()): taken off by a
  * commit of its own just before, it left the CRTC busy until the vblank,
- * and the commit after it a vblank behind. */
+ * and the commit after it a vblank behind.
+ *
+ * KMS_COMMIT_EVENT queues the commit as without KMS_COMMIT_WAIT, asks for a
+ * flip event carrying `stamp` when it completes, and never waits: a commit
+ * still pending on the CRTC is EBUSY. It is the copy path's mode set, which
+ * the caller waits out by its event with no lock of this file's held. One
+ * waited out here held the lock -- and every other window's flips and
+ * cursor commits behind it -- for as long as the kernel took, a DisplayPort
+ * link trained included; one queued holds it for the kernel's check alone. */
 enum {
 	KMS_COMMIT_WAIT      = 1u << 0,
 	KMS_COMMIT_NO_CURSOR = 1u << 1,
+	KMS_COMMIT_EVENT     = 1u << 2,
 };
 
 /* `mode` on `crtc` and its primary plane, showing `fb`, `connector` bound to
@@ -79,6 +88,14 @@ enum {
 bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
 					const struct drm_mode_modeinfo *mode, uint32_t fb,
 					unsigned how);
+/* The same, the plane reading `src_w` by `src_h` of `fb` from its origin and
+ * scaling it to the mode's size: the copy path's squeeze (FnlAspect). A
+ * driver whose plane will not scale by that much refuses the commit.
+ * `stamp` is the event's user_data under KMS_COMMIT_EVENT. */
+bool kms_atomic_set_src(struct KmsAtomic *at, uint32_t connector,
+						uint32_t crtc, const struct drm_mode_modeinfo *mode,
+						uint32_t fb, int src_w, int src_h, unsigned how,
+						uint64_t stamp);
 
 /* `fb` onto the CRTC's active primary plane by a page flip, `stamp` the
  * event's user_data, at the vblank: nothing of this library tears (DESIGN

@@ -2711,6 +2711,7 @@ const FnlBackendVtbl fnl_backend_cocoa = {
 	.outputs            = backend_published_outputs,
 	.set_mode           = backend_noop_set_mode,
 	.set_output         = cocoa_set_output,
+	.set_fit            = backend_noop,
 	.begin_move         = cocoa_begin_move,
 	.begin_resize       = cocoa_begin_resize,
 	.apply_size_bounds  = cocoa_apply_size_bounds,

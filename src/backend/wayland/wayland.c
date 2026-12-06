@@ -4089,6 +4089,7 @@ const FnlBackendVtbl fnl_backend_wayland = {
 	.outputs                 = backend_published_outputs,
 	.set_mode                = backend_noop_set_mode,
 	.set_output              = wl_set_output,
+	.set_fit                 = backend_noop,
 	.begin_move              = wl_begin_move,
 	.begin_resize            = wl_begin_resize,
 	.apply_size_bounds       = wl_apply_size_bounds,

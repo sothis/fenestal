@@ -459,6 +459,10 @@ void app_drain_requests(App *a)
 		BACKEND(a)->set_output(a, r.output_name);
 	if (r.mode)
 		BACKEND(a)->set_mode(a, &r.mode_val);
+	/* After the mode: the knobs say how a mode is shown, so the one just
+	 * asked for is the one they apply to. */
+	if (r.fit)
+		BACKEND(a)->set_fit(a);
 	if (r.release_ptr)
 		BACKEND(a)->release_pointer(a);
 	/* A caller's move or resize ends any double-click the titlebar was
@@ -828,7 +832,24 @@ void app_publish_refresh(App *a, unsigned int mhz)
 	if (fnl_atomic_load_u32(&a->out_refresh_mhz) == mhz)
 		return;
 	fnl_atomic_store_u32(&a->out_refresh_mhz, mhz);
+	/* The frame's copy, which the output event is diffed from, beside the
+	 * size it latches under this lock. */
+	fnl_mutex_lock(&a->lock);
+	a->want_out_mhz = mhz;
 	display_gen_bump(a); /* the refresh rate, which the name carries */
+	fnl_cond_signal(&a->cond); /* for a loop at rest */
+	fnl_mutex_unlock(&a->lock);
+}
+
+/* How wide the window's pixels are shown, 1 for square: fnl_pixel_aspect()'s
+ * answer, which only KMS publishes. */
+void app_publish_pixel_aspect(App *a, float par)
+{
+	if (!(par > 0.0f))
+		par = 1.0f;
+	fnl_mutex_lock(&a->lock);
+	a->want_pixel_aspect = par;
+	fnl_mutex_unlock(&a->lock);
 }
 
 /* A change is a frame owed as well: the output box reads this list, and
@@ -3380,6 +3401,38 @@ static bool vsync_default(void)
 	return vs && vs[0] && !(vs[0] == '0' && !vs[1]);
 }
 
+/* FNL_KMS_ASPECT and FNL_KMS_OVERSCAN, read as the window is made: the
+ * value of the word in `words` the variable names, else `dflt`. A word not
+ * among them is said and the default kept -- a knob of one backend's is no
+ * reason to refuse a window on another. */
+static uint32_t env_word(const char *name, const char *const *words, int n,
+						 uint32_t dflt)
+{
+	const char *v = getenv(name);
+	if (!v || !v[0])
+		return dflt;
+	for (int i = 0; i < n; i++)
+		if (!strcmp(v, words[i]))
+			return (uint32_t)i;
+	fnl_log(FNL_LOG_WARN, "%s=%s is none of the words it takes; the default "
+			"stands", name, v);
+	return dflt;
+}
+
+static const char *const ASPECT_WORDS[]   = { "squeeze", "native", "stretch" };
+static const char *const OVERSCAN_WORDS[] = { "pc", "drop", "keep" };
+
+static void fit_defaults(App *a)
+{
+	fnl_atomic_store_u32(&a->aspect_fit,
+						 env_word("FNL_KMS_ASPECT", ASPECT_WORDS, 3,
+								  FNL_ASPECT_SQUEEZE));
+	fnl_atomic_store_u32(&a->overscan_fit,
+						 env_word("FNL_KMS_OVERSCAN", OVERSCAN_WORDS, 3,
+								  FNL_OVERSCAN_PC_TIMING));
+	a->want_pixel_aspect = 1.0f;
+}
+
 /* The frame rate cap's figure in millihertz, which a frame drawn without
  * vsync keeps to: FRAME_CAP_HZ, or FNL_MAX_FPS in the environment, where 0
  * is no cap (for measuring). 0 here is no cap. A fraction is kept, since a
@@ -3486,6 +3539,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	 * FNL_MAX_FPS say otherwise: diagnostics read once, as FNL_ECHO_EVENTS
 	 * is. The scene's clock runs from the first frame until F2 stops it. */
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
+	fit_defaults(a);
 	fnl_atomic_store_bool(&a->scene_motion, true);
 	fnl_atomic_store_u32(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
@@ -3833,6 +3887,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	 * until the caller binds another key, the default sizes and the library's
 	 * own titlebar. */
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
+	fit_defaults(a);
 	fnl_atomic_store_bool(&a->scene_motion, true);
 	fnl_atomic_store_u32(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);

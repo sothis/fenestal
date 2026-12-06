@@ -32,7 +32,7 @@
  *
  * ---- stability ------------------------------------------------------------
  *
- * This is the 1.1 header. Before 1.0 a minor release (0.9 to 0.10) could
+ * This is the 1.2 header. Before 1.0 a minor release (0.9 to 0.10) could
  * rename, change or remove anything, and CHANGELOG.md says what moved then.
  * From 1.0 the promise is this, at the source and at the binary, for the
  * 64-bit systems the library is built for:
@@ -151,7 +151,7 @@ extern "C" {
 #endif
 
 #define FNL_VERSION_MAJOR 1
-#define FNL_VERSION_MINOR 1
+#define FNL_VERSION_MINOR 2
 #define FNL_VERSION_PATCH 0
 #define FNL_VERSION                                                            \
 	((FNL_VERSION_MAJOR << 16) | (FNL_VERSION_MINOR << 8) | FNL_VERSION_PATCH)
@@ -837,8 +837,9 @@ typedef enum {
 	 * fnl_clipboard_text(). */
 	FNL_EVENT_CLIPBOARD = 16, /* ev.clipboard */
 	/* A notification, on the terms of the ones above: the window is on
-	 * another output now, or its output changed size. Read the name with
-	 * fnl_output_name(). Since 0.9. */
+	 * another output now, or its output changed size or, since 1.2, refresh
+	 * rate (fnl_output_refresh_mhz()). Read the name with fnl_output_name().
+	 * Since 0.9. */
 	FNL_EVENT_OUTPUT = 17, /* ev.output */
 	/* A notification, on the same terms: the window is drawn on another GPU
 	 * -- fnl_request_gpu(), or a rebuild after a loss that landed
@@ -2494,11 +2495,12 @@ FNL_API unsigned fnl_output_refresh_mhz(const FnlApp *app); /* [any] */
  * is on, and moving to another output gives another. Requests are spent on
  * the pump's next turn, like the knobs above; a mode the output will not
  * show is gone back from, with one line through the log sink, and leaves
- * the list. The window fills the output in the new mode, titlebar and all,
- * and the change arrives as FNL_EVENT_RESIZE where the size moved and as
- * FNL_EVENT_OUTPUT where the output did. Where the GPU drives the display
- * itself, either one rebuilds the device as a lost surface does:
- * on_gpu_lost and on_gpu_created run. */
+ * the list. The window fills the output in the new mode, titlebar and all
+ * -- at the panel's shape rather than the mode's where FnlAspect below says
+ * so -- and the change arrives as FNL_EVENT_RESIZE where the size moved and
+ * as FNL_EVENT_OUTPUT where the output or its refresh did. Where the GPU
+ * drives the display itself, either one rebuilds the device as a lost
+ * surface does: on_gpu_lost and on_gpu_created run. */
 typedef struct {
 	int w_px, h_px;
 	unsigned int refresh_mhz; /* millihertz: 59940 is 59.94 Hz */
@@ -2534,6 +2536,83 @@ FNL_API void fnl_request_mode(FnlApp *app, const FnlMode *mode); /* [any] */
 FNL_API int fnl_output_count(const FnlApp *app);                  /* [any] */
 FNL_API const char *fnl_output_name_at(const FnlApp *app, int i); /* [any] */
 FNL_API void fnl_request_output(FnlApp *app, const char *name);   /* [any] */
+
+/* ---- a mode the panel shows otherwise than it is drawn ---------------------
+ *
+ * KMS sets the mode it is asked for, and the monitor then decides how the
+ * picture fills its panel. Two of its habits change the picture's shape:
+ *
+ * - A mode whose shape is not the panel's -- 1280x1024 or 800x600 on a 16:9
+ *   panel, anything but 1920x1200 on a 16:10 one -- is stretched to fill it,
+ *   so a circle drawn round comes out an ellipse. The panel's shape is read
+ *   as its preferred mode's, the one its pixels are square at.
+ * - An HDMI monitor whose EDID does not say it underscans shows the TV
+ *   timings -- 1080p, 720p, 576p and 480p as television sets them --
+ *   overscanned, a few percent larger than the panel, the edges cut off.
+ *
+ * FnlAspect chooses what the library does about the first, FnlOverscan about
+ * the second. Both are KMS's alone: under a window server the window server
+ * owns the modes, the calls do nothing and fnl_pixel_aspect() is 1. Both
+ * are spent on the pump's next turn, as fnl_request_mode() is, and the
+ * window takes the result as a resize where the size moved
+ * (FNL_EVENT_RESIZE); FNL_KMS_ASPECT and FNL_KMS_OVERSCAN in the environment
+ * ("squeeze", "native", "stretch"; "pc", "drop", "keep") choose them for a
+ * program that makes neither call, read as the window is made.
+ * Since 1.2. */
+typedef enum {
+	/* The default. Where the mode's shape is not the panel's, the window
+	 * takes the panel's shape -- 1365x768 in a 1024x768 mode on a 16:9 panel,
+	 * one edge grown and never one shrunk -- and the display's plane scaler
+	 * squeezes each frame into the mode, which the monitor's stretch then
+	 * undoes: the whole panel, and square pixels. Such a mode is drawn by the
+	 * copy path, vsync or not, since only the library's own scanout can ask
+	 * the plane to scale. Where the driver refuses the scaled plane, the mode
+	 * is shown as FNL_ASPECT_STRETCH shows it, with one line through the log
+	 * sink. Wrong for a monitor set to show a mode 1:1 or with bars. */
+	FNL_ASPECT_SQUEEZE = 0,
+	/* Offer only the modes of the panel's shape, the preferred one always:
+	 * nothing is stretched, and fewer modes are on offer. */
+	FNL_ASPECT_NATIVE = 1,
+	/* Set the mode as it is and leave its shape to the monitor. A caller can
+	 * still draw square: fnl_pixel_aspect() says how wide each pixel is
+	 * shown. */
+	FNL_ASPECT_STRETCH = 2,
+} FnlAspect;
+
+typedef enum {
+	/* The default. On such a monitor a TV timing is set as a computer's: the
+	 * same size and refresh in the VESA reduced-blanking timing (CVT-RB),
+	 * which monitors show as computer input, unscaled by overscan. Kept as
+	 * the TV timing where the computed one is outside the range the EDID
+	 * declares, and where the driver refuses it (one line through the log
+	 * sink). Such a mode is drawn by the copy path, vsync or not: the
+	 * display's own driver sets the timings it lists and no other. */
+	FNL_OVERSCAN_PC_TIMING = 0,
+	/* Offer none of the TV-timed modes on such a monitor, the preferred one
+	 * always. */
+	FNL_OVERSCAN_DROP = 1,
+	/* Set the TV timings as they are. */
+	FNL_OVERSCAN_KEEP = 2,
+} FnlOverscan;
+
+/* Choose what a mode of another shape than the panel's does; see FnlAspect.
+ * A value out of range does nothing. */
+FNL_API void fnl_set_aspect(FnlApp *app, FnlAspect how); /* [any] */
+/* The choice in force: the last set, else the environment's, else
+ * FNL_ASPECT_SQUEEZE. */
+FNL_API FnlAspect fnl_aspect(const FnlApp *app); /* [any] */
+/* Choose what a TV timing does on a monitor that overscans it; see
+ * FnlOverscan. A value out of range does nothing. */
+FNL_API void fnl_set_overscan(FnlApp *app, FnlOverscan how); /* [any] */
+/* The choice in force, as fnl_aspect() says its own. */
+FNL_API FnlOverscan fnl_overscan(const FnlApp *app); /* [any] */
+/* How wide one of the window's pixels is shown, its height being 1: 1.0
+ * where the panel shows the frame as drawn, 1.333 where a 1024x768 mode is
+ * stretched over a 16:9 panel. A scene that wants circles round under
+ * FNL_ASPECT_STRETCH divides its horizontal extent by this. Moves with the
+ * window's size, so read it at FNL_EVENT_RESIZE and FNL_EVENT_OUTPUT. 1.0
+ * with no window and under a window server. */
+FNL_API float fnl_pixel_aspect(const FnlApp *app); /* [any] */
 
 /* The surface scale in 120ths: 120 is 100%, 180 is 150%. It is whatever the
  * desktop asks for: the fractional-scale protocol on Wayland, the window's own

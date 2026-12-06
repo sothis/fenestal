@@ -200,6 +200,10 @@ struct RendererState {
 	 * path was taken for vsync off alone (surface_kms.c): the path vsync on
 	 * goes back from (VkBridge::path_stale). */
 	bool                  copy_for_vsync;
+	/* Likewise, where it was taken because the mode shown wants it whatever
+	 * vsync asks: a frame squeezed into the mode, or a computer's timing in
+	 * a TV timing's place (kms_sel_fit_copy()). */
+	bool                  copy_for_fit;
 	/* Set where the surface is made again for that path (recreate_swapchain()),
 	 * so the remake says why; spent by recover_from_loss(). */
 	bool                  path_switch;

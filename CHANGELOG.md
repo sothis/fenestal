@@ -6,6 +6,51 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **API 1.2: a KMS mode is shown as it was drawn.** A mode of another
+  shape than the panel's -- 1024x768 on a 16:9 panel -- was stretched by
+  the monitor; the window is now the panel's shape grown from the mode
+  (1365x768 there) and the display's plane squeezes it into the mode, so
+  the panel is filled with square pixels. A TV timing an HDMI monitor
+  overscans -- 1080p, 720p, 576p and 480p on a monitor whose EDID does not
+  say it underscans them -- was shown with its edges cut off; it is now set
+  at a computer's timing (VESA CVT, reduced blanking, with the frame's blank
+  lines raised as far as the monitor allows, since a monitor tells a TV
+  signal by its line rate) of the same size and refresh. A monitor that
+  knows a TV signal by its refresh alone still overscans it: the Samsung
+  here does at 1080p50. Both are defaults, and new calls choose otherwise:
+  `fnl_set_aspect()` with `FnlAspect` (`FNL_ASPECT_SQUEEZE`, `_NATIVE` to
+  list only the panel's shape, `_STRETCH` to leave it to the monitor),
+  `fnl_set_overscan()` with `FnlOverscan` (`FNL_OVERSCAN_PC_TIMING`,
+  `_DROP`, `_KEEP`), `fnl_aspect()` and `fnl_overscan()`, and
+  `fnl_pixel_aspect()` for how wide a pixel is shown. `FNL_KMS_ASPECT` and
+  `FNL_KMS_OVERSCAN` choose for a program that makes neither call; the
+  testbed's `--aspect=` and `--overscan=` set them. Such a mode is drawn by
+  the copy path whatever vsync asks. Under a window server the calls do
+  nothing. The shared object's new symbols are in `FENESTAL_1_2`.
+- **`FNL_EVENT_OUTPUT` is posted for a change of refresh alone**: a KMS
+  mode set that keeps the size and changes the rate was announced by
+  nothing.
+- **KMS gives the console back to an output the window leaves**, where the
+  console was on it at open, instead of leaving that monitor with no
+  signal.
+- **The GPU list is said again only when its order moved**: every KMS mode
+  is a display of its own to the ranking, and a walk through the modes said
+  the same list at each.
+- **`round` walks the display modes** where the window is the output:
+  every output, the titlebar hidden, vsync off and on, `--modes spread`
+  (the default), `all` or `none`; and in its two-window program each
+  window's modes while the other draws on, then both windows' at once.
+- **A KMS window's mode set no longer stalls the other windows.** It is
+  queued and waited out by its completion outside the card's commit lock,
+  where it held every other window's flips and cursor commits for as long
+  as the kernel took, a DisplayPort link trained included.
+- **A KMS window closed beside others gives its output the console back**,
+  as the last window's close does, rather than leaving that monitor with no
+  signal.
+- **The testbed's `--every-output`** opens a window on every output and on
+  each plugged in later, each drawing its own scene and setting its own
+  mode; `F10` hides and shows them all.
+
 - **The build tree is grouped by system, and every tree is named for what
   it is built for.** A tree lands under `build/<group>/<tree>/<variant>`,
   the group being the tree's name up to its first dash:

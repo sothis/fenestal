@@ -1452,11 +1452,12 @@ a caller somewhere the build compiles.
 
 ### Compatibility
 
-Fenestal is 1.1 (1.0 and `fnl_set_icon()`), and what the public headers
-declare is promised: a program built against 1.x builds and runs against
-every later 1.y, at the source and at the binary, and a removal or a
-change waits for a major release and a `FNL_DEPRECATED` before it. Two
-things keep a mismatch loud rather than silent: `fnl_init()` and
+Fenestal is 1.2 (1.0, `fnl_set_icon()` in 1.1, and `FnlAspect` and
+`FnlOverscan` in 1.2), and what the public headers declare is promised:
+a program built against 1.x builds and runs against every later 1.y, at
+the source and at the binary, and a removal or a change waits for a major
+release and a `FNL_DEPRECATED` before it. Two things keep a mismatch loud
+rather than silent: `fnl_init()` and
 `fnl_window_create()` accept a header whose major equals the library's and
 whose minor is not above it (below 1.0 the minor had to match), and the
 shared object's symbols are versioned by the release that added them, so a
@@ -1623,7 +1624,7 @@ system's there. The warning-free rule is gcc's and clang's. MSVC is built at
 | `F9` | release the pointer |
 | `I` | the picture on and off (`fnl_image_*`): the destroy and make paths mid-run |
 | `O` | the shapes panel: the wash, rounded rectangle, disc and gradient |
-| `F10` | the second window shown and hidden (`--second-window`) |
+| `F10` | the other windows shown and hidden (`--second-window`, `--every-output`) |
 | `F12` | what the second window draws: its own scene, a joined canvas, a mirror of this one |
 | `F11` | toggle fullscreen |
 | `Esc` | quit |
@@ -1829,6 +1830,8 @@ over, and averages to `Get-Process`'s.
 | `--bare-titlebar` | the library's bar with none of its own controls in it (`FnlInitDesc::no_titlebar_controls`) |
 | `--app-id=<id>`, `--app-name=<name>` | the program's identity to the desktop and the name to show (`FnlInitDesc::app_id`, `::app_name`) |
 | `--second-window` | a second window on the same host, which `F10` shows and hides and `F12` changes |
+| `--every-output` | a window on every output the first can be moved to and on each plugged in later, each its own picture and mode; `F10` hides and shows them all |
+| `--view=<v>` | the other windows' picture from the start: `own`, `join` or `mirror`, as `F12` cycles it |
 | `--width=<pt>` | open at this presentable width in points, 320 to 7680 |
 | `--fps=<n>` | hold the window to `<n>` presents a second, 1 to 1000, sleeping out the rest of each frame |
 | `--freeze` | draw the scene at a fixed clock while the library's runs, so that the antialiasing modes frame one pose |
@@ -5189,8 +5192,12 @@ output whole. So:
   The held-key set is the host's, so a key held across a focus change is not
   lost.
 - **What the open found is the host's** (`crtcs_save()`, each CRTC an output was
-  on, once): a window closing lets its own output go and leaves the other's lit,
-  and `crtcs_restore()` brings the console back only with the last one.
+  on, once): a window closing beside others gives its own output the console
+  the open found there (`output_console_back()`, as an output a window moves
+  off does) and leaves the others' lit, and `crtcs_restore()` brings the
+  console back everywhere with the last one. Released under the plane, its
+  buffers would otherwise take the CRTC down and leave that monitor with no
+  signal.
 - **`fnl_request_output()` and the output box changed meaning**: the box's list
   is the outputs no window holds, plus the one this window holds, and a window
   is moved only onto a free one; another window's output is not offered, and a
@@ -5222,6 +5229,23 @@ in two (a mirror) or a part of one canvas in each (a join, the scene's pin
 compositor's job and not this backend's. One card is a process's
 (`SET_MASTER` succeeds for one holder), so outputs on a second card are not
 taken; a multi-card desktop wants a model this does not have and is owed.
+
+**Each window sets its own mode.** A window's mode is its selection's, set
+from its own titlebar, its own `fnl_request_mode()` or its own MCP port, and
+the copy path two windows draw by sets it on that window's CRTC alone. The set
+is a commit queued with an event (`KMS_COMMIT_EVENT`, `scan_set_fit()`) and
+waited out by its completion as a flip is, outside the card's commit lock:
+waited out inside it, a mode set held every other window's flips and cursor
+commits behind it for as long as the kernel took -- on DisplayPort, the link
+trained again. What the kernel serialises between two CRTCs it still does
+(amdgpu programs one commit at a time), so the other window may drop the
+frames that find its flip still pending, but its render thread draws on
+rather than waiting on the lock. `crtc_lock` still makes two windows' sets one
+at a time, since each chooses its CRTC under it. The testbed's
+`--every-output` opens a window on every output and on each plugged in later,
+each with its own scene; `round`'s two-window program walks each window's
+modes while the other's frames are counted and its mode is checked unmoved,
+and then both at once (`section_modes_two()`).
 
 **One pump, one wait.** The host blocks once, on the connection or the queue,
 and dispatches what arrives to the window it belongs to. Win32, X11 and
@@ -10558,35 +10582,43 @@ Upsample` box here (`ctl_check_shown()`) -- with no size list setting the pin it
 could only hold the scene at the size already in force -- and
 `fnl_set_scene_size_px()` is how a program pins one.
 
-An output the window leaves goes dark, so the monitor says it has no
-picture rather than holding the last frame (`kms_output_off()`). On the
-copy path its CRTC is switched off -- by the atomic commit, or by `SETCRTC`
-with no framebuffer -- which also frees it for the next, unless another
-window's frame is on it by then (`scan_shows_ours()`). On the display path the
-connector's DPMS property is set off instead, which leaves the connector bound
-to its CRTC: Mesa takes a connector's bound CRTC when it lights it again but
-keeps the primary plane it chose the first time (`wsi_display_select_plane()`
-returns the cached one whatever the CRTC), so a connector unbound by
-`SETCRTC` got the first free CRTC beside its old one's plane, and the
-kernel refused every swapchain after ("Invalid CRTC for plane", then
-`VK_ERROR_INITIALIZATION_FAILED`). On schenker that was the panel, moved
-to HDMI and back by the list and then unplugged while the window was on
-it. Which CRTC drives an output is asked of the
-kernel at the time (`connector_live_crtc()`), not read from the open's
-guess, and the copy path's mode set chooses on the same terms under a host
-lock (`scan_crtc_pick()`): what drives the connector now, else a CRTC the
-connector reaches that the kernel shows unlit and no other output is driven by,
-else the open's guess where no other output has it -- and a CRTC other
-than the one set still scanning out the window's pair, or the one it retires,
-is darkened before a pair is released (`scan_dark_elsewhere()`), so two CRTCs
-never end up lit with one frame: with only one output lit at open both guess the
-same CRTC, and Vulkan's driver picks its own for a display it sets -- on
-schenker, HDMI came back on pipe A after the panel had held it, with B free. The
-cursor follows the same answer: after a switch the pump looks for the new
-output's CRTC every 50 ms, for 5 s, until the kernel names one
-(`cursor_recheck()`), since the mode set is the render thread's and a pointer
-nobody moves would leave the cursor on the guess. The other outputs keep what
-the console put on them until the window has been there.
+An output the window leaves shows the console again where the open found
+the console on it (`kms_output_off()`, `console_for()`): its framebuffer and
+mode from the open's save (`crtcs_save()`), set on the CRTC that drives the
+output now, or on the copy path on one no other output holds, so a monitor the
+window has passed over keeps a picture, the console's, as it does at the
+window's close. Where the open found the output dark, where the console will
+not come back -- the kernel refuses the set, logged -- or where the card has
+fewer CRTCs than outputs and the console would hold the one the window now
+wants, it goes dark instead, so the monitor says it has no picture rather
+than holding the last frame. `FNL_FAULT=kms-console-back` forces the dark.
+Dark on the copy path, its CRTC is switched off -- by the atomic commit,
+or by `SETCRTC` with no framebuffer -- which also frees it for the next,
+unless another window's frame is on it by then (`scan_shows_ours()`). On
+the display path the connector's DPMS property is set off instead, which
+leaves the connector bound to its CRTC: Mesa takes a connector's bound CRTC
+when it lights it again but keeps the primary plane it chose the first time
+(`wsi_display_select_plane()` returns the cached one whatever the CRTC),
+so a connector unbound by `SETCRTC` got the first free CRTC beside its old
+one's plane, and the kernel refused every swapchain after ("Invalid CRTC
+for plane", then `VK_ERROR_INITIALIZATION_FAILED`). On schenker that was the
+panel, moved to HDMI and back by the list and then unplugged while the window
+was on it. Which CRTC drives an output is asked of the kernel at the time
+(`connector_live_crtc()`), not read from the open's guess, and the copy path's
+mode set chooses on the same terms under a host lock (`scan_crtc_pick()`):
+what drives the connector now, else a CRTC the connector reaches that the
+kernel shows unlit and no other output is driven by, else the open's guess
+where no other output has it -- and a CRTC other than the one set still
+scanning out the window's pair, or the one it retires, is darkened before
+a pair is released (`scan_dark_elsewhere()`), so two CRTCs never end up lit
+with one frame: with only one output lit at open both guess the same CRTC,
+and Vulkan's driver picks its own for a display it sets -- on schenker, HDMI
+came back on pipe A after the panel had held it, with B free. The cursor
+follows the same answer: after a switch the pump looks for the new output's
+CRTC every 50 ms, for 5 s, until the kernel names one (`cursor_recheck()`),
+since the mode set is the render thread's and a pointer nobody moves would
+leave the cursor on the guess. The other outputs keep what the console put
+on them, and have it back once the window has been there and gone.
 
 A selection that will not show is gone back from. On the copy path that is
 the mode set failing (a CRTC busy, `EBUSY`, is a frame dropped and not a
@@ -10622,6 +10654,115 @@ rounds of three landed there and stayed.
 monitor left, and `kms-swapchain-refused` the swapchain's refusal: on schenker's
 HDMI output (2026-10-18, `asan`), a mode and then the panel, each refused twice
 and given up, the window back at 3840x2160 on HDMI.
+
+**A mode the panel shows otherwise than it is drawn.** Setting a mode is half
+of what reaches the panel; the monitor's scaler is the other half, and on
+`black` (2026-12-06) it was the half that went wrong. Every mode of both
+monitors set and showed -- 32 on the iiyama's DP-1, 29 on the Samsung's
+HDMI-A-1, by the copy path and the display path, the bar hidden -- but two
+things the kernel cannot see changed the picture:
+
+- *The shape.* A monitor fills its panel with whatever mode it gets, so a
+  1024x768 or 1280x1024 mode on the 16:9 iiyama, and anything but 1920x1200
+  on the 16:10 Samsung, was stretched: circles drawn round were ellipses.
+- *Overscan.* The Samsung showed its TV timings -- the 1080p, 720p, 576p and
+  480p of CTA-861, which an HDMI EDID lists beside the computer's -- a few
+  percent larger than its panel, the edges cut off, as a television does.
+  Its EDID has a CTA-861 extension with no video capability block and does
+  not say it underscans, so a sink of its kind may; the same sizes at the
+  VESA timings it showed whole.
+
+What the library does about each is the caller's choice, `FnlAspect` and
+`FnlOverscan` (`fnl_set_aspect()`, `fnl_set_overscan()`, and
+`FNL_KMS_ASPECT`/`FNL_KMS_OVERSCAN` for a program that makes neither call;
+`--aspect=` and `--overscan=` in the testbed), and the defaults are the ones
+that leave a picture whole and undistorted with nothing the caller must do:
+
+- `FNL_ASPECT_SQUEEZE`: where a mode's shape is not the panel's -- the
+  preferred mode's, the one its pixels are square at -- the window is the
+  panel's shape grown from the mode along one edge, never shrunk (1365x768 in
+  a 1024x768 mode on a 16:9 panel; `kms_sel_frame()`), and the primary
+  plane's source is that frame and its destination the mode
+  (`kms_atomic_set_src()`): the plane squeezes, the monitor stretches back by
+  as much, and the panel is filled with square pixels. A shape within a
+  pixel of the panel's (1366x768 on 1080p) is the panel's. Rejected: bars
+  (letterboxing), which fill less than the panel, and a squeeze in the
+  copy's blit, which costs a pass where the display engine's scaler is free.
+  A display surface cannot ask for a scaled plane, so a squeezed mode takes
+  the copy path whatever vsync asks (`kms_sel_fit_copy()`, `copy_for_fit`),
+  and goes back to the display path when it is shown as it is with vsync on
+  (`path_stale()`). The legacy `SETCRTC` scales nothing, so a card without
+  atomic shows the mode stretched; a driver that refuses the scale --
+  amdgpu's planes take far more than the 1.42 of 5:4 on 16:9 -- is said once
+  (`scan_fit_refused()`, `FNL_FAULT=kms-fit-refused`), and that mode shows
+  as `FNL_ASPECT_STRETCH` would for the window's life, the window resized to
+  the mode as the pump hears of it. The pointer is kept in the frame's
+  pixels and the cursor plane placed in the mode's, which the monitor then
+  stretches as it does the frame. Wrong only for a monitor set to show a
+  mode 1:1 or with bars, which no EDID says.
+- `FNL_ASPECT_NATIVE` lists only the modes of the panel's shape;
+  `FNL_ASPECT_STRETCH` sets the mode as it is, and `fnl_pixel_aspect()`
+  says how wide a pixel is shown, for a scene that draws square itself.
+- `FNL_OVERSCAN_PC_TIMING`: on an HDMI sink whose CTA-861 extension does not
+  say it underscans the TV timings (`edid_scan()`: no video capability block,
+  or one whose S_CE is not 2) and does not say it overscans computer timings
+  (S_IT 1), each TV timing but the preferred mode -- told by its totals as
+  well as its size (`TV_TIMINGS`), so a computer's 1920x1080 is not one -- is
+  set at the same size and refresh by VESA's CVT with reduced blanking
+  (`cvt_rb()`: the first version's blanking, the second's kilohertz clock
+  step, so the refresh is the TV timing's within a millihertz or two) and
+  then given blank lines, as many as the monitor allows of 130, 115, 106
+  and 103 percent of the TV timing's lines -- within the EDID's range
+  limits (`edid_in_range()`) and within the highest line rate and pixel
+  clock of the monitor's own modes (`listed_rates_cover()`) -- and kept as
+  the TV timing where even the reduced blank alone is ruled out. The lines
+  are what the monitor goes by. Measured on the Samsung SyncMaster over
+  DDC/CI, which reports there whether it takes the signal for a computer's
+  or a TV's (VCP 0xF2: 0 or 1, with its picture preset moving), confirmed by
+  eye -- a frame on the mode's edge cut off at 1, whole at 0 -- each
+  candidate set from the panel's own mode: neither the sync polarity nor
+  the horizontal blank nor CVT, GTF or the second reduced blanking moves
+  it, the line rate at the refresh does. At the reduced blank alone 720p60,
+  576p50, 480p60 and 1080p50 stay TV signals; 720p60 is a computer's at 3 %
+  more lines than the TV timing's, 576p50 at 6 %, 480p60 at 30 % (15 % is
+  not enough), and 1080p60 and 720p50 at every count tried. 1080p50 is a TV
+  signal at every count up to the range limit, 45 %, and a computer's at
+  49 Hz, so that monitor knows it by its refresh and size and no timing at
+  50 Hz is shown whole; it is set as computed. Normal blanking's sync
+  polarity (-H +V) turned 1080p60 and 720p50 into TV signals, which is why
+  the reduced blank's +H -V stays. DDC/CI's answer is the monitor's own
+  vocabulary -- it has no MCCS scan-mode code (0xDA) -- and its bus is a
+  device node a session may not open, so the library sets the timing by
+  this rule and asks the monitor nothing. The preferred mode stays as the monitor declares it:
+  it is the one it shows best, overscan or none. DisplayPort is left alone:
+  neither monitor here overscans there, and a DP monitor's EDID is often a
+  TV's in part. The display path sets only the connector's own timings, so
+  such a mode takes the copy path as a squeezed one does; a driver that
+  refuses the timing is said once and the TV timing set
+  (`scan_pc_refused()`, `FNL_FAULT=kms-pc-timing-refused`). The atomic set
+  walks the four ways in order (`scan_set_fit()`): both, the timing dropped,
+  the squeeze dropped, both dropped, and what had to go is not asked again.
+- `FNL_OVERSCAN_DROP` lists none of those TV timings; `FNL_OVERSCAN_KEEP`
+  sets them as they are.
+
+A change of either is spent on the pump's next turn (`kms_set_fit()`): a mode
+in force that the choice now leaves out gives way to the preferred one, and
+otherwise the same mode is set again where its frame or its timing moved. The
+mode lists name a mode by its own size, which is what `fnl_request_mode()`
+takes, whatever size the frame in it is. The window's size, refresh and the
+pixel's width are published together, so `FNL_EVENT_OUTPUT` is posted for a
+change of refresh alone, a mode set that keeps the size (`events_post_state()`,
+the frame's `FnlDrawState::out_mhz`).
+
+The same walk found one fault the library cannot see: at the end of the first
+pass over DP-1's modes, at the small VESA modes, the iiyama said it had no
+signal once while the kernel's state still named the mode lit, and amdgpu
+logged a failed DisplayPort link training. The same modes set again on the
+second pass showed. A failed link is what the connector's `link-status`
+property exists to say, and amdgpu never sets it (it stays `GOOD`), so there
+is nothing to read and nothing to retry on; the mode is not marked refused,
+since the next set of it worked. `round --modes all` walks every mode of every
+output with the bar hidden, vsync off and on (`section_modes()`).
 
 **Monitors come and go.** The kernel says a connector changed with a
 uevent, `HOTPLUG=1` from the card's DRM device, on the netlink group udev
@@ -10895,7 +11036,7 @@ backend answers whether the output can take it — `VkBridge::display_hdr` is
 window present PQ, and `surface_kms.c` sets `present_copy` before the display is
 acquired. The answer is yes only where the EDID's CTA-861 extension carries the
 HDR static metadata block with ST 2084 among its EOTFs, and the connector has
-`HDR_OUTPUT_METADATA` (`output_hdr_probe()`, the EDID read from the
+`HDR_OUTPUT_METADATA` (`output_edid_probe()`, the EDID read from the
 connector's `EDID` property blob). The frames then go into images of the
 renderer's own — a headless surface lists the driver's formats, and none of
 them is a 10-bit PQ pair to encode into — and the readback arrives ten bits
@@ -13427,6 +13568,9 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | KMS with a mode or an output that will not show | `FNL_FAULT=kms-mode-refused`, and a mode or an output picked from the titlebar's lists | `KMS: … would not show WxH; back to … at WxH`, the lists' marks and the boxes back on what was, frames resume; on both paths |
 | KMS with an output whose monitor leaves as it is lit | `FNL_FAULT=kms-mode-refused,kms-output-dropped`, and an output picked from the titlebar's list | `KMS: … left as it was lit; the window waits for it on …` and the move made again, twice, then `would not show`; frames throughout |
 | KMS with a display mode whose swapchain the kernel refuses | `FNL_FAULT=kms-swapchain-refused`, and a mode or an output picked from the titlebar's lists | `the display refused a swapchain on its mode` twice, then `KMS: … would not show WxH; back to …`, frames resume; display path only |
+| KMS with the console not given back to an output the window leaves | `FNL_FAULT=kms-console-back`, a Debug tree on KMS, an output picked from the titlebar's list | `KMS: … dark` in place of `KMS: … back to the console`: the output left with no signal, as before the console came back |
+| KMS with a driver that will not squeeze a frame into a mode | `FNL_FAULT=kms-fit-refused`, a Debug tree on KMS, a mode of another shape than the panel's picked | `KMS: … would not squeeze WxH into WxH (the atomic commit); stretched to the panel instead`, once a mode; the window the mode's size from the next frame, `fnl_pixel_aspect()` the stretch's |
+| KMS with a driver that will not take a computer's timing | `FNL_FAULT=kms-pc-timing-refused`, a Debug tree on KMS, a TV-timed mode picked on an HDMI monitor that overscans | `KMS: … would not take WxH at a computer's timing (…); at the TV timing, which it may overscan`, once a mode, and the mode shown at its TV timing |
 | X11's sync value released at the flush, not when Present shows the frame | `FNL_FAULT=x11-sync-at-swap`, `x11-vulkan` in a Debug tree, the border dragged | the drag as before the hold: `pace_sweep.c --border` falls, frames with tens of ms of `other` |
 | no refresh rate known on X11 | `FNL_FAULT=x11-refresh`, a Debug tree, `FNL_BACKEND=x11` | every monitor's rate 0, read as unknown: the frames paced by the measured period alone |
 | no `FNL_STAMP` to take the clipboard's server time from (X11) | `FNL_FAULT=x11-clip-unstamped`, a Debug tree, `FNL_BACKEND=x11`, a copy and a paste | `the clipboard has no server time to stamp with; copy and paste at CurrentTime`, once; the selection taken and asked for at once, and every paste answered as before, none left to the deadline. Run 2026-11-03: `x11-vulkan`, `gc`, the line once and the round's clipboard checks and 107 others clean |

@@ -63,7 +63,7 @@ enum {
 	KMS_PROP_CRTC,       /* CRTC_ID: what drives it now */
 	KMS_PROP_DPMS,       /* DPMS: an output left dark */
 	KMS_PROP_HDR,        /* HDR_OUTPUT_METADATA: the PQ statement's blob */
-	KMS_PROP_EDID,       /* EDID: the blob output_hdr_probe() reads */
+	KMS_PROP_EDID,       /* EDID: the blob output_edid_probe() reads */
 	KMS_PROP_COLORSPACE, /* Colorspace: BT.2020 RGB for a PQ frame */
 	KMS_PROP_MAX_BPC,    /* max bpc: 10 for a 10-bit pair */
 	KMS_PROP_COUNT
@@ -88,6 +88,15 @@ typedef struct {
 	 * content peak in cd/m², 0 where it names none. */
 	bool         hdr_ok;
 	unsigned     max_lum;
+	/* What a mode does on this monitor beside being set (output_fit_probe(),
+	 * with the modes), a bit each by mode index: `shape_off`, the modes of
+	 * another shape than the preferred one's, which the monitor stretches
+	 * (FnlAspect); `tv_timed`, the TV timings an HDMI sink that does not
+	 * say it underscans them overscans (FnlOverscan); and `pc_ok`, those of
+	 * them whose computer timing, in `pc`, is inside the range the EDID
+	 * declares. The preferred mode is in none of them. */
+	uint32_t     shape_off, tv_timed, pc_ok;
+	struct drm_mode_modeinfo pc[KMS_MAX_MODES];
 } KmsOutput;
 
 /* The dumb buffers of one mode's size, two and a third where the hold wants
@@ -373,11 +382,27 @@ struct BackendState {
 	 * stored over, and that reset is lost. */
 	FnlAtomicU32 scan_resets;
 
-	/* The selection the window is, and its mode's figures: what is
-	 * published, what the pointer is bounded by. */
+	/* The selection the window is, and its frame's figures: what is
+	 * published, what the pointer is bounded by -- the mode's size, or the
+	 * panel's shape grown from it where the frame is squeezed into the mode
+	 * (kms_sel_frame()). disp_w and disp_h are the mode's own, which the
+	 * cursor plane is placed in. */
 	int          out_cur, mode_cur;
 	int          mode_w, mode_h;    /* pixels */
+	int          disp_w, disp_h;    /* pixels */
 	unsigned int refresh_mhz;
+
+	/* [any] The window's FnlAspect and FnlOverscan as the pump last spent
+	 * them (kms_set_fit()): what the render thread sets a mode by, so it is
+	 * the pump's copy and not App's, which a caller may store between the
+	 * pump publishing a size and the render thread making the pair. */
+	FnlAtomicU32 aspect, overscan;
+	/* [render writes] The modes, a bit each by output, whose squeeze or
+	 * whose computer timing the driver refused (scan_set_fit()): shown as
+	 * FNL_ASPECT_STRETCH and at the TV timing from then on. The squeeze's
+	 * wakes the pump, which publishes the mode's size (sel_refused_seen()). */
+	FnlAtomicU32 fit_refused[KMS_MAX_OUTPUTS];
+	FnlAtomicU32 pc_refused[KMS_MAX_OUTPUTS];
 
 	/* Between the two threads, a selection handed over and its answer. The
 	 * pump writes sel_want, what the render thread is to put on screen; the
@@ -548,6 +573,10 @@ struct BackendState {
 	uint64_t     flip_index;
 	double       flip_at;
 	uint64_t     flip_token;
+	/* The pending completion is a mode set's (scan_set_fit()), whose first
+	 * frame is shown by no flip: its vblank is kept, and no frame is
+	 * reported shown by it. */
+	bool         flip_quiet;
 	/* This window in the host's flip list, and the App a completion is
 	 * reported to: the routing is a render thread's, so it walks the host's
 	 * list under flip_lock rather than Host::windows (kms_window_open()
@@ -617,6 +646,82 @@ kms_sel_mode(const struct BackendState *p, int sel)
 	return &p->host->outputs[KMS_SEL_OUT(sel)].modes[KMS_SEL_MODE(sel)];
 }
 
+/* Whether the window shows selection `sel` squeezed: FNL_ASPECT_SQUEEZE, a
+ * mode of another shape than the panel's, and a driver that has not
+ * refused it. */
+static inline bool kms_sel_squeezed(const struct BackendState *p, int sel)
+{
+	const int o = KMS_SEL_OUT(sel), m = KMS_SEL_MODE(sel);
+	return fnl_atomic_load_u32(&p->aspect) == (uint32_t)FNL_ASPECT_SQUEEZE &&
+		   ((p->host->outputs[o].shape_off >> m) & 1u) &&
+		   !((fnl_atomic_load_u32(&p->fit_refused[o]) >> m) & 1u);
+}
+
+/* The frame's size for selection `sel`, in pixels: the mode's, or where the
+ * frame is squeezed, the panel's shape -- its preferred mode's -- grown
+ * from it along one edge, never shrunk: 1365x768 for 1024x768 on a 16:9
+ * panel, whose monitor stretches the mode back out by as much as the plane
+ * squeezed the frame in. */
+static inline void kms_sel_frame(const struct BackendState *p, int sel,
+								 int *w, int *h)
+{
+	const struct drm_mode_modeinfo *m = kms_sel_mode(p, sel);
+	*w = m->hdisplay;
+	*h = m->vdisplay;
+	if (!kms_sel_squeezed(p, sel))
+		return;
+	const KmsOutput *o = kms_out(p, sel);
+	const uint64_t pw  = o->modes[o->mode_pref].hdisplay;
+	const uint64_t ph  = o->modes[o->mode_pref].vdisplay;
+	if (!pw || !ph)
+		return;
+	if ((uint64_t)*w * ph < (uint64_t)*h * pw)
+		*w = (int)(((uint64_t)*h * pw + ph / 2u) / ph);
+	else
+		*h = (int)(((uint64_t)*w * ph + pw / 2u) / pw);
+}
+
+/* The timing selection `sel` is set at: the computer's in the TV timing's
+ * place where FNL_OVERSCAN_PC_TIMING asks, the output overscans the TV one
+ * and the driver has not refused it; the mode itself otherwise. Its size is
+ * the mode's either way, and its refresh within a millihertz or two. */
+static inline const struct drm_mode_modeinfo *
+kms_sel_timing(const struct BackendState *p, int sel)
+{
+	const int o = KMS_SEL_OUT(sel), m = KMS_SEL_MODE(sel);
+	const KmsOutput *out = &p->host->outputs[o];
+	if (fnl_atomic_load_u32(&p->overscan) ==
+			(uint32_t)FNL_OVERSCAN_PC_TIMING &&
+		((out->pc_ok >> m) & 1u) &&
+		!((fnl_atomic_load_u32(&p->pc_refused[o]) >> m) & 1u))
+		return &out->pc[m];
+	return &out->modes[m];
+}
+
+/* Whether selection `sel` wants the copy path whatever vsync asks: a frame
+ * squeezed into the mode, or a timing not the connector's own, neither of
+ * which a display surface can ask the kernel for. */
+static inline bool kms_sel_fit_copy(const struct BackendState *p, int sel)
+{
+	return kms_sel_squeezed(p, sel) ||
+		   kms_sel_timing(p, sel) != kms_sel_mode(p, sel);
+}
+
+/* Whether the window's choices leave mode `m` of output `o` out of the list
+ * (FNL_ASPECT_NATIVE, FNL_OVERSCAN_DROP); never the preferred mode, which
+ * neither mask has. */
+static inline bool kms_mode_hidden(const struct BackendState *p, int o,
+								   int m)
+{
+	const KmsOutput *out = &p->host->outputs[o];
+	return (fnl_atomic_load_u32(&p->aspect) ==
+				(uint32_t)FNL_ASPECT_NATIVE &&
+			((out->shape_off >> m) & 1u)) ||
+		   (fnl_atomic_load_u32(&p->overscan) ==
+				(uint32_t)FNL_OVERSCAN_DROP &&
+			((out->tv_timed >> m) & 1u));
+}
+
 /* A selection's size in pixels and refresh in millihertz, its connector and
  * its output's name: what the bridge needs of one, so that it names none of
  * DRM's types itself. */
@@ -658,8 +763,8 @@ static inline int kms_sel_to_show(const struct BackendState *p)
 }
 
 /* [render] In kms.c. A selection would not show -- its mode, or with
- * `whole` its output -- or did; and an output left behind, whose CRTC goes
- * dark unless the selection now shown has the same one. */
+ * `whole` its output -- or did; and an output left behind, which shows the
+ * console again or goes dark, unless the selection now shown has its CRTC. */
 void kms_sel_refused(App *a, int sel, bool whole);
 void kms_sel_shown(App *a, int sel);
 void kms_output_off(App *a, int out, int shown, bool unbind);

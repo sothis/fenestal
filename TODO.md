@@ -51,6 +51,18 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### This desk
 
+- **The mode fit on KMS** (DESIGN *A mode the panel shows otherwise than it
+  is drawn*), written 2026-12-06 and never run: `round --modes all` on
+  black's console, both outputs; a 4:3 and a 5:4 mode on the iiyama drawn
+  squeezed (`pixel_aspect` 1, a circle round on the panel), the Samsung's
+  TV timings at a computer's timing and whole on its panel, the console
+  back on the output left, and a refresh-only change posting
+  `FNL_EVENT_OUTPUT`; the three fault sites (`kms-console-back`,
+  `kms-fit-refused`, `kms-pc-timing-refused`) in a `gc` tree. And with a
+  window on each output (`--every-output`, the round's two-window program):
+  each one's modes while the other draws on, how many refreshes the other
+  drops at a set now that it waits on no lock, both at once, and a window
+  hidden by `F10` or its close button leaving the console on its output.
 - **The Linux packages** (DESIGN *Linux packages*, which has what ran on
   2026-12-03): the x86-64 AppImage and AppBundle on KMS on amdgpu (this
   desk booted into `fenestal-console`); the testbed's Flatpak, its text

@@ -1387,6 +1387,23 @@ static unsigned long list_hash(App *a)
 	return sum;
 }
 
+/* The list as app_gpu_list_say() says it -- each entry's id in the list's
+ * order -- where list_hash() is the set and ignores the order. */
+static unsigned long list_order(App *a)
+{
+	unsigned long h = 5381;
+	fnl_mutex_lock(&a->lock);
+	for (int i = 0; i < a->gpu_list_n; i++) {
+		char id[RANK_ID_MAX];
+		app_gpu_entry_id(a, &a->gpu_list[i], id, sizeof id);
+		for (const char *p = id; *p; p++)
+			h = h * 33 + (unsigned char)*p;
+		h = h * 33 + '\n';
+	}
+	fnl_mutex_unlock(&a->lock);
+	return h;
+}
+
 /* Whether the window has stayed put on one output for RANK_QUIET: the same
  * display, the same size, and on that output alone. Asked every turn, so
  * the time counts from the last change. What waits on it is what a window
@@ -1478,10 +1495,13 @@ void app_rank_tick(App *a)
 				/* The list is merged already, and sorted for the display it
 				 * stands on when it has not moved: a merge always sorts for
 				 * the current one, so only a move asks for it again. */
+				const unsigned long order = moved ? list_order(a) : 0;
 				if (moved)
 					app_gpu_list_merge(a);
-				/* Ordered for this display now: its numbers are said again. */
-				if (moved && a->rank_n > 0)
+				/* Ordered for this display now: its numbers are said again,
+				 * where they moved. Every KMS mode is a display of its own,
+				 * and a walk through them would say the same list at each. */
+				if (moved && a->rank_n > 0 && list_order(a) != order)
 					app_gpu_list_say(a);
 			}
 		} else {

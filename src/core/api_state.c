@@ -1157,6 +1157,58 @@ void fnl_request_mode(FnlApp *app, const FnlMode *mode)
 	app_wakeup(a);
 }
 
+/* Stored at once, so the getter answers what was asked; the request is what
+ * the pump spends on the backend, which reads the stored value then. */
+static void fit_request(App *a, FnlAtomicU32 *knob, uint32_t v)
+{
+	fnl_atomic_store_u32(knob, v);
+	fnl_mutex_lock(&a->lock);
+	a->req.fit = true;
+	fnl_mutex_unlock(&a->lock);
+	app_wakeup(a);
+}
+
+void fnl_set_aspect(FnlApp *app, FnlAspect how)
+{
+	App *a = (App *)app;
+	if (!a || !a->host->backend || (unsigned)how > (unsigned)FNL_ASPECT_STRETCH)
+		return;
+	fit_request(a, &a->aspect_fit, (uint32_t)how);
+}
+
+FnlAspect fnl_aspect(const FnlApp *app)
+{
+	const App *a = (const App *)app;
+	return a ? (FnlAspect)fnl_atomic_load_u32(&a->aspect_fit)
+			 : FNL_ASPECT_SQUEEZE;
+}
+
+void fnl_set_overscan(FnlApp *app, FnlOverscan how)
+{
+	App *a = (App *)app;
+	if (!a || !a->host->backend || (unsigned)how > (unsigned)FNL_OVERSCAN_KEEP)
+		return;
+	fit_request(a, &a->overscan_fit, (uint32_t)how);
+}
+
+FnlOverscan fnl_overscan(const FnlApp *app)
+{
+	const App *a = (const App *)app;
+	return a ? (FnlOverscan)fnl_atomic_load_u32(&a->overscan_fit)
+			 : FNL_OVERSCAN_PC_TIMING;
+}
+
+float fnl_pixel_aspect(const FnlApp *app)
+{
+	App *a = (App *)app;
+	if (!a)
+		return 1.0f;
+	fnl_mutex_lock(&a->lock);
+	const float par = a->want_pixel_aspect;
+	fnl_mutex_unlock(&a->lock);
+	return par > 0.0f ? par : 1.0f;
+}
+
 int fnl_output_count(const FnlApp *app)
 {
 	const App *a = (const App *)app;

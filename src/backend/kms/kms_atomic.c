@@ -379,12 +379,19 @@ static bool at_commit(struct KmsAtomic *at, uint32_t flags, uint64_t stamp,
 
 /* The commit's flags for `how`, and its second try: a commit still pending
  * on the CRTC refuses one that will not wait for it (EBUSY), and the call
- * then waits after all. */
-static bool at_commit_how(struct KmsAtomic *at, unsigned how,
+ * then waits after all -- unless it asked for an event, whose caller waits
+ * for that and takes EBUSY as the frame's, not the set's. */
+static bool at_commit_how(struct KmsAtomic *at, unsigned how, uint64_t stamp,
 						  const uint32_t *objs, const uint32_t *counts,
 						  const uint32_t *props, const uint64_t *values,
 						  int nobj)
 {
+	if (how & KMS_COMMIT_EVENT)
+		return at_commit(at,
+						 DRM_MODE_ATOMIC_ALLOW_MODESET |
+							 DRM_MODE_ATOMIC_NONBLOCK |
+							 DRM_MODE_PAGE_FLIP_EVENT,
+						 stamp, objs, counts, props, values, nobj);
 	const bool wait = (how & KMS_COMMIT_WAIT) != 0;
 	const uint32_t flags =
 		DRM_MODE_ATOMIC_ALLOW_MODESET | (wait ? 0 : DRM_MODE_ATOMIC_NONBLOCK);
@@ -418,11 +425,21 @@ bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
 					const struct drm_mode_modeinfo *mode, uint32_t fb,
 					unsigned how)
 {
+	return kms_atomic_set_src(at, connector, crtc, mode, fb,
+							  mode ? mode->hdisplay : 0,
+							  mode ? mode->vdisplay : 0, how, 0);
+}
+
+bool kms_atomic_set_src(struct KmsAtomic *at, uint32_t connector,
+						uint32_t crtc, const struct drm_mode_modeinfo *mode,
+						uint32_t fb, int src_w, int src_h, unsigned how,
+						uint64_t stamp)
+{
 	AtCrtc *c = at_crtc(at, crtc);
 	uint64_t cv;
 	const uint32_t conn_crtc =
 		at_prop(at->fd, connector, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", &cv);
-	if (!c || !conn_crtc || !fb || !mode) {
+	if (!c || !conn_crtc || !fb || !mode || src_w <= 0 || src_h <= 0) {
 		/* The table's answer, not the kernel's: errno 0 tells the caller the
 		 * atomic path never ran, so a stale value is not taken for the
 		 * ioctl's. */
@@ -438,6 +455,7 @@ bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
 	/* The CRTC takes its place in the mode; the plane its source in 16.16
 	 * fixed point and its destination in pixels, both at the origin. */
 	const uint64_t w = (uint64_t)mode->hdisplay, h = (uint64_t)mode->vdisplay;
+	const uint64_t sw = (uint64_t)src_w, sh = (uint64_t)src_h;
 	uint32_t objs[4]   = { crtc, connector, c->plane_id };
 	uint32_t counts[4] = { 2, 1, 10 };
 	uint32_t props[15] = {
@@ -451,7 +469,7 @@ bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
 		1, blob.blob_id,
 		crtc,
 		crtc, fb,
-		0, 0, w << 16, h << 16,
+		0, 0, sw << 16, sh << 16,
 		0, 0, w, h,
 	};
 	int nobj = 3, np = 13;
@@ -461,7 +479,8 @@ bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
 	 * the refusal already comes before the screen changes, and the check is
 	 * the cost -- 13 ms of amdgpu's bandwidth validation on elitebook, which
 	 * asking it first pays twice. */
-	const bool ok = at_commit_how(at, how, objs, counts, props, vals, nobj);
+	const bool ok =
+		at_commit_how(at, how, stamp, objs, counts, props, vals, nobj);
 	struct drm_mode_destroy_blob db = { .blob_id = blob.blob_id };
 	at_ioctl(at->fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &db);
 	return ok;
@@ -556,7 +575,9 @@ bool kms_atomic_crtc_off(struct KmsAtomic *at, uint32_t crtc, unsigned how)
 	int nobj = 2, np = 3;
 	if (how & KMS_COMMIT_NO_CURSOR)
 		(void)at_cursor_off(c, objs, counts, props, vals, &nobj, &np);
-	return at_commit_how(at, how, objs, counts, props, vals, nobj);
+	/* No event: a CRTC switched off has no vblank to send one at. */
+	return at_commit_how(at, how & ~(unsigned)KMS_COMMIT_EVENT, 0, objs, counts,
+						 props, vals, nobj);
 }
 
 bool kms_atomic_cursor_at(struct KmsAtomic *at, uint32_t crtc)

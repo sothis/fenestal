@@ -354,6 +354,10 @@ typedef struct FnlBackendVtbl {
 	 * answers: what happened comes back as a publish, like a configure. */
 	void (*set_mode)(App *a, const FnlMode *mode);
 	void (*set_output)(App *a, const char *name);
+	/* FnlAspect or FnlOverscan changed (App::aspect_fit, overscan_fit): the
+	 * window shows its mode again as they now say. KMS's alone: backend_noop
+	 * elsewhere, where the window server owns the modes. */
+	void (*set_fit)(App *a);
 
 	/* Hand the pointer over and let the window server move or resize the
 	 * window from the press currently held; see fnl_begin_move(). The edge

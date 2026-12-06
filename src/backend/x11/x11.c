@@ -3702,6 +3702,7 @@ const FnlBackendVtbl fnl_backend_x11 = {
 	.outputs              = backend_published_outputs,
 	.set_mode             = backend_noop_set_mode,
 	.set_output           = x11_set_output,
+	.set_fit              = backend_noop,
 	.begin_move           = x11_begin_move,
 	.begin_resize         = x11_begin_resize,
 	.apply_size_bounds    = x11_apply_size_bounds,

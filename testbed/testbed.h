@@ -90,14 +90,14 @@ float testbed_scene_time(const FnlFrame *frame);
  *
  * Every window is a window on the same host and the same scene shader, so
  * what it draws of it is the program's to say. Three kinds, which main.c's F12
- * key cycles for the second window (F10 shows and hides that window, and its
- * close button hides it too):
+ * key cycles for the windows beside the first (F10 shows and hides them, and
+ * a window's close button hides that one):
  *
- *   OWN     a picture of its own. The second window draws the scene shader's
- *           other scene -- the turning cube other_scene() renders -- so the
- *           two windows show different content and not one picture twice;
- *           where the window's own scene is the first's, that is the pattern
- *           laid out on its own canvas.
+ *   OWN     a picture of its own. Each window beside the first draws the
+ *           scene shader's other scene -- the turning cube other_scene()
+ *           renders -- so the first and the others show different content
+ *           and not one picture twice; where the window's own scene is the
+ *           first's, that is the pattern laid out on its own canvas.
  *   JOIN    one picture across the windows: the pattern laid out on a canvas
  *           as wide as the windows side by side, each window showing the
  *           part of it at its own offset. The star and the sweep cross the
