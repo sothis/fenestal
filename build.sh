@@ -1226,11 +1226,25 @@ win64-gcc|win64-clang)
     if host_windows; then
         UCRT=$(win64_compiler) || win64_missing
         say_mingw_prefix "$UCRT"
+        # The resource compiler beside the C compiler, as the toolchain file
+        # names it from Linux: CMake's own search takes the first windres on
+        # PATH, which under MSYS2 is binutils', and that one preprocesses
+        # with a gcc an llvm-mingw tree does not have.
+        RC="${UCRT%gcc}windres"
+        [ -e "$RC" ] || [ -e "$RC.exe" ] || RC=
+        # And the C++ compiler's name from the MSYS path, which ends in gcc:
+        # cygpath's Windows one ends in gcc.exe, and made gcc.exeg++.
+        CXX_W="${UCRT%gcc}g++"
         # CMake is a native program here, and an MSYS path is not one it
-        # reads.
+        # reads. The resource compiler's by forward slashes: CMake writes it
+        # into a file of its own unnormalised, where a backslash is an
+        # escape.
         if command -v cygpath >/dev/null 2>&1; then
             UCRT=$(cygpath -w "$UCRT")
+            CXX_W=$(cygpath -w "$CXX_W")
+            [ -z "$RC" ] || RC=$(cygpath -m "$RC")
         fi
+        [ -z "$RC" ] || set -- "-DCMAKE_RC_COMPILER=$RC" "$@"
         if want_d3d12 "$@"; then
             DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
@@ -1246,7 +1260,7 @@ win64-gcc|win64-clang)
                    "-DCMAKE_OBJCOPY=$GNU_OBJCOPY" "$@"
         fi
         set -- "-DCMAKE_C_COMPILER=$UCRT" \
-               "-DCMAKE_CXX_COMPILER=${UCRT%gcc}g++" \
+               "-DCMAKE_CXX_COMPILER=$CXX_W" \
                "-DCMAKE_ASM_COMPILER=$UCRT" \
                -DFNL_RENDERER=all "$@"
     else

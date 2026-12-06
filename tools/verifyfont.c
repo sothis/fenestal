@@ -133,37 +133,41 @@ int main(int argc, char **argv)
 	long blob_len = ftell(f);
 	fseek(f, 0, SEEK_SET);
 	if (blob_len <= 0) { fprintf(stderr, "%s is empty\n", path); return 2; }
+	/* From here every end is exit(), not a return: what main() holds then
+	 * goes with the process, where a return from main() is a leak of it to
+	 * clang's analyser (the win64-clang analyzer tree on a Windows host,
+	 * which builds this tool itself). */
 	unsigned char *blob = xmalloc((size_t)blob_len);
 	if (fread(blob, 1, (size_t)blob_len, f) != (size_t)blob_len) {
 		fprintf(stderr, "cannot read %s\n", path);
-		return 2;
+		exit(2);
 	}
 	fclose(f);
 
 	/* From the file the .S stub will incbin; nothing links the stub here. */
 	snprintf(path, sizeof path, "%s/font_cells.bin", dir);
 	FILE *cf = fopen(path, "rb");
-	if (!cf) { fprintf(stderr, "cannot open %s\n", path); return 2; }
+	if (!cf) { fprintf(stderr, "cannot open %s\n", path); exit(2); }
 	fseek(cf, 0, SEEK_END); long clen = ftell(cf); fseek(cf, 0, SEEK_SET);
 	/* A -1 from ftell would otherwise die in xmalloc as "out of memory". */
-	if (clen <= 0) { fprintf(stderr, "%s is empty\n", path); return 2; }
+	if (clen <= 0) { fprintf(stderr, "%s is empty\n", path); exit(2); }
 	unsigned char *cbuf = xmalloc((size_t)clen);
 	if (fread(cbuf, 1, (size_t)clen, cf) != (size_t)clen) {
 		fprintf(stderr, "cannot read %s\n", path);
-		return 2;
+		exit(2);
 	}
 	fclose(cf);
 	if (clen != (long)FONT_CELLS_LEN) {
 		fprintf(stderr, "FAIL: font_cells.bin is %ld bytes, the header says "
 						"%u\n", clen, FONT_CELLS_LEN);
-		return 1;
+		exit(1);
 	}
 	GlyphCell *cell_table = xcalloc(FONT_CELLS_RAW);
 	if (!font_decode(cbuf, FONT_CELLS_LEN,
 					 (unsigned char *)cell_table, FONT_CELLS_RAW)) {
 		fprintf(stderr, "FAIL: the cell table does not decode to %u bytes\n",
 				FONT_CELLS_RAW);
-		return 1;
+		exit(1);
 	}
 	printf("ok   the cell table is %ld bytes, decoding to %u (%.0f%%)\n",
 		   clen, FONT_CELLS_RAW, 100.0 * clen / FONT_CELLS_RAW);
@@ -177,7 +181,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "FAIL: the atlas for scale %d starts at %ld, "
 							"the one before ends at %ld\n", FONT_SCALE[si],
 					(long)FONT_ATLAS_OFF[si], want);
-			return 1;
+			exit(1);
 		}
 		want += FONT_ATLAS_LEN[si];
 		raw  += (long)FONT_ATLAS_W[si] * FONT_ATLAS_H[si];
@@ -185,7 +189,7 @@ int main(int argc, char **argv)
 	if (want != blob_len) {
 		fprintf(stderr, "FAIL: blob is %ld bytes, header accounts for %ld\n",
 				blob_len, want);
-		return 1;
+		exit(1);
 	}
 
 	unsigned char **atlases = xmalloc(FONT_SCALE_COUNT * sizeof *atlases);
@@ -197,7 +201,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "FAIL: the atlas for scale %d does not decode to "
 							"%ux%u\n", FONT_SCALE[si], FONT_ATLAS_W[si],
 					FONT_ATLAS_H[si]);
-			return 1;
+			exit(1);
 		}
 	}
 	printf("ok   blob is %ld bytes, %d atlases decoding to %ld (%.0f%%)\n",
@@ -205,10 +209,10 @@ int main(int argc, char **argv)
 
 	FT_Library ft;
 	FT_Face faces[FONT_FACE_COUNT], face;
-	if (FT_Init_FreeType(&ft)) return 2;
+	if (FT_Init_FreeType(&ft)) exit(2);
 	for (int i = 0; i < FONT_FACE_COUNT; i++)
 		if (font_raster_face(ft, argv[1 + i], &faces[i])) {
-			fprintf(stderr, "cannot open %s\n", argv[1 + i]); return 2;
+			fprintf(stderr, "cannot open %s\n", argv[1 + i]); exit(2);
 		}
 	/* Face 0 carries the code point index and the layout metrics. */
 	face = faces[0];
@@ -216,7 +220,7 @@ int main(int argc, char **argv)
 	if (lcd && lcd != FT_Err_Unimplemented_Feature) {
 		fprintf(stderr, "FreeType's LCD filter cannot be set: %d\n",
 				(int)lcd);
-		return 2;
+		exit(2);
 	}
 	/* The filter's skirt, where the library has one: harmony rendering
 	 * (Unimplemented_Feature above) adds none, and giving back a pixel
@@ -467,7 +471,7 @@ int main(int argc, char **argv)
 				fprintf(stderr, "FAIL: cannot size face %d to %g px for size "
 								"%d at scale %d\n", FONT_SIZE_FACE[sz], ppem,
 						sz, FONT_SCALE[si]);
-				return 1;
+				exit(1);
 			}
 
 			/* The pen step text_draw() uses for a monospaced size: the
@@ -739,5 +743,5 @@ int main(int argc, char **argv)
 			   overflow - overflow_ascii, fitted, worst_over, worst);
 
 	printf("\n%s\n", fails ? "FAILURES ABOVE" : "all checks passed");
-	return fails ? 1 : 0;
+	exit(fails ? 1 : 0);
 }
