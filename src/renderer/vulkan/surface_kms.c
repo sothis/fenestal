@@ -532,6 +532,17 @@ static bool fit_wants_copy(const App *a)
 	return p && kms_sel_fit_copy(p, kms_sel_to_show(p));
 }
 
+/* A second window on the card holds every window to the copy path
+ * (BackendHostState::force_copy): vsync switched on then finds no display
+ * to take back, and asking costs a surface made again and the device
+ * rebuilt under both windows -- 67 to 83 ms in the window switched and
+ * 267 in the other on black, to land where it was. */
+static bool copy_held(const App *a)
+{
+	const struct BackendState *p = a->backend_state;
+	return p && fnl_atomic_load_bool(&p->host->force_copy);
+}
+
 /* Built into a local and assigned only on success: recover_from_loss()
  * comes back through here, and the display it acquired the first time is
  * still acquired. */
@@ -578,8 +589,10 @@ static FnlResult create_surface(App *a)
 	const bool fit   = fit_wants_copy(a);
 	/* Vsync asked for again, or a mode shown that no longer wants the copy
 	 * path, and the copy path was taken for nothing else: the display is
-	 * asked for below as at the first surface. */
-	if ((VK(a)->copy_for_vsync || VK(a)->copy_for_fit) && vsync && !fit) {
+	 * asked for below as at the first surface. Not while a second window
+	 * holds every window to the copy path (copy_held()). */
+	if ((VK(a)->copy_for_vsync || VK(a)->copy_for_fit) && vsync && !fit &&
+		!copy_held(a)) {
 		fnl_log(FNL_LOG_INFO, "KMS: %s, so the frames go by the display "
 				"path again onto %s",
 				VK(a)->copy_for_vsync ? "vsync is on"
@@ -1039,7 +1052,7 @@ static bool path_stale(const App *a, bool vsync)
 {
 	const bool fit = fit_wants_copy(a);
 	if (VK(a)->copy_for_vsync || VK(a)->copy_for_fit)
-		return vsync && !fit;
+		return vsync && !fit && !copy_held(a);
 	return (!vsync || fit) && VK(a)->vk_display != VK_NULL_HANDLE &&
 		   !VK(a)->present_copy;
 }

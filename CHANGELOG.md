@@ -64,6 +64,9 @@ promised: from 1.0, only additions within a major release.
   and the longest gap between two.
 - **Two KMS windows whose modes change together set them in one commit**,
   where each set held the other output's flips behind it, a hitch on both.
+- **A KMS window beside another no longer hitches the first time vsync is
+  switched on**: it asked for the display it could not have, and the device
+  was rebuilt under both windows for nothing -- 267 ms in the other.
 - **The MCP port's `window` sets the frame-rate cap** (`fps_cap`, in hertz,
   0 for none) and `state` reports it and the rates offered.
 - **640x480 at 60 Hz is set at a computer's timing on an HDMI monitor that

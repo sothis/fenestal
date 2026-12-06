@@ -11686,9 +11686,18 @@ either way. A change of vsync while the window is open is a change of path
 (`recreate_swapchain()`), the display let go or taken back. Only a copy path
 taken for vsync alone goes back to the display (`copy_for_vsync`): one taken
 because no device takes the display, for a second window or for HDR stays
-where it is. The move drains the backend's last flip before the display is
-lent the node (`present_window_renew()`, as at a move between GPUs). The
-descriptor Mesa is lent shares the open file's event queue, so a completion
+where it is. So does one taken for vsync while a second window holds every
+window to the copy path (`copy_held()`): asked anyway, the first vsync on
+in each window of two made its surface again and rebuilt the device under
+both windows, only to find no display to take -- one step of 67 to 83 ms in
+the window switched and 267 ms in the other, on black (2026-12-06), where
+every later switch between vsync off at 360, vsync on and no cap showed one
+refresh at a time. With `copy_held()`, the same 36 switches in each window
+showed no device rebuilt and no step over 33.4 ms, one refresh missed -- 6
+times in the 1.5 s after a switch and 4 in the quiet 1.5 s after that. The
+move drains the backend's last flip before the display is lent the node
+(`present_window_renew()`, as at a move between GPUs). The descriptor Mesa
+is lent shares the open file's event queue, so a completion
 still owed would be read by the driver's thread and handed to its handler
 as an image of its own: RADV segfaulted there in `drmHandleEvent` at the
 first move back, until the drain. Each move pays a mode set, amdgpu's 49 ms
