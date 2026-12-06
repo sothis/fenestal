@@ -68,11 +68,20 @@ struct KmsAtomic {
 	int      fd;
 	AtCrtc   crtcs[AT_MAX_CRTCS];
 	int      count;
-	/* One commit at a time: two windows' render threads share the card, and
-	 * a mode set on one output colliding with a flip on another is EBUSY on
-	 * both (the kernel's modeset locks). The table above is read only after
-	 * enable(), so this guards the commits alone. */
-	FnlMutex lock;
+	/* A mode set alone: two windows' render threads share the card, and a
+	 * mode set on one output colliding with a flip on another is EBUSY on
+	 * both (the kernel's modeset locks), so a commit that may set a mode
+	 * takes this exclusively and every other one -- a flip, a cursor's
+	 * commit -- shares it. The kernel serialises those itself, by the
+	 * locks of the CRTCs and planes each names, and one held exclusively
+	 * here stalled every window for the one: the display path's cursor
+	 * commit is synchronous, and its wait for its CRTC's vblank held
+	 * another window's flip on another CRTC up to a refresh, a frame
+	 * dropped there at every move of the pointer. The table above is read
+	 * only after enable(), so this guards the commits alone. A
+	 * pthread_rwlock_t, since KMS is POSIX's alone and FnlMutex has no
+	 * shared hold. */
+	pthread_rwlock_t lock;
 };
 
 static int at_ioctl(int fd, unsigned long req, void *arg)
@@ -314,7 +323,10 @@ struct KmsAtomic *kms_atomic_enable(int fd)
 	if (!at)
 		return NULL;
 	at->fd = fd;
-	fnl_mutex_init(&at->lock);
+	if (pthread_rwlock_init(&at->lock, NULL) != 0) {
+		free(at);
+		return NULL;
+	}
 	int types[AT_MAX_PLANES];
 	for (int i = 0; i < nplane; i++)
 		types[i] = at_plane_type(fd, planes[i]);
@@ -324,7 +336,7 @@ struct KmsAtomic *kms_atomic_enable(int fd)
 			at->crtcs[at->count++] = c;
 	}
 	if (!at->count) {
-		fnl_mutex_destroy(&at->lock);
+		(void)pthread_rwlock_destroy(&at->lock);
 		free(at);
 		return NULL;
 	}
@@ -335,7 +347,7 @@ void kms_atomic_disable(struct KmsAtomic *at)
 {
 	if (!at)
 		return;
-	fnl_mutex_destroy(&at->lock);
+	(void)pthread_rwlock_destroy(&at->lock);
 	free(at);
 }
 
@@ -348,7 +360,8 @@ static AtCrtc *at_crtc(struct KmsAtomic *at, uint32_t crtc)
 }
 
 /* One commit, `nobj` objects each with its properties, values in the same
- * order across the two arrays. */
+ * order across the two arrays; one that may set a mode alone, the rest
+ * together (KmsAtomic::lock). */
 static bool at_commit(struct KmsAtomic *at, uint32_t flags, uint64_t stamp,
 					  const uint32_t *objs, const uint32_t *counts,
 					  const uint32_t *props, const uint64_t *values,
@@ -363,9 +376,23 @@ static bool at_commit(struct KmsAtomic *at, uint32_t flags, uint64_t stamp,
 		.prop_values_ptr = kms_ptr((void *)values),
 		.user_data       = stamp,
 	};
-	fnl_mutex_lock(&at->lock);
-	const bool ok = at_ioctl(at->fd, DRM_IOCTL_MODE_ATOMIC, &a) == 0;
-	fnl_mutex_unlock(&at->lock);
+	/* Each hold taken and given back in one branch, which FreeBSD's
+	 * annotated pthread.h needs of clang's -Wthread-safety. errno is the
+	 * ioctl's, which the callers read, whatever the unlock leaves. */
+	bool ok;
+	int  err;
+	if (flags & DRM_MODE_ATOMIC_ALLOW_MODESET) {
+		(void)pthread_rwlock_wrlock(&at->lock);
+		ok  = at_ioctl(at->fd, DRM_IOCTL_MODE_ATOMIC, &a) == 0;
+		err = errno;
+		(void)pthread_rwlock_unlock(&at->lock);
+	} else {
+		(void)pthread_rwlock_rdlock(&at->lock);
+		ok  = at_ioctl(at->fd, DRM_IOCTL_MODE_ATOMIC, &a) == 0;
+		err = errno;
+		(void)pthread_rwlock_unlock(&at->lock);
+	}
+	errno = err;
 	return ok;
 }
 
@@ -471,12 +498,12 @@ bool kms_atomic_flip(struct KmsAtomic *at, uint32_t crtc, uint32_t fb,
 	const uint32_t counts[1] = { 2 };
 	const uint32_t props[2]  = { c->p_crtc_id, c->p_fb_id };
 	const uint64_t vals[2]   = { crtc, fb };
-	/* Every flip is non-blocking. A blocking commit holds at->lock until the
-	 * plane is programmed -- up to a refresh under vsync -- and every other
-	 * commit of the card, the cursor's on the pump thread included, waits on
-	 * that lock behind it. The caller waits for the completion event itself
-	 * (flip_wait()), and a flip still pending on the CRTC is EBUSY, which the
-	 * caller takes as a frame dropped. */
+	/* Every flip is non-blocking. A blocking one holds its CRTC in the
+	 * kernel until the plane is programmed -- up to a refresh under vsync --
+	 * with the cursor's commits on that CRTC waiting behind it, and holds
+	 * at->lock that long against a mode set on any. The caller waits for the
+	 * completion event itself (flip_wait()), and a flip still pending on the
+	 * CRTC is EBUSY, which the caller takes as a frame dropped. */
 	const uint32_t flags = DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK;
 	return at_commit(at, flags, stamp, objs, counts, props, vals, 1);
 }
@@ -575,7 +602,7 @@ bool kms_atomic_cursor_set(struct KmsAtomic *at, uint32_t crtc, uint32_t fb,
 	};
 	/* A cursor move is not vsync-locked: on the copy path it must not wait the
 	 * vblank, or a motion on the pump thread blocks behind the render thread's
-	 * commit (at_commit's lock) for up to a frame, which is the lag the cursor
+	 * flip pending on the CRTC for up to a frame, which is the lag the cursor
 	 * had; NONBLOCK returns once the kernel has taken the commit, as an async
 	 * flip does. On the display path it is instead made synchronous (`wait`),
 	 * so no commit of ours is left pending on the CRTC for Mesa's page flip

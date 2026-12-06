@@ -10981,9 +10981,25 @@ mover's CPU, vsync off then on: 6.0% and 8.1% of a core a move a report,
 3.5% and 4.7% with the gap, the pump 0.9 to 1.4% either way. At 4 kHz,
 vsync on: 29.3% a move a report, 4,000 ioctls a second, against 4.7% and
 484. On the Pi 4 at 1 kHz: 9.4% with vsync off and on, against 6.0% and
-5.8%, the pump 5.3 and 5.0. A pointer's motion-to-photon time is mostly the wait for the next
-refresh, half of one on average (8.3 ms at 60 Hz); the gap adds a
-millisecond to it and takes the cost off the mouse's rate.
+5.8%, the pump 5.3 and 5.0. A pointer's motion-to-photon time is mostly
+the wait for the next refresh, half of one on average (8.3 ms at 60 Hz);
+the gap adds a millisecond to it and takes the cost off the mouse's rate.
+
+**A cursor's commit and another window's flip.** The card's atomic commits
+go through one lock (`KmsAtomic::lock`), since a mode set on one output
+colliding with a flip on another was EBUSY on both. It let one commit
+through at a time, and the display path's cursor commit is synchronous (a
+commit of ours left pending is Mesa's flip refused,
+`kms_atomic_cursor_set()`): the mover's commit waits for its CRTC's vblank,
+and held the lock that long, so a second window on another output, on the
+copy path, had its flip wait up to a refresh behind every move of the
+pointer over the first, and drop that frame. Flips and cursor commits now
+share the lock, and only a commit that may set a mode
+(`DRM_MODE_ATOMIC_ALLOW_MODESET`) takes it alone: the kernel serialises the
+commits that name one CRTC or plane by its own locks, and a cursor commit's
+wait holds its own CRTC's alone. A mode set still waits for a cursor commit
+in flight, a refresh at most. Read from the code, not measured: no round
+here opens two windows on two outputs with the pointer moving over one.
 
 **No framebuffer is removed while a plane shows it, and the console is
 given back at close.** The kernel removes a framebuffer that is shown by
