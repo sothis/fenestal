@@ -176,28 +176,29 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   release tree's bake when it is there and fresh (`FNL_FONT_DIR`), else
   the shared one, and bake their own when neither is.
 - **mingw-w64 is two targets, one for each compiler.** `win64-gcc` is
-  mingw-w64's gcc (`find_mingw_gcc()` in `build.sh`; Arch's
-  `mingw-w64-gcc` here), which has **no sanitizer runtimes**: it takes
-  `release`, `analyzer` (gcc's `-fanalyzer`, without its file-descriptor
-  checks, whose POSIX model reads every Winsock socket as leaked) and `gc`.
-  `win64-clang` is llvm-mingw's clang (`find_llvm_mingw()`), CI's and the
-  release archive's: it takes `release`, `asan` (AddressSanitizer and
-  UBSan, whose runtimes llvm-mingw ships as DLLs beside the program),
-  `analyzer` -- the Clang Static Analyzer, run over each file before its
-  compile by `tools/analyze-cc.sh` as the compiler launcher, in a Debug
-  tree so `FNL_ASSERT`'s invariants hold it -- and `gc`. Neither has
-  `tsan` (LLVM has no ThreadSanitizer for Windows) or `clang`. Both `gc`
-  trees carry UBSan in trap mode, which needs no runtime: the one runtime
-  check `win32.c` runs under. `build.sh` always passes the chosen
-  compiler's `FNL_MINGW_PREFIX`, so one named in the environment for the
-  other target cannot leak in. **Both must target the Universal CRT** —
-  MSYS2's UCRT64, Arch's `mingw-w64-gcc` or llvm-mingw's UCRT release;
-  Ubuntu's is msvcrt's and is refused, as is a configure that names one.
-  `tools/check-crt.cmake` then proves the built image imports the UCRT and not
-  `msvcrt.dll`. llvm-mingw links with lld, whose MinGW driver has no relocatable
-  link, so the archive's one object needs binutils' PE `ld` and `objcopy` beside
-  it (`FNL_MINGW_LD`, `FNL_MINGW_OBJCOPY`, found by `build.sh`), and that
-  tree has no LTO: binutils' ld cannot run it.
+  mingw-w64's gcc (`find_mingw_gcc()` in `build.sh`; Arch's `mingw-w64-gcc`
+  here; on Ubuntu, which has none, Debian's unpacked into `/opt` or
+  `~/.local/opt` as `mingw-w64-ucrt-gcc`, as CI does by
+  `.github/mingw-ucrt-gcc.sh`), which has **no sanitizer runtimes**: it takes
+  `release`, `analyzer` (gcc's `-fanalyzer`, without its file-descriptor checks,
+  whose POSIX model reads every Winsock socket as leaked) and `gc`.
+  `win64-clang` is llvm-mingw's clang (`find_llvm_mingw()`): it takes `release`,
+  `asan` (AddressSanitizer and UBSan, whose runtimes llvm-mingw ships as DLLs
+  beside the program), `analyzer` -- the Clang Static Analyzer, run over each
+  file before its compile by `tools/analyze-cc.sh` as the compiler launcher, in
+  a Debug tree so `FNL_ASSERT`'s invariants hold it -- and `gc`. Neither has
+  `tsan` (LLVM has no ThreadSanitizer for Windows) or `clang`. Both `gc` trees
+  carry UBSan in trap mode, which needs no runtime: the one runtime check
+  `win32.c` runs under. `build.sh` always passes the chosen compiler's
+  `FNL_MINGW_PREFIX`, so one named in the environment for the other target
+  cannot leak in. **Both must target the Universal CRT** — MSYS2's UCRT64,
+  Arch's `mingw-w64-gcc` or llvm-mingw's UCRT release; Ubuntu's is msvcrt's and
+  is refused, as is a configure that names one. `tools/check-crt.cmake` then
+  proves the built image imports the UCRT and not `msvcrt.dll`. llvm-mingw links
+  with lld, whose MinGW driver has no relocatable link, so the archive's one
+  object needs binutils' PE `ld` and `objcopy` beside it (`FNL_MINGW_LD`,
+  `FNL_MINGW_OBJCOPY`, found by `build.sh`), and that tree has no LTO: binutils'
+  ld cannot run it.
 - **`win64-msvc` is the same system built by MSVC's own toolchain** -- by
   cl.exe natively on Windows with Ninja and the Visual Studio environment
   set, and from Linux by **clang-cl**, `lld-link`, `llvm-lib`, `llvm-rc`

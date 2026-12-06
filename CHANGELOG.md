@@ -12,9 +12,12 @@ promised: from 1.0, only additions within a major release.
   each under `build/<target>/`. `win64-clang` adds an AddressSanitizer
   tree and the Clang Static Analyzer's, failing on any finding, beside
   `win64-gcc`'s `-fanalyzer`. `./build.sh win64` is refused with the two
-  names. **The Windows release archive is
-  `fenestal-win64-clang-<tag>.zip`**, where it was
-  `fenestal-win64-<tag>.zip`; the build in it is llvm-mingw's, as before.
+  names. **A release has a Windows archive for each:**
+  `fenestal-win64-clang-<tag>.zip`, llvm-mingw's, which was
+  `fenestal-win64-<tag>.zip`, and `fenestal-win64-gcc-<tag>.zip`, new,
+  beside `fenestal-win64-msvc-<tag>.zip`. CI builds both, the gcc one with
+  Debian's UCRT gcc, which Ubuntu does not ship
+  (`.github/mingw-ucrt-gcc.sh`).
 - **Fixes the Clang Static Analyzer found.** Freeing the overlay's images
   at teardown no longer depends on `fnl_image_destroy()` taking each off
   the list: one that returned early would have spun there. A frame
