@@ -61,8 +61,12 @@ if(NOT FNL_MSVC_ROOT)
             "builds it")
     endif()
 endif()
-# The test project try_compile makes re-runs this file and does not
-# inherit the caller's cache, so the root is carried to it by name.
+# CMake's probe projects read this file again with none of the cache: the
+# small ones are handed the root (CMAKE_TRY_COMPILE_PLATFORM_VARIABLES), and
+# a whole one -- the LTO check's -- takes it from the environment. What is
+# set there below does not reach that one, so build.sh exports it before the
+# configure; this file's own search above is for a configure run by hand.
+set(ENV{FNL_MSVC_ROOT} ${FNL_MSVC_ROOT})
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES FNL_MSVC_ROOT)
 if(NOT EXISTS ${FNL_MSVC_ROOT}/crt/include/vcruntime.h OR
    NOT EXISTS ${FNL_MSVC_ROOT}/sdk/include/um/windows.h)

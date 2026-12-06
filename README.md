@@ -78,7 +78,7 @@ MSVC), and:
 | `dxc` | Direct3D 12 only: Microsoft's shader compiler, fetched once by `tools/dxc.c` (the Linux release; a Windows build names its own by `FNL_DXC`); run at build time |
 | `freetype2` | build-time only: bakes the glyph atlases; not linked |
 | pthreads | the render thread |
-| a UCRT mingw-w64 (`FNL_MINGW_PREFIX`) | Windows cross only: MSYS2's UCRT64 or llvm-mingw's UCRT release; Ubuntu's mingw is msvcrt's and is refused |
+| a UCRT mingw-w64 (`FNL_MINGW_PREFIX`) | Windows cross only: `win64-gcc` takes a UCRT gcc (MSYS2's UCRT64, Arch's `mingw-w64-gcc`, or Debian's unpacked into `/opt` or `~/.local/opt` as `mingw-w64-ucrt-gcc`), `win64-clang` llvm-mingw's UCRT release; Ubuntu's mingw is msvcrt's and is refused |
 | binutils' PE `ld` and `objcopy` | the clang UCRT tree only: llvm-mingw links with lld, which has no relocatable link; Linux's `binutils-mingw-w64`, or MSYS2's `binutils` |
 | MSVC 19.38+ (Visual Studio 2022 17.8) | the MSVC tree on Windows, with the Windows SDK (10.0.20348 or newer) and Ninja (`./build.sh win64-msvc`): `cl.exe` natively, or `clang-cl`, `lld` and LLVM's `llvm-lib`, `llvm-rc` and `llvm-mt` from Linux |
 | the MSVC CRT and the Windows SDK | the MSVC tree on Linux: fetched once by `tools/msvc_sdk.c` (through xwin, pinned), and the debug CRT is not in it |

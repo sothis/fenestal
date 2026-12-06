@@ -109,6 +109,13 @@ or force one file by deleting its object under that tree's `CMakeFiles/` and
 building the target again. To confirm the flag reached a target you doubt, read
 it back out of that target's own `flags.make` under the same `CMakeFiles/`.
 
+**A finding stops the build.** Every analyser tree is `-Werror` (`FNL_WERROR`
+for gcc's, `-analyzer-werror` in `analyze-cc.sh` for clang's), so the build
+ends at the first translation unit with one. To report all of them, keep it
+going: `./build.sh <target> analyzer -DFNL_WERROR=OFF` for gcc's, or
+`cmake --build build/<target>/analyzer -- -k` (make's keep-going) after the
+first stop for either.
+
 The sanitizer and analyser builds keep `mkfont` and `verifyfont` out of the
 instrumentation (`-fno-sanitize=all` per target). They run *during* the build,
 so instrumenting them slows the bake for no benefit and fails the build on the

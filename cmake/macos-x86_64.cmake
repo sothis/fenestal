@@ -43,7 +43,8 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0)
 # CMake's probe projects read this file again with none of the cache: the
 # small ones are handed the SDK (CMAKE_TRY_COMPILE_PLATFORM_VARIABLES,
 # below), and a whole one -- the LTO check's -- takes it from the
-# environment, which every cmake this one starts inherits.
+# environment, which build.sh exports before the configure: what is set
+# there below did not reach that project for the FreeBSD and MSVC trees.
 if(NOT FNL_MACOS_SDK AND DEFINED ENV{FNL_MACOS_SDK})
     set(FNL_MACOS_SDK $ENV{FNL_MACOS_SDK})
 endif()

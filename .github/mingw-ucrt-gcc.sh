@@ -8,6 +8,11 @@
 #
 #   .github/mingw-ucrt-gcc.sh [<directory>]   (/opt/mingw-w64-ucrt-gcc)
 #
+# FNL_DEB_CACHE names a directory the packages are kept in between runs
+# (CI's cache): one there that matches its pin is taken, and what is
+# downloaded is put there, so snapshot.debian.org is asked only when the
+# pins change.
+#
 # Ubuntu has the UCRT's headers and binutils (mingw-w64-ucrt64-dev,
 # binutils-mingw-w64-x86-64-ucrt, which the job installs) and no UCRT gcc.
 # Debian's gcc-mingw-w64-ucrt64 is one, and is not installed: it replaces
@@ -25,8 +30,18 @@ T=x86_64-w64-mingw32ucrt
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+cache=${FNL_DEB_CACHE:-}
 while read -r f sha; do
-    curl -fsSL --retry 3 --max-time 600 -o "$work/$f" "$POOL/$f"
+    if [ -n "$cache" ] && [ -f "$cache/$f" ] &&
+       echo "$sha  $cache/$f" | sha256sum -c --status -; then
+        cp "$cache/$f" "$work/$f"
+    else
+        curl -fsSL --retry 3 --max-time 600 -o "$work/$f" "$POOL/$f"
+        if [ -n "$cache" ]; then
+            mkdir -p "$cache"
+            cp "$work/$f" "$cache/$f"
+        fi
+    fi
     echo "$sha  $work/$f" | sha256sum -c -
 done <<EOF
 gcc-mingw-w64-ucrt64_16.2.0-1+29_amd64.deb 314b42ebd36a43d5688db359d6900327afbf2697149379f4ca07e854bb846c10

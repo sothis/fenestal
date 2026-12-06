@@ -84,8 +84,9 @@ if(MINGW AND NOT MSVC)
     if(NOT FNL_MINGW_UCRT)
         message(FATAL_ERROR
             "this mingw-w64 compiler targets msvcrt, and the tree links "
-            "the Universal CRT: use MSYS2's UCRT64, llvm-mingw's UCRT "
-            "release, or FNL_MINGW_PREFIX")
+            "the Universal CRT: use a UCRT gcc (MSYS2's UCRT64, Arch's "
+            "mingw-w64-gcc) for win64-gcc, llvm-mingw's UCRT release for "
+            "win64-clang, or FNL_MINGW_PREFIX")
     endif()
 endif()
 
@@ -921,8 +922,9 @@ else()
                                  -Wstringop-overflow=4 -Walloca)
     endif()
 endif()
-# Every tree gcc or clang builds here has this ON (build.sh), which is what
-# makes the rule a check: a warning there fails the build. Off by default,
+# Every tree gcc builds here, llvm-mingw's and the clang trees have this ON
+# (build.sh), which is what makes the rule a check: a warning there fails the
+# build. The FreeBSD, macOS and clang-cl trees have it OFF. Off by default,
 # because a consumer's newer compiler must not fail on a warning nobody here
 # has seen.
 option(FNL_WERROR "Treat warnings as errors" OFF)

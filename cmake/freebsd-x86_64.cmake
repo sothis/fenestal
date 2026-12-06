@@ -55,6 +55,13 @@ if(NOT FNL_FREEBSD_SYSROOT)
             "freebsd_sysroot --path); ./build.sh linux builds it")
     endif()
 endif()
+# CMake's probe projects read this file again with none of the cache: the
+# small ones are handed the sysroot (CMAKE_TRY_COMPILE_PLATFORM_VARIABLES),
+# and a whole one -- the LTO check's -- takes it from the environment. What
+# is set there below does not reach that one (a gc tree whose only tool was
+# build/linux/clang's failed so), so build.sh exports it before the
+# configure; this file's own search above is for a configure run by hand.
+set(ENV{FNL_FREEBSD_SYSROOT} ${FNL_FREEBSD_SYSROOT})
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES FNL_FREEBSD_SYSROOT)
 if(NOT EXISTS ${FNL_FREEBSD_SYSROOT}/usr/include/sys/event.h)
     message(FATAL_ERROR "${FNL_FREEBSD_SYSROOT} is not a FreeBSD sysroot: "

@@ -6,8 +6,9 @@
 # trees, the checker trees too, and -- once they have passed -- a job that
 # attaches what the build made to a GitHub Release. The weekly run, and one
 # asked for by hand, builds the checker trees as well -- clang, asan, tsan
-# and analyzer for Linux, asan and tsan for ARM Linux, analyzer and gc for
-# mingw, and gc for the MSVC tree, FreeBSD and the Mac; a push to a branch
+# and analyzer for Linux, asan and tsan for ARM Linux, asan, analyzer and gc
+# for win64-clang, analyzer and gc for win64-gcc, and gc for the MSVC tree,
+# FreeBSD and the Mac; a push to a branch
 # builds the release trees alone. They are compiled and never run. The
 # run's artifacts are the commented source zip
 # and an archive of what each target made (.github/stage.sh). A build that
@@ -623,9 +624,19 @@ jobs:
             # Ubuntu's mingw-w64 gcc is built for msvcrt, and the tree links
             # the Universal CRT: Debian's UCRT gcc, unpacked beside Ubuntu's
             # UCRT headers and binutils (the script says why it is not
-            # installed). build.sh finds it in /opt/mingw-w64-ucrt-gcc.
+            # installed). build.sh finds it in /opt/mingw-w64-ucrt-gcc. Its
+            # packages are cached by the script's pins: snapshot.debian.org
+            # throttles, and a job that cannot reach it holds up a release.
+            - name: The UCRT mingw-w64 gcc's packages
+              # v6.1.0
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              with:
+                  path: ~/.cache/fenestal-ucrt-gcc
+                  key: fenestal-ucrt-gcc-${{ hashFiles('.github/mingw-ucrt-gcc.sh') }}
             - name: Install the UCRT mingw-w64 gcc
-              run: .github/mingw-ucrt-gcc.sh
+              run: |
+                  FNL_DEB_CACHE=$HOME/.cache/fenestal-ucrt-gcc \
+                      .github/mingw-ucrt-gcc.sh
             - name: Take the fetched toolchains
               # v6.1.0
               uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -966,8 +977,16 @@ jobs:
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
             # And win64-gcc's compiler, as that job installs it.
+            - name: The UCRT mingw-w64 gcc's packages
+              # v6.1.0
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              with:
+                  path: ~/.cache/fenestal-ucrt-gcc
+                  key: fenestal-ucrt-gcc-${{ hashFiles('.github/mingw-ucrt-gcc.sh') }}
             - name: Install the UCRT mingw-w64 gcc
-              run: .github/mingw-ucrt-gcc.sh
+              run: |
+                  FNL_DEB_CACHE=$HOME/.cache/fenestal-ucrt-gcc \
+                      .github/mingw-ucrt-gcc.sh
             # What the fetch job downloaded, by the same pins, for the two
             # cross trees whose checkers are here.
             - name: Take the fetched toolchains

@@ -73,12 +73,13 @@ cd "$(dirname "$0")"
 # After the cd, so the sweep can re-enter this script however `$0` was spelt.
 SELF="$PWD/${0##*/}"
 
-# mingw-w64 has no sanitizer runtimes: -fsanitize=address, =undefined and
-# =thread all fail at the link with `cannot find -lasan` and the like. `gc`
-# and `analyzer` need no runtime and cross as they are. `clang` does not
-# cross: clang against mingw-w64 wants a sysroot of its own, and the rule it
-# checks -- warning-clean under clang -- is about the code, which the
-# native clang tree already compiles but for the Windows sources.
+# mingw-w64's gcc has no sanitizer runtimes: -fsanitize=address, =undefined
+# and =thread all fail at the link with `cannot find -lasan` and the like, so
+# win64-gcc takes release, analyzer and gc. llvm-mingw ships ASan and UBSan
+# (as DLLs) and no TSan, LLVM having none for Windows, so win64-clang takes
+# release, asan, analyzer and gc. Neither takes `clang`: win64-clang is
+# already clang, with -Werror, and the rule that variant checks --
+# warning-clean under clang -- is about the code.
 #
 # The macOS tree is clang's from the start and cross-compiled, and takes
 # release and gc: LLVM's sanitizer runtimes for Darwin are not part of the
@@ -254,7 +255,8 @@ find_mingw_gcc() {
         done
     done
     IFS=$old_ifs
-    for d in /opt/mingw-w64-ucrt-gcc/bin "$HOME/.local/opt/mingw-w64-ucrt-gcc/bin"
+    for d in /opt/mingw-w64-ucrt-gcc/bin \
+             "${HOME:-/nonexistent}/.local/opt/mingw-w64-ucrt-gcc/bin"
     do
         for n in x86_64-w64-mingw32ucrt-gcc x86_64-w64-mingw32-gcc; do
             c=$d/$n
@@ -285,6 +287,16 @@ mingw_prefix_of() {
 say_mingw_prefix() {
     FNL_MINGW_PREFIX=$(mingw_prefix_of "$1")
     export FNL_MINGW_PREFIX
+    # One named as an argument goes to the configure after this one and wins
+    # there, so it is this target's compiler or nothing: the environment's
+    # may be the other target's and is passed over, an argument is asked for.
+    # By the file, not the spelling: MSYS2 and a Windows path name one alike.
+    if [ -n "${NAMED_MINGW_PREFIX:-}" ] &&
+       ! [ "${NAMED_MINGW_PREFIX}gcc" -ef "$1" ]; then
+        echo "build.sh: -DFNL_MINGW_PREFIX=$NAMED_MINGW_PREFIX is not a UCRT" \
+             "compiler $TARGET takes ($TARGET found $FNL_MINGW_PREFIX)" >&2
+        exit 1
+    fi
 }
 
 # Whether a Windows target's compiler is here, and for win64-clang what
@@ -352,7 +364,7 @@ win64_missing() {
     else
         echo "build.sh: win64-gcc needs a UCRT-targeted mingw-w64 gcc:" >&2
         echo "          MSYS2's UCRT64, Arch's mingw-w64-gcc, one in" >&2
-        echo "          ~/.local/opt/mingw-w64-ucrt-gcc/bin, or" >&2
+        echo "          /opt or ~/.local/opt as mingw-w64-ucrt-gcc/bin, or" >&2
         echo "          FNL_MINGW_PREFIX" >&2
     fi
     exit 1
@@ -918,7 +930,7 @@ case $TARGET in
     *)
         echo "build.sh: unknown target '$TARGET'" >&2
         echo "          linux | win64-gcc | win64-clang | win64-msvc |" \
-             "macos | freebsd | linux-arm64 | all | dist" >&2
+             "macos | freebsd | linux-arm64 | all | dist | bake" >&2
         exit 1 ;;
 esac
 
@@ -1108,9 +1120,17 @@ analyzer)
     # there: fnl_assert_fail() does not return, and each assertion is an
     # invariant the analyser then holds the code to.
     if [ "$TARGET" = win64-clang ]; then
+        AN_LAUNCH=$PWD/tools/analyze-cc.sh
+        # On Windows CMake and Ninja are native programs, which run no
+        # script by its MSYS path: the launcher is MSYS2's sh, given the
+        # script, both by their Windows names (a list, to CMake).
+        if host_windows && command -v cygpath >/dev/null 2>&1; then
+            AN_SH=$(cygpath -m "$(command -v sh)")
+            AN_LAUNCH="$AN_SH;$(cygpath -m "$AN_LAUNCH")"
+        fi
         set -- -DCMAKE_BUILD_TYPE=Debug -DFNL_NATIVE_ARCH=OFF -DFNL_HARDEN=OFF \
                "-DCMAKE_C_FLAGS=" \
-               "-DCMAKE_C_COMPILER_LAUNCHER=$PWD/tools/analyze-cc.sh" "$@"
+               "-DCMAKE_C_COMPILER_LAUNCHER=$AN_LAUNCH" "$@"
     else
     # And on Windows without the file descriptor checks: their model is
     # POSIX's socket(), an int that fails as -1 and goes by close(), where
@@ -1172,6 +1192,7 @@ for _a in "$@"; do
     case $_a in
     -DFNL_MINGW_PREFIX=*)
         FNL_MINGW_PREFIX=${_a#*=}
+        NAMED_MINGW_PREFIX=$FNL_MINGW_PREFIX
         export FNL_MINGW_PREFIX
         ;;
     esac
@@ -1293,13 +1314,6 @@ win64-msvc)
             DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
-        # And in the environment: a test project try_compile makes as a
-        # whole -- the LTO check's -- re-runs the toolchain file without
-        # the caller's -D or CMAKE_TRY_COMPILE_PLATFORM_VARIABLES, and the
-        # file's own search finds a tool only in a release tree or
-        # build/host, where the checkers job has neither.
-        FNL_MSVC_ROOT=$MSVC_SDK
-        export FNL_MSVC_ROOT
         set -- -DCMAKE_TOOLCHAIN_FILE=cmake/windows-msvc-x86_64.cmake \
                "-DFNL_MSVC_ROOT=$MSVC_SDK" -DFNL_RENDERER=all \
                "-DFNL_GENERATED_DIR=$HOST_GEN" "$@"
@@ -1341,6 +1355,12 @@ freebsd)
         # FreeBSD.
         ensure_bake
         HOST_GEN="$BAKE_GEN"
+        # And in the environment, as the MSVC tree's SDK root is: the LTO
+        # check's test project re-runs the toolchain file without the -D,
+        # and the file's own search finds a freebsd_sysroot tool only in a
+        # release tree or build/host, where the checkers job has neither.
+        FNL_FREEBSD_SYSROOT=$SYSROOT
+        export FNL_FREEBSD_SYSROOT
         set -- -DCMAKE_TOOLCHAIN_FILE=cmake/freebsd-x86_64.cmake \
                "-DFNL_FREEBSD_SYSROOT=$SYSROOT" \
                "-DCMAKE_OBJCOPY=$OBJCOPY" \
@@ -1355,6 +1375,9 @@ macos)
     ensure_bake
     HOST_GEN="$BAKE_GEN"
     SDK=$(fetchtool macos_sdk --path)
+    # In the environment too, for the LTO check's test project (freebsd).
+    FNL_MACOS_SDK=$SDK
+    export FNL_MACOS_SDK
     TOOLCHAIN=cmake/macos-x86_64.cmake
     if [ "${FNL_MACOS_SLICE:-x86_64}" = arm64 ]; then
         TOOLCHAIN=cmake/macos-arm64.cmake

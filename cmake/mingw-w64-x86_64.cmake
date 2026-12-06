@@ -78,8 +78,9 @@ else()
     if(NOT TOOLCHAIN_PREFIX)
         message(FATAL_ERROR
             "no UCRT-targeted mingw-w64 compiler: this tree links ucrtbase "
-            "and not msvcrt.dll. Use MSYS2's UCRT64, llvm-mingw's UCRT "
-            "release, or -DFNL_MINGW_PREFIX=<path><prefix>")
+            "and not msvcrt.dll. Use a UCRT gcc (MSYS2's UCRT64, Arch's "
+            "mingw-w64-gcc), llvm-mingw's UCRT release, or "
+            "-DFNL_MINGW_PREFIX=<path><prefix>")
     endif()
 endif()
 

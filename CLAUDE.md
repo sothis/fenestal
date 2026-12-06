@@ -220,8 +220,9 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   DESIGN *Building Windows with MSVC*, *Cross-compiling the MSVC tree*. CI
   builds the cross one on Linux, as here; no cl.exe is exercised there.
 - Counts: `linux` six variants, `linux-arm64` four where its compiler is,
-  `win64` four, `win64-msvc` two, `freebsd` four natively and two cross,
-  and the macOS tree two, each building both slices. `./build.sh all`
+  `win64-gcc` three, `win64-clang` four, `win64-msvc` two, `freebsd` four
+  natively and two cross, and the macOS tree two, each building both
+  slices. `./build.sh all`
   builds the ones its host has, but for `gc` beside `tsan`.
 - **The macOS tree is cross-compiled here**, by clang-21 and `ld64.lld`
   (`lld-21`) against Apple's SDK, which `tools/macos_sdk.c --fetch` copies once
@@ -279,8 +280,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   was chosen, so the checker trees' `Debug` still wins) and the compiler is
   **pinned to gcc** before `project()`. Both are deliberate; `CC=clang` wins,
   and the `clang` variant passes it.
-  `analyzer` chooses no build type, so it is the one checker tree that is
-  optimised.
+  `analyzer` chooses no build type where gcc runs it, so that one is the
+  checker tree that is optimised; `win64-clang`'s is Debug (above).
 - **A build that succeeds packs `build/fenestal.zip`** (`tools/mkdist.c`,
   run by `build.sh` and not by CMake, where the host has zlib's headers;
   a host without them packs nothing and says so), comments stripped, and
