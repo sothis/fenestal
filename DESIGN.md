@@ -216,8 +216,8 @@ command-line `-D` wins. The two are `linux-x86_64-v3` and `linux-x86_64-v4`,
 source for a user whose processor has them, release trees alone, each with
 its archive and its packages named by the level. They are built for that
 user and not for a figure: the table below found nothing a wider instruction
-set buys on this desktop, which has no AVX2, and neither level has been run
-yet: elitebook's Ryzen 5 PRO 8640HS has both (`TODO.md`). The build's own
+set buys on this desktop, which has no AVX2, and elitebook, whose processor
+has both, found nothing either (below). The build's own
 tools take no `-march`, so either tree builds on a machine that cannot run
 its programs, and its font is the baseline's bake. clang-cl takes `-march`
 and `-O3` behind `/clang:`, so the
@@ -245,6 +245,34 @@ in the direction of `x86-64-v2` and is the spread between two sweeps of one
 build. The frame is the GPU's and the window server's; the CPU the library
 spends is in waits, not arithmetic a wider instruction set would shorten.
 The hardened build is what both columns ran.
+
+**The two levels above the baseline run, and buy nothing that shows
+either.** Run 2026-12-06 at `bd9cee4`, release, on elitebook (Ryzen 5 PRO
+8640HS, Zen 4, AVX2 and AVX-512; RADV on its Radeon 760M, Mesa 26.3.1;
+KDE Plasma 6.8.3's Wayland session and its XWayland), each tree beside the
+baseline and named each backend, by hand and not through the harness. The
+levels are real: `libfenestal.so` has no VEX-encoded instruction at v2,
+some 7,450 on `ymm` registers at v3 and 4,920 on `zmm` at v4, so a run
+executes them. `fenestal-dev lifecycle` held its 14 checks in every tree
+and backend, `fenestal-dev open` ended cleanly, and the testbed ran 8 s
+with every frame presented and none lost:
+
+| | open, warm median | open, cold | testbed frames in 8 s | frame CPU |
+|---|---|---|---|---|
+| v2 Wayland | 24.6 ms | 34.6 ms | 2708 | 0.12 ms |
+| v3 Wayland | 23.9 ms | 32.0 ms | 2710 | 0.11 ms |
+| v4 Wayland | 23.5 ms | 31.6 ms | 2707 | 0.12 ms |
+| v2 X11 | 22.2 ms | 33.1 ms | 2707 | 0.13 ms |
+| v3 X11 | 22.4 ms | 30.5 ms | 2706 | 0.13 ms |
+| v4 X11 | 22.1 ms | 30.6 ms | 2707 | 0.10 ms |
+
+A frame's CPU is a tenth of a millisecond at every level, and the warm
+open and the frame count are within a few percent either way. The cold open
+was some 3 ms shorter at both levels on both backends, from one run each,
+and the baseline went first in each pair: a first open is mostly the
+driver's caches and the file system's, warmer for whatever runs second, so
+one run does not tell that from the level. What a sweep of rates would show
+is `TODO.md`'s.
 
 **A checker tree borrows its own target's release bake when it can.**
 `tools/mkfont`'s output is the same bytes in every native tree, so `build.sh`
