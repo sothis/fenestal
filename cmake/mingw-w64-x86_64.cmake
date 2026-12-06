@@ -95,10 +95,21 @@ set(CMAKE_AR           ${TOOLCHAIN_PREFIX}ar)
 set(CMAKE_RANLIB       ${TOOLCHAIN_PREFIX}ranlib)
 set(CMAKE_DLLTOOL      ${TOOLCHAIN_PREFIX}dlltool)
 
-# A self-contained toolchain (llvm-mingw's) knows its own sysroot; the
-# system-prefix one needs the root named. Naming Ubuntu's under a
-# self-contained compiler would mix msvcrt's libraries into the search.
-if(NOT FNL_MINGW_PREFIX AND _fnl_mingw_root)
+# A self-contained toolchain (llvm-mingw's, or a gcc unpacked under /opt)
+# knows its own sysroot; a distribution's, in /usr/bin -- named by
+# build.sh's prefix, which always comes, or found above -- needs the root
+# named, or the ONLY modes below search the host's own directories. Naming
+# Ubuntu's under a self-contained compiler would mix msvcrt's libraries into
+# the search, so a prefix anywhere else names none.
+if(NOT _fnl_mingw_root)
+    get_filename_component(_fnl_pfx_dir "${TOOLCHAIN_PREFIX}" DIRECTORY)
+    get_filename_component(_fnl_pfx_name "${TOOLCHAIN_PREFIX}" NAME)
+    if(_fnl_pfx_dir MATCHES "^/usr/s?bin$")
+        string(REGEX REPLACE "-$" "" _root_prefix "${_fnl_pfx_name}")
+        set(_fnl_mingw_root "/usr/${_root_prefix}")
+    endif()
+endif()
+if(_fnl_mingw_root AND EXISTS "${_fnl_mingw_root}")
     set(CMAKE_FIND_ROOT_PATH ${_fnl_mingw_root})
 endif()
 
