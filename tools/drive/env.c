@@ -861,6 +861,8 @@ void env_stop(Env *e)
 		kill_prog(&e->prog);
 		e->prog.pid = 0;
 	}
+	if (e->kind == EK_KMS_BARE && e->remote)
+		(void)bare_console_blink(e->machine, false);
 	/* The GPU back on the kernel driver it had before a KMS round named
 	 * another (bare_start()): the next round there, an Xorg or a weston one
 	 * that takes the driver as it finds it, is then on the boot entry's, as
@@ -1954,8 +1956,13 @@ static bool bare_start(Env *e, const char *variant)
 		up = bare_up(name);
 	else if (e->kind == EK_WAYLAND_BARE)
 		up = bare_weston(name);
-	else
+	else {
 		up = bare_down(name);
+		/* The console's blink off for the round, given back by
+		 * env_stop(): the program has no VT to quiet for itself. */
+		if (up && !bare_console_blink(name, true))
+			printf("  the console's cursor still blinks on %s\n", name);
+	}
 	if (!up) {
 		snprintf(e->skip, sizeof e->skip, "the %s server did not start",
 				 e->kind == EK_X11_BARE ? "X"

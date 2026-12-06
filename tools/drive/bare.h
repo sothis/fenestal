@@ -125,6 +125,14 @@ bool bare_driver_move(const char *name, const char *driver);
  * (`--down`). */
 bool bare_down(const char *name);
 
+/* The console's cursor blink off (`quiet`) or put back as it was, on a Linux
+ * machine: on amdgpu each blink is a commit of the card's that held a KMS
+ * round's flip a refresh. The program, started over ssh, has no VT of its
+ * own to put in graphics mode as the library does from the console (DESIGN
+ * *The console stops drawing*). Nothing on FreeBSD. False where the machine
+ * did not answer. */
+bool bare_console_blink(const char *name, bool quiet);
+
 /* ---- the probe tools' side (POSIX only) ---------------------------------- */
 
 /* The first machine FNL_DRIVE_BARE names, else the bare-hosts file's first

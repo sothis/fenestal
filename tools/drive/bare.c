@@ -168,6 +168,13 @@ bool bare_down(const char *name)
 	return false;
 }
 
+bool bare_console_blink(const char *name, bool quiet)
+{
+	(void)name;
+	(void)quiet;
+	return false;
+}
+
 bool bare_weston(const char *name)
 {
 	(void)name;
@@ -1647,8 +1654,48 @@ bool bare_down(const char *name)
 	o = (Str){ 0 };
 	ssh_capture(root, script, &o, &r);
 	str_free(&o);
+	/* And a blink a KMS round left off (bare_console_blink()), where its
+	 * harness did not live to put it back. */
+	(void)bare_console_blink(name, false);
 	printf("  the servers stopped and the VT given back\n");
 	return true;
+}
+
+#define BLINK_SAVED "blink-saved"
+
+bool bare_console_blink(const char *name, bool quiet)
+{
+	char dest[256];
+	bare_dest(name, dest, sizeof dest);
+	if (system_of(dest) == SYS_FREEBSD)
+		return true;
+	char there[600], root[520];
+	if (!there_of(dest, there, sizeof there))
+		return false;
+	root_of(dest, root, sizeof root);
+	char saved[700], q[800];
+	snprintf(saved, sizeof saved, "%s/%s", there, BLINK_SAVED);
+	shq(q, sizeof q, saved);
+	/* Saved once, so a second round's quiet does not save its own 0 over
+	 * what the machine had; given back only from what was saved. */
+	char script[1200];
+	if (quiet)
+		snprintf(script, sizeof script,
+				 "f=/sys/class/graphics/fbcon/cursor_blink; s=%s; "
+				 "[ -w $f ] || exit 0; [ -e $s ] || cat $f > $s; "
+				 "echo 0 > $f",
+				 q);
+	else
+		snprintf(script, sizeof script,
+				 "f=/sys/class/graphics/fbcon/cursor_blink; s=%s; "
+				 "v=$(cat $s 2>/dev/null); rm -f $s; "
+				 "case $v in 0|1) echo $v > $f ;; esac; true",
+				 q);
+	Str  o  = { 0 };
+	int  r  = -1;
+	const bool ok = ssh_capture(root, script, &o, &r) && r == 0;
+	str_free(&o);
+	return ok;
 }
 
 /* ---- weston ------------------------------------------------------------- */
