@@ -1293,6 +1293,13 @@ win64-msvc)
             DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
+        # And in the environment: a test project try_compile makes as a
+        # whole -- the LTO check's -- re-runs the toolchain file without
+        # the caller's -D or CMAKE_TRY_COMPILE_PLATFORM_VARIABLES, and the
+        # file's own search finds a tool only in a release tree or
+        # build/host, where the checkers job has neither.
+        FNL_MSVC_ROOT=$MSVC_SDK
+        export FNL_MSVC_ROOT
         set -- -DCMAKE_TOOLCHAIN_FILE=cmake/windows-msvc-x86_64.cmake \
                "-DFNL_MSVC_ROOT=$MSVC_SDK" -DFNL_RENDERER=all \
                "-DFNL_GENERATED_DIR=$HOST_GEN" "$@"
