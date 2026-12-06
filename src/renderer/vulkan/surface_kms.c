@@ -579,8 +579,9 @@ static FnlResult create_surface(App *a)
 	/* Vsync off: the display's driver offers FIFO alone (Mesa's
 	 * wsi_display_surface_get_present_modes()), which holds every frame to
 	 * the refresh whatever was asked, so the frames go by the copy path,
-	 * whose flips are the backend's and go out as they come -- at the rate
-	 * the caller's cap allows, as on a window server. A display held -- a
+	 * whose flips are the backend's: drawn at the rate the caller's cap
+	 * allows, as on a window server, the newest of them flipped at each
+	 * vblank (DESIGN *Vsync off holds the newest frame*). A display held -- a
 	 * move from the display path -- is let go with the descriptor it was
 	 * lent, and none is asked for where none is: whether a device would
 	 * take it, the frames are copied either way. */
@@ -588,7 +589,7 @@ static FnlResult create_surface(App *a)
 		if (VK(a)->vk_display != VK_NULL_HANDLE)
 			let_display_go(a);
 		fnl_log(FNL_LOG_INFO, "KMS: vsync is off, so the frames go by the "
-				"copy path onto %s and are flipped as they come",
+				"copy path onto %s, the newest flipped at each vblank",
 				kms_name(a->backend_state,
 						 kms_sel_to_show(a->backend_state)));
 		VK(a)->present_copy   = true;

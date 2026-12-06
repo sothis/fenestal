@@ -281,7 +281,7 @@ struct BackendHostState {
 	/* The page-flip bookkeeping's. One event queue on the node is read by
 	 * whichever window's render thread comes to it, so flip_complete() may
 	 * clear the flag a window's own thread is waiting on; this holds each
-	 * window's flip_pending, flip_async, flip_index and flip_token between
+	 * window's flip_pending, flip_index and flip_token between
 	 * the store and the use, and makes the give-up and the completion that
 	 * was late for it one decision. */
 	FnlMutex flip_lock;
@@ -532,17 +532,16 @@ struct BackendState {
 	 * the statement's property ids are the slot's cache. */
 	int          hdr_out;
 	bool         hdr_set;
-	/* The pending flip: whether one is in flight, whether it tears (no
-	 * vblank), the frame it carries, when it was submitted (the async wait
-	 * gives a completion that never comes up once it is older than a vsync
-	 * wait), and the token the flip was submitted with.
+	/* The pending flip: whether one is in flight, the frame it carries, when
+	 * it was submitted (a wait without vsync gives a completion that never
+	 * comes up once it is older than a vsync wait), and the token the flip
+	 * was submitted with.
 	 * All under BackendHostState::flip_lock: the event's user_data is the
 	 * token (scan_flip()), taken fresh from the host's counter at each
 	 * submit, so whichever thread reads the completion clears the right
 	 * window's flag -- and a completion given up on (flip_give_up()) names
 	 * a token no window holds any more, and is dropped, never taken for the
 	 * next flip's. */
-	bool         flip_async;
 	uint64_t     flip_index;
 	double       flip_at;
 	uint64_t     flip_token;
@@ -552,23 +551,11 @@ struct BackendState {
 	 * links it, kms_window_close() unlinks it before the state is freed). */
 	struct BackendState *flip_next;
 	App                 *flip_app;
-	/* The driver refused an asynchronous flip (EINVAL), or takes it and shows
-	 * it at the vblank all the same (flip_async_late): vblank flips until the
-	 * next mode set, which asks again. */
-	bool         flip_async_off;
-	/* Asynchronous flips in a row whose completion came later than a
-	 * tearing flip's does, under BackendHostState::flip_lock as
-	 * flip_complete() counts them. */
-	uint32_t     flip_async_late;
-	/* The atomic commit refused an asynchronous flip (EINVAL) and the legacy
-	 * ioctl is asked for it instead, which kernels before atomic async flips
-	 * take; until the next mode set, as flip_async_off. */
-	bool         flip_async_legacy;
-	/* [render] Without vsync where the flip waits for the vblank anyway
-	 * (flip_async_off), a frame done well before the vblank is held in the
-	 * back buffer rather than flipped, so that the one flipped is the newest
-	 * that makes the vblank (scan_hold()). `scan_held` is the buffer it is
-	 * in, -1 for none, of the pair `held_gen`, and `held_index` its frame.
+	/* [render] Without vsync, a frame done well before the vblank is held in
+	 * the back buffer rather than flipped, so that the one flipped is the
+	 * newest that makes the vblank (scan_hold()). `scan_held` is the buffer
+	 * it is in, -1 for none, of the pair `held_gen`, and `held_index` its
+	 * frame.
 	 * The loop's steps, each the last and the peak ([0] and [1], hold_fold()):
 	 * `hold_lead` from a show to the next frame's buffer, `hold_work` from
 	 * that to its show, and `hold_skip` from a frame's buffer not given --

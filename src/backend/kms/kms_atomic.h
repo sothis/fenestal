@@ -81,12 +81,11 @@ bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
 					unsigned how);
 
 /* `fb` onto the CRTC's active primary plane by a page flip, `stamp` the
- * event's user_data. `async` asks it to tear rather than wait the vblank; a
- * driver that refuses it answers EINVAL and the caller flips at the vblank
- * instead. The CRTC must already be lit (kms_atomic_set()); this moves the
- * plane alone. */
+ * event's user_data, at the vblank: nothing of this library tears (DESIGN
+ * *Vsync off holds the newest frame*). The CRTC must already be lit
+ * (kms_atomic_set()); this moves the plane alone. */
 bool kms_atomic_flip(struct KmsAtomic *at, uint32_t crtc, uint32_t fb,
-					 bool async, uint64_t stamp);
+					 uint64_t stamp);
 
 /* An output the window left, the copy path's: its CRTC switched off with its
  * mode cleared, its planes emptied and unbound, and every connector the

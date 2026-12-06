@@ -102,13 +102,6 @@ static const char *const CONNECTOR_NAMES[] = {
  * been seen to ask for beyond its bytes. */
 #define KMS_SCAN_SPARE 4096u
 
-/* An asynchronous flip completed this much after it was made waited for a
- * vblank, and this many in a row say the CRTC shows each so (scan_flip()):
- * a tearing flip completes as it is made, and a vblank flip made at random
- * comes this close to its vblank one time in thirty. */
-#define KMS_ASYNC_LATE_S 0.0005
-#define KMS_ASYNC_LATE_FLIPS 16u
-
 /* A frame the copy path did not flip -- an output refused, busy or gone --
  * waits about a refresh before the next: the flip is that path's only
  * throttle, and without it the renderer copies flat out for nothing. Short
@@ -3075,23 +3068,10 @@ static void flip_complete(App *a, const struct drm_event_vblank *v)
 		if (!q->flip_pending)
 			break; /* nobody's now */
 		q->flip_pending = false;
-		/* An asynchronous flip is shown as it is made, and its event
-		 * carries the stamp of the vblank before it (amdgpu's): a frame
-		 * shown before it was drawn, by that. The submit stands for it.
-		 * A vblank flip's stamp is the vblank's, which the hold counts
-		 * the next from (scan_next_vblank()). */
-		double shown = mono;
-		if (!q->flip_async)
-			q->flip_vblank = mono;
-		else if (q->flip_at > shown)
-			shown = q->flip_at;
-		/* One completed well after it was made waited for the vblank
-		 * after all (scan_flip()). */
-		if (q->flip_async)
-			q->flip_async_late = mono > q->flip_at + KMS_ASYNC_LATE_S
-									 ? q->flip_async_late + 1
-									 : 0;
-		app_frame_shown(q->flip_app, q->flip_index, shown, !q->flip_async);
+		/* Every flip waits for the vblank, so its stamp is the vblank's,
+		 * which the hold counts the next from (scan_next_vblank()). */
+		q->flip_vblank = mono;
+		app_frame_shown(q->flip_app, q->flip_index, mono, true);
 		break;
 	}
 	fnl_mutex_unlock(&hs->flip_lock);
@@ -3482,22 +3462,22 @@ static void scan_third(struct BackendState *p)
 }
 
 /* Frame `back`, done, kept in its buffer rather than flipped. Without vsync
- * on a CRTC whose flips wait for the vblank anyway (flip_async_off), a frame
- * flipped as soon as it is done is shown at the next vblank, and every frame
- * done meanwhile finds that flip pending: the one shown was the first done
- * after a vblank, a whole refresh old by the next. Held while the loop, at
+ * the flip still waits for the vblank -- an asynchronous one tears -- so a
+ * frame flipped as soon as it is done is shown at the next vblank, and every
+ * frame done meanwhile finds that flip pending: the one shown was the first
+ * done after a vblank, a whole refresh old by the next. Held while the loop, at
  * the pace its last steps took, comes back for the next buffer before the
  * vblank's margin, and while a flip is still pending, which makes it the
  * vblank's after (`pending`): a later frame done in time takes its place,
  * and where the next is not this one is flipped then (scan_hold_slot()). A
  * loop that does not come back in time -- at rest, waiting on the cap or on
  * a frame -- shows it at the margin (kms_present_due()). Nothing waits: the
- * loop draws on at the rate it would have. DESIGN *Where the flip cannot
- * tear, the newest frame*. */
+ * loop draws on at the rate it would have. DESIGN *Vsync off holds the
+ * newest frame*. */
 static bool scan_hold(App *a, int back, bool pending)
 {
 	struct BackendState *p = a->backend_state;
-	if (fnl_atomic_load_bool(&a->vsync) || !p->flip_async_off)
+	if (fnl_atomic_load_bool(&a->vsync))
 		return false;
 	const double now  = now_seconds();
 	const double lead = hold_expect(p->hold_lead);
@@ -3635,14 +3615,12 @@ static void kms_present_due(App *a)
 }
 
 /* Under vsync, a flip this frame waits out, as a FIFO present would. Without
- * it the flip is asynchronous -- the frame goes out at once and tears, as
- * IMMEDIATE does on a window server -- and a frame that still finds the
- * last one pending is dropped, nothing waiting. A driver that refuses the
- * asynchronous flip (EINVAL: none of its own, or amdgpu's for an update
- * that is not "fast", which one between two dumb buffers of one size is)
- * by the atomic commit and the legacy ioctl alike gets the vblank flip until
- * the next mode set, with one line, and its frames are then held rather than
- * flipped as they come, so that the vblank shows the newest (scan_hold()).
+ * it nothing waits and nothing tears, as MAILBOX on a window server: the
+ * flip is still the vblank's, and frames are held rather than flipped as
+ * they come, so that the vblank shows the newest (scan_hold()). An
+ * asynchronous flip, which amdgpu takes, tore with vsync off where every
+ * window server's MAILBOX does not. DESIGN *Vsync off holds the newest
+ * frame*.
  *
  * In two halves: kms_scan_begin() is the buffer the frame goes into, the
  * selection adopted, the pair made and the last flip waited out;
@@ -3732,16 +3710,12 @@ static int kms_scan_begin(App *a)
 		p->hold_begun = now_seconds();
 		return scan_spare(p, false);
 	}
-	/* Without vsync nothing waits. A CRTC that takes the asynchronous flip
-	 * has a frame that finds the last one pending dropped; one that does
-	 * not has the hold choose (scan_hold_slot()). */
+	/* Without vsync nothing waits: the hold chooses (scan_hold_slot()). */
 	const bool pending = flip_pending_now(a);
 	if (p->scan_held >= 0 && !hold_live(p))
 		hold_drop(a);
 	const double now = now_seconds();
-	const int slot   = p->flip_async_off ? scan_hold_slot(a, now, pending)
-					   : pending         ? -1
-										 : scan_spare(p, false);
+	const int slot   = scan_hold_slot(a, now, pending);
 	if (slot < 0) {
 		/* A frame drawn without its copy: the step scan_skip() guesses. */
 		p->hold_skipped = now;
@@ -4026,22 +4000,16 @@ static void kms_scan_show(App *a, int back)
 		p->scan_prev      = -1;
 		p->vb_est         = 0.0;
 		p->scan_set_owed  = false;
-		p->flip_async_off    = false;
-		p->flip_async_legacy = false;
-		fnl_mutex_lock(&hs->flip_lock);
-		p->flip_async_late = 0;
-		fnl_mutex_unlock(&hs->flip_lock);
-		p->hold_shown        = 0.0;
+		p->hold_shown     = 0.0;
 		return;
 	}
 	const double now = now_seconds();
 	if (p->hold_begun > 0.0)
 		hold_fold(p->hold_work, now - p->hold_begun);
 	p->hold_begun = 0.0;
-	/* A flip still pending is asked after only where the hold is in force:
-	 * elsewhere the frame found none at its buffer, or waited it out. */
-	const bool pending = p->flip_async_off &&
-						 !fnl_atomic_load_bool(&a->vsync) &&
+	/* A flip still pending is asked after only without vsync, where the hold
+	 * is: with it the frame waited it out at its buffer. */
+	const bool pending = !fnl_atomic_load_bool(&a->vsync) &&
 						 flip_pending_now(a);
 	/* A frame still held is older than this one, drawn into the third
 	 * buffer meanwhile: let go, as a hold this one takes lets it go, or its
@@ -4054,8 +4022,8 @@ static void kms_scan_show(App *a, int back)
 	p->hold_shown = now_seconds();
 }
 
-/* Frame `index`, in buffer `back`, flipped to: without vsync as it is, where
- * the CRTC takes that, and at the vblank otherwise. */
+/* Frame `index`, in buffer `back`, flipped to at the next vblank, with vsync
+ * or without: never asynchronously (scan_hold()). */
 static void scan_flip(App *a, int back, uint64_t index)
 {
 	struct BackendState *p      = a->backend_state;
@@ -4071,86 +4039,34 @@ static void scan_flip(App *a, int back, uint64_t index)
 	 * dropped as nobody's, leaving this window's flag set with no event
 	 * owed, which no later flip could clear. */
 	fnl_mutex_lock(&hs->flip_lock);
-	/* A CRTC that takes the asynchronous flip and shows it at the vblank
-	 * all the same -- vc4 on the Pi 4, whose completions come on the
-	 * refresh's grid, 1 to 17 ms after the flip -- is one that refuses it:
-	 * a frame that finds the last flip pending was dropped, and the one shown
-	 * was the first done after the vblank. A tearing flip's completion comes
-	 * as it is made, or names the vblank before it (amdgpu's). */
-	const bool late = !p->flip_async_off &&
-					  p->flip_async_late >= KMS_ASYNC_LATE_FLIPS;
-	if (late) {
-		p->flip_async_off  = true;
-		p->flip_async_late = 0;
-	}
-	const bool async = !vsync && !p->flip_async_off;
-	bool async_now   = async;
-	p->flip_async   = async_now;
 	p->flip_index   = index;
 	p->flip_pending = true;
 	p->flip_at      = now_seconds();
 	const uint64_t token = p->flip_token = ++hs->flip_token_last;
 	fnl_mutex_unlock(&hs->flip_lock);
-	if (late)
-		fnl_log(FNL_LOG_INFO,
-				"KMS: %s takes the asynchronous flip and shows it at the "
-				"vblank; without vsync the newest frame done before each "
-				"vblank is shown",
-				kms_name(p, p->scan_sel));
-	/* An async flip the atomic commit refuses (EINVAL) goes to the legacy
-	 * ioctl, which takes one on kernels whose atomic commit takes none; one
-	 * both refuse is the vblank flip, by the atomic commit where there is
-	 * one. */
-	if (hs->atomic && !(async_now && p->flip_async_legacy)) {
-		flipped = kms_atomic_flip(hs->atomic, crtc, p->scan.fb[back],
-								  async_now, token);
-		if (!flipped && async_now && errno == EINVAL)
-			p->flip_async_legacy = true;
+	if (hs->atomic) {
+		flipped = kms_atomic_flip(hs->atomic, crtc, p->scan.fb[back], token);
 		/* Kept: the legacy fallback below overwrites errno, and a CRTC
 		 * busy a moment ago is the one answer this frame must not turn
 		 * into a refusal. */
-		else if (!flipped)
+		if (!flipped)
 			atomic_err = errno;
 	}
 	if (!flipped) {
-		/* The legacy flip: a card with no atomic, an async flip its atomic
-		 * commit refused, and a CRTC the atomic table does not name (a driver
-		 * whose CRTC has no primary plane to set a mode through), which the
-		 * mode set above already fell back for. The token rides on it and
-		 * comes back in its event (flip_complete()); the frame index is the
-		 * window's own, kept until then. */
+		/* The legacy flip: a card with no atomic, and a CRTC the atomic
+		 * table does not name (a driver whose CRTC has no primary plane to
+		 * set a mode through), which the mode set above already fell back
+		 * for. The token rides on it and comes back in its event
+		 * (flip_complete()); the frame index is the window's own, kept until
+		 * then. */
 		struct drm_mode_crtc_page_flip flip = {
-			.crtc_id = crtc,
-			.fb_id   = p->scan.fb[back],
-			.flags   = DRM_MODE_PAGE_FLIP_EVENT |
-					 (async_now ? DRM_MODE_PAGE_FLIP_ASYNC : 0u),
+			.crtc_id   = crtc,
+			.fb_id     = p->scan.fb[back],
+			.flags     = DRM_MODE_PAGE_FLIP_EVENT,
 			.user_data = token,
 		};
 		flipped =
 			drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip) == 0;
-		if (!flipped && async_now && errno == EINVAL) {
-			p->flip_async_off = true;
-			fnl_log(FNL_LOG_INFO,
-					"KMS: %s takes no asynchronous flip; without "
-					"vsync the newest frame done before each vblank "
-					"is shown",
-					kms_name(p, p->scan_sel));
-			async_now = false;
-			fnl_mutex_lock(&hs->flip_lock);
-			p->flip_async = false;
-			fnl_mutex_unlock(&hs->flip_lock);
-			if (hs->atomic) {
-				flipped = kms_atomic_flip(hs->atomic, crtc,
-										  p->scan.fb[back], false, token);
-				if (!flipped)
-					atomic_err = errno;
-			}
-			if (!flipped) {
-				flip.flags = DRM_MODE_PAGE_FLIP_EVENT;
-				flipped    = drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_PAGE_FLIP,
-									   &flip) == 0;
-			}
-		}
 	}
 	if (!flipped) {
 		/* Refused: the pending flip published above was never made. */

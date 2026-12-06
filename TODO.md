@@ -137,12 +137,11 @@ ledger, `tools/drive/status.c`); none of these is among them.
 - **KMS vsync off on Intel's own GPU, a tiled scanout**: the copy path's
   newest frame is 6.7 ms from its latch to the screen on schenker's HD 630,
   where the display path with vsync on is 4.6 -- the difference its copy
-  into the linear dumb buffer, of which i915 takes no tearing flip (DESIGN
-  *Where the flip cannot tear, the newest frame*). An X-tiled buffer made
-  by the GPU (`VK_EXT_image_drm_format_modifier`), exported, and added by
-  the backend with its modifier (`ADDFB2`) would take the asynchronous
-  flip and the copy's place. Owed: whether i915 there takes it, and the
-  age it gives.
+  into the linear dumb buffer (DESIGN *Vsync off holds the newest frame*).
+  An X-tiled buffer made by the GPU (`VK_EXT_image_drm_format_modifier`),
+  exported, and added by the backend with its modifier (`ADDFB2`) would
+  take the copy's place, flipped at the vblank as every copy-path flip is.
+  Owed: the age it gives.
 - **The rounds over KMS's third buffer, devd and the shorter exit**: the
   pace and open instruments ran clean on schenker's and aspire's two GPUs,
   fpbox and the Pi in the gc tree under the validation layer, and but for

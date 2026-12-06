@@ -6,6 +6,12 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **KMS with vsync off no longer tears.** The newest frame done before
+  each refresh is shown, as vsync off does on Wayland and X11, where the
+  copy path flipped each frame at once on a driver that allowed it
+  (amdgpu) and tore. Nothing waits; a frame reaches the screen at the
+  refresh after it is done, up to a refresh later than the tearing flip
+  showed it.
 - **KMS's cursor costs the same whatever the mouse's rate.** Its moves are
   sent at least 2 ms apart, the newest place each time: at a 4 kHz mouse
   the moving thread takes 4.7% of a core where it took 29.3, and at 1 kHz
@@ -27,10 +33,8 @@ promised: from 1.0, only additions within a major release.
   each frame back and the CPU copied it again; V3D, which wants room past
   a buffer's end to import it, now gets it. On fpbox's lavapipe, vsync
   off: 75 fps at a median of 22.3 ms from latch to screen, to 104 at
-  16.4. On the Pi 4: 36 fps at 39.5 ms, to 117 at 15.9. vc4 takes the
-  tearing flip and shows it at the vblank, which is now noticed and held
-  for as a vblank flip is.
-- **KMS's hold keeps a third buffer.** Where the flip cannot tear, a
+  16.4. On the Pi 4: 36 fps at 39.5 ms, to 117 at 15.9.
+- **KMS's hold keeps a third buffer.** With vsync off, a
   frame done while the last flip is pending is held for the vblank after
   it rather than dropped; a GPU slower than a refresh now has a new frame
   at nearly every vblank (lavapipe: 257 vblanks of 360 before).
@@ -56,9 +60,8 @@ promised: from 1.0, only additions within a major release.
   on an HD 630 under the default cap: 15.8 ms to 8.0, and with NVIDIA's
   frames copied onto it 15.7 to 4.4. Uncapped, 16.5 to 6.7 and 16.9 to 3.8,
   at a lower rate (495 to 376 fps, 1211 to 1103): two frames a refresh
-  are copied into the scanout buffer rather than one. A tearing flip's
-  frame is now reported shown (`fnl_frame_shown()`) when it is flipped,
-  no longer at the vblank before it.
+  are copied into the scanout buffer rather than one. Every driver now
+  takes this hold (*KMS with vsync off no longer tears*, above).
 - **KMS shows a frame a refresh sooner where a GPU drives the display.**
   The display path kept one frame queued ahead of the screen; each frame
   is now held until the one before it is shown, as on X11, by the
@@ -78,8 +81,9 @@ promised: from 1.0, only additions within a major release.
   own work went from 43 to 24 ms; the first frame still comes about 50 ms
   after the call there, which is the driver's plane change.
 - **KMS honours vsync off and the frame-rate cap.** With vsync off the
-  frames go by the copy path, flipped as they come, at the rate the cap
-  (`FNL_MAX_FPS`, the titlebar's spin box) allows, as on a window server;
+  frames go by the copy path, the newest flipped at each refresh, at the
+  rate the cap (`FNL_MAX_FPS`, the titlebar's spin box) allows, as on a
+  window server;
   with vsync on they stay on the display path at the refresh. Turning vsync
   on or off moves between the two while the window is open. Where the GPU
   is the card's own it now writes each frame into the scanout buffer

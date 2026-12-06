@@ -460,7 +460,7 @@ bool kms_atomic_set(struct KmsAtomic *at, uint32_t connector, uint32_t crtc,
 }
 
 bool kms_atomic_flip(struct KmsAtomic *at, uint32_t crtc, uint32_t fb,
-					 bool async, uint64_t stamp)
+					 uint64_t stamp)
 {
 	AtCrtc *c = at_crtc(at, crtc);
 	if (!c || !fb) {
@@ -477,9 +477,7 @@ bool kms_atomic_flip(struct KmsAtomic *at, uint32_t crtc, uint32_t fb,
 	 * that lock behind it. The caller waits for the completion event itself
 	 * (flip_wait()), and a flip still pending on the CRTC is EBUSY, which the
 	 * caller takes as a frame dropped. */
-	uint32_t flags = DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK;
-	if (async)
-		flags |= DRM_MODE_PAGE_FLIP_ASYNC;
+	const uint32_t flags = DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK;
 	return at_commit(at, flags, stamp, objs, counts, props, vals, 1);
 }
 

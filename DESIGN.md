@@ -10779,12 +10779,10 @@ the other two are tried in turn:
   copies them into whichever of two dumb buffers is not on screen and
   page-flips; the first frame sets the mode, so the console stays until there is
   a frame to replace it. Under vsync it waits for the flip's event, which makes
-  it the throttle a FIFO present is; without it the flip is asynchronous
-  (`DRM_MODE_PAGE_FLIP_ASYNC`), out at once and tearing as IMMEDIATE does,
-  and a frame that still finds the last flip pending is dropped, as a
-  mailbox replaces one (*Vsync off is FIFO on the display path*, below,
-  has the driver's refusal and the fallback, and *Where the flip cannot
-  tear, the newest frame* what is shown then). The readback's buffers are
+  it the throttle a FIFO present is; without it nothing waits and the flip
+  is still the vblank's, the newest frame done before each vblank the one
+  flipped, as a mailbox replaces one (*Vsync off holds the newest frame*,
+  below). The readback's buffers are
   device-scoped and sized for the largest extent yet, for the per-image instance
   buffers' reason. The bridge's extensions are optional for this: it asks for
   the display set and the headless one together, and takes whichever way the
@@ -11374,8 +11372,9 @@ a frame is held*: 4.8 ms with vsync off as with it on.
 
 **So vsync off takes the copy path, and vsync on the display path.** Asked
 for vsync off, `create_surface()` in `surface_kms.c` asks for no display
-and draws on the headless surface. The backend's flips then go out as the
-frames come, at the rate the frame-rate cap allows, as on a window server:
+and draws on the headless surface. The frames then come at the rate the
+frame-rate cap allows, as on a window server, and the newest at each vblank is
+flipped (*Vsync off holds the newest frame*):
 elitebook's testbed runs at 360 fps under the default cap, 144 under
 `FNL_MAX_FPS=144`, and 2341 with no cap, against 60 on the display path
 either way. A change of vsync while the window is open is a change of path
@@ -11516,24 +11515,28 @@ their GPU time a frame up by 1.2 ms, and their CPU the same. The headless
 swapchain has two images too, so the count is not it. Not taken: the
 swapchain stays the one every other backend has.
 
-The backend's own flip, the copy path's, is asynchronous
-without vsync (`DRM_MODE_PAGE_FLIP_ASYNC`): the frame goes out at once and
-tears, as IMMEDIATE does on a window server, and a frame that finds the
-last flip pending -- the drop -- is the rare case rather than the rule.
-The flag goes on the atomic commit, or on the legacy flip where the card has no
-atomic (`scan_flip()`). `drm_mode_page_flip_ioctl()` refuses it
-with `EINVAL` on a driver without `async_page_flip`, and amdgpu's
-atomic check refuses it for an update that is not fast -- a change of pitch,
-format or rotation, which a flip between two dumb buffers of one size
-never is. Refused by either, the backend flips at the vblank until the next mode
-set, where it asks again, with one line (`flip_async_off`). An async flip the
-atomic commit refuses is asked of the legacy ioctl before that
-(`flip_async_legacy`): i915 on schenker's eDP-1 (kernel 7.3.5, 2026-12-02)
-refused it both ways, `EINVAL` each, and the window flipped at the vblank
-with the one line. Vulkan's display path is untouched: FIFO is what Mesa
-offers.
+**No flip of the copy path tears.** The backend's own flip waits for the
+vblank with vsync or without (`scan_flip()`). Vsync off on a window server is
+`MAILBOX` where the surface offers it, which does not tear, and on KMS it is
+the hold below, which is that: the newest frame done before each vblank,
+nothing waiting.
 
-**Where the flip cannot tear, the newest frame.** Flipped at the vblank,
+An asynchronous flip (`DRM_MODE_PAGE_FLIP_ASYNC`) was the rejected
+alternative, and was vsync off here until 2026-12-06: the frame out at once,
+tearing as IMMEDIATE does, the flag on the atomic commit or the legacy flip.
+It tore wherever a driver took it -- amdgpu, whose check passes a flip between
+two dumb buffers of one size as fast, and on black's 4K panel the testbed's
+sweeping bar showed the tear at 345 fps -- so the one backend whose vsync off
+tore was KMS, on one driver. Where it was refused (`EINVAL` without
+`async_page_flip`, and i915 on a linear buffer, schenker's eDP-1 on kernel
+7.3.5 by the atomic commit and the legacy ioctl alike) and where it was taken
+and shown at the vblank all the same (vc4, below), the backend fell back to
+this hold, with a line, until the next mode set. What it bought was latency:
+0.3 ms from latch to shown on elitebook's amdgpu, uncapped at 3636 fps, where
+the hold shows a frame at the vblank after it is done, up to a refresh
+later. Vulkan's display path is untouched: FIFO is what Mesa offers.
+
+**Vsync off holds the newest frame.** Flipped at the vblank,
 each frame as it came, vsync off showed the first frame done after a
 vblank, a period old by the next, and dropped every frame done after it,
 which found the flip pending. i915 is such a CRTC for the copy path on both
@@ -11660,13 +11663,12 @@ and off.
 takes `DRM_MODE_PAGE_FLIP_ASYNC` and refuses nothing, and its completions
 come on the refresh's grid, 1 to 17 ms after each flip: the flip waits for
 the vblank, and vsync off showed the first frame done after each and dropped
-the rest, as i915's vblank flips did before the hold. A tearing flip
-completes as it is made, or names the vblank before it (amdgpu's), and a
-vblank flip made at a random moment completes within 0.5 ms of it one time
-in thirty-three: sixteen asynchronous completions in a row each more than
-0.5 ms after their flip (`KMS_ASYNC_LATE_S`, `KMS_ASYNC_LATE_FLIPS`) are
-taken for the CRTC's answer, and it is held as one that refuses the flip
-(`flip_async_off`), with one line, until the next mode set.
+the rest, as i915's vblank flips did before the hold. While vsync off asked
+for the asynchronous flip, sixteen completions in a row each more than
+0.5 ms after their flip -- a vblank flip made at a random moment completes
+that close one time in thirty-three -- were taken for the CRTC's answer, and
+it was held as one that refused the flip. With no asynchronous flip asked
+for (*No flip of the copy path tears*), there is nothing to notice.
 
 **FreeBSD's vblank stamps are rounded up to the millisecond.** drm-kmod
 6.12's flip completions on fpbox carry their vblank's time rounded up to a
@@ -11678,13 +11680,12 @@ than a display's clock and the CPU's part by in a refresh, so that the
 figure follows a display whose clock runs slower -- and a stamp more than
 60 refreshes on starts it afresh.
 
-**An asynchronous flip's stamp is its submit.** amdgpu's completion event
-for an asynchronous flip carries the stamp of the vblank before it, which
-put the frames it showed before their latch: elitebook's uncapped median
-read -7.4 ms. The flip takes effect as it is made, and its submit now
-stands for the moment (`flip_complete()`): 0.3 ms from latch to shown, at
-3636 fps. A vblank flip's stamp is the vblank's, which the hold counts the
-next from.
+**A flip's stamp is its vblank's.** Every flip of the copy path waits for
+the vblank, and its completion's stamp is that vblank, which the hold counts
+the next from (`flip_complete()`). amdgpu's completion of an asynchronous
+flip carried the stamp of the vblank before it, which put the frames it
+showed before their latch -- elitebook's uncapped median read -7.4 ms -- and
+the submit stood for the moment while that flip was made.
 
 **The live key on the same machine.** The thinkpad booted from
 the generic live key, since retired for the hosts' own sticks -- Arch,

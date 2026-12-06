@@ -293,8 +293,7 @@ typedef struct FnlBackendVtbl {
 	 * to take its place: shown now. The loop calls it at a turn's top and
 	 * from its waits, none of which sleeps past the time, and clears the time
 	 * first. KMS's, where the copy path keeps the newest frame without vsync
-	 * on a CRTC that takes no asynchronous flip (scan_hold()); backend_noop
-	 * wherever nothing sets the time. */
+	 * (scan_hold()); backend_noop wherever nothing sets the time. */
 	void (*present_due)(App *a);
 
 	/* Send whatever has been queued onto the wire now, without waiting for
