@@ -1990,6 +1990,11 @@ struct FnlApp {
 	/* Whether this turn went through pace_space(), which is whether a
 	 * rebuild it makes dates from pace_at. */
 	bool pace_ran;
+	/* A swapchain made by a recovery (device_recover()) and `presents` then:
+	 * the first turn pace_space() sees after it goes unspaced while nothing
+	 * has been presented to it. */
+	bool pace_fresh;
+	uint64_t pace_fresh_presents;
 
 	/* A period estimate and a missed-cycle count for --frame-times, which
 	 * reports them as `miss n/m`. Kept independently of late_period, which

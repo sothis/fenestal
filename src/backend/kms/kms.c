@@ -3687,11 +3687,14 @@ static int scan_hold_slot(App *a, double now, bool pending)
 
 /* [render] The held frame's margin has come and no frame came to take its
  * place: flipped, unless the flip before it is still pending -- made late,
- * its vblank still to come -- when it is the vblank's after that. */
+ * its vblank still to come -- when it is the vblank's after that. With vsync
+ * switched on since it was held too: it is still that vblank's frame, and
+ * the first frame drawn under vsync lets a hold still standing go
+ * (kms_scan_begin()), so none is flipped after a newer one. */
 static void kms_present_due(App *a)
 {
 	struct BackendState *p = a->backend_state;
-	if (!hold_live(p) || fnl_atomic_load_bool(&a->vsync)) {
+	if (!hold_live(p)) {
 		hold_drop(a);
 		return;
 	}
@@ -7144,10 +7147,21 @@ static void kms_present_window_renew(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	(void)fnl_atomic_add_u32(&p->scan_resets, 1);
-	/* A frame held for the vblank is not flipped after this: the reset is
-	 * seen at the next frame's buffer, and the held frame's time can come
-	 * before that, onto a CRTC the display path may by then be setting. */
-	hold_drop(a);
+	/* A frame held for the vblank is flipped now, while the CRTC is still
+	 * the copy path's, and waited out with the rest below; never after
+	 * this, when its time can come onto a CRTC the display path is setting.
+	 * Dropped, that vblank showed no new frame wherever the display path's
+	 * first could not be drawn by it either: a refresh missed at 19
+	 * switches to vsync on in 78 on black. Behind a flip still pending it
+	 * is the vblank's after that flip's, which shows a frame, and is
+	 * dropped. */
+	if (hold_live(p) && !flip_pending_now(a)) {
+		const int slot = p->scan_held;
+		hold_drop(a);
+		scan_flip(a, slot, p->held_index);
+	} else {
+		hold_drop(a);
+	}
 	if (!flip_wait(a, FLIP_DRAIN_MS))
 		fnl_log(FNL_LOG_WARN,
 				"KMS: a flip's event did not come in %d ms; "

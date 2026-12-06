@@ -74,10 +74,14 @@ promised: from 1.0, only additions within a major release.
 - **A KMS window switching vsync off shows no black frame**: the display
   path's last frame stays on the screen until the copy path's first takes
   its place, where a refresh of black came between them.
-- **A KMS window switching vsync on misses one refresh** where it showed
-  nothing for 83 to 100 ms, and switching it off misses none: the display
-  path's driver is lent a lease of the output, kept across the copy path,
-  rather than a copy of the card's descriptor.
+- **A KMS window switching vsync on misses no refresh** after the first
+  switch, which acquires the display, where it showed nothing for 83 to
+  100 ms; switching it off misses one at about one switch in ten, where it
+  missed one at every switch. The display path's driver is lent a lease of
+  the output, kept across the copy path, rather than a copy of the card's
+  descriptor; the new swapchain's first frame is not spaced from the turn
+  that switched; and the copy path's frame held for the vblank is shown
+  rather than dropped.
 - **The MCP port's `shown_gap_ms` says what KMS showed across a vsync
   switch**: the display path's last frames and the copy path's first went
   uncounted, and going to vsync off read 67 ms where the screen showed 33.

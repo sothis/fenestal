@@ -60,6 +60,13 @@ ledger, `tools/drive/status.c`); none of these is among them.
   titlebar's list, a mode picked there, a second window opening, a VT switch
   and a move to llvmpipe, each taken back or let go as
   `kms_lease_shows()` says.
+- **Going to vsync off on KMS misses a refresh at about one switch in ten**
+  (DESIGN *Going back to the display path, the display is kept on a lease*;
+  6 and 8 in 80 on black, 2026-12-06, both monitors): the copy path's first
+  frame, set by a commit that waits for its vblank
+  (`BackendState::set_quiet`), lands a vblank after the display path's last.
+  A trace of one with the vblanks' stamps says whether the frame is drawn
+  late or the set is.
 - **The mode fit on KMS** (DESIGN *A mode the panel shows otherwise than it
   is drawn*), written 2026-12-06 and never run: `round --modes all` on
   black's console, both outputs; a 4:3 and a 5:4 mode on the iiyama drawn

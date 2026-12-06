@@ -5599,6 +5599,19 @@ rebuilds and high enough that the queue never fills, which is everything from a
 couple a second up to the display rate: every rate an interactive drag passes
 through. Both anchors are in the tables below.
 
+**A recovery's swapchain takes its first frame unspaced.** The turn whose
+rebuild finds the surface lost draws nothing, the next makes the surface and
+the swapchain again (`device_recover()`), and the one after that is the first
+to present to them: spaced, it waited a period from a turn that showed no
+frame. Nothing is queued on a new swapchain, so the first turn `pace_space()`
+sees after a recovery goes through while nothing has been presented since
+(`App::pace_fresh`), once, so that a run of turns that present nothing is
+spaced as before. A recovery slower than a period -- a GPU move, a device
+lost -- leaves the anchor a period old and nothing to change; KMS's move
+between its two paths is 2 ms, and its first frame on the display path, traced,
+was presented 2 ms after the vblank it had 9 ms to make (*So vsync off takes
+the copy path*, 2026-12-06, black).
+
 **A held turn is anchored where its hold was due, not where it came back.**
 No timed wait returns early, so an anchor read after the hold spaces every
 turn by the period *plus the wait's lateness*, and a rebuild dated the same way
@@ -11802,13 +11815,25 @@ of 64 pixels square fails that test and leaks the reference that holds the
 choice. And the frame after every switch made the swapchain again before a
 frame went to it: the rebuild that finds the path stale asks for the size
 again, and the switch left that asked (`path_switch_keep()` now answers it,
-as a whole rebuild does). All 36 switches (2026-12-06, black, both
-monitors): the switch's own work 2 ms going on and 1 going off; the screen
-17 ms between frames going off, no refresh missed, where it was 33; 33 going
-on, where it was 83 to 100, and 50 to 67 at the first, which acquires. The
-refresh still missed going on is the loop's: `pace_space()` holds the first
-turn after the switch a display period from the turn that switched, and the
-frame drawn then lands a vblank late.
+as a whole rebuild does). Measured (2026-12-06, black, both monitors): the
+switch's own work 2 ms going on and 1 going off. Going off, where every
+switch missed a refresh, about one in ten still does, 6 and 8 in 80 over two
+runs: the copy path's first frame, its set waiting for its vblank, lands one
+late, which is owed (`TODO.md`). Going on, the first switch, which acquires,
+is 50 to 67 ms on the screen, and after it two more waits each cost a
+refresh. The turn that finds the path stale draws nothing, and the new
+swapchain's first frame was spaced a period from it (*A recovery's swapchain
+takes its first frame unspaced*). And the copy path's frame held for its
+vblank (*Vsync off holds the newest frame*) was dropped at the switch, lest
+its moment come onto the CRTC the display path is setting: where the switch
+came in the last milliseconds before that vblank, the display path's first
+frame could not be drawn by it either, and the vblank showed nothing new. It
+is flipped at the switch instead, while the CRTC is still the copy path's,
+and waited out with the flip before it (`kms_present_window_renew()`), and
+at its moment where vsync went on after it was held (`kms_present_due()`).
+40 switches each way on each monitor, with both against without the second:
+a refresh missed going on at none of 78 switches, against 19 of 78, the
+first left out; going off at 8 of 80 against 6, which neither touches.
 
 
 **The copy path's frames are written where they are shown.** Where the
@@ -11975,7 +12000,10 @@ of a second old. A loop that does not come back in time, at rest or asleep
 on the cap, has the frame flipped at the margin: `FnlBackendVtbl::present_due`
 at `App::present_due_at`, which no wait of the frame loop sleeps past. In
 bursts of pointer motion at the testbed, its scene stopped, every frame
-flipped so was shown, eleven on each of schenker's GPUs.
+flipped so was shown, eleven on each of schenker's GPUs. One held when the
+window moves off the copy path is flipped then, while the CRTC is still the
+copy path's, and waited out (`kms_present_window_renew()`): dropped, a switch
+to vsync on in its last milliseconds left its vblank nothing new.
 
 A frame drawn beside a held one, with time after it for one more, goes
 without its copy into the scanout buffer (`scan_skip()`): copied every

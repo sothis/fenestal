@@ -901,6 +901,8 @@ static void device_recover(App *a)
 		app_frame_cost_reset(a);
 		if (!BACKEND(a)->invites)
 			late_slack_forget(a);
+		a->pace_fresh          = true;
+		a->pace_fresh_presents = a->presents;
 		/* The veil that came down for this move lifts over the first
 		 * frames drawn on the device, where a lift is asked for: armed
 		 * here, started by the device's first present (veil_step()). A
@@ -1185,7 +1187,9 @@ static double pace_period(const App *a, bool *every)
 
 /* What stands in for the invitation where frame_wait() answers at once: space
  * the turn a display period from the later of the last rebuild and, within
- * PACE_HOLDOVER of it, when the last paced turn was due. True when it held.
+ * PACE_HOLDOVER of it, when the last paced turn was due. True when it held,
+ * or let a recovered swapchain's first frame through: either way the turn's
+ * time is the loop's choice, not the display's.
  *
  * From the last rebuild, not this turn's `rebuild`: that flag is the first
  * look's, and in a drag a turn usually becomes a rebuild at the second. From
@@ -1194,6 +1198,20 @@ static double pace_period(const App *a, bool *every)
  * must not be paced twice. */
 static bool pace_space(App *a, double period, bool every)
 {
+	/* The first turn on a swapchain a recovery made, nothing presented to it
+	 * yet: no frame is queued for a period to wait out. The rebuild that
+	 * found the loss dated itself and drew nothing, and spaced from it the
+	 * new swapchain's first frame missed a refresh -- on KMS, going to the
+	 * display path, a switch of 2 ms whose frame then missed a vblank it had
+	 * most of a period to make. Once, and not where a frame went out first: a
+	 * run of turns that present nothing is spaced as before. */
+	const bool fresh = a->pace_fresh && a->presents == a->pace_fresh_presents;
+	a->pace_fresh    = false;
+	if (fresh) {
+		a->pace_at  = now_seconds();
+		a->pace_ran = true;
+		return true;
+	}
 	bool held          = false;
 	const double t_now = now_seconds();
 	double anchor      = a->rebuild_at;
