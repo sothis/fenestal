@@ -465,6 +465,7 @@ int main(int argc, char **argv)
 	};
 	NameSet cursor_members;
 	enum_members(header, "FnlCursor", &cursor_members);
+	free(header);
 	for (size_t c = 0; c < sizeof cursors / sizeof cursors[0]; c++) {
 		NameSet have;
 		block(cursors[c].backend, cursors[c].table, &have);
