@@ -69,7 +69,7 @@ FNL_MUST_USE FnlResult fnl_fail_quiet(FnlResult code, const char *fmt, ...)
 /* Both return the code they are given, which the Clang Static Analyzer
  * cannot see from another file: without this it walks paths on which a
  * failure came back as success. Its tree alone (build.sh's analyzer on
- * win64-clang); the call is the same one. */
+ * win64-clang-ucrt); the call is the same one. */
 #if defined(__clang_analyzer__)
 #define fnl_fail(code, ...) ((void)fnl_fail(code, __VA_ARGS__), (code))
 #define fnl_fail_quiet(code, ...) \

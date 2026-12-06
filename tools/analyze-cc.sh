@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Janos Sonntag
 #
 # The compiler launcher of the analyser tree clang builds (build.sh's
-# analyzer variant on win64-clang): each C file through the Clang Static
+# analyzer variant on win64-clang-ucrt): each C file through the Clang Static
 # Analyzer, its findings errors, and then compiled as it was given.
 #
 #   analyze-cc.sh <compiler> <arguments...>

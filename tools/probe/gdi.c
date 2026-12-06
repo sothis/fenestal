@@ -19,7 +19,7 @@
  *              and shown only after -- the order fnl_init() and fnl_run()
  *              have
  *
- *   R=../../build/win64-gcc/release
+ *   R=../../build/win64/win64-gcc-ucrt/release
  *   x86_64-w64-mingw32-gcc -O2 -I$R/vulkan-include -o gdi.exe gdi.c \
  *       $R/libvulkan-1.a -luser32 -lgdi32
  *

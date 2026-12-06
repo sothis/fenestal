@@ -7,11 +7,11 @@
 #   ./build.sh bake                  # the font, where no build has made it
 #   ./build.sh freebsd               # which is these two lines, spelled out
 #
-#   cmake -S . -B build/freebsd/release \
+#   cmake -S . -B build/freebsd/freebsd-x86_64/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/freebsd-x86_64.cmake \
 #         -DCMAKE_OBJCOPY=$(command -v llvm-objcopy) \
 #         -DFNL_GENERATED_DIR=$PWD/build/bake/generated
-#   cmake --build build/freebsd/release -j
+#   cmake --build build/freebsd/freebsd-x86_64/release -j
 #
 # FNL_FREEBSD_SYSROOT is the base system's headers and libraries and the
 # ports' -- Wayland, xcb, libdrm, Vulkan's headers -- fetched once by
@@ -39,7 +39,7 @@ if(NOT FNL_FREEBSD_SYSROOT)
     # A tree's tool, or the one build.sh made on demand in build/host: a
     # job that has not built a Linux tree has only the second.
     file(GLOB _fnl_fb_tools
-         ${CMAKE_CURRENT_LIST_DIR}/../build/*/release/freebsd_sysroot
+         ${CMAKE_CURRENT_LIST_DIR}/../build/*/*/release/freebsd_sysroot
          ${CMAKE_CURRENT_LIST_DIR}/../build/host/freebsd_sysroot)
     if(_fnl_fb_tools)
         list(GET _fnl_fb_tools 0 _fnl_fb_tool)
@@ -51,16 +51,18 @@ if(NOT FNL_FREEBSD_SYSROOT)
     if(NOT _fnl_fb_rc EQUAL 0 OR NOT FNL_FREEBSD_SYSROOT)
         message(FATAL_ERROR
             "the FreeBSD tree links against a FreeBSD sysroot, and none "
-            "was named: -DFNL_FREEBSD_SYSROOT=$(build/<tree>/<variant>/"
-            "freebsd_sysroot --path); ./build.sh linux builds it")
+            "was named: -DFNL_FREEBSD_SYSROOT="
+            "$(build/<group>/<tree>/<variant>/freebsd_sysroot --path); "
+            "./build.sh linux-x86_64-v2 builds it")
     endif()
 endif()
 # CMake's probe projects read this file again with none of the cache: the
 # small ones are handed the sysroot (CMAKE_TRY_COMPILE_PLATFORM_VARIABLES),
 # and a whole one -- the LTO check's -- takes it from the environment. What
 # is set there below does not reach that one (a gc tree whose only tool was
-# build/linux/clang's failed so), so build.sh exports it before the
-# configure; this file's own search above is for a configure run by hand.
+# the x86-64 Linux clang tree's failed so), so build.sh exports it before
+# the configure; this file's own search above is for a configure run by
+# hand.
 set(ENV{FNL_FREEBSD_SYSROOT} ${FNL_FREEBSD_SYSROOT})
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES FNL_FREEBSD_SYSROOT)
 if(NOT EXISTS ${FNL_FREEBSD_SYSROOT}/usr/include/sys/event.h)

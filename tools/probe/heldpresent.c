@@ -46,7 +46,8 @@
  * Built, and run on a bare machine's weston, by heldpresent-run
  * (tools/probe/heldpresent_run.c):
  *
- *   FNL_DRIVE_BARE=schenker build/linux/release/heldpresent-run 120 \
+ *   R=build/linux/linux-x86_64-v2/release
+ *   FNL_DRIVE_BARE=schenker $R/heldpresent-run 120 \
  *       --env HELDPRESENT_PCI=0000:01:00.0 NVK 3 8 20 */
 #define _GNU_SOURCE
 #include <poll.h>

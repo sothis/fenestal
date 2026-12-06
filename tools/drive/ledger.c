@@ -30,6 +30,7 @@
 
 #include "ledger.h"
 #include "mcp_client.h"
+#include "tree.h"
 
 /* This program's own directory: GetModuleFileName on Windows, the
  * /proc link elsewhere. */
@@ -165,7 +166,7 @@ bool ledger_append(const char *instrument, const char *env, const char *variant,
 		char self[900], root[1024], cmd[1300];
 		root[0] = '\0';
 		if (self_dir(self, sizeof self))
-			snprintf(root, sizeof root, "%s/../../..", self);
+			snprintf(root, sizeof root, "%s" TREE_UP, self);
 		Str o  = { 0 };
 		int st = -1;
 		if (root[0]) {

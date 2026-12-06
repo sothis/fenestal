@@ -201,6 +201,7 @@ void bare_tsan_supp(const char *root, char *path, size_t n)
 #include "fetchlib.h"
 #include "mcp_client.h"
 #include "platform.h"
+#include "tree.h"
 
 /* What differs between the three systems a machine may run: the
  * package names, how one asks whether a package is there and its version,
@@ -876,8 +877,9 @@ static bool buildids_run(const char *dest, Str *out, int timeout_s)
 	char self[1024], root[1024], tool[1200];
 	if (!pf_self_dir(self, sizeof self))
 		return false;
-	snprintf(root, sizeof root, "%.1000s/../../..", self);
-	snprintf(tool, sizeof tool, "%s/build/%s/release/build-ids", root, tree);
+	snprintf(root, sizeof root, "%.1000s" TREE_UP, self);
+	snprintf(tool, sizeof tool, "%s/build/%.*s/%s/release/build-ids", root,
+			 TREE_PATH(tree));
 	struct stat st;
 	if (stat(tool, &st) != 0)
 		return false;
@@ -926,8 +928,9 @@ static bool gpu_driver_for(const char *dest, char *out, size_t n)
 		snprintf(out, n, "(no tree for %s)", o);
 		return false;
 	}
-	snprintf(out, n, "%.1000s/../../../build/%s/release/fenestal-gpu-driver",
-			 self, tree);
+	snprintf(out, n,
+			 "%.1000s" TREE_UP "/build/%.*s/%s/release/fenestal-gpu-driver",
+			 self, TREE_PATH(tree));
 	struct stat st;
 	return stat(out, &st) == 0;
 }
@@ -2679,7 +2682,7 @@ static const char *tree_for(System sys, const char *arch, unsigned *machine)
 	if (sys == SYS_FREEBSD) {
 		if (!strcmp(arch, "amd64")) {
 			*machine = 0x3E;
-			return "freebsd";
+			return "freebsd-x86_64";
 		}
 		return NULL;
 	}
@@ -2688,7 +2691,7 @@ static const char *tree_for(System sys, const char *arch, unsigned *machine)
 		return "linux-arm64";
 	}
 	*machine = 0x3E;
-	return "linux";
+	return "linux-x86_64-v2";
 }
 
 /* A program and the bridge staged on a machine whose system is not Linux's:
@@ -2731,28 +2734,31 @@ bool bare_mac_loader_dir(char *out, size_t n)
 }
 
 /* Which mingw-w64 tree a Windows round's program comes from: the one
- * FNL_DRIVE_WIN64 names (win64-clang or win64-gcc), else llvm-mingw's,
- * which CI builds and the release is packed from, else gcc's -- the first
- * with the round's variant built. */
+ * FNL_DRIVE_WIN64 names (win64-clang-ucrt or win64-gcc-ucrt), else
+ * llvm-mingw's, which CI builds and the release is packed from, else
+ * gcc's -- the first with the round's variant built. */
 static const char *win64_tree(const char *root, const char *variant)
 {
 	const char *named = getenv("FNL_DRIVE_WIN64");
-	if (named && (!strcmp(named, "win64-clang") || !strcmp(named, "win64-gcc")))
+	if (named && (!strcmp(named, "win64-clang-ucrt") ||
+				  !strcmp(named, "win64-gcc-ucrt")))
 		return named;
 	/* Any other word -- a typo, or win64-msvc, whose tree this does not
 	 * choose -- is said once rather than passed over unseen. */
 	static bool told;
 	if (named && named[0] && !told) {
 		told = true;
-		printf("  FNL_DRIVE_WIN64=%s is neither win64-clang nor win64-gcc; "
-			   "the tree is chosen as if unset\n", named);
+		printf("  FNL_DRIVE_WIN64=%s is neither win64-clang-ucrt nor "
+			   "win64-gcc-ucrt; the tree is chosen as if unset\n", named);
 	}
-	static const char *const TREES[] = { "win64-clang", "win64-gcc" };
+	static const char *const TREES[] = { "win64-clang-ucrt",
+										 "win64-gcc-ucrt" };
 	for (size_t i = 0; i < sizeof TREES / sizeof TREES[0]; i++) {
 		char        p[1400];
 		struct stat st;
-		snprintf(p, sizeof p, "%.1000s/build/%s/%.64s/fenestal-testbed.exe",
-				 root, TREES[i], variant);
+		snprintf(p, sizeof p,
+				 "%.1000s/build/%.*s/%s/%.64s/fenestal-testbed.exe", root,
+				 TREE_PATH(TREES[i]), variant);
 		if (stat(p, &st) == 0)
 			return TREES[i];
 	}
@@ -2769,9 +2775,10 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 		fprintf(stderr, "stage: cannot find this program's directory\n");
 		return false;
 	}
-	snprintf(root, sizeof root, "%.1000s/../../..", self);
-	const char *tree = mac ? "macos" : win64_tree(root, variant);
-	snprintf(dir, sizeof dir, "%s/build/%s/%s", root, tree, variant);
+	snprintf(root, sizeof root, "%.1000s" TREE_UP, self);
+	const char *tree = mac ? "macos-universal" : win64_tree(root, variant);
+	snprintf(dir, sizeof dir, "%s/build/%.*s/%s/%s", root, TREE_PATH(tree),
+			 variant);
 	snprintf(exe, sizeof exe, "%s/fenestal-testbed%s", dir, mac ? "" : ".exe");
 	snprintf(mcp, sizeof mcp, "%s/fenestal-mcp%s", dir, mac ? "" : ".exe");
 	/* fenestal-dev beside them: a sweep's program on that machine. */
@@ -2937,19 +2944,19 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 		return false;
 	}
 
-	/* This program's own directory is build/<tree>/<variant>/; three
-	 * levels up is the tree, and the program to send is the target tree's
-	 * beside it. */
+	/* This program's own directory is build/<group>/<tree>/<variant>/;
+	 * TREE_UP is the checkout, and the program to send is the target
+	 * tree's under it. */
 	char self[1024];
 	if (!pf_self_dir(self, sizeof self)) {
 		fprintf(stderr, "stage: cannot find this program's directory\n");
 		return false;
 	}
 	char root[1024];
-	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	snprintf(root, sizeof root, "%.1000s" TREE_UP, self);
 	char exe[1200];
-	snprintf(exe, sizeof exe, "%s/build/%s/%s/fenestal-testbed", root, tree,
-			 variant);
+	snprintf(exe, sizeof exe, "%s/build/%.*s/%s/%s/fenestal-testbed", root,
+			 TREE_PATH(tree), variant);
 	FILE *probe = fopen(exe, "rb");
 	if (!probe) {
 		fprintf(stderr,
@@ -3005,8 +3012,8 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	 * one; one that is missing is a stage without hands, and a round there
 	 * says so rather than typing into nothing. */
 	char hands[1300];
-	snprintf(hands, sizeof hands, "%s/build/%s/%s/uinput-hands", root, tree,
-			 variant);
+	snprintf(hands, sizeof hands, "%s/build/%.*s/%s/%s/uinput-hands", root,
+			 TREE_PATH(tree), variant);
 	FILE *hf = fopen(hands, "rb");
 	if (hf) {
 		fclose(hf);
@@ -3023,8 +3030,8 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	/* And the hold on the machine's own devices, which the round takes
 	 * before it starts the program. */
 	char hold[1300];
-	snprintf(hold, sizeof hold, "%s/build/%s/%s/input-hold", root, tree,
-			 variant);
+	snprintf(hold, sizeof hold, "%s/build/%.*s/%s/%s/input-hold", root,
+			 TREE_PATH(tree), variant);
 	FILE *lf = fopen(hold, "rb");
 	if (lf) {
 		fclose(lf);
@@ -3040,8 +3047,8 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	}
 	/* And the scanout's reader, for the KMS round's pictures. */
 	char grab[1300];
-	snprintf(grab, sizeof grab, "%s/build/%s/%s/kms_grab", root, tree,
-			 variant);
+	snprintf(grab, sizeof grab, "%s/build/%.*s/%s/%s/kms_grab", root,
+			 TREE_PATH(tree), variant);
 	FILE *gf = fopen(grab, "rb");
 	if (gf) {
 		fclose(gf);
@@ -3204,13 +3211,13 @@ bool bare_arch(const char *dest, char *out, size_t n)
 	return out[0] != '\0';
 }
 
-/* TREES: the Linux tree's programs come from linux-arm64 on ARM and
- * freebsd's from the freebsd tree, and a tree the table does not name goes
- * as it is. */
+/* TREES: an x86-64 Linux tree's programs come from linux-arm64 on ARM and
+ * FreeBSD's from the freebsd-x86_64 tree, and a tree the table does not
+ * name goes as it is. */
 void bare_tree_name(const char *name, const char *tree, char *out, size_t n)
 {
 	snprintf(out, n, "%s", tree);
-	if (strcmp(tree, "linux"))
+	if (strncmp(tree, "linux-x86_64-", 13))
 		return;
 	char         dest[256];
 	char         arch[64];
@@ -3221,7 +3228,7 @@ void bare_tree_name(const char *name, const char *tree, char *out, size_t n)
 	if (sys == SYS_LINUX && !strcmp(arch, "aarch64"))
 		snprintf(out, n, "linux-arm64");
 	else if (sys == SYS_FREEBSD && !strcmp(arch, "amd64"))
-		snprintf(out, n, "freebsd");
+		snprintf(out, n, "freebsd-x86_64");
 }
 
 static void nap_ms(int ms)
@@ -3239,14 +3246,14 @@ static double mono_now(void)
 	return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-/* This program's build tree's top: build/<tree>/<variant>/ is three levels
- * down from it. */
+/* This program's build tree's top: build/<group>/<tree>/<variant>/ is
+ * four levels down from it. */
 static bool tree_root(char *out, size_t n)
 {
 	char self[1024];
 	if (!pf_self_dir(self, sizeof self))
 		return false;
-	snprintf(out, n, "%.900s/../../..", self);
+	snprintf(out, n, "%.900s" TREE_UP, self);
 	return true;
 }
 

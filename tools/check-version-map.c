@@ -5,11 +5,11 @@
  *
  * fenestal.map against the headers, and against the shared object it made.
  *
- *     build/<tree>/<variant>/check-version-map
- *     build/<tree>/<variant>/check-version-map --so libfenestal.so.1.0.0
- *                                                [generated.map]
+ *     build/<group>/<tree>/<variant>/check-version-map
+ *     build/<group>/<tree>/<variant>/check-version-map \
+ *         --so libfenestal.so.1.0.0 [generated.map]
  *
- * The checkout is the one three levels above the program, or the one
+ * The checkout is the one four levels above the program, or the one
  * `--root <dir>`, given first, names.
  *
  * The map's `global:` list must name every FNL_API function of the public
@@ -43,7 +43,7 @@ static void root_of(const char *argv0)
 	if (!realpath(argv0, self))
 		snprintf(self, sizeof self, "%s", argv0);
 	char *slash = strrchr(self, '/');
-	for (int k = 0; k < 4 && slash; k++) {
+	for (int k = 0; k < 5 && slash; k++) {
 		*slash = '\0';
 		slash  = strrchr(self, '/');
 	}
@@ -475,7 +475,7 @@ int main(int argc, char **argv)
 {
 	root_of(argc > 0 ? argv[0] : "check-version-map");
 	/* --root names the checkout: the build passes it, since in a consumer's
-	 * build the program is not three levels under the tree's top. */
+	 * build the program is not four levels under the tree's top. */
 	if (argc >= 3 && !strcmp(argv[1], "--root")) {
 		snprintf(root, sizeof root, "%s", argv[2]);
 		argv += 2;

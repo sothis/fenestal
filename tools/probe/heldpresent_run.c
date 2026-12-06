@@ -3,12 +3,14 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * tools/probe/heldpresent.c built into build/linux/release/heldpresent,
- * where bare-run reads a program's tree and variant off its path, and then,
- * given a machine's arguments, run there on weston:
+ * tools/probe/heldpresent.c built into
+ * build/linux/linux-x86_64-v2/release/heldpresent, where bare-run reads a
+ * program's tree and variant off its path, and then, given a machine's
+ * arguments, run there on weston:
  *
- *   build/linux/release/heldpresent-run              # build only
- *   FNL_DRIVE_BARE=schenker build/linux/release/heldpresent-run 120 \
+ *   R=build/linux/linux-x86_64-v2/release
+ *   $R/heldpresent-run                               # build only
+ *   FNL_DRIVE_BARE=schenker $R/heldpresent-run 120 \
  *       --env HELDPRESENT_PCI=0000:01:00.0 NVK 3 8 20
  *
  * The arguments after the build are bare-run's, less the program: the
@@ -98,8 +100,8 @@ static void mkdir_p(const char *path)
 
 int main(int argc, char **argv)
 {
-	/* The checkout: three directories above this program's own
-	 * (build/<target>/<variant>). */
+	/* The checkout: four directories above this program's own
+	 * (build/<group>/<tree>/<variant>). */
 	char self[PATH_MAX];
 	const ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
 	if (n <= 0) {
@@ -107,7 +109,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	self[n] = '\0';
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 5; i++) {
 		char *slash = strrchr(self, '/');
 		if (!slash || slash == self) {
 			fprintf(stderr, "heldpresent-run: not in a tree under build/\n");
@@ -118,7 +120,7 @@ int main(int argc, char **argv)
 	const char *root = self;
 	char        gen[PATH_MAX], out[PATH_MAX], rel[PATH_MAX], src[PATH_MAX];
 	fit(gen, sizeof gen, "%s/build/heldpresent-proto", root);
-	fit(rel, sizeof rel, "%s/build/linux/release", root);
+	fit(rel, sizeof rel, "%s/build/linux/linux-x86_64-v2/release", root);
 	fit(out, sizeof out, "%s/heldpresent", rel);
 	fit(src, sizeof src, "%s/tools/probe/heldpresent.c", root);
 	mkdir_p(gen);
@@ -156,7 +158,7 @@ int main(int argc, char **argv)
 	char bare[PATH_MAX];
 	fit(bare, sizeof bare, "%s/bare-run", rel);
 	if (access(bare, X_OK) != 0) {
-		fprintf(stderr, "no %s -- ./build.sh linux\n", bare);
+		fprintf(stderr, "no %s -- ./build.sh linux-x86_64-v2\n", bare);
 		return 1;
 	}
 	/* bare-run <program> <seconds> --weston <the rest> */

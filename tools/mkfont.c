@@ -250,7 +250,7 @@ int main(int argc, char **argv)
 	/* FreeType walks the cmap in ascending order; the range table and its
 	 * binary search rely on that. From here a failure is exit(1), not a
 	 * return: what main() holds then goes with the process, where a return
-	 * from main() is a leak of it to clang's analyser (the win64-clang
+	 * from main() is a leak of it to clang's analyser (the win64-clang-ucrt
 	 * analyzer tree on a Windows host, which builds this tool itself). */
 	unsigned *cp = xmalloc(MAX_GLYPHS * sizeof *cp);
 	int n = 0;

@@ -10,7 +10,7 @@
  *     linuxpack --fetch            # every pinned runtime: download, check
  *     linuxpack --status           # where they are, or that they are not
  *     linuxpack --into <tree> --version <v> [--formats <list>]
- *               [--doc <file>]... <program>...
+ *               [--level <level>] [--doc <file>]... <program>...
  *
  * --formats is a comma-separated list of appimage, appbundle and flatpak,
  * all three when not given; each program becomes, in <tree>,
@@ -18,7 +18,11 @@
  * <program>-<arch>.flatpak. The processor and the system are the
  * program's own, read from its ELF header, so the ARM tree's are made on
  * the x86-64 host that cross-compiles it, and the FreeBSD tree's on Linux:
- * nothing here runs the program or anything of its processor. A FreeBSD
+ * nothing here runs the program or anything of its processor. --level
+ * names the instruction set's level after the processor in those names
+ * alone -- <program>-x86_64-v3.AppImage -- for the trees of one processor
+ * that differ by the level they were compiled for: what the package says
+ * inside, the Flatpak's arch among it, is the processor's. A FreeBSD
  * program takes the AppBundle alone: AppImage's runtime and Flatpak are
  * Linux's.
  *
@@ -815,6 +819,7 @@ static bool add_section(Buf *out, const unsigned char *elf, size_t n,
 
 typedef struct {
 	const char        *tree, *work, *name, *version;
+	const char        *level; /* "" or "-v3", after the arch in names */
 	const char *const *docs;
 	int                ndocs;
 	const Arch        *arch;
@@ -921,8 +926,8 @@ static void appimage(const Job *j, const char *sqfs)
 		exit(1);
 	}
 	const Buf head = { (unsigned char *)bytes, n, n };
-	pathf(out, sizeof out, "%s/%s-%s.AppImage", j->tree, j->name,
-		  j->arch->arch);
+	pathf(out, sizeof out, "%s/%s-%s%s.AppImage", j->tree, j->name,
+		  j->arch->arch, j->level);
 	join(out, &head, sqfs);
 	free(bytes);
 }
@@ -967,8 +972,8 @@ static void appbundle(const Job *j, const char *sqfs)
 	}
 	free(bytes);
 	free(info.p);
-	pathf(out, sizeof out, "%s/%s-%s.sqfs.AppBundle", j->tree, j->name,
-		  j->arch->arch);
+	pathf(out, sizeof out, "%s/%s-%s%s.sqfs.AppBundle", j->tree, j->name,
+		  j->arch->arch, j->level);
 	join(out, &head, sqfs);
 	free(head.p);
 }
@@ -1075,8 +1080,8 @@ static void flatpak(const Job *j)
 								   "--no-update-summary", timestamp, repo,
 								   dir, "stable", NULL };
 	run_or_die("flatpak build-export", export);
-	pathf(out, sizeof out, "%s/%s-%s.flatpak", j->tree, j->name,
-		  j->arch->arch);
+	pathf(out, sizeof out, "%s/%s-%s%s.flatpak", j->tree, j->name,
+		  j->arch->arch, j->level);
 	pathf(part, sizeof part, "%s.part", out);
 	unlink(part);
 	const char *const bundle[] = { "flatpak", "build-bundle", arch,
@@ -1142,7 +1147,8 @@ static void usage(FILE *f)
 {
 	fprintf(f, "usage: linuxpack [-h] [--fetch] [--status]\n"
 			   "       linuxpack --into TREE --version V --icons HICOLOR\n"
-			   "                 [--formats LIST] [--doc FILE]...\n"
+			   "                 [--formats LIST] [--level LEVEL]\n"
+			   "                 [--doc FILE]...\n"
 			   "                 PROGRAM...\n");
 }
 
@@ -1172,6 +1178,7 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 {
 	bool        want_fetch = false;
 	const char *tree = NULL, *version = NULL, *icons = NULL;
+	const char *level = NULL;
 	unsigned    formats = FMT_APPIMAGE | FMT_APPBUNDLE | FMT_FLATPAK;
 	int         ndocs = 0, nprogs = 0;
 	for (int i = 1; i < argc; i++) {
@@ -1182,7 +1189,7 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 			/* the default */
 		} else if (!strcmp(a, "--into") || !strcmp(a, "--doc") ||
 				   !strcmp(a, "--version") || !strcmp(a, "--formats") ||
-				   !strcmp(a, "--icons")) {
+				   !strcmp(a, "--icons") || !strcmp(a, "--level")) {
 			if (i + 1 >= argc) {
 				usage(stderr);
 				fprintf(stderr,
@@ -1200,6 +1207,8 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 				version = v;
 			} else if (!strcmp(a, "--icons")) {
 				icons = v;
+			} else if (!strcmp(a, "--level")) {
+				level = v;
 			} else if (!parse_formats(v, &formats)) {
 				usage(stderr);
 				fprintf(stderr,
@@ -1227,6 +1236,9 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 							"--icons and a program\n");
 			return 2;
 		}
+		char dash_level[64] = "";
+		if (level && *level)
+			pathf(dash_level, sizeof dash_level, "-%s", level);
 		char work[4096];
 		pathf(work, sizeof work, "%s/linuxpack-work", tree);
 		fetch_rm_rf(work);
@@ -1238,7 +1250,8 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 					  .version = version,
 					  .docs    = docs,
 					  .ndocs   = ndocs,
-					  .icons   = icons };
+					  .icons   = icons,
+					  .level   = dash_level };
 			pack(&j, formats);
 		}
 		fetch_rm_rf(work);

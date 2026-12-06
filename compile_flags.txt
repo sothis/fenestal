@@ -1,7 +1,7 @@
 -I/home/json/ws/fenestal/include
 -I/home/json/ws/fenestal/src
 -I/home/json/ws/fenestal/tools
--I/home/json/ws/fenestal/build/linux/release/generated
+-I/home/json/ws/fenestal/build/linux/linux-x86_64-v2/release/generated
 -std=gnu11
 -D_DEFAULT_SOURCE
 -DFNL_BUILD

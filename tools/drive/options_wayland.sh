@@ -28,7 +28,7 @@ fails=0
 run() {
     local variant=$1; shift
     local tag=$1; shift
-    local bin="$ROOT/build/linux/$variant/fenestal-testbed"
+    local bin="$ROOT/build/linux/linux-x86_64-v2/$variant/fenestal-testbed"
     local log="$OUT/wl-$variant-$tag.log"
     [ -x "$bin" ] || { echo "skip  $variant $tag  not built"; return; }
 

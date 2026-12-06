@@ -13,8 +13,8 @@ date of its own, a sweep of one kind of environment run since or not run
 again.
 
 ```sh
-build/linux/release/stress                       # every environment
-build/linux/release/pace-sweep                   # the same
+build/linux/linux-x86_64-v2/release/stress       # every environment
+build/linux/linux-x86_64-v2/release/pace-sweep   # the same
 ```
 
 The bare columns need `MESA_VK_WSI_DEBUG=noshm`, and a GPU named where a
@@ -337,8 +337,9 @@ The Pi's KMS round carries no stamps, so its latency cells are empty; a
 dash is a figure the round does not have.
 
 ```sh
-build/linux/release/bench-sweep --hands x11-vulkan-bare wayland-vulkan-bare \
-    kms-vulkan-bare win64-vulkan-native win64-d3d12-native \
+build/linux/linux-x86_64-v2/release/bench-sweep --hands \
+    x11-vulkan-bare wayland-vulkan-bare kms-vulkan-bare \
+    win64-vulkan-native win64-d3d12-native \
     macos-metal-native macos-vulkan-native
 ```
 

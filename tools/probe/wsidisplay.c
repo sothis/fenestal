@@ -23,7 +23,7 @@
  *       -o build/wsidisplay tools/probe/wsidisplay.c -lvulkan
  *   aarch64-linux-gnu-gcc -std=c11 -g -O1 -fsanitize=address -Wall \
  *       -Wextra -o build/wsidisplay-arm64 tools/probe/wsidisplay.c \
- *       -Lbuild/linux-arm64/release/vulkan-stub -lvulkan
+ *       -Lbuild/linux/linux-arm64/release/vulkan-stub -lvulkan
  *
  *   wsidisplay [device-name-part [rounds]]   defaults: the first GPU, 3
  *

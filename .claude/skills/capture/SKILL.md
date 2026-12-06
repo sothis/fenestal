@@ -13,7 +13,7 @@ cannot see a native Wayland surface at all. Mesa's screenshot layer takes the
 image out of the swapchain, which is also the right place to look — it is the
 buffer the client produced, with no compositor in between.
 
-The X11 backend (`FNL_BACKEND=x11` on the `linux` tree) is the
+The X11 backend (`FNL_BACKEND=x11` on the `linux-x86_64-v2` tree) is the
 exception and is worth reaching for when the
 question is about *layout* rather than about colour: it is a real X11 window on
 XWayland, so `import -window <id>` captures it directly. That path holds
@@ -26,7 +26,7 @@ about colour.
 VK_LOADER_LAYERS_ENABLE=VK_LAYER_MESA_screenshot \
 VK_LAYER_MESA_SCREENSHOT_CONFIG="frames=150,output_dir=/tmp/shots" \
 FNL_BACKEND=wayland \
-    ./build/linux/release/fenestal-testbed
+    ./build/linux/linux-x86_64-v2/release/fenestal-testbed
 ```
 
 `frames=` takes a list, `all`, or `<start>-<count>-<interval>`; the file is named

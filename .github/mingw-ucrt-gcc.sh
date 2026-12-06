@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Janos Sonntag
 #
-# The win64-gcc tree's compiler on CI's Ubuntu 26.04 (.github/workflows/
+# The win64-gcc-ucrt tree's compiler on CI's Ubuntu 26.04 (.github/workflows/
 # ci.yml): a mingw-w64 gcc for the Universal CRT, in /opt/mingw-w64-ucrt-gcc,
 # where build.sh's find_mingw_gcc() looks.
 #

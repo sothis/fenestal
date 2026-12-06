@@ -41,6 +41,7 @@
 #include "env.h"
 #include "ledger.h"
 #include "mcp_client.h"
+#include "tree.h"
 
 static const char *const REPORTS[] = {
 	"ERROR: AddressSanitizer", "ERROR: LeakSanitizer",
@@ -159,7 +160,7 @@ int main(int argc, char **argv)
 		if (!slash)
 			return 2;
 		*slash = '\0';
-		snprintf(root, sizeof root, "%.1000s/../../..", self);
+		snprintf(root, sizeof root, "%.1000s" TREE_UP, self);
 	}
 	Env *envs[64];
 	const int n = env_select(NULL, envs, 64);
@@ -179,8 +180,8 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	char exe[1300];
-	snprintf(exe, sizeof exe, "%s/build/%s/%s/fenestal-dev", root, e->tree,
-			 variant);
+	snprintf(exe, sizeof exe, "%s/build/%.*s/%s/%s/fenestal-dev", root,
+			 TREE_PATH(e->tree), variant);
 	if (access(exe, X_OK) != 0) {
 		fprintf(stderr, "soak: no %s; build it first\n", exe);
 		return 2;

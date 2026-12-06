@@ -73,7 +73,8 @@
  *
  *   gcc -O2 -Wall -Wextra -pthread -o build/wsidrag tools/probe/wsidrag.c \
  *       -lvulkan -lxcb
- *   build/linux/release/bare-run build/wsidrag 300 --env FNL_GPU=nvidia 20 */
+ *   build/linux/linux-x86_64-v2/release/bare-run build/wsidrag 300 \
+ *       --env FNL_GPU=nvidia 20 */
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
 #include <pthread.h>

@@ -30,6 +30,7 @@
 
 #include "env.h"
 #include "mcp_client.h"
+#include "tree.h"
 
 #define MAX_OWED 64
 #define MAX_BLOCK 256
@@ -804,7 +805,7 @@ int main(int argc, char **argv)
 				*slash = '\0';
 		}
 		if (own[0])
-			snprintf(git_root, sizeof git_root, "%.900s/../../..", own);
+			snprintf(git_root, sizeof git_root, "%.900s" TREE_UP, own);
 	}
 
 	owed_read();

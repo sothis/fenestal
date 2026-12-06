@@ -11,7 +11,7 @@
  * changes no sizeof, so a field it misses is a field outside the ABI
  * baseline and a green build.
  *
- *     build/<tree>/<variant>/check-abidump
+ *     build/<group>/<tree>/<variant>/check-abidump
  *
  * build.sh runs it after every build that succeeds, beside check-tables.
  * A text check and not a host tool for the reason that one gives: it must
@@ -33,7 +33,7 @@ static void root_of(const char *argv0)
 	if (!realpath(argv0, self))
 		snprintf(self, sizeof self, "%s", argv0);
 	char *slash = strrchr(self, '/');
-	for (int k = 0; k < 4 && slash; k++) {
+	for (int k = 0; k < 5 && slash; k++) {
 		*slash = '\0';
 		slash  = strrchr(self, '/');
 	}

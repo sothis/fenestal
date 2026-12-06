@@ -7,12 +7,12 @@
  * harnesses, which a native build runs as it builds and a cross build
  * cannot.
  *
- *     bare-checks [build/<target>/<variant>] [machine]
+ *     bare-checks [build/<group>/<tree>/<variant>] [machine]
  *
- * The tree is build/linux-arm64/release by default, and the machine the
- * first FNL_DRIVE_BARE names, or else the first bare-hosts line. A tree
- * another processor takes the place of there is swapped for that one, as in
- * a round (bare.c's bare_tree_name). The commands are the tree's own
+ * The tree is build/linux/linux-arm64/release by default, and the machine
+ * the first FNL_DRIVE_BARE names, or else the first bare-hosts line. A
+ * tree another processor takes the place of there is swapped for that one,
+ * as in a round (bare.c's bare_tree_name). The commands are the tree's own
  * generated/checks.txt, written by CMake with the arguments and counts the
  * build runs them with; the corpus goes with them, under the directory they
  * are run from.
@@ -33,6 +33,7 @@
 #include "bare.h"
 #include "ledger.h"
 #include "mcp_client.h"
+#include "tree.h"
 
 #define MAX_CMDS 32
 #define MAX_WORD 8
@@ -110,11 +111,11 @@ int main(int argc, char **argv)
 		char self[1024];
 		const ssize_t l = readlink("/proc/self/exe", self, sizeof self - 1);
 		if (l > 0) {
-			/* build/<tree>/<variant>/<program>: four levels up is the
-			 * tree's top. */
+			/* build/<group>/<tree>/<variant>/<program>: five levels up
+			 * is the checkout. */
 			self[l] = '\0';
 			char *slash = strrchr(self, '/');
-			for (int k = 0; k < 4 && slash; k++) {
+			for (int k = 0; k < 5 && slash; k++) {
 				*slash = '\0';
 				slash  = strrchr(self, '/');
 			}
@@ -125,7 +126,8 @@ int main(int argc, char **argv)
 	if (argc > 1)
 		snprintf(built, sizeof built, "%s", argv[1]);
 	else
-		snprintf(built, sizeof built, "%s/build/linux-arm64/release", root);
+		snprintf(built, sizeof built, "%s/build/linux/linux-arm64/release",
+				 root);
 	char machine[128];
 	if (argc > 2)
 		snprintf(machine, sizeof machine, "%s", argv[2]);
@@ -148,7 +150,7 @@ int main(int argc, char **argv)
 		char *slash = strrchr(built, '/');
 		if (!slash) {
 			fprintf(stderr, "bare-checks: %s: a path into "
-							"build/<tree>/<variant>\n", built);
+							"build/<group>/<tree>/<variant>\n", built);
 			return 1;
 		}
 		snprintf(variant, sizeof variant, "%s", slash + 1);
@@ -156,16 +158,25 @@ int main(int argc, char **argv)
 		slash  = strrchr(built, '/');
 		if (!slash) {
 			fprintf(stderr, "bare-checks: %s: a path into "
-							"build/<tree>/<variant>\n", built);
+							"build/<group>/<tree>/<variant>\n", built);
 			return 1;
 		}
 		snprintf(tree, sizeof tree, "%s", slash + 1);
+		*slash = '\0';
+		/* .../build, which the machine's tree and its group go under */
+		slash = strrchr(built, '/');
+		if (!slash) {
+			fprintf(stderr, "bare-checks: %s: a path into "
+							"build/<group>/<tree>/<variant>\n", built);
+			return 1;
+		}
 		*slash = '\0';
 	}
 	char mine[64];
 	bare_tree_name(machine, tree, mine, sizeof mine);
 	char dir[1400];
-	snprintf(dir, sizeof dir, "%s/%s/%s", built, mine, variant);
+	snprintf(dir, sizeof dir, "%s/%.*s/%s/%s", built, TREE_PATH(mine),
+			 variant);
 	char listed[1600];
 	snprintf(listed, sizeof listed, "%s/generated/checks.txt", dir);
 	FILE *f = fopen(listed, "r");

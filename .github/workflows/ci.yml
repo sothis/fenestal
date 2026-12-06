@@ -6,12 +6,12 @@
 # trees, the checker trees too, and -- once they have passed -- a job that
 # attaches what the build made to a GitHub Release. The weekly run, and one
 # asked for by hand, builds the checker trees as well -- clang, asan, tsan
-# and analyzer for Linux, asan and tsan for ARM Linux, asan, analyzer and gc
-# for win64-clang, analyzer and gc for win64-gcc, and gc for the MSVC tree,
-# FreeBSD and the Mac; a push to a branch
-# builds the release trees alone. They are compiled and never run. The
-# run's artifacts are the commented source zip
-# and an archive of what each target made (.github/stage.sh). A build that
+# and analyzer for x86-64 Linux at the baseline, asan and tsan for ARM
+# Linux, asan, analyzer and gc for win64-clang-ucrt, analyzer and gc for
+# win64-gcc-ucrt, and gc for the MSVC tree, FreeBSD and the Mac; a push to
+# a branch builds the release trees alone. They are compiled and never run.
+# The run's artifacts are the commented source zip and an archive of what
+# each tree made (.github/stage.sh). A build that
 # succeeds has run verifyfont, verifykeymap, the fuzz replay, the ABI
 # comparison, the layering, the tables and the API reference's caller check,
 # so a green Linux build is those as well.
@@ -30,10 +30,11 @@
 # how a window behaves is still checked by hand.
 #
 # Every tree a Linux machine can build is built on the Linux runner, by the same
-# cross compiles `./build.sh` runs there: linux, linux-arm64, win64-clang
-# (llvm-mingw), win64-gcc (Debian's UCRT gcc, which Ubuntu has not:
+# cross compiles `./build.sh` runs there: linux-x86_64-v2, -v3 and -v4 (one
+# job of a matrix each), linux-arm64, win64-clang-ucrt (llvm-mingw),
+# win64-gcc-ucrt (Debian's UCRT gcc, which Ubuntu has not:
 # .github/mingw-ucrt-gcc.sh), win64-msvc (clang-cl against the MSVC CRT and SDK
-# tools/msvc_sdk.c fetches) and freebsd (clang-21 and lld against
+# tools/msvc_sdk.c fetches) and freebsd-x86_64 (clang-21 and lld against
 # tools/freebsd_sysroot.c's sysroot). The fetched halves are cached, keyed on
 # their pins. Because every Windows tree here is cross-compiled, the abidump
 # that compares a tree's ABI layouts against its baseline runs only in a native
@@ -245,10 +246,17 @@ jobs:
                   path: build/bake/generated
                   if-no-files-found: error
 
-    # The Linux tree is where the source checks run and the zips are packed;
-    # it bakes its own font as every native tree does.
-    linux:
-        name: linux
+    # x86-64 Linux at each level a tree is built for: v2, the baseline every
+    # machine here runs, and v3 and v4, the same source for newer
+    # processors -- a job each, and none stops the others. Each is where the
+    # source checks run and the zips are packed, and bakes its own font as
+    # every native tree does; the baseline's keeps the source zip.
+    linux-x86_64:
+        name: linux-x86_64-${{ matrix.level }}
+        strategy:
+            fail-fast: false
+            matrix:
+                level: [v2, v3, v4]
         runs-on: ubuntu-latest
         timeout-minutes: 90
         container:
@@ -318,27 +326,30 @@ jobs:
             # for a tarball. The checkout action trusts it for its own step
             # alone. The zips are then checked for by name: a pack skipped
             # is otherwise a green build that checked less.
-            - name: linux release
+            - name: linux-x86_64-${{ matrix.level }} release
               id: linux
               run: |
                   git config --global --add safe.directory "$GITHUB_WORKSPACE"
-                  ./build.sh linux release
+                  ./build.sh linux-x86_64-${{ matrix.level }} release
                   test -s build/fenestal.zip
                   test -s build/fenestal-commented.zip
                   .github/stage.sh common
-                  .github/stage.sh linux
-            - name: Keep the linux archive
+                  .github/stage.sh linux-x86_64-${{ matrix.level }}
+            - name: Keep the linux-x86_64-${{ matrix.level }} archive
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
-                  name: linux-archive
+                  name: linux-x86_64-${{ matrix.level }}-archive
                   path: ${{ steps.linux.outputs.archive }}
                   archive: false
                   if-no-files-found: error
+            # The same source in every level's job: the baseline's keeps it.
             - name: The source zip
+              if: ${{ matrix.level == 'v2' }}
               id: source
               run: .github/stage.sh source
             - name: Keep the source zip
+              if: ${{ matrix.level == 'v2' }}
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
@@ -445,8 +456,8 @@ jobs:
                   archive: false
                   if-no-files-found: error
 
-    win64-clang:
-        name: win64-clang
+    win64-clang-ucrt:
+        name: win64-clang-ucrt
         needs: [fetch, bake]
         runs-on: ubuntu-latest
         timeout-minutes: 60
@@ -505,7 +516,8 @@ jobs:
                   apt-get install -qy "$@"
             # mingw-w64's Ubuntu packaging is built for msvcrt, and the tree
             # links the Universal CRT. llvm-mingw's UCRT release is the cross
-            # compiler the win64-clang tree takes; build.sh refuses any other.
+            # compiler the win64-clang-ucrt tree takes; build.sh refuses any
+            # other.
             - name: Install llvm-mingw's UCRT toolchain
               run: |
                   url=https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
@@ -545,23 +557,23 @@ jobs:
                   cc -O2 -o build/host/mkapidoc tools/mkapidoc.c
                   build/host/mkapidoc --quiet
                   .github/stage.sh common
-            - name: win64-clang release
-              id: win64-clang
+            - name: win64-clang-ucrt release
+              id: win64-clang-ucrt
               run: |
                   git config --global --add safe.directory "$GITHUB_WORKSPACE"
-                  ./build.sh win64-clang release
-                  .github/stage.sh win64-clang
-            - name: Keep the win64-clang archive
+                  ./build.sh win64-clang-ucrt release
+                  .github/stage.sh win64-clang-ucrt
+            - name: Keep the win64-clang-ucrt archive
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
-                  name: win64-clang-archive
-                  path: ${{ steps.win64-clang.outputs.archive }}
+                  name: win64-clang-ucrt-archive
+                  path: ${{ steps.win64-clang-ucrt.outputs.archive }}
                   archive: false
                   if-no-files-found: error
 
-    win64-gcc:
-        name: win64-gcc
+    win64-gcc-ucrt:
+        name: win64-gcc-ucrt
         needs: [fetch, bake]
         runs-on: ubuntu-latest
         timeout-minutes: 60
@@ -664,18 +676,18 @@ jobs:
                   cc -O2 -o build/host/mkapidoc tools/mkapidoc.c
                   build/host/mkapidoc --quiet
                   .github/stage.sh common
-            - name: win64-gcc release
-              id: win64-gcc
+            - name: win64-gcc-ucrt release
+              id: win64-gcc-ucrt
               run: |
                   git config --global --add safe.directory "$GITHUB_WORKSPACE"
-                  ./build.sh win64-gcc release
-                  .github/stage.sh win64-gcc
-            - name: Keep the win64-gcc archive
+                  ./build.sh win64-gcc-ucrt release
+                  .github/stage.sh win64-gcc-ucrt
+            - name: Keep the win64-gcc-ucrt archive
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
-                  name: win64-gcc-archive
-                  path: ${{ steps.win64-gcc.outputs.archive }}
+                  name: win64-gcc-ucrt-archive
+                  path: ${{ steps.win64-gcc-ucrt.outputs.archive }}
                   archive: false
                   if-no-files-found: error
 
@@ -781,8 +793,8 @@ jobs:
                   archive: false
                   if-no-files-found: error
 
-    freebsd:
-        name: freebsd
+    freebsd-x86_64:
+        name: freebsd-x86_64
         needs: [fetch, bake]
         runs-on: ubuntu-latest
         timeout-minutes: 60
@@ -872,17 +884,17 @@ jobs:
                   cc -O2 -o build/host/mkapidoc tools/mkapidoc.c
                   build/host/mkapidoc --quiet
                   .github/stage.sh common
-            - name: freebsd release
+            - name: freebsd-x86_64 release
               id: freebsd
               run: |
                   git config --global --add safe.directory "$GITHUB_WORKSPACE"
-                  ./build.sh freebsd release
-                  .github/stage.sh freebsd
-            - name: Keep the freebsd archive
+                  ./build.sh freebsd-x86_64 release
+                  .github/stage.sh freebsd-x86_64
+            - name: Keep the freebsd-x86_64 archive
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
-                  name: freebsd-archive
+                  name: freebsd-x86_64-archive
                   path: ${{ steps.freebsd.outputs.archive }}
                   archive: false
                   if-no-files-found: error
@@ -961,9 +973,9 @@ jobs:
                       done
                   done
                   apt-get install -qy "$@"
-            # The win64-clang checker trees need the same UCRT compiler the
-            # win64-clang job builds the release tree with; see that job's
-            # step.
+            # The win64-clang-ucrt checker trees need the same UCRT compiler
+            # the win64-clang-ucrt job builds the release tree with; see that
+            # job's step.
             - name: Install llvm-mingw's UCRT toolchain
               run: |
                   url=https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64.tar.xz
@@ -976,7 +988,7 @@ jobs:
                   echo "FNL_MINGW_PREFIX=/opt/llvm-mingw/bin/x86_64-w64-mingw32-" >> "$GITHUB_ENV"
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-            # And win64-gcc's compiler, as that job installs it.
+            # And win64-gcc-ucrt's compiler, as that job installs it.
             - name: The UCRT mingw-w64 gcc's packages
               # v6.1.0
               uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1021,10 +1033,11 @@ jobs:
               run: |
                   git config --global --add safe.directory "$GITHUB_WORKSPACE"
                   # No gc tree where there is a tsan one, which links as
-                  # it does.
+                  # it does. The levels above the baseline have no checker
+                  # trees: theirs are the baseline's.
                   for v in clang asan tsan analyzer; do
-                      echo "::group::linux $v"
-                      ./build.sh linux $v
+                      echo "::group::linux-x86_64-v2 $v"
+                      ./build.sh linux-x86_64-v2 $v
                       echo "::endgroup::"
                   done
                   for v in asan tsan; do
@@ -1035,28 +1048,28 @@ jobs:
                   # llvm-mingw's: AddressSanitizer, the Clang Static
                   # Analyzer and gc; LLVM has no ThreadSanitizer for Windows.
                   for v in asan analyzer gc; do
-                      echo "::group::win64-clang $v"
-                      ./build.sh win64-clang $v
+                      echo "::group::win64-clang-ucrt $v"
+                      ./build.sh win64-clang-ucrt $v
                       echo "::endgroup::"
                   done
                   # mingw-w64's gcc: its -fanalyzer and gc; it has no
                   # sanitizer runtime.
                   for v in analyzer gc; do
-                      echo "::group::win64-gcc $v"
-                      ./build.sh win64-gcc $v
+                      echo "::group::win64-gcc-ucrt $v"
+                      ./build.sh win64-gcc-ucrt $v
                       echo "::endgroup::"
                   done
                   # The cross trees whose release trees the Linux job makes:
                   # their gc is here. They take the MSVC SDK and the FreeBSD
                   # sysroot from the cache.
-                  for t in win64-msvc freebsd; do
+                  for t in win64-msvc freebsd-x86_64; do
                       echo "::group::$t gc"
                       ./build.sh $t gc
                       echo "::endgroup::"
                   done
 
-    macos:
-        name: macos
+    macos-universal:
+        name: macos-universal
         needs: [bake]
         runs-on: macos-26
         timeout-minutes: 45
@@ -1134,16 +1147,16 @@ jobs:
             # one target, and each program an app bundle signed by this
             # Mac's codesign -- build.sh makes them here as it does on
             # Linux (tools/macpack.c), and stage.sh archives them.
-            - name: macos release
+            - name: macos-universal release
               id: macos
               run: |
                   inc="$(brew --prefix vulkan-headers)/include"
-                  echo "::group::macos release"
-                  ./build.sh macos release "-DFNL_HOST_INCLUDE=$inc" \
+                  echo "::group::macos-universal release"
+                  ./build.sh macos-universal release "-DFNL_HOST_INCLUDE=$inc" \
                       "-DFNL_VULKAN_INCLUDE_DIR=$inc" \
                       "-DFNL_LLVM_OPT=$(brew --prefix llvm@21)/bin/opt"
                   echo "::endgroup::"
-                  .github/stage.sh macos
+                  .github/stage.sh macos-universal
             # The layout baseline checked by Apple's own compiler: the tree
             # above is a cross build, which cannot run the dump, and the
             # Linux job's native tree holds the Vulkan set alone. The Mac's
@@ -1162,25 +1175,25 @@ jobs:
                   cmake -DMAJOR=$major -DABI=/tmp/fenestal.abi \
                       -DBASE_ABI=tools/abi/fenestal-$major.abi \
                       -P tools/abi/check.cmake
-            - name: Keep the macos archive
+            - name: Keep the macos-universal archive
               # v7.0.2
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
-                  name: macos-archive
+                  name: macos-universal-archive
                   path: ${{ steps.macos.outputs.archive }}
                   archive: false
                   if-no-files-found: error
             # The Mac's checker tree, as the Linux job's: gc on both
             # processors, with the same inputs as the release tree.
-            - name: macos gc
+            - name: macos-universal gc
               if: >-
                   ${{ github.event_name == 'schedule' ||
                       github.event_name == 'workflow_dispatch' ||
                       startsWith(github.ref, 'refs/tags/v') }}
               run: |
                   inc="$(brew --prefix vulkan-headers)/include"
-                  echo "::group::macos gc"
-                  ./build.sh macos gc "-DFNL_HOST_INCLUDE=$inc" \
+                  echo "::group::macos-universal gc"
+                  ./build.sh macos-universal gc "-DFNL_HOST_INCLUDE=$inc" \
                       "-DFNL_VULKAN_INCLUDE_DIR=$inc" \
                       "-DFNL_LLVM_OPT=$(brew --prefix llvm@21)/bin/opt"
                   echo "::endgroup::"
@@ -1196,8 +1209,8 @@ jobs:
     release:
         name: publish
         needs:
-            [linux, linux-arm64, win64-clang, win64-gcc, win64-msvc, freebsd,
-             macos, checkers]
+            [linux-x86_64, linux-arm64, win64-clang-ucrt, win64-gcc-ucrt,
+             win64-msvc, freebsd-x86_64, macos-universal, checkers]
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         runs-on: ubuntu-latest
         timeout-minutes: 10
@@ -1275,8 +1288,9 @@ jobs:
         # and when the retry job's `if` then skips it GitHub still creates the
         # run and lists it as skipped.
         needs:
-            [fetch, bake, linux, linux-arm64, win64-clang, win64-gcc,
-             win64-msvc, freebsd, checkers, macos, release]
+            [fetch, bake, linux-x86_64, linux-arm64, win64-clang-ucrt,
+             win64-gcc-ucrt, win64-msvc, freebsd-x86_64, checkers,
+             macos-universal, release]
         # A real failure is handed over too; the retry workflow tells it apart
         # and leaves the run alone, as it does a hand cancellation and a
         # superseded run. The condition asks each job for `success` rather
@@ -1296,13 +1310,13 @@ jobs:
                 github.run_attempt < 50 &&
                 (needs.fetch.result != 'success' ||
                  needs.bake.result != 'success' ||
-                 needs.linux.result != 'success' ||
+                 needs.linux-x86_64.result != 'success' ||
                  needs.linux-arm64.result != 'success' ||
-                 needs.win64-clang.result != 'success' ||
-                 needs.win64-gcc.result != 'success' ||
+                 needs.win64-clang-ucrt.result != 'success' ||
+                 needs.win64-gcc-ucrt.result != 'success' ||
                  needs.win64-msvc.result != 'success' ||
-                 needs.freebsd.result != 'success' ||
-                 needs.macos.result != 'success' ||
+                 needs.freebsd-x86_64.result != 'success' ||
+                 needs.macos-universal.result != 'success' ||
                  (startsWith(github.ref, 'refs/tags/v') &&
                   (needs.checkers.result != 'success' ||
                    needs.release.result != 'success'))) }}

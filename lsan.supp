@@ -3,9 +3,9 @@
 #
 # LeakSanitizer suppressions, for the asan trees.
 #
-#   ./build.sh linux asan
+#   ./build.sh linux-x86_64-v2 asan
 #   FNL_BACKEND=x11 LSAN_OPTIONS=suppressions=$PWD/lsan.supp \
-#       ./build/linux/asan/fenestal-testbed
+#       ./build/linux/linux-x86_64-v2/asan/fenestal-testbed
 #
 # stress.c sets the variable for an asan round, and bare.c ships the
 # file with the program. An entry matches a leak if any frame of its

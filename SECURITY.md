@@ -18,8 +18,8 @@ Please include, where you have them:
 
 1. The version (`fnl_version()`), the platform -- operating system, window
    server or compositor and its version, or the console -- and the compiler,
-   including whether the build was a checker tree (`./build.sh linux asan`,
-   say).
+   including whether the build was a checker tree (`./build.sh linux-x86_64-v2
+   asan`, say).
 2. The program's log: the backend and renderer it opened and the GPUs it
    found.
 3. A reproducer. For a parser finding, attach the input as a file -- a

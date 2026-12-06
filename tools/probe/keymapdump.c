@@ -11,7 +11,8 @@
  * the data lists and prints each key the two disagree on: the measure of
  * the reader against the tool (DESIGN *KMS: no window server*).
  *
- *   cc -std=gnu11 -O2 -Isrc -Iinclude -Ibuild/linux/release/generated \
+ *   cc -std=gnu11 -O2 -Isrc -Iinclude \
+ *      -Ibuild/linux/linux-x86_64-v2/release/generated \
  *      tools/probe/keymapdump.c src/backend/keymap.c \
  *      src/backend/keymap_xkb.c src/backend/keymap_rules.c -o keymapdump
  *   ./keymapdump de nodeadkeys                 # the files

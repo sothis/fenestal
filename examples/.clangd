@@ -1,7 +1,7 @@
 # The API reference's snippets, compiled into every tree (fnl_snippet_<name>)
 # and run by none. Two of them are other machines' scenes, so this directory
 # needs the same conditional flags testbed/.clangd gives its scenes: the cross
-# builds (./build.sh win64-clang, ./build.sh macos) are the authority.
+# builds (./build.sh win64-clang-ucrt, ./build.sh macos) are the authority.
 #
 # -Iinclude goes in each block rather than in one shared place because a
 # .clangd's Add lists are concatenated, so the conditional ones would otherwise

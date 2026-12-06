@@ -33,6 +33,7 @@
 #include "benchcheck.h"
 #include "benchkeep.h"
 #include "ledger.h"
+#include "tree.h"
 
 /* The most records one run keeps: one a repeat, and --bench-repeats goes to
  * 100. */
@@ -165,13 +166,13 @@ int main(int argc, char **argv)
 
 	/* The schema first: a run whose records cannot be checked would be
 	 * measured for nothing kept. The tree's own where this program is in
-	 * one, build/<target>/<variant>/. */
+	 * one, build/<group>/<tree>/<variant>/. */
 	char schema_path[1300], err[512] = "";
 	if (schema_w)
 		snprintf(schema_path, sizeof schema_path, "%s", schema_w);
 	else
 		snprintf(schema_path, sizeof schema_path,
-				 "%s/../../../tools/bench/schema.json", self);
+				 "%s" TREE_UP "/tools/bench/schema.json", self);
 	BenchSchema *schema = benchcheck_load(schema_path, err, sizeof err);
 	if (!schema) {
 		fprintf(stderr, "bench: %s -- --schema names the tree's "
@@ -290,7 +291,7 @@ int main(int argc, char **argv)
 		char head[64] = "";
 		bool dirty    = false;
 		char root[1100];
-		snprintf(root, sizeof root, "%s/../../..", self);
+		snprintf(root, sizeof root, "%s" TREE_UP, self);
 		bench_commit(root, head, sizeof head, &dirty);
 		int kept = 0;
 		for (int r = 0; r < nrec; r++) {

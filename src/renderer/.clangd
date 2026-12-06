@@ -13,15 +13,15 @@ CompileFlags:
     - -I/home/json/ws/fenestal/include
     - -I/home/json/ws/fenestal/src
     - -I/home/json/ws/fenestal/tools
-    - -I/home/json/ws/fenestal/build/linux/release/generated
+    - -I/home/json/ws/fenestal/build/linux/linux-x86_64-v2/release/generated
     - -D_DEFAULT_SOURCE
 
 # The Vulkan renderer's Win32 bridge and its one Cocoa bridge live in
 # src/renderer/vulkan/ beside portable files, so they cannot be given their
 # flags by a directory of their own as src/renderer/d3d12/ and metal/ are --
 # a .clangd takes the place of the flags above for *every* file below it. They
-# take them by a condition instead, and the cross builds (./build.sh win64-gcc,
-# ./build.sh macos) are the authority.
+# take them by a condition instead, and the cross builds (./build.sh
+# win64-gcc-ucrt, ./build.sh macos) are the authority.
 #
 # The Vulkan headers are the host's and target-agnostic: mingw has none, and
 # vk_state.h includes them whichever platform is being built, so /usr/include
@@ -40,7 +40,7 @@ CompileFlags:
     - -DWINVER=0x0A00
     - -D__USE_MINGW_ANSI_STDIO=1
     - -DCOBJMACROS
-    - -I/home/json/ws/fenestal/build/win64-gcc/release/generated
+    - -I/home/json/ws/fenestal/build/win64/win64-gcc-ucrt/release/generated
 
 # -F as well as -isysroot: the framework headers are found through the
 # framework search path and not the SDK's include path.
@@ -55,4 +55,4 @@ CompileFlags:
     - -F
     - /home/json/.local/state/fenestal/macos-sdk/MacOSX26.5.sdk/System/Library/Frameworks
     - -D__APPLE__
-    - -I/home/json/ws/fenestal/build/macos/release/generated
+    - -I/home/json/ws/fenestal/build/macos/macos-universal/release/generated

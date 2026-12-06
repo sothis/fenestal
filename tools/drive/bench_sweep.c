@@ -46,6 +46,7 @@
 #include "ledger.h"
 #include "logtail.h"
 #include "mcp_client.h"
+#include "tree.h"
 
 #define MAX_PLACES 32
 #define MAX_SIZES  16
@@ -381,7 +382,7 @@ int main(int argc, char **argv)
 			char *slash = strrchr(self, '/');
 			if (slash) {
 				*slash = '\0';
-				snprintf(root, sizeof root, "%.900s/../../..", self);
+				snprintf(root, sizeof root, "%.900s" TREE_UP, self);
 			}
 		}
 	}

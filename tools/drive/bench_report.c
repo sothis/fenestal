@@ -45,6 +45,7 @@
 #include "benchcheck.h"
 #include "json.h"
 #include "mcp_client.h"
+#include "tree.h"
 
 typedef struct {
 	JVal       *doc;
@@ -2749,7 +2750,7 @@ int main(int argc, char **argv)
 	}
 	*slash = '\0';
 	snprintf(schema_path, sizeof schema_path,
-			 "%.900s/../../../tools/bench/schema.json", self);
+			 "%.900s" TREE_UP "/tools/bench/schema.json", self);
 	g_schema = benchcheck_load(schema_path, err, sizeof err);
 	if (!g_schema) {
 		fprintf(stderr, "bench-report: %s\n", err);

@@ -7,13 +7,14 @@
  *
  *     macos_universal [--variant release] [--out DIR]
  *
- * `build/macos-x86_64/<variant>` and `build/macos-arm64/<variant>` are one
- * architecture each, because the archive is made from one module of
- * bitcode (DESIGN *Cross-compiling for macOS*). This copies the x86-64
- * slice to `build/macos/<variant>` and replaces every library and program
- * with the two slices joined by lipo. The static archive is one object in
- * each: lipo joins the archives where it can, and otherwise the member is
- * joined and the archive remade.
+ * `build/macos/macos-x86_64/<variant>` and
+ * `build/macos/macos-arm64/<variant>` are one architecture each, because
+ * the archive is made from one module of bitcode (DESIGN *Cross-compiling
+ * for macOS*). This copies the x86-64 slice to
+ * `build/macos/macos-universal/<variant>` and replaces every library and
+ * program with the two slices joined by lipo. The static archive is one
+ * object in each: lipo joins the archives where it can, and otherwise the
+ * member is joined and the archive remade.
  *
  * `lipo` is `FNL_LIPO`, else `llvm-lipo-21`, `llvm-lipo` or `lipo`. A
  * Mac's `codesign`, where it exists, signs each joined file ad hoc, which
@@ -36,7 +37,7 @@ static void root_of(const char *argv0)
 	if (!realpath(argv0, self))
 		snprintf(self, sizeof self, "%s", argv0);
 	char *slash = strrchr(self, '/');
-	for (int k = 0; k < 4 && slash; k++) {
+	for (int k = 0; k < 5 && slash; k++) {
 		*slash = '\0';
 		slash  = strrchr(self, '/');
 	}
@@ -432,21 +433,21 @@ int main(int argc, char **argv)
 	if (x86) {
 		snprintf(xdir, sizeof xdir, "%s", x86);
 	} else {
-		snprintf(xdir, sizeof xdir, "%.8000s/build/macos-x86_64/%.250s",
+		snprintf(xdir, sizeof xdir, "%.8000s/build/macos/macos-x86_64/%.250s",
 				 root, variant);
 	}
 	if (arm) {
 		snprintf(adir, sizeof adir, "%s", arm);
 	} else {
-		snprintf(adir, sizeof adir, "%.8000s/build/macos-arm64/%.250s", root,
-				 variant);
+		snprintf(adir, sizeof adir, "%.8000s/build/macos/macos-arm64/%.250s",
+				 root, variant);
 	}
 	char odir[8300];
 	if (out) {
 		snprintf(odir, sizeof odir, "%s", out);
 	} else {
-		snprintf(odir, sizeof odir, "%.8000s/build/macos/%.250s", root,
-				 variant);
+		snprintf(odir, sizeof odir,
+				 "%.8000s/build/macos/macos-universal/%.250s", root, variant);
 	}
 	if (!fetch_isdir(xdir))
 		die("macos_universal: no tree at %s", xdir);

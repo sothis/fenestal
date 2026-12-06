@@ -12,28 +12,30 @@
 #                                reference, and the licence and notices the
 #                                programs travel under; the source is an
 #                                archive of its own
-#   .github/stage.sh <target>    stage/fenestal-<target>-<commit>.tar.xz
-#                                for linux, linux-arm64 and freebsd, .zip
-#                                for win64-clang, win64-gcc, win64-msvc
-#                                and macos: common, the library, static
-#                                and shared, in lib/, and the programs
-#                                linked with the static one in bin/
+#   .github/stage.sh <tree>      stage/fenestal-<tree>-<commit>.tar.xz
+#                                for linux-x86_64-v2, -v3 and -v4,
+#                                linux-arm64 and freebsd-x86_64, .zip for
+#                                win64-clang-ucrt, win64-gcc-ucrt,
+#                                win64-msvc and macos-universal: common,
+#                                the library, static and shared, in lib/,
+#                                and the programs linked with the static
+#                                one in bin/; the tree is build.sh's
+#                                name, under build/<group>/
 #
 # The programs are the testbed, fenestal-dev and each demo, never a demo's
-# -dyn twin, which wants the shared library beside it; on Linux, x86-64 and
-# ARM, the testbed and each demo are also there as an AppImage, a pelf
-# AppBundle and a Flatpak bundle, on FreeBSD as a pelf AppBundle, and on
-# macOS each program is an app bundle alone; build.sh made them all in the
-# tree. A program the tree
-# should have and has not fails the script: an archive missing one is a
-# build that went wrong.
+# -dyn twin, which wants the shared library beside it; on Linux, x86-64 at
+# each level and ARM, the testbed and each demo are also there as an
+# AppImage, a pelf AppBundle and a Flatpak bundle, on FreeBSD as a pelf
+# AppBundle, and on macOS each program is an app bundle alone; build.sh
+# made them all in the tree. A program the tree should have and has not
+# fails the script: an archive missing one is a build that went wrong.
 #
 # tar for Linux, because the shared library is a file and two symlinks to
 # it and the programs want their execute bit, and tar keeps both as they
-# are; zip for Windows, whose programs want neither, and for
-# macOS, made by ditto, which keeps both, as a Mac's downloads are. macos
-# is the universal tree, both processors' slices joined by build.sh, packed
-# on a Mac.
+# are; zip for Windows, whose programs want neither, and for macOS, made by
+# ditto, which keeps both, as a Mac's downloads are. macos-universal is the
+# universal tree, both processors' slices joined by build.sh, packed on a
+# Mac.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -42,7 +44,7 @@ OUT=stage
 COMMIT=$(printf '%.12s' "${GITHUB_SHA:-$(git rev-parse HEAD)}")
 
 # The step's output, for the upload that follows it: a pattern would match
-# linux-arm64's archive as well as linux's.
+# one tree's archive under another's name.
 said() {
     echo "stage.sh: $1"
     if [ -n "${GITHUB_OUTPUT:-}" ]; then
@@ -65,13 +67,13 @@ source)
     exit 0 ;;
 esac
 
-TARGET=${1:?usage: .github/stage.sh source | common | <target>}
-TREE=build/$TARGET/release
+TARGET=${1:?usage: .github/stage.sh source | common | <tree>}
+TREE=build/${TARGET%%-*}/$TARGET/release
 NAME=fenestal-$TARGET
 DIR=$OUT/$NAME
 EXE=
 case $TARGET in
-win64-clang|win64-gcc|win64-msvc) EXE=.exe ;;
+win64-*) EXE=.exe ;;
 esac
 if [ ! -d "$OUT/common" ]; then
     echo "stage.sh: no $OUT/common; .github/stage.sh common first" >&2
@@ -91,18 +93,19 @@ done
 
 # ---- macOS: universal, and each program an app bundle ----------------------
 # `./build.sh macos release` has already built both processors' slices,
-# joined them into build/macos/release, and made each program there an app
-# bundle beside it (tools/macpack.c): the program in Contents/MacOS,
-# MoltenVK in Contents/Frameworks where it has a Vulkan scene, and the
-# whole signed ad hoc by the Mac's codesign. This takes the bundles as
-# they are, as the Linux packages are taken below, and zips them by
-# ditto, which keeps the dylib's symlinks and the bundles' signatures. A
+# joined them into build/macos/macos-universal/release, and made each
+# program there an app bundle beside it (tools/macpack.c): the program in
+# Contents/MacOS, MoltenVK in Contents/Frameworks where it has a Vulkan
+# scene, and the whole signed ad hoc by the Mac's codesign. This takes the
+# bundles as they are, as the Linux packages are taken below, and zips them
+# by ditto, which keeps the dylib's symlinks and the bundles' signatures. A
 # bundle is packed on a Mac or not at all: one made elsewhere is not
 # sealed.
-if [ "$TARGET" = macos ]; then
-    X=build/macos/release
+if [ "$TARGET" = macos-universal ]; then
+    X=$TREE
     if ! command -v ditto >/dev/null 2>&1; then
-        echo "stage.sh: macos is packed on a Mac: no ditto here" >&2
+        echo "stage.sh: macos-universal is packed on a Mac: no ditto" \
+             "here" >&2
         exit 1
     fi
 
@@ -134,7 +137,8 @@ if [ "$TARGET" = win64-msvc ]; then
     for f in libfenestal.dll fenestal.lib libfenestal-static.lib; do
         cp "$TREE/$f" "$DIR/lib/"
     done
-elif [ "$TARGET" = win64-clang ] || [ "$TARGET" = win64-gcc ]; then
+elif [ "$TARGET" = win64-clang-ucrt ] ||
+     [ "$TARGET" = win64-gcc-ucrt ]; then
     for f in libfenestal.a libfenestal.dll libfenestal.dll.a; do
         cp -P "$TREE/$f" "$DIR/lib/"
     done
@@ -151,12 +155,13 @@ done
 
 # And on Linux the testbed and each demo as an AppImage, a pelf AppBundle
 # and a Flatpak bundle, beside its program in bin/, as build.sh made them
-# in the tree (tools/linuxpack.c); on FreeBSD as a pelf AppBundle alone.
+# in the tree (tools/linuxpack.c), an x86-64 tree's named by its level; on
+# FreeBSD as a pelf AppBundle alone.
 FORMATS="AppImage sqfs.AppBundle flatpak"
 case $TARGET in
-linux) ARCH=x86_64 ;;
+linux-x86_64-*) ARCH=x86_64-${TARGET##*-} ;;
 linux-arm64) ARCH=aarch64 ;;
-freebsd) ARCH=amd64 FORMATS=sqfs.AppBundle ;;
+freebsd-x86_64) ARCH=amd64 FORMATS=sqfs.AppBundle ;;
 *) ARCH= ;;
 esac
 if [ -n "$ARCH" ]; then
@@ -169,7 +174,7 @@ fi
 
 cd "$OUT"
 case $TARGET in
-win64-clang|win64-gcc|win64-msvc)
+win64-*)
     rm -f "$NAME-$COMMIT.zip"
     zip -qry "$NAME-$COMMIT.zip" "$NAME" ;;
 *)

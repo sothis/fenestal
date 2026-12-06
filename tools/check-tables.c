@@ -15,7 +15,7 @@
  *   - every FnlDrawState field is compared in fnl_draw_state_eq(), or a
  *     frame never re-records when that field alone changes.
  *
- *     build/<tree>/<variant>/check-tables
+ *     build/<group>/<tree>/<variant>/check-tables
  *
  * build.sh runs it after every build that succeeds, beside the layering
  * check. Text and not a host tool because win32.c's and cocoa.m's tables
@@ -38,7 +38,7 @@ static void root_of(const char *argv0)
 	if (!realpath(argv0, self))
 		snprintf(self, sizeof self, "%s", argv0);
 	char *slash = strrchr(self, '/');
-	for (int k = 0; k < 4 && slash; k++) {
+	for (int k = 0; k < 5 && slash; k++) {
 		*slash = '\0';
 		slash  = strrchr(self, '/');
 	}

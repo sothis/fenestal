@@ -36,7 +36,7 @@
  *
  * and with the window, xdg-shell's bindings from a linux tree:
  *
- *   G=build/linux/release/generated
+ *   G=build/linux/linux-x86_64-v2/release/generated
  *   gcc -O2 -Wall -Wextra -DNVKATLAS_WAYLAND -Ibuild -I$G \
  *       -o build/nvkatlas tools/probe/nvkatlas.c $G/xdg-shell-protocol.c \
  *       -lvulkan -lwayland-client */

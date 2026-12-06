@@ -91,6 +91,7 @@
 #include "bare.h"
 #include "agent.h"
 #include "ledger.h"
+#include "tree.h"
 
 #define DIE(...)                                                              \
 	do {                                                                      \
@@ -2251,7 +2252,7 @@ int main(int argc, char **argv)
 	 * adds are its own arrays, not literals. */
 	/* The checkers' own lists, as a round names them: tsan.supp covers
 	 * RADV's disk-cache threads, lsan.supp the leaks a driver keeps. The
-	 * tree is three directories above build/<target>/<variant>/. */
+	 * tree is four directories above build/<group>/<tree>/<variant>/. */
 	static char tsan_opt[512], lsan_opt[512];
 	static char frame_times[]  = "--frame-times";
 	static char echo_events[]  = "FNL_ECHO_EVENTS=1";
@@ -2370,7 +2371,7 @@ int main(int argc, char **argv)
 #endif
 
 	/* The program: --program's, or the testbed beside this one's tree --
-	 * build/<target>/<variant>/ is where both are built. */
+	 * build/<group>/<tree>/<variant>/ is where both are built. */
 	static char testbed[1024];
 	static char own_dir[1024];
 	if (!self_dir(own_dir, sizeof own_dir))
@@ -2441,7 +2442,7 @@ int main(int argc, char **argv)
 		envp[ne++] = env_val;
 	if (!strcmp(variant, "tsan") || !strcmp(variant, "asan")) {
 		char root[400];
-		snprintf(root, sizeof root, "%.380s/../../..", own_dir);
+		snprintf(root, sizeof root, "%.380s" TREE_UP, own_dir);
 		if (!strcmp(variant, "tsan")) {
 			if (!passed_name("TSAN_OPTIONS")) {
 				snprintf(tsan_opt, sizeof tsan_opt,

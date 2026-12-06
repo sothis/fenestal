@@ -12,7 +12,8 @@
  * *Another kernel driver, with the window open*, *Drawn across the move*).
  *
  *   cc -std=gnu11 -O2 -Iinclude tools/probe/drivermove.c \
- *      build/linux/release/libfenestal.a -lm -lpthread -ldl -o drivermove
+ *      build/linux/linux-x86_64-v2/release/libfenestal.a \
+ *      -lm -lpthread -ldl -o drivermove
  *   FNL_BACKEND=kms FNL_GPU_DRIVER=switch ./drivermove [moves]
  *
  * The list has a move entry for each renderer; the one asked for is

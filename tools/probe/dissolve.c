@@ -15,7 +15,8 @@
  * between. Each event's time from the request is printed on stderr.
  *
  *   cc -std=gnu11 -O2 -Iinclude tools/probe/dissolve.c \
- *      build/linux/release/libfenestal.a -lm -lpthread -ldl -o dissolve
+ *      build/linux/linux-x86_64-v2/release/libfenestal.a \
+ *      -lm -lpthread -ldl -o dissolve
  *   FNL_BACKEND=x11 ./dissolve [--still] [to] [transition-ms]
  *                              [lift-fraction]
  *
@@ -25,9 +26,10 @@
  *
  *   x86_64-w64-mingw32-gcc -std=gnu11 -O2 -D_WIN32_WINNT=0x0A00 -DFNL_STATIC \
  *      -Iinclude tools/probe/dissolve.c \
- *      build/win64-gcc/release/libfenestal.a \
+ *      build/win64/win64-gcc-ucrt/release/libfenestal.a \
  *      -ld3d12 -ldxgi -ldxguid -luser32 -lgdi32 -static -o dissolve.exe
- *   build/linux/release/native-run dissolve.exe 40 --env FNL_GPU=intel NVIDIA
+ *   build/linux/linux-x86_64-v2/release/native-run dissolve.exe 40 \
+ *       --env FNL_GPU=intel NVIDIA
  *
  * `to` is the entry's number in the list, from 1, or any part of its name
  * ("llvmpipe", "on nouveau"), looked up when the move is asked for, by

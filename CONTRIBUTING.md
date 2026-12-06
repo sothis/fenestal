@@ -73,7 +73,7 @@ Open an issue and include:
    key or the click at all.
 5. **Expected and actual behaviour.** For a drawing problem, a screenshot.
 
-A checker tree (`./build.sh linux asan`, say) is a Debug build under a
+A checker tree (`./build.sh linux-x86_64-v2 asan`, say) is a Debug build under a
 sanitizer, and a fault it finds is usually the report.
 
 ## Reporting a Security Issue
@@ -136,22 +136,25 @@ Windows SDK) for Windows; libdrm on FreeBSD; clang-21, `lld-21` and Apple's
 SDK for macOS.
 
 ```sh
-./build.sh linux                  # the release tree: Wayland, X11, KMS
-./build.sh linux asan             # the same under AddressSanitizer
-./build.sh win64-gcc              # Windows, cross on the UCRT, by gcc
-./build.sh win64-clang            # the same, by llvm-mingw's clang
+./build.sh linux-x86_64-v2        # the release tree: Wayland, X11, KMS
+./build.sh linux-x86_64-v2 asan   # the same under AddressSanitizer
+./build.sh linux                  # each Linux tree: x86-64 at three levels
+                                  # (v2, v3, v4) and ARM, where it can
+./build.sh win64-gcc-ucrt         # Windows, cross on the UCRT, by gcc
+./build.sh win64-clang-ucrt       # the same, by llvm-mingw's clang
 ./build.sh win64-msvc             # Windows: cl.exe there, or clang-cl cross
                                   # here against the fetched SDK
 ./build.sh freebsd                # FreeBSD, native
-./build.sh                        # every target this host can build, release
-                                  # and the linux clang tree
+./build.sh                        # every tree this host can build, release
+                                  # and the linux-x86_64-v2 clang tree
 ./build.sh all                    # those and every checker tree
 ```
 
-Every tree lands under `build/<target>/<variant>`, and clean is
-`rm -rf build`. The cross targets take a baked font made by
-`./build.sh bake` -- a cross build makes one itself when none is there --
-so no other target's build comes first.
+Every tree lands under `build/<group>/<tree>/<variant>` -- the group is
+the tree's name up to its first dash, and names every tree in it on the
+command line -- and clean is `rm -rf build`. The cross trees take a baked
+font made by `./build.sh bake` -- a cross build makes one itself when none
+is there -- so no other tree's build comes first.
 
 `tools/drive/` is the harness that drives the built programs on real desktops
 and machines (`tools/drive/README.md`). It needs a desktop and one-time
@@ -160,17 +163,18 @@ consents, and is not needed to contribute: the checks below are.
 ## Before You Open a Pull Request
 
 CI (`.github/workflows/ci.yml`) builds each target's release tree on
-every pull request -- Linux, Windows with mingw and with MSVC, FreeBSD,
-ARM Linux and macOS; the checker trees are yours to run:
+every pull request -- Linux at each x86-64 level, Windows with mingw and
+with MSVC, FreeBSD, ARM Linux and macOS; the checker trees are yours to run:
 
 ```sh
-./build.sh linux                  # warnings, ABI, tables, layering, fuzz replay
-./build.sh linux clang            # clang with -Werror and -Wthread-safety
-./build.sh linux asan             # AddressSanitizer and UBSan
-./build.sh linux tsan             # ThreadSanitizer, under tsan.supp
-./build.sh linux analyzer         # gcc's -fanalyzer
-./build.sh win64-gcc              # if you touched Windows or a shared file,
-./build.sh win64-clang            # both compilers
+R=linux-x86_64-v2
+./build.sh $R           # warnings, ABI, tables, layering, fuzz replay
+./build.sh $R clang     # clang with -Werror and -Wthread-safety
+./build.sh $R asan      # AddressSanitizer and UBSan
+./build.sh $R tsan      # ThreadSanitizer, under tsan.supp
+./build.sh $R analyzer  # gcc's -fanalyzer
+./build.sh win64        # if you touched Windows or a shared file: every
+                        # Windows tree this host can build
 ```
 
 A build that succeeds has already run most of what there is to run: the
@@ -194,8 +198,8 @@ Two generated things are tracked: `src/backend/keysym_table.h`, made by
 headers to build and `rsvg-convert` to run. Change the generator and run it
 again; a hand edit is lost at the next run.
 
-Everything under `build/<target>/<variant>/generated/` is made by the build
-and untracked: the Wayland protocol code (`wayland-scanner`, from
+Everything under `build/<group>/<tree>/<variant>/generated/` is made by the
+build and untracked: the Wayland protocol code (`wayland-scanner`, from
 `protocols/*.xml`), the SPIR-V and its translations (`glslangValidator`,
 `spirv-cross`, `dxc`, from `shaders/` and `testbed/shaders/`) and the font
 atlas (`tools/mkfont`). Edit the sources.

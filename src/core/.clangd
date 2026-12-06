@@ -13,5 +13,5 @@ CompileFlags:
     - -I/home/json/ws/fenestal/include
     - -I/home/json/ws/fenestal/src
     - -I/home/json/ws/fenestal/tools
-    - -I/home/json/ws/fenestal/build/linux/release/generated
+    - -I/home/json/ws/fenestal/build/linux/linux-x86_64-v2/release/generated
     - -D_DEFAULT_SOURCE

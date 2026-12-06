@@ -6,16 +6,37 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
-- **The mingw-w64 build is two targets, one for each compiler**:
-  `win64-gcc`, by mingw-w64's gcc (release, analyzer and gc), and
-  `win64-clang`, by llvm-mingw's clang (release, asan, analyzer and gc),
-  each under `build/<target>/`. `win64-clang` adds an AddressSanitizer
-  tree and the Clang Static Analyzer's, failing on any finding, beside
-  `win64-gcc`'s `-fanalyzer`. `./build.sh win64` is refused with the two
-  names. **A release has a Windows archive for each:**
-  `fenestal-win64-clang-<tag>.zip`, llvm-mingw's, which was
-  `fenestal-win64-<tag>.zip`, and `fenestal-win64-gcc-<tag>.zip`, new,
-  beside `fenestal-win64-msvc-<tag>.zip`. CI builds both, the gcc one with
+- **The build tree is grouped by system, and every tree is named for what
+  it is built for.** A tree lands under `build/<group>/<tree>/<variant>`,
+  the group being the tree's name up to its first dash:
+  `build/linux/linux-x86_64-v2/release` where it was `build/linux/release`.
+  The trees are `linux-x86_64-v2`, `linux-x86_64-v3`, `linux-x86_64-v4`
+  and `linux-arm64`; `win64-gcc-ucrt`, `win64-clang-ucrt` and
+  `win64-msvc`; `macos-x86_64`, `macos-arm64` and `macos-universal`, the
+  two slices now buildable alone; and `freebsd-x86_64`. A group on the
+  command line (`./build.sh linux`, `win64`, `macos`, `freebsd`, with a
+  variant or without) builds each of its trees the host can, and says
+  which it skipped. The old target names are refused with the new ones.
+- **x86-64 Linux has two more trees, `linux-x86_64-v3` (AVX2) and
+  `linux-x86_64-v4` (AVX-512)**: the same source for newer processors,
+  release builds alone; `linux-x86_64-v2` stays the baseline and the one
+  with the checker trees. Their packages are named by the level, as are
+  the baseline's (`fenestal-testbed-x86_64-v2.AppImage`, and the same for
+  the AppBundles and the Flatpak bundles). **A release's archives are named by
+  the tree**: `fenestal-linux-x86_64-v2-<tag>.tar.xz` (was
+  `fenestal-linux-<tag>`), with `-v3` and `-v4` beside it, new;
+  `fenestal-freebsd-x86_64-<tag>` (was `fenestal-freebsd-<tag>`), and
+  `fenestal-macos-universal-<tag>.zip` (was `fenestal-macos-<tag>.zip`).
+- **The mingw-w64 build is two trees, one for each compiler**:
+  `win64-gcc-ucrt`, by mingw-w64's gcc (release, analyzer and gc), and
+  `win64-clang-ucrt`, by llvm-mingw's clang (release, asan, analyzer and
+  gc), each under `build/win64/`. `win64-clang-ucrt` adds an
+  AddressSanitizer tree and the Clang Static Analyzer's, failing on any
+  finding, beside `win64-gcc-ucrt`'s `-fanalyzer`. **A release has a
+  Windows archive for each:** `fenestal-win64-clang-ucrt-<tag>.zip`,
+  llvm-mingw's, which was `fenestal-win64-<tag>.zip`, and
+  `fenestal-win64-gcc-ucrt-<tag>.zip`, new, beside
+  `fenestal-win64-msvc-<tag>.zip`. CI builds both, the gcc one with
   Debian's UCRT gcc, which Ubuntu does not ship
   (`.github/mingw-ucrt-gcc.sh`).
 - **Fixes the Clang Static Analyzer found.** Freeing the overlay's images
@@ -148,16 +169,16 @@ promised: from 1.0, only additions within a major release.
   kit's icon, from the kit's new `icon/c/fenestal-icon.h`, and the MCP
   port's `state` says which sizes are set and whether the bar draws it.
 - **A Linux release tree makes AppImages, pelf AppBundles and Flatpak
-  bundles.** `linux` and `linux-arm64` hold the testbed and each demo as
+  bundles.** The Linux trees hold the testbed and each demo as
   `<program>-<arch>.AppImage`, `<program>-<arch>.sqfs.AppBundle` and
-  `<program>-<arch>.flatpak` beside the program, the arch `x86_64` or
-  `aarch64`, and the Linux archives carry them in `bin/`.
-  `tools/linuxpack.c` makes them from runtimes fetched once and pinned and
-  the host's `mksquashfs`, `b3sum` and `flatpak`; a host without a
+  `<program>-<arch>.flatpak` beside the program, the arch `x86_64-v2`,
+  `x86_64-v3`, `x86_64-v4` or `aarch64`, and the Linux archives carry them in
+  `bin/`. `tools/linuxpack.c` makes them from runtimes fetched once and pinned
+  and the host's `mksquashfs`, `b3sum` and `flatpak`; a host without a
   format's programs builds as before and says it packed none of it. A
   Flatpak bundle installs `org.freedesktop.Platform` 25.08 from Flathub
   and runs on Wayland, X11 and KMS, every device granted for KMS's input.
-- **A FreeBSD release tree makes pelf AppBundles.** `freebsd` holds the
+- **A FreeBSD release tree makes pelf AppBundles.** `freebsd-x86_64` holds the
   testbed and each demo as `<program>-amd64.sqfs.AppBundle` beside the
   program, and the FreeBSD archive carries them in `bin/`. pelf publishes
   no FreeBSD runtime, so `tools/linuxpack.c` builds pelf 196's from its

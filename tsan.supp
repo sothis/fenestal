@@ -3,9 +3,9 @@
 #
 # ThreadSanitizer suppressions.
 #
-#   ./build.sh linux tsan
+#   ./build.sh linux-x86_64-v2 tsan
 #   FNL_BACKEND=wayland TSAN_OPTIONS=suppressions=$PWD/tsan.supp \
-#       ./build/linux/tsan/fenestal-testbed
+#       ./build/linux/linux-x86_64-v2/tsan/fenestal-testbed
 #
 # The same file serves the same tree on X11. There the render thread and the
 # event pump hold the *same* connection and libxcb takes its own locks, so a

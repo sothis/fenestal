@@ -14,10 +14,10 @@ DESIGN.md, under *Backend notes*, *Measured on Windows itself*.
 latest full set of figures. What the harness owes is TODO.md's *The MCP port
 and the harness in C*.
 
-The tools are the Linux tree's and run from `build/linux/release/`, whatever
-tree they drive. `round`, `pace` and `bench` are built in every tree and start
-the program beside them, so `--variant` there says which tree that is and
-chooses no other.
+The tools are the Linux tree's and run from
+`build/linux/linux-x86_64-v2/release/`, whatever tree they drive. `round`,
+`pace` and `bench` are built in every tree and start the program beside them, so
+`--variant` there says which tree that is and chooses no other.
 
 ## A benchmark run, brought home
 
@@ -119,11 +119,12 @@ user@address`). DESIGN *Driven from inside*.
 ## The stress round
 
 ```sh
-build/linux/release/stress                    # every environment
-build/linux/release/stress x11-vulkan         # one of them
-build/linux/release/stress --variant tsan     # under a checker
-build/linux/release/stress --capture          # opt in to pictures
-build/linux/release/stress --list             # the environments there are
+R=build/linux/linux-x86_64-v2/release
+$R/stress                 # every environment
+$R/stress x11-vulkan      # one of them
+$R/stress --variant tsan  # under a checker
+$R/stress --capture       # opt in to pictures
+$R/stress --list          # the environments there are
 ```
 
 `stress [--variant v] [--capture] [--validation auto|on|off] [--quiet] [--round
@@ -183,10 +184,12 @@ where those name the layer in a release round, stress asks whether the
 program has it loaded (`env_has_module()`: the agent's `module`, the maps
 elsewhere) and stops the round, a failure, where it has not.
 
-**A Linux environment names its backend.** The Linux tree, `linux`, has
-Wayland, X11 and KMS, so an environment is a tree and a backend --
-`x11-vulkan` is `linux` told `FNL_BACKEND=x11`, `kms-vulkan-bare` is `linux`
-told `kms` -- and the variable goes to the program here and over the bare
+**A Linux environment names its backend.** The Linux tree the harness
+drives, `linux-x86_64-v2` (the x86-64 baseline; the v3 and v4 trees are
+release builds for users and are driven by no environment), has Wayland,
+X11 and KMS, so an environment is a tree and a backend -- `x11-vulkan` is
+`linux-x86_64-v2` told `FNL_BACKEND=x11`, `kms-vulkan-bare` the same told
+`kms` -- and the variable goes to the program here and over the bare
 machine's ssh alike. Never the library's own choice: this desktop offers both
 window servers, and a round of one under the other's name would pass for it.
 The library's round checks that the log's `backend:` line and the state have
@@ -195,10 +198,10 @@ none; the variable is kept from it, since such a build refuses a name it has
 not got.
 
 **And every environment names its renderer.** Every tree has every renderer of
-its system in each program -- the Windows ones Direct3D 12 and Vulkan, `linux`
-Vulkan, `macos` Metal and Vulkan -- so `win64-vulkan-native` and
-`win64-d3d12-native`, and `macos-metal-native` and `macos-vulkan-native`,
-are each one tree told
+its system in each program -- the Windows ones Direct3D 12 and Vulkan, the
+Linux ones Vulkan, `macos-universal` Metal and Vulkan -- so
+`win64-vulkan-native` and `win64-d3d12-native`, and `macos-metal-native` and
+`macos-vulkan-native`, are each one tree told
 `FNL_RENDERER=vulkan`, `d3d12` or `metal`. Left to itself the library takes
 the first renderer of its system's order and steps down on a failure, so a
 round of one renderer under another's name would pass for it. Neither variable
@@ -261,11 +264,11 @@ where it is not.
 
 ## FreeBSD
 
-`bare.c` stages the `freebsd` tree's programs (`tree_for()`, by `uname -s` and
-`uname -m`) and runs the rounds there: Xorg through `daemon(8)` with a pidfile
-(there is no systemd and no logind), the console's `rc.conf` keymap turned
-into XKB names (`de.noacc` is `de` with `nodeadkeys`), the VT given back with
-`vidcontrol`, and sway in place of weston -- seatd-launch on a seat of its
+`bare.c` stages the `freebsd-x86_64` tree's programs (`tree_for()`, by `uname
+-s` and `uname -m`) and runs the rounds there: Xorg through `daemon(8)` with a
+pidfile (there is no systemd and no logind), the console's `rc.conf` keymap
+turned into XKB names (`de.noacc` is `de` with `nodeadkeys`), the VT given back
+with `vidcontrol`, and sway in place of weston -- seatd-launch on a seat of its
 own, every toplevel floating at the size it asked for, the socket its own
 `wayland-N` under the drive directory, and `grim` for the pictures. The hands
 are the portable `uinput-hands`, which includes FreeBSD's
@@ -329,29 +332,29 @@ nothing.
 
 ## Status
 
-`build/linux/release/status [--stale <n>] [<filter>...]` is `status.c`: what
-was last run where, read from the ledger. Each instrument writes its own
-lines, one JSON object a run (`round`, `pace`, `bench`, `mcp`, `soak`); this
-reads them back as a block for each environment and device, and under it the
-latest run of each kind -- the instrument, the variant, whether the validation
-layer was recorded in front -- with the commit it ran at and how many commits
-the tree has moved since. The environments are the ones a bare round would
-drive today, from the same matrix the stress round uses, so a row nobody has
-run is printed as `never`; the devices each machine was written with, and its
-kernel drivers, are blocks of their own, a laptop's from when they are written
-down for it and not from when one is first run on. A line for a round that was
-skipped is shown where it is later than the figures. `--stale` leaves out the
-rows younger than that many commits, and the positional filters keep the
+`build/linux/linux-x86_64-v2/release/status [--stale <n>] [<filter>...]` is
+`status.c`: what was last run where, read from the ledger. Each instrument
+writes its own lines, one JSON object a run (`round`, `pace`, `bench`, `mcp`,
+`soak`); this reads them back as a block for each environment and device, and
+under it the latest run of each kind -- the instrument, the variant, whether the
+validation layer was recorded in front -- with the commit it ran at and how many
+commits the tree has moved since. The environments are the ones a bare round
+would drive today, from the same matrix the stress round uses, so a row nobody
+has run is printed as `never`; the devices each machine was written with, and
+its kernel drivers, are blocks of their own, a laptop's from when they are
+written down for it and not from when one is first run on. A line for a round
+that was skipped is shown where it is later than the figures. `--stale` leaves
+out the rows younger than that many commits, and the positional filters keep the
 environments whose names hold any of them.
 
 ## The selftest, and the instruments
 
-`build/linux/release/selftest` is `selftest.c`: each Debug tree's testbed
-started with `FNL_SELFTEST=<bug>` on both of this desktop's backends, its
-stderr read for the report the checker exists to give -- asan, ubsan and the
-assertion in the asan tree; tsan and the assertion in the tsan tree; the
-assertion in the gc tree -- and `NOT REPORTED` counted. A tree that is not
-built is a skipped row, and a signal ends the probe program with the test.
+`build/linux/linux-x86_64-v2/release/selftest` is `selftest.c`: each Debug
+tree's testbed started with `FNL_SELFTEST=<bug>` on both of this desktop's
+backends, its stderr read for the report the checker exists to give -- asan,
+ubsan and the assertion in the asan tree; tsan and the assertion in the tsan
+tree; the assertion in the gc tree -- and `NOT REPORTED` counted. A tree that is
+not built is a skipped row, and a signal ends the probe program with the test.
 
 `signals [<target>] [--variant tsan] [--runs 40] [--seed 1]` sends INT, TERM
 or HUP at random moments -- mostly while frames run, one run in four before
@@ -367,7 +370,7 @@ environments and send no input.
 
 ## The pacing sweep
 
-`build/linux/release/pace-sweep [<target>...] [--variant <v>]
+`build/linux/linux-x86_64-v2/release/pace-sweep [<target>...] [--variant <v>]
 [--rates <a,b,...>] [--seconds <s>] [--settle <s>] [--window <s>] [--draw]
 [--border] [--no-vsync] [--no-late-latch]` is `pace_sweep.c`: every
 environment a round would drive, told each rate of sizes to ask for, in one
@@ -396,13 +399,13 @@ Wayland's edges are the grab ring, and a KMS window has none.
 
 ## The benchmark sweep and its check
 
-`build/linux/release/bench-sweep [<target>...] [--variant <v>] [--out <dir>]
-[--sizes <WxH[,WxH...]>] [--hands] [--] [--bench-<key>=<value> ...]` is
-`bench_sweep.c`: `fenestal-testbed`'s own benchmark mode started in each
-environment a round would drive, as a round starts its program (`env.c`), told
-`--bench-run --bench-quit --bench-emit` and whatever follows `--`. The records
-come home on its stderr between their markers, which is the one way home every
-environment has; each is checked against the schema, written to the state
+`build/linux/linux-x86_64-v2/release/bench-sweep [<target>...] [--variant <v>]
+[--out <dir>] [--sizes <WxH[,WxH...]>] [--hands] [--] [--bench-<key>=<value>
+...]` is `bench_sweep.c`: `fenestal-testbed`'s own benchmark mode started in
+each environment a round would drive, as a round starts its program (`env.c`),
+told `--bench-run --bench-quit --bench-emit` and whatever follows `--`. The
+records come home on its stderr between their markers, which is the one way home
+every environment has; each is checked against the schema, written to the state
 directory's `bench/` (or `--out`) with the tree's commit added, and recorded
 in the ledger, so status shows the latest. `--sizes` runs each environment
 once per area. `--hands` moves the pointer round a small circle over the
@@ -413,15 +416,15 @@ written (`logtail.c`), say when, and the pointer is put over the window's
 middle at each measure's start on a bare X server, a laptop and the Mac.
 Everywhere but this desk, whose portal reaches whatever is focused.
 
-`build/linux/release/bench-check <record.json>...` is `benchcheck.c`: a
-fenestal-bench/1 record against `tools/bench/schema.json`, read as data by the
-JSON Schema keywords it knows, with the schema's `pattern`s searched by a
-reader of its own; a pattern it does not know is a problem said, not one
-ignored.
+`build/linux/linux-x86_64-v2/release/bench-check <record.json>...` is
+`benchcheck.c`: a fenestal-bench/1 record against `tools/bench/schema.json`,
+read as data by the JSON Schema keywords it knows, with the schema's `pattern`s
+searched by a reader of its own; a pattern it does not know is a problem said,
+not one ignored.
 
 ## The bench report
 
-`build/linux/release/bench-report [<record or directory>...]` is
+`build/linux/linux-x86_64-v2/release/bench-report [<record or directory>...]` is
 `bench_report.c`. Markdown by default, a row a series -- the mean of its
 complete runs with the standard deviation beside it, invalid and aborted runs
 counted and left out -- with the presented size, the image a second and what a
@@ -436,14 +439,14 @@ it, and one that fails is named and left out.
 
 ## The port's check
 
-`build/linux/release/mcp-check <name> --socket <path>` (or `--command "ssh
-host fenestal-mcp"`, how Windows and a Mac are reached) is `mcp_check.c`: the
-port checked against a testbed started with `FNL_MCP` set and `--text-input`.
-It drives it as an agent would -- state, a key and a modifier, text a
-character an event, the titlebar's controls found by `controls` and clicked
-(the antialiasing drop-down, the frame-rate spinner with a wheel notch, the
-vsync box), a capture and its geometry against the window and the grab ring, a
-cropped capture, the pointer's motion and buttons, a drag, the title,
+`build/linux/linux-x86_64-v2/release/mcp-check <name> --socket <path>` (or
+`--command "ssh host fenestal-mcp"`, how Windows and a Mac are reached) is
+`mcp_check.c`: the port checked against a testbed started with `FNL_MCP` set and
+`--text-input`. It drives it as an agent would -- state, a key and a modifier,
+text a character an event, the titlebar's controls found by `controls` and
+clicked (the antialiasing drop-down, the frame-rate spinner with a wheel notch,
+the vsync box), a capture and its geometry against the window and the grab ring,
+a cropped capture, the pointer's motion and buttons, a drag, the title,
 fullscreen, an `events until`, and a move to another GPU where the machine has
 one -- and says PASS or FAIL a check, `--no-gpu` and `--no-fullscreen` leaving
 out what the machine has no second of. The capture's size is its PNG's IHDR. A
@@ -463,11 +466,12 @@ beside the testbed, so it exists for the checker variants and for the cross
 targets as well.
 
 ```sh
+R=build/linux/linux-x86_64-v2/release
 ./build.sh
-build/linux/release/pace-sweep                  # every target, release
-build/linux/release/pace-sweep x11-vulkan       # one of them
-build/linux/release/pace-sweep --variant tsan   # under a checker
-build/linux/release/pace-sweep --rates 0,15,60 --seconds 8
+$R/pace-sweep                 # every target, release
+$R/pace-sweep x11-vulkan      # one of them
+$R/pace-sweep --variant tsan  # under a checker
+$R/pace-sweep --rates 0,15,60 --seconds 8
 ```
 
 `bench_sweep.c` is the other half: `fenestal-testbed`'s benchmark mode, a frame
@@ -478,15 +482,16 @@ is its output, as a display mode. `bench-report --fit` reads such records into
 a frame's fixed cost and its cost a megapixel, which one size cannot separate.
 
 ```sh
-build/linux/release/bench-sweep kms-vulkan-bare@schenker
-build/linux/release/bench-sweep x11-vulkan-bare -- --bench-repeats=3 \
+R=build/linux/linux-x86_64-v2/release
+$R/bench-sweep kms-vulkan-bare@schenker
+$R/bench-sweep x11-vulkan-bare -- --bench-repeats=3 \
     --bench-vsync=off --bench-frames
-build/linux/release/bench-sweep --hands win64-d3d12-native@schenker:nvidia
-build/linux/release/bench-sweep --sizes 640x360,1280x720 x11-vulkan-bare
-build/linux/release/bench-report                # every record, a row a series
-build/linux/release/bench-report --compare <a> <b>
-build/linux/release/bench-report --fit
-build/linux/release/bench-report --html > report.html
+$R/bench-sweep --hands win64-d3d12-native@schenker:nvidia
+$R/bench-sweep --sizes 640x360,1280x720 x11-vulkan-bare
+$R/bench-report  # every record, a row a series
+$R/bench-report --compare <a> <b>
+$R/bench-report --fit
+$R/bench-report --html > report.html
 ```
 
 Why a program of its own: the rounds are clicks and keys, timed by what the
@@ -538,8 +543,8 @@ pointer is, the port's `state`, where no server answers.
 
 **The Win32 build is driven on Windows itself.** `win64-vulkan-native` and
 `win64-d3d12-native` are one mingw-w64 tree on a Windows laptop reached over
-ssh: `win64-clang`'s, or `win64-gcc`'s where only that one has the round's
-variant or `FNL_DRIVE_WIN64=win64-gcc` names it (`win64_tree()` in
+ssh: `win64-clang-ucrt`'s, or `win64-gcc-ucrt`'s where only that one has the
+round's variant or `FNL_DRIVE_WIN64=win64-gcc-ucrt` names it (`win64_tree()` in
 `bare.c`). What only that desktop knows -- the rectangle, the foreground
 window, the monitor, the pointer, the clipboard -- is answered by
 `fenestal-agent.exe`
@@ -616,8 +621,8 @@ and plan, the scale. `VK_*`, `FNL_VK_*`, `FNL_GPU` and `FNL_FAULT` in the
 harness's environment are handed to the program there (`FORWARD_WIN`), so the
 layer goes in front of a round as on this desktop; the SDK's layer needs the
 Visual C++ runtime, and without it is registered and does not load.
-`build/linux/release/native-run` (`tools/probe/native_run.c`) runs one program
-on the laptop and prints what it says.
+`build/linux/linux-x86_64-v2/release/native-run` (`tools/probe/native_run.c`)
+runs one program on the laptop and prints what it says.
 
 **A laptop's GPUs are part of what a round is called.** After a machine's
 name in `native-hosts` go the devices a round is run on there, each by a
@@ -644,9 +649,9 @@ window opens where that window server puts it; `round --output` pins a round
 through the port the same way.
 
 **And on a Mac.** `macos-metal-native` and `macos-vulkan-native` are the one
-`macos` tree, told each of its two renderers, on schenker booted from its
-macOS stick, which to `env.c` are the laptop's environment once more: the same
-questions, answered by an agent of the Mac's own (`mac_agent.m`, which
+`macos-universal` tree, told each of its two renderers, on schenker booted from
+its macOS stick, which to `env.c` are the laptop's environment once more: the
+same questions, answered by an agent of the Mac's own (`mac_agent.m`, which
 `agent.c` compiles here with the cross toolchain and copies over each round).
 Getting in is simpler than on Windows. A program started from an ssh session as
 the logged-in user reaches the window server, so there is no scheduled task and
@@ -723,8 +728,8 @@ under mutter, so every question the library puts to a window manager has
 been answered, and the paths behind `_NET_SUPPORTING_WM_CHECK` being unset
 -- the drag, the edges, fullscreen and maximize done by the library, the
 server's focus with nobody to give it -- are reached by no environment on
-this desktop. `x11-vulkan-bare` runs them: the `linux` tree's binary, told to
-open X11, on another machine's Xorg, with no window manager, desktop or
+this desktop. `x11-vulkan-bare` runs them: the `linux-x86_64-v2` tree's binary,
+told to open X11, on another machine's Xorg, with no window manager, desktop or
 compositor there (`bare.c`). Xorg is started as root on `:9`, on VT 7, as the
 transient unit `fenestal-xorg`, and left up between rounds; the program runs as
 the machine's own account, started over ssh, and the server's socket is
@@ -774,8 +779,8 @@ to and a panel left on it is black. The distributions are told apart by
 `/etc/os-release`, and `DISTROS` holds what differs between their packages; a
 machine booted from its stick is Arch. The tree a machine is sent is its system
 and processor's (`tree_for()`): `linux-arm64` on the Raspberry Pi 4 (`pi4`),
-`freebsd` on FreeBSD, and an environment whose tree is not built is skipped
-with the reason.
+`freebsd-x86_64` on FreeBSD, `linux-x86_64-v2` elsewhere, and an environment
+whose tree is not built is skipped with the reason.
 
 `x11-vulkan-bare` declares no `CAP_UNMINIMIZE` (iconifying is a request to a
 manager) and no `CAP_DESK_LAYOUT` (GNOME's layout is not that server's). It
@@ -818,9 +823,9 @@ the one before, every disconnected output off. The library's round then moves
 the window to the other output and back, where there is one.
 
 **The same machine with weston, or with nothing.** `wayland-vulkan-bare`
-runs the same `linux` binary on weston there, told to open Wayland, and
-`kms-vulkan-bare` runs it told to open KMS, with neither server up, so that it
-opens the DRM node first and has the panel. A tree's programs go to a
+runs the same `linux-x86_64-v2` binary on weston there, told to open Wayland,
+and `kms-vulkan-bare` runs it told to open KMS, with neither server up, so that
+it opens the DRM node first and has the panel. A tree's programs go to a
 directory of their own there, `fenestal-drive/<tree>-<variant>`, which every
 round of one tree shares. weston is started by root as a login session of the
 account's (`PAMName=login`, VT 7, unit `fenestal-weston`, socket
@@ -859,9 +864,9 @@ entry `fenestal-console` (`grub-reboot fenestal-console`, then
 `systemctl reboot -i`) comes up with no display manager; `~/.ssh/config`
 names it `black` as the account and as root, so
 `FNL_DRIVE_BARE="black user@black" FNL_DRIVE_BARE_BUSY=0
-build/linux/release/stress kms-vulkan-bare@black` runs a KMS round on it --
-`BUSY=0` because the hand that started the round is logged in on tty1,
-and `modprobe uinput` first, which is not persistent there. The DRM node
+build/linux/linux-x86_64-v2/release/stress kms-vulkan-bare@black` runs a KMS
+round on it -- `BUSY=0` because the hand that started the round is logged in on
+tty1, and `modprobe uinput` first, which is not persistent there. The DRM node
 is the seat's by logind's ACL. It is not in `bare-hosts`: a bare sweep
 from a GNOME session would try to take the display GNOME holds.
 
@@ -934,9 +939,10 @@ same environment: copy one that matters. **The restore token does not live
 there**:
 
 ```sh
-build/linux/release/portal --consent   # once per machine
-build/linux/release/portal --status    # held, and where
-build/linux/release/portal --forget    # both tokens gone; the next asks again
+R=build/linux/linux-x86_64-v2/release
+$R/portal --consent  # once per machine
+$R/portal --status   # held, and where
+$R/portal --forget   # both tokens gone; the next asks again
 ```
 
 It goes in `$XDG_STATE_HOME/fenestal/portal-token.json`, defaulting to
@@ -997,7 +1003,7 @@ buffer the client actually produced, with no compositor between:
 VK_LOADER_LAYERS_ENABLE=VK_LAYER_MESA_screenshot \
 VK_LAYER_MESA_SCREENSHOT_CONFIG="frames=150,output_dir=/tmp/shots" \
     FNL_BACKEND=wayland FNL_RENDERER=vulkan \
-        ./build/linux/release/fenestal-testbed
+        ./build/linux/linux-x86_64-v2/release/fenestal-testbed
 ```
 
 Three things to know before reading numbers off the result.

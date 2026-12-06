@@ -20,6 +20,7 @@
 #include "json.h"
 
 #include "mcp_client.h"
+#include "tree.h"
 
 static bool read_file(const char *path, Str *out)
 {
@@ -55,7 +56,7 @@ int main(int argc, char **argv)
 	*slash = '\0';
 	char schema_path[1300], err[512] = "";
 	snprintf(schema_path, sizeof schema_path,
-			 "%.900s/../../../tools/bench/schema.json", self);
+			 "%.900s" TREE_UP "/tools/bench/schema.json", self);
 	BenchSchema *schema = benchcheck_load(schema_path, err, sizeof err);
 	if (!schema) {
 		fprintf(stderr, "bench-check: %s\n", err);

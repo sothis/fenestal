@@ -6,10 +6,12 @@
  * The API reference, made from the public headers (HEADERS) and nothing
  * else, so that what it says is what the header says.
  *
- *     build/<tree>/<variant>/mkapidoc           -> build/api/index.html
- *     build/<tree>/<variant>/mkapidoc --quiet   -> and one line where all
- *                                                  is well, or what is wrong
- *     build/<tree>/<variant>/mkapidoc --check   -> completeness alone
+ *     <dir>/mkapidoc           -> build/api/index.html
+ *     <dir>/mkapidoc --quiet   -> and one line where all is well, or what
+ *                                   is wrong
+ *     <dir>/mkapidoc --check   -> completeness alone
+ *
+ * <dir> being build/<group>/<tree>/<variant>, any host tree's.
  *
  * The header's own comments are the text: a section comment ("---- name
  * ----") opens a section, a comment directly above a declaration documents
@@ -61,7 +63,7 @@ static void root_of(const char *argv0)
 	else
 		snprintf(self, sizeof self, ".");
 	/* The tree is the first directory above the executable that holds the
-	 * public header. A build tree's build/<target>/<variant> is three
+	 * public header. A build tree's build/<group>/<tree>/<variant> is four
 	 * levels up and CI's build/host one, so the header settles it and not
 	 * a count of the cuts. */
 	for (;;) {

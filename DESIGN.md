@@ -37,11 +37,12 @@ and KMS are the library's *backends* (`src/backend/<name>/`, the seam
 *renderers* (`src/renderer/<name>/`, the seam `FnlRendererVtbl`, which a
 build has every one of for its system too and `fnl_init()` chooses among
 on the open window). A *platform* is one of each -- X11 with Vulkan, Win32
-with Direct3D 12 -- and a build target, one per operating system (`linux`,
-`win64-gcc`, `freebsd`, `macos`, and the other compilers' trees of a system:
-`win64-clang`, `win64-msvc`), builds every platform its system has (*One
-build per operating system*). A *GPU* is the device that does the drawing,
-hardware or a software rasteriser such as lavapipe or WARP.
+with Direct3D 12 -- and a build tree, one per operating system and
+processor (`linux-x86_64-v2`, `win64-gcc-ucrt`, `freebsd-x86_64`,
+`macos-universal`, and the other compilers' and levels' trees of a system:
+`win64-clang-ucrt`, `win64-msvc`, `linux-x86_64-v3`), builds every platform its
+system has (*One build per operating system*). A *GPU* is the device that does
+the drawing, hardware or a software rasteriser such as lavapipe or WARP.
 
 Four headers ship: `include/fenestal/fenestal.h`, the portable surface, which
 includes no window-system or graphics header at all; and one interop header
@@ -74,34 +75,47 @@ Requires CMake ≥ 3.18, a C11 compiler, and:
 | `clang-21`, `lld-21`, `llvm-objcopy` and a FreeBSD sysroot | the FreeBSD tree cross-compiled here: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c` (*Cross-compiling for FreeBSD*); on FreeBSD itself, its own base system and `llvm-objcopy` from `devel/llvm` |
 
 ```sh
-./build.sh                        # every target, release, and linux clang
+./build.sh                        # every tree, release, and the v2 clang
 ./build.sh all                    # those and every checker tree
-./build.sh linux                  # that target, release
-./build.sh linux asan             # that target, that checker
-./build.sh linux clang            # that target, built by clang
-./build.sh win64-gcc              # Windows, cross, on the UCRT, by gcc
-./build.sh win64-clang            # the same, by llvm-mingw's clang
+./build.sh linux                  # each tree of that group, release
+./build.sh linux-x86_64-v2        # that tree, release: x86-64's baseline
+./build.sh linux-x86_64-v3        # x86-64-v3, AVX2; -v4 is AVX-512
+./build.sh linux-x86_64-v2 asan   # that tree, that checker
+./build.sh linux-x86_64-v2 clang  # that tree, built by clang
+./build.sh win64-gcc-ucrt         # Windows, cross, on the UCRT, by gcc
+./build.sh win64-clang-ucrt       # the same, by llvm-mingw's clang
 ./build.sh win64-msvc             # the MSVC tree: cl.exe, or clang-cl here
 ./build.sh macos                  # macOS, both processors, joined by lipo
 ./build.sh freebsd                # FreeBSD, natively or cross
-./build.sh linux-arm64            # the linux tree for 64-bit ARM, cross
-./build.sh linux release -DFNL_NATIVE_ARCH=ON  # for this CPU only
-./build/linux/release/fenestal-testbed       # the platform it finds
-FNL_BACKEND=x11 FNL_RENDERER=vulkan ./build/linux/release/fenestal-testbed
+./build.sh linux-arm64            # the Linux tree for 64-bit ARM, cross
+./build.sh linux-x86_64-v2 release -DFNL_NATIVE_ARCH=ON  # this CPU only
+R=build/linux/linux-x86_64-v2/release
+$R/fenestal-testbed                  # the platform it finds
+FNL_BACKEND=x11 FNL_RENDERER=vulkan $R/fenestal-testbed
 ```
 
-Every tree lands under `build/<target>/<variant>`. Targets are `linux`,
-with Wayland, X11 and KMS and Vulkan in it, `linux-arm64`, the same tree for
-64-bit ARM, `win64-gcc`, `win64-clang` and `win64-msvc`, with Direct3D 12
-and Vulkan, one for each compiler (`win64` alone is refused), `freebsd`,
-with the same three backends and renderer as Linux, and `macos`, with Metal and
-Vulkan on MoltenVK; variants are `release`, `clang`, `asan`, `tsan`, `analyzer`
-and `gc`. `linux` takes all six, `linux-arm64` four (release, asan, tsan and gc)
-where its cross compiler is, `win64-gcc` three (release, analyzer and gc:
+Every tree lands under `build/<group>/<tree>/<variant>`, the group being the
+tree's name up to its first dash. The trees are `linux-x86_64-v2`, with
+Wayland, X11 and KMS and Vulkan in it, `linux-x86_64-v3` and
+`linux-x86_64-v4`, the same at the next two levels of the instruction set,
+`linux-arm64`, the same tree for 64-bit ARM, `win64-gcc-ucrt`,
+`win64-clang-ucrt` and `win64-msvc`, with Direct3D 12 and Vulkan, one for
+each compiler and named by the C runtime each links, `freebsd-x86_64`, with
+the same three backends and renderer as Linux, and `macos-universal`, with
+Metal and Vulkan on MoltenVK, joined from the slices `macos-x86_64` and
+`macos-arm64`, which are trees of their own. The group's name on the
+command line -- `linux`, `win64`, `macos` or `freebsd` -- builds each of its
+trees the host can, with one line for each it cannot and each that does not
+take the variant asked for; the old names `win64-gcc` and `win64-clang`, and
+the targets the groups replaced, are refused with the new ones. Variants are
+`release`, `clang`, `asan`, `tsan`, `analyzer` and `gc`. `linux-x86_64-v2`
+takes all six, the two levels above it release alone -- their checkers would
+find what the baseline's find -- `linux-arm64` four (release, asan, tsan and gc)
+where its cross compiler is, `win64-gcc-ucrt` three (release, analyzer and gc:
 mingw-w64's gcc ships no sanitizer runtime, and its analyser runs without
 the file descriptor checks, whose model is POSIX's `socket()` and not
 Winsock's `SOCKET`, `INVALID_SOCKET` and `closesocket()`; Arch's
-`mingw-w64-gcc` is one, gcc 16.2 on the UCRT), `win64-clang` four (release,
+`mingw-w64-gcc` is one, gcc 16.2 on the UCRT), `win64-clang-ucrt` four (release,
 asan, analyzer and gc: llvm-mingw brings its own sysroot and ships
 AddressSanitizer's and UBSan's runtimes as DLLs, and no ThreadSanitizer,
 which LLVM has not for Windows; its analyser is the Clang Static Analyzer,
@@ -110,48 +124,50 @@ compiler launcher, in a Debug tree so that the analyser holds the code to
 every `FNL_ASSERT`, without the `unix.Stream` checker, whose findings were
 the tree's reading loop -- `fread()` until it returns 0 -- and with its
 findings errors),
-`win64-msvc` two (release and gc), `freebsd` four natively (release, asan, tsan
-and gc: its release already uses clang) and two cross-compiled (release and gc:
-the sysroot has no sanitizer runtime), and `macos` two (release and gc),
-each building both slices and joining them. The `clang` tree is the
+`win64-msvc` two (release and gc), `freebsd-x86_64` four natively (release,
+asan, tsan and gc: its release already uses clang) and two cross-compiled
+(release and gc: the sysroot has no sanitizer runtime), and the macOS trees
+two (release and gc), `macos-universal` building both slices and joining
+them. The `clang` tree is the
 release build compiled by `clang-21` (or `FNL_CLANG`), with
 `-Wthread-safety` and `-Werror`: the tree is warning-clean under both
 compilers, and that tree is the check for clang's half, as every
-`win64-clang` tree is for llvm-mingw's. Every tree gcc builds -- `linux`'s,
-`linux-arm64`'s and `win64-gcc`'s -- has `-Werror` too (`build.sh`), as
-`win64-clang`'s do, which makes gcc's half one: a warning only printed is a
+`win64-clang-ucrt` tree is for llvm-mingw's. Every tree gcc builds -- the
+Linux trees and `win64-gcc-ucrt`'s -- has `-Werror` too (`build.sh`), as
+`win64-clang-ucrt`'s do, which makes gcc's half one: a warning only printed is a
 rule nobody sees broken.
 `FNL_WERROR` stays off by default, since a consumer's newer compiler must
 not fail on a warning nobody here has seen.
 
 The target and the optional variant are positional and come first; anything
 after them is forwarded to the configure step, so a flag on the command line
-beats one the script chose. A bare `./build.sh` sweeps every target this host
-can build -- on Linux `linux` and every cross tree, the ARM one, the three
-Windows ones, the macOS one and `freebsd`; `freebsd` on FreeBSD; the three
+beats one the script chose; a group's go to each of its trees. A bare
+`./build.sh` sweeps every tree this host can build -- on Linux the three
+x86-64 levels and every cross tree, the ARM one, the three Windows ones, the
+macOS one and `freebsd-x86_64`; `freebsd-x86_64` on FreeBSD; the three
 Windows trees on Windows; the macOS tree on a Mac where a bake has been placed
-for it -- host target first, each one's `release` tree and `linux`'s `clang`
-tree: nine builds on a Linux host with every cross compiler, macOS's two
-slices counted as two. `./build.sh all` adds the checker trees, twenty-three
-builds there, `release` first within each target. The checkers are
-worth their builds when they are going to be run or a release is near, and CI
-draws the same line: a push builds the release trees alone. The `clang` tree
-stays in the bare sweep, being a check made by building and by nothing else. A
-cross tree takes the shared bake under `build/bake` -- or makes one -- so no
-target waits on another's build; a target whose compiler is not installed is
-skipped with one line. A sweep stops at the first failure.
+for it -- the host's baseline first, each one's `release` tree and
+`linux-x86_64-v2`'s `clang` tree: eleven builds on a Linux host with every
+cross compiler, macOS's two slices counted as two. `./build.sh all` adds the
+checker trees, twenty-five builds there, `release` first within each tree. The
+checkers are worth their builds when they are going to be run or a release is
+near, and CI draws the same line: a push builds the release trees alone. The
+`clang` tree stays in the bare sweep, being a check made by building and by
+nothing else. A cross tree takes the shared bake under `build/bake` -- or makes
+one -- so no target waits on another's build; a target whose compiler is not
+installed is skipped with one line. A sweep stops at the first failure.
 
 **A `tsan` tree links as a `gc` tree does** -- `-ffunction-sections
 -fdata-sections` and `--gc-sections` -- so `all` builds no `gc` tree for a
-target whose `tsan` tree it builds: `linux`, `linux-arm64` where the sanitizer
-runtimes are, and `freebsd` on FreeBSD. Both are Debug trees, with `FNL_ASSERT`
-and the fault sites. What a `gc` tree has that this one has not is a Debug
-program with no instrumentation, which memcheck needs and a round of the `gc`
-variant drives, so it stays a variant asked for by name, and the only Debug tree
-of the targets with no ThreadSanitizer. The link is not joined to `asan`'s: the
-globals AddressSanitizer registers are referred to by the registration, which
-would keep data the link is there to discard. `asan` and `tsan` do not share a
-tree, gcc and clang refusing the two together.
+tree whose `tsan` tree it builds: `linux-x86_64-v2`, `linux-arm64` where the
+sanitizer runtimes are, and `freebsd-x86_64` on FreeBSD. Both are Debug trees,
+with `FNL_ASSERT` and the fault sites. What a `gc` tree has that this one has
+not is a Debug program with no instrumentation, which memcheck needs and a round
+of the `gc` variant drives, so it stays a variant asked for by name, and the
+only Debug tree of the targets with no ThreadSanitizer. The link is not joined
+to `asan`'s: the globals AddressSanitizer registers are referred to by the
+registration, which would keep data the link is there to discard. `asan` and
+`tsan` do not share a tree, gcc and clang refusing the two together.
 
 A build that succeeds is followed, once for a sweep, by
 the checks of the source -- `tools/check-layering.c`, `tools/check-tables.c`,
@@ -192,10 +208,19 @@ is; the Pi's level would be below all of them. A value of `FNL_ARCH` is
 the `-march` of a newer baseline -- `x86-64-v3`, `armv8.2-a` with
 `FNL_TUNE=cortex-a76` for a Pi 5 -- and `none` the compiler's default.
 `-DFNL_NATIVE_ARCH=ON` builds for the processor doing the build instead,
-whose binary may not run on an older one. `build.sh` passes `FNL_ARCH` and
-`FNL_TUNE` empty and `FNL_NATIVE_ARCH` `OFF` for every variant, so a tree
-once configured for another comes back to the baseline, and a command-line
-`-D` wins. clang-cl takes `-march` and `-O3` behind `/clang:`, so the
+whose binary may not run on an older one. `build.sh` passes `FNL_TUNE`
+empty, `FNL_NATIVE_ARCH` `OFF` and `FNL_ARCH` empty for every tree but two,
+so a tree once configured for another comes back to its level, and a
+command-line `-D` wins. The two are `linux-x86_64-v3` and `linux-x86_64-v4`,
+`FNL_ARCH=x86-64-v3` (AVX2, FMA, BMI) and `x86-64-v4` (AVX-512): the same
+source for a user whose processor has them, release trees alone, each with
+its archive and its packages named by the level. They are built for that
+user and not for a figure: the table below found nothing a wider instruction
+set buys on this desktop, which has no AVX2, and neither level has been run
+yet: elitebook's Ryzen 5 PRO 8640HS has both (`TODO.md`). The build's own
+tools take no `-march`, so either tree builds on a machine that cannot run
+its programs, and its font is the baseline's bake. clang-cl takes `-march`
+and `-O3` behind `/clang:`, so the
 `win64-msvc` tree built here is the others'; cl itself has no `-march` and
 nothing above `/O2`, so a tree it builds is baseline x86-64 at `/O2`, and
 `FNL_NATIVE_ARCH` does nothing there. The ARM baseline has not been
@@ -297,7 +322,7 @@ Clean means `rm -rf build`. `build/` is one gitignore entry for every tree, and
 ### Cross-compiling for Windows
 
 ```sh
-./build.sh win64-gcc              # a fresh bake is made where there is none
+./build.sh win64-gcc-ucrt         # a fresh bake is made where there is none
 ```
 
 The compiler is a mingw-w64 configured for the **Universal CRT** -- MSYS2's
@@ -426,9 +451,9 @@ for free.
 ### Cross-compiling the MSVC tree
 
 ```sh
-./build.sh linux                     # the host tree, which has the fetch tool
-build/linux/release/msvc_sdk --fetch    # once: the CRT and the Windows SDK
-./build.sh win64-msvc                # the MSVC tree, built by clang-cl
+./build.sh linux-x86_64-v2          # the host tree, which has the fetch tool
+build/linux/linux-x86_64-v2/release/msvc_sdk --fetch  # once: CRT, Windows SDK
+./build.sh win64-msvc               # the MSVC tree, built by clang-cl
 ```
 
 The MSVC tree is what MSVC's runtime, headers and linker flags make it --
@@ -476,9 +501,9 @@ in both variants.
 ### Cross-compiling for macOS
 
 ```sh
-./build.sh linux                  # the host tree, which has the fetch tool
-build/linux/release/macos_sdk --fetch   # once: Apple's SDK, from a Mac
-./build.sh macos                  # both processors, joined: Metal and Vulkan
+./build.sh linux-x86_64-v2          # the host tree, which has the fetch tool
+build/linux/linux-x86_64-v2/release/macos_sdk --fetch  # once: from a Mac
+./build.sh macos                    # both processors, joined: Metal, Vulkan
 ```
 
 The macOS tree is built here, as the Windows one is, and the Mac only
@@ -502,13 +527,13 @@ GPU here. The arm64 slice is the same tree for Apple's own processors
 x86-64 file): a Mac sold since 2020 has one, and runs an x86-64 program
 only through Rosetta 2, which Apple is retiring. It is built and never run
 here, with no such Mac at hand. One slice is one architecture, because the
-archive is made from one module of bitcode, so `./build.sh macos` builds
-both -- into `build/macos-x86_64/<variant>` and
-`build/macos-arm64/<variant>` -- and joins every library and program with
-`lipo` into `build/macos/<variant>` (`tools/macos_universal.c`): the
+archive is made from one module of bitcode, so `macos-universal` builds
+both -- the trees `macos-x86_64` and `macos-arm64`, each of which a command
+can also name alone -- and joins every library and program with `lipo` into
+`build/macos/macos-universal/<variant>` (`tools/macos_universal.c`): the
 archive's one object is joined and the archive remade where lipo cannot
 fatten an archive directly, and MoltenVK, already universal, is copied.
-`build/macos` is the tree the harness drives on the one Intel Mac here,
+`macos-universal` is the tree the harness drives on the one Intel Mac here,
 whose x86-64 slice it runs. Its release tree holds each program as an app
 bundle too, one with a Vulkan scene carrying MoltenVK in its
 `Contents/Frameworks`, where the library also looks for it (*macOS app
@@ -624,9 +649,9 @@ AppKit, QuartzCore and Metal (or MoltenVK) and libSystem.
 ### Cross-compiling for FreeBSD
 
 ```sh
-./build.sh linux                       # the host tree: the fetch tool
-build/linux/release/freebsd_sysroot --fetch   # once: base.txz and the ports
-./build.sh freebsd                     # Wayland, X11 and KMS, Vulkan
+./build.sh linux-x86_64-v2          # the host tree: the fetch tool
+build/linux/linux-x86_64-v2/release/freebsd_sysroot --fetch  # base and ports
+./build.sh freebsd                  # Wayland, X11 and KMS, Vulkan
 ```
 
 The FreeBSD tree is built here as the macOS one is, and FreeBSD only runs
@@ -648,7 +673,7 @@ of the download.
 The variant set is the point of the split: on FreeBSD itself the tree takes
 release, asan, tsan and gc, and has the runtimes those need; cross-compiled
 it takes release and gc, and a checker tree there would be linked against a
-sysroot with no sanitizer runtime in it. `./build.sh freebsd asan` from
+sysroot with no sanitizer runtime in it. `./build.sh freebsd-x86_64 asan` from
 Linux says so rather than failing at a link. So `gc` is the Debug tree there,
 with `FNL_ASSERT` and the fault sites, and the checkers stay where they run.
 
@@ -676,10 +701,10 @@ program's `RUNPATH`.
 ### Cross-compiling for ARM Linux
 
 ```sh
-./build.sh linux-arm64            # the linux tree for the Raspberry Pi 4
+./build.sh linux-arm64            # the Linux tree for the Raspberry Pi 4
 ```
 
-The Pi's tree is the `linux` tree for another processor, built here by
+The Pi's tree is the Linux tree for another processor, built here by
 Ubuntu's `aarch64-linux-gnu-gcc` (`cmake/linux-aarch64.cmake`), and the Pi
 only runs it. Building on the Pi was the alternative: a compiler, CMake,
 glslang and spirv-cross installed on a test machine, and every build
@@ -788,14 +813,19 @@ rounds' reach.
 
 ### Linux packages
 
-A Linux release tree, `linux` or `linux-arm64`, holds the testbed and each
-demo four times: the program, and beside it three files a user downloads
-and runs -- `<program>-<arch>.AppImage`, `<program>-<arch>.sqfs.AppBundle`
-(pelf's) and `<program>-<arch>.flatpak`, with `x86_64` or `aarch64` for
-the arch. `build.sh` makes them after the build (`linux_packages()`)
-through `tools/linuxpack.c`; `.github/stage.sh` puts them into the Linux
-archives' `bin/`. Not the `-dyn` twins, which are there to load the shared
-object beside them, nor `fenestal-dev`, an instrument; not a checker
+A Linux release tree, x86-64 at each level or `linux-arm64`, holds the
+testbed and each demo four times: the program, and beside it three files a
+user downloads and runs -- `<program>-<arch>.AppImage`,
+`<program>-<arch>.sqfs.AppBundle` (pelf's) and `<program>-<arch>.flatpak`,
+with `x86_64-v2`, `x86_64-v3`, `x86_64-v4` or `aarch64` for the arch. The
+level is in the name (`linuxpack --level`) because three files of one
+program are otherwise one name, and a user picks by the processor; inside,
+an x86-64 package is `x86_64` at every level, the architecture AppImage,
+pelf and Flatpak know, so the three Flatpaks are one application id that
+replace each other when installed. `build.sh` makes them after the build
+(`linux_packages()`) through `tools/linuxpack.c`; `.github/stage.sh` puts them
+into the Linux archives' `bin/`. Not the `-dyn` twins, which are there to load
+the shared object beside them, nor `fenestal-dev`, an instrument; not a checker
 tree's programs, which want their runtimes and are the harness's.
 
 Nothing of the program's processor runs while they are made, so the ARM
@@ -2836,8 +2866,9 @@ state left more than a second later, has not been run.
 
 ### One build per operating system
 
-One build per operating system -- `linux`, Windows (`win64-gcc`, and its
-llvm-mingw and MSVC twins), `freebsd`, `macos` -- holding every backend and
+One build per operating system -- Linux (`linux-x86_64-v2`, and its levels
+and ARM twins), Windows (`win64-gcc-ucrt`, and its llvm-mingw and MSVC twins),
+`freebsd-x86_64`, `macos-universal` -- holding every backend and
 every renderer that system has, with the platform chosen in `fnl_init()`. The
 first of the three steps below is built and driven: a Linux build has Wayland,
 X11 and KMS, and the backend is chosen when the program starts. The second --
@@ -4712,12 +4743,12 @@ input method and U+00B4 from the library — so the check takes either.
 
 The composer as Wayland's fallback is typed through in a window as well:
 GNOME always has an input method, so the round is started with it left
-unbound, `FNL_NO_INPUT_METHOD=1 build/linux/release/stress wayland-vulkan`. The
-desk's dead key is then held by the library, `composing ['´']`, the letter
-after it arrives accented, and an accent and a space type U+00B4 where the
-input method types an apostrophe -- which is the check that says whose
-composer answered. 50 checks, none failed, against the 53 with it bound:
-the input method's own section was the one skipped.
+unbound, `FNL_NO_INPUT_METHOD=1 build/linux/linux-x86_64-v2/release/stress
+wayland-vulkan`. The desk's dead key is then held by the library, `composing
+['´']`, the letter after it arrives accented, and an accent and a space type
+U+00B4 where the input method types an apostrophe -- which is the check that
+says whose composer answered. 50 checks, none failed, against the 53 with it
+bound: the input method's own section was the one skipped.
 
 **On Win32 the composition is the caller's to draw**, as on Wayland and
 macOS: `WM_IME_SETCONTEXT` is answered without
@@ -13053,10 +13084,11 @@ desktop, which is part of why there is no test target.
 `tools/drive/pace_sweep.c` is the performance half of the same idea.
 
 ```sh
-build/linux/release/stress                    # every environment
-build/linux/release/stress x11-vulkan         # one of them
-build/linux/release/stress --variant tsan     # under a checker
-build/linux/release/stress --capture          # opt in to pictures
+R=build/linux/linux-x86_64-v2/release
+$R/stress                    # every environment
+$R/stress x11-vulkan         # one of them
+$R/stress --variant tsan     # under a checker
+$R/stress --capture          # opt in to pictures
 ```
 
 The round, the pace instrument and everything else that drives a window are
@@ -13070,16 +13102,16 @@ desk. Below are the checks themselves.
 # in every instance of the process)
 FNL_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1 \
 VK_LAYER_VALIDATE_BEST_PRACTICES=1 \
-  ./build/linux/release/fenestal-testbed
+  ./build/linux/linux-x86_64-v2/release/fenestal-testbed
 
 # ThreadSanitizer; see tsan.supp for what is suppressed and why
-./build.sh linux tsan
+./build.sh linux-x86_64-v2 tsan
 TSAN_OPTIONS=suppressions=$PWD/tsan.supp \
-  ./build/linux/tsan/fenestal-testbed
+  ./build/linux/linux-x86_64-v2/tsan/fenestal-testbed
 
 # Address + UndefinedBehaviour, which share a build
-./build.sh linux asan
-./build/linux/asan/fenestal-testbed
+./build.sh linux-x86_64-v2 asan
+./build/linux/linux-x86_64-v2/asan/fenestal-testbed
 
 # The public API called wrongly on purpose -- a NULL app at every entry
 # point, descriptor sizes no build produced, overlay calls outside on_overlay,
@@ -13089,57 +13121,57 @@ TSAN_OPTIONS=suppressions=$PWD/tsan.supp \
 # first run found the wakeup eventfd and epoll set left open by every
 # lifetime that installed the signal handlers; teardown now waits the
 # handlers out and closes them.
-FNL_BACKEND=x11 ./build/linux/asan/fenestal-dev lifecycle 20
+FNL_BACKEND=x11 ./build/linux/linux-x86_64-v2/asan/fenestal-dev lifecycle 20
 
 # SIGINT, SIGTERM and SIGHUP at random moments -- before the window is up,
 # while frames run, and a second one into the teardown the first began --
 # under a checker. A run passes on a clean exit within its bound and a log
 # with no report. 30 runs each, both native platforms, asan and tsan: none
 # failed.
-build/linux/release/signals x11-vulkan --variant tsan --runs 30
+build/linux/linux-x86_64-v2/release/signals x11-vulkan --variant tsan --runs 30
 
 # Each checker made to see the bug it exists for, in the Debug trees a
 # round runs here: FNL_SELFTEST=asan|ubsan|tsan|assert commits one at
 # fnl_init(), and this fails on a checker that stays silent. Each Linux
 # tree runs under X11 and under Wayland.
-build/linux/release/selftest
+build/linux/linux-x86_64-v2/release/selftest
 
 # Memcheck, for the uninitialised read ASan cannot see. Only on lavapipe:
 # valgrind cannot follow a hardware driver. valgrind.supp holds what is the
 # driver's own, each entry anchored on a frame inside it.
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json FNL_BACKEND=x11 \
   valgrind --suppressions=valgrind.supp --error-exitcode=99 \
-  ./build/linux/gc/fenestal-testbed
+  ./build/linux/linux-x86_64-v2/gc/fenestal-testbed
 
 # Two more static analysers, beside -fanalyzer below: clang's, on a throwaway
 # Debug tree, and cppcheck. Both reported what is now fixed and nothing else.
-# Clang's on the Windows code is a tree of its own (win64-clang analyzer,
+# Clang's on the Windows code is a tree of its own (win64-clang-ucrt analyzer,
 # below).
 scan-build-21 --use-cc=clang-21 cmake -S . -B /tmp/sb \
   -DCMAKE_BUILD_TYPE=Debug \
-  -DFNL_FONT_DIR=$PWD/build/linux/release/generated
+  -DFNL_FONT_DIR=$PWD/build/linux/linux-x86_64-v2/release/generated
 scan-build-21 --use-cc=clang-21 --status-bugs cmake --build /tmp/sb -j
 cppcheck --std=c11 --enable=warning,portability,performance -D__GNUC__ \
   --include=/usr/include/wayland-util.h -Isrc -Iinclude -Itools \
-  -Ibuild/linux/release/generated \
+  -Ibuild/linux/linux-x86_64-v2/release/generated \
   --suppress=missingIncludeSystem src/core/*.c src/backend/*.c \
   src/backend/wayland/*.c src/renderer/vulkan/*.c
 
 # GCC's static analyser, and a link with every unreferenced section discarded.
 # Both are compile- and link-time passes with no runtime behind them, which is
-# why the mingw-w64 targets take them; win64-clang's analyser is the Clang
+# why the mingw-w64 targets take them; win64-clang-ucrt's analyser is the Clang
 # Static Analyzer, failing on any finding. The tsan tree is linked the gc way
 # too.
-./build.sh linux analyzer
-./build.sh win64-gcc analyzer
-./build.sh win64-clang analyzer
-./build.sh linux gc
-./build.sh win64-gcc gc
-./build.sh win64-clang gc
+./build.sh linux-x86_64-v2 analyzer
+./build.sh win64-gcc-ucrt analyzer
+./build.sh win64-clang-ucrt analyzer
+./build.sh linux-x86_64-v2 gc
+./build.sh win64-gcc-ucrt gc
+./build.sh win64-clang-ucrt gc
 
 # What gc discarded. Off by default: it runs to tens of thousands of lines over
 # a sweep, of which about ten are this project's own functions.
-FNL_GC_PRINT=1 ./build.sh linux gc 2>&1 | grep "'\.text\.fnl"
+FNL_GC_PRINT=1 ./build.sh linux-x86_64-v2 gc 2>&1 | grep "'\.text\.fnl"
 ```
 
 **A driver's frames are named from its debug info, which the bare machines
@@ -13329,9 +13361,9 @@ constant false. The rest are still one edit each.
 
 ```sh
 FNL_FAULT='surface-lost@60,create-surface*3' FNL_BACKEND=x11 \
-  ./build/linux/asan/fenestal-testbed
+  ./build/linux/linux-x86_64-v2/asan/fenestal-testbed
 FNL_FAULT=scene-ms FNL_BACKEND=x11 \
-  ./build/linux/asan/fenestal-dev lifecycle 6
+  ./build/linux/linux-x86_64-v2/asan/fenestal-dev lifecycle 6
 ```
 
 `fenestal-dev lifecycle` is the program for the scene targets: its lifetimes
@@ -13350,7 +13382,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | no `wp_viewporter` | `FNL_FAULT=no-viewporter` | integer `set_buffer_scale`; `--scale=1.25` rounds **up** to 2.00 |
 | no unaccelerated relative motion (Wayland) | `FNL_FAULT=wl-accelerated-relative`, a Debug tree on Wayland, the pointer captured | `relative motion: the compositor gives no unaccelerated delta; accelerated instead`, once; the reticle moved by the desktop's curve. Run 2026-11-03: `wayland-vulkan` on the `gc` tree, the line once and the round's 75 checks otherwise clean |
 | the first backend finds no window server | `FNL_FAULT=backend-no-display@1` on a desktop with `WAYLAND_DISPLAY` and `DISPLAY` both set, `FNL_BACKEND` unset | `Wayland refused (FNL_FAULT)`, then `backend: X11; passed over Wayland: Wayland refused (FNL_FAULT)` and an X11 window |
-| the first renderer will not draw here (a build of several) | `FNL_FAULT=renderer-refused@1` in a Debug `win64-gcc` or `win64-clang` tree, `FNL_RENDERER` unset | `renderer: Vulkan; passed over Direct3D 12: Direct3D 12 refused (FNL_FAULT)`, on the same window |
+| the first renderer will not draw here (a build of several) | `FNL_FAULT=renderer-refused@1` in a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree, `FNL_RENDERER` unset | `renderer: Vulkan; passed over Direct3D 12: Direct3D 12 refused (FNL_FAULT)`, on the same window |
 | a move to another kernel driver is refused | `FNL_FAULT=gpu-driver-refused` in a Debug tree with `FNL_GPU_DRIVER=switch`, then the GPU box onto `<GPU>, on <driver>` | drawn across first where it can be (`GPU driver: drawn on … while … moves to …`), then `GPU driver: … stays on … (FNL_FAULT)`, `Vulkan would not draw here (the GPU did not move); back to …`, and the window drawn again on the GPU it had; nothing run as root. Run on schenker, KMS, with `tools/probe/drivermove.c` in place of the box |
 | a move to another kernel driver lands on another GPU | `FNL_FAULT=gpu-driver-missed`, the same | `Vulkan would not draw here (drawn on …, not on the GPU moved); back to …`, then `GPU driver: … back to …`, the GPU on the driver it left and the window drawn again where it was. Run on schenker, KMS, as above |
 | a move to another kernel driver is not drawn across | `FNL_FAULT=gpu-driver-uncrossed`, the same | `GPU driver: not drawn across the move (FNL_FAULT)`, `GPU driver: the frames pause for this move and every later one`, and the move made as before, the window drawn on the GPU moved; the next move paused without asking. Run on schenker, KMS, gc tree, a move each way: 1.40 and 0.77 s without a frame |
@@ -13387,14 +13419,14 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | no buffer for the caller's cursor image (Wayland) | `FNL_FAULT=wl-no-cursor-image`, a Debug tree on Wayland, the testbed's `--cursor-image` | `cursor image: no buffer for it; the shape instead`, and the shape over the content |
 | no RENDER cursor for the caller's cursor image (X11) | `FNL_FAULT=x11-no-cursor-image`, a Debug tree, `FNL_BACKEND=x11`, the testbed's `--cursor-image` | `X11: no RENDER cursor; a cursor image is shown as the shape`, once |
 | no cursor-plane buffer for the caller's cursor image (KMS) | `FNL_FAULT=kms-no-cursor-image`, a Debug tree, `FNL_BACKEND=kms`, the testbed's `--cursor-image` | `KMS: no buffer for the cursor image (…); the shape instead`, once an image, and the glyph over the content. Not run |
-| no cursor made from the caller's cursor image (Win32) | `FNL_FAULT=win32-no-cursor-image`, a Debug `win64-gcc` or `win64-clang` tree, the testbed's `--cursor-image` | `Win32: no cursor made from the cursor image (error …); the shape instead`, once an image. Not run |
+| no cursor made from the caller's cursor image (Win32) | `FNL_FAULT=win32-no-cursor-image`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree, the testbed's `--cursor-image` | `Win32: no cursor made from the cursor image (error …); the shape instead`, once an image. Not run |
 | no `NSCursor` made from the caller's cursor image (Cocoa) | `FNL_FAULT=cocoa-no-cursor-image`, the `macos gc` tree, the testbed's `--cursor-image` | `Cocoa: no cursor made from the cursor image; the shape instead`, once an image. Not run |
 | the renderer says the window is not shown | `FNL_FAULT=occluded`, any Debug tree, under `fenestal-dev pace 0 6 --settle 1 --draw --no-vsync` | after the first frame nothing is drawn and the loop parks in `FRAME_WAIT_S` turns: 0.08 s of CPU in 7 s against 7.3 without, on this desktop's X11. Run |
-| Direct3D 12 failed on a window with its swapchain on it | `FNL_FAULT=d3d12-after-swapchain@1`, a Debug `win64-gcc` or `win64-clang` tree, no renderer named and Direct3D 12 first | `renderer: Vulkan; passed over Direct3D 12: FNL_FAULT: after the swapchain`, and Vulkan's frames on the same window. Seen on aspire's HD 530 and GTX 960M (2026-10-31, `FNL_GPU_RANK=off`); a later move to the 960M's Direct3D 12 lands on that window too, and back to Vulkan, no sample black |
+| Direct3D 12 failed on a window with its swapchain on it | `FNL_FAULT=d3d12-after-swapchain@1`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree, no renderer named and Direct3D 12 first | `renderer: Vulkan; passed over Direct3D 12: FNL_FAULT: after the swapchain`, and Vulkan's frames on the same window. Seen on aspire's HD 530 and GTX 960M (2026-10-31, `FNL_GPU_RANK=off`); a later move to the 960M's Direct3D 12 lands on that window too, and back to Vulkan, no sample black |
 | Metal failed on a window with its layer given the device | `FNL_FAULT=metal-after-layer@1`, the `macos gc` tree, no renderer named | `renderer: Vulkan; passed over Metal: FNL_FAULT: after the layer`, MoltenVK drawing the same NSWindow (schenker, 2026-11-01) |
 | a frame's Metal command buffer failed, the GPU still there | `FNL_FAULT=metal-cb-failed%120`, the `macos gc` tree, `FNL_RENDERER=metal` | `a frame's command buffer failed: FNL_FAULT`, once in the run, and every frame drawn as before: no loss, no rebuild. Run 2026-12-03 on schenker's HD 630 under macOS 26.7.1: the line once in twenty firings, about 130 frames a second through them, nothing lost or rebuilt. Most buffers are let go by `mt_gpu_time_poll()`, not `wait_slot()`, so both ask `mt_cb_lost()`: asked by the second alone, the site was never reached |
-| input stamped by the tick alone on Windows (Win32) | `FNL_FAULT=win32-no-raw-thread`, a Debug `win64-gcc` or `win64-clang` tree on Windows, with `--frame-times` | `no raw input thread (FNL_FAULT); input latency is read in the tick's steps`, once; no `raw input:` tally at close, a key's `input` figure 0 or about 16 ms over one, and a capture registered on the window as before. Run 2026-11-03: `win64-vulkan-vm` on win10 and win11, `gc`, the line once and 91 checks otherwise clean each |
-| no input method composition reported (Win32) | `FNL_FAULT=win32-no-imm32`, a Debug `win64-gcc` or `win64-clang` tree, a dead key typed | `no input method composition (FNL_FAULT): the system shows it in a window of its own`, once, and no `FNL_EVENT_COMPOSE`; the letter after it typed accented as before |
+| input stamped by the tick alone on Windows (Win32) | `FNL_FAULT=win32-no-raw-thread`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree on Windows, with `--frame-times` | `no raw input thread (FNL_FAULT); input latency is read in the tick's steps`, once; no `raw input:` tally at close, a key's `input` figure 0 or about 16 ms over one, and a capture registered on the window as before. Run 2026-11-03: `win64-vulkan-vm` on win10 and win11, `gc`, the line once and 91 checks otherwise clean each |
+| no input method composition reported (Win32) | `FNL_FAULT=win32-no-imm32`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree, a dead key typed | `no input method composition (FNL_FAULT): the system shows it in a window of its own`, once, and no `FNL_EVENT_COMPOSE`; the letter after it typed accented as before |
 | any one of the out-of-memory unwinds | `LD_PRELOAD` a `malloc` that fails the *n*th allocation whose caller `dladdr` places inside `libfenestal`, and sweep *n* | a clean `FNL_ERR_OUT_OF_MEMORY` out of `fnl_init()`, or one of the documented tolerances — `vk_find_present_queue()`, at each of its four call sites, and the pipeline cache's read-back and write-out. Never a crash, and nothing left behind across repeated lifetimes |
 
 Five parsers are worth fuzzing rather than reading, each load-bearing on
@@ -13411,7 +13443,7 @@ against libFuzzer (`fuzz_keymap_lf` and the rest) for a campaign, which the
 build never runs:
 
 ```sh
-build/linux/clang/fuzz_keymap_lf -max_total_time=600 \
+build/linux/linux-x86_64-v2/clang/fuzz_keymap_lf -max_total_time=600 \
     tools/fuzz/corpus/keymap
 ```
 

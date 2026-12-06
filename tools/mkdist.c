@@ -5,12 +5,12 @@
  *
  * Pack the sources this tree needs in order to build, and nothing else.
  *
- *     build/<tree>/<variant>/mkdist            -> build/fenestal.zip
- *     build/<tree>/<variant>/mkdist --dry-run  -> the manifest, and what it
- *                                                 dropped
- *     build/<tree>/<variant>/mkdist --worktree -> the working tree as it
- *                                                 stands
- *     build/<tree>/<variant>/mkdist --keep-comments -o FILE
+ *     <dir>/mkdist            -> build/fenestal.zip
+ *     <dir>/mkdist --dry-run  -> the manifest, and what it dropped
+ *     <dir>/mkdist --worktree -> the working tree as it stands
+ *     <dir>/mkdist --keep-comments -o FILE
+ *
+ * <dir> being build/<group>/<tree>/<variant>, any host tree's.
  *
  * build.sh runs it twice after a successful build: once as above, and once
  * with --keep-comments into build/fenestal-commented.zip, the same files
@@ -67,7 +67,7 @@ static void root_of(const char *argv0)
 	if (!realpath(argv0, self))
 		snprintf(self, sizeof self, "%s", argv0);
 	char *slash = strrchr(self, '/');
-	for (int k = 0; k < 4 && slash; k++) {
+	for (int k = 0; k < 5 && slash; k++) {
 		*slash = '\0';
 		slash  = strrchr(self, '/');
 	}

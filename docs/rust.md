@@ -148,8 +148,8 @@ backstop.
 
 `fenestal-sys`'s build script links in one of three ways:
 
-1. **A tree already built** (`FENESTAL_LIB_DIR=build/<target>/release`). It
-   links `libfenestal.a`, or `libfenestal-static.lib` under MSVC,
+1. **A tree already built** (`FENESTAL_LIB_DIR=build/<group>/<tree>/release`).
+   It links `libfenestal.a`, or `libfenestal-static.lib` under MSVC,
    statically. This is the default.
 2. **From source** (feature `build-from-source`, `FENESTAL_SRC_DIR`). It
    runs this tree's CMake for cargo's target through the `cmake` crate,
@@ -577,7 +577,7 @@ crates directly.
   into a driver.
 - **Toolchains.** The tree insists on the Universal CRT. Rust's
   `x86_64-pc-windows-gnullvm` target matches llvm-mingw's UCRT release,
-  but whether its tier and tooling are enough for the `win64-clang` tree
+  but whether its tier and tooling are enough for the `win64-clang-ucrt` tree
   needs checking. The MSVC, macOS and FreeBSD trees would reuse the SDKs and
   sysroot the tree already fetches.
 

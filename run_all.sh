@@ -36,10 +36,10 @@ TARGETS="wayland-vulkan x11-vulkan"
 OUT=build/run
 
 # The tree both run from: the Linux one has every backend.
-BINARY=build/linux/release/fenestal-testbed
+BINARY=build/linux/linux-x86_64-v2/release/fenestal-testbed
 
 if [ ! -f "$BINARY" ]; then
-    echo "run_all.sh: no release binary -- ./build.sh linux" >&2
+    echo "run_all.sh: no release binary -- ./build.sh linux-x86_64-v2" >&2
     exit 1
 fi
 

@@ -5,7 +5,7 @@
  *
  * Bake X11's keysym names into src/backend/keysym_table.h.
  *
- *     build/<tree>/<variant>/mkkeysyms [--force] [/path/to/keysymdef.h]
+ *     build/<group>/<tree>/<variant>/mkkeysyms [--force] [/path/to/keysymdef.h]
  *
  * Run by hand, and its output is tracked: made during the build, a header
  * from x11proto would be a build dependency of the *Wayland* backend. The
@@ -50,7 +50,7 @@ static void root_of(const char *argv0)
 	if (!realpath(argv0, self))
 		snprintf(self, sizeof self, "%s", argv0);
 	char *slash = strrchr(self, '/');
-	for (int k = 0; k < 4 && slash; k++) {
+	for (int k = 0; k < 5 && slash; k++) {
 		*slash = '\0';
 		slash  = strrchr(self, '/');
 	}

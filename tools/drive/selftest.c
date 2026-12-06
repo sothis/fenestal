@@ -10,7 +10,7 @@
  * the Debug trees it runs commit their bugs on request (FNL_SELFTEST,
  * src/core/fault.c) and this checks that each was reported.
  *
- *     build/linux/release/selftest
+ *     build/linux/linux-x86_64-v2/release/selftest
  *
  *     asan tree    asan, ubsan, assert
  *     tsan tree    tsan, assert
@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #include "mcp_client.h"
+#include "tree.h"
 
 static char root[1024];
 /* The program this run is under, for a signal to end it by. */
@@ -89,7 +90,8 @@ static bool run(const char *backend, const char *variant, const char *test,
 				bool *built)
 {
 	char exe[1300];
-	snprintf(exe, sizeof exe, "%s/build/linux/%s/fenestal-testbed", root,
+	snprintf(exe, sizeof exe,
+			 "%s/build/linux/linux-x86_64-v2/%s/fenestal-testbed", root,
 			 variant);
 	*built = access(exe, X_OK) == 0;
 	if (!*built)
@@ -215,7 +217,7 @@ int main(void)
 	if (!slash)
 		return 2;
 	*slash = '\0';
-	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	snprintf(root, sizeof root, "%.1000s" TREE_UP, self);
 
 	static const struct {
 		const char *backend;
@@ -237,7 +239,7 @@ int main(void)
 				run(TREES[t].backend, TREES[t].variant, TREES[t].tests[i],
 					&built);
 			char what[120];
-			snprintf(what, sizeof what, "linux/%s %s vulkan %s",
+			snprintf(what, sizeof what, "linux-x86_64-v2/%s %s vulkan %s",
 					 TREES[t].variant, TREES[t].backend, TREES[t].tests[i]);
 			if (!built)
 				printf("%-40s skipped: not built\n", what);

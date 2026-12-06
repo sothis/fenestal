@@ -4,30 +4,40 @@
 #
 # The build, as one command.
 #
-#   ./build.sh                        every target this host can build,
+#   ./build.sh                        every tree this host can build,
 #                                     release, and the linux clang tree
 #   ./build.sh all                    those and every checker tree
-#   ./build.sh linux                  that target, release: Wayland, X11
-#                                     and KMS, drawn with Vulkan
-#   ./build.sh win64-gcc              that target, release: Win32 with
-#                                     mingw-w64's gcc on the Universal CRT,
-#                                     drawn with Direct3D 12 and Vulkan
-#   ./build.sh win64-clang            the same, built by llvm-mingw's clang
-#   ./build.sh win64-msvc             the same, built natively by MSVC, or
-#                                     by clang-cl from Linux
-#   ./build.sh macos                  that target: Cocoa drawn with Metal,
-#                                     and Vulkan on MoltenVK; both
+#   ./build.sh linux                  each Linux tree, release: Wayland,
+#                                     X11 and KMS, drawn with Vulkan --
+#                                     linux-x86_64-v2, -v3 and -v4 and
+#                                     linux-arm64, each where it can be
+#   ./build.sh linux-x86_64-v2        that tree alone: x86-64 at the
+#                                     baseline every machine here runs
+#   ./build.sh linux-x86_64-v3        the same for x86-64-v3 (AVX2), and
+#   ./build.sh linux-x86_64-v4        x86-64-v4 (AVX-512): release alone
+#   ./build.sh linux-arm64            the Linux tree for 64-bit ARM (the
+#                                     Raspberry Pi), cross-compiled
+#   ./build.sh win64                  each Windows tree: Win32 on the
+#                                     Universal CRT, drawn with Direct3D 12
+#                                     and Vulkan --
+#   ./build.sh win64-gcc-ucrt         by mingw-w64's gcc,
+#   ./build.sh win64-clang-ucrt       by llvm-mingw's clang, and
+#   ./build.sh win64-msvc             by MSVC natively, or by clang-cl
+#                                     from Linux
+#   ./build.sh macos                  the macOS tree: Cocoa drawn with
+#                                     Metal, and Vulkan on MoltenVK; both
 #                                     processors' slices, joined into one
 #                                     set of universal binaries
-#   ./build.sh freebsd                FreeBSD, native or cross-compiled from
-#                                     Linux: Wayland, X11 and KMS, drawn
-#                                     with Vulkan
-#   ./build.sh linux-arm64            the linux tree for 64-bit ARM (the
-#                                     Raspberry Pi), cross-compiled
-#   ./build.sh linux asan             that target, that checker
-#   ./build.sh linux clang            that target, built by clang
-#   ./build.sh linux asan -DFNL_VERIFY_FONT=OFF
-#   ./build.sh linux release -DFNL_BACKEND=x11 -DFNL_RENDERER=vulkan
+#                                     (macos-universal; macos-x86_64 and
+#                                     macos-arm64 build one slice alone)
+#   ./build.sh freebsd                FreeBSD (freebsd-x86_64), native or
+#                                     cross-compiled from Linux: Wayland,
+#                                     X11 and KMS, drawn with Vulkan
+#   ./build.sh linux asan             each tree of that group that takes
+#                                     that checker
+#   ./build.sh linux-x86_64-v2 clang  that tree, built by clang
+#   ./build.sh linux-x86_64-v2 asan -DFNL_VERIFY_FONT=OFF
+#   ./build.sh linux-x86_64-v2 release -DFNL_BACKEND=x11 -DFNL_RENDERER=vulkan
 #                                     one backend and one renderer alone,
 #                                     into the same tree: a consumer's
 #                                     smaller build
@@ -40,29 +50,32 @@
 #
 # Anything after the target and the variant goes to the configure step, and
 # goes *last*, so a flag on the command line overrides one this script chose.
+# A group's flags go to each of its trees.
 #
 # A Linux tree has every Linux backend, and the one a program opens is
 # chosen when it starts -- or named, FNL_BACKEND=x11 in its environment;
 # and every tree has every renderer its system has, chosen the same way or
 # named by FNL_RENDERER=vulkan (DESIGN *One build per operating system*).
 #
-# Every tree lands under build/<target>/<variant>, and a successful build
-# is followed by checks of the source -- the layering
-# (tools/check-layering.c), the tables (tools/check-tables.c), the ABI
-# dump against the headers (tools/check-abidump.c), the version script
+# Every tree lands under build/<group>/<tree>/<variant> -- the group being
+# the tree's name up to its first dash, build/linux/linux-x86_64-v2/release
+# -- and a successful build is followed by checks of the source -- the
+# layering (tools/check-layering.c), the tables (tools/check-tables.c), the
+# ABI dump against the headers (tools/check-abidump.c), the version script
 # (tools/check-version-map.c) and the API reference (tools/mkapidoc.c),
 # each a host tree's tool -- a host that builds none goes unchecked with a
 # line -- any of which fails it -- and leaves
 # build/fenestal.zip and build/fenestal-commented.zip beside them
-# (tools/mkdist.c, where the host has zlib's headers). A Linux release tree,
-# linux or linux-arm64, also gets the testbed and each demo as an AppImage,
-# a pelf AppBundle and a Flatpak bundle beside its program
+# (tools/mkdist.c, where the host has zlib's headers). A Linux release
+# tree, x86-64 at each level and ARM, also gets the testbed and each demo
+# as an AppImage, a pelf AppBundle and a Flatpak bundle beside its program
 # (tools/linuxpack.c, each format where the host has the programs it
-# wants), a FreeBSD release tree the same programs as pelf AppBundles
-# alone, and the macOS release tree each program as an app bundle
-# (tools/macpack.c, signed ad hoc by codesign or rcodesign). There is
-# no run step and no clean mode: `rm -rf build` is something to type
-# deliberately.
+# wants; an x86-64 tree's are named by its level, as
+# <program>-x86_64-v3.AppImage), a FreeBSD release tree the same programs
+# as pelf AppBundles alone, and the macOS release tree each program as an
+# app bundle (tools/macpack.c, signed ad hoc by codesign or rcodesign).
+# There is no run step and no clean mode: `rm -rf build` is something to
+# type deliberately.
 #
 # Arguments are assembled with `set -- ... "$@"` and never by concatenation:
 # a -D whose value contains a space (the sanitizer flags do) would be split by
@@ -75,11 +88,11 @@ SELF="$PWD/${0##*/}"
 
 # mingw-w64's gcc has no sanitizer runtimes: -fsanitize=address, =undefined
 # and =thread all fail at the link with `cannot find -lasan` and the like, so
-# win64-gcc takes release, analyzer and gc. llvm-mingw ships ASan and UBSan
-# (as DLLs) and no TSan, LLVM having none for Windows, so win64-clang takes
-# release, asan, analyzer and gc. Neither takes `clang`: win64-clang is
-# already clang, with -Werror, and the rule that variant checks --
-# warning-clean under clang -- is about the code.
+# win64-gcc-ucrt takes release, analyzer and gc. llvm-mingw ships ASan and
+# UBSan (as DLLs) and no TSan, LLVM having none for Windows, so
+# win64-clang-ucrt takes release, asan, analyzer and gc. Neither takes
+# `clang`: win64-clang-ucrt is already clang, with -Werror, and the rule
+# that variant checks -- warning-clean under clang -- is about the code.
 #
 # The macOS tree is clang's from the start and cross-compiled, and takes
 # release and gc: LLVM's sanitizer runtimes for Darwin are not part of the
@@ -94,32 +107,40 @@ SELF="$PWD/${0##*/}"
 # clang, which would want an ARM sysroot of its own, nor analyzer, whose
 # findings are the source's and the native tree's already.
 #
+# The x86-64 trees above the baseline take release alone: they are the
+# baseline's code compiled for a newer instruction set, and what a checker
+# or the clang tree finds is the source's, which linux-x86_64-v2's find.
+#
 # A function because the sweep skips these pairs and the single-tree path
 # refuses them out loud, and the two must not disagree.
 refused() {
     case "$1:$2" in
-        win64-gcc:asan|win64-gcc:tsan|win64-gcc:clang) return 0 ;;
-        win64-clang:tsan|win64-clang:clang) return 0 ;;
+        win64-gcc-ucrt:asan|win64-gcc-ucrt:tsan|win64-gcc-ucrt:clang)
+            return 0 ;;
+        win64-clang-ucrt:tsan|win64-clang-ucrt:clang) return 0 ;;
         win64-msvc:release|win64-msvc:gc) return 1 ;;
         win64-msvc:*) return 0 ;;
-        macos:release|macos:gc) return 1 ;;
-        macos:*) return 0 ;;
-        freebsd:release|freebsd:asan|freebsd:tsan|freebsd:gc) return 1 ;;
-        freebsd:*) return 0 ;;
+        macos-*:release|macos-*:gc) return 1 ;;
+        macos-*:*) return 0 ;;
+        freebsd-x86_64:release|freebsd-x86_64:asan|freebsd-x86_64:tsan|\
+        freebsd-x86_64:gc) return 1 ;;
+        freebsd-x86_64:*) return 0 ;;
         linux-arm64:release|linux-arm64:asan|linux-arm64:tsan|\
         linux-arm64:gc) return 1 ;;
         linux-arm64:*) return 0 ;;
+        linux-x86_64-v3:release|linux-x86_64-v4:release) return 1 ;;
+        linux-x86_64-v3:*|linux-x86_64-v4:*) return 0 ;;
     esac
     return 1
 }
 
-# Whether a full sweep builds this target's tsan tree: every Linux one, the
-# ARM one where its runtimes are, FreeBSD's where it is the host.
+# Whether a full sweep builds this target's tsan tree: the x86-64 Linux
+# one, the ARM one where its runtimes are, FreeBSD's where it is the host.
 builds_tsan() {
     case $1 in
-        linux) return 0 ;;
+        linux-x86_64-v2) return 0 ;;
         linux-arm64) have_arm64_sanitizer ;;
-        freebsd) have_freebsd ;;
+        freebsd-x86_64) have_freebsd ;;
         *) return 1 ;;
     esac
 }
@@ -127,8 +148,8 @@ builds_tsan() {
 # Whether Ubuntu's aarch64 cross gcc is here, for the ARM Linux tree: g++
 # as well, for the public headers' C++ check. The sweep builds that tree
 # where it is and says it skipped it where it is not -- a compiler a machine
-# that builds the rest may lack, as the linux tree's clang variant may lack
-# its own.
+# that builds the rest may lack, as the x86-64 Linux tree's clang variant
+# may lack its own.
 have_arm64() {
     command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 &&
         command -v aarch64-linux-gnu-g++ >/dev/null 2>&1
@@ -229,14 +250,14 @@ have_msvc_x() {
 # Ubuntu's mingw is built for msvcrt and answers neither; MSYS2's UCRT64,
 # Arch's mingw-w64-gcc and llvm-mingw's UCRT release do.
 #
-# win64-gcc's compiler: a UCRT gcc, FNL_MINGW_PREFIX where it names one --
-# by path and prefix, as the toolchain file takes it -- else either usual
-# name in any directory of PATH: every one, since llvm-mingw's clang answers
-# to the same names and may come first. Last, one a machine keeps beside
-# llvm-mingw, in /opt or ~/.local/opt as mingw-w64-ucrt-gcc/bin, with the
-# UCRT binutils under the same prefix: where the distribution has no UCRT
-# gcc -- Ubuntu 26.04 has the UCRT's headers and binutils and not its gcc,
-# which Debian's gcc-mingw-w64-ucrt64 unpacked there is.
+# win64-gcc-ucrt's compiler: a UCRT gcc, FNL_MINGW_PREFIX where it names
+# one -- by path and prefix, as the toolchain file takes it -- else either
+# usual name in any directory of PATH: every one, since llvm-mingw's clang
+# answers to the same names and may come first. Last, one a machine keeps
+# beside llvm-mingw, in /opt or ~/.local/opt as mingw-w64-ucrt-gcc/bin, with
+# the UCRT binutils under the same prefix: where the distribution has no
+# UCRT gcc -- Ubuntu 26.04 has the UCRT's headers and binutils and not its
+# gcc, which Debian's gcc-mingw-w64-ucrt64 unpacked there is.
 find_mingw_gcc() {
     for c in "${FNL_MINGW_PREFIX:+${FNL_MINGW_PREFIX}gcc}"; do
         [ -n "$c" ] && [ -x "$c" ] || continue
@@ -282,7 +303,7 @@ mingw_prefix_of() {
 
 # The configure is told the compiler chosen here by its prefix, always: the
 # toolchain file's own probe takes the first of the usual names on PATH,
-# which for win64-gcc may be llvm-mingw's clang, and llvm-mingw keeps a
+# which for win64-gcc-ucrt may be llvm-mingw's clang, and llvm-mingw keeps a
 # sysroot of its own that only its prefix finds.
 say_mingw_prefix() {
     FNL_MINGW_PREFIX=$(mingw_prefix_of "$1")
@@ -299,12 +320,12 @@ say_mingw_prefix() {
     fi
 }
 
-# Whether a Windows target's compiler is here, and for win64-clang what
+# Whether a Windows target's compiler is here, and for win64-clang-ucrt what
 # llvm-mingw's clang wants beside it (need_mingw_binutils).
 have_win64() {
     case $1 in
-    win64-gcc) find_mingw_gcc >/dev/null 2>&1 ;;
-    win64-clang)
+    win64-gcc-ucrt) find_mingw_gcc >/dev/null 2>&1 ;;
+    win64-clang-ucrt)
         find_llvm_mingw >/dev/null 2>&1 &&
             find_mingw_ld >/dev/null 2>&1 &&
             find_mingw_objcopy >/dev/null 2>&1 ;;
@@ -333,7 +354,7 @@ cc_is_clang() {
     "$1" --version 2>/dev/null | grep -qi clang
 }
 
-# win64-clang's compiler: llvm-mingw's UCRT release and nothing else.
+# win64-clang-ucrt's compiler: llvm-mingw's UCRT release and nothing else.
 # FNL_MINGW_PREFIX where it names one, else where CI unpacks it (/opt) and
 # where a machine keeps its own (~/.local/opt).
 LLVM_MINGW_CC=x86_64-w64-mingw32-gcc
@@ -352,17 +373,17 @@ find_llvm_mingw() {
 # The Windows target's compiler, and what to say where it is missing.
 win64_compiler() {
     case $TARGET in
-    win64-gcc) find_mingw_gcc ;;
-    win64-clang) find_llvm_mingw ;;
+    win64-gcc-ucrt) find_mingw_gcc ;;
+    win64-clang-ucrt) find_llvm_mingw ;;
     esac
 }
 win64_missing() {
-    if [ "$TARGET" = win64-clang ]; then
-        echo "build.sh: win64-clang needs llvm-mingw's UCRT release:" >&2
+    if [ "$TARGET" = win64-clang-ucrt ]; then
+        echo "build.sh: win64-clang-ucrt needs llvm-mingw's UCRT release:" >&2
         echo "          /opt/llvm-mingw, ~/.local/opt/llvm-mingw or" >&2
         echo "          FNL_MINGW_PREFIX" >&2
     else
-        echo "build.sh: win64-gcc needs a UCRT-targeted mingw-w64 gcc:" >&2
+        echo "build.sh: win64-gcc-ucrt needs a UCRT-targeted mingw-w64 gcc:" >&2
         echo "          MSYS2's UCRT64, Arch's mingw-w64-gcc, one in" >&2
         echo "          /opt or ~/.local/opt as mingw-w64-ucrt-gcc/bin, or" >&2
         echo "          FNL_MINGW_PREFIX" >&2
@@ -524,10 +545,16 @@ font_ready() {
 BAKE_DIR="$PWD/build/bake"
 BAKE_GEN="$BAKE_DIR/generated"
 
+# Every build is as wide as the machine: a count beside -j, since the
+# FreeBSD tree builds with the base system's make, whose -j takes an
+# argument and without one runs a job at a time.
+JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || JOBS=
+[ -n "$JOBS" ] || JOBS=2
+
 make_bake() {
     cmake -S . -B "$BAKE_DIR" -DCMAKE_BUILD_TYPE=Release \
           -DFNL_VERIFY_FONT=ON || exit 1
-    cmake --build "$BAKE_DIR" --target fenestal_bake || exit 1
+    cmake --build "$BAKE_DIR" --target fenestal_bake -j "$JOBS" || exit 1
     if ! font_ready "$BAKE_GEN"; then
         echo "build.sh: the bake is not there or did not pass verifyfont" >&2
         exit 1
@@ -535,11 +562,12 @@ make_bake() {
 }
 
 # The bake a cross tree takes: the one under build/bake when it is fresh,
-# else a Linux release tree's, which is the same bytes, and else a new one.
+# else the x86-64 Linux release tree's, which is the same bytes, and else a
+# new one.
 ensure_bake() {
     font_ready "$BAKE_GEN" && return 0
-    if font_ready "$PWD/build/linux/release/generated"; then
-        BAKE_GEN="$PWD/build/linux/release/generated"
+    if font_ready "$PWD/build/linux/linux-x86_64-v2/release/generated"; then
+        BAKE_GEN="$PWD/build/linux/linux-x86_64-v2/release/generated"
         return 0
     fi
     printf '\n==> baking the font for every tree that takes one\n'
@@ -560,8 +588,9 @@ ensure_bake() {
 # that follow: it is stale, and run as it stands would check, pack or fetch by
 # an old rule.
 newest_tool() {
-    nt=$(ls -t build/*/release/"$1" build/*/gc/"$1" build/*/clang/"$1" \
-             build/*/asan/"$1" build/*/tsan/"$1" build/"$1" \
+    nt=$(ls -t build/*/*/release/"$1" build/*/*/gc/"$1" \
+             build/*/*/clang/"$1" build/*/*/asan/"$1" \
+             build/*/*/tsan/"$1" build/"$1" \
              build/host/"$1" 2>/dev/null | head -n 1)
     [ -n "$nt" ] && [ -x "$nt" ] || return 0
     shift
@@ -630,7 +659,7 @@ layering() {
 # question (--path) and a fetch (--fetch, --into) both go through them.
 # The sources a fetch tool is made of: its own file over fetchlib, and the
 # two JSON readers, which are tools/drive's. A table and not a pattern
-# because a target job on CI, or a host that has not built a linux tree,
+# because a target job on CI, or a host that has not built a Linux tree,
 # makes the one it needs with cc alone.
 fetchtool_sources() {
     case $1 in
@@ -660,7 +689,8 @@ fetchtool() {
     # None built: made here, as the gather job makes it, where a C compiler
     # is -- the other way to a fetch tool is a script, and there is none.
     ft_src=$(fetchtool_sources "$ft_name") || {
-        echo "build.sh: no $ft_name built: ./build.sh linux makes one" >&2
+        echo "build.sh: no $ft_name built: ./build.sh linux-x86_64-v2" \
+             "makes one" >&2
         return 127; }
     command -v cc >/dev/null 2>&1 || {
         echo "build.sh: no $ft_name built, and no cc to make one" >&2
@@ -672,7 +702,7 @@ fetchtool() {
 }
 
 have_fetchtool() {
-    for b in build/*/release/"$1" build/*/gc/"$1" build/"$1" \
+    for b in build/*/*/release/"$1" build/*/*/gc/"$1" build/"$1" \
              build/host/"$1"; do
         [ -x "$b" ] && return 0
     done
@@ -762,17 +792,26 @@ if [ "${1:-}" = bake ]; then
     exit 0
 fi
 
-# ---- no arguments: every tree this host can build --------------------------
-# A Linux host builds every cross tree -- the ARM one, both Windows ones,
-# the macOS one and FreeBSD against its sysroot; a FreeBSD host builds its
-# own tree; a Windows host builds the mingw UCRT64 tree and the MSVC one; a
-# macOS host builds the macOS tree. A target whose compiler or sysroot is
-# not here is skipped with one line, never a failure -- as linux-arm64 has
-# been.
+# ---- no arguments, or a group: every tree this host can build -------------
+# A Linux host builds every cross tree -- the ARM one, the Windows ones, the
+# macOS one and FreeBSD against its sysroot -- and x86-64 at each level; a
+# FreeBSD host builds its own tree; a Windows host builds the mingw UCRT64
+# trees and the MSVC one; a macOS host builds the macOS tree. A tree whose
+# compiler or sysroot is not here is skipped with one line, never a failure
+# -- as linux-arm64 has been.
+#
+# A group -- linux, win64, macos, freebsd, the first part of each tree's
+# name and the directory its trees are under -- is the same loop over that
+# group's trees alone, for the one variant asked for (release when none
+# is), each told the flags after it. A tree of the group that does not
+# take the variant is passed over with a line, and a group none of whose
+# trees could be built here fails.
 #
 # Release comes first within a target because the checker trees and the
-# clang tree take its baked font. A cross tree takes -- or makes -- the
-# shared one under build/bake, so no target waits on another's full build.
+# clang tree take its baked font, and linux-x86_64-v2 before the levels
+# above it, which take its bake as well. A cross tree takes -- or makes --
+# the shared one under build/bake, so no target waits on another's full
+# build.
 #
 # Bare, it builds each target's release tree and the clang tree, as a push's
 # CI builds the release ones: nearly every other tree is a checker, worth its
@@ -784,84 +823,135 @@ fi
 # It stops at the first failure. Nearly all of the code is shared, so going
 # on would print the same error once for every tree after it.
 SWEEP=
+MODE=
 if [ $# -eq 0 ]; then
     SWEEP="release clang"
+    MODE=sweep
 elif [ "$1" = all ]; then
     if [ $# -gt 1 ]; then
         echo "build.sh: all takes no further arguments" >&2
         exit 1
     fi
+    shift
     SWEEP="release clang asan tsan analyzer gc"
+    MODE=sweep
 fi
-if [ -n "$SWEEP" ]; then
+if [ "$MODE" = sweep ]; then
     case "$(uname -s)" in
     FreeBSD)
-        targets="freebsd" ;;
+        targets="freebsd-x86_64" ;;
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
-        targets="win64-gcc win64-clang win64-msvc" ;;
+        targets="win64-gcc-ucrt win64-clang-ucrt win64-msvc" ;;
     Darwin)
-        targets="macos" ;;
+        targets="macos-universal" ;;
     *)
-        targets="linux linux-arm64 win64-gcc win64-clang win64-msvc macos"
-        targets="$targets freebsd" ;;
+        targets="linux-x86_64-v2 linux-x86_64-v3 linux-x86_64-v4"
+        targets="$targets linux-arm64"
+        targets="$targets win64-gcc-ucrt win64-clang-ucrt win64-msvc"
+        targets="$targets macos-universal freebsd-x86_64" ;;
     esac
+fi
+case ${1:-} in
+linux|win64|macos|freebsd)
+    GROUP=$1
+    shift
+    case $GROUP in
+    linux)
+        targets="linux-x86_64-v2 linux-x86_64-v3 linux-x86_64-v4"
+        targets="$targets linux-arm64" ;;
+    win64) targets="win64-gcc-ucrt win64-clang-ucrt win64-msvc" ;;
+    macos) targets="macos-universal" ;;
+    freebsd) targets="freebsd-x86_64" ;;
+    esac
+    SWEEP=release
+    case ${1:-} in
+    release|clang|asan|tsan|analyzer|gc) SWEEP=$1; shift ;;
+    -*|'') ;;
+    *)
+        echo "build.sh: unknown variant '$1'" >&2
+        echo "          release | clang | asan | tsan | analyzer | gc" >&2
+        exit 1 ;;
+    esac
+    MODE=group ;;
+esac
+
+# Whether a tree can be built on this host at all, and a line saying why not
+# where it cannot: the sweep and a group pass over it. A tree asked for by
+# name is refused by its own case below instead.
+can_build() {
+    case $1 in
+    linux-arm64)
+        have_arm64 || {
+            printf '\n==> linux-arm64 skipped: no aarch64-linux-gnu-gcc\n'
+            return 1; } ;;
+    win64-gcc-ucrt)
+        have_win64 win64-gcc-ucrt || {
+            printf '\n==> win64-gcc-ucrt skipped: no UCRT mingw-w64 gcc'
+            printf ' (FNL_MINGW_PREFIX)\n'
+            return 1; } ;;
+    win64-clang-ucrt)
+        have_win64 win64-clang-ucrt || {
+            printf '\n==> win64-clang-ucrt skipped: no llvm-mingw, or no'
+            printf ' PE ld and objcopy of binutils beside it\n'
+            return 1; } ;;
+    win64-msvc)
+        have_msvc_x || {
+            printf '\n==> win64-msvc skipped: no cl, and no clang-cl'
+            printf ' with its LLVM tools and the MSVC SDK'
+            printf ' (tools/msvc_sdk.c --fetch)\n'
+            return 1; } ;;
+    freebsd-x86_64)
+        # Native where it is the host, and cross-compiled from a Linux
+        # one, which is what the sysroot and clang are for.
+        have_freebsd || have_freebsd_x || {
+            printf '\n==> freebsd-x86_64 skipped: not a FreeBSD host, and no'
+            printf ' clang, lld, llvm-objcopy and sysroot'
+            printf ' (tools/freebsd_sysroot.c --fetch)\n'
+            return 1; } ;;
+    macos-*)
+        have_macos || {
+            printf '\n==> %s skipped: no macOS SDK or LLVM tools' "$1"
+            printf ' (tools/macos_sdk.c --fetch)\n'
+            return 1; }
+        # The tree takes a bake rather than making one (tools/mkfont
+        # runs during the build); a Mac with none is handed one first,
+        # so a sweep there skips it with the reason.
+        { font_ready "$PWD/build/bake/generated" ||
+          font_ready "$PWD/build/linux/linux-x86_64-v2/release/generated"
+        } || {
+            printf '\n==> %s skipped: no bake to lend' "$1"
+            printf ' (build/bake/generated, from ./build.sh bake)\n'
+            return 1; }
+        # The universal tree joins both slices.
+        [ "$1" != macos-universal ] || find_lipo >/dev/null 2>&1 || {
+            printf '\n==> macos-universal skipped: no lipo\n'
+            return 1; } ;;
+    esac
+    return 0
+}
+
+if [ -n "$MODE" ]; then
+    built=0
     for target in $targets; do
-        case $target in
-        linux-arm64)
-            have_arm64 || {
-                printf '\n==> linux-arm64 skipped: no aarch64-linux-gnu-gcc\n'
-                continue; } ;;
-        win64-gcc)
-            have_win64 win64-gcc || {
-                printf '\n==> win64-gcc skipped: no UCRT mingw-w64 gcc'
-                printf ' (FNL_MINGW_PREFIX)\n'
-                continue; } ;;
-        win64-clang)
-            have_win64 win64-clang || {
-                printf '\n==> win64-clang skipped: no llvm-mingw, or no'
-                printf ' PE ld and objcopy of binutils beside it\n'
-                continue; } ;;
-        win64-msvc)
-            have_msvc_x || {
-                printf '\n==> win64-msvc skipped: no cl, and no clang-cl'
-                printf ' with its LLVM tools and the MSVC SDK'
-                printf ' (tools/msvc_sdk.c --fetch)\n'
-                continue; } ;;
-        freebsd)
-            # Native where it is the host, and cross-compiled from a Linux
-            # one, which is what the sysroot and clang are for.
-            have_freebsd || have_freebsd_x || {
-                printf '\n==> freebsd skipped: not a FreeBSD host, and no'
-                printf ' clang, lld, llvm-objcopy and sysroot'
-                printf ' (tools/freebsd_sysroot.c --fetch)\n'
-                continue; } ;;
-        macos)
-            have_macos || {
-                printf '\n==> macos skipped: no macOS SDK or LLVM tools'
-                printf ' (tools/macos_sdk.c --fetch)\n'
-                continue; }
-            # The tree takes a bake rather than making one (tools/mkfont
-            # runs during the build); a Mac with none is handed one first,
-            # so a sweep there skips it with the reason.
-            { font_ready "$PWD/build/bake/generated" ||
-              font_ready "$PWD/build/linux/release/generated"; } || {
-                printf '\n==> macos skipped: no bake to lend'
-                printf ' (build/bake/generated, from ./build.sh bake)\n'
-                continue; }
-            # The one tree is universal: both slices are built and joined.
-            find_lipo >/dev/null 2>&1 || {
-                printf '\n==> macos skipped: no lipo\n'
-                continue; } ;;
-        esac
+        can_build "$target" || continue
         for variant in $SWEEP; do
-            refused "$target" "$variant" && continue
+            # A sweep passes over a pair the tree does not take without a
+            # word, there being many; a group was asked for this variant.
+            if refused "$target" "$variant"; then
+                if [ "$MODE" = group ]; then
+                    printf '\n==> %s %s skipped: not a variant that tree' \
+                           "$target" "$variant"
+                    printf ' takes\n'
+                fi
+                continue
+            fi
             # A cross tree links the sysroot's libraries and has none of
             # the runtimes a checker needs, and the analyser's findings are
             # the Linux tree's.
-            if [ "$target" = freebsd ] && ! have_freebsd &&
+            if [ "$target" = freebsd-x86_64 ] && ! have_freebsd &&
                { [ "$variant" = asan ] || [ "$variant" = tsan ]; }; then
-                printf '\n==> freebsd %s skipped: no FreeBSD runtime here\n' \
-                       "$variant"
+                printf '\n==> freebsd-x86_64 %s skipped:' "$variant"
+                printf ' no FreeBSD runtime here\n'
                 continue
             fi
             # The ARM cross gcc ships without its sanitizer runtimes where
@@ -874,10 +964,11 @@ if [ -n "$SWEEP" ]; then
                 printf ' no sanitizer runtime for aarch64\n'
                 continue
             fi
-            # The tsan tree links as the gc one does, so where it is built a
-            # gc tree beside it adds only an uninstrumented Debug program,
-            # which is asked for by name.
-            if [ "$variant" = gc ] && builds_tsan "$target"; then
+            # The tsan tree links as the gc one does, so where a sweep
+            # builds it a gc tree beside it adds only an uninstrumented
+            # Debug program, which is asked for by name or by group.
+            if [ "$MODE" = sweep ] && [ "$variant" = gc ] &&
+               builds_tsan "$target"; then
                 printf '\n==> %s gc: linked so in the tsan tree\n' "$target"
                 continue
             fi
@@ -889,9 +980,14 @@ if [ -n "$SWEEP" ]; then
                 continue
             fi
             printf '\n==> %s %s\n' "$target" "$variant"
-            FNL_NO_DIST=1 "$SELF" "$target" "$variant"
+            FNL_NO_DIST=1 "$SELF" "$target" "$variant" "$@"
+            built=$((built + 1))
         done
     done
+    if [ "$MODE" = group ] && [ "$built" -eq 0 ]; then
+        echo "build.sh: no $GROUP tree takes $SWEEP on this host" >&2
+        exit 1
+    fi
     layering
     dist
     exit 0
@@ -899,17 +995,19 @@ fi
 
 TARGET=$1; shift
 case $TARGET in
-    linux|win64-gcc|win64-clang|win64-msvc|macos|freebsd|linux-arm64) ;;
-    win64)
-        # One target for each compiler now, each tree under its own name.
-        echo "build.sh: the mingw-w64 tree is two targets now, one for" >&2
-        echo "          each compiler: ./build.sh win64-gcc, or" >&2
-        echo "          ./build.sh win64-clang (llvm-mingw)" >&2
+    linux-x86_64-v2|linux-x86_64-v3|linux-x86_64-v4|linux-arm64|\
+    win64-gcc-ucrt|win64-clang-ucrt|win64-msvc|\
+    macos-universal|macos-x86_64|macos-arm64|freebsd-x86_64) ;;
+    win64-gcc|win64-clang)
+        # Named by the runtime they link now, beside win64-msvc's.
+        echo "build.sh: the mingw-w64 trees are named by the CRT they" >&2
+        echo "          link now: ./build.sh $TARGET-ucrt, into" >&2
+        echo "          build/win64/$TARGET-ucrt" >&2
         exit 1 ;;
-    macos-arm64|macos-universal)
-        # Both slices are this one target's now.
-        echo "build.sh: ./build.sh macos builds both processors' trees" >&2
-        echo "          and joins them into build/macos/<variant> now." >&2
+    linux-x86_64)
+        echo "build.sh: x86-64 Linux is a tree for each level:" >&2
+        echo "          linux-x86_64-v2 (the baseline), linux-x86_64-v3," >&2
+        echo "          linux-x86_64-v4, or ./build.sh linux for each" >&2
         exit 1 ;;
     wayland-vulkan|x11-vulkan|kms-vulkan|linux-vulkan|\
     win64-vulkan|win64-d3d12|\
@@ -917,20 +1015,20 @@ case $TARGET in
         # The names the trees had when each was one platform or one
         # renderer; said rather than refused bare, since the hand still
         # types them.
-        case $TARGET in
-        win64-*) SYSTEM=win64-clang ;;
-        macos-*) SYSTEM=macos ;;
-        *)       SYSTEM=linux ;;
-        esac
         echo "build.sh: one tree has every backend and renderer of its" \
-             "system now: ./build.sh $SYSTEM" >&2
+             "system now: ./build.sh ${TARGET%%-*}" >&2
         echo "          FNL_BACKEND and FNL_RENDERER=${TARGET#*-} in a" \
              "program's environment name one of each" >&2
         exit 1 ;;
     *)
         echo "build.sh: unknown target '$TARGET'" >&2
-        echo "          linux | win64-gcc | win64-clang | win64-msvc |" \
-             "macos | freebsd | linux-arm64 | all | dist | bake" >&2
+        echo "          linux | linux-x86_64-v2 | linux-x86_64-v3 |" \
+             "linux-x86_64-v4 | linux-arm64 |" >&2
+        echo "          win64 | win64-gcc-ucrt | win64-clang-ucrt |" \
+             "win64-msvc |" >&2
+        echo "          macos | macos-universal | macos-x86_64 |" \
+             "macos-arm64 |" >&2
+        echo "          freebsd | freebsd-x86_64 | all | dist | bake" >&2
         exit 1 ;;
 esac
 
@@ -961,7 +1059,7 @@ fi
 
 if refused "$TARGET" "$VARIANT"; then
     case $TARGET in
-    macos)
+    macos-*)
         echo "build.sh: the macOS tree is built by clang, cross, and" >&2
         echo "          takes release and gc: no Darwin sanitizer" >&2
         echo "          runtime or analyser here." >&2
@@ -970,7 +1068,7 @@ if refused "$TARGET" "$VARIANT"; then
         echo "build.sh: the MSVC tree takes release and gc: no" >&2
         echo "          sanitizer or analyser tree is wired for cl." >&2
         exit 1 ;;
-    freebsd)
+    freebsd-x86_64)
         echo "build.sh: the FreeBSD tree takes release, asan, tsan and" >&2
         echo "          gc: its release already uses clang, and the" >&2
         echo "          analyser's findings are the Linux tree's." >&2
@@ -980,37 +1078,38 @@ if refused "$TARGET" "$VARIANT"; then
         echo "          and gc: no ARM sysroot for clang, and the" >&2
         echo "          analyser's findings are the native tree's." >&2
         exit 1 ;;
+    linux-x86_64-v3|linux-x86_64-v4)
+        echo "build.sh: $TARGET takes release alone: its checkers" >&2
+        echo "          and clang tree are linux-x86_64-v2's, the same" >&2
+        echo "          source at the baseline." >&2
+        exit 1 ;;
     esac
-    if [ "$TARGET" = win64-clang ]; then
-        echo "build.sh: win64-clang takes release, asan, analyzer and" >&2
-        echo "          gc: LLVM has no ThreadSanitizer for Windows, and" >&2
-        echo "          its release is clang's already." >&2
+    if [ "$TARGET" = win64-clang-ucrt ]; then
+        echo "build.sh: win64-clang-ucrt takes release, asan, analyzer" >&2
+        echo "          and gc: LLVM has no ThreadSanitizer for Windows," >&2
+        echo "          and its release is clang's already." >&2
     else
-        echo "build.sh: win64-gcc takes release, analyzer and gc:" >&2
+        echo "build.sh: win64-gcc-ucrt takes release, analyzer and gc:" >&2
         echo "          mingw-w64's gcc has no sanitizer runtime, and" >&2
-        echo "          clang's tree is win64-clang." >&2
+        echo "          clang's tree is win64-clang-ucrt." >&2
     fi
     exit 1
 fi
 
+# Every tree under its group, the first part of its name.
+GROUP=${TARGET%%-*}
+DIR="build/$GROUP/$TARGET/$VARIANT"
+
 # The macOS tree is one directory of universal binaries: the two
-# one-architecture slices are built into build/macos-x86_64 and
-# build/macos-arm64, and tools/macos_universal.c joins their libraries and
-# programs with lipo into build/macos. One slice is one architecture, since
-# the archive is made from one module of bitcode (DESIGN *Cross-compiling
-# for macOS*), so the slices are configures of their own. The flags after
-# the variant go to both, as they would to either slice alone. A sweep's
-# child skips the source checks, which the sweep asks once.
-#
-# FNL_MACOS_SLICE is internal: it is how the two re-entries below pick their
-# toolchain and directory, and is not a second user-facing target.
-DIR="build/$TARGET/$VARIANT"
-if [ "$TARGET" = macos ]; then
-    case "${FNL_MACOS_SLICE:-}" in
-    x86_64) DIR="build/macos-x86_64/$VARIANT" ;;
-    arm64)  DIR="build/macos-arm64/$VARIANT" ;;
-    esac
-fi
+# one-architecture slices are built into build/macos/macos-x86_64 and
+# build/macos/macos-arm64, and tools/macos_universal.c joins their
+# libraries and programs with lipo into build/macos/macos-universal. One
+# slice is one architecture, since the archive is made from one module of
+# bitcode (DESIGN *Cross-compiling for macOS*), so the slices are
+# configures of their own, and each a tree that can be asked for alone.
+# The flags after the variant go to both, as they would to either slice
+# alone. A sweep's child skips the source checks, which the sweep asks
+# once.
 
 # Each program of the joined release tree as an app bundle beside it, here
 # and on CI's Mac alike (tools/macpack.c), which .github/stage.sh puts in
@@ -1043,21 +1142,21 @@ macos_packages() {
         --doc LICENSE --doc THIRD_PARTY_NOTICES.md "$@"
 }
 
-if [ "$TARGET" = macos ] && [ -z "${FNL_MACOS_SLICE:-}" ]; then
+if [ "$TARGET" = macos-universal ]; then
     if ! LIPO=$(find_lipo); then
         echo "build.sh: the macOS tree joins both processors' slices and" \
              "needs lipo (llvm-lipo-21, llvm-lipo or FNL_LIPO)" >&2
         exit 1
     fi
-    printf '\n==> macos %s x86_64 slice\n' "$VARIANT"
-    FNL_NO_DIST=1 FNL_MACOS_SLICE=x86_64 "$SELF" macos "$VARIANT" "$@"
-    printf '\n==> macos %s arm64 slice\n' "$VARIANT"
-    FNL_NO_DIST=1 FNL_MACOS_SLICE=arm64 "$SELF" macos "$VARIANT" "$@"
-    printf '\n==> macos %s joined\n' "$VARIANT"
+    printf '\n==> macos-x86_64 %s\n' "$VARIANT"
+    FNL_NO_DIST=1 "$SELF" macos-x86_64 "$VARIANT" "$@"
+    printf '\n==> macos-arm64 %s\n' "$VARIANT"
+    FNL_NO_DIST=1 "$SELF" macos-arm64 "$VARIANT" "$@"
+    printf '\n==> macos-universal %s joined\n' "$VARIANT"
     FNL_LIPO=$LIPO fetchtool macos_universal \
         --variant "$VARIANT" \
-        --x86 "build/macos-x86_64/$VARIANT" \
-        --arm "build/macos-arm64/$VARIANT" --out "$DIR"
+        --x86 "build/macos/macos-x86_64/$VARIANT" \
+        --arm "build/macos/macos-arm64/$VARIANT" --out "$DIR"
     if [ "$VARIANT" = release ]; then
         macos_packages
     fi
@@ -1075,7 +1174,7 @@ case $VARIANT in
 release)
     # Said rather than left to the option's default, so a tree configured
     # when native was the default comes back to x86-64-v2; native is
-    # `./build.sh <target> release -DFNL_NATIVE_ARCH=ON`, which goes last
+    # `./build.sh <tree> release -DFNL_NATIVE_ARCH=ON`, which goes last
     # and wins. The build type too: CMake's MSVC platform defaults a
     # single-config tree to Debug, and this variant is the release one.
     set -- -DFNL_NATIVE_ARCH=OFF -DCMAKE_BUILD_TYPE=Release "$@" ;;
@@ -1119,7 +1218,7 @@ analyzer)
     # the flags are emptied of a gcc tree's. A Debug tree, so FNL_ASSERT is
     # there: fnl_assert_fail() does not return, and each assertion is an
     # invariant the analyser then holds the code to.
-    if [ "$TARGET" = win64-clang ]; then
+    if [ "$TARGET" = win64-clang-ucrt ]; then
         AN_LAUNCH=$PWD/tools/analyze-cc.sh
         # On Windows CMake and Ninja are native programs, which run no
         # script by its MSYS path: the launcher is MSYS2's sh, given the
@@ -1138,7 +1237,7 @@ analyzer)
     # closesocket(), so every checked socket reads as unchecked and every
     # closed one as leaked. Nothing there is a POSIX descriptor.
     AN_C=-fanalyzer
-    if [ "$TARGET" = win64-gcc ]; then
+    if [ "$TARGET" = win64-gcc-ucrt ]; then
         for w in leak use-without-check double-close use-after-close \
                  access-mode-mismatch phase-mismatch type-mismatch; do
             AN_C="$AN_C -Wno-analyzer-fd-$w"
@@ -1167,17 +1266,17 @@ gc)
     GC_C="-ffunction-sections -fdata-sections"
     GC_LINK="-Wl,--gc-sections$GC_PRINT"
     case $TARGET in
-    win64-gcc|win64-clang)
+    win64-gcc-ucrt|win64-clang-ucrt)
         GC_C="$GC_C -fsanitize=undefined -fsanitize-trap=all" ;;
     win64-msvc) GC_C=; GC_LINK="/OPT:REF /OPT:ICF" ;;
     # Mach-O keeps each function apart already; ld64 strips by -dead_strip.
     # The linker named again: these flags take the place of the toolchain
     # file's _INIT ones, which are what choose lld.
-    macos) GC_C=; GC_LINK="-fuse-ld=lld -Wl,-dead_strip" ;;
+    macos-*) GC_C=; GC_LINK="-fuse-ld=lld -Wl,-dead_strip" ;;
     # And the same on FreeBSD: clang told a FreeBSD target still drives the
     # host's GNU ld unless lld is named, and lld is what reads a FreeBSD
     # image's notes. Native, base's lld is already the default.
-    freebsd) GC_LINK="-fuse-ld=lld -Wl,--gc-sections$GC_PRINT" ;;
+    freebsd-x86_64) GC_LINK="-fuse-ld=lld -Wl,--gc-sections$GC_PRINT" ;;
     esac
     set -- -DCMAKE_BUILD_TYPE=Debug -DFNL_NATIVE_ARCH=OFF \
            "-DCMAKE_C_FLAGS=$GC_C" \
@@ -1200,26 +1299,30 @@ done
 
 # ---- what every tree is told ------------------------------------------------
 # The instruction set: the processor's baseline (CMakeLists.txt's FNL_ARCH),
-# said rather than left to the cache, so a tree once configured for a newer
-# one comes back to it; `./build.sh <target> release -DFNL_ARCH=x86-64-v3`
-# goes last and wins. And warnings as errors in every tree gcc builds and
-# in llvm-mingw's, as the clang tree has them: warning-clean under both
-# compilers is the rule, and only a failure makes it one. Said OFF where
-# the compiler is another, so no tree keeps a stale ON; the clang variant's
-# ON comes after this.
+# or the level an x86-64 Linux tree is named for, said rather than left to
+# the cache, so a tree once configured for another comes back to its own;
+# `./build.sh <tree> release -DFNL_ARCH=...` goes last and wins. And
+# warnings as errors in every tree gcc builds and in llvm-mingw's, as the
+# clang tree has them: warning-clean under both compilers is the rule, and
+# only a failure makes it one. Said OFF where the compiler is another, so
+# no tree keeps a stale ON; the clang variant's ON comes after this.
 case $TARGET in
-linux|linux-arm64|win64-gcc|win64-clang) WERROR=ON ;;
+linux-*|win64-gcc-ucrt|win64-clang-ucrt) WERROR=ON ;;
 *) WERROR=OFF ;;
 esac
-set -- -DFNL_ARCH= -DFNL_TUNE= -DFNL_WERROR=$WERROR "$@"
+case $TARGET in
+linux-x86_64-v3|linux-x86_64-v4) ARCH=x86-64-${TARGET##*-} ;;
+*) ARCH= ;;
+esac
+set -- "-DFNL_ARCH=$ARCH" -DFNL_TUNE= -DFNL_WERROR=$WERROR "$@"
 
 # ---- the target flags ------------------------------------------------------
 # The backend and the renderer are always named, so no tree depends on
 # what the cache default was on the day it was configured.
 case $TARGET in
-linux)
+linux-x86_64-*)
     set -- -DFNL_BACKEND=linux -DFNL_RENDERER=all "$@" ;;
-win64-gcc|win64-clang)
+win64-gcc-ucrt|win64-clang-ucrt)
     # On Windows itself this is MSYS2's UCRT64 gcc or llvm-mingw, native; on
     # Linux a cross compiler, and must be UCRT too. Both link ucrtbase and not
     # msvcrt.dll, which is what tools/check-crt.cmake proves.
@@ -1291,10 +1394,10 @@ win64-gcc|win64-clang)
 win64-msvc)
     # A native Windows build with cl: no ASM stubs (tools/bin2c.c makes C
     # arrays), no partial link (fenestal::static keeps its globals), and
-    # Ninja, so build/<target>/<variant> stays one flat directory. From a
-    # Linux host: clang-cl with lld against the MSVC CRT and the Windows
-    # SDK, which is the same tree -- MSVC's front end, MSVC's runtime --
-    # built by LLVM's tools.
+    # Ninja, so build/<group>/<tree>/<variant> stays one flat directory.
+    # From a Linux host: clang-cl with lld against the MSVC CRT and the
+    # Windows SDK, which is the same tree -- MSVC's front end, MSVC's
+    # runtime -- built by LLVM's tools.
     if host_windows; then
         if ! have_msvc; then
             echo "build.sh: win64-msvc needs cl on PATH (vcvars64 or the" >&2
@@ -1312,8 +1415,8 @@ win64-msvc)
             echo "build.sh: $TARGET cross-compiles against the MSVC CRT" \
                  "and the" >&2
             echo "          Windows SDK, and there is none:" >&2
-            echo "          ./build.sh linux, then" \
-                 "build/linux/release/msvc_sdk --fetch" >&2
+            echo "          ./build.sh linux-x86_64-v2, then" \
+                 "build/linux/linux-x86_64-v2/release/msvc_sdk --fetch" >&2
             exit 1; }
         find_clang >/dev/null 2>&1 || {
             echo "build.sh: the MSVC tree cross-compiles with clang-cl," \
@@ -1332,7 +1435,7 @@ win64-msvc)
                "-DFNL_MSVC_ROOT=$MSVC_SDK" -DFNL_RENDERER=all \
                "-DFNL_GENERATED_DIR=$HOST_GEN" "$@"
     fi ;;
-freebsd)
+freebsd-x86_64)
     # On FreeBSD itself: the base system's clang and LLVM's objcopy, the
     # archive's --keep-global-symbols not being elftoolchain's. From a Linux
     # host: the same clang by triple, lld, and a sysroot fetched once.
@@ -1357,8 +1460,9 @@ freebsd)
         SYSROOT=$(find_freebsd_sysroot) || {
             echo "build.sh: $TARGET needs a FreeBSD sysroot, and there is" \
                  "none:" >&2
-            echo "          ./build.sh linux, then" \
-                 "build/linux/release/freebsd_sysroot --fetch" >&2
+            echo "          ./build.sh linux-x86_64-v2, then" \
+                 "build/linux/linux-x86_64-v2/release/freebsd_sysroot" \
+                 "--fetch" >&2
             exit 1; }
         OBJCOPY=$(find_llvm_objcopy) || {
             echo "build.sh: the FreeBSD archive needs llvm-objcopy" >&2
@@ -1381,21 +1485,17 @@ freebsd)
                -DFNL_BACKEND=freebsd -DFNL_RENDERER=all \
                "-DFNL_GENERATED_DIR=$HOST_GEN" "$@"
     fi ;;
-macos)
+macos-x86_64|macos-arm64)
     # The same bake as the Windows trees, for the same reason, and Apple's
     # SDK, copied once from a Mac (tools/macos_sdk.c). One toolchain file
-    # for each processor, the arm64 one the x86-64 one included; the slice
-    # the re-entry named says which, x86-64 when none did.
+    # for each processor, the arm64 one the x86-64 one included.
     ensure_bake
     HOST_GEN="$BAKE_GEN"
     SDK=$(fetchtool macos_sdk --path)
     # In the environment too, for the LTO check's test project (freebsd).
     FNL_MACOS_SDK=$SDK
     export FNL_MACOS_SDK
-    TOOLCHAIN=cmake/macos-x86_64.cmake
-    if [ "${FNL_MACOS_SLICE:-x86_64}" = arm64 ]; then
-        TOOLCHAIN=cmake/macos-arm64.cmake
-    fi
+    TOOLCHAIN=cmake/$TARGET.cmake
     set -- "-DCMAKE_TOOLCHAIN_FILE=$TOOLCHAIN" \
            "-DFNL_MACOS_SDK=$SDK" -DFNL_RENDERER=all \
            "-DFNL_GENERATED_DIR=$HOST_GEN" "$@" ;;
@@ -1416,10 +1516,11 @@ esac
 
 # ---- whose font ------------------------------------------------------------
 # A native checker tree takes its own target's release bake when that can be
-# lent, else the shared one under build/bake, and bakes its own when neither
-# is there -- so one tree asked for on a clean checkout still builds
-# unaided. Release is the preferred lender. The analyser tree always bakes:
-# it is where -fanalyzer reads mkfont.c and verifyfont.c.
+# lent -- and an x86-64 Linux tree above the baseline, release too, takes
+# linux-x86_64-v2's -- else the shared one under build/bake, and bakes its
+# own when neither is there -- so one tree asked for on a clean checkout
+# still builds unaided. Release is the preferred lender. The analyser tree
+# always bakes: it is where -fanalyzer reads mkfont.c and verifyfont.c.
 #
 # Always passed, empty included, or a tree would go on borrowing from a
 # lender its cache remembers and the disk no longer has.
@@ -1428,9 +1529,13 @@ esac
 # FNL_FONT_DIR would take its place.
 borrow=false
 case $TARGET:$VARIANT in
-macos:*|linux-arm64:*|*:release|*:analyzer)
+linux-x86_64-v3:release|linux-x86_64-v4:release)
+    # The baseline's, which is the same bytes: a level above it is the
+    # library compiled for another instruction set, and its tools are not.
+    borrow=true ;;
+macos-*:*|linux-arm64:*|*:release|*:analyzer)
     borrow=false ;;
-win64-gcc:*|win64-clang:*|win64-msvc:*)
+win64-*:*)
     # The cross tree borrows FNL_GENERATED_DIR's bake; the native UCRT64
     # tree on Windows is a native checker's, and takes its own release.
     [ "${WIN64_CROSS:-}" = 1 ] && borrow=false || borrow=true ;;
@@ -1442,7 +1547,11 @@ if [ -n "${FNL_FONT_DIR:-}" ]; then
     # tree does. Goes first, so the caller's -D on the command line wins.
     set -- "-DFNL_FONT_DIR:PATH=$FNL_FONT_DIR" "$@"
 elif [ "$borrow" = true ]; then
-    LENDER="$PWD/build/$TARGET/release/generated"
+    case $TARGET in
+    linux-x86_64-*) LENDER_TREE=linux-x86_64-v2 ;;
+    *) LENDER_TREE=$TARGET ;;
+    esac
+    LENDER="$PWD/build/$GROUP/$LENDER_TREE/release/generated"
     if font_ready "$LENDER"; then
         set -- "-DFNL_FONT_DIR:PATH=$LENDER" "$@"
     elif font_ready "$BAKE_GEN"; then
@@ -1457,26 +1566,23 @@ else
 fi
 
 cmake -S . -B "$DIR" "$@"
-# A count beside -j: the FreeBSD tree builds with the base system's make,
-# whose -j takes an argument.
-JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || JOBS=
-[ -n "$JOBS" ] || JOBS=2
 cmake --build "$DIR" -j "$JOBS"
 # MoltenVK beside the macOS programs, which is what Vulkan is on a Mac
 # (tools/moltenvk.c). A fetch that fails fails the build, as a pack that
 # fails does.
-if [ "$TARGET" = macos ]; then
+if [ "$GROUP" = macos ]; then
     fetchtool moltenvk --into "$DIR"
 fi
 # The testbed and each demo packed beside its program, in a Linux release
-# tree, x86-64 and ARM alike (tools/linuxpack.c): an AppImage, a pelf
-# AppBundle and a Flatpak bundle. Never a -dyn twin, which wants the
-# shared library beside it, nor fenestal-dev, an instrument. A program the
-# tree did not build -- a demo with none of its renderers in a smaller
-# build -- is not packed. The runtimes are fetched and pinned, and a fetch
-# or a pack that fails fails the build, as MoltenVK's does. Each format
-# wants programs of the host's: a host without them packs that format
-# not at all and says so, as one without zlib's headers packs no zip.
+# tree, x86-64 at each level and ARM alike (tools/linuxpack.c): an
+# AppImage, a pelf AppBundle and a Flatpak bundle. Never a -dyn twin, which
+# wants the shared library beside it, nor fenestal-dev, an instrument. A
+# program the tree did not build -- a demo with none of its renderers in a
+# smaller build -- is not packed. The runtimes are fetched and pinned, and
+# a fetch or a pack that fails fails the build, as MoltenVK's does. Each
+# format wants programs of the host's: a host without them packs that
+# format not at all and says so, as one without zlib's headers packs no
+# zip.
 linux_packages() {
     lp_formats=
     lp_missing() {
@@ -1515,6 +1621,11 @@ lp_pack() {
     [ $# -gt 0 ] || return 0
     lp_version=$(sed -n 's/^project(fenestal VERSION \([0-9.]*\).*/\1/p' \
                  CMakeLists.txt)
+    # An x86-64 tree's are named by its level, the three being the same
+    # processor's.
+    case $TARGET in
+    linux-x86_64-*) set -- --level "${TARGET##*-}" "$@" ;;
+    esac
     fetchtool linuxpack --into "$DIR" --version "$lp_version" \
         --formats "$lp_formats" --icons docs/brand/icon/linux/hicolor \
         --doc LICENSE \
@@ -1540,8 +1651,8 @@ freebsd_packages() {
 }
 if [ "$VARIANT" = release ]; then
     case $TARGET in
-    linux|linux-arm64) linux_packages ;;
-    freebsd) freebsd_packages ;;
+    linux-*) linux_packages ;;
+    freebsd-x86_64) freebsd_packages ;;
     esac
 fi
 layering

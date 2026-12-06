@@ -23,10 +23,10 @@
  * tools/probe/drivermove.c is run.
  *
  * A tree another processor takes the place of there is swapped for that one
- * (bare.c's bare_tree_name): build/linux/... names linux-arm64's program on
- * a Pi. The server started is X, so a Linux program is told to open X11
- * (FNL_BACKEND=x11) unless --env names another, as a round's would be;
- * under --weston, Wayland.
+ * (bare.c's bare_tree_name): build/linux/linux-x86_64-v2/... names
+ * linux-arm64's program on a Pi. The server started is X, so a Linux
+ * program is told to open X11 (FNL_BACKEND=x11) unless --env names
+ * another, as a round's would be; under --weston, Wayland.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +35,7 @@
 
 #include "bare.h"
 #include "mcp_client.h"
+#include "tree.h"
 
 /* The run's environment, a variable a row: added, or replaced where the
  * later word is to win -- the machine's line over the server's own, a
@@ -213,34 +214,41 @@ int main(int argc, char **argv)
 	snprintf(built, sizeof built, "%s", exe);
 	char *slash = strrchr(built, '/');
 	if (!slash) {
-		fprintf(stderr, "bare-run: %s: a path into build/<tree>/<variant>/"
-						"\n", exe);
+		fprintf(stderr, "bare-run: %s: a path into "
+						"build/<group>/<tree>/<variant>/\n", exe);
 		return 1;
 	}
 	snprintf(prog, sizeof prog, "%s", slash + 1);
 	*slash = '\0';
 	slash  = strrchr(built, '/');
 	if (!slash) {
-		fprintf(stderr, "bare-run: %s: a path into build/<tree>/<variant>/"
-						"\n", exe);
+		fprintf(stderr, "bare-run: %s: a path into "
+						"build/<group>/<tree>/<variant>/\n", exe);
 		return 1;
 	}
 	snprintf(variant, sizeof variant, "%s", slash + 1);
 	*slash = '\0';
 	slash  = strrchr(built, '/');
 	if (!slash) {
-		fprintf(stderr, "bare-run: %s: a path into build/<tree>/<variant>/"
-						"\n", exe);
+		fprintf(stderr, "bare-run: %s: a path into "
+						"build/<group>/<tree>/<variant>/\n", exe);
 		return 1;
 	}
 	snprintf(tree, sizeof tree, "%s", slash + 1);
+	*slash = '\0';
+	slash  = strrchr(built, '/');
+	if (!slash) {
+		fprintf(stderr, "bare-run: %s: a path into "
+						"build/<group>/<tree>/<variant>/\n", exe);
+		return 1;
+	}
 	*slash = '\0'; /* .../build, which the machine's tree goes under */
 	char mine[64];
 	bare_tree_name(machine, tree, mine, sizeof mine);
 	if (strcmp(mine, tree)) {
 		char alt_exe[3000];
-		snprintf(alt_exe, sizeof alt_exe, "%.2600s/%.63s/%.63s/%.127s",
-				 built, mine, variant, prog);
+		snprintf(alt_exe, sizeof alt_exe, "%.2600s/%.*s/%.63s/%.63s/%.127s",
+				 built, TREE_PATH(mine), variant, prog);
 		if (access(alt_exe, X_OK) != 0) {
 			fprintf(stderr, "no %s -- ./build.sh %s %s\n", alt_exe, mine,
 					variant);

@@ -85,8 +85,8 @@ if(MINGW AND NOT MSVC)
         message(FATAL_ERROR
             "this mingw-w64 compiler targets msvcrt, and the tree links "
             "the Universal CRT: use a UCRT gcc (MSYS2's UCRT64, Arch's "
-            "mingw-w64-gcc) for win64-gcc, llvm-mingw's UCRT release for "
-            "win64-clang, or FNL_MINGW_PREFIX")
+            "mingw-w64-gcc) for win64-gcc-ucrt, llvm-mingw's UCRT release "
+            "for win64-clang-ucrt, or FNL_MINGW_PREFIX")
     endif()
 endif()
 
@@ -788,8 +788,8 @@ if(d3d12 IN_LIST FNL_RENDERERS)
     if(NOT FNL_DXC OR NOT EXISTS ${FNL_DXC})
         message(FATAL_ERROR "the Direct3D 12 renderer draws with DXIL that "
                             "dxc compiles, and FNL_DXC names no dxc: "
-                            "-DFNL_DXC=$(build/<tree>/<variant>/dxc "
-                            "--path)")
+                            "-DFNL_DXC=$(build/<group>/<tree>/<variant>/"
+                            "dxc --path)")
     endif()
     file(MAKE_DIRECTORY ${FNL_GEN_DIR}/dxil)
 endif()
@@ -1545,7 +1545,7 @@ endif()
 # The clang trees also build each against libFuzzer, with ASan and UBSan, for
 # a campaign: built so that they keep compiling, never run by the build.
 #
-#   build/linux/clang/fuzz_keymap_lf -max_total_time=600 \
+#   build/linux/linux-x86_64-v2/clang/fuzz_keymap_lf -max_total_time=600 \
 #       tools/fuzz/corpus/keymap
 #
 # FNL_FUZZ_RUNS scales the damaged copies; the counts below are what keeps
@@ -1666,9 +1666,9 @@ embed_shader(taau.frag taau_frag_spv)
 # tools/check-tables.c, tools/check-abidump.c, tools/check-version-map.c,
 # tools/mkapidoc.c, tools/mkdist.c, tools/mkkeysyms.c), built for the host
 # that runs them: build.sh runs them after a build that succeeds, from
-# build/<tree>/<variant>/, where three levels up is the tree's top. A cross
-# tree and a Windows host build none of them, and a consumer's build only
-# the one the build itself runs.
+# build/<group>/<tree>/<variant>/, where four levels up is the tree's top.
+# A cross tree and a Windows host build none of them, and a consumer's
+# build only the one the build itself runs.
 if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
     # The name has a dash in both halves, where the others take an
     # underscore in the target's.

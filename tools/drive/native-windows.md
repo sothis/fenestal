@@ -29,8 +29,8 @@ Before any figure, because every figure is read against these:
 ## Phase 1 — first contact, by hand
 
 No harness, an hour, and it answers the two questions that matter most.
-Copy `build/win64-clang/release/` and the built `tools/probe/` programs to
-the laptop on a stick and run, from a console:
+Copy `build/win64/win64-clang-ucrt/release/` and the built `tools/probe/`
+programs to the laptop on a stick and run, from a console:
 
 1. `fenestal-testbed.exe --frame-times` — keep the `renderer:` line, the
    `GPU n:` lines and twenty `frame` lines. Then `--no-late-latch` for the
@@ -83,8 +83,8 @@ The first three are the laptop's user's to do. The rest is one command
 once ssh answers, and what it found is the next:
 
 ```sh
-build/linux/release/round --setup schenker
-build/linux/release/round --status schenker
+build/linux/linux-x86_64-v2/release/round --setup schenker
+build/linux/linux-x86_64-v2/release/round --status schenker
 ```
 
 The power settings of step 3, the task of step 4 and Defender's exclusion in
@@ -183,10 +183,11 @@ Windows, which the harness does not mind.
 Then, on the harness machine, as for any other target:
 
 ```sh
-build/linux/release/stress win64-vulkan-native --capture
-build/linux/release/pace-sweep win64-vulkan-native
-build/linux/release/stress --validation on win64-vulkan-native
-build/linux/release/native-run build/win64-clang/release/fenestal-testbed.exe 10 \
+R=build/linux/linux-x86_64-v2/release
+$R/stress win64-vulkan-native --capture
+$R/pace-sweep win64-vulkan-native
+$R/stress --validation on win64-vulkan-native
+$R/native-run build/win64/win64-clang-ucrt/release/fenestal-testbed.exe 10 \
   --env FNL_RENDERER=vulkan --frame-times
 ```
 

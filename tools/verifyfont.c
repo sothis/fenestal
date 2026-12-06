@@ -135,7 +135,7 @@ int main(int argc, char **argv)
 	if (blob_len <= 0) { fprintf(stderr, "%s is empty\n", path); return 2; }
 	/* From here every end is exit(), not a return: what main() holds then
 	 * goes with the process, where a return from main() is a leak of it to
-	 * clang's analyser (the win64-clang analyzer tree on a Windows host,
+	 * clang's analyser (the win64-clang-ucrt analyzer tree on a Windows host,
 	 * which builds this tool itself). */
 	unsigned char *blob = xmalloc((size_t)blob_len);
 	if (fread(blob, 1, (size_t)blob_len, f) != (size_t)blob_len) {

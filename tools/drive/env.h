@@ -71,7 +71,7 @@ typedef struct {
 typedef struct Env {
 	EnvKind     kind;
 	const char *name;     /* x11-vulkan, kms-vulkan-bare, ... */
-	const char *tree;     /* linux, win64-clang, macos */
+	const char *tree;     /* linux-x86_64-v2, win64-clang-ucrt, ... */
 	const char *backend;  /* FNL_BACKEND, "" where the tree has one */
 	const char *renderer; /* FNL_RENDERER */
 	const char *machine;  /* NULL for this machine */

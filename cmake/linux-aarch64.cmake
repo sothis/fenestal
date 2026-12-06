@@ -7,10 +7,10 @@
 #   ./build.sh bake                  # the font, where no build has made it
 #   ./build.sh linux-arm64           # which is these two lines, spelled out:
 #
-#   cmake -S . -B build/linux-arm64/release \
+#   cmake -S . -B build/linux/linux-arm64/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/linux-aarch64.cmake \
 #         -DFNL_GENERATED_DIR=$PWD/build/bake/generated
-#   cmake --build build/linux-arm64/release -j
+#   cmake --build build/linux/linux-arm64/release -j
 #
 # gcc, as the native tree is: gcc-aarch64-linux-gnu and g++-aarch64-linux-gnu
 # (the public headers' C++ check), which bring libc6-dev-arm64-cross. A

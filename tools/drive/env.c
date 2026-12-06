@@ -27,6 +27,7 @@
 
 #include "env.h"
 #include "bare.h"
+#include "tree.h"
 
 /* ---- the catalog --------------------------------------------------------- */
 
@@ -65,23 +66,24 @@ static const struct {
 	const char *renderer;
 	unsigned    caps;
 } CATALOG[] = {
-	{ EK_WAYLAND, "wayland-vulkan", "linux", "wayland", "vulkan",
+	{ EK_WAYLAND, "wayland-vulkan", "linux-x86_64-v2", "wayland", "vulkan",
 	  C_LOCAL_WAYLAND },
-	{ EK_X11, "x11-vulkan", "linux", "x11", "vulkan", C_LOCAL_X11 },
-	{ EK_WIN64_VULKAN, "win64-vulkan-native", "win64-clang", "", "vulkan",
-	  C_WINDOWS },
-	{ EK_WIN64_D3D12, "win64-d3d12-native", "win64-clang", "", "d3d12",
-	  C_WINDOWS },
-	{ EK_X11_BARE, "x11-vulkan-bare", "linux", "x11", "vulkan",
+	{ EK_X11, "x11-vulkan", "linux-x86_64-v2", "x11", "vulkan",
+	  C_LOCAL_X11 },
+	{ EK_WIN64_VULKAN, "win64-vulkan-native", "win64-clang-ucrt", "",
+	  "vulkan", C_WINDOWS },
+	{ EK_WIN64_D3D12, "win64-d3d12-native", "win64-clang-ucrt", "",
+	  "d3d12", C_WINDOWS },
+	{ EK_X11_BARE, "x11-vulkan-bare", "linux-x86_64-v2", "x11", "vulkan",
 	  C_BARE_X11 },
-	{ EK_WAYLAND_BARE, "wayland-vulkan-bare", "linux", "wayland", "vulkan",
-	  C_BARE_WAYLAND },
-	{ EK_KMS_BARE, "kms-vulkan-bare", "linux", "kms", "vulkan",
+	{ EK_WAYLAND_BARE, "wayland-vulkan-bare", "linux-x86_64-v2",
+	  "wayland", "vulkan", C_BARE_WAYLAND },
+	{ EK_KMS_BARE, "kms-vulkan-bare", "linux-x86_64-v2", "kms", "vulkan",
 	  C_BARE_KMS },
-	{ EK_MACOS_METAL, "macos-metal-native", "macos", "", "metal",
+	{ EK_MACOS_METAL, "macos-metal-native", "macos-universal", "", "metal",
 	  C_MACOS },
-	{ EK_MACOS_VULKAN, "macos-vulkan-native", "macos", "", "vulkan",
-	  C_MACOS },
+	{ EK_MACOS_VULKAN, "macos-vulkan-native", "macos-universal", "",
+	  "vulkan", C_MACOS },
 };
 
 #define NCAT ((int)(sizeof CATALOG / sizeof CATALOG[0]))
@@ -1166,9 +1168,9 @@ static bool start_local(Env *e, const char *variant)
 	char own[1000], root[1024];
 	if (!self_dir(own, sizeof own))
 		return false;
-	snprintf(root, sizeof root, "%.1000s/../../..", own);
-	snprintf(e->exe, sizeof e->exe, "%.900s/build/%.80s/%.32s/%.64s", root,
-			 e->tree, variant, program_of(e));
+	snprintf(root, sizeof root, "%.1000s" TREE_UP, own);
+	snprintf(e->exe, sizeof e->exe, "%.900s/build/%.*s/%.80s/%.32s/%.64s",
+			 root, TREE_PATH(e->tree), variant, program_of(e));
 	if (access(e->exe, X_OK) != 0) {
 		snprintf(e->skip, sizeof e->skip,
 				 "no %.64s -- ./build.sh %.80s %.32s", program_of(e), e->tree,
@@ -1218,8 +1220,8 @@ static bool start_local(Env *e, const char *variant)
 	int         npins = 0;
 	if (!strcmp(variant, "tsan") || !strcmp(variant, "asan")) {
 		char said[1800], tree[1000];
-		snprintf(tree, sizeof tree, "%.900s/build/%.40s/%.32s", root,
-				 e->tree, variant);
+		snprintf(tree, sizeof tree, "%.900s/build/%.*s/%.40s/%.32s", root,
+				 TREE_PATH(e->tree), variant);
 		bare_checker_env(NULL, variant, tree, program_of(e), "", said,
 						 sizeof said);
 		npins = pins_split(said, pins, PINS_MAX);
@@ -1533,7 +1535,7 @@ static bool x11_forward(Env *e, const char *dest)
 	if (!self_dir(own, sizeof own))
 		return false;
 	snprintf(e->xauth, sizeof e->xauth,
-			 "%.600s/../../../build/drive/%.120s-xauth", own, e->name);
+			 "%.600s" TREE_UP "/build/drive/%.120s-xauth", own, e->name);
 	remove(e->xauth);
 	for (int dno = 10; dno < 100; dno++) {
 		const int port = 6000 + dno;
@@ -2087,7 +2089,7 @@ static bool bare_start(Env *e, const char *variant)
 	{
 		char self[1024], root[1024];
 		if (self_dir(self, sizeof self)) {
-			snprintf(root, sizeof root, "%.900s/../../..", self);
+			snprintf(root, sizeof root, "%.900s" TREE_UP, self);
 			char dlog[1100];
 			snprintf(dlog, sizeof dlog, "%.900s/build/drive", root);
 			mkdir(dlog, S_IRWXU);
@@ -2344,7 +2346,7 @@ static bool agent_start(Env *e, const char *variant)
 				 "cannot find this program's directory");
 		return false;
 	}
-	snprintf(root, sizeof root, "%.900s/../../..", self);
+	snprintf(root, sizeof root, "%.900s" TREE_UP, self);
 	if (win) {
 		e->agent = agent_windows(host, why, sizeof why);
 	} else {

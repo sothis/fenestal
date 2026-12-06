@@ -66,7 +66,7 @@ both additive-only, so the 1.0 promise holds unchanged.
   `mcp_check.c --command` drive a program through a bridge. A mobile
   round is mostly a driver that gets the bridge in place.
 - **The build pattern exists.** One build per OS, cross trees borrowing
-  `build/linux/release`'s bake, a pinned SDK fetcher
+  `build/linux/linux-x86_64-v2/release`'s bake, a pinned SDK fetcher
   (`tools/macos_sdk.c`), `build.sh` targets -- each has a precedent.
 
 ## 2. What is missing
@@ -250,7 +250,7 @@ tables: all reused as they stand.
 - `tools/android_ndk.c`, modelled on `tools/macos_sdk.c --fetch`: finds
   or fetches one pinned NDK, or names the one `ANDROID_NDK_HOME` gives.
 - `build.sh android [release|asan]`: the cross tree borrows
-  `build/linux/release`'s bake as the Windows and macOS trees do
+  `build/linux/linux-x86_64-v2/release`'s bake as the Windows and macOS trees do
   (`tools/mkfont` links FreeType and runs during the build). The sweep
   skips it with one line where the NDK is missing.
 - 32-bit ABIs are refused: the API's "32-bit targets" non-goal holds.

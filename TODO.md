@@ -110,6 +110,12 @@ ledger, `tools/drive/status.c`); none of these is among them.
   Flathub's aarch64 runtime.
 - **The FreeBSD AppBundles under X11 and sway** on fpbox, mounted and
   extracted: they have run on its KMS alone (DESIGN *FreeBSD AppBundles*).
+- **The x86-64-v3 and -v4 trees** on elitebook, whose Zen 4 has AVX2 and
+  AVX-512: neither has run anywhere (DESIGN *Building*). The harness drives
+  `linux-x86_64-v2` alone, so a round there wants the level's programs
+  staged in its place, or `bare-run` given the level's program; then a
+  `pace_sweep.c` column beside the baseline's, which is the question
+  whether either is worth its archive.
 - **KMS with two outputs** (this desk booted into `fenestal-console`, DP-1
   and HDMI-A-1): an open lit about 200 ms faster, each output's modes as
   before, a connector never probed included; a second window's close

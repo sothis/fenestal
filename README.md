@@ -78,7 +78,7 @@ MSVC), and:
 | `dxc` | Direct3D 12 only: Microsoft's shader compiler, fetched once by `tools/dxc.c` (the Linux release; a Windows build names its own by `FNL_DXC`); run at build time |
 | `freetype2` | build-time only: bakes the glyph atlases; not linked |
 | pthreads | the render thread |
-| a UCRT mingw-w64 (`FNL_MINGW_PREFIX`) | Windows cross only: `win64-gcc` takes a UCRT gcc (MSYS2's UCRT64, Arch's `mingw-w64-gcc`, or Debian's unpacked into `/opt` or `~/.local/opt` as `mingw-w64-ucrt-gcc`), `win64-clang` llvm-mingw's UCRT release; Ubuntu's mingw is msvcrt's and is refused |
+| a UCRT mingw-w64 (`FNL_MINGW_PREFIX`) | Windows cross only: `win64-gcc-ucrt` takes a UCRT gcc (MSYS2's UCRT64, Arch's `mingw-w64-gcc`, or Debian's unpacked into `/opt` or `~/.local/opt` as `mingw-w64-ucrt-gcc`), `win64-clang-ucrt` llvm-mingw's UCRT release; Ubuntu's mingw is msvcrt's and is refused |
 | binutils' PE `ld` and `objcopy` | the clang UCRT tree only: llvm-mingw links with lld, which has no relocatable link; Linux's `binutils-mingw-w64`, or MSYS2's `binutils` |
 | MSVC 19.38+ (Visual Studio 2022 17.8) | the MSVC tree on Windows, with the Windows SDK (10.0.20348 or newer) and Ninja (`./build.sh win64-msvc`): `cl.exe` natively, or `clang-cl`, `lld` and LLVM's `llvm-lib`, `llvm-rc` and `llvm-mt` from Linux |
 | the MSVC CRT and the Windows SDK | the MSVC tree on Linux: fetched once by `tools/msvc_sdk.c` (through xwin, pinned), and the debug CRT is not in it |
@@ -90,18 +90,20 @@ MSVC), and:
 | `curl`, `wget` or `fetch`, and `gzip`, `xz` and `zstd` | what the fetch tools in `tools/` run, for the trees that fetch |
 
 ```sh
-./build.sh linux                  # one target, release: Wayland, X11, KMS
-./build.sh linux asan             # one target under a checker
-./build.sh win64-gcc              # cross build on UCRT, by mingw-w64's gcc
-./build.sh win64-clang            # the same, by llvm-mingw's clang
+./build.sh linux-x86_64-v2        # one tree, release: Wayland, X11, KMS
+./build.sh linux-x86_64-v3        # the same for x86-64-v3 (AVX2); -v4 too
+./build.sh linux-x86_64-v2 asan   # one tree under a checker
+./build.sh linux                  # a group: each Linux tree, release
+./build.sh win64-gcc-ucrt         # cross build on UCRT, by mingw-w64's gcc
+./build.sh win64-clang-ucrt       # the same, by llvm-mingw's clang
 ./build.sh win64-msvc             # MSVC's tree: cl on Windows, else clang-cl
                                   # here against the CRT and the SDK
 ./build.sh macos                  # cross build for macOS, both processors
 ./build.sh freebsd                # FreeBSD: Wayland, X11, KMS -- natively,
                                   # or cross from here against a sysroot
 ./build.sh linux-arm64            # cross build for ARM Linux
-./build.sh                        # every target this host can build, release
-                                  # and the linux clang tree
+./build.sh                        # every tree this host can build, release
+                                  # and the linux-x86_64-v2 clang tree
 ./build.sh all                    # those and every checker tree
 ./build.sh bake                   # the baked font alone, for a cross tree
 ./build.sh dist                   # the source zips alone, no build (by
@@ -111,35 +113,40 @@ MSVC), and:
 and then, from a tree:
 
 ```sh
-build/linux/release/hello                                 # the smallest demo
-build/linux/release/hello-x86_64.AppImage                 # as an AppImage
-build/linux/release/hello-x86_64.sqfs.AppBundle           # as pelf's AppBundle
-flatpak install --user build/linux/release/hello-x86_64.flatpak
-flatpak run io.github.sothis.fenestal.hello               # as a Flatpak
-build/linux/release/fenestal-testbed                      # the testbed
-FNL_BACKEND=x11 build/linux/release/fenestal-testbed
+R=build/linux/linux-x86_64-v2/release
+$R/hello                                      # the smallest demo
+$R/hello-x86_64-v2.AppImage                   # as an AppImage
+$R/hello-x86_64-v2.sqfs.AppBundle             # as pelf's AppBundle
+flatpak install --user $R/hello-x86_64-v2.flatpak
+flatpak run io.github.sothis.fenestal.hello   # as a Flatpak
+$R/fenestal-testbed                           # the testbed
+FNL_BACKEND=x11 $R/fenestal-testbed
 ```
 
-Every tree lands under `build/<target>/<variant>`. The targets are one
-per operating system, plus the native-Windows and universal builds:
-`linux` (Wayland, X11 and KMS, drawn with Vulkan),
-`win64-gcc` (mingw-w64's gcc on the Universal CRT, Win32 drawn with
-Direct3D 12 or Vulkan), `win64-clang` (the same, built by llvm-mingw's
-clang) and `win64-msvc` (the same, built by cl.exe on Windows and by
-clang-cl here), `macos` (Cocoa drawn with Metal or Vulkan on MoltenVK,
-both processors' slices joined into universal binaries by lipo), and
-`freebsd` (Wayland, X11 and KMS, drawn with Vulkan; natively
-or cross from Linux), with `linux-arm64` the `linux` tree cross-compiled for
-the Raspberry Pi 4. Variants are `release`, `clang`, `asan`, `tsan`,
-`analyzer` and `gc`: `linux` takes all six, `linux-arm64` release, asan,
-tsan and gc where its cross compiler is, `win64-gcc` release, analyzer
-and gc, `win64-clang` release, asan, analyzer (the Clang Static Analyzer)
-and gc, `win64-msvc` release and gc, `freebsd` release, asan, tsan and gc,
-and `macos` release and gc, each building both slices. Cross-compiled,
-`freebsd` takes release and gc: a checker tree needs runtimes a sysroot
-has none of. A Linux or FreeBSD program opens the backend its session has
--- Wayland, else X11, else, with neither, KMS on the console -- and says
-which in its log;
+Every tree lands under `build/<group>/<tree>/<variant>`, the group being
+the tree's name up to its first dash; a group named on the command line
+(`linux`, `win64`, `macos`, `freebsd`) builds each of its trees the host
+can. The trees: `linux-x86_64-v2` (Wayland, X11 and KMS, drawn with
+Vulkan, for any x86-64 processor of the last fifteen years), with
+`linux-x86_64-v3` and `linux-x86_64-v4` the same for processors with AVX2
+and with AVX-512, and `linux-arm64` the same cross-compiled for the
+Raspberry Pi 4; `win64-gcc-ucrt` (mingw-w64's gcc on the Universal CRT,
+Win32 drawn with Direct3D 12 or Vulkan), `win64-clang-ucrt` (the same,
+built by llvm-mingw's clang) and `win64-msvc` (the same, built by cl.exe
+on Windows and by clang-cl here); `macos-universal` (Cocoa drawn with
+Metal or Vulkan on MoltenVK, both processors' slices joined into universal
+binaries by lipo; `macos-x86_64` and `macos-arm64` are a slice each); and
+`freebsd-x86_64` (Wayland, X11 and KMS, drawn with Vulkan; natively or
+cross from Linux). Variants are `release`, `clang`, `asan`, `tsan`,
+`analyzer` and `gc`: `linux-x86_64-v2` takes all six, `linux-x86_64-v3`
+and `-v4` release alone, `linux-arm64` release, asan, tsan and gc where its
+cross compiler is, `win64-gcc-ucrt` release, analyzer and gc,
+`win64-clang-ucrt` release, asan, analyzer (the Clang Static Analyzer) and
+gc, `win64-msvc` release and gc, `freebsd-x86_64` release, asan, tsan and
+gc, and the macOS trees release and gc. Cross-compiled, `freebsd-x86_64`
+takes release and gc: a checker tree needs runtimes a sysroot has none of. A
+Linux or FreeBSD program opens the backend its session has -- Wayland, else X11,
+else, with neither, KMS on the console -- and says which in its log;
 `FNL_BACKEND=wayland`, `x11` or `kms` in its environment opens that one
 or fails. Every program draws with the first renderer that works there of
 those it has a scene for -- Direct3D 12, Vulkan on Windows; Vulkan on Linux
@@ -148,11 +155,11 @@ and FreeBSD; Metal, Vulkan on macOS -- and says which;
 Arguments after the target and variant go to the configure step. Clean is
 `rm -rf build`.
 
-A cross build -- the Windows ones and `freebsd` from Linux, `macos` and
-`linux-arm64` -- takes a baked font rather than making one, since the font
-tool runs during the build and would otherwise be compiled for the target.
-`./build.sh bake` makes it alone, and a cross build makes one when none
-is there. A mingw-w64 tree produces `libfenestal.dll`, `libfenestal.a`
+A cross build -- the Windows ones and `freebsd-x86_64` from Linux, the
+macOS trees and `linux-arm64` -- takes a baked font rather than making one,
+since the font tool runs during the build and would otherwise be compiled for
+the target. `./build.sh bake` makes it alone, and a cross build makes one when
+none is there. A mingw-w64 tree produces `libfenestal.dll`, `libfenestal.a`
 and the `.exe` programs, the library importing only Windows' own DLLs --
 `KERNEL32`,
 the UCRT's `api-ms-win-crt-*` contracts, `USER32`, `GDI32`, `WS2_32`, `d3d12`
@@ -182,35 +189,35 @@ SDK, once for each processor and then joined by `lipo`. It produces
 AppKit, QuartzCore and Metal, with MoltenVK beside the programs
 (`tools/moltenvk.c`, pinned by SHA-256), which the
 library opens when it draws with Vulkan and hands to a program's Vulkan
-scene. The two slices are built into `build/macos-x86_64` and
-`build/macos-arm64` and joined into `build/macos/<variant>`
-(`tools/macos_universal.c`). The release tree also holds each program as
-an app bundle beside it, `<program>.app` (`tools/macpack.c`): the
-program, MoltenVK where it has a Vulkan scene, the icon and the notices,
-signed ad hoc by the Mac's `codesign` where the build ran on one, as CI's
-does, and elsewhere by `rcodesign`, fetched once and pinned (`DESIGN.md`
-*macOS app bundles*). The harness drives
-`build/macos` on an Intel Mac with each renderer; `DESIGN.md`
+scene. The two slices are built into `build/macos/macos-x86_64` and
+`build/macos/macos-arm64` and joined into
+`build/macos/macos-universal/<variant>` (`tools/macos_universal.c`). The release
+tree also holds each program as an app bundle beside it, `<program>.app`
+(`tools/macpack.c`): the program, MoltenVK where it has a Vulkan scene, the icon
+and the notices, signed ad hoc by the Mac's `codesign` where the build ran on
+one, as CI's does, and elsewhere by `rcodesign`, fetched once and pinned
+(`DESIGN.md` *macOS app bundles*). The harness drives
+`macos-universal` on an Intel Mac with each renderer; `DESIGN.md`
 *Compatibility*, *Never run on the hardware*, records what has not been.
 
-`freebsd` is native, with the base system's clang, Wayland, X11 and KMS
+`freebsd-x86_64` is native, with the base system's clang, Wayland, X11 and KMS
 drawn with Vulkan. FreeBSD's evdev is the input, libdrm the
 DRM headers, and the event loop is `poll()` rather than epoll. It has no
 kernel uevent socket or inotify, so monitors and input devices are found
 by rescanning on a deadline. `DESIGN.md` *Compatibility*, *Never run on the
 hardware*, records what has not been.
 
-A Linux release tree, `linux` or `linux-arm64`, also holds the testbed and
-each demo three more ways beside the program, each one file to copy to
-another machine and run: `<program>-<arch>.AppImage`,
+A Linux release tree, x86-64 at each level or `linux-arm64`, also holds the
+testbed and each demo three more ways beside the program, each one file to
+copy to another machine and run: `<program>-<arch>.AppImage`,
 `<program>-<arch>.sqfs.AppBundle` (pelf's) and `<program>-<arch>.flatpak`,
-the arch `x86_64` or `aarch64`, made by `tools/linuxpack.c` from the
-runtimes it fetches once, pinned, and the host's `mksquashfs`, `b3sum` and
-`flatpak`. They bundle nothing the program does not: the Vulkan loader,
-Wayland's and xcb's runtimes and the GPU's driver are the machine's, or
-the Flatpak runtime's (`org.freedesktop.Platform` 25.08, which installing
-the bundle fetches from Flathub). The AppImage and the AppBundle mount
-themselves through FUSE and run where the program runs, on a glibc no
+the arch `x86_64-v2`, `x86_64-v3`, `x86_64-v4` or `aarch64`, made by
+`tools/linuxpack.c` from the runtimes it fetches once, pinned, and the host's
+`mksquashfs`, `b3sum` and `flatpak`. They bundle nothing the program does not:
+the Vulkan loader, Wayland's and xcb's runtimes and the GPU's driver are the
+machine's, or the Flatpak runtime's (`org.freedesktop.Platform` 25.08, which
+installing the bundle fetches from Flathub). The AppImage and the AppBundle
+mount themselves through FUSE and run where the program runs, on a glibc no
 older than the build machine's; with no FUSE the AppBundle extracts itself
 and the AppImage takes `--appimage-extract-and-run`. `DESIGN.md` *Linux
 packages*.

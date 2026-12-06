@@ -5,14 +5,14 @@
 # mingw-w64 compiler that targets the Universal CRT.
 #
 #   ./build.sh bake                  # the font, where no build has made it
-#   ./build.sh win64-gcc             # which is these two lines, spelled out
-#                                    # (win64-clang for llvm-mingw's)
+#   ./build.sh win64-gcc-ucrt        # which is these two lines, spelled out
+#                                    # (win64-clang-ucrt for llvm-mingw's)
 #
-#   cmake -S . -B build/win64-gcc/release \
+#   cmake -S . -B build/win64/win64-gcc-ucrt/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
 #         -DFNL_GENERATED_DIR=$PWD/build/bake/generated \
-#         -DFNL_DXC=$(build/<tree>/<variant>/dxc --path)
-#   cmake --build build/win64-gcc/release -j
+#         -DFNL_DXC=$(build/<group>/<tree>/<variant>/dxc --path)
+#   cmake --build build/win64/win64-gcc-ucrt/release -j
 #
 # FNL_GENERATED_DIR is not optional and the configure step says so: the font
 # is baked by a tool that runs *during* the build, which a cross build would

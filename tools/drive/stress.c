@@ -36,6 +36,7 @@
 #include "harness.h"
 #include "ledger.h"
 #include "shot.h"
+#include "tree.h"
 
 #define AREA0_W 1280
 #define AREA0_H 720
@@ -3261,7 +3262,7 @@ int main(int argc, char **argv)
 			if (slash) {
 				*slash = '\0';
 				snprintf(own, sizeof own, "%s", self);
-				snprintf(g_dir, sizeof g_dir, "%.900s/../../../build/drive",
+				snprintf(g_dir, sizeof g_dir, "%.900s" TREE_UP "/build/drive",
 						 self);
 			}
 		}

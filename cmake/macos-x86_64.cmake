@@ -8,11 +8,11 @@
 #   ./build.sh macos                 # builds both slices and joins them;
 #                                    # this is the x86-64 slice, spelled out:
 #
-#   cmake -S . -B build/macos-x86_64/release \
+#   cmake -S . -B build/macos/macos-x86_64/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/macos-x86_64.cmake \
-#         -DFNL_MACOS_SDK=$(build/<tree>/<variant>/macos_sdk --path) \
+#         -DFNL_MACOS_SDK=$(build/<group>/<tree>/<variant>/macos_sdk --path) \
 #         -DFNL_GENERATED_DIR=$PWD/build/bake/generated
-#   cmake --build build/macos-x86_64/release -j
+#   cmake --build build/macos/macos-x86_64/release -j
 #
 # The SDK is the headers and the .tbd stubs of the system's libraries and
 # frameworks, copied once from a Mac (tools/macos_sdk.c). FNL_GENERATED_DIR
@@ -53,7 +53,8 @@ if(FNL_MACOS_SDK)
 else()
     message(FATAL_ERROR "the macOS trees are built against Apple's SDK, and "
                         "FNL_MACOS_SDK names none: "
-                        "-DFNL_MACOS_SDK=$(build/<tree>/<variant>/macos_sdk --path)")
+                        "-DFNL_MACOS_SDK="
+                        "$(build/<group>/<tree>/<variant>/macos_sdk --path)")
 endif()
 set(CMAKE_OSX_SYSROOT ${FNL_MACOS_SDK})
 # Handed on to CMake's own probe projects, which read this file again and

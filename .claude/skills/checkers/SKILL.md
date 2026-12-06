@@ -19,18 +19,20 @@ the program opens Wayland with Vulkan. Every command below reads the
 same way with the backend swapped, and running both is the cheapest way to
 tell a finding in the shared core from one in a backend.
 
-Every tree is `build/<target>/<variant>`, and `./build.sh <target> <variant>`
-configures and builds it with the right flags. The variants below are what that
+Every tree is `build/<group>/<tree>/<variant>`, and `./build.sh <tree>
+<variant>` configures and builds it with the right flags; here the tree is
+`linux-x86_64-v2`, the x86-64 baseline and the one Linux tree with every
+checker. The variants below are what that
 wrapper sets; the raw cmake is shown so the flags are visible, not because it
 has to be typed.
 
-The Linux trees take the sanitizer runtimes -- `linux`, and
-`linux-arm64`, whose checker rounds run on the Pi's own -- and of the
-Windows ones `win64-clang`, whose llvm-mingw ships AddressSanitizer's and
-UBSan's (`asan`; no ThreadSanitizer for Windows). mingw-w64's gcc has none,
-so `win64-gcc` takes `release`, `analyzer` and `gc` alone; both `gc` trees
-carry UBSan in trap mode, which needs no runtime. `macos` takes `release`
-and `gc`; `build.sh` refuses the rest.
+The Linux trees take the sanitizer runtimes -- `linux-x86_64-v2` (the v3
+and v4 trees are release alone), and `linux-arm64`, whose checker rounds run on
+the Pi's own -- and of the Windows ones `win64-clang-ucrt`, whose llvm-mingw
+ships AddressSanitizer's and UBSan's (`asan`; no ThreadSanitizer for Windows).
+mingw-w64's gcc has none, so `win64-gcc-ucrt` takes `release`, `analyzer` and
+`gc` alone; both `gc` trees carry UBSan in trap mode, which needs no runtime.
+The macOS trees take `release` and `gc`; `build.sh` refuses the rest.
 
 ## Vulkan validation
 
@@ -38,10 +40,10 @@ Turns on the two checks that are off by default. Runs against the ordinary
 release tree — no separate configure.
 
 ```sh
-./build.sh linux
+./build.sh linux-x86_64-v2
 VK_LOADER_LAYERS_ENABLE='*validation' VK_LAYER_VALIDATE_SYNC=1 \
 VK_LAYER_VALIDATE_BEST_PRACTICES=1 FNL_BACKEND=wayland FNL_RENDERER=vulkan \
-  ./build/linux/release/fenestal-testbed
+  ./build/linux/linux-x86_64-v2/release/fenestal-testbed
 ```
 
 A Windows laptop the harness knows takes it too, against that machine's own
@@ -57,10 +59,10 @@ written. Validate and capture in separate runs.
 ## ThreadSanitizer
 
 ```sh
-./build.sh linux tsan
+./build.sh linux-x86_64-v2 tsan
 TSAN_OPTIONS=suppressions=$PWD/tsan.supp \
 FNL_BACKEND=wayland FNL_RENDERER=vulkan \
-  ./build/linux/tsan/fenestal-testbed
+  ./build/linux/linux-x86_64-v2/tsan/fenestal-testbed
 ```
 
 The wrapper sets `-fsanitize=thread` on the compile *and* on both linker
@@ -77,8 +79,9 @@ established and how it was established.
 They share one build.
 
 ```sh
-./build.sh linux asan
-FNL_BACKEND=wayland FNL_RENDERER=vulkan ./build/linux/asan/fenestal-testbed
+./build.sh linux-x86_64-v2 asan
+FNL_BACKEND=wayland FNL_RENDERER=vulkan \
+  ./build/linux/linux-x86_64-v2/asan/fenestal-testbed
 ```
 
 ## GCC static analyser
@@ -86,25 +89,26 @@ FNL_BACKEND=wayland FNL_RENDERER=vulkan ./build/linux/asan/fenestal-testbed
 Build-only; nothing is run.
 
 ```sh
-./build.sh linux analyzer
+./build.sh linux-x86_64-v2 analyzer
 ```
 
 One tree compiles every Linux backend, so one analyser run reads Wayland's,
 X11's and KMS's code together.
 
 Both Windows targets take it, as a compile-time pass needs no runtime:
-`win64-gcc`'s is gcc's `-fanalyzer`, and `win64-clang`'s the Clang Static
-Analyzer (`tools/analyze-cc.sh`), a second reading by another engine:
+`win64-gcc-ucrt`'s is gcc's `-fanalyzer`, and `win64-clang-ucrt`'s the Clang
+Static Analyzer (`tools/analyze-cc.sh`), a second reading by another engine:
 
 ```sh
-./build.sh win64-gcc analyzer
-./build.sh win64-clang analyzer
+./build.sh win64-gcc-ucrt analyzer
+./build.sh win64-clang-ucrt analyzer
 ```
 
 **Build it from scratch when the claim matters.** The analyser tree is an
 ordinary incremental build, so a translation unit compiled into it once is never
 recompiled and never warned about again — a clean run over a tree that rebuilt
-nothing says nothing at all. `rm -rf build/<target>/analyzer` before the sweep,
+nothing says nothing at all. `rm -rf build/<group>/<tree>/analyzer` before the
+sweep,
 or force one file by deleting its object under that tree's `CMakeFiles/` and
 building the target again. To confirm the flag reached a target you doubt, read
 it back out of that target's own `flags.make` under the same `CMakeFiles/`.
@@ -112,9 +116,9 @@ it back out of that target's own `flags.make` under the same `CMakeFiles/`.
 **A finding stops the build.** Every analyser tree is `-Werror` (`FNL_WERROR`
 for gcc's, `-analyzer-werror` in `analyze-cc.sh` for clang's), so the build
 ends at the first translation unit with one. To report all of them, keep it
-going: `./build.sh <target> analyzer -DFNL_WERROR=OFF` for gcc's, or
-`cmake --build build/<target>/analyzer -- -k` (make's keep-going) after the
-first stop for either.
+going: `./build.sh <tree> analyzer -DFNL_WERROR=OFF` for gcc's, or
+`cmake --build build/<group>/<tree>/analyzer -- -k` (make's keep-going) after
+the first stop for either.
 
 The sanitizer and analyser builds keep `mkfont` and `verifyfont` out of the
 instrumentation (`-fno-sanitize=all` per target). They run *during* the build,
@@ -131,9 +135,10 @@ and back and, in a Debug tree, the forced faults — in every environment that
 will run here, in one round:
 
 ```sh
-build/linux/release/stress --variant asan
-build/linux/release/stress --variant tsan     # sets TSAN_OPTIONS itself
-build/linux/release/stress x11-vulkan --variant asan   # one of them
+R=build/linux/linux-x86_64-v2/release
+$R/stress --variant asan
+$R/stress --variant tsan             # sets TSAN_OPTIONS itself
+$R/stress x11-vulkan --variant asan  # one of them
 ```
 
 Running it in more than one environment is what places a finding: the same
@@ -146,7 +151,7 @@ has the layer in front of it, sync and best-practices with it, unless
 `--validation off` declines it; a release round has it where it is asked for:
 
 ```sh
-build/linux/release/stress --validation on wayland-vulkan
+build/linux/linux-x86_64-v2/release/stress --validation on wayland-vulkan
 ```
 
 Under `asan` and `tsan` the round answers more slowly and knows it — it waits
@@ -168,15 +173,15 @@ earned its keep, finding a race in `src/core/api_state.c` that neither of the
 other two platforms had ever tripped.
 
 What each environment last passed, and how many commits ago, is
-`build/linux/release/status`; what the harness's checks do not cover is
-`TODO.md`, *The rounds' checks and verdicts*.
+`build/linux/linux-x86_64-v2/release/status`; what the harness's checks do not
+cover is `TODO.md`, *The rounds' checks and verdicts*.
 
 `src/core/` has a second baseline worth checking when anything moves between
 directories: it must name no Wayland, X11, Win32 or Vulkan symbol at all.
 That is what makes the frame policy shareable between platforms, and
-`build/linux/release/check-layering` is what checks it — it counts every
-directory's references to every API and exits non-zero on one that should not
-be there.
+`build/linux/linux-x86_64-v2/release/check-layering` is what checks it — it
+counts every directory's references to every API and exits non-zero on one that
+should not be there.
 
 `tools/` **had two known `-fanalyzer` false positives and now has none.** That
 is a stronger baseline rather than a missing one: with nothing known, *any*
@@ -209,10 +214,11 @@ reports nothing both when the code is correct and when the setting was ignored,
 so a clean run is worth reporting only alongside what actually loaded:
 
 ```sh
-ldd build/linux/tsan/fenestal-testbed | grep libtsan  # TSan is linked
+# TSan is linked:
+ldd build/linux/linux-x86_64-v2/tsan/fenestal-testbed | grep libtsan
 VK_LOADER_DEBUG=layer VK_LOADER_LAYERS_ENABLE='*validation' \
 FNL_BACKEND=wayland FNL_RENDERER=vulkan \
-  timeout 5 ./build/linux/release/fenestal-testbed 2>&1 \
+  timeout 5 ./build/linux/linux-x86_64-v2/release/fenestal-testbed 2>&1 \
   | grep -iE 'loading layer library|insert instance layer'
 ```
 

@@ -8,11 +8,11 @@
 #   ./build.sh bake                  # the font, where no build has made it
 #   ./build.sh win64-msvc            # which is these two lines, spelled out
 #
-#   cmake -S . -B build/win64-msvc/release \
+#   cmake -S . -B build/win64/win64-msvc/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/windows-msvc-x86_64.cmake \
 #         -DFNL_GENERATED_DIR=$PWD/build/bake/generated \
-#         -DFNL_DXC=$(build/<tree>/<variant>/dxc --path)
-#   cmake --build build/win64-msvc/release -j
+#         -DFNL_DXC=$(build/<group>/<tree>/<variant>/dxc --path)
+#   cmake --build build/win64/win64-msvc/release -j
 #
 # FNL_MSVC_ROOT is the MSVC CRT and the Windows SDK, laid out by xwin
 # (tools/msvc_sdk.c): crt/ and sdk/ under it. The configure also takes it
@@ -44,7 +44,7 @@ if(NOT FNL_MSVC_ROOT)
     # A tree's tool, or the one build.sh made on demand in build/host: a
     # job that has not built a Linux tree has only the second.
     file(GLOB _fnl_msvc_tools
-         ${CMAKE_CURRENT_LIST_DIR}/../build/*/release/msvc_sdk
+         ${CMAKE_CURRENT_LIST_DIR}/../build/*/*/release/msvc_sdk
          ${CMAKE_CURRENT_LIST_DIR}/../build/host/msvc_sdk)
     if(_fnl_msvc_tools)
         list(GET _fnl_msvc_tools 0 _fnl_msvc_tool)
@@ -57,8 +57,8 @@ if(NOT FNL_MSVC_ROOT)
         message(FATAL_ERROR
             "the win64-msvc tree cross-compiles against the MSVC CRT and "
             "the Windows SDK, and none was named: -DFNL_MSVC_ROOT="
-            "$(build/<tree>/<variant>/msvc_sdk --path); ./build.sh linux "
-            "builds it")
+            "$(build/<group>/<tree>/<variant>/msvc_sdk --path); "
+            "./build.sh linux-x86_64-v2 builds it")
     endif()
 endif()
 # CMake's probe projects read this file again with none of the cache: the

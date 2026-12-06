@@ -28,7 +28,7 @@
  * are counted into columns of their own that are reported and never fail
  * the check.
  *
- *     build/<tree>/<variant>/check-layering
+ *     build/<group>/<tree>/<variant>/check-layering
  *
  * Exit status is 1 when a forbidden reference survives, so it can gate a
  * commit.
@@ -44,8 +44,8 @@
 #define ROOT_MAX 4096
 static char root[ROOT_MAX];
 
-/* The tree's top: this program lives three directories under it,
- * build/<tree>/<variant>/. */
+/* The tree's top: this program lives four directories under it,
+ * build/<group>/<tree>/<variant>/. */
 static void root_of(const char *argv0)
 {
 	/* PATH_MAX: glibc's fortify refuses a smaller buffer for realpath. */
@@ -53,7 +53,7 @@ static void root_of(const char *argv0)
 	if (!realpath(argv0, self))
 		snprintf(self, sizeof self, "%s", argv0);
 	char *slash = strrchr(self, '/');
-	for (int k = 0; k < 4 && slash; k++) {
+	for (int k = 0; k < 5 && slash; k++) {
 		*slash = '\0';
 		slash  = strrchr(self, '/');
 	}

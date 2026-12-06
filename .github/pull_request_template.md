@@ -10,12 +10,13 @@ request: an API change and an implementation change go separately. -->
 CI builds each target's release tree on the pull request, and no checker
 tree (CONTRIBUTING.md *Before You Open a Pull Request*). Tick what you ran.
 
-- [ ] `./build.sh linux` -- warnings, ABI, tables, layering, fuzz replay
-- [ ] `./build.sh linux clang` -- `-Werror` and `-Wthread-safety`
-- [ ] `./build.sh linux asan` and `./build.sh linux tsan`
-- [ ] `./build.sh linux analyzer`
-- [ ] `./build.sh win64-gcc` and `./build.sh win64-clang`, if Windows code
-      or a shared file changed
+- [ ] `./build.sh linux-x86_64-v2` -- warnings, ABI, tables, layering, fuzz
+      replay
+- [ ] `./build.sh linux-x86_64-v2 clang` -- `-Werror` and `-Wthread-safety`
+- [ ] `./build.sh linux-x86_64-v2 asan` and `./build.sh linux-x86_64-v2 tsan`
+- [ ] `./build.sh linux-x86_64-v2 analyzer`
+- [ ] `./build.sh win64` (each Windows tree), if Windows code or a shared
+      file changed
 
 **Desktops it ran on**, for a change in how a window behaves:
 

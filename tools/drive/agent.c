@@ -24,6 +24,7 @@
 
 #include "agent.h"
 #include "platform.h"
+#include "tree.h"
 
 #define AGENT_TASK "fenestal-agent"
 #define AGENT_EXE "fenestal-agent.exe"
@@ -350,8 +351,8 @@ static bool laptop_in_windows(const char *host, char *why, size_t n)
 	str_free(&u);
 	if (other[0])
 		snprintf(why, n,
-				 "%s is up in %s, not Windows -- build/linux/release/power "
-				 "boot %s windows",
+				 "%s is up in %s, not Windows -- "
+				 "build/linux/linux-x86_64-v2/release/power boot %s windows",
 				 host, other, host);
 	else
 		snprintf(why, n, "%s is not reachable", host);
@@ -422,8 +423,9 @@ static bool ssh_master(Agent *a, const char *forward)
 static bool agent_exe(const char *root, char *out, size_t n)
 {
 	static const char *const TREES[] = {
-		"win64-clang/release", "win64-gcc/release", "win64-msvc/release",
-		"win64-clang/gc",      "win64-gcc/gc",      "win64-msvc/gc",
+		"win64/win64-clang-ucrt/release", "win64/win64-gcc-ucrt/release",
+		"win64/win64-msvc/release",       "win64/win64-clang-ucrt/gc",
+		"win64/win64-gcc-ucrt/gc",       "win64/win64-msvc/gc",
 	};
 	time_t newest = 0;
 	out[0]        = '\0';
@@ -509,11 +511,11 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 		agent_close(a);
 		return NULL;
 	}
-	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	snprintf(root, sizeof root, "%.1000s" TREE_UP, self);
 	char agent_src[1200];
 	if (!agent_exe(root, agent_src, sizeof agent_src)) {
 		snprintf(why, n,
-				 "no %s is built here -- ./build.sh win64-clang builds it",
+				 "no %s is built here -- ./build.sh win64-clang-ucrt builds it",
 				 AGENT_EXE);
 		agent_close(a);
 		return NULL;
@@ -1009,7 +1011,7 @@ static bool mac_agent_built(char *out, size_t n, char *why, size_t wn)
 		snprintf(why, wn, "cannot find this program's directory");
 		return false;
 	}
-	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	snprintf(root, sizeof root, "%.1000s" TREE_UP, self);
 	snprintf(src, sizeof src, "%s/tools/drive/mac_agent.m", root);
 	snprintf(dst, sizeof dst, "%s/build/drive/%s", root, MAC_AGENT);
 	/* build/ is not there after a clean sweep, and the compiler will not
@@ -1048,7 +1050,7 @@ static bool mac_agent_built(char *out, size_t n, char *why, size_t wn)
 	if (!sdk[0]) {
 		snprintf(why, wn,
 				 "no macOS SDK to build the agent with -- a built "
-				 "macos_sdk --fetch (./build.sh linux)");
+				 "macos_sdk --fetch (./build.sh linux-x86_64-v2)");
 		return false;
 	}
 	char build[4000];
@@ -1162,7 +1164,7 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 		}
 		snprintf(why, n,
 				 "no ssh to %s%s%s -- is it booted into macOS? "
-				 "build/linux/release/power boot <name> macos",
+				 "build/linux/linux-x86_64-v2/release/power boot <name> macos",
 				 host, said[0] ? ": " : "", said);
 		agent_close(a);
 		return NULL;
@@ -1834,7 +1836,7 @@ static void keys_build(void)
 	char self[1024], root[1024], path[1400];
 	if (!pf_self_dir(self, sizeof self))
 		return;
-	snprintf(root, sizeof root, "%.1000s/../../..", self);
+	snprintf(root, sizeof root, "%.1000s" TREE_UP, self);
 	KeyRow ev[256], mac[256];
 	snprintf(path, sizeof path, "%s/src/backend/evdev_keys.h", root);
 	const int nev = key_rows(path, "EVDEV_KEYS[", 0, ev, 256);

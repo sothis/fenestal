@@ -30,8 +30,8 @@
  *
  *   x86_64-w64-mingw32-gcc -std=gnu11 -O2 -D_WIN32_WINNT=0x0A00 \
  *      tools/probe/d3d12ts.c -ld3d12 -ldxgi -ldxguid -static -o d3d12ts.exe
- *   build/linux/release/native-run d3d12ts.exe 60 Intel
- *   build/linux/release/native-run d3d12ts.exe 60 NVIDIA
+ *   build/linux/linux-x86_64-v2/release/native-run d3d12ts.exe 60 Intel
+ *   build/linux/linux-x86_64-v2/release/native-run d3d12ts.exe 60 NVIDIA
  *
  * The argument is any part of the adapter's name; with none, the first.
  * Exit status 0 when every trial was read, 1 when the device or a trial

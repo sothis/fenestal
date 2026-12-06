@@ -99,5 +99,5 @@ in Ubuntu Sans from `fonts/ubuntu/` and turned to outlines, and
 `rsvg-convert` for the PNGs). To rebuild the kit after a change there:
 
 ```sh
-build/linux/release/mkbrand fonts/ubuntu docs/brand
+build/linux/linux-x86_64-v2/release/mkbrand fonts/ubuntu docs/brand
 ```

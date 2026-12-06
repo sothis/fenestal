@@ -368,7 +368,7 @@ int main(int argc, char **argv)
 		if (l > 0) {
 			self[l]     = '\0';
 			char *slash = strrchr(self, '/');
-			for (int k = 0; k < 4 && slash; k++) {
+			for (int k = 0; k < 5 && slash; k++) {
 				*slash = '\0';
 				slash  = strrchr(self, '/');
 			}
@@ -379,11 +379,12 @@ int main(int argc, char **argv)
 	if (testbed) {
 		if (!strcmp(testbed, "DEFAULT"))
 			snprintf(testbed_exe, sizeof testbed_exe,
-					 "%s/build/win64-clang/release/fenestal-testbed.exe", root);
+					 "%s/build/win64/win64-clang-ucrt/release/"
+					 "fenestal-testbed.exe", root);
 		else
 			snprintf(testbed_exe, sizeof testbed_exe, "%s", testbed);
 		if (access(testbed_exe, R_OK) != 0) {
-			fprintf(stderr, "no %s to run -- ./build.sh win64-clang\n",
+			fprintf(stderr, "no %s to run -- ./build.sh win64-clang-ucrt\n",
 					testbed_exe);
 			return 1;
 		}

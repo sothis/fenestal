@@ -46,10 +46,11 @@ Keys, the library's own but for the three `motion` and `motion2` add:
 has one. Each demo's programs land at the top of the tree:
 
 ```
-build/linux/release/hello    hello-dyn    motion   motion-dyn
-                    motion2  motion2-dyn  texture  texture-dyn
-                    texture2 texture2-dyn texture3 texture3-dyn
-                    libfenestal.so.1
+build/linux/linux-x86_64-v2/release/
+    hello    hello-dyn    motion   motion-dyn
+    motion2  motion2-dyn  texture  texture-dyn
+    texture2 texture2-dyn texture3 texture3-dyn
+    libfenestal.so.1
 ```
 
 A demo that has none of its renderers in a tree says so at configure and
@@ -72,8 +73,8 @@ beside the programs as it does (`tools/moltenvk.c --into`).
 ## Running
 
 ```sh
-./build/linux/release/motion
-FNL_BACKEND=x11 ./build/linux/release/motion2-dyn
+./build/linux/linux-x86_64-v2/release/motion
+FNL_BACKEND=x11 ./build/linux/linux-x86_64-v2/release/motion2-dyn
 ```
 
 A Linux program opens Wayland, then X11, then KMS on a bare console, whichever

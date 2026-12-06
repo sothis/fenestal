@@ -111,5 +111,5 @@ body:
         - label: I searched the open issues and `TODO.md` for this.
           required: true
         - label: >
-            I tried a checker tree (`./build.sh linux asan`, say), and its
-            report is above.
+            I tried a checker tree (`./build.sh linux-x86_64-v2 asan`, say),
+            and its report is above.

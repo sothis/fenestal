@@ -2,8 +2,8 @@
 # Copyright (c) 2026 Janos Sonntag
 #
 # Every build tree, of every target and every checker variant, lands under
-# build/<target>/<variant> -- see build.sh. One entry, and `rm -rf build` is
-# the only thing that means clean.
+# build/<group>/<tree>/<variant> -- see build.sh. One entry, and `rm -rf
+# build` is the only thing that means clean.
 build/
 
 # A machine's own particulars for Claude Code -- its remote, accounts and

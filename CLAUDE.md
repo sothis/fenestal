@@ -70,43 +70,66 @@ list; hardware the lab does not have is recorded in `DESIGN.md` *Compatibility*,
 ## Build
 
 ```sh
-./build.sh                        # every target, release, and linux clang
+./build.sh                        # every tree, release, and the v2 clang
 ./build.sh all                    # those and every checker tree
-./build.sh linux                  # that target, release: Wayland, X11 and
-                                  # KMS, drawn with Vulkan
-./build.sh win64-gcc              # that target: Win32 on the UCRT, drawn
-                                  # with Direct3D 12 and Vulkan, by
-                                  # mingw-w64's gcc
-./build.sh win64-clang            # the same, by llvm-mingw's clang
-./build.sh win64-msvc             # the same: cl.exe on Windows, or clang-cl
-                                  # cross here against the CRT and the SDK
-./build.sh macos                  # that target: Cocoa, drawn with Metal,
-                                  # Vulkan on MoltenVK; both processors'
-                                  # slices, joined by lipo; release and gc
-./build.sh freebsd                # FreeBSD: Wayland, X11 and KMS --
-                                  # natively, or cross here on a sysroot
-./build.sh linux-arm64            # the linux tree for the Raspberry Pi 4,
+./build.sh linux                  # a group: each of its trees, release --
+                                  # Wayland, X11 and KMS, drawn with Vulkan
+./build.sh linux-x86_64-v2        # one tree: x86-64 at the baseline
+./build.sh linux-x86_64-v3        # x86-64-v3 (AVX2), release alone
+./build.sh linux-x86_64-v4        # x86-64-v4 (AVX-512), release alone
+./build.sh linux-arm64            # the Linux tree for the Raspberry Pi 4,
                                   # cross-compiled; release, asan, tsan
                                   # and gc
-./build.sh linux asan             # that target, that checker
-./build.sh linux clang            # that target, built by clang
+./build.sh win64                  # each Windows tree: Win32 on the UCRT,
+                                  # drawn with Direct3D 12 and Vulkan
+./build.sh win64-gcc-ucrt         # by mingw-w64's gcc
+./build.sh win64-clang-ucrt       # by llvm-mingw's clang
+./build.sh win64-msvc             # cl.exe on Windows, or clang-cl cross
+                                  # here against the CRT and the SDK
+./build.sh macos                  # macos-universal: Cocoa, drawn with
+                                  # Metal, Vulkan on MoltenVK; both
+                                  # processors' slices, joined by lipo;
+                                  # release and gc
+./build.sh macos-x86_64           # one slice alone (macos-arm64 the other)
+./build.sh freebsd                # freebsd-x86_64: Wayland, X11 and KMS --
+                                  # natively, or cross here on a sysroot
+./build.sh linux asan             # each tree of the group that takes it
+./build.sh linux-x86_64-v2 asan   # that tree, that checker
+./build.sh linux-x86_64-v2 clang  # that tree, built by clang
 ./build.sh dist                   # the two source zips alone, from the
                                   # working tree as it stands
 ./build.sh bake                   # the baked font alone, which every
                                   # cross tree takes
 ```
 
-Every tree lands under **`build/<target>/<variant>`**. Targets are
-`linux`, `win64-gcc`, `win64-clang`, `win64-msvc`, `macos`, `freebsd` and
-`linux-arm64` (`win64` alone is refused with the two names);
-variants are `release`, `clang`, `asan`, `tsan`, `analyzer` and `gc`, each
-target taking the ones it can (below). Each tree holds `libfenestal.a` (or
+Every tree lands under **`build/<group>/<tree>/<variant>`**, the group being
+the tree's name up to its first dash (`build/linux/linux-x86_64-v2/release`).
+The groups are `linux`, `win64`, `macos` and `freebsd`, and a group named
+builds each of its trees this host can, saying which it skipped and why. The
+trees are `linux-x86_64-v2`, `linux-x86_64-v3`, `linux-x86_64-v4`,
+`linux-arm64`, `win64-gcc-ucrt`, `win64-clang-ucrt`, `win64-msvc`,
+`macos-x86_64`, `macos-arm64`, `macos-universal` and `freebsd-x86_64`; the
+old names `win64-gcc` and `win64-clang` are refused with the new ones, and
+`linux-x86_64` alone with the three levels. Variants are `release`, `clang`,
+`asan`, `tsan`, `analyzer` and `gc`, each tree taking the ones it can
+(below). Each tree holds `libfenestal.a` (or
 `libfenestal-static.lib` under MSVC), the shared object and two programs --
 `fenestal-testbed` and `fenestal-dev`, the development instruments, whose
 modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 `<name>-dyn`, as `.dll` and `.exe` in the Windows trees.
 
-- **`linux-arm64` is the `linux` tree for 64-bit ARM** (the Pi 4), built
+- **x86-64 Linux is three trees, one for each level of the instruction
+  set.** `linux-x86_64-v2` is the baseline and takes every variant; it is
+  the tree the harness drives, and the one a command here names.
+  `linux-x86_64-v3` (AVX2) and `linux-x86_64-v4` (AVX-512) are the same
+  source compiled for newer
+  processors (`FNL_ARCH`), release alone: their checkers would be the
+  baseline's. Their host tools take no `-march`, so either builds on a
+  machine that cannot run it, and their font is the baseline's bake where
+  one is there (it is the same bytes). Each has its archive and its
+  packages, named by level (`fenestal-testbed-x86_64-v3.AppImage`).
+
+- **`linux-arm64` is the Linux tree for 64-bit ARM** (the Pi 4), built
   here by Ubuntu's `aarch64-linux-gnu-gcc` with its own glibc
   (`cmake/linux-aarch64.cmake`); the runtimes' headers are the host's,
   and nothing links the loader. It takes
@@ -145,23 +168,26 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   every round, as it names the backend. The old per-renderer target names
   are refused with the new one. `FNL_GPU` in a program's environment is
   the *device*.
-- A bare `./build.sh` sweeps every target this host can build, **release
-  trees and the `clang` trees alone** (nine builds here, macOS's two
-  slices as two): on Linux `linux`, `linux-arm64` (where its compiler is),
-  `win64-gcc` (where a UCRT gcc is), `win64-clang` (where llvm-mingw is),
-  `win64-msvc` (where clang-cl and the MSVC SDK are), `macos` and
-  `freebsd` (against the sysroot); on FreeBSD `freebsd`; on Windows the
-  three Windows targets; on a Mac the macOS tree,
-  where a bake has been placed for it to take (CI hands one over; a bare Mac
-  checkout builds none and says so). **`./build.sh all` adds every checker
-  tree** (twenty-three builds here), `release` first within each target, the
-  checker trees taking its baked font; a cross tree takes — or makes once —
-  the shared bake under `build/bake`, so no target waits on another's build
-  — and a tree whose compiler or runtime is missing is skipped with one
-  line. A sweep stops at the first failure.
+- A bare `./build.sh` sweeps every tree this host can build, **release
+  trees and the `clang` trees alone** (eleven builds here, macOS's two
+  slices as two): on Linux `linux-x86_64-v2` (and its `clang` tree),
+  `linux-x86_64-v3`, `linux-x86_64-v4`, `linux-arm64` (where its compiler
+  is), `win64-gcc-ucrt` (where a UCRT gcc is), `win64-clang-ucrt` (where
+  llvm-mingw is), `win64-msvc` (where clang-cl and the MSVC SDK are),
+  `macos-universal` and `freebsd-x86_64` (against the sysroot); on FreeBSD
+  `freebsd-x86_64`; on Windows the three Windows trees; on a Mac the macOS
+  tree, where a bake has been placed for it to take (CI hands one over; a
+  bare Mac checkout builds none and says so). **`./build.sh all` adds every
+  checker tree** (twenty-five builds here), `release` first within each
+  tree, the checker trees taking its baked font; a cross tree takes — or
+  makes once — the shared bake under `build/bake`, so no tree waits on
+  another's build — and a tree whose compiler or runtime is missing is
+  skipped with one line. A sweep stops at the first failure, and so does a
+  group.
 - **A `tsan` tree is linked as a `gc` tree** (`--gc-sections`), so `all`
-  builds no `gc` tree beside one: `linux`, `linux-arm64` with its runtimes
-  and native `freebsd` build `gc` only when asked by name -- the
+  builds no `gc` tree beside one: `linux-x86_64-v2`, `linux-arm64` with its
+  runtimes and native `freebsd-x86_64` build `gc` only when asked by name
+  (a group asked for `gc` builds it too) -- the
   uninstrumented Debug program memcheck and a `gc` round want. DESIGN
   *Building*.
 - **A cross target takes a bake; no other target's build comes first.**
@@ -169,27 +195,27 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   build would compile it for Windows and then fail to run it. The `bake`
   target (via `./build.sh bake`) makes the bake alone, into
   `build/bake/generated`, from which every cross tree takes the four
-  files and verifyfont's stamp; a fresh `build/linux/release` bake is
-  taken when that one is missing, and a cross build makes a bake when
+  files and verifyfont's stamp; a fresh `build/linux/linux-x86_64-v2/release`
+  bake is taken when that one is missing, and a cross build makes a bake when
   neither is there. A native target bakes in its `release` and
   `analyzer` trees; its `clang`, `asan`, `tsan` and `gc` trees take the
   release tree's bake when it is there and fresh (`FNL_FONT_DIR`), else
   the shared one, and bake their own when neither is.
-- **mingw-w64 is two targets, one for each compiler.** `win64-gcc` is
+- **mingw-w64 is two targets, one for each compiler.** `win64-gcc-ucrt` is
   mingw-w64's gcc (`find_mingw_gcc()` in `build.sh`; Arch's `mingw-w64-gcc`
   here; on Ubuntu, which has none, Debian's unpacked into `/opt` or
   `~/.local/opt` as `mingw-w64-ucrt-gcc`, as CI does by
   `.github/mingw-ucrt-gcc.sh`), which has **no sanitizer runtimes**: it takes
   `release`, `analyzer` (gcc's `-fanalyzer`, without its file-descriptor checks,
   whose POSIX model reads every Winsock socket as leaked) and `gc`.
-  `win64-clang` is llvm-mingw's clang (`find_llvm_mingw()`): it takes `release`,
-  `asan` (AddressSanitizer and UBSan, whose runtimes llvm-mingw ships as DLLs
-  beside the program), `analyzer` -- the Clang Static Analyzer, run over each
-  file before its compile by `tools/analyze-cc.sh` as the compiler launcher, in
-  a Debug tree so `FNL_ASSERT`'s invariants hold it -- and `gc`. Neither has
-  `tsan` (LLVM has no ThreadSanitizer for Windows) or `clang`. Both `gc` trees
-  carry UBSan in trap mode, which needs no runtime: the one runtime check
-  `win32.c` runs under. `build.sh` always passes the chosen compiler's
+  `win64-clang-ucrt` is llvm-mingw's clang (`find_llvm_mingw()`): it takes
+  `release`, `asan` (AddressSanitizer and UBSan, whose runtimes llvm-mingw ships
+  as DLLs beside the program), `analyzer` -- the Clang Static Analyzer, run over
+  each file before its compile by `tools/analyze-cc.sh` as the compiler
+  launcher, in a Debug tree so `FNL_ASSERT`'s invariants hold it -- and `gc`.
+  Neither has `tsan` (LLVM has no ThreadSanitizer for Windows) or `clang`. Both
+  `gc` trees carry UBSan in trap mode, which needs no runtime: the one runtime
+  check `win32.c` runs under. `build.sh` always passes the chosen compiler's
   `FNL_MINGW_PREFIX`, so one named in the environment for the other target
   cannot leak in. **Both must target the Universal CRT** — MSYS2's UCRT64,
   Arch's `mingw-w64-gcc` or llvm-mingw's UCRT release; Ubuntu's is msvcrt's and
@@ -219,11 +245,12 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `INCLUDE`/`LIB` and, for the build itself, through `fenestal_usage`.
   DESIGN *Building Windows with MSVC*, *Cross-compiling the MSVC tree*. CI
   builds the cross one on Linux, as here; no cl.exe is exercised there.
-- Counts: `linux` six variants, `linux-arm64` four where its compiler is,
-  `win64-gcc` three, `win64-clang` four, `win64-msvc` two, `freebsd` four
-  natively and two cross, and the macOS tree two, each building both
-  slices. `./build.sh all`
-  builds the ones its host has, but for `gc` beside `tsan`.
+- Counts: `linux-x86_64-v2` six variants, `linux-x86_64-v3` and
+  `linux-x86_64-v4` one each, `linux-arm64` four where its compiler is,
+  `win64-gcc-ucrt` three, `win64-clang-ucrt` four, `win64-msvc` two,
+  `freebsd-x86_64` four natively and two cross, and the macOS trees two,
+  `macos-universal` building both slices. `./build.sh all` builds the ones
+  its host has, but for `gc` beside `tsan`.
 - **The macOS tree is cross-compiled here**, by clang-21 and `ld64.lld`
   (`lld-21`) against Apple's SDK, which `tools/macos_sdk.c --fetch` copies once
   from the Mac (schenker's stick, `ssh schenker-mac`) into
@@ -235,18 +262,19 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   since `ld64.lld` has no `-r`. MoltenVK goes beside the programs
   (`tools/moltenvk.c`), where the library opens it and hands it to the
   examples' Vulkan scenes. DESIGN *Cross-compiling for macOS*, *macOS*.
-  **One target builds both processors' slices** -- `build/macos-x86_64` and
-  `build/macos-arm64`, one architecture each since the archive is one module
-  of bitcode, the arm64 toolchain file the x86-64 one included with
-  `FNL_MACOS_ARCH` set -- and joins every library and program with `lipo`
-  into `build/macos/<variant>` (`tools/macos_universal.c`). That joined tree
-  is the one the harness drives on the one Intel Mac here, whose x86-64 slice
-  it runs. Its release tree also holds each program as `<program>.app`
-  (`tools/macpack.c`, after the join, here and on CI's Mac alike), MoltenVK
-  in a bundle with a Vulkan scene; signed ad hoc by `codesign` on a Mac and
-  here by `rcodesign` (apple-codesign, pinned under the state directory).
-  `.github/stage.sh` takes them into the archive as they are. DESIGN *macOS
-  app bundles*.
+  **`macos-universal` builds both processors' slices** -- the trees
+  `macos-x86_64` and `macos-arm64`, each of which can also be named alone,
+  one architecture each since the archive is one module of bitcode, the
+  arm64 toolchain file the x86-64 one included with `FNL_MACOS_ARCH` set --
+  and joins every library and program with `lipo` into
+  `build/macos/macos-universal/<variant>` (`tools/macos_universal.c`). That
+  joined tree is the one the harness drives on the one Intel Mac here, whose
+  x86-64 slice it runs. Its release tree also holds each program as
+  `<program>.app` (`tools/macpack.c`, after the join, here and on CI's Mac
+  alike), MoltenVK in a bundle with a Vulkan scene; signed ad hoc by `codesign`
+  on a Mac and here by `rcodesign` (apple-codesign, pinned under the state
+  directory). `.github/stage.sh` takes them into the archive as they are. DESIGN
+  *macOS app bundles*.
 - **FreeBSD is native on that system and cross-compiled from this one**,
   with the base system's clang either way -- natively, and here by
   clang-21 told the target by its triple plus `ld.lld`
@@ -281,7 +309,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   **pinned to gcc** before `project()`. Both are deliberate; `CC=clang` wins,
   and the `clang` variant passes it.
   `analyzer` chooses no build type where gcc runs it, so that one is the
-  checker tree that is optimised; `win64-clang`'s is Debug (above).
+  checker tree that is optimised; `win64-clang-ucrt`'s is Debug (above).
 - **A build that succeeds packs `build/fenestal.zip`** (`tools/mkdist.c`,
   run by `build.sh` and not by CMake, where the host has zlib's headers;
   a host without them packs nothing and says so), comments stripped, and
@@ -293,16 +321,17 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   Its manifest is an allowlist (`NEEDED` there): `docs/`, `tools/` and
   the top-level `*.md` go in whole, and
   any other new top-level file is out until it gets a row.
-- **A `linux` or `linux-arm64` release tree also holds the Linux
-  packages**: the testbed and each demo as `<program>-<arch>.AppImage`,
-  `<program>-<arch>.sqfs.AppBundle` (pelf's) and `<program>-<arch>.flatpak`
-  beside the program (`x86_64`, `aarch64`), never a `-dyn` twin or
-  `fenestal-dev`. `build.sh` makes them after the build (`linux_packages()`)
-  with `tools/linuxpack.c`, nothing of the program's processor run, so the
-  ARM tree's are made here too: one squashfs image (`mksquashfs`) after
-  AppImage's type2-runtime and after pelf's runtime -- cut out of a pinned
-  `pelf` binary, its `.pbundle_runtime_info` section added by the tool, the
-  hash `b3sum`'s -- and the Flatpak by `flatpak build-finish`,
+- **A Linux release tree, x86-64 at each level or `linux-arm64`, also
+  holds the Linux packages**: the testbed and each demo as
+  `<program>-<arch>.AppImage`, `<program>-<arch>.sqfs.AppBundle` (pelf's)
+  and `<program>-<arch>.flatpak` beside the program (`x86_64-v2`,
+  `x86_64-v3`, `x86_64-v4` -- `linuxpack --level` -- and `aarch64`), never a
+  `-dyn` twin or `fenestal-dev`. `build.sh` makes them after the build
+  (`linux_packages()`) with `tools/linuxpack.c`, nothing of the program's
+  processor run, so the ARM tree's are made here too: one squashfs image
+  (`mksquashfs`) after AppImage's type2-runtime and after pelf's runtime -- cut
+  out of a pinned `pelf` binary, its `.pbundle_runtime_info` section added by
+  the tool, the hash `b3sum`'s -- and the Flatpak by `flatpak build-finish`,
   `build-export` and `build-bundle` over a build directory written in
   `build-init`'s place, on `org.freedesktop.Platform//25.08`. Runtimes are
   pinned by SHA-256 under `~/.local/state/fenestal/` (`appimage/`,
@@ -310,7 +339,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   format's programs packs none of it and says so; a runtime that fails to
   arrive fails the build. `.github/stage.sh` puts them in the Linux
   archives' `bin/`. DESIGN *Linux packages*.
-- **A `freebsd` release tree holds pelf AppBundles alone**,
+- **A `freebsd-x86_64` release tree holds pelf AppBundles alone**,
   `<program>-amd64.sqfs.AppBundle` (`freebsd_packages()`, the same tool,
   which tells the program by its `EI_OSABI`). pelf publishes no FreeBSD
   runtime, so `linuxpack` builds its noEmbed edition once from pelf 196's
@@ -340,7 +369,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 ### Running and driving
 
 - **The X11 backend can be run and driven here** (`FNL_BACKEND=x11` on
-  the `linux` tree). It is a real X11 window on
+  the `linux-x86_64-v2` tree). It is a real X11 window on
   XWayland, so `xwininfo -root -tree` finds it and `import -window <id>`
   captures it. `tools/drive/stress.c` is the round, and it drives every
   environment rather than one: the trees this desktop builds, and every way of
@@ -350,8 +379,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   Unlike the native Wayland window this one can be captured directly,
   which makes it the cheapest way to *look* at a frame.
   The Win32 environments have a Direct3D 12 twin, the same tree told
-  `FNL_RENDERER=d3d12` -- `win64-clang`'s, or `win64-gcc`'s where that one
-  has the round's variant or `FNL_DRIVE_WIN64` names it:
+  `FNL_RENDERER=d3d12` -- `win64-clang-ucrt`'s, or `win64-gcc-ucrt`'s where that
+  one has the round's variant or `FNL_DRIVE_WIN64` names it:
   `win64-vulkan-native` and `win64-d3d12-native`. Its shaders are DXIL from
   Microsoft's `dxc` (`tools/dxc.c`, pinned, which `build.sh` names as
   `FNL_DXC`).
@@ -381,8 +410,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   device it drew on, and a round there is pinned to no monitor
   (`FNL_DRIVE_OUTPUT` is this desktop's alone): `TODO.md`, *Machines, agents and
   the portal*. `pace_sweep.c` has a column for each laptop, and
-  `build/<target>/<variant>/native-run` (tools/probe/native_run.c) runs one
-  program there and prints what it says.
+  `build/<group>/<tree>/<variant>/native-run` (tools/probe/native_run.c) runs
+  one program there and prints what it says.
 - **And on a Mac, over ssh.** `macos-metal-native`,
   and `macos-vulkan-native` are the macOS tree, told
   each renderer, on schenker
@@ -404,7 +433,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   `vulkan@schenker-mac`). What this desk's environment hands a Windows program
   reaches a Mac's too, with `MTL_*` and `MVK_*`.
 - **And on X11 with no window manager, on a Linux machine of its own.**
-  `x11-vulkan-bare` is the `linux` binary, under `FNL_BACKEND=x11`,
+  `x11-vulkan-bare` is the `linux-x86_64-v2` binary, under `FNL_BACKEND=x11`,
   copied over ssh to another
   machine's Xorg, with no window manager or desktop there, which is where
   `x11.c`'s unmanaged paths run, and no environment on this desktop
@@ -560,8 +589,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
 - The native Wayland window **cannot** be captured: GNOME refuses the screenshot
   API to non-sandboxed callers. Driving it goes through the RemoteDesktop and
   Screenshot portals — see tools/drive/README.md *Driving a window*. That needs
-  a one-time consent: `build/linux/release/portal --consent`, and
-  `--status` to see whether it is held. The token lives in
+  a one-time consent: `build/linux/linux-x86_64-v2/release/portal --consent`,
+  and `--status` to see whether it is held. The token lives in
   `~/.local/state/fenestal/` and survives `rm -rf build`; without it every
   desktop environment of `stress.c` is skipped with the reason rather than
   opening a dialog in the middle of a timed round. Composited captures are a
@@ -965,7 +994,8 @@ kit under `docs/brand/` but `BRAND.md` -- logos, icons, pictograms, marketing
 pictures -- by `tools/mkbrand.c` from `fonts/ubuntu/` (DESIGN *The programs'
 icons*). Regenerate them; the builds take the icons from the kit.
 
-Everything in `build/<target>/<variant>/generated/` is generated and untracked:
+Everything in `build/<group>/<tree>/<variant>/generated/` is generated and
+untracked:
 `*-client-protocol.h` and `*-protocol.c` from `wayland-scanner`, `<shader>.h`
 SPIR-V arrays from `glslangValidator`, their translations from `spirv-cross` in
 `hlsl/` and `msl/` (DESIGN *One shader source*), and `font_data.h` /

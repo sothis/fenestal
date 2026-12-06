@@ -9,11 +9,11 @@
 #   ./build.sh macos                 # builds both slices and joins them;
 #                                    # this is the arm64 slice, spelled out:
 #
-#   cmake -S . -B build/macos-arm64/release \
+#   cmake -S . -B build/macos/macos-arm64/release \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/macos-arm64.cmake \
-#         -DFNL_MACOS_SDK=$(build/<tree>/<variant>/macos_sdk --path) \
+#         -DFNL_MACOS_SDK=$(build/<group>/<tree>/<variant>/macos_sdk --path) \
 #         -DFNL_GENERATED_DIR=$PWD/build/bake/generated
-#   cmake --build build/macos-arm64/release -j
+#   cmake --build build/macos/macos-arm64/release -j
 #
 # CMake's probe projects read this file again, so the architecture is set
 # here and not passed: a -D would reach the main project alone.

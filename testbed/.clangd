@@ -15,18 +15,18 @@ CompileFlags:
     - -DFNL_STATIC
     - -I/home/json/ws/fenestal/include
     - -I/home/json/ws/fenestal/testbed
-    - -I/home/json/ws/fenestal/build/linux/release/testbed
+    - -I/home/json/ws/fenestal/build/linux/linux-x86_64-v2/release/testbed
 
 # The two scenes that are not this machine's are one directory with the rest,
 # so they get their flags from a condition rather than a directory of their
 # own as src/renderer/d3d12/ and src/renderer/metal/ do. The cross builds are
-# the authority (./build.sh win64-gcc, ./build.sh macos); these are so the
+# the authority (./build.sh win64-gcc-ucrt, ./build.sh macos); these are so the
 # editor agrees with them.
 
 # Direct3D 12, compiled by mingw: without a target and mingw's headers a Linux
 # clangd cannot find d3d12.h and reports the whole file as broken. The
-# generated dir is the *win64-gcc* tree's, where dxil/ is made -- the Linux tree
-# translates for Vulkan only.
+# generated dir is the *win64-gcc-ucrt* tree's, where dxil/ is made -- the
+# Linux tree translates for Vulkan only.
 ---
 If:
   PathMatch: scene_d3d12\.c
@@ -38,11 +38,12 @@ CompileFlags:
     - -D_WIN32_WINNT=0x0A00
     - -DWINVER=0x0A00
     - -D__USE_MINGW_ANSI_STDIO=1
-    - -I/home/json/ws/fenestal/build/win64-gcc/release/testbed
+    - -I/home/json/ws/fenestal/build/win64/win64-gcc-ucrt/release/testbed
 
 # Metal, compiled by clang against Apple's SDK, which a Linux clangd has to be
-# told about. The path is what `build/linux/release/macos_sdk --path` answers,
-# and no -x: clangd refuses it in a config (.m is Objective-C to clang already).
+# told about. The path is what
+# `build/linux/linux-x86_64-v2/release/macos_sdk --path` answers, and no -x:
+# clangd refuses it in a config (.m is Objective-C to clang already).
 #
 # -F as well as -isysroot: `<Metal/Metal.h>` is found through the framework
 # search path and not the SDK's include path, so the sysroot alone leaves it
@@ -58,4 +59,4 @@ CompileFlags:
     - -F
     - /home/json/.local/state/fenestal/macos-sdk/MacOSX26.5.sdk/System/Library/Frameworks
     - -D__APPLE__
-    - -I/home/json/ws/fenestal/build/macos/release/testbed
+    - -I/home/json/ws/fenestal/build/macos/macos-universal/release/testbed

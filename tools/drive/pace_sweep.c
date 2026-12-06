@@ -700,7 +700,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	printf("build/<target>/%s, %.0f s a cell, CPU over %.0f s of it%s%s\n",
+	printf("build/<group>/<tree>/%s, %.0f s a cell, CPU over %.0f s of "
+		   "it%s%s\n",
 		   variant, seconds, window,
 		   g_late_latch ? "" : ", late latching off",
 		   g_no_vsync ? ", vsync off" : "");
