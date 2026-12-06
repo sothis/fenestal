@@ -770,8 +770,13 @@ static void section_floor(Env *e)
 
 /* The transparent margin outside the window, which is the Wayland backend's
  * resize edge (deco_margin()): a point in it is past the window's size in
- * window points. The corner held there and carried out, then back by what
- * it grew. The hand moves in window points (env_drag()). */
+ * window points. The corner held there and carried in, then back out by what
+ * it shrank. Inward because a Wayland client is never told where its window
+ * is, so nothing can ask for room beyond it: carried out, a corner weston
+ * had placed 28 points above the panel's bottom grew by that and stopped,
+ * the pointer at the edge (2026-12-06). Carried in, the hand goes no
+ * further than the corner it pressed. The hand moves in window points
+ * (env_drag()). */
 static void section_ring(Env *e)
 {
 	if (!env_has(e, CAP_GRAB_RING) || !env_has(e, CAP_RESIZABLE))
@@ -800,7 +805,7 @@ static void section_ring(Env *e)
 		}
 	}
 	const double x0 = s0.window_w + in, y0 = s0.window_h + in;
-	if (!env_drag(e, x0, y0, x0 + 120, y0 + 90, 12)) {
+	if (!env_drag(e, x0, y0, x0 - 120, y0 - 90, 12)) {
 		check("the corner of the grab ring resizes", false, "no hand");
 		return;
 	}
@@ -808,8 +813,8 @@ static void section_ring(Env *e)
 	const double gx = s1.window_w - s0.window_w;
 	const double gy = s1.window_h - s0.window_h;
 	char         info[96];
-	snprintf(info, sizeof info, "grew %+.0f,%+.0f for 120,90", gx, gy);
-	check("the corner of the grab ring resizes", gx > 60.0 && gy > 40.0,
+	snprintf(info, sizeof info, "shrank %+.0f,%+.0f for -120,-90", gx, gy);
+	check("the corner of the grab ring resizes", gx < -60.0 && gy < -40.0,
 		  info);
 	const double x1 = s1.window_w + in, y1 = s1.window_h + in;
 	(void)env_drag(e, x1, y1, x1 - gx, y1 - gy, 12);
