@@ -248,7 +248,8 @@ static void write_bytes(const char *path, const void *data, size_t n,
 						mode_t mode)
 {
 	FILE *f  = fopen(path, "wb");
-	bool  ok = f && fwrite(data, 1, n, f) == n;
+	/* An empty file is fwrite()'s nothing, with no buffer to hand it. */
+	bool  ok = f && (n == 0 || fwrite(data, 1, n, f) == n);
 	if (f && fclose(f) != 0)
 		ok = false;
 	if (!ok) {
@@ -338,6 +339,9 @@ typedef struct {
 
 static void put(Buf *b, const void *data, size_t n)
 {
+	/* Nothing to add, and no memcpy() from or to a buffer not made yet. */
+	if (n == 0)
+		return;
 	if (n > b->cap - b->n) {
 		size_t cap = b->cap ? b->cap : 4096;
 		while (n > cap - b->n)
