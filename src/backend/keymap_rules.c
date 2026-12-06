@@ -483,9 +483,9 @@ bool keymap_rules_resolve(const char *rules, size_t len, const KeymapNames *n,
 
 void keymap_names_default(KeymapNames *n)
 {
-	memset(n, 0, sizeof *n);
-	snprintf(n->model, sizeof n->model, "pc105");
-	snprintf(n->layout, sizeof n->layout, "us");
+	/* One store, not snprintf()s: under -fsanitize=undefined gcc 16 gives
+	 * those a path on which `n` is null and warns on it. */
+	*n = (KeymapNames){ .model = "pc105", .layout = "us" };
 }
 
 /* `NAME=value` or `NAME="value"` from shell-style text; false for a name
