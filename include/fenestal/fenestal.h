@@ -32,7 +32,7 @@
  *
  * ---- stability ------------------------------------------------------------
  *
- * This is the 1.2 header. Before 1.0 a minor release (0.9 to 0.10) could
+ * This is the 1.1 header. Before 1.0 a minor release (0.9 to 0.10) could
  * rename, change or remove anything, and CHANGELOG.md says what moved then.
  * From 1.0 the promise is this, at the source and at the binary, for the
  * 64-bit systems the library is built for:
@@ -151,7 +151,7 @@ extern "C" {
 #endif
 
 #define FNL_VERSION_MAJOR 1
-#define FNL_VERSION_MINOR 2
+#define FNL_VERSION_MINOR 1
 #define FNL_VERSION_PATCH 0
 #define FNL_VERSION                                                            \
 	((FNL_VERSION_MAJOR << 16) | (FNL_VERSION_MINOR << 8) | FNL_VERSION_PATCH)
@@ -837,7 +837,7 @@ typedef enum {
 	 * fnl_clipboard_text(). */
 	FNL_EVENT_CLIPBOARD = 16, /* ev.clipboard */
 	/* A notification, on the terms of the ones above: the window is on
-	 * another output now, or its output changed size or, since 1.2, refresh
+	 * another output now, or its output changed size or, since 1.1, refresh
 	 * rate (fnl_output_refresh_mhz()). Read the name with fnl_output_name().
 	 * Since 0.9. */
 	FNL_EVENT_OUTPUT = 17, /* ev.output */
@@ -2565,7 +2565,7 @@ FNL_API void fnl_request_output(FnlApp *app, const char *name);   /* [any] */
  * FNL_KMS_RATES in the environment ("squeeze", "native", "stretch"; "pc",
  * "drop", "keep"; "all", "native") choose them for a program that makes no
  * call, read as the window is made.
- * Since 1.2. */
+ * Since 1.1. */
 typedef enum {
 	/* The default. Where the mode's shape is not the panel's, the window
 	 * takes the panel's shape -- 1365x768 in a 1024x768 mode on a 16:9 panel,

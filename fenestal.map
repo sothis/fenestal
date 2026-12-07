@@ -178,10 +178,6 @@ FENESTAL_1_0 {
 FENESTAL_1_1 {
 	global:
 		fnl_set_icon;
-} FENESTAL_1_0;
-
-FENESTAL_1_2 {
-	global:
 		fnl_set_aspect;
 		fnl_aspect;
 		fnl_set_overscan;
@@ -189,4 +185,4 @@ FENESTAL_1_2 {
 		fnl_set_rates;
 		fnl_rates;
 		fnl_pixel_aspect;
-} FENESTAL_1_1;
+} FENESTAL_1_0;

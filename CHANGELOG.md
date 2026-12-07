@@ -6,7 +6,7 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
-- **API 1.2: a KMS mode is shown as it was drawn.** A mode of another
+- **API 1.1: a KMS mode is shown as it was drawn.** A mode of another
   shape than the panel's -- 1024x768 on a 16:9 panel -- was stretched by
   the monitor; the window is now the panel's shape grown from the mode
   (1365x768 there) and the display's plane squeezes it into the mode, so
@@ -32,7 +32,7 @@ promised: from 1.0, only additions within a major release.
   call; the testbed's `--aspect=`, `--overscan=` and `--rates=` set them.
   Such a mode is drawn by the copy path whatever vsync asks. Under a
   window server the calls do nothing. The shared object's new symbols are
-  in `FENESTAL_1_2`.
+  in `FENESTAL_1_1`.
 - **`FNL_EVENT_OUTPUT` is posted for a change of refresh alone**: a KMS
   mode set that keeps the size and changes the rate was announced by
   nothing.
