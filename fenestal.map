@@ -185,4 +185,5 @@ FENESTAL_1_1 {
 		fnl_set_rates;
 		fnl_rates;
 		fnl_pixel_aspect;
+		fnl_time;
 } FENESTAL_1_0;

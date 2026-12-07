@@ -4516,6 +4516,18 @@ tick's 16 ms steps, which is the figure this thread exists to replace; and the
 ownership rules above would have to hold across each registration made and
 given back. Kept as it is.
 
+**The clock, read when the caller chooses.** Every stamp the library hands
+over -- an event's `time` and `input_age`, a frame's `time`, a shown frame's
+-- is on one clock, `now_seconds()` less the window's `started_at`, and
+arrives after the fact. A program that keeps time by itself, a game ticking
+at its own rate, has to put those stamps on its own clock, and a stamp alone
+cannot say where that clock stood when it was taken. `fnl_time()` reads the
+library's clock at the moment the caller asks, `[any]`, which needs nothing
+but the subtraction: `started_at` is written before the window's threads
+start and never again. Read beside the program's own clock, once, it is the
+offset between the two, and from then on a key's moment (`time -
+input_age`) or a frame's arrival on screen is a moment of the program's.
+
 ### Keys and focus
 
 A key is delivered by physical **position**, not by what it prints. That is the

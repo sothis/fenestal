@@ -671,6 +671,13 @@ int fnl_frame_shown(FnlApp *app, FnlFrameShown *out, int max, size_t stride,
 	return n;
 }
 
+double fnl_time(const FnlApp *app)
+{
+	const App *a = (const App *)app;
+	/* started_at is written once, before the window's threads start. */
+	return a ? now_seconds() - a->started_at : 0.0;
+}
+
 void fnl_set_transition_ms(FnlApp *app, int ms)
 {
 	App *a = (App *)app;

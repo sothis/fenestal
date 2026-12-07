@@ -6,6 +6,11 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **API 1.1: `fnl_time()` reads the library's clock now**: seconds since
+  the window opened, the clock `FnlEvent::time`, `FnlFrame::time` and
+  `FnlFrameShown::time` are on, from any thread. The stamps arrive with
+  events and frames, after the fact; this is what puts them on a clock of
+  the caller's own. The shared object's new symbol is in `FENESTAL_1_1`.
 - **API 1.1: a KMS mode is shown as it was drawn.** A mode of another
   shape than the panel's -- 1024x768 on a 16:9 panel -- was stretched by
   the monitor; the window is now the panel's shape grown from the mode

@@ -2178,6 +2178,16 @@ typedef struct {
 FNL_API int fnl_frame_shown(FnlApp *app, FnlFrameShown *out, int max,
 							size_t stride, uint64_t *lost); /* [any] */
 
+/* Now, on the clock every stamp above is on -- FnlFrame::time,
+ * FnlEvent::time and FnlFrameShown::time: seconds since the window opened,
+ * monotonic, the same on every thread. The stamps arrive with events and
+ * frames, after the fact; this reads the clock when the caller chooses,
+ * which is what ties a clock of its own to the library's -- a game that
+ * keeps time by itself reads both together once, and from then on knows
+ * when a key went down (`time - input_age`) or a frame reached the screen
+ * in its own time. 0 with no window. Since 1.1. */
+FNL_API double fnl_time(const FnlApp *app); /* [any] */
+
 /* How the window crosses a move to another GPU, renderer or kernel driver
  * (fnl_request_gpu()). The last frame on the device before is read back
  * and shown through the gap wherever the window server or the bare display

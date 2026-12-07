@@ -311,6 +311,7 @@ FUNC(fnl_set_frame_stats, void, (FnlApp *app, bool on));
 FUNC(fnl_frame_stats, bool, (const FnlApp *app, FnlFrameStats *out));
 FUNC(fnl_frame_samples, int, (FnlApp *app, FnlFrameSample *out, int max, size_t stride, uint64_t *lost));
 FUNC(fnl_frame_shown, int, (FnlApp *app, FnlFrameShown *out, int max, size_t stride, uint64_t *lost));
+FUNC(fnl_time, double, (const FnlApp *app));
 FUNC(fnl_set_transition_ms, void, (FnlApp *app, int ms));
 FUNC(fnl_scene_size_px, void, (const FnlApp *app, int *w_px, int *h_px));
 FUNC(fnl_content_size_px, void, (const FnlApp *app, int *w_px, int *h_px));

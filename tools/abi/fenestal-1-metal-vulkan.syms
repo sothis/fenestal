@@ -89,6 +89,7 @@ fnl_set_frame_stats
 fnl_frame_stats
 fnl_frame_samples
 fnl_frame_shown
+fnl_time
 fnl_set_transition_ms
 fnl_scene_size_px
 fnl_content_size_px
