@@ -154,7 +154,7 @@ typedef struct VkBridge {
 	 * colour statement a Vulkan surface has no way to make. `max_lum` is 0
 	 * where the display names none. NULL where the frames reach the output
 	 * some other way, and NULL means no HDR. */
-	bool (*display_hdr)(App *a, unsigned *max_lum);
+	bool (*display_hdr)(const App *a, unsigned *max_lum);
 	/* Whether the way the frames reach the output is no longer the one
 	 * `vsync` asks for: KMS's, where vsync off is the copy path -- the
 	 * backend's flips, which do not wait for the refresh -- and vsync on the

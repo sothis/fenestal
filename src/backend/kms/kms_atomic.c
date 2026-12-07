@@ -68,18 +68,21 @@ struct KmsAtomic {
 	int      fd;
 	AtCrtc   crtcs[AT_MAX_CRTCS];
 	int      count;
-	/* One commit at a time: two windows' render threads share the card, and
-	 * a mode set on one output colliding with a flip on another is EBUSY on
-	 * both (the kernel's modeset locks). The table above is read only after
-	 * enable(), so this guards the commits alone. The display path's cursor
-	 * commit is synchronous and holds this until its CRTC's vblank, which
-	 * stalls no other window: the display path is one window's alone, and a
-	 * second window puts both on the copy path (surface_kms.c's
-	 * acquire_display()), whose cursor commits do not wait. Seen on black
-	 * (2026-12-06, two windows on DP-1 and HDMI-A-1, the first's cursor
-	 * shape changed every 4 ms): the second showed 597 of 600 refreshes
-	 * with this lock, 599 with one the flips and cursor commits shared,
-	 * and 599 with the shape left alone. */
+	/* One non-blocking commit at a time: two windows' render threads share
+	 * the card, and a mode set on one output colliding with a flip on
+	 * another is EBUSY on both (the kernel's modeset locks). The table above
+	 * is read only after enable(), so this guards the commits alone. A
+	 * blocking commit is made without it (at_commit()): the kernel has it
+	 * wait for each commit before it rather than refuse, and holds the
+	 * objects it touches until it is done, which a flip of another window's
+	 * on any of them waits for in the kernel. Held across one -- the sets
+	 * that put the console back or switch a CRTC off, a full mode set each,
+	 * and the display path's cursor until its vblank -- it held every
+	 * other window's flip behind it, on an output the commit did not touch
+	 * as well. Seen on black (2026-12-06, two windows on DP-1 and HDMI-A-1,
+	 * the first's cursor shape changed every 4 ms): the second showed 597
+	 * of 600 refreshes with this lock, 599 with one the flips and cursor
+	 * commits shared, and 599 with the shape left alone. */
 	FnlMutex lock;
 };
 
@@ -371,6 +374,8 @@ static bool at_commit(struct KmsAtomic *at, uint32_t flags, uint64_t stamp,
 		.prop_values_ptr = kms_ptr((void *)values),
 		.user_data       = stamp,
 	};
+	if (!(flags & DRM_MODE_ATOMIC_NONBLOCK))
+		return at_ioctl(at->fd, DRM_IOCTL_MODE_ATOMIC, &a) == 0;
 	fnl_mutex_lock(&at->lock);
 	const bool ok = at_ioctl(at->fd, DRM_IOCTL_MODE_ATOMIC, &a) == 0;
 	fnl_mutex_unlock(&at->lock);
@@ -435,14 +440,17 @@ bool kms_atomic_set_src(struct KmsAtomic *at, uint32_t connector,
 						uint32_t fb, int src_w, int src_h, unsigned how,
 						uint64_t stamp)
 {
-	const KmsSetPart part = { connector, crtc, fb, mode, src_w, src_h };
+	const KmsSetPart part = {
+		.connector = connector, .crtc = crtc, .fb = fb, .mode = mode,
+		.src_w = src_w, .src_h = src_h,
+	};
 	return kms_atomic_set_many(at, &part, 1, how, stamp);
 }
 
 /* Each part's objects: its CRTC, its connector and its primary plane, and
  * its cursor plane where KMS_COMMIT_NO_CURSOR asks. */
 #define AT_SET_OBJS  4
-#define AT_SET_PROPS 15
+#define AT_SET_PROPS (16 + KMS_SET_CONN_PROPS)
 
 bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
 						 unsigned how, uint64_t stamp)
@@ -461,12 +469,19 @@ bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
 	for (int i = 0; i < n && ok; i++) {
 		const KmsSetPart *s = &parts[i];
 		AtCrtc *c = at_crtc(at, s->crtc);
-		uint64_t cv;
-		const uint32_t conn_crtc = at_prop(at->fd, s->connector,
-										   DRM_MODE_OBJECT_CONNECTOR,
-										   "CRTC_ID", &cv);
+		/* The connector's CRTC_ID, and its link's state put back to GOOD (0)
+		 * where the driver has one: a link that failed its training (i915's
+		 * DisplayPort) is BAD until a set says GOOD, which is the full mode
+		 * set that trains it again; already GOOD it changes nothing. One walk
+		 * for both. */
+		static const char *const CONN_PROPS[2] = { "CRTC_ID", "link-status" };
+		uint32_t cp[2];
+		uint64_t cv[2];
+		at_props(at->fd, s->connector, DRM_MODE_OBJECT_CONNECTOR, CONN_PROPS,
+				 2, cp, cv);
+		const uint32_t conn_crtc = cp[0], link = cp[1];
 		if (!c || !conn_crtc || !s->fb || !s->mode || s->src_w <= 0 ||
-			s->src_h <= 0) {
+			s->src_h <= 0 || s->conn_n < 0 || s->conn_n > KMS_SET_CONN_PROPS) {
 			/* The table's answer, not the kernel's: errno 0 tells the
 			 * caller the atomic path never ran, so a stale value is not
 			 * taken for the ioctl's. */
@@ -490,7 +505,9 @@ bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
 		const uint64_t h  = (uint64_t)s->mode->vdisplay;
 		const uint64_t sw = (uint64_t)s->src_w, sh = (uint64_t)s->src_h;
 		const uint32_t o[3] = { s->crtc, s->connector, c->plane_id };
-		const uint32_t k[3] = { 2, 1, 10 };
+		const uint32_t k[3] = {
+			2, (link ? 2u : 1u) + (uint32_t)s->conn_n, 10
+		};
 		const uint32_t pr[13] = {
 			c->active, c->mode_id,
 			conn_crtc,
@@ -512,6 +529,15 @@ bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
 		for (int j = 0; j < 13; j++, np++) {
 			props[np] = pr[j];
 			vals[np]  = va[j];
+			/* The connector's others, in its place after its CRTC_ID. */
+			if (j == 2 && link) {
+				props[++np] = link;
+				vals[np]    = 0;
+			}
+			for (int q = 0; j == 2 && q < s->conn_n; q++) {
+				props[++np] = s->conn_props[q];
+				vals[np]    = s->conn_vals[q];
+			}
 		}
 		if (how & KMS_COMMIT_NO_CURSOR)
 			(void)at_cursor_off(c, objs, counts, props, vals, &nobj, &np);
@@ -543,12 +569,13 @@ bool kms_atomic_flip(struct KmsAtomic *at, uint32_t crtc, uint32_t fb,
 	const uint32_t counts[1] = { 2 };
 	const uint32_t props[2]  = { c->p_crtc_id, c->p_fb_id };
 	const uint64_t vals[2]   = { crtc, fb };
-	/* Every flip is non-blocking. A blocking commit holds at->lock until the
-	 * plane is programmed -- up to a refresh under vsync -- and every other
-	 * commit of the card, the cursor's on the pump thread included, waits on
-	 * that lock behind it. The caller waits for the completion event itself
-	 * (flip_wait()), and a flip still pending on the CRTC is EBUSY, which the
-	 * caller takes as a frame dropped. */
+	/* Every flip is non-blocking. A blocking one would keep the render thread
+	 * in the ioctl until the plane is programmed -- up to a refresh under
+	 * vsync -- and the CRTC's other commits, the cursor's on the pump thread
+	 * included, behind it in the kernel. The caller waits for the completion
+	 * event itself (flip_wait()), and a flip still pending on the CRTC is
+	 * EBUSY, which the caller takes as a frame dropped under vsync and as one
+	 * to hold again without (hold_again()). */
 	const uint32_t flags = DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_NONBLOCK;
 	return at_commit(at, flags, stamp, objs, counts, props, vals, 1);
 }
@@ -557,8 +584,10 @@ bool kms_atomic_unbind(struct KmsAtomic *at, uint32_t crtc,
 					   const uint32_t *connectors, int nconn)
 {
 	AtCrtc *c = at_crtc(at, crtc);
-	if (!c || nconn < 0 || nconn > AT_MAX_CONNS)
+	if (!c || nconn < 0 || nconn > AT_MAX_CONNS) {
+		errno = 0; /* the table's answer, as kms_atomic_set_many()'s */
 		return false;
+	}
 	/* The CRTC off with its mode cleared -- the kernel refuses a CRTC
 	 * switched off while its old MODE_ID is still named (EINVAL, amdgpu
 	 * 7.0, 2026-11-26) -- its primary and cursor planes emptied and
@@ -611,8 +640,10 @@ bool kms_atomic_unbind(struct KmsAtomic *at, uint32_t crtc,
 bool kms_atomic_crtc_off(struct KmsAtomic *at, uint32_t crtc, unsigned how)
 {
 	AtCrtc *c = at_crtc(at, crtc);
-	if (!c)
+	if (!c) {
+		errno = 0;
 		return false;
+	}
 	uint32_t objs[3]   = { crtc, c->plane_id };
 	uint32_t counts[3] = { 1, 2 };
 	uint32_t props[5]  = { c->active, c->p_crtc_id, c->p_fb_id };
@@ -654,13 +685,12 @@ bool kms_atomic_cursor_set(struct KmsAtomic *at, uint32_t crtc, uint32_t fb,
 		(uint64_t)(int64_t)x, (uint64_t)(int64_t)y, w, h,
 	};
 	/* A cursor move is not vsync-locked: on the copy path it must not wait the
-	 * vblank, or a motion on the pump thread blocks behind the render thread's
-	 * commit (at_commit's lock) for up to a frame, which is the lag the cursor
-	 * had; NONBLOCK returns once the kernel has taken the commit, as an async
-	 * flip does. On the display path it is instead made synchronous (`wait`),
-	 * so no commit of ours is left pending on the CRTC for Mesa's page flip
-	 * to be refused on (kms_atomic_cursor_set()'s header says what that
-	 * costs). */
+	 * vblank, or a motion keeps the pump thread in the ioctl for up to a
+	 * frame, which is the lag the cursor had; NONBLOCK returns once the kernel
+	 * has taken the commit, as an async flip does. On the display path it is
+	 * instead made synchronous (`wait`), so no commit of ours is left pending
+	 * on the CRTC for Mesa's page flip to be refused on
+	 * (kms_atomic_cursor_set()'s header says what that costs). */
 	return at_commit(at, wait ? 0 : DRM_MODE_ATOMIC_NONBLOCK, 0, objs, counts,
 					 props, vals, 1);
 }

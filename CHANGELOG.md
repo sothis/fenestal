@@ -528,6 +528,76 @@ promised: from 1.0, only additions within a major release.
 - **X11 opens without cutting the default cursor on a scaled desktop**, which
   waits for the pointer to enter, and reads a run of window-state changes
   once.
+- **KMS: a button's release goes to the window that had its press.** A
+  press holds the pointer on its window until the last button is up, as a
+  window server's grab does; a window that loses the pointer even so has
+  its buttons released. Two mice holding one button are one press, a mouse
+  unplugged or a report the kernel dropped releases only that device's
+  buttons, and a held button's kernel repeat is no second press. The
+  pointer no longer jumps when its window moves to another output, and a
+  tablet's pen or puck lifted out of reach, a button held or not, leaves
+  it where it was, not in the corner.
+- **KMS sends `FNL_EVENT_ENTER` and `FNL_EVENT_LEAVE` as the pointer moves
+  between windows on two outputs**, so a titlebar button lit in one window
+  goes dark as the pointer leaves for the other; a window alone on the
+  display still gets neither. The keyboard follows the pointer, also into
+  a window an MCP client moves it to, and leaves a window whose output has
+  gone for one still shown.
+- **KMS: a monitor swapped behind a KVM switch or a refused mode no longer
+  leaves a window on an output that has gone**, and an EDID longer than
+  eight blocks is read rather than taken for none. A hotplug probes only
+  the connector it names, not every monitor. A DisplayPort link that fails
+  its training (i915) has its mode set again rather than staying black, and
+  HDR is found in an HDMI 2.1 sink's later extension blocks. Two windows
+  setting their modes together no longer both choose the same CRTC.
+- **KMS puts the console back in text mode when a program ends without
+  `fnl_shutdown()`**, by `exit()` from a callback or a `main` that returns,
+  and when it dies of SIGIO, SIGPWR or SIGSTKFLT (Linux) or SIGEMT, or of
+  a sanitizer's report in a checker build. Keys typed on a keyboard it could
+  not take are let go then, not run by the shell, and a crash handler set
+  over the library's that calls it back no longer loops after a second
+  `fnl_init()`. A program run as a background job is no longer stopped at
+  exit with the keyboards still taken, and an abort is no longer taken for
+  a crash its handler recovered from.
+- **KMS's GPU driver helper runs with a fixed `PATH` and its signals at
+  their defaults** through `sudo` as well as directly, whatever the caller's
+  environment or ignored `SIGCHLD`, and a `sudo` rule missing is named as
+  the likely cause of its failure.
+- **KMS: a frame held for the vblank is not lost to a busy CRTC**, and a
+  frame that sets a mode is shown at once with vsync off. Vsync switched on
+  mid-frame no longer loses a flip's completion.
+- **KMS tells an HDR output what it shows in the mode set's own commit**,
+  not in up to three commits before it, each of which a driver may make a
+  resync of the monitor, and takes the statement away before the console is
+  put back at the close. An HDR window kept on the copy path keeps it across
+  a vsync change, rather than taking the display and letting it go again.
+- **KMS: a monitor back with other modes from the same EDID -- a link
+  trained down -- is plugged in again at once**, with the modes it now
+  offers, rather than taken for another monitor once it had been away its
+  time. A window left with no output to show on takes the one another
+  window frees by closing or moving. A uevent for a connector's property
+  (content protection, a privacy screen) probes no monitor, and without a
+  uevent socket the outputs are looked at again every two seconds, a
+  monitor probed only where something changed, as on FreeBSD without devd
+  -- where the program's own mode set no longer has the next look probe
+  them all.
+- **KMS: a key held on one keyboard stays held** when another keyboard is
+  pulled or drops events, and the console's Caps Lock and Num Lock lights
+  are put back at the close. A pointer refused by one CRTC is asked of the
+  next afresh, and a pointer hidden while its output is dark stays hidden.
+  A tablet that reports no range is no longer taken for one.
+- **KMS: a window whose close was asked for no longer takes the pointer
+  and keyboard** while it waits for `fnl_shutdown()`; they go to a window
+  still open. On the display path a 1080p30 mode is no longer shown as
+  1080i60, which Vulkan names alike.
+- **KMS: a mode set or a frame failing on one output no longer holds the
+  other window's frames** waiting behind it for seconds, and a console cloned
+  onto two outputs of one CRTC is put back on both at the close. A captured
+  tablet moves the pointer as far as an uncaptured one, at the desktop's
+  scale. Where the display path's driver was lent the card's descriptor
+  rather than a lease, a second window opening waits for the first to let
+  the display go before it shows a frame, rather than share the driver's
+  event queue.
 
 ## 1.0.0
 

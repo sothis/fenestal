@@ -186,9 +186,16 @@ static void frame_cap_wait(App *a)
 	double t            = now_seconds();
 	/* Not past a frame the backend holds to show by a time of its own: it
 	 * was held for a loop due back sooner, and a cap lowered since, or a
-	 * step that ran long, sleeps here past that time. */
-	if (t < due && a->present_due_at > 0.0 && a->present_due_at < due) {
-		hold_wait(a, a->present_due_at - t, false);
+	 * step that ran long, sleeps here past that time. Again for a time it
+	 * sets anew as it shows -- a flip the CRTC was busy for, held for the
+	 * next vblank -- unless the wait ended early, for a shutdown or an
+	 * urgent change, which the caller answers first. */
+	while (t < due && a->present_due_at > 0.0 && a->present_due_at < due) {
+		const double at = a->present_due_at;
+		hold_wait(a, at - t, false);
+		t = now_seconds();
+		if (t < at)
+			break;
 		app_present_due(a);
 		t = now_seconds();
 	}

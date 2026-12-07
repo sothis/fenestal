@@ -5189,9 +5189,13 @@ output whole. So:
   each at its output's mode, and the pointer moves over them; the window whose
   output holds it has the pointer and the keyboard, and the focus follows it
   (`pointer_route()`, `focus_set()`). A window whose output is gone is in none
-  of the desktop; a captured pointer stays with its window and moves relative.
-  The held-key set is the host's, so a key held across a focus change is not
-  lost.
+  of the desktop, nor is one whose close was asked for: its render thread is
+  joined and its last frame stays on its output until `fnl_shutdown()`, and
+  moved onto, it would take keys nobody drains; the pump gives its keyboard
+  to a window still open (`in_reach()`). A captured pointer stays with its
+  window and moves relative. The held-key set is the host's, so a key held
+  across a focus change is not lost, and it is read afresh from every
+  keyboard when one goes or drops events (`keys_reseed()`).
 - **What the open found is the host's** (`crtcs_save()`, each CRTC an output was
   on, once): a window closing beside others gives its own output the console
   the open found there (`output_console_back()`, as an output a window moves
@@ -5210,8 +5214,8 @@ output whole. So:
   window already showing lets its display go (`surface_kms.c`). One window
   keeps the display path it had. A host that goes back to one window -- the
   second taken away -- does not take the display again: `kms_pump()` clears
-  the flag once the count is one and nothing is opening and asks for the
-  remaining window's surface to be made again, but one presenting by copy is not
+  the flag once the count is one and nothing is opening, and asks for no
+  surface to be made again: one presenting by copy is not remade
   (`vk_remake_surface()`), and a rebuild keeps the way its frames reach the
   output (`create_surface()`) until a move to another GPU decides it afresh, so
   the survivor stays on the copy path (*KMS's copy path is one-way*, below).
@@ -5274,7 +5278,16 @@ vsync on tore by eye on the copy path and on Mesa's display path alike, one
 frame flipped at every vblank on each, and at 60.02 Hz the copy path
 showed it whole -- its scaler converts a rate not its panel's mid-picture
 (2026-12-06). `crtc_lock` still makes two windows' sets one at a time,
-since each chooses its CRTC under it.
+since each chooses its CRTC under it -- and a CRTC another window chose and
+waits to set in a joint commit counts as taken, since `set_join()` lets the
+lock go while it gathers and that CRTC is still dark.
+The commits still made blocking -- the console put back, a CRTC switched
+off, the display path's pointer -- go without the card's commit lock
+(`at_commit()`): the kernel has a blocking commit wait for each before it
+rather than refuse, so only the non-blocking ones collide, and the other
+window's flips no longer wait in the lock behind a mode set on an output
+they do not touch. Where the kernel locks both CRTCs for it, they still wait
+there. Not yet measured.
 
 Two windows whose sets come together share one commit (`set_join()`,
 `kms_atomic_set_many()`): a window owing a set says so before it draws
@@ -5285,7 +5298,9 @@ one token for all and each CRTC's completion routed by the CRTC the event
 names (`flip_crtc`). Made one after the other, each set holds the other
 output's flips behind it on amdgpu, a hitch on both; made together, the
 kernel programs both at once. A joint commit refused is each window's own
-again, and a set with nothing else coming waits for nothing. The two-output
+again, and a set with nothing else coming waits for nothing. A part whose CRTC
+scans out that timing already counts its frame as shown at the completion,
+as a lone set's does. The two-output
 walk (black, mirror view, native rates, blink off, three measures a mode,
 2026-12-06) saw 17 hitches in 93 measures, 83 to 100 ms on the iiyama and
 133 to 150 on the Samsung, each with the other output changing -- 20 before
@@ -7256,14 +7271,21 @@ from none -- does the same before it fails, since that service ends well
 and its `OnFailure` never runs; where that second try binds the driver
 asked for, with its nodes, the move is made and says so.
 Where there is no socket, or the account is not in its group yet,
-the library goes through `sudo -n` -- as root, runs the helper itself --
-and says so. A move cut short anyway, the GPU left on no driver, is put back
-like one that missed. Whether a move landed is read off the list made again
-after it, not off the helper's status, which a caller that reaps its own
-children takes. NVIDIA's persistence daemon holds the GPU open by design: the
-helper stops it before it looks for holders, and starts it again where the GPU
-is on NVIDIA's module at the end: a move refused, or one onto it where the
-daemon is enabled.
+the library goes through `sudo -n` -- as root, runs the helper itself -- and
+says so. Either way the helper is given no environment but a fixed `PATH`, and
+sets the same itself as root: its `execvp()` of the module tools would otherwise
+search the caller's, which sudo keeps where its rules set no `secure_path`, and
+a rule for the helper alone would be one for anything. It starts with its
+signals at their defaults and none blocked, since `posix_spawn()` passes on an
+ignored `SIGCHLD`, which would have every tool it waits for read as failed. A
+process privileged by its file names `/usr/bin/sudo` by its path, and reads the
+helper's and the socket's names by `secure_getenv()`. A move cut short anyway,
+the GPU left on no driver, is put back like one that missed. Whether a move
+landed is read off the list made again after it, not off the helper's status,
+which a caller that reaps its own children takes. NVIDIA's persistence daemon
+holds the GPU open by design: the helper stops it before it looks for holders,
+and starts it again where the GPU is on NVIDIA's module at the end: a move
+refused, or one onto it where the daemon is enabled.
 
 `fenestal-gpu-driver` (`tools/gpu_driver.c`, built in every Linux tree) is
 the move, as root: only an NVIDIA display device
@@ -10847,35 +10869,50 @@ logged a failed DisplayPort link training. The same modes set again on the
 second pass showed. A failed link is what the connector's `link-status`
 property exists to say, and amdgpu never sets it (it stays `GOOD`), so there
 is nothing to read and nothing to retry on; the mode is not marked refused,
-since the next set of it worked. `round --modes all` walks every mode of every
+since the next set of it worked. i915 does set it: a DisplayPort link that
+fails its training is `BAD`, with a hotplug naming the connector, and shows
+nothing until a full mode set trains it again. A probed connector reads it
+(`KMS_PROP_LINK`): with the modes it had, the window on it sets its mode again,
+as on an output back from away; with others -- the slower link carries fewer,
+and the EDID is the same, so `same_monitor()` alone would call it unchanged --
+the slot is unplugged at once and the monitor taken as one plugged in again,
+the window following it on its connector. Every atomic set puts `link-status`
+back to `GOOD` where the connector has it, which is the full set the driver
+retrains on; on a `GOOD` link it changes nothing. Never run: no link here has
+failed its training. `round --modes all` walks every mode of every
 output with the bar hidden, vsync off and on (`section_modes()`).
 
 **Monitors come and go.** The kernel says a connector changed with a
-uevent, `HOTPLUG=1` from the card's DRM device, on the netlink group udev
-itself reads; the pump reads it there, which needs no library, and reads
-the card's connectors again (`outputs_rescan()`). FreeBSD has no such
-socket, and there devd says it instead, to any program on its own
-(`/var/run/devd.seqpacket.pipe`): drm-kmod's notice of a hotplug is
-`system=DRM subsystem=CONNECTOR type=HOTPLUG`, naming no card, so the card's
-connectors are compared before a probe (`devd_read()`). Where devd does not
-answer, or goes, they are read again every two seconds (`KMS_RESCAN_S`). An
-output whose monitor went is marked gone (`outputs_gone`) and leaves both
-lists -- so
-is one whose connector the card no longer lists, as a DisplayPort MST sink's
-goes with its monitor, while one the kernel will not read is left as it was,
-since a failed read is not an unplug, and a uevent lost to an overrun
-(`ENOBUFS`) is taken for one of ours; one that came
-is its old slot live again where it is the same connector with the same
-modes, and a new slot otherwise, so a monitor plugged back is the output
-it was and a request by its name still means it. Slots are only ever
-added and never written once published, so the render thread reads them
-without a lock: 32 of them, the open's and one for each other monitor
-seen after. The window leaves an output that went for the first still
-there, at its preferred mode; with none left it stays, draws nothing
-(`kms_window_on_screen()`) and is on the first that comes back. Its own
-output come back is a surface made again -- the CRTC may have gone dark
-with the monitor -- and on the copy path the next frame sets the mode
-afresh (`scan_resets`).
+uevent, `HOTPLUG=1` from the card's DRM device, on the netlink group
+udev itself reads; the pump reads it there, which needs no library,
+and reads the card's connectors again (`outputs_rescan()`). FreeBSD has
+no such socket, and there devd says it instead, to any program on its own
+(`/var/run/devd.seqpacket.pipe`): drm-kmod's notice of a hotplug is `system=DRM
+subsystem=CONNECTOR type=HOTPLUG`, naming no card, so the card's connectors
+are compared before a probe (`devd_read()`). Where devd does not answer,
+or goes, they are read again every two seconds (`KMS_RESCAN_S`). An output
+whose monitor went is marked gone (`outputs_gone`) and leaves both lists --
+so is one whose connector the card no longer lists, as a DisplayPort MST
+sink's goes with its monitor, while one the kernel will not read is left as
+it was, since a failed read is not an unplug, and a uevent lost to an overrun
+(`ENOBUFS`) is taken for one of ours; one that came is its old slot live again
+where it is the same connector with the same modes, and a new slot otherwise,
+so a monitor plugged back is the output it was and a request by its name
+still means it. Slots are only ever added and never written once published,
+so the render thread reads them without a lock: 32 of them, the open's and
+one for each other monitor seen after. The window leaves an output that went
+for the monitor on its connector now, where there is one and no other window
+has it, and otherwise for the first still there, at its preferred mode;
+with none left it stays, draws nothing (`kms_window_on_screen()`) and is
+on the first that comes back. Its own output come back is a surface made
+again -- the CRTC may have gone dark with the monitor -- and on the copy
+path the next frame sets the mode afresh (`scan_resets`). A window moved
+off a gone output whose new one refuses the mode goes back to the last that
+showed only where that output is neither gone nor another window's since,
+nor away where the window had left it -- its own output away keeps it, as
+the rescan keeps a window on an output away; otherwise to the first free one,
+with a surface asked for it, since the render thread has fallen back to the
+old selection and the display path rebuilds only when asked.
 
 **A monitor that leaves is away first.** The kernel's word that an
 output went is not an unplug yet: the output is *away* (`outputs_away`),
@@ -10883,12 +10920,48 @@ still listed, the window still drawing there if it was, and gone only
 once it has been away `KMS_AWAY_S`, 5 s, or `KMS_AWAY_LIT_S`, 2.5 s, if
 a window was on it. Back within that with the modes it had, it is the
 output it was and nothing is said beyond one line the first time; the
-window's own is set again, as one back from gone is. A move asked for
-while an output is away is owed (`away_owed`) and made when it is back,
-or dropped with a line if it is gone instead; the window whose own output
-went goes to one neither gone nor away, or waits for one to come back.
+window's own is set again, as one back from gone is. Its modes are not all
+that says which monitor it is: a slot keeps a hash of its EDID
+(`KmsOutput::edid_id`), read again only where the modes differ, and the same
+EDID with fewer modes -- a DisplayPort link trained down after a failure -- is
+the same monitor, plugged in again at once, away or read connected throughout:
+a slot's modes never change, and its own are ones the monitor no longer
+offers, so it is a slot of its own, the window's mode chosen again there as on
+a link that failed. One back with other modes from another EDID, or one read
+connected throughout so -- an EDID changed with no unplug between, a KVM
+switch's other monitor -- is another monitor in a slot of its own only if it
+still answers so at the away time's end: a look before that, at a second
+hotplug, decides nothing, and one read of an EDID gone wrong is no monitor at
+all. Back with its own modes, the second was connected throughout and nothing
+is set again (`away_changed`). A pass reads the clock once, so a slot judged
+unexpired as its connector is read is not found expired by the look after
+every read and made gone with no slot made for its monitor; and one away for
+other modes whose connector could not be read at its time is given another
+away's time, since its monitor stayed connected and sends no hotplug. A monitor
+plugged back into its slot, back from away with the modes it had, or on a
+link that failed and trained again at them, has a refusal of the output whole
+lifted, since that was of what the slot showed then; its modes refused stay
+so. A move asked for while an output is away is owed (`away_owed`) and made
+when it is back, or dropped with a line if it is gone instead; the window
+whose own output went goes to one neither gone nor away, or waits for one to
+come back.
 The pump wakes when an output's time is up and reads the connectors
-again, so a return no uevent reports is still seen.
+again, so a return no uevent reports is still seen. Reading a connected one is
+an EDID over DDC, 11 to 20 ms a monitor on the pump's thread, so a pass probes
+only the connectors a uevent names (`CONNECTOR=`, sent where one changed) and
+the away slots', and reads the rest as the kernel last probed them -- as many
+as eight named in the uevents one wakeup reads; more, a uevent naming none, an
+overrun, FreeBSD's devd and the open probe every one. A uevent naming a
+property (`PROPERTY=`) is a property's change -- content protection, a
+privacy screen -- and no monitor's, and probes nothing. The pass at an away
+time's end probes the away slots' alone. Where nothing says a connector
+changed -- FreeBSD without devd, or a Linux whose uevent socket could not be
+had -- the connectors are compared every `KMS_RESCAN_S` by a signature read
+with no probe: each one's connection and mode count, its EDID's bytes and its
+link's state, and no other property, since this program's own commits move
+those and a probe gives the same EDID a new blob. The signature kept is the
+one read before the pass, so a monitor that comes while the pass reads is a
+change at the next look.
 
 That is because a monitor leaves the bus as it falls asleep and as it
 wakes. On `black` (2026-10-26) the Samsung SyncMaster on HDMI-A-1, driven
@@ -11048,10 +11121,12 @@ the other two are tried in turn:
   so, and fails — `EACCES` — while an X server or a compositor has the
   card, which is the message a user gets. Mesa's WSI gives up the
   descriptor it opened for itself when that one is not master, so the
-  bridge lends it a `dup` of the backend's: one open file, so one master,
-  and the driver may close its copy when the display is released without
-  closing the backend's. One open file is also one event queue, which
-  Mesa's WSI reads on a wait thread of its own for as long as it holds
+  bridge lends it a lease of the output made on the backend's
+  (`kms_lease_make()`, below: *the display is kept on a lease*), and where
+  none is made a `dup` of the backend's descriptor: one open file, so one
+  master, and the driver may close its copy when the display is released
+  without closing the backend's. One open file is also one event queue,
+  which Mesa's WSI reads on a wait thread of its own for as long as it holds
   the copy (`wsi_display_wait_thread`, started at the first acquire that
   waits and stopped by `vkReleaseDisplayEXT`), and one set of client
   caps: the backend's descriptor carries `DRM_CLIENT_CAP_ATOMIC` from the
@@ -11073,17 +11148,24 @@ the other two are tried in turn:
   before the descriptor can be lent (`present_window_renew`,
   `FLIP_DRAIN_MS`), and empties it again after each mode set, which the
   kernel completes only once every flip before it has
-  (`events_drain()`). A DRM lease would give the driver a descriptor with
-  a queue of its own and close the sharing for good; the `dup` stays
-  because a lease names the CRTC and the plane before the driver chooses
-  them, one lease per output the display moves to, for a hazard two
-  drains close. The display is for a window alone: a host with a second draws by
-  the copy path (*A second window*). `vkGetDrmDisplayEXT` names the display by
-  the connector the backend chose, a hardware device is asked before a CPU
-  one (a software device takes any descriptor it is lent), and the
-  device that took it is the only one `pick_device()` may choose
-  (`RendererState::surface_phys`). The mode is the one of that size with the
-  nearest refresh, the plane one that can show the display and shows no other,
+  (`events_drain()`). A lease gives the driver a descriptor with a queue of
+  its own and closes the sharing for good, so the drains are the `dup`'s
+  alone: a card with no atomic support, or a lease refused. The display is
+  for a window alone: a host with a second draws by the copy path (*A second
+  window*), and while the window that has it holds the `dup`, another
+  window's copy path skips its frames, neither flipping nor setting a mode,
+  until that display is let go at the remake the second window asks for or
+  its window closes (`display_lent_elsewhere()`): the queue is the same one.
+  `vkGetDrmDisplayEXT` names the display by the connector the backend chose,
+  a hardware device is asked before a CPU one (a software device takes any
+  descriptor it is lent), and the device that took it is
+  the only one `pick_device()` may choose (`RendererState::surface_phys`),
+  which asks no device more where the one holding the display already
+  takes it. The mode is the one of that size with the nearest refresh -- and
+  of a size and a refresh alike, the one at the selection's place in the
+  kernel's order (`kms_vk_mode_rank()`), since Mesa's refresh counts no
+  interlace and the kernel sorts 1080i60 before 1080p30 -- the plane one that
+  can show the display and shows no other,
   and `vkReleaseDisplayEXT` hands it back before the instance goes. The display
   swapchain flips on vblank under FIFO, so the present is the throttle and
   `invites` is false, as everywhere but on Wayland.
@@ -11096,9 +11178,10 @@ the other two are tried in turn:
   of it into a host-visible buffer, out of `PRESENT_SRC` and back; after the
   present the render thread waits for the frame's fence and hands the pixels to
   `FnlBackendVtbl::present_pixels`, the one seam entry it added. The backend
-  copies them into whichever of two dumb buffers is not on screen and
-  page-flips; the first frame sets the mode, so the console stays until there is
-  a frame to replace it. Under vsync it waits for the flip's event, which makes
+  copies them into a dumb buffer not on screen -- one of two, and a third
+  where a frame is held behind a flip still pending -- and page-flips; the
+  first frame sets the mode, so the console stays until there is a frame to
+  replace it. Under vsync it waits for the flip's event, which makes
   it the throttle a FIFO present is; without it nothing waits and the flip
   is still the vblank's, the newest frame done before each vblank the one
   flipped, as a mailbox replaces one (*Vsync off holds the newest frame*,
@@ -11113,20 +11196,23 @@ the other two are tried in turn:
   readback nor the CPU's copy is made (*The copy path's frames are written
   where they are shown*).
 
-**PQ is the copy path's, and the output is told what it shows.** An HDR ask
-on an output that can show it takes the copy path whatever device would have
-taken the display: the colour statement is the connector's, and a display
-surface hands the frames to the driver, where none of it reaches the kernel. The
-backend answers whether the output can take it — `VkBridge::display_hdr` is
-`kms_display_hdr()`, which `hdr_available()` asks before it lets a surfaceless
-window present PQ, and `surface_kms.c` sets `present_copy` before the display is
-acquired. The answer is yes only where the EDID's CTA-861 extension carries the
-HDR static metadata block with ST 2084 among its EOTFs, and the connector has
-`HDR_OUTPUT_METADATA` (`output_edid_probe()`, the EDID read from the
-connector's `EDID` property blob). The frames then go into images of the
-renderer's own — a headless surface lists the driver's formats, and none of
-them is a 10-bit PQ pair to encode into — and the readback arrives ten bits
-a channel (`FnlPixelFormat::PIXELS_RGB10`).
+**PQ is the copy path's, and the output is told what it shows.** An HDR
+ask on an output that can show it takes the copy path whatever device
+would have taken the display: the colour statement is the connector's,
+and a display surface hands the frames to the driver, where none of it
+reaches the kernel. The backend answers whether the output can take it —
+`VkBridge::display_hdr` is `kms_display_hdr()`, which `hdr_available()`
+asks before it lets a surfaceless window present PQ, and `surface_kms.c`
+sets `present_copy` before the display is acquired. The answer is yes only
+where the EDID's CTA-861 extension carries the HDR static metadata block
+with ST 2084 among its EOTFs, and the connector has `HDR_OUTPUT_METADATA`
+(`output_edid_probe()`, the EDID read from the connector's `EDID` property
+blob). Every block the blob holds is walked, not the count its base block
+gives: an HDMI 2.1 sink says one extension there for older sources and the
+rest in its EEODB, which the kernel reads whole. The frames then go into
+images of the renderer's own — a headless surface lists the driver's
+formats, and none of them is a 10-bit PQ pair to encode into — and the
+readback arrives ten bits a channel (`FnlPixelFormat::PIXELS_RGB10`).
 
 The scanout pair follows the colour the renderer published: `XRGB2101010`
 dumb buffers where it is PQ, `XRGB8888` where it is not, made again when the
@@ -11140,6 +11226,15 @@ BT.2020 RGB, and an `HDR_OUTPUT_METADATA` blob of static metadata type 1 —
 EOTF ST 2084, BT.2020's primaries and D65, the peak its EDID names (else a
 1000-nit master) and a 0.0001 cd/m² minimum; an 8-bit pair takes the
 metadata and the colorspace back (`scan_hdr_apply()`, `scan_hdr_clear()`).
+Those properties go in the mode set's own commit (`KmsSetPart::conn_props`):
+set alone, each is a blocking commit of its own, and a driver may make a mode
+set of a change of colourimetry or of metadata from none to some, so as many as
+three resyncs of the monitor could come before the one the set is. A commit
+refused with them is made once more without, the statement written alone
+first, so a property the driver will not take is not a timing or a squeeze
+refused; the legacy set writes them alone. A window's close takes the statement
+away before the console is put back, not after it on a console already shown
+under BT.2020 and PQ. Not yet run on an HDR panel.
 The peak is published with the window, before any renderer settles, and again
 wherever its mode or output changes (`publish_mode()`), so a
 scene tone-maps to the panel rather than to the 1000-nit default.
@@ -11341,14 +11436,14 @@ program_formatter_reset_dig_resync_fifo` at a mode set, which the
 console's own mode set at boot logs as well.
 
 **Input is evdev, read by the backend.** Every `/dev/input/event*` the user
-may open is classified by what it says it reports: a keyboard has the
-letters, a mouse relative X and Y and a left button, a touchpad absolute
-axes and a finger tool, and anything else absolute with a button is a
-tablet or a touchscreen, mapped onto the output, or onto every window's side by
-side where there are several. A node whose sysfs record names no key, relative
-or absolute axis is not opened (*Opening a window*). A touchpad is read as
-relative motion, a millimetre of finger to eight pixels, unaccelerated; no
-tap, no two-finger scroll. The three laptops' pads all give a resolution
+may open is classified by what it says it reports: a keyboard has the letters,
+a mouse relative X and Y and a left button, a touchpad absolute axes and
+a finger tool, and anything else absolute with a button is a tablet or a
+touchscreen, mapped onto the output, or onto every window's side by side
+where there are several. A node whose sysfs record names no key, relative
+or absolute axis is not opened (*Opening a window*). A touchpad is read
+as relative motion, a millimetre of finger to eight pixels, unaccelerated;
+no tap, no two-finger scroll. The three laptops' pads all give a resolution
 (schenker's 108 x 59 mm, aspire's 103 x 75, the thinkpad's 78 x 40), so a
 stroke the pad's width is 866, 824 and 626 pixels, a little under half of
 each panel. A uinput pad at each one's units a millimetre, dragged under
@@ -11358,16 +11453,51 @@ thinkpad (2026-10-18). Nothing is accelerated: a curve is a policy, and
 libinput's would be a library on the link line. `inotify` on `/dev/input`
 finds a device plugged in later, on `IN_ATTRIB` as well as `IN_CREATE`,
 since a new node is not the user's to open until udev has set its group;
-FreeBSD, with no `inotify`, hears of a node made from devd
-(`system=DEVFS subsystem=CDEV type=CREATE cdev=input/...`) and reads it at
-once and again two seconds on, since devd's own rules may give it its group
-after the notice; a card node made or gone is a GPU's hotplug, as Linux's
-uevent is. A uinput keyboard made on fpbox typed into the window 0.3 s
-later, three times in three, which a scan every two seconds does one time
-in seven; without devd that scan is the rule (`KMS_RESCAN_S`).
-`SYN_DROPPED` throws the rest of the report away and reads the keys held
-and the buttons afresh with `EVIOCGKEY`, the keys as focus arriving does on the
-other backends.
+FreeBSD, with no `inotify`, hears of a node made from devd (`system=DEVFS
+subsystem=CDEV type=CREATE cdev=input/...`) and reads it at once and again
+two seconds on, since devd's own rules may give it its group after the
+notice; a card node made or gone is a GPU's hotplug, as Linux's uevent
+is. A uinput keyboard made on fpbox typed into the window 0.3 s later,
+three times in three, which a scan every two seconds does one time in seven;
+without devd that scan is the rule (`KMS_RESCAN_S`).  `SYN_DROPPED` throws
+the rest of the report away and reads the keys held and the buttons afresh
+with `EVIOCGKEY`, the keys as focus arriving does on the other backends, and
+a pad's or a tablet's axes with `EVIOCGABS`. Each device's buttons are its
+own (`KmsInput::buttons`): a resync or an unplug releases what that device
+held and nothing another still holds, a button two devices hold is one press
+until both let go, and the kernel's repeat of a held button (value 2, on a
+node that is a keyboard too) is no press. A press holds the pointer on its
+window until the last button is up, as a window server's implicit grab does:
+followed onto the next output mid-press, the release went to a window that
+never saw the press and the first kept it for good. A window that loses the
+pointer even so -- its output gone -- has its buttons released, and the one
+that takes it at a close shows the cursor where it last had it. A relative
+report moves the pointer from the window's own point, not from where the
+last report left the desktop's: a window moved to another output, one to
+its left given a narrower mode or closed, or a shorter output's last row,
+would otherwise have the pointer jump. A tablet's tool leaving its reach
+keeps the axes the report before it left (the wacom driver puts both at 0 in
+that report), and a resync routes a tablet's place, before its buttons, only
+with a press to come; the tool back in reach is no move from where it left,
+so a captured view does not turn by the gap. A tablet's buttons, as its touch,
+are held to the report's end, where its place is known: a puck lifted out of
+reach with a button held releases it in the report that puts both axes at
+0. A button a window releases as it loses the pointer is released on every
+device that held it, or another device's release of it on the next window
+would be taken for the first one's. With windows side by side the pointer
+has somewhere to leave to: the window it leaves is sent `FNL_EVENT_LEAVE`,
+which drops its titlebar's hover, and the one it reaches `FNL_EVENT_ENTER`; a
+window alone on the display has no outside and gets neither. Only the window
+with the pointer is sent motion and lights a hover: one moved to another
+output meanwhile keeps its point for when the pointer comes back. The window
+a close hands the keyboard to is one on screen where there is one, and so is
+the one a rescan hands it to when the keyboard's window is left on no output;
+an MCP warp into a window gives it the pointer and the keyboard as a device's
+motion would; and only the keyboard's window drops the held accent as a field
+closes. `IN_Q_OVERFLOW` on the input directory scans it whole, and so does a
+device's removal: a node made again within one wait was announced before the
+old one's descriptor failed, and taken for it. A keyboard whose grab is refused
+is tried again at every scan, since its holder may let it go, and said once.
 
 **The keyboards are grabbed** (`EVIOCGRAB`). The console's tty reads the
 same devices, and a key that reached it as well would be typed into
@@ -11422,7 +11552,9 @@ The modifiers are worked out from the keys held and the role the layout
 gives each key's keysyms, group by group -- Shift, Control, Alt, Super,
 Caps Lock, Num Lock and AltGr -- since nobody reports them, and the two
 locks are toggles the backend keeps and writes to every keyboard's
-lights. A key whose plain level the layout leaves empty keeps its usual
+lights -- read first from the first keyboard with lights of its own, since a
+security key or a barcode reader is a keyboard too and answers with every
+light off. A key whose plain level the layout leaves empty keeps its usual
 code's role, and a group with nothing on a key takes the first group's,
 as typing does; the group key's level is read from the modifiers held
 before it, so the layout's own Alt under `grp:alts_toggle` does not switch
@@ -11702,20 +11834,21 @@ either way. A change of vsync while the window is open is a change of path
 (`VkBridge::path_stale`). The swapchain reads as stale
 (`vk_present_mode_matches()`), and its rebuild has the surface made again
 (`recreate_swapchain()`), the display let go or taken back. Only a copy path
-taken for vsync alone goes back to the display (`copy_for_vsync`): one taken
-because no device takes the display, for a second window or for HDR stays
-where it is. So does one taken for vsync while a second window holds every
-window to the copy path (`copy_held()`): asked anyway, the first vsync on
-in each window of two made its surface again and rebuilt the device under
-both windows, only to find no display to take -- one step of 67 to 83 ms in
-the window switched and 267 ms in the other, on black (2026-12-06), where
-every later switch between vsync off at 360, vsync on and no cap showed one
-refresh at a time. With `copy_held()`, the same 36 switches in each window
-showed no device rebuilt and no step over 33.4 ms, one refresh missed -- 6
-times in the 1.5 s after a switch and 4 in the quiet 1.5 s after that. The
-move drains the backend's last flip before the display is lent the node
-(`present_window_renew()`, as at a move between GPUs). The descriptor Mesa
-is lent shares the open file's event queue, so a completion
+taken for vsync, or for a mode shown squeezed or at a computer's timing, goes
+back to the display (`copy_for_vsync`, `copy_for_fit`), once neither holds and
+no HDR ask would take the copy path again: one taken because no device takes
+the display, for a second window or for HDR stays where it is. So does one
+taken for vsync while a second window holds every window to the copy path
+(`copy_held()`): asked anyway, the first vsync on in each window of two made
+its surface again and rebuilt the device under both windows, only to find no
+display to take -- one step of 67 to 83 ms in the window switched and 267 ms in
+the other, on black (2026-12-06), where every later switch between vsync off
+at 360, vsync on and no cap showed one refresh at a time. With `copy_held()`,
+the same 36 switches in each window showed no device rebuilt and no step over
+33.4 ms, one refresh missed -- 6 times in the 1.5 s after a switch and 4 in the
+quiet 1.5 s after that. The move drains the backend's last flip before the
+display is lent the node (`present_window_renew()`, as at a move between GPUs).
+The descriptor Mesa is lent shares the open file's event queue, so a completion
 still owed would be read by the driver's thread and handed to its handler
 as an image of its own: RADV segfaulted there in `drmHandleEvent` at the
 first move back, until the drain. Each move pays a mode set, amdgpu's 49 ms
@@ -12123,7 +12256,32 @@ estimate is the earliest of the stamps (`scan_next_vblank()`), each carried
 to the newest by whole refreshes and crept forward 50 µs at each -- far more
 than a display's clock and the CPU's part by in a refresh, so that the
 figure follows a display whose clock runs slower -- and a stamp more than
-60 refreshes on starts it afresh.
+60 refreshes on starts it afresh. So does one more than 2 ms later than the
+figure carried to it (`KMS_VB_RESEED_S`, twice the rounding): that figure is
+another lattice's, the timing or the CRTC before a mode set, which the
+earliest-of would keep and the creep take 166 refreshes to make up half a
+refresh of at 60 Hz, each held frame flipped that much early. A legacy set
+publishes its own vblank as the stamp, as an atomic one does.
+
+**A held frame the CRTC is busy for is held again.** A flip at the hold's
+margin can meet a commit still pending on the CRTC -- the copy path's cursor
+commits are nonblocking and pend to the vblank -- and `EBUSY` then; the frame
+is still the newest, and is held for the vblank after rather than dropped for
+the one before it to stay on -- wherever it was flipped from: its margin, a
+frame that came for the vblank it was held for, or a frame shown unheld
+(`hold_again()`). No flip is submitted over one of ours still pending: vsync
+switched on between a frame's buffer and its show waits it out, and a refusal
+would clear the flag that flip's completion is owed to, the next frame then
+copied into the buffer still on screen; a mode set finds it busy the same way.
+A window that begins no frame takes back its `set_coming`, and wakes the sets
+waiting for it, so none waits the gather out for a set that will not come. A
+legacy set waits out the window's own flip too, as the atomic set does. Under a
+cap, the loop's wait looks again at a frame held anew as it was shown, rather
+than sleep past it to the cap's time. An atomic flip refused `EBUSY` is not
+tried again as a legacy one, which is the same commit to an atomic driver. And a
+frame whose show is a mode set, or the first of a new pair, goes past the
+hold: the vblanks it reckons with are the old timing's, and one it drops
+delays the set a refresh, another window's `set_join()` waiting on it.
 
 **A flip's stamp is its vblank's.** Every flip of the copy path waits for
 the vblank, and its completion's stamp is that vblank, which the hold counts
@@ -12177,7 +12335,8 @@ raised anew so the process still dies of it (on black, from VT 8: exit 139 and
 134, the VT in text mode after each; on fpbox from ttyv9, FreeBSD 15.1,
 signals 11, 6 and 4, likewise). So does every other signal whose default
 action ends the process -- SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGPIPE, SIGALRM,
-SIGUSR1, SIGUSR2, SIGTRAP, SIGSYS, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF --
+SIGUSR1, SIGUSR2, SIGTRAP, SIGSYS, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF,
+Linux's SIGIO, SIGPWR and SIGSTKFLT, and SIGEMT where the system has one --
 where that default is still its disposition when the VT goes to graphics mode:
 a handler the program has is its own close's, or returns and the program runs
 on (a seccomp emulation's SIGSYS), and a signal it ignores, nohup's SIGHUP, is
@@ -12196,7 +12355,11 @@ The handler takes the flags of the one before it but `SA_RESETHAND` and
 `SA_NODEFER`, so a stack overflow reaches it on the alternate stack a
 sanitizer or the caller set (`SA_ONSTACK` is XSI's, hidden from glibc's POSIX
 headers, so carried over rather than named), and a one-shot handler before it
-is called with the default already back, as the kernel would call it. A
+is called with the default already back, as the kernel would call it. It takes
+that handler's mask too, since it calls the handler itself, under the signals
+the kernel blocked for its own. The real-time signals end a process by default
+as well and are left out: glibc's `SIGRTMIN` is a call, not a constant a table
+can hold, and nothing sends one to a program that is not waiting for it. A
 handler before it that returns has either handed the signal on -- put another
 disposition in its place, the default most often, for the fault to meet again
 -- or taken it, as a JIT's guard page or a garbage collector's write barrier
@@ -12222,13 +12385,41 @@ on a thread of its own -- the kernel's `ILL_ILLOPN`, as an AVX2 instruction on
 a v2 CPU gives -- ended in exit 132, the VT in text mode. SIGKILL leaves the
 console blank, as it leaves Xorg's and weston's; only a process of its own
 watching the program's could put it back, which is what weston-launch and
-seatd are for a compositor, and a library starts none. On Linux a VT in
+seatd are for a compositor, and a library starts none. A process that ends
+without the close -- `exit()` from a callback, or a `main` that returns without
+`fnl_shutdown()` -- has text mode put back by an `atexit()` handler, registered
+once a process with the VT's first graphics mode, since `atexit()` has no
+removal; it does nothing once the close has forgotten the VT, nor in a forked
+child, and a shared object's handler runs at its `dlclose()`. A tree built with
+ASan or TSan also hands it to `__sanitizer_set_death_callback()`, for a report
+that ends the process by an `_exit()` of its own, with no signal; only there,
+since the runtime keeps one such callback a process and would lose a caller's.
+A handler the caller set over ours is left at the close, and one that chains
+to what it found calls ours; ours is then not put in again over it at the next
+open, or each would call the other without end. Keys typed meanwhile on a
+keyboard not grabbed -- the account not in group `input`, or the moment between
+the mode and the grab -- went to the VT, which nothing read and graphics mode
+hid; text mode comes back with them let go (`tcflush()`), not run by the shell
+the program returns to -- where the program is the VT's foreground: a
+background job's flush of its controlling terminal is answered with `SIGTTOU`,
+which would stop it there in graphics mode with the keyboards grabbed, and its
+shell has read what was typed. A handler before ours that returns from
+`SIGABRT` is no recovery, since `abort()` puts the default back and raises it
+again: the console stays in text mode. A wrap noted at a close is spent once
+the signal is back at a default. On Linux a VT in
 graphics mode under the kernel's automatic switching (`VT_AUTO`) is one the
-kernel will not switch away from (`change_console()`), so while the program
-runs a `chvt` or a display manager started from another session waits for its
-close; its own keys cannot ask, the keyboards being grabbed. Xorg and weston
-take `VT_PROCESS` and give the VT up on request; this backend holds the card
-for the window's life and takes nothing of the kind. Turning off the other
+kernel will not switch away from (`change_console()`): while the program runs,
+a `chvt` or a display manager started from another session is refused -- the
+kernel drops the switch rather than keep it, so `chvt`, waiting for it, waits
+until a switch is asked again after the close; its own keys cannot ask, the
+keyboards being grabbed. A program stopped by job control -- `Ctrl+Z` in the
+ssh terminal that started it, or `SIGSTOP` -- keeps both: the VT stays in
+graphics mode with its last frame, and the keyboards grabbed and dead, until it
+is continued; no handler can put the console back for a stop, which the kernel
+takes without one for `SIGSTOP` and which a `SIGTSTP` handler would have to
+undo at every `SIGCONT`. Xorg and weston take `VT_PROCESS` and give the VT up
+on request; this backend holds the card for the window's life and takes
+nothing of the kind. Turning off the other
 outputs was the rejected alternative: it reaches a program from ssh as well,
 and blacks out a monitor the window was not asked onto. The harness's KMS
 round, whose program is started over ssh, turns the blink off as root for the

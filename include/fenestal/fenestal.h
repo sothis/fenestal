@@ -852,8 +852,9 @@ typedef enum {
 	/* Input again, and appended here for the reason the list is append-only:
 	 * the pointer arriving at the window and leaving it. Where it is: at the
 	 * edge it crossed, which for a drag that leaves is where the button is
-	 * held. A captured pointer has no position to arrive at or leave from,
-	 * and a bare display has no outside to leave -- KMS posts neither. */
+	 * held. A captured pointer has no position to arrive at or leave from.
+	 * KMS posts them as the pointer goes from one window's output to the
+	 * next, and a window alone on the display has no outside to leave. */
 	FNL_EVENT_ENTER = 19, /* ev.presence */
 	FNL_EVENT_LEAVE = 20, /* ev.presence */
 

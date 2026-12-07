@@ -15,6 +15,7 @@
 #include "backend/evdev_input.h" /* the keys' ABI: KEY_CNT, and the types
 								 * kms.c reads reports with */
 #include "backend/keymap.h"
+#include "backend/kms/kms_atomic.h" /* KMS_SET_CONN_PROPS */
 #include "backend/loop.h"
 
 #include <drm/drm_mode.h>
@@ -70,6 +71,7 @@ enum {
 	KMS_PROP_COLORSPACE, /* Colorspace: BT.2020 RGB for a PQ frame */
 	KMS_PROP_MAX_BPC,    /* max bpc: 10 for a 10-bit pair */
 	KMS_PROP_VRR,        /* vrr_capable: a panel that follows the rate */
+	KMS_PROP_LINK,       /* link-status: BAD where a link failed its training */
 	KMS_PROP_COUNT
 };
 
@@ -92,6 +94,10 @@ typedef struct {
 	 * content peak in cd/m², 0 where it names none. */
 	bool         hdr_ok;
 	unsigned     max_lum;
+	/* The EDID's bytes hashed (FNV-1a), 0 where it gave none: which monitor
+	 * this is where its modes no longer say -- a link trained down offers
+	 * fewer from the same EDID (outputs_rescan()). */
+	uint64_t     edid_id;
 	/* What a mode does on this monitor beside being set (output_fit_probe(),
 	 * with the modes), a bit each by mode index: `shape_off`, the modes of
 	 * another shape than the preferred one's, which the monitor stretches
@@ -126,9 +132,12 @@ typedef struct {
 
 /* A CRTC as the open found it -- what it showed, the console as a rule,
  * and at which mode -- set back at close before this file's framebuffers
- * go (crtcs_restore()). */
+ * go (crtcs_restore()). `conns` is every connector the open found on it,
+ * `connector_id` first: a console cloned onto two outputs of one CRTC. */
 typedef struct {
 	uint32_t connector_id, crtc_id, fb_id;
+	uint32_t conns[KMS_MAX_OUTPUTS];
+	int      nconn;
 	bool     mode_valid;
 	struct drm_mode_modeinfo mode;
 } KmsCrtcSaved;
@@ -164,17 +173,44 @@ typedef struct {
 	double   dx, dy;
 	int      ax, ay;
 	bool     ax_new, ay_new;
+	/* A tablet's tool leaving proximity in this report, and the axes the
+	 * report before it left: the kernel's wacom driver puts both axes at 0
+	 * in the report the pen leaves in, which is no place the pen was. */
+	bool     tool_out;
+	int      rep_ax, rep_ay;
 	/* A pad's finger, or a captured tablet's report: where it was at the
 	 * last, in the device's units, while there is one. */
 	bool     touching, have_last;
 	/* A direct device's BTN_TOUCH, held to its report's end so that the
-	 * press goes where the report put the pointer (touch_flush()). */
+	 * press goes where the report put the pointer (touch_flush()), and its
+	 * buttons with it, a bit each by FnlButton: `btn_owed` those changed
+	 * in the report, `btn_down` which of them are down. */
 	bool     touch_owed, touch_value;
 	uint32_t touch_ms;
+	uint8_t  btn_owed, btn_down;
+	uint32_t btn_ms;
 	int      last_x, last_y;
 	/* SYN_DROPPED: everything to the next SYN_REPORT is a partial report. */
 	bool     dropped;
+	/* The buttons this device holds down, a bit each by FnlButton: what a
+	 * press, a release, a resync and the device's removal are counted
+	 * against, so that one device's drop or unplug releases its own
+	 * presses and not another's, and a press already counted -- read by
+	 * the resync and then met again in the same batch, or the kernel's
+	 * repeat of a held button -- is not posted twice. */
+	uint32_t buttons;
+	/* A keyboard with lights of its own (EV_LED), the only kind told the
+	 * locks (leds_write_to()). */
+	bool     lights;
 } KmsInput;
+
+/* A /dev/input node as it was found: its name, device number and change
+ * time, so that one made anew under the same name is another. */
+typedef struct {
+	char     node[16];
+	uint64_t rdev;
+	int64_t  ctime_ns;
+} KmsNodeSeen;
 
 /* The cursor's shapes; see kms.c. KMS_GLYPH_IMAGE is fnl_set_cursor_image()'s
  * picture, a buffer like the others' but made again for each image. */
@@ -233,6 +269,11 @@ struct BackendHostState {
 	FnlAtomicU32 outputs_away;
 	double       away_until[KMS_MAX_OUTPUTS];
 	double       away_at[KMS_MAX_OUTPUTS]; /* when each last left, 0: never */
+	/* Of those, the ones away for answering with other modes while still
+	 * connected, a bit each, the pump's alone: settled only at their time's
+	 * end, and back with their own modes not set again, since nothing went
+	 * dark. */
+	uint32_t     away_changed;
 	int          away_owed;
 	App         *away_owed_app;  /* the window that asked for it */
 	bool         away_said;
@@ -249,25 +290,31 @@ struct BackendHostState {
 	/* The next rescan of outputs and inputs, on now_seconds()'s clock:
 	 * FreeBSD has no netlink uevent and no inotify, so a monitor or a
 	 * keyboard that comes or goes is found by looking again -- every
-	 * KMS_RESCAN_S without devd, and with it once after a node is made.
-	 * 0 for none owed. */
+	 * KMS_RESCAN_S without devd, and with it once after a node is made --
+	 * and so are the outputs on a Linux whose uevent socket could not be
+	 * had (uevent_none()). 0 for none owed. */
 	double       rescan_due;
-	/* The connectors' state as the last full rescan found it, hashed
-	 * without a probe (connectors_sig()): a rescan that finds it the same
-	 * reads no connector afresh, where each read is a probe of the monitor
-	 * -- DDC on the bus -- on the thread that reads input. 0 for none. */
+	/* The connectors' state as it was read before the last full rescan,
+	 * hashed without a probe (connectors_sig()): a look that finds it the
+	 * same reads no connector afresh, where each read is a probe of the
+	 * monitor -- DDC on the bus -- on the thread that reads input. 0 for
+	 * none. `sig_edid` and `sig_link` are the ids of the two properties it
+	 * reads by value, asked once (`sig_props_read`). */
 	uint64_t     conn_sig;
+	uint32_t     sig_edid, sig_link;
+	bool         sig_props_read;
 	/* The /dev/input nodes opened and found to be nothing this backend
 	 * reads, each with its device number and change time, so a rescan does
 	 * not open them again; a node made anew under the same name has another
 	 * change time. One refused for its permissions is not kept: its group
 	 * may yet be set. */
-	struct {
-		char node[16];
-		uint64_t rdev;
-		int64_t ctime_ns;
-	} not_inputs[KMS_MAX_INPUTS];
+	KmsNodeSeen  not_inputs[KMS_MAX_INPUTS];
 	int          not_input_count;
+	/* And the keyboards whose grab was refused, as they were when it was
+	 * said: each is tried again at every scan, since the program holding
+	 * it may let it go, and said once. */
+	KmsNodeSeen  grab_said[KMS_MAX_INPUTS];
+	int          grab_said_count;
 
 	/* The output the host's open ranked first, the one a window opens on
 	 * until a move says otherwise: the host's open runs before any window
@@ -278,8 +325,9 @@ struct BackendHostState {
 	 * the desktop the windows make -- laid left to right, each at its
 	 * output's mode. One seat, one pointer: the window under the pointer is
 	 * the one the keyboard goes to (DESIGN *A second window*), and a window
-	 * whose output is gone is in none of it. The pump's thread owns these;
-	 * NULL focus with no window on screen. */
+	 * whose output is gone is in none of it. The pump's thread owns these.
+	 * `focus` is NULL with no window open, and stays on a window off the
+	 * desktop where no other is on it (focus_on_screen()). */
 	App    *focus;
 	double  gx, gy;
 
@@ -292,6 +340,11 @@ struct BackendHostState {
 	 * caches a plane per connector) and has faulted anv. A window that finds
 	 * it taken draws by the copy path instead (surface_kms.c). */
 	FnlAtomicPtr display_owner;
+	/* Whether display_owner's driver holds a duplicate of card_fd rather
+	 * than a lease (display_lend() in surface_kms.c): one open file, one
+	 * event queue, which the driver's thread reads. Another window's copy
+	 * path neither flips nor sets a mode while it does (kms_scan_begin()). */
+	FnlAtomicBool display_lent;
 
 	/* A second window exists, so the direct-scanout display cannot be shared:
 	 * every window draws by the copy path and the backend flips its frames
@@ -336,6 +389,10 @@ struct BackendHostState {
 	 * until a commit has taken it. Under crtc_lock. */
 	struct KmsSetJoin *set_joins[KMS_SET_JOIN_MAX];
 	int                set_join_n;
+	/* set_join_n as it was last written, for a look without the lock: a
+	 * frame given up wakes the gatherers only where there are some
+	 * (kms_scan_begin()). */
+	FnlAtomicU32       set_joining;
 	/* The card's CRTCs as GETRESOURCES lists them, read once as the card is
 	 * taken: a card's CRTCs are fixed for its life, where its connectors
 	 * are not. Written before any window opens and read only after. */
@@ -365,6 +422,11 @@ struct BackendHostState {
 	KeyCompose   compose;
 	uint8_t      down[KEY_CNT / 8]; /* a bit a key, by evdev code */
 	bool         caps_on, num_on, leds_known;
+	/* The locks as the console had them, read with leds_known: its keyboard
+	 * handler saw none of the toggles here, the keys being grabbed, and is
+	 * what types once the program ends, so its lights are put back at the
+	 * close. */
+	bool         console_caps, console_num;
 	/* The modifier role of each key (kms.c's ROLE_*), by evdev code, in each
 	 * group: the layout's keysyms say which key is Shift, Caps Lock, AltGr
 	 * and so on, group by group ("us,de" puts ISO_Level3_Shift in the
@@ -443,6 +505,11 @@ struct BackendState {
 	int          surf_unshown;      /* surfaces running for it, none shown */
 	/* [render] The CRTC leased with the output last (kms_lease_make()). */
 	uint32_t     lease_crtc;
+	/* [render] The primary plane's source the copy path's last set gave it,
+	 * 0 before one: a squeezed set leaves a source smaller than the mode,
+	 * which a display handed back would flip its full frames into
+	 * (kms_lease_shows()). */
+	int          set_src_w, set_src_h;
 
 	/* The pointer, in pixels of the output. */
 	double       ptr_x, ptr_y;
@@ -495,13 +562,16 @@ struct BackendState {
 	 * re-reads it, and cursor_recheck() zeroes it to force the re-read. */
 	uint32_t     cursor_lit_for;
 	/* Whether the cursor is the legacy ioctl's: set once an atomic cursor
-	 * commit was refused again and again, and it stays there for the window's
-	 * life. */
+	 * commit was refused again and again, and it stays there while the
+	 * cursor is on that CRTC. */
 	bool         cursor_legacy;
 	/* Commits refused one after another with nothing taken: a refusal at a
 	 * move is a CRTC the render thread had switched off a moment before, and
 	 * one is no reason to give the plane up for good. */
 	int          cursor_refused;
+	/* The CRTC cursor_legacy, cursor_refused and cursor_move_refused were
+	 * found on, 0 before one: another starts them afresh. */
+	uint32_t     cursor_refused_for;
 	/* The one line naming the atomic cursor plane, said at the first shape. */
 	bool         cursor_atomic_said;
 	/* The cursor's moves, sent by a thread of their own (kms.c's
@@ -522,6 +592,9 @@ struct BackendState {
 	FnlMutex     mv_lock;
 	FnlCond      mv_work, mv_idle;
 	bool         mv_inited, mv_started, mv_has, mv_busy, mv_quit;
+	/* The thread could not be started: the moves are sent inline for the
+	 * window's life, not a thread asked for at every motion report. */
+	bool         mv_unstartable;
 	bool         mv_legacy, mv_asleep;
 	double       mv_sent_at;
 	bool         cursor_move_refused;
@@ -582,6 +655,15 @@ struct BackendState {
 	 * the statement's property ids are the slot's cache. */
 	int          hdr_out;
 	bool         hdr_set;
+	/* The statement's properties owed to the next atomic set of connector
+	 * `hdr_conn` (scan_hdr_apply(), scan_hdr_clear()), which carries them
+	 * in its commit (KmsSetPart::conn_props): set alone, each is a commit
+	 * of its own and a mode set where the driver makes one of them. Written
+	 * alone where the set is legacy (hdr_flush()). */
+	uint32_t     hdr_conn;
+	uint32_t     hdr_props[KMS_SET_CONN_PROPS];
+	uint64_t     hdr_vals[KMS_SET_CONN_PROPS];
+	int          hdr_n;
 	/* The pending flip: whether one is in flight, the frame it carries, when
 	 * it was submitted (a wait without vsync gives a completion that never
 	 * comes up once it is older than a vsync wait), and the token the flip
@@ -605,12 +687,12 @@ struct BackendState {
 	 * links it, kms_window_close() unlinks it before the state is freed). */
 	struct BackendState *flip_next;
 	App                 *flip_app;
-	/* A pipe, non-blocking, polled beside the card in flip_wait() and
+	/* A socket pair, non-blocking, polled beside the card in flip_wait() and
 	 * written by flip_complete() when another window's thread routes this
 	 * window's completion: that thread read the event off the card, so the
 	 * card no longer wakes this one, which slept to its deadline -- 100 ms
 	 * gaps, and half rates at vsync, with two windows on one card. -1 where
-	 * the pipe could not be made, and the card alone is polled. */
+	 * the pair could not be made, and the card alone is polled. */
 	int                  flip_wake[2];
 	/* The CRTC the pending flip or set is on: one commit can set two CRTCs
 	 * under one token (set_join()), and each CRTC's completion is its own
@@ -619,8 +701,12 @@ struct BackendState {
 	/* [any] A mode set is owed and this window's thread is on its way to it
 	 * (kms_scan_begin()), so another window's set may wait for it and go in
 	 * the same commit (set_join()); cleared once its set is made or
-	 * refused. */
+	 * refused. `set_coming_ms` is when it was said, on the frame clock in
+	 * milliseconds (wrapping): a frame begun and never shown -- a failed
+	 * present, a lost device, a window stopped -- says it for no set, and one
+	 * said too long ago is not waited for (set_others_coming()). */
 	FnlAtomicBool        set_coming;
+	FnlAtomicU32         set_coming_ms;
 	/* What set_join() waits on, under the host's crtc_lock: one waiter, this
 	 * window's render thread, as FnlCond takes on every system. */
 	FnlCond              set_wake;
@@ -818,6 +904,11 @@ int  kms_lease_make(App *a, int out);
 /* [render] Whether selection `sel`'s output is still driven by the CRTC
  * leased with it last, at that selection's own timing. */
 bool kms_lease_shows(App *a, int sel);
+/* [render] Where selection `sel`'s mode stands among those a Vulkan display
+ * lists alike -- its size, and the refresh `*vk_mhz` Vulkan gives it, which
+ * counts no interlace -- in the kernel's order, which the display keeps;
+ * -1 where the connector does not list it. */
+int  kms_vk_mode_rank(const App *a, int sel, unsigned int *vk_mhz);
 /* [render] The display driver's frame left on the output for the copy
  * path's first frame to replace by a quiet set (BackendState::set_quiet),
  * and whether that set is still owed. */
@@ -826,9 +917,10 @@ bool kms_scan_quiet_owed(const App *a);
 
 /* Whether the output the copy path will scan out can take HDR, and the light
  * it says it has: the EDID's HDR static metadata block and the connector's
- * HDR_OUTPUT_METADATA property, read afresh with the output list. `max_lum`
- * is cd/m², 0 where the EDID names none. */
-bool kms_display_hdr(App *a, unsigned *max_lum);
+ * HDR_OUTPUT_METADATA property, read once with the output's slot (a
+ * monitor's EDID changed is another slot). `max_lum` is cd/m², 0 where the
+ * EDID names none. */
+bool kms_display_hdr(const App *a, unsigned *max_lum);
 
 /* The copy path's frame written by the device into the scanout buffer it is
  * shown from, in place of a readback the CPU copies there

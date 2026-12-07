@@ -36,13 +36,14 @@
  * and reads of the backend's state only the card, which open() set.
  */
 
-/* For pipe2(), which glibc declares only under it: a pipe made and then
- * marked close-on-exec is inherited by a child another thread forks in
- * between, and a helper whose output a stranger also holds open never
- * gives this one end of file. The file is Linux's already (sysfs, the
+/* For pipe2() and secure_getenv(), which glibc declares only under it (the
+ * second's reason is at env_or()): a pipe made and then marked
+ * close-on-exec is inherited by a child another thread forks in between,
+ * and a helper whose output a stranger also holds open never gives this
+ * one end of file. The file is Linux's already (sysfs, the
  * kernel's modules), so the wider feature set costs it nothing; it has
  * to be asked for ahead of app.h, whose own pin is the narrower one every
- * other file builds under. It also declares environ, in unistd.h. */
+ * other file builds under. */
 #define _GNU_SOURCE
 
 #include "core/app.h"
@@ -54,7 +55,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <spawn.h>
+#include <sys/auxv.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/utsname.h>
@@ -77,9 +80,12 @@
 static const char *const DRIVERS[] = { "nouveau", "nvidia" };
 #define DRIVER_COUNT (sizeof DRIVERS / sizeof DRIVERS[0])
 
+/* secure_getenv(): the names say what runs as root, and a program given
+ * privileges by its file -- setuid, or a capability -- would otherwise run
+ * the helper its caller's environment names. */
 static const char *env_or(const char *name, const char *fallback)
 {
-	const char *p = getenv(name);
+	const char *p = secure_getenv(name);
 	return p && p[0] ? p : fallback;
 }
 
@@ -216,15 +222,32 @@ static int via_socket(const char *driver, const char *pci, char *why,
 	return l.status;
 }
 
+/* via_helper()'s answer where the helper was killed by a signal: not "did
+ * not run", which points at the sudoers rule, when it ran and may have left
+ * the GPU between its unload and its load. */
+#define HELPER_KILLED (-3)
+
+/* What the helper runs it finds by PATH (execvp()), as root, so it is
+ * given this and nothing else, not the caller's: a program made root by
+ * its file, setuid, would otherwise let its caller name what runs, and so
+ * would a sudoers rule for the helper alone where the rules set no
+ * secure_path -- sudo then keeps the PATH it is given. The helper sets the
+ * same itself as root. sudo -n wants nothing else of the environment. */
+static char root_path[] =
+	"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 /* The helper run with `driver` and `pci`, through sudo where `sudo`, its
- * stdout and stderr logged; its exit status, or -1 where it did not
- * start. Waited for to its end (HELPER_MS). */
+ * stdout and stderr logged; its exit status, -1 where it did not start, or
+ * HELPER_KILLED. Waited for to its end (HELPER_MS). */
 static int via_helper(const char *driver, const char *pci, bool sudo)
 {
 	const char *argv[6];
 	int n = 0;
 	if (sudo) {
-		argv[n++] = "sudo";
+		/* By its own path where the process has privileges of its file
+		 * (AT_SECURE, as secure_getenv() reads it): the caller's PATH
+		 * would name the sudo run with them. */
+		argv[n++] = getauxval(AT_SECURE) ? "/usr/bin/sudo" : "sudo";
 		argv[n++] = "-n";
 	}
 	argv[n++] = helper_path();
@@ -249,13 +272,29 @@ static int via_helper(const char *driver, const char *pci, bool sudo)
 	 * helper from the terminal, which nothing here asks of it. */
 	posix_spawnattr_t at;
 	posix_spawnattr_init(&at);
-	posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+	/* And the signals as a new program's: posix_spawn() resets only those
+	 * this process handles, so an ignored SIGCHLD -- a caller's way out of
+	 * zombies -- would reach the helper and have every module tool it waits
+	 * for read as failed, and a mask set here would reach it too. */
+	sigset_t dflt, none;
+	sigemptyset(&dflt);
+	sigemptyset(&none);
+	static const int DEFAULTED[] = { SIGCHLD, SIGPIPE, SIGHUP, SIGINT, SIGTERM,
+									 SIGQUIT };
+	for (size_t i = 0; i < sizeof DEFAULTED / sizeof *DEFAULTED; i++)
+		sigaddset(&dflt, DEFAULTED[i]);
+	posix_spawnattr_setflags(&at, (short)(POSIX_SPAWN_SETPGROUP |
+										  POSIX_SPAWN_SETSIGDEF |
+										  POSIX_SPAWN_SETSIGMASK));
 	posix_spawnattr_setpgroup(&at, 0);
+	posix_spawnattr_setsigdefault(&at, &dflt);
+	posix_spawnattr_setsigmask(&at, &none);
 	pid_t pid;
 	/* posix_spawn's argv is char *const[] for a historical reason; the
 	 * strings are not written. */
+	char *const root_env[] = { root_path, NULL };
 	const int rc = posix_spawnp(&pid, argv[0], &fa, &at,
-								(char *const *)(void *)argv, environ);
+								(char *const *)(void *)argv, root_env);
 	posix_spawnattr_destroy(&at);
 	posix_spawn_file_actions_destroy(&fa);
 	close(fds[1]);
@@ -276,7 +315,7 @@ static int via_helper(const char *driver, const char *pci, bool sudo)
 	 * is then judged by what is bound after (app_gpu_driver_make()). */
 	if (w != pid)
 		return 0;
-	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : HELPER_KILLED;
 }
 
 /* The first line of a small sysfs file into `out`, its newline cut. */
@@ -449,17 +488,24 @@ bool gpu_driver_bind(const App *a, const GpuDriver *g, const char *driver)
 	char why[256];
 	const bool root = geteuid() == 0;
 	int rc          = via_socket(driver, g->pci, why, sizeof why);
+	bool by_sudo    = false;
 	if (rc == NO_SOCKET) {
+		by_sudo = !root;
 		fnl_log(FNL_LOG_INFO,
 				"GPU driver: %s, so %s; a move cut off there "
 				"leaves the GPU with no driver",
 				why, root ? "by the helper itself" : "through sudo");
 		rc = via_helper(driver, g->pci, !root);
+		if (rc == HELPER_KILLED) {
+			fnl_log(FNL_LOG_WARN,
+					"GPU driver: %s was killed before it answered; %s may "
+					"be on no driver",
+					helper_path(), g->pci);
+			return false;
+		}
 		if (rc < 0) {
 			fnl_log(FNL_LOG_WARN, "GPU driver: %s did not run%s", helper_path(),
-					root ? ""
-						 : " through sudo -n, which "
-						   "wants the rule round --setup writes");
+					root ? "" : ": no sudo to run it");
 			return false;
 		}
 	}
@@ -479,8 +525,13 @@ bool gpu_driver_bind(const App *a, const GpuDriver *g, const char *driver)
 	else
 		fnl_log(FNL_LOG_WARN,
 				"GPU driver: the move to %s failed "
-				"(status %d)",
-				driver, rc);
+				"(status %d)%s",
+				driver, rc,
+				/* sudo -n refusing, for want of a rule, exits 1 as well,
+				 * its own words logged above. */
+				by_sudo && rc == 1 ? "; sudo -n exits so too where the "
+									 "rule round --setup writes is missing"
+								   : "");
 	return false;
 }
 

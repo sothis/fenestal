@@ -524,8 +524,8 @@ static bool exists(const char *path)
  * a DRM node after the bind returns and gives it its group after that, and
  * a node that is not yet the group's is not the user's to open (DESIGN
  * *KMS: no window server*). A render node at least, which both drivers make
- * in the bind. Five seconds for the bind and the nodes; one more for the
- * group, past which it goes on -- a system whose rules give none would
+ * in the bind. Five seconds for the bind, five more for the nodes, and one
+ * for the group, past which it goes on -- a system whose rules give none would
  * otherwise wait it out at every move. Not udevadm settle, which waits for
  * every event queued on the machine.
  */
@@ -625,21 +625,40 @@ static int list(void)
 }
 
 /* The lock, which every caller takes in turn: a move, a preload, a
- * rescue. */
-static void lock(int seconds)
+ * rescue. NULL where it is held, or the reason it is not. */
+static const char *lock_take(int seconds)
 {
+	static char why[160];
 	const mode_t m = umask(077);
 	lock_fd = open(LOCK, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 	umask(m);
-	if (lock_fd < 0)
-		fail("cannot open %s", LOCK);
+	if (lock_fd < 0) {
+		snprintf(why, sizeof why, "cannot open %s", LOCK);
+		return why;
+	}
 	for (int i = 0; flock(lock_fd, LOCK_EX | LOCK_NB) != 0; i++) {
 		if (errno != EWOULDBLOCK && errno != EINTR)
-			fail("cannot lock %s: %s", LOCK, strerror(errno));
-		if (i >= seconds * 10)
-			fail("another move held %s for %d s", LOCK, seconds);
-		nap_ms(100);
+			snprintf(why, sizeof why, "cannot lock %s: %s", LOCK,
+					 strerror(errno));
+		else if (i >= seconds * 10)
+			snprintf(why, sizeof why, "another move held %s for %d s", LOCK,
+					 seconds);
+		else {
+			nap_ms(100);
+			continue;
+		}
+		close(lock_fd);
+		lock_fd = -1;
+		return why;
 	}
+	return NULL;
+}
+
+static void lock(int seconds)
+{
+	const char *why = lock_take(seconds);
+	if (why)
+		fail("%s", why);
 }
 
 static void unlock(void)
@@ -777,7 +796,11 @@ static int move(const char *want, const char *addr)
  */
 static void preload(void)
 {
-	lock(30);
+	/* Not taken, it is skipped, quietly: the move it follows was answered,
+	 * and a failure here would fail the service under it, whose OnFailure
+	 * is the rescue. */
+	if (lock_take(30))
+		return;
 	char      all[MAX_GPUS][32];
 	const int n = gpus(all);
 	if (n != 1)
@@ -905,11 +928,12 @@ static int serve(void)
 		dup2(1, 2);
 		exit(move(w[0], w[1][0] ? w[1] : NULL));
 	}
-	int st;
+	int st = 0;
 	if (pid > 0) {
-		while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+		pid_t got;
+		while ((got = waitpid(pid, &st, 0)) < 0 && errno == EINTR) {
 		}
-		r = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+		r = got == pid && WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 	}
 	printf("status: %d\n", r);
 	fflush(stdout);
@@ -922,6 +946,20 @@ static int serve(void)
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	/* What the caller left set is not what this runs by: an ignored SIGCHLD
+	 * would have every waitpid() below answer ECHILD and every module tool
+	 * read as failed, and as root by a rule that allows this program alone,
+	 * the tools are found on a PATH of the system's, not on the caller's --
+	 * sudo keeps the caller's where its rules set no secure_path. */
+	signal(SIGCHLD, SIG_DFL);
+	sigset_t none;
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, NULL);
+	if (geteuid() == 0)
+		setenv("PATH",
+			   "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:"
+			   "/sbin:/bin",
+			   1);
 	const char *verb = argc > 1 ? argv[1] : "";
 	if (!strcmp(verb, "list"))
 		return list();

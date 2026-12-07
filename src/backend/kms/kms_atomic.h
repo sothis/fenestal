@@ -96,11 +96,21 @@ bool kms_atomic_set_src(struct KmsAtomic *at, uint32_t connector,
 						uint32_t crtc, const struct drm_mode_modeinfo *mode,
 						uint32_t fb, int src_w, int src_h, unsigned how,
 						uint64_t stamp);
-/* One CRTC's part of a mode set, as kms_atomic_set_src() takes it. */
+/* The most connector properties a part carries beside CRTC_ID and the
+ * link's state: the colour statement's three (max bpc, Colorspace,
+ * HDR_OUTPUT_METADATA). */
+#define KMS_SET_CONN_PROPS 3
+/* One CRTC's part of a mode set, as kms_atomic_set_src() takes it, and
+ * connector properties set in the same commit (`conn_n` of them, by id):
+ * set alone, each is a commit of its own, and a mode set where the driver
+ * makes one of a change of colourimetry or metadata. */
 typedef struct {
 	uint32_t connector, crtc, fb;
 	const struct drm_mode_modeinfo *mode;
 	int src_w, src_h;
+	uint32_t conn_props[KMS_SET_CONN_PROPS];
+	uint64_t conn_vals[KMS_SET_CONN_PROPS];
+	int      conn_n;
 } KmsSetPart;
 /* The most parts one commit takes: the windows a card's CRTCs could hold
  * at once, as this backend opens them. */

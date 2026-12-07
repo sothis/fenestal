@@ -88,9 +88,10 @@ static inline void loop_wake_destroy(LoopWake *w)
  *
  * There is no NETLINK_KOBJECT_UEVENT here; the model is devd(8) and
  * devctl(4), and the latter is privileged. A GPU that comes or goes is
- * therefore not heard, which is the same as a Linux kernel without the
- * group: the fd stays -1 and the list is the one the open found (the KMS
- * backend rescans its outputs on a deadline of its own). */
+ * therefore not heard here, which is the same as a Linux kernel without
+ * the group: the fd stays -1 and the list is the one the open found. The
+ * KMS backend hears devd itself -- a card node made or removed, a hotplug
+ * -- and looks again on a deadline where devd does not answer. */
 static inline FnlResult loop_uevent_open(int *fd, Loop *l)
 {
 	(void)l;

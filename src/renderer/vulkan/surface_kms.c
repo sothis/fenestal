@@ -110,6 +110,21 @@ static VkPhysicalDevice wanted_device(App *a, const VkPhysicalDevice *devs,
 	return VK_NULL_HANDLE;
 }
 
+/* The window as the display's owner, or no longer it, and with it whether
+ * the driver was lent the backend's descriptor (BackendHostState::
+ * display_lent). */
+static void display_owned(App *a, bool own)
+{
+	struct BackendHostState *hs = a->backend_state->host;
+	if (own) {
+		fnl_atomic_store_bool(&hs->display_lent, !VK(a)->display_leased);
+		fnl_atomic_store_ptr(&hs->display_owner, a);
+	} else if (fnl_atomic_load_ptr(&hs->display_owner) == a) {
+		fnl_atomic_store_ptr(&hs->display_owner, NULL);
+		fnl_atomic_store_bool(&hs->display_lent, false);
+	}
+}
+
 /* `d`, output `out`'s display, acquired by `phys`'s driver on a lease of the
  * output (kms_lease_make()), or where none is made or the driver will not
  * take one, on a duplicate of the backend's descriptor: one open file, so
@@ -263,7 +278,7 @@ static bool acquire_display(App *a, char *why, size_t size)
 			VK(a)->parked_display = VK_NULL_HANDLE;
 			VK(a)->parked_phys    = VK_NULL_HANDLE;
 			p->disp_out           = KMS_SEL_OUT(sel);
-			fnl_atomic_store_ptr(&p->host->display_owner, a);
+			display_owned(a, true);
 			return true;
 		}
 		parked_let_go(a);
@@ -323,7 +338,7 @@ static bool acquire_display(App *a, char *why, size_t size)
 			VK(a)->surface_phys = devs[i];
 			VK(a)->vk_display = d;
 			p->disp_out = KMS_SEL_OUT(sel);
-			fnl_atomic_store_ptr(&p->host->display_owner, a);
+			display_owned(a, true);
 			free(devs);
 			return true;
 		}
@@ -368,8 +383,7 @@ static bool take_display(App *a, struct BackendState *p, int out)
 			release(VK(a)->surface_phys, VK(a)->vk_display);
 			VK(a)->vk_display = VK_NULL_HANDLE;
 			p->disp_out = -1;
-			if (fnl_atomic_load_ptr(&p->host->display_owner) == a)
-				fnl_atomic_store_ptr(&p->host->display_owner, NULL);
+			display_owned(a, false);
 		}
 		VkDisplayKHR d = VK_NULL_HANDLE;
 		VkResult r = get_display(VK(a)->surface_phys, p->host->card_fd,
@@ -379,7 +393,7 @@ static bool take_display(App *a, struct BackendState *p, int out)
 			if (r == VK_SUCCESS) {
 				VK(a)->vk_display = d;
 				p->disp_out = to;
-				fnl_atomic_store_ptr(&p->host->display_owner, a);
+				display_owned(a, true);
 				return to == out;
 			}
 		}
@@ -412,6 +426,14 @@ static FnlResult create_headless(App *a)
 	return FNL_OK;
 }
 
+/* An HDR ask on an output that can take it, which only the copy path
+ * states (create_surface()). */
+static bool hdr_wants_copy(const App *a)
+{
+	return app_color_is_hdr(a->want_color) && VK(a)->bridge->display_hdr &&
+		   VK(a)->bridge->display_hdr(a, NULL);
+}
+
 /* The copy path's way: a headless surface where the device that will draw
  * presents to one -- the device asked for, or with none asked any device,
  * which pick_device() then chooses among -- and otherwise no surface at all
@@ -427,8 +449,7 @@ static FnlResult copy_surface(App *a)
 	/* An HDR ask takes the renderer's own images: a headless surface's
 	 * format list is the driver's, and none of them is a 10-bit PQ pair to
 	 * encode into. The readback is four bytes a pixel either way. */
-	if (app_color_is_hdr(a->want_color) && VK(a)->bridge->display_hdr &&
-		VK(a)->bridge->display_hdr(a, NULL)) {
+	if (hdr_wants_copy(a)) {
 		fnl_log(FNL_LOG_INFO, "KMS: the scanout is 10-bit PQ; drawing into "
 				"images of the device's own");
 		VK(a)->surfaceless = true;
@@ -506,9 +527,11 @@ static FnlResult trial_fail(App *a, int which, FnlResult code, const char *why)
 }
 
 /* The mode a selection names, as Vulkan lists it on the display held: the
- * same size, and of those the refresh nearest. The backend publishes that
- * size, and a surface of another would be a window that is not the size it
- * says. */
+ * same size, and of those the refresh nearest. The same size and the same
+ * refresh -- 1080p30 and 1080i60, which Vulkan names alike -- are told apart
+ * by their place in the kernel's order (kms_vk_mode_rank()). The backend
+ * publishes that size, and a surface of another would be a window that is
+ * not the size it says. */
 static FnlResult pick_mode(App *a, const DisplayFns *d, int which,
 						   VkDisplayModeKHR *out)
 {
@@ -529,11 +552,16 @@ static FnlResult pick_mode(App *a, const DisplayFns *d, int which,
 								modes));
 	int best = -1;
 	unsigned int best_off = 0;
+	unsigned int vk_mhz = 0;
+	const int rank      = kms_vk_mode_rank(a, which, &vk_mhz);
+	int exact = -1, alike = 0;
 	for (uint32_t i = 0; rc == FNL_OK && i < n; i++) {
 		const VkDisplayModeParametersKHR *m = &modes[i].parameters;
 		if ((int)m->visibleRegion.width != want_w ||
 			(int)m->visibleRegion.height != want_h)
 			continue;
+		if (rank >= 0 && m->refreshRate == vk_mhz && alike++ == rank)
+			exact = (int)i;
 		const unsigned int off = m->refreshRate > want_mhz
 									 ? m->refreshRate - want_mhz
 									 : want_mhz - m->refreshRate;
@@ -542,6 +570,8 @@ static FnlResult pick_mode(App *a, const DisplayFns *d, int which,
 			best_off = off;
 		}
 	}
+	if (exact >= 0)
+		best = exact;
 	if (rc == FNL_OK && best < 0) {
 		snprintf(why, sizeof why, "Vulkan lists no %dx%d mode for %s", want_w,
 				 want_h, kms_name(p, which));
@@ -592,10 +622,35 @@ static FnlResult pick_plane(App *a, const DisplayFns *d, int which,
 		snprintf(why, sizeof why, "no display plane can show %s",
 				 app_backend_host(a)->outputs[a->backend_state->disp_out].name);
 		rc = trial_fail(a, which, FNL_ERR_NO_DISPLAY, why);
-		VK(a)->surface_tried =
-			which != (int)fnl_atomic_load_u32(&a->backend_state->sel_good);
 	}
 	return rc;
+}
+
+/* A trial selection the display could not be made for past its mode -- no
+ * plane for the display (`whole`, the output's), or the plane's answer or
+ * the surface refused: marked as pick_mode()'s refusal is, so that the
+ * rebuild this failure asks for makes the next selection and not this one
+ * again. Nothing else would: surf_sel names a selection only once its
+ * surface is made, so a second failure is no `again` (create_surface()). The
+ * last that showed is no trial, and its failure is an error as any other. */
+static FnlResult trial_refused(App *a, int show, bool whole, FnlResult rc)
+{
+	const struct BackendState *p = a->backend_state;
+	if (rc < 0 && show != (int)fnl_atomic_load_u32(&p->sel_good)) {
+		kms_sel_refused(a, show, whole);
+		VK(a)->surface_tried = true;
+	}
+	return rc;
+}
+
+/* The display surface made last is none now: its selection, and the frames
+ * presented since it was made, would read as a selection that showed at
+ * the next display surface (create_surface()) -- one from before a copy
+ * path, on an output the window may have left meanwhile. */
+static void surf_forget(struct BackendState *p)
+{
+	p->surf_sel     = -1;
+	p->surf_unshown = 0;
 }
 
 /* A move to another GPU (fnl_request_gpu()) decides the way onto the output
@@ -617,9 +672,9 @@ static void let_display_go(App *a)
 			release(VK(a)->surface_phys, VK(a)->vk_display);
 		VK(a)->vk_display = VK_NULL_HANDLE;
 		p->disp_out = -1;
-		if (fnl_atomic_load_ptr(&p->host->display_owner) == a)
-			fnl_atomic_store_ptr(&p->host->display_owner, NULL);
+		display_owned(a, false);
 	}
+	surf_forget(p);
 	VK(a)->surface_phys   = VK_NULL_HANDLE;
 	VK(a)->present_copy   = false;
 	VK(a)->copy_for_vsync = false;
@@ -641,6 +696,7 @@ static bool display_keep(App *a)
 	VK(a)->kept_phys    = VK(a)->surface_phys;
 	VK(a)->kept_leased  = VK(a)->display_leased;
 	VK(a)->kept_sel     = a->backend_state->surf_sel;
+	surf_forget(a->backend_state);
 	VK(a)->vk_display   = VK_NULL_HANDLE;
 	VK(a)->surface_phys = VK_NULL_HANDLE;
 	VK(a)->swapchain_refusal_lost = false;
@@ -690,8 +746,7 @@ static void display_let_go(App *a)
 	/* Unless the window took a display again since, which it would own. */
 	if (VK(a)->vk_display == VK_NULL_HANDLE) {
 		p->disp_out = -1;
-		if (fnl_atomic_load_ptr(&p->host->display_owner) == a)
-			fnl_atomic_store_ptr(&p->host->display_owner, NULL);
+		display_owned(a, false);
 	}
 }
 
@@ -743,19 +798,6 @@ static FnlResult create_surface(App *a)
 				kms_name(a->backend_state, kms_sel_to_show(a->backend_state)));
 		VK(a)->present_copy = true;
 	}
-	/* HDR's colour statement is the connector's, which only the backend's
-	 * own scanout can make: a display surface hands the frames to the
-	 * driver and none of it reaches the kernel. So an HDR ask takes the
-	 * copy path, as drawing across a move does, and the bridge says
-	 * whether the output can take it at all. */
-	if (!VK(a)->present_copy && app_color_is_hdr(a->want_color) &&
-		VK(a)->bridge->display_hdr && VK(a)->bridge->display_hdr(a, NULL)) {
-		fnl_log(FNL_LOG_INFO, "KMS: HDR's metadata is the connector's, so "
-				"the frames go by the copy path onto %s",
-				kms_name(a->backend_state,
-						 kms_sel_to_show(a->backend_state)));
-		VK(a)->present_copy = true;
-	}
 	/* Read once: the caller may change it while this runs. */
 	const bool vsync = fnl_atomic_load_bool(&a->vsync);
 	const bool fit   = fit_wants_copy(a);
@@ -774,6 +816,23 @@ static FnlResult create_surface(App *a)
 		VK(a)->copy_for_vsync = false;
 		VK(a)->copy_for_fit   = false;
 		VK(a)->present_copy   = false;
+	}
+	/* HDR's colour statement is the connector's, which only the backend's
+	 * own scanout can make: a display surface hands the frames to the
+	 * driver and none of it reaches the kernel. So an HDR ask takes the
+	 * copy path, as drawing across a move does, and the bridge says
+	 * whether the output can take it at all. After the way back from a
+	 * copy path taken for vsync or the mode, which HDR's then keeps; and a
+	 * display held is let go, as for those, or the driver would keep the
+	 * output it left and read the descriptor the copy path flips on. */
+	if (!VK(a)->present_copy && hdr_wants_copy(a)) {
+		if (VK(a)->vk_display != VK_NULL_HANDLE)
+			let_display_go(a);
+		fnl_log(FNL_LOG_INFO, "KMS: HDR's metadata is the connector's, so "
+				"the frames go by the copy path onto %s",
+				kms_name(a->backend_state,
+						 kms_sel_to_show(a->backend_state)));
+		VK(a)->present_copy = true;
 	}
 	/* A mode shown squeezed or at a computer's timing: only the backend's
 	 * own scanout asks the kernel for either -- a display surface sets the
@@ -799,14 +858,26 @@ static FnlResult create_surface(App *a)
 	 * vblank (DESIGN *Vsync off holds the newest frame*). A display held -- a
 	 * move from the display path -- is let go with the descriptor it was
 	 * lent, and none is asked for where none is: whether a device would
-	 * take it, the frames are copied either way. */
-	if (!VK(a)->present_copy && !vsync) {
+	 * take it, the frames are copied either way. And vsync back on while a
+	 * switch to the copy path is built: the display that switch set aside
+	 * (display_keep()) still holds the output, so no other is to be had,
+	 * and the build is one for vsync, which the next path_stale() turns back
+	 * by the display parked at the switch's end. */
+	const bool kept = VK(a)->kept_display != VK_NULL_HANDLE;
+	if (!VK(a)->present_copy && (!vsync || kept)) {
 		if (VK(a)->vk_display != VK_NULL_HANDLE)
 			let_display_go(a);
-		fnl_log(FNL_LOG_INFO, "KMS: vsync is off, so the frames go by the "
-				"copy path onto %s, the newest flipped at each vblank",
-				kms_name(a->backend_state,
-						 kms_sel_to_show(a->backend_state)));
+		if (vsync)
+			fnl_log(FNL_LOG_INFO, "KMS: vsync is on again before the copy "
+					"path is built, which goes onto %s and turns back",
+					kms_name(a->backend_state,
+							 kms_sel_to_show(a->backend_state)));
+		else
+			fnl_log(FNL_LOG_INFO, "KMS: vsync is off, so the frames go by "
+					"the copy path onto %s, the newest flipped at each "
+					"vblank",
+					kms_name(a->backend_state,
+							 kms_sel_to_show(a->backend_state)));
 		VK(a)->present_copy   = true;
 		VK(a)->copy_for_vsync = true;
 	}
@@ -882,10 +953,13 @@ static FnlResult create_surface(App *a)
 		show != (int)fnl_atomic_load_u32(&p->sel_good);
 	if (left >= 0 && left != p->disp_out)
 		kms_output_off(a, left, show, false);
-	FNL_TRY(pick_plane(a, &d, show, &plane, &stack));
+	FNL_TRY(trial_refused(a, show, true,
+						  pick_plane(a, &d, show, &plane, &stack)));
 
 	VkDisplayPlaneCapabilitiesKHR caps;
-	VK_TRY(d.plane_caps(VK(a)->surface_phys, mode, plane, &caps));
+	FNL_TRY(trial_refused(a, show, false,
+						  VKR(d.plane_caps(VK(a)->surface_phys, mode, plane,
+										   &caps))));
 	/* Opaque where the plane offers it, which the primary plane always
 	 * does; the scene's alpha is not meant to show anything through. */
 	VkDisplayPlaneAlphaFlagBitsKHR alpha =
@@ -917,7 +991,8 @@ static FnlResult create_surface(App *a)
 		.imageExtent     = { (uint32_t)show_w, (uint32_t)show_h },
 	};
 	VkSurfaceKHR s = VK_NULL_HANDLE;
-	VK_TRY(d.make(VK(a)->instance, &ci, NULL, &s));
+	FNL_TRY(trial_refused(a, show, false,
+						  VKR(d.make(VK(a)->instance, &ci, NULL, &s))));
 	VK(a)->vk_surface = s;
 	VK(a)->display_ci = ci;
 	p->surf_sel = show;
@@ -939,6 +1014,12 @@ static bool direct(App *a, VkPhysicalDevice dev)
 	if (!get_display || !p || p->host->card_fd < 0)
 		return false;
 	const int sel = p->surf_sel >= 0 ? p->surf_sel : kms_sel_to_show(p);
+	/* The device that holds this output's display already takes it: asked,
+	 * the driver would probe the connector -- its EDID over DDC, 15 to 20 ms
+	 * on black's DisplayPort -- for an answer it has. */
+	if (dev != VK_NULL_HANDLE && dev == VK(a)->surface_phys &&
+		VK(a)->vk_display != VK_NULL_HANDLE && p->disp_out == KMS_SEL_OUT(sel))
+		return true;
 	VkDisplayKHR d = VK_NULL_HANDLE;
 	return get_display(dev, p->host->card_fd, kms_connector(p, sel), &d) ==
 			   VK_SUCCESS &&
@@ -971,7 +1052,7 @@ static bool driver_stamps_any(App *a)
 
 /* The scanout's own answer: the connector's EDID and its HDR properties,
  * read by the backend. */
-static bool display_hdr(App *a, unsigned *max_lum)
+static bool display_hdr(const App *a, unsigned *max_lum)
 {
 	return kms_display_hdr(a, max_lum);
 }
@@ -1231,12 +1312,13 @@ static void scan_show(App *a, int slot)
  * the copy path taken for those where neither holds now: either way the
  * surface is made again, and create_surface() takes the other. A copy path
  * taken for any other reason -- no device takes the display, a second
- * window, HDR, a move -- is no vsync's to change. */
+ * window, HDR, a move -- is no vsync's to change, nor one for vsync or the
+ * mode that an HDR ask would take again. */
 static bool path_stale(const App *a, bool vsync)
 {
 	const bool fit = fit_wants_copy(a);
 	if (VK(a)->copy_for_vsync || VK(a)->copy_for_fit)
-		return vsync && !fit && !copy_held(a);
+		return vsync && !fit && !copy_held(a) && !hdr_wants_copy(a);
 	return (!vsync || fit) && VK(a)->vk_display != VK_NULL_HANDLE &&
 		   !VK(a)->present_copy;
 }

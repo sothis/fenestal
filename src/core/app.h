@@ -3169,7 +3169,7 @@ void app_close_requested(App *a);
 void app_pointer_motion(App *a, double x_pt, double y_pt);
 /* The pointer arrived at the window or left it (FNL_EVENT_ENTER/LEAVE). A
  * backend that has an outside calls it; KMS, whose window is the display,
- * never does. */
+ * only as the pointer crosses from one window's output to another's. */
 void app_pointer_presence(App *a, bool entered, double x_pt, double y_pt);
 /* Queue a call for the render thread (fnl_post()), and run the queued ones:
  * app.c, the second called once a turn from src/core/frame.c. */
