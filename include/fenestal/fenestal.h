@@ -73,13 +73,15 @@
  *
  * What stays outside the promise: the text the diagnostics print
  * (echo_events, frame_times, the log lines), which is for people and the
- * harness and not for parsing; and the FNL_* environment variables that are
- * diagnostics -- FNL_BACKEND, FNL_RENDERER, FNL_COLOR and FNL_GPU (a choice
- * made from outside a program) are contract; FNL_VSYNC, FNL_MAX_FPS,
- * FNL_ECHO_EVENTS, FNL_MCP, FNL_GPU_RANK, FNL_GPU_DRIVER, FNL_KMS_LAYOUT, FNL_SCALE120,
- * FNL_LATE_LATCH_MS, FNL_VK_VALIDATION, FNL_NO_INPUT_METHOD and every
- * other are test and tuning fixtures that may change meaning or go in any
- * release.
+ * harness and not for parsing, and the MCP port's own tools and their
+ * replies, which are for an agent -- the program's tools, the calls that
+ * add them and FnlInitDesc::mcp_socket are inside it; and the FNL_*
+ * environment variables that are diagnostics -- FNL_BACKEND, FNL_RENDERER,
+ * FNL_COLOR and FNL_GPU (a choice made from outside a program) are
+ * contract; FNL_VSYNC, FNL_MAX_FPS, FNL_ECHO_EVENTS, FNL_MCP, FNL_GPU_RANK,
+ * FNL_GPU_DRIVER, FNL_KMS_LAYOUT, FNL_SCALE120, FNL_LATE_LATCH_MS,
+ * FNL_VK_VALIDATION, FNL_NO_INPUT_METHOD and every other are test and
+ * tuning fixtures that may change meaning or go in any release.
  *
  * What 1.0 is not: touch, pen and gamepad input; always-on-top,
  * opacity and attention requests; a runtime move or a minimum and maximum
@@ -527,6 +529,15 @@ typedef struct {
 	 * kept. Since 1.1. */
 	const struct FnlBinding *bindings;
 	size_t binding_count;
+
+	/* The MCP port (see *the MCP port*), in FNL_MCP's words: "1" for the
+	 * default socket, numbered for each window after the first, a path
+	 * with a '/' or '\' in it for that socket, "0" for none. NULL leaves
+	 * it to FNL_MCP, and FNL_MCP, where it is set, has the last say over
+	 * this, as FNL_RENDERER has over `renderer`. Every window of the
+	 * program opens its port by it, so a path suits a program of one
+	 * window: a second says the path is taken. Copied. Since 1.1. */
+	const char *mcp_socket;
 } FnlInitDesc;
 
 /* Every descriptor's first field is its own sizeof, which is the ABI story
@@ -2932,6 +2943,70 @@ FNL_API bool fnl_clipboard_set(FnlApp *app, const char *utf8); /* [any] */
 FNL_API void fnl_clipboard_request(FnlApp *app);               /* [any] */
 FNL_API size_t fnl_clipboard_text(const FnlApp *app, char *buf,
 								  size_t size); /* [any] */
+
+/* ---- the MCP port ---------------------------------------------------------
+ *
+ * A Model Context Protocol server inside the program, one per window on a
+ * local socket, so that an agent drives the window from inside the process:
+ * its state, the events the program polled, keys, text, the pointer, and
+ * the frame as the GPU drew it. FNL_MCP or FnlInitDesc::mcp_socket opens
+ * it; README *Driving it from an agent* has how to connect.
+ *
+ * The library's tools reach what the library knows. What only the program
+ * knows -- a game's state, a level to load, a frame of its own to show --
+ * it adds as tools of its own, which the port lists after the library's
+ * and calls like them. A tool has a name of letters, digits, '_' and '-'
+ * (31 bytes at most, and no name the library's tools have), a description
+ * for the agent, and its arguments' JSON Schema, a JSON object (NULL is
+ * {"type":"object"}, which takes any arguments). The strings are copied.
+ *
+ * The handler runs on the port's thread, one call at a time, with no lock
+ * of the library's held: what it reads of the program's own it reads under
+ * the program's lock, and of the library's it may call any [any] function,
+ * and no [main] one. `args` is the call's arguments object as JSON text,
+ * NUL-terminated and valid until the handler returns. It answers with
+ * fnl_mcp_reply_text() and fnl_mcp_reply_image(), as many as it likes, in
+ * the order the agent sees them, on the `reply` it was handed and on no
+ * other, before it returns; and it returns false for a call that failed,
+ * which the agent is told is one. A handler that blocks holds up the port
+ * and nothing else -- the window keeps drawing and pumping -- until the
+ * window is destroyed, which waits for it to return.
+ *
+ * fnl_mcp_add_tool() returns false where the window has no port, where the
+ * name or the schema is not one it takes or the name is already a tool's,
+ * where the window has 32 of the program's tools, and where memory runs
+ * out. Tools are a window's, as its port is; they go with the window.
+ * fnl_mcp_socket() is the socket's path, as the log says it, and NULL
+ * where the window has no port: the string is the window's until it is
+ * destroyed. */
+typedef struct FnlMcpReply FnlMcpReply;
+typedef bool (*FnlMcpToolFn)(void *user, FnlApp *app, const char *args,
+							 FnlMcpReply *reply);
+
+/* Adds a tool of the program's to the window's port, `fn` called with
+ * `user` when an agent calls it. False, and nothing added, on the terms
+ * above. Since 1.1. */
+FNL_API bool fnl_mcp_add_tool(FnlApp *app, const char *name,
+							  const char *description,
+							  const char *input_schema, FnlMcpToolFn fn,
+							  void *user); /* [any] */
+
+/* The socket the window's port listens on, NULL for none. Since 1.1. */
+FNL_API const char *fnl_mcp_socket(const FnlApp *app); /* [any] */
+
+/* A text item, UTF-8, at the end of the reply; NULL is an empty one. From
+ * the handler, on the reply it was handed. Since 1.1. */
+FNL_API void fnl_mcp_reply_text(FnlMcpReply *reply,
+								const char *utf8); /* [any] */
+
+/* An image item at the end of the reply: a PNG of `width` x `height`
+ * pixels of RGBA8, rows `pitch` bytes apart, the alpha dropped. False, and
+ * nothing added, where either side is under 1 or over 8192, `pitch` is
+ * short of a row, or memory runs out. From the handler, on the reply it
+ * was handed. Since 1.1. */
+FNL_API bool fnl_mcp_reply_image(FnlMcpReply *reply, const void *rgba,
+								 int width, int height,
+								 size_t pitch); /* [any] */
 
 #ifdef __cplusplus
 }

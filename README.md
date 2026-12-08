@@ -30,6 +30,11 @@ render scale, antialiasing, device-loss recovery -- and stops at one place:
 the `on_record` callback, where the caller records the scene. The overlay
 and the client titlebar are composited over whatever was recorded.
 
+Every window can carry an MCP server inside the program, so that an agent
+drives it from inside the process -- its state, keys, text, the pointer and
+the frame as drawn -- with tools the program adds beside the library's own
+(*Driving it from an agent*).
+
 ```
   backend    window, input, outputs, scale, timing, wake-up   5 backends
   renderer   device, swapchain, targets, loss recovery        3 renderers
@@ -382,7 +387,11 @@ Where there is no `socat` -- Windows -- every tree builds `fenestal-mcp`,
 which is the same bridge and finds the newest `fenestal-*.sock` by itself
 when it is given no path (`"command": "fenestal-mcp"`).
 
-(`FNL_MCP=/some/fixed.sock` names the path, which suits a `.mcp.json`.) Its
+(`FNL_MCP=/some/fixed.sock` names the path, which suits a `.mcp.json`.) A
+program opens the port itself with `FnlInitDesc::mcp_socket`, which takes the
+same words and which `FNL_MCP` overrides, and adds tools of its own with
+`fnl_mcp_add_tool()`: a name, a description, an input schema and a handler
+that answers with text or an image (`examples/mcp_tools.c`). The library's
 tools are `state`, `events`, `key`, `text`, `pointer`, `capture` (a PNG of
 the frame as drawn, not as composited), `controls` (where the library's
 titlebar controls are), `window` (the knobs the titlebar drives), `log` (the

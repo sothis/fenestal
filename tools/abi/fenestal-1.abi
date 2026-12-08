@@ -1,5 +1,5 @@
 major 1
-sizeof FnlInitDesc 152
+sizeof FnlInitDesc 160
 offset FnlInitDesc.size 0
 offset FnlInitDesc.header_version 8
 offset FnlInitDesc.log 16
@@ -26,6 +26,7 @@ offset FnlInitDesc.positioned 120
 offset FnlInitDesc.vulkan_setup 128
 offset FnlInitDesc.bindings 136
 offset FnlInitDesc.binding_count 144
+offset FnlInitDesc.mcp_socket 152
 sizeof FnlWindowDesc 80
 offset FnlWindowDesc.size 0
 offset FnlWindowDesc.header_version 8

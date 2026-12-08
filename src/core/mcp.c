@@ -291,6 +291,24 @@ static const char *socket_dir(void)
  * served: an agent that died without closing its socket locks nobody out. */
 #define MCP_IDLE_S 30.0
 #define MCP_BACKLOG 4
+/* The program's own tools a window's port lists beside the library's
+ * (fnl_mcp_add_tool()), and the longest name: tools_call() reads a name
+ * into 32 bytes, so a longer one would be a tool nobody could call. */
+#define MCP_APP_TOOLS 32
+#define MCP_APP_NAME  32
+/* An image a program's tool hands back: past this a reply is megabytes of
+ * base64 nobody reads in one go, and the encoder's sizes stay in 32 bits. */
+#define MCP_IMAGE_MAX 8192
+
+/* A tool of the program's: its strings copied, its handler and the
+ * program's pointer. */
+typedef struct {
+	char name[MCP_APP_NAME];
+	char *desc;
+	char *schema;
+	FnlMcpToolFn fn;
+	void *ud;
+} AppTool;
 
 typedef enum {
 	IN_KEY, IN_REPEAT, IN_MOTION, IN_RELATIVE, IN_BUTTON, IN_SCROLL, IN_TEXT
@@ -358,7 +376,14 @@ struct Mcp {
 	unsigned char *shot_px; /* rows of shot_w * 4 bytes */
 	int            shot_w, shot_h;
 	bool           shot_bgra;
+
+	/* The program's tools, added on the main thread and read by the
+	 * port's: the list under the lock, a call by a copy of its entry, so
+	 * no handler runs with the lock held. */
+	AppTool tools[MCP_APP_TOOLS];
+	int     tools_n;
 };
+
 
 typedef struct Mcp Mcp;
 
@@ -561,6 +586,12 @@ typedef struct {
 	size_t n, cap;
 	bool   bad; /* an allocation failed; everything after is dropped */
 } Sb;
+
+/* What a program's handler writes its reply into: the content the port
+ * sends, which only the port's thread touches. */
+struct FnlMcpReply {
+	Sb *c;
+};
 
 /* Room for `extra` bytes and a terminator after them. */
 static char *sb_room(Sb *b, size_t extra)
@@ -2521,7 +2552,7 @@ static void initialize(Sb *o, const char *params)
 	sb_s(o, "}}");
 }
 
-static void tools_list(Sb *o)
+static void tools_list(Mcp *m, Sb *o)
 {
 	sb_s(o, ",\"result\":{\"tools\":[");
 	for (size_t i = 0; i < TOOL_COUNT; i++) {
@@ -2536,7 +2567,61 @@ static void tools_list(Sb *o)
 			key_schema(o);
 		sb_s(o, "}");
 	}
+	/* The program's after the library's, its schema as it was checked. */
+	fnl_mutex_lock(&m->lock);
+	for (int i = 0; i < m->tools_n; i++) {
+		const AppTool *t = &m->tools[i];
+		sb_s(o, ",{\"name\":");
+		sb_jstr(o, t->name);
+		sb_s(o, ",\"description\":");
+		sb_jstr(o, t->desc);
+		sb_s(o, ",\"inputSchema\":");
+		sb_s(o, t->schema);
+		sb_s(o, "}");
+	}
+	fnl_mutex_unlock(&m->lock);
 	sb_s(o, "]}}");
+}
+
+/* A program's tool by name, copied out under the lock: its handler runs
+ * with none held, and may call back into the library. */
+static bool app_tool_find(Mcp *m, const char *name, AppTool *out)
+{
+	bool found = false;
+	fnl_mutex_lock(&m->lock);
+	for (int i = 0; i < m->tools_n && !found; i++)
+		if (!strcmp(m->tools[i].name, name)) {
+			*out  = m->tools[i];
+			found = true;
+		}
+	fnl_mutex_unlock(&m->lock);
+	return found;
+}
+
+/* A program's tool called: its arguments handed over as their own
+ * NUL-terminated text, and what it wrote sent as the library's tools'
+ * content is. True is a call that failed, as a library tool returns. */
+static bool app_tool_call(Mcp *m, const AppTool *t, const char *args, Sb *c)
+{
+	const char *end = json_skip(args);
+	if (!end)
+		return say(c, "arguments: a JSON object");
+	while (end > args && (end[-1] == ' ' || end[-1] == '\t' ||
+						  end[-1] == '\r' || end[-1] == '\n'))
+		end--;
+	const size_t n = (size_t)(end - args);
+	char *copy     = malloc(n + 1);
+	if (!copy)
+		return say(c, "out of memory");
+	memcpy(copy, args, n);
+	copy[n] = '\0';
+	struct FnlMcpReply reply = { c };
+	const bool ok = t->fn(t->ud, m->app, copy, &reply);
+	free(copy);
+	/* A handler that failed and said nothing still says it failed. */
+	if (!ok && !c->n)
+		text_item(c, "the program's tool failed");
+	return !ok;
 }
 
 static void tools_call(Mcp *m, Sb *o, const char *params)
@@ -2576,7 +2661,24 @@ static void tools_call(Mcp *m, Sb *o, const char *params)
 		free(c.p);
 		return;
 	}
-	rpc_error(o, -32602, "no tool by that name");
+	AppTool t;
+	if (!app_tool_find(m, name, &t)) {
+		rpc_error(o, -32602, "no tool by that name");
+		return;
+	}
+	Sb c = { 0 };
+	bool bad = app_tool_call(m, &t, args, &c);
+	if (c.bad) {
+		c.n   = 0;
+		c.bad = false;
+		text_item(&c, "out of memory");
+		bad = true;
+	}
+	sb_s(o, ",\"result\":{\"content\":[");
+	if (c.p && !c.bad)
+		sb_put(o, c.p, c.n);
+	sb_s(o, bad ? "],\"isError\":true}}" : "],\"isError\":false}}");
+	free(c.p);
 }
 
 /* Whether the string or number spelt from `p` to `end` is one JSON has:
@@ -2686,7 +2788,7 @@ static bool respond(Mcp *m, const char *req, Sb *o)
 	} else if (!m->initialized) {
 		rpc_error(o, -32002, "send initialize first");
 	} else if (!strcmp(method, "tools/list")) {
-		tools_list(o);
+		tools_list(m, o);
 	} else if (!strcmp(method, "tools/call")) {
 		tools_call(m, o, params);
 	} else {
@@ -2917,6 +3019,10 @@ static void mcp_free(Mcp *m)
 	}
 	if (m->sock_up)
 		sock_down();
+	for (int i = 0; i < m->tools_n; i++) {
+		free(m->tools[i].desc);
+		free(m->tools[i].schema);
+	}
 	free(m->shot_px);
 	free(m->ev);
 	free(m);
@@ -2925,7 +3031,7 @@ static void mcp_free(Mcp *m)
 /* Said once, with the socket API's own error, and the port shut. */
 static void refuse(Mcp *m, const char *what, int err)
 {
-	fnl_log(FNL_LOG_WARN, "FNL_MCP: %s %s (error %d: %s); port shut", what,
+	fnl_log(FNL_LOG_WARN, "mcp: %s %s (error %d: %s); port shut", what,
 			m->addr.sun_path, err, err_text(err));
 	mcp_free(m);
 }
@@ -2967,23 +3073,28 @@ static McpWant want_of(const char *w)
 	return strchr(w, '/') || strchr(w, '\\') ? MCP_PATH : MCP_BAD;
 }
 
-void mcp_open(App *a)
+/* FNL_MCP where it is set, the descriptor's word where not: a harness
+ * that names a port, or none, has the last say over the program, as
+ * FNL_RENDERER has over FnlInitDesc::renderer. */
+void mcp_open(App *a, const char *asked)
 {
-	const char *want = getenv("FNL_MCP");
+	const char *env  = getenv("FNL_MCP");
+	const char *want = env ? env : asked;
+	const char *who  = env ? "FNL_MCP" : "FnlInitDesc::mcp_socket";
 	if (!want)
 		return;
 	const McpWant how = want_of(want);
 	if (how == MCP_OFF)
 		return;
 	if (how == MCP_BAD) {
-		fnl_log(FNL_LOG_WARN, "FNL_MCP=%s: neither 0 or 1 nor a socket path "
-							  "(one with a '/' in it); port shut", want);
+		fnl_log(FNL_LOG_WARN, "%s=%s: neither 0 or 1 nor a socket path "
+							  "(one with a '/' in it); port shut", who, want);
 		return;
 	}
 
 	Mcp *m = calloc(1, sizeof *m);
 	if (!m || !(m->ev = calloc(MCP_EVENTS, sizeof *m->ev))) {
-		fnl_log(FNL_LOG_WARN, "FNL_MCP: no memory; port shut");
+		fnl_log(FNL_LOG_WARN, "%s: no memory; port shut", who);
 		free(m);
 		return;
 	}
@@ -3001,15 +3112,15 @@ void mcp_open(App *a)
 	 * and the ones after it take the first free `-2`, `-3`. A client that
 	 * drives two windows opens two connections, each on the window it names,
 	 * rather than one connection reaching across (DESIGN *Driven from
-	 * inside*). A path FNL_MCP names is the program's own and is not
-	 * numbered: a second window then says the path is taken. */
+	 * inside*). A path FNL_MCP or the descriptor names is the program's own
+	 * and is not numbered: a second window then says the path is taken. */
 	int w = how == MCP_DEFAULT
 				? snprintf(path, cap, "%s" SEP "fenestal-%ld.sock",
 						   socket_dir(), own_pid())
 				: snprintf(path, cap, "%s", want);
 	if (w < 0 || (size_t)w >= cap) {
-		fnl_log(FNL_LOG_WARN, "FNL_MCP: a socket path is %u bytes at most; "
-							  "port shut", (unsigned)(cap - 1));
+		fnl_log(FNL_LOG_WARN, "%s: a socket path is %u bytes at most; "
+							  "port shut", who, (unsigned)(cap - 1));
 		mcp_free(m);
 		return;
 	}
@@ -3040,8 +3151,8 @@ void mcp_open(App *a)
 			if (path_live(m)) {
 				if (how != MCP_DEFAULT) {
 					fnl_log(FNL_LOG_WARN,
-							"FNL_MCP: %s has a program listening on it; "
-							"port shut", path);
+							"%s: %s has a program listening on it; "
+							"port shut", who, path);
 					sock_close(fd);
 					m->listen_fd = SOCK_NONE;
 					mcp_free(m);
@@ -3101,4 +3212,160 @@ void mcp_close(App *a)
 	fnl_cond_destroy(&m->cond);
 	fnl_mutex_destroy(&m->lock);
 	mcp_free(m);
+}
+
+/* ---- the program's tools ------------------------------------------------- */
+
+/* A name an agent can call and no tool of the library's has. */
+static bool tool_name_ok(const char *name)
+{
+	const size_t n = strlen(name);
+	if (n == 0 || n >= MCP_APP_NAME)
+		return false;
+	for (size_t i = 0; i < n; i++) {
+		/* Spelt out: isalnum() asks the locale, which may take more. */
+		const char ch = name[i];
+		if (!(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') &&
+			!(ch >= '0' && ch <= '9') && ch != '_' && ch != '-')
+			return false;
+	}
+	for (size_t i = 0; i < TOOL_COUNT; i++)
+		if (!strcmp(name, TOOLS[i].name))
+			return false;
+	return true;
+}
+
+/* The schema as `tools/list` sends it, or NULL where it is no JSON object:
+ * on one line, since a message is a line, so the white space between its
+ * tokens is made spaces; a control character inside a string is no JSON,
+ * and refused rather than mended. */
+static char *schema_copy(const char *schema)
+{
+	if (!schema)
+		schema = "{\"type\":\"object\"}";
+	const char *p = schema;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+		p++;
+	const char *end = json_skip(p);
+	if (*p != '{' || !end || *end)
+		return NULL;
+	const size_t n = strlen(p);
+	char *o        = malloc(n + 1);
+	if (!o)
+		return NULL;
+	bool in_str = false;
+	for (size_t i = 0; i < n; i++) {
+		char ch = p[i];
+		if (in_str) {
+			if ((unsigned char)ch < 0x20) {
+				free(o);
+				return NULL;
+			}
+			if (ch == '\\' && i + 1 < n) {
+				o[i] = ch;
+				ch   = p[++i];
+			} else if (ch == '"') {
+				in_str = false;
+			}
+		} else if (ch == '"') {
+			in_str = true;
+		} else if (ch == '\t' || ch == '\r' || ch == '\n') {
+			ch = ' ';
+		}
+		o[i] = ch;
+	}
+	o[n] = '\0';
+	return o;
+}
+
+bool fnl_mcp_add_tool(FnlApp *app, const char *name, const char *description,
+					  const char *input_schema, FnlMcpToolFn fn, void *user)
+{
+	App *a = app;
+	if (!a || !a->mcp || !name || !fn || !tool_name_ok(name))
+		return false;
+	Mcp *m = a->mcp;
+	AppTool t;
+	memset(&t, 0, sizeof t);
+	memcpy(t.name, name, strlen(name) + 1);
+	const char *d = description ? description : "";
+	t.desc        = malloc(strlen(d) + 1);
+	t.schema      = schema_copy(input_schema);
+	t.fn          = fn;
+	t.ud          = user;
+	if (!t.desc || !t.schema) {
+		free(t.desc);
+		free(t.schema);
+		return false;
+	}
+	memcpy(t.desc, d, strlen(d) + 1);
+
+	bool added = false;
+	fnl_mutex_lock(&m->lock);
+	bool taken = false;
+	for (int i = 0; i < m->tools_n; i++)
+		taken = taken || !strcmp(m->tools[i].name, name);
+	if (!taken && m->tools_n < MCP_APP_TOOLS) {
+		m->tools[m->tools_n++] = t;
+		added                  = true;
+	}
+	fnl_mutex_unlock(&m->lock);
+	if (!added) {
+		free(t.desc);
+		free(t.schema);
+	}
+	return added;
+}
+
+const char *fnl_mcp_socket(const FnlApp *app)
+{
+	const App *a = app;
+	return a && a->mcp ? a->mcp->addr.sun_path : NULL;
+}
+
+void fnl_mcp_reply_text(FnlMcpReply *reply, const char *utf8)
+{
+	if (reply)
+		text_item(reply->c, utf8 ? utf8 : "");
+}
+
+bool fnl_mcp_reply_image(FnlMcpReply *reply, const void *rgba, int width,
+						 int height, size_t pitch)
+{
+	if (!reply || !rgba || width < 1 || height < 1 ||
+		width > MCP_IMAGE_MAX || height > MCP_IMAGE_MAX ||
+		pitch < (size_t)width * 4u)
+		return false;
+	/* PNG's rows, each a Sub filter byte and RGB less the pixel before, as
+	 * shrink() makes them of a frame. */
+	const size_t row = (size_t)width * 3u + 1u;
+	const size_t n   = row * (size_t)height;
+	unsigned char *raw = malloc(n);
+	if (!raw)
+		return false;
+	const unsigned char *px = rgba;
+	for (int y = 0; y < height; y++) {
+		const unsigned char *s = px + (size_t)y * pitch;
+		unsigned char *o       = raw + (size_t)y * row;
+		*o++ = 1;
+		unsigned char last[3] = { 0, 0, 0 };
+		for (int x = 0; x < width; x++, s += 4)
+			for (int c = 0; c < 3; c++) {
+				*o++    = (unsigned char)(s[c] - last[c]);
+				last[c] = s[c];
+			}
+	}
+	size_t png_n = 0;
+	unsigned char *png = png_encode(raw, n, width, height, &png_n);
+	free(raw);
+	if (!png)
+		return false;
+	Sb *c = reply->c;
+	if (c->n)
+		sb_s(c, ",");
+	sb_s(c, "{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"");
+	sb_base64(c, png, png_n);
+	sb_s(c, "\"}");
+	free(png);
+	return !c->bad;
 }

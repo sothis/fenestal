@@ -3521,6 +3521,10 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 				   flatpak && flatpak[0] ? flatpak : "fenestal");
 	app_ident_copy(h->app_name, d.app_name, "Fenestal");
 	h->app_id_given = d.app_id && d.app_id[0];
+	if (d.mcp_socket) {
+		snprintf(h->mcp_socket, sizeof h->mcp_socket, "%s", d.mcp_socket);
+		h->mcp_socket_given = true;
+	}
 	h->renderer_setup = d.vulkan_setup;
 
 	/* Aligned rather than plain malloc: App has FNL_ALIGNAS(64) members keeping
@@ -3697,7 +3701,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	BACKEND(a)->update_scale(a);
 
 	/* Last, so that nothing it serves can find the window half built. */
-	mcp_open(a);
+	mcp_open(a, h->mcp_socket_given ? h->mcp_socket : NULL);
 
 	*out = a;
 	return FNL_OK;
@@ -4047,7 +4051,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	 * it, so a client drives this window directly rather than reaching
 	 * across from the first's (mcp_open()). Last, as the first's is, so
 	 * nothing it serves finds the window half built. */
-	mcp_open(a);
+	mcp_open(a, h->mcp_socket_given ? h->mcp_socket : NULL);
 
 	*out = a;
 	return FNL_OK;

@@ -6,6 +6,15 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **API 1.1: a program opens the MCP port and adds tools of its own.**
+  `FnlInitDesc::mcp_socket` (appended) takes `FNL_MCP`'s words -- `1`, a
+  path, `0` -- and `FNL_MCP`, where set, still overrides it.
+  `fnl_mcp_add_tool()` adds a tool with a name, a description, an input
+  schema and a handler, which the port lists after its own and runs on its
+  thread; the handler answers with `fnl_mcp_reply_text()` and
+  `fnl_mcp_reply_image()` (RGBA8, sent as a PNG). `fnl_mcp_socket()` is the
+  path the window's port listens on. The new symbols are in
+  `FENESTAL_1_1`; `examples/mcp_tools.c` shows them.
 - **API 1.1: the library's own keys are actions a program binds.**
   Escape (close), F11 (fullscreen), F5 (the metrics panel), F2 (the scene's
   clock), F9 (letting the pointer go) and Tab (the focus, back with Shift)

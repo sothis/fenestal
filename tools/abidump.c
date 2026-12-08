@@ -85,6 +85,7 @@ int main(int argc, char **argv)
 	F(FnlInitDesc, vulkan_setup);
 	F(FnlInitDesc, bindings);
 	F(FnlInitDesc, binding_count);
+	F(FnlInitDesc, mcp_socket);
 	S(FnlWindowDesc);
 	F(FnlWindowDesc, size);
 	F(FnlWindowDesc, header_version);

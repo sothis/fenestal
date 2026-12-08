@@ -145,6 +145,10 @@ fnl_set_text_rect_pt
 fnl_clipboard_set
 fnl_clipboard_request
 fnl_clipboard_text
+fnl_mcp_add_tool
+fnl_mcp_socket
+fnl_mcp_reply_text
+fnl_mcp_reply_image
 fnl_d3d12_gpu
 fnl_d3d12_scene_layout
 fnl_d3d12_scene

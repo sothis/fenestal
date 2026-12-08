@@ -1263,6 +1263,11 @@ struct Host {
 	char app_id[APP_IDENT_MAX];
 	char app_name[APP_IDENT_MAX];
 	bool app_id_given;
+	/* FnlInitDesc::mcp_socket, for every window's port; a word longer than
+	 * this is longer than any socket path, and mcp_open() says so. Set by
+	 * fnl_init() and never written again. */
+	char mcp_socket[512];
+	bool mcp_socket_given;
 
 	/* The backend the host's windows are on. Set once, by
 	 * backend_choose_and_open(); a window reads it through BACKEND(). */
@@ -3392,9 +3397,10 @@ bool binding_acts(const App *a, FnlAction action, FnlKey k, bool *back);
  * agent that drives the window from inside -- see src/core/mcp.c and DESIGN
  * *Driven from inside*. */
 
-/* Opened from fnl_init() where FNL_MCP asks for it, closed in the window's
+/* Opened as each window is built where FNL_MCP, or where it is unset
+ * `asked` (Host::mcp_socket), asks for it, and closed in the window's
  * teardown. Main thread. */
-void mcp_open(App *a);
+void mcp_open(App *a, const char *asked);
 void mcp_close(App *a);
 /* The input the port asked for, handed to the pump's own entry points.
  * Main thread, from app_drain_requests(). */

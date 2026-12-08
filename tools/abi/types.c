@@ -45,6 +45,8 @@
 
 /* fenestal.h */
 TYPEDEF(FnlLogFn, void (*)(void *, FnlLogLevel, const char *));
+TYPEDEF(FnlMcpToolFn,
+	bool (*)(void *, FnlApp *, const char *, FnlMcpReply *));
 FIELD(FnlOutputColor, space, FnlColorSpace);
 FIELD(FnlOutputColor, sdr_scale, float);
 FIELD(FnlOutputColor, peak, float);
@@ -74,6 +76,7 @@ FIELD(FnlInitDesc, positioned, bool);
 FIELD(FnlInitDesc, vulkan_setup, const struct FnlVulkanSetup *);
 FIELD(FnlInitDesc, bindings, const struct FnlBinding *);
 FIELD(FnlInitDesc, binding_count, size_t);
+FIELD(FnlInitDesc, mcp_socket, const char *);
 FIELD(FnlWindowDesc, size, size_t);
 FIELD(FnlWindowDesc, header_version, uint32_t);
 FIELD(FnlWindowDesc, title, const char *);
@@ -378,6 +381,14 @@ FUNC(fnl_set_text_rect_pt, void, (FnlApp *app, int x, int y, int w, int h));
 FUNC(fnl_clipboard_set, bool, (FnlApp *app, const char *utf8));
 FUNC(fnl_clipboard_request, void, (FnlApp *app));
 FUNC(fnl_clipboard_text, size_t, (const FnlApp *app, char *buf, size_t size));
+FUNC(fnl_mcp_add_tool, bool,
+	 (FnlApp *app, const char *name, const char *description,
+	  const char *input_schema, FnlMcpToolFn fn, void *user));
+FUNC(fnl_mcp_socket, const char *, (const FnlApp *app));
+FUNC(fnl_mcp_reply_text, void, (FnlMcpReply *reply, const char *utf8));
+FUNC(fnl_mcp_reply_image, bool,
+	 (FnlMcpReply *reply, const void *rgba, int width, int height,
+	  size_t pitch));
 
 /* fnl_vulkan.h */
 #ifdef FNL_CHECK_VULKAN

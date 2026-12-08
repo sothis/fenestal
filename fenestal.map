@@ -190,4 +190,8 @@ FENESTAL_1_1 {
 		fnl_max_fps;
 		fnl_set_binding;
 		fnl_binding;
+		fnl_mcp_add_tool;
+		fnl_mcp_socket;
+		fnl_mcp_reply_text;
+		fnl_mcp_reply_image;
 } FENESTAL_1_0;

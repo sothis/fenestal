@@ -14161,7 +14161,9 @@ Context Protocol server inside it, on a socket of its own:
 on Windows), or the path `FNL_MCP` names -- a value with a `/` or `\` in it.
 `0`, `false`, `off`, `no` and nothing are off; any other word is refused
 with a line in the log, since taking it for a path would make a file of that
-name in whatever directory the program started in.
+name in whatever directory the program started in. A program opens it the
+same way by `FnlInitDesc::mcp_socket`, which `FNL_MCP` overrides where it is
+set (*The program opens the port* below).
 
 Every window of a program opens one, at the end of its own build: the first at
 `fenestal-<pid>.sock` and the ones after it at `fenestal-<pid>-2.sock`, `-3`,
@@ -14224,6 +14226,31 @@ read back where it was put -- once the window had been clicked. KWin 6.8.3,
 on schenker through a uinput mouse, answered at once with a `wl_pointer.motion`
 at the surface point asked for (the window point and the grab ring), input or
 none.
+
+**The program opens the port and adds tools to it.** `FNL_MCP` is a fixture
+from outside, which a harness sets; a program whose own tests drive it by
+the port -- a game that loads a level, steps its clock and reads its state
+back -- needs to open it itself and to answer what only it knows.
+`FnlInitDesc::mcp_socket` takes `FNL_MCP`'s words, and `FNL_MCP`, where it is
+set, still wins, as `FNL_RENDERER` wins over the descriptor's renderer: the
+harness keeps the last say. `fnl_mcp_add_tool()` adds a tool -- a name, a
+description, its arguments' schema and a handler -- to the window's port,
+which lists it after the library's and calls it like them, on the port's
+thread, one call at a time. The handler is copied out of the table under the
+port's lock and run with no lock held, so it may call any `[any]` function
+of the window's, its own locks included, without an order to keep with the
+library's; it answers through an opaque `FnlMcpReply` that wraps the content
+being built, with `fnl_mcp_reply_text()` and `fnl_mcp_reply_image()`, the
+latter the same PNG writer `capture` uses. The table is a fixed 32, so
+adding is one copy under the lock and a call never allocates for the table.
+A name is letters, digits, `_` and `-` and no name of the library's: the
+port reads a called name into 32 bytes, and a name a library tool has would
+never be reached. The schema is checked to be one JSON object and put on one
+line, since a message is a line. Tools are a window's, as its port is, and
+go with it; `mcp_close()` joins the port's thread, so a window's destruction
+waits for a handler that is running. `fnl_mcp_socket()` says where the port
+is, which a program prints for the agent that is to connect
+(`examples/mcp_tools.c`).
 
 A display that is off or locked -- KDE's idle blank -- sends a window no
 frame callbacks, so nothing is drawn, `capture` and a waiting `events` time out
