@@ -61,11 +61,12 @@
  *   - a struct the library fills into your storage and that has neither
  *     `size` nor `stride` is frozen: FnlEvent, FnlMode, FnlOutputColor,
  *     FnlOverlayCounts, FnlColor and the interop Fnl*Gpu, *SceneLayout and
- *     *Scene structs. FnlIconImage is frozen too, since an array of them
- *     is passed in. A new kind of event does not grow FnlEvent: its
- *     payload fits the union, or is fetched by length and a getter, as the
- *     composition and the clipboard are. FnlFrame is the library's own,
- *     handed to your callbacks by pointer, and may be appended to.
+ *     *Scene structs. FnlIconImage and FnlBinding are frozen too, since an
+ *     array of them is passed in. A new kind of event does not grow
+ *     FnlEvent: its payload fits the union, or is fetched by length and a
+ *     getter, as the composition and the clipboard are. FnlFrame is the
+ *     library's own, handed to your callbacks by pointer, and may be
+ *     appended to.
  *   - a descriptor's strings (title, gpu_name, app_id, app_name) are copied
  *     and cut where they are longer than the library keeps, on a character
  *     boundary.
@@ -322,6 +323,9 @@ typedef struct FnlApp FnlApp;
 
 /* Declared in fnl_vulkan.h; FnlInitDesc::vulkan_setup points at one. */
 struct FnlVulkanSetup;
+/* Declared with fnl_set_binding() below; FnlInitDesc::bindings and
+ * FnlWindowDesc::bindings point at an array of them. */
+struct FnlBinding;
 
 typedef struct {
 	size_t size;             /* sizeof(FnlInitDesc) -- see the note below */
@@ -513,6 +517,16 @@ typedef struct {
 	 * structure and everything it points at must outlive the host. Used
 	 * only where the renderer is Vulkan; see fnl_vulkan.h. */
 	const struct FnlVulkanSetup *vulkan_setup;
+
+	/* The library's own keys (FnlAction), bound otherwise than by default:
+	 * each entry binds its action as fnl_set_binding() would, a later entry
+	 * for the same action winning, and an action no entry names keeps its
+	 * default. NULL and 0 change nothing. An entry the library cannot take
+	 * -- an action, a key or a modifier bit it does not have -- refuses the
+	 * descriptor with FNL_ERR_INVALID_ARGUMENT. Read during the call and not
+	 * kept. Since 1.1. */
+	const struct FnlBinding *bindings;
+	size_t binding_count;
 } FnlInitDesc;
 
 /* Every descriptor's first field is its own sizeof, which is the ABI story
@@ -570,6 +584,14 @@ typedef struct {
 	 * placed in what was tail padding is an ABI change, not an addition
 	 * (see *stability*). */
 	bool positioned;
+
+	/* This window's own keys, as FnlInitDesc::bindings binds the first
+	 * window's: bindings are a window's, and a second window starts from
+	 * the defaults, not from the first's. A pointer first, so that the
+	 * field begins past the old end rather than in its tail padding. Since
+	 * 1.1. */
+	const struct FnlBinding *bindings;
+	size_t binding_count;
 } FnlWindowDesc;
 
 /* ---- the frame -----------------------------------------------------------
@@ -2096,9 +2118,83 @@ FNL_API bool fnl_metrics_panel(const FnlApp *app);           /* [any] */
  * way. A value that is not an FnlKey is ignored, leaving the key as it
  * was. A binding of the library's like F2: it acts on a press, the event
  * still reaches the caller, and it acts with text entry on too, so a key
- * that types is a poor choice for a program that takes text. Since 0.9. */
+ * that types is a poor choice for a program that takes text. It is the
+ * binding of FNL_ACTION_METRICS (below), set with no modifier and read back
+ * without the modifiers fnl_set_binding() may have given it. Since 0.9. */
 FNL_API void fnl_set_metrics_key(FnlApp *app, FnlKey key); /* [any] */
 FNL_API FnlKey fnl_metrics_key(const FnlApp *app);         /* [any] */
+
+/* ---- the library's own keys ------------------------------------------------
+ *
+ * What the library does by itself when a key goes down, as actions, each
+ * bound to a key. The defaults are the keys it has always used, and a
+ * program that binds nothing keeps them:
+ *
+ *   FNL_ACTION_CLOSE            Escape  the window asks to close, as its
+ *                                       titlebar's close button does
+ *   FNL_ACTION_FULLSCREEN       F11     fullscreen on and off
+ *   FNL_ACTION_METRICS          F5      the metrics panel shown and hidden
+ *   FNL_ACTION_SCENE_CLOCK      F2      the scene's clock stopped and
+ *                                       started (fnl_set_scene_motion())
+ *   FNL_ACTION_RELEASE_POINTER  F9      a captured pointer let go
+ *   FNL_ACTION_FOCUS            Tab     the keyboard focus to the next
+ *                                       claim that asked for it
+ *                                       (fnl_claim_focus()), with Shift
+ *                                       to the one before
+ *
+ * A binding is a key and a set of modifiers, FNL_MOD_* bits, left or right
+ * alike. With none it acts whatever is held, as each default does; with
+ * some it acts when exactly those are held and no other modifier is: Ctrl+Q
+ * is not Ctrl+Shift+Q. The focus takes Shift as its direction, so
+ * Ctrl+Tab bound to it moves forward and Ctrl+Shift+Tab back, unless Shift
+ * is one of its own modifiers. FNL_KEY_UNKNOWN binds an action to nothing.
+ * One key may run several actions; each acts once.
+ *
+ * An action acts on a press, never on a repeat or a release, and the key's
+ * event still reaches the caller: a program that keeps a key for itself
+ * binds the action elsewhere or to nothing, and one that moves an action to
+ * a chord drops that chord's events itself where they mean nothing else to
+ * it. Escape does not close while text entry is on or the titlebar's spin
+ * box has the keyboard, since Escape cancels a field; every other binding
+ * acts then too, so a key that types is a poor choice where text is taken.
+ *
+ * The values are pinned, as FnlKey's are. */
+typedef enum {
+	FNL_ACTION_CLOSE           = 0,
+	FNL_ACTION_FULLSCREEN      = 1,
+	FNL_ACTION_METRICS         = 2,
+	FNL_ACTION_SCENE_CLOCK     = 3,
+	FNL_ACTION_RELEASE_POINTER = 4,
+	FNL_ACTION_FOCUS           = 5,
+	FNL_ACTION_COUNT                /* a count; grows if an action is added */
+} FnlAction;
+
+#define FNL_MOD_SHIFT (1u << 0) /* either Shift */
+#define FNL_MOD_CTRL  (1u << 1) /* either Ctrl */
+#define FNL_MOD_ALT   (1u << 2) /* either Alt, AltGr included */
+#define FNL_MOD_SUPER (1u << 3) /* either Windows or Command key */
+
+/* One action's binding, for the descriptors' arrays. Frozen, as
+ * FnlIconImage is: an array of them is passed in. */
+typedef struct FnlBinding {
+	FnlAction action;
+	FnlKey key;    /* FNL_KEY_UNKNOWN: bound to nothing */
+	uint32_t mods; /* FNL_MOD_* bits; 0 acts whatever is held */
+} FnlBinding;
+
+/* Binds `action` to `key` held with exactly the modifiers `mods`, or with
+ * any when `mods` is 0, from the next press on; FNL_KEY_UNKNOWN unbinds it.
+ * False, and nothing changed, for an action, a key or a modifier bit the
+ * library does not have. fnl_set_metrics_key() is this for
+ * FNL_ACTION_METRICS with no modifier. Since 1.1. */
+FNL_API bool fnl_set_binding(FnlApp *app, FnlAction action, FnlKey key,
+							 uint32_t mods); /* [any] */
+
+/* The key `action` is bound to, FNL_KEY_UNKNOWN for none or for an action
+ * the library does not have, and through `mods`, where not NULL, its
+ * modifiers. Since 1.1. */
+FNL_API FnlKey fnl_binding(const FnlApp *app, FnlAction action,
+						   uint32_t *mods); /* [any] */
 
 /* Where the frame loop's time went, as totals a caller reads twice and
  * subtracts: the instrument, where --frame-times' line is the diagnostic.
@@ -2727,8 +2823,9 @@ FNL_API bool fnl_key_down(const FnlApp *app, FnlKey k); /* [any] */
  *   repeats          a held key repeats, as FNL_EVENT_KEY with `repeat` set
  *                    and as the text it types again.
  *   Escape           stops closing the window and is only a key, so that a
- *                    field can use it to cancel. The other bindings -- F2,
- *                    F9, F11 and the metrics key -- are left alone.
+ *                    field can use it to cancel. The other actions
+ *                    (FnlAction), and the close action bound to any other
+ *                    key, are left alone.
  *
  * It is a mode because repeats and a live Escape are wrong for a game and
  * right for a text field, and only the caller knows which it is showing. Turn

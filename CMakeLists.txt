@@ -1848,7 +1848,7 @@ set(FNL_CORE_SOURCES
     src/core/icon.c
     src/core/events.c src/core/controls.c src/core/echo.c
     src/core/fault.c src/core/drivers.c src/core/rank.c
-    src/core/parts.c src/core/metrics.c src/core/json.c
+    src/core/parts.c src/core/metrics.c src/core/json.c src/core/binding.c
     src/core/mcp.c)
 
 set(FNL_SOURCES

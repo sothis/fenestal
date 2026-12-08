@@ -4618,6 +4618,37 @@ readout would otherwise wait for something unrelated to redraw it.
 Nothing but the titlebar can show which window has the keyboard — there is no
 manager's caption to change colour — so it dims: bar, title and button icons.
 
+**The library's own keys are actions, and the caller binds them.** Six things
+happen when a key goes down whatever the program does with it: the window
+asks to close (Escape), goes fullscreen (F11), shows the metrics panel (F5),
+stops the scene's clock (F2), lets a captured pointer go (F9) and moves the
+keyboard focus (Tab, back with Shift). For a game those are six keys taken:
+Escape is a pause key and the F-keys are commands. So each is an `FnlAction`,
+bound to a key and a set of modifiers in one word per window
+(`App::bindings`, `src/core/binding.c`), set by the descriptor or by
+`fnl_set_binding()` from any thread and read on the pump. `app_key()` asks
+`binding_acts()` of every action in the order the switch it replaced ran
+them, so a key bound to two still runs both. The defaults are the old keys
+with no modifier, and a binding with no modifier acts whatever is held, as
+every key did; one with modifiers acts when exactly those are held, left or
+right alike, which is what tells Ctrl+Q from Ctrl+Shift+Q. The focus is one
+action and not two because Shift was always its direction: bound with no
+modifier, or with modifiers that leave Shift out, Shift steers it, which
+keeps Tab and Shift+Tab -- and Ctrl+Shift+Tab, which went back too -- as
+they were. `fnl_set_metrics_key()` is the metrics action bound with no
+modifier.
+
+**An action's key is still an event.** The library posts the key of every
+action it runs, as it always did, and a program that sets no binding sees
+nothing change; a program that moves an action onto a chord of its own drops
+that chord's press and the key's release itself. It has to follow the
+modifiers through the queue to do so, in the queue's order: by the time a
+frame drains it a quick Ctrl+Q has let go of Ctrl, so `fnl_key_down()`,
+which answers for now, would let the chord through (`examples/game_keys.c`,
+which does it). Escape's exception stays Escape's: while text entry is on or
+the spin box has the keyboard, the close action does not run on Escape,
+which cancels a field; bound to another key it runs.
+
 ### Text entry
 
 `fnl_set_text_input()` switches it on, and while it is on a key press is

@@ -2723,11 +2723,13 @@ struct FnlApp {
 	/* fnl_set_cost_sampling()'s: a window at rest draws a frame every
 	 * COST_WINDOW, to keep the cost figures measured. */
 	FnlAtomicBool cost_sampling;
-	/* fnl_set_metrics_panel()'s and fnl_set_metrics_key()'s; the key is an
-	 * FnlKey, FNL_KEY_F5 from fnl_init(), and read by app_key() on the
-	 * pump. */
+	/* fnl_set_metrics_panel()'s. */
 	FnlAtomicBool metrics_shown;
-	FnlAtomicU32 metrics_key;
+	/* What each FnlAction is bound to, one word apiece: the key in the low
+	 * half, the FNL_MOD_* mask in the high (binding.c). Set from the
+	 * descriptor and by fnl_set_binding() from any thread, read by
+	 * app_key() on the pump. */
+	FnlAtomicU32 bindings[FNL_ACTION_COUNT];
 	/* The process's figures the panel shows, as the draw state takes them
 	 * (METRICS_UNKNOWN where none); when the last sample was taken, 0
 	 * before the first; and what the two shares are measured from: the
@@ -3372,6 +3374,18 @@ bool echo_wanted_by_env(void);
  * range check for a key a caller hands in, which no list here has to
  * follow the enum for. Any thread. */
 bool echo_key_known(FnlKey k);
+
+/* ---- binding.c ------------------------------------------------------------
+ * The library's own keys as actions. binding_defaults() seeds a new window
+ * with them; binding_check() judges a descriptor's array before anything is
+ * built, naming the struct in its refusal, and binding_apply() then takes it.
+ * binding_acts() is app_key()'s question of a press, on the pump, and says
+ * through `back` (where not NULL) whether a focus step goes backwards. */
+void binding_defaults(App *a);
+FNL_MUST_USE FnlResult binding_check(const FnlBinding *b, size_t n,
+									 const char *desc);
+void binding_apply(App *a, const FnlBinding *b, size_t n);
+bool binding_acts(const App *a, FnlAction action, FnlKey k, bool *back);
 
 /* ---- mcp.c and json.c ---------------------------------------------------
  * The MCP port: a Model Context Protocol server on a local socket, for an

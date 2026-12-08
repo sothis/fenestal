@@ -55,12 +55,13 @@ endfunction()
 # The structs the header freezes: the library fills them into storage the
 # caller declared, and neither a `size` nor a `stride` tells an older caller
 # apart, so a field appended would write past what a 1.0 caller reserved;
-# and FnlIconImage, which the caller passes as an array, so that a field
-# appended would move every element after the first. fenestal.h
+# and FnlIconImage and FnlBinding, which the caller passes as arrays, so
+# that a field appended would move every element after the first. fenestal.h
 # *stability* names them; FnlFrame is the library's own and is
 # passed by pointer, which is why it is not here.
 set(_fnl_frozen
     FnlEvent FnlMode FnlOutputColor FnlOverlayCounts FnlColor FnlIconImage
+    FnlBinding
     FnlVulkanGpu FnlD3D12Gpu FnlMetalGpu
     FnlVulkanSceneLayout FnlD3D12SceneLayout FnlMetalSceneLayout
     FnlD3D12Scene FnlMetalScene)

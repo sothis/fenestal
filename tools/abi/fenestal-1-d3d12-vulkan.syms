@@ -85,6 +85,8 @@ fnl_set_metrics_panel
 fnl_metrics_panel
 fnl_set_metrics_key
 fnl_metrics_key
+fnl_set_binding
+fnl_binding
 fnl_set_frame_stats
 fnl_frame_stats
 fnl_frame_samples

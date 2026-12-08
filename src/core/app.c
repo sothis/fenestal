@@ -2588,8 +2588,9 @@ size_t fnl_clipboard_text(const FnlApp *app, char *buf, size_t size)
 
 /* Every binding this library has, in one place: a backend translates its own
  * codes into FnlKey and calls this, so the backends cannot drift over what a
- * key does. The event is posted alongside the library acting, not instead of
- * it: an application cannot suppress a binding. */
+ * key does. What a key does is the action it is bound to (FnlAction,
+ * binding.c), which the caller may move or unbind; the event is posted
+ * alongside the library acting, not instead of it, as it always was. */
 void app_key(App *a, FnlKey k, bool pressed)
 {
 	/* A calibration's, as a press of the pointer is (app_pointer_button()):
@@ -2619,48 +2620,41 @@ void app_key(App *a, FnlKey k, bool pressed)
 		return;
 	}
 
-	/* The metrics panel's key, which is the caller's to choose
-	 * (fnl_set_metrics_key()), so it is tested ahead of the fixed bindings
-	 * and does not stop them: bound to F11 it toggles both. */
-	if (k != FNL_KEY_UNKNOWN &&
-		(uint32_t)k == fnl_atomic_load_u32(&a->metrics_key))
+	/* Every action the key is bound to acts, in this order, so one key
+	 * bound to two (the metrics panel moved onto F11) runs both. F1 is no
+	 * action: it belongs to whatever panel a caller draws. */
+	if (binding_acts(a, FNL_ACTION_METRICS, k, NULL))
 		fnl_set_metrics_panel(a, !fnl_atomic_load_bool(&a->metrics_shown));
 
-	/* Tab and Shift+Tab move the keyboard focus among the claims that asked
-	 * for it (fnl_claim_focus()), and the event says where it landed. The
-	 * library moves the focus; the caller draws the ring. A claim that did not
-	 * ask is never the focus, and Tab with no claim that did leaves the focus
-	 * where it was. */
-	if (k == FNL_KEY_TAB)
-		claim_focus_step(a, key_held_get(a, FNL_KEY_LSHIFT) ||
-									key_held_get(a, FNL_KEY_RSHIFT)
-								? -1
-								: 1);
+	/* The keyboard focus moves among the claims that asked for it
+	 * (fnl_claim_focus()), backwards with Shift, and the event says where it
+	 * landed. The library moves the focus; the caller draws the ring. A
+	 * claim that did not ask is never the focus, and with no claim that did
+	 * the focus stays where it was. */
+	bool back = false;
+	if (binding_acts(a, FNL_ACTION_FOCUS, k, &back))
+		claim_focus_step(a, back ? -1 : 1);
 
-	switch (k) {
-	case FNL_KEY_ESCAPE:
-		/* Not while a text field has the keyboard: Escape is how a field is
-		 * cancelled. The event below still goes. */
-		if (!app_text_input(a) && !field)
-			fnl_atomic_store_bool(&a->should_close, true);
-		break;
-	/* F1 is deliberately absent: it belongs to whatever panel a caller draws,
-	 * and reaches the application through the event queue like any other. */
-	case FNL_KEY_F2:
-		/* The scene's animation clock, running from the first frame; stopped,
-		 * a still window re-records nothing (see FnlDrawState::scene_time). */
+	/* Not on Escape while a text field has the keyboard: Escape is how a
+	 * field is cancelled. The event below still goes. */
+	if (binding_acts(a, FNL_ACTION_CLOSE, k, NULL) &&
+		!(k == FNL_KEY_ESCAPE && (app_text_input(a) || field)))
+		fnl_atomic_store_bool(&a->should_close, true);
+
+	/* The scene's animation clock, running from the first frame; stopped, a
+	 * still window re-records nothing (see FnlDrawState::scene_time). */
+	if (binding_acts(a, FNL_ACTION_SCENE_CLOCK, k, NULL))
 		fnl_atomic_store_bool(&a->scene_motion,
 							  !fnl_atomic_load_bool(&a->scene_motion));
-		break;
-	case FNL_KEY_F9:
-		/* Release only. A capture starts by clicking into the presentable area
-		 * and nothing the pointer does can end one, so the keyboard is the only
-		 * way out -- but it is not a second way in. */
+
+	/* Release only. A capture starts by clicking into the presentable area
+	 * and nothing the pointer does can end one, so the keyboard is the only
+	 * way out -- but it is not a second way in. */
+	if (binding_acts(a, FNL_ACTION_RELEASE_POINTER, k, NULL))
 		BACKEND(a)->release_pointer(a);
-		break;
-	case FNL_KEY_F11: BACKEND(a)->set_fullscreen(a, !a->is_fullscreen); break;
-	default: break;
-	}
+
+	if (binding_acts(a, FNL_ACTION_FULLSCREEN, k, NULL))
+		BACKEND(a)->set_fullscreen(a, !a->is_fullscreen);
 
 	app_event(a, &ev);
 }
@@ -3505,6 +3499,10 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 						"header is version %u.%u, library is %u.%u",
 						d.header_version >> 16, (d.header_version >> 8) & 0xff,
 						FNL_VERSION_MAJOR, FNL_VERSION_MINOR);
+	/* Judged before anything is built, so a refusal has nothing to undo. */
+	rc = binding_check(d.bindings, d.binding_count, "FnlInitDesc");
+	if (rc < 0)
+		return rc;
 
 	/* The host first: it owns the process-wide state and the window
 	 * registry, and the window's teardown asks it whether the signals are
@@ -3548,9 +3546,11 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	fnl_atomic_store_u64(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
-	/* The metrics panel hidden, on F5 until the caller binds another key,
-	 * and none of its process figures known yet. */
-	fnl_atomic_store_u32(&a->metrics_key, (uint32_t)FNL_KEY_F5);
+	/* The library's keys as they have always been, until the descriptor or
+	 * the caller binds others, the metrics panel hidden on F5, and none of
+	 * its process figures known yet. */
+	binding_defaults(a);
+	binding_apply(a, d.bindings, d.binding_count);
 	a->met_cpu_pm = a->met_ram_mib = a->met_vram_mib = METRICS_UNKNOWN;
 	a->met_gpu_pm                                    = METRICS_UNKNOWN;
 	a->met_cpu_s                                     = -1.0;
@@ -3876,6 +3876,10 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	FnlWindowDesc d;
 	memset(&d, 0, sizeof d);
 	memcpy(&d, desc, desc->size);
+	const FnlResult brc =
+		binding_check(d.bindings, d.binding_count, "FnlWindowDesc");
+	if (brc < 0)
+		return brc;
 
 	/* Aligned for App's FNL_ALIGNAS(64) members, as fnl_init() allocates it;
 	 * the host's is kept, so the registry's links are the only state shared. */
@@ -3887,16 +3891,17 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	a->host = h;
 
 	/* Vsync, the metrics panel, the titlebar and the frame clock are the
-	 * window's, seeded as fnl_init() seeds the first's: the panel hidden on F5
-	 * until the caller binds another key, the default sizes and the library's
-	 * own titlebar. */
+	 * window's, seeded as fnl_init() seeds the first's: the library's keys as
+	 * the descriptor binds them, the panel hidden, the default sizes and the
+	 * library's own titlebar. */
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
 	fit_defaults(a);
 	fnl_atomic_store_bool(&a->scene_motion, true);
 	fnl_atomic_store_u64(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
-	fnl_atomic_store_u32(&a->metrics_key, (uint32_t)FNL_KEY_F5);
+	binding_defaults(a);
+	binding_apply(a, d.bindings, d.binding_count);
 	a->met_cpu_pm = a->met_ram_mib = a->met_vram_mib = METRICS_UNKNOWN;
 	a->met_gpu_pm                                    = METRICS_UNKNOWN;
 	a->met_cpu_s                                     = -1.0;

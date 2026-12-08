@@ -83,6 +83,8 @@ int main(int argc, char **argv)
 	F(FnlInitDesc, y_pt);
 	F(FnlInitDesc, positioned);
 	F(FnlInitDesc, vulkan_setup);
+	F(FnlInitDesc, bindings);
+	F(FnlInitDesc, binding_count);
 	S(FnlWindowDesc);
 	F(FnlWindowDesc, size);
 	F(FnlWindowDesc, header_version);
@@ -96,6 +98,8 @@ int main(int argc, char **argv)
 	F(FnlWindowDesc, no_titlebar_controls);
 	F(FnlWindowDesc, frame_times);
 	F(FnlWindowDesc, positioned);
+	F(FnlWindowDesc, bindings);
+	F(FnlWindowDesc, binding_count);
 	S(FnlOutputColor);
 	F(FnlOutputColor, space);
 	F(FnlOutputColor, sdr_scale);
@@ -172,6 +176,10 @@ int main(int argc, char **argv)
 	F(FnlIconImage, rgba);
 	F(FnlIconImage, w);
 	F(FnlIconImage, h);
+	S(FnlBinding);
+	F(FnlBinding, action);
+	F(FnlBinding, key);
+	F(FnlBinding, mods);
 	S(FnlOverlayCounts);
 	F(FnlOverlayCounts, rects);
 	F(FnlOverlayCounts, rects_max);
@@ -516,6 +524,17 @@ int main(int argc, char **argv)
 	E(FNL_KEY_VOLUME_DOWN);
 	E(FNL_KEY_VOLUME_UP);
 	E(FNL_KEY_MUTE);
+	E(FNL_ACTION_CLOSE);
+	E(FNL_ACTION_FULLSCREEN);
+	E(FNL_ACTION_METRICS);
+	E(FNL_ACTION_SCENE_CLOCK);
+	E(FNL_ACTION_RELEASE_POINTER);
+	E(FNL_ACTION_FOCUS);
+	E(FNL_ACTION_COUNT);
+	E(FNL_MOD_SHIFT);
+	E(FNL_MOD_CTRL);
+	E(FNL_MOD_ALT);
+	E(FNL_MOD_SUPER);
 	E(FNL_BUTTON_LEFT);
 	E(FNL_BUTTON_MIDDLE);
 	E(FNL_BUTTON_RIGHT);

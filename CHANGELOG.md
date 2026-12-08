@@ -6,6 +6,19 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **API 1.1: the library's own keys are actions a program binds.**
+  Escape (close), F11 (fullscreen), F5 (the metrics panel), F2 (the scene's
+  clock), F9 (letting the pointer go) and Tab (the focus, back with Shift)
+  are `FnlAction`s, each bound to a key and `FNL_MOD_*` modifiers, or to
+  nothing: by `FnlInitDesc::bindings` and `FnlWindowDesc::bindings`
+  (`FnlBinding` arrays, appended to both descriptors), and at run time by
+  `fnl_set_binding()`; `fnl_binding()` reads one back. A binding with no
+  modifier acts whatever is held, as before; one with modifiers acts when
+  exactly those are held. The defaults are the old keys, so a program that
+  binds nothing sees no change, and the key of every action still reaches
+  the caller as an event. `fnl_set_metrics_key()` and `fnl_metrics_key()`
+  are the metrics action's binding. The shared object's new symbols are in
+  `FENESTAL_1_1`.
 - **API 1.1: `FnlFrame::slot` and `slot_count`**: which recording slot a
   frame is recorded for -- the swapchain image under Vulkan, the frame in
   flight under Direct3D 12 and Metal -- and how many there are. The

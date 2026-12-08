@@ -5,7 +5,7 @@
  *
  * The metrics panel (fnl_set_metrics_panel()): the library's own readout of
  * what it measures, on every renderer, shown and hidden by a key of the
- * caller's choosing (fnl_set_metrics_key(), F5 until set).
+ * caller's choosing (FNL_ACTION_METRICS, F5 until bound).
  *
  * The frame's figures are the draw state's -- fps, the two costs, what the
  * thread's turn costs in all (App::turn_cost, which the Max row is made
@@ -469,19 +469,15 @@ bool fnl_metrics_panel(const FnlApp *app)
 	return a && fnl_atomic_load_bool(&a->metrics_shown);
 }
 
-/* A value outside FnlKey -- a cast, or a key from a newer header -- is
- * ignored and not stored: no press would ever match it, which would turn
- * the key off as FNL_KEY_UNKNOWN does but say nothing of it. */
+/* The metrics action's binding with no modifier, so the key acts whatever
+ * is held, as it always did. A value outside FnlKey -- a cast, or a key from
+ * a newer header -- is refused there and leaves the binding as it was. */
 void fnl_set_metrics_key(FnlApp *app, FnlKey key)
 {
-	App *a = (App *)app;
-	if (a && (key == FNL_KEY_UNKNOWN || echo_key_known(key)))
-		fnl_atomic_store_u32(&a->metrics_key, (uint32_t)key);
+	(void)fnl_set_binding(app, FNL_ACTION_METRICS, key, 0);
 }
 
 FnlKey fnl_metrics_key(const FnlApp *app)
 {
-	const App *a = (const App *)app;
-	return a ? (FnlKey)fnl_atomic_load_u32(&a->metrics_key)
-			 : FNL_KEY_UNKNOWN;
+	return fnl_binding(app, FNL_ACTION_METRICS, NULL);
 }

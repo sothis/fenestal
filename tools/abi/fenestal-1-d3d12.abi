@@ -1,5 +1,5 @@
 major 1
-sizeof FnlInitDesc 136
+sizeof FnlInitDesc 152
 offset FnlInitDesc.size 0
 offset FnlInitDesc.header_version 8
 offset FnlInitDesc.log 16
@@ -24,7 +24,9 @@ offset FnlInitDesc.x_pt 112
 offset FnlInitDesc.y_pt 116
 offset FnlInitDesc.positioned 120
 offset FnlInitDesc.vulkan_setup 128
-sizeof FnlWindowDesc 64
+offset FnlInitDesc.bindings 136
+offset FnlInitDesc.binding_count 144
+sizeof FnlWindowDesc 80
 offset FnlWindowDesc.size 0
 offset FnlWindowDesc.header_version 8
 offset FnlWindowDesc.title 16
@@ -37,6 +39,8 @@ offset FnlWindowDesc.content_is_ui 48
 offset FnlWindowDesc.no_titlebar_controls 52
 offset FnlWindowDesc.frame_times 56
 offset FnlWindowDesc.positioned 57
+offset FnlWindowDesc.bindings 64
+offset FnlWindowDesc.binding_count 72
 sizeof FnlOutputColor 12
 offset FnlOutputColor.space 0
 offset FnlOutputColor.sdr_scale 4
@@ -113,6 +117,10 @@ sizeof FnlIconImage 16
 offset FnlIconImage.rgba 0
 offset FnlIconImage.w 8
 offset FnlIconImage.h 12
+sizeof FnlBinding 12
+offset FnlBinding.action 0
+offset FnlBinding.key 4
+offset FnlBinding.mods 8
 sizeof FnlOverlayCounts 24
 offset FnlOverlayCounts.rects 0
 offset FnlOverlayCounts.rects_max 4
@@ -275,6 +283,7 @@ enum FNL_TITLEBAR_OUTPUT 4
 enum FNL_TITLEBAR_GPU 8
 enum FNL_TITLEBAR_MODE 16
 enum FNL_TITLEBAR_VSYNC 32
+enum FNL_TITLEBAR_FPS 64
 enum FNL_TITLEBAR_ALL 4294967295
 enum FNL_LOG_ERROR 0
 enum FNL_LOG_WARN 1
@@ -425,6 +434,17 @@ enum FNL_KEY_KP_ENTER 105
 enum FNL_KEY_VOLUME_DOWN 106
 enum FNL_KEY_VOLUME_UP 107
 enum FNL_KEY_MUTE 108
+enum FNL_ACTION_CLOSE 0
+enum FNL_ACTION_FULLSCREEN 1
+enum FNL_ACTION_METRICS 2
+enum FNL_ACTION_SCENE_CLOCK 3
+enum FNL_ACTION_RELEASE_POINTER 4
+enum FNL_ACTION_FOCUS 5
+enum FNL_ACTION_COUNT 6
+enum FNL_MOD_SHIFT 1
+enum FNL_MOD_CTRL 2
+enum FNL_MOD_ALT 4
+enum FNL_MOD_SUPER 8
 enum FNL_BUTTON_LEFT 0
 enum FNL_BUTTON_MIDDLE 1
 enum FNL_BUTTON_RIGHT 2
