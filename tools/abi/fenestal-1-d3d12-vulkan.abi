@@ -41,7 +41,7 @@ sizeof FnlOutputColor 12
 offset FnlOutputColor.space 0
 offset FnlOutputColor.sdr_scale 4
 offset FnlOutputColor.peak 8
-sizeof FnlFrame 64
+sizeof FnlFrame 72
 offset FnlFrame.index 0
 offset FnlFrame.time 8
 offset FnlFrame.area_w_px 16
@@ -54,6 +54,8 @@ offset FnlFrame.scene_time 40
 offset FnlFrame.jitter_x 44
 offset FnlFrame.jitter_y 48
 offset FnlFrame.color 52
+offset FnlFrame.slot 64
+offset FnlFrame.slot_count 68
 sizeof FnlCallbacks 48
 offset FnlCallbacks.size 0
 offset FnlCallbacks.ud 8

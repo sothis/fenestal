@@ -179,6 +179,8 @@ static void record_scene(App *a, const FnlDrawState *ds,
 		.jitter_y = ds->jitter_y,
 		/* The colour this frame's target holds; see FnlOutputColor. */
 		.color = a->draw_color,
+		.slot       = a->record_slot,
+		.slot_count = a->record_slots,
 	};
 	struct RendererState *g = D3D(a);
 	g->scene_list_now = g->list;
@@ -359,6 +361,10 @@ static void clear_grab_ring(App *a, D3D12_CPU_DESCRIPTOR_HANDLE rtv)
 static bool draw(App *a, const FnlDrawState *ds, uint32_t slot, UINT img)
 {
 	struct RendererState *g = D3D(a);
+	/* The frame slot, whose fence wait_slot() has seen pass: the list is
+	 * recorded anew every frame, into the slot's allocator. */
+	a->record_slot  = slot;
+	a->record_slots = MAX_FRAMES_IN_FLIGHT;
 	if (scene_offscreen(a, ds))
 		scene_pass(a, ds);
 

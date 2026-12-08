@@ -1575,6 +1575,13 @@ struct FnlApp {
 	double transition_at;
 
 	uint64_t presents; /* successful presents, all time */
+	/* The recording slot the frame being recorded is for, and how many
+	 * there are: FnlFrame::slot and slot_count, which every FnlFrame built
+	 * takes from here. The renderer sets both before it records -- Vulkan's
+	 * swapchain image and image count, Direct3D 12's and Metal's frame slot
+	 * and MAX_FRAMES_IN_FLIGHT -- each a slot whose last submission it has
+	 * waited out. Render thread. */
+	uint32_t record_slot, record_slots;
 	/* Times the render loop turned without a frame because the window was not
 	 * seen: what makes `presents` alone no measure of whether the frame before
 	 * this one was the one before (app_frame_seq()). */

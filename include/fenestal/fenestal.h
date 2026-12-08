@@ -632,6 +632,21 @@ typedef struct {
 	 * light in every space; multiply by color.sdr_scale and tone-map to
 	 * color.peak. See FnlOutputColor. */
 	FnlOutputColor color;
+
+	/* The recording slot this frame is recorded for, below `slot_count`.
+	 * Memory the scene writes each frame and the GPU reads -- a mapped
+	 * buffer a draw sources -- wants a copy a slot, written in on_record
+	 * for that slot alone: the library calls on_record for a slot only once
+	 * every submission that recorded it before has finished, so the copy is
+	 * the caller's to write. Under Vulkan a slot is a swapchain image, and
+	 * the image's recording is kept and submitted again while nothing calls
+	 * for a new one, its copy read each time; under Direct3D 12 and Metal it
+	 * is a frame in flight, recorded anew every frame. on_overlay is handed
+	 * the same pair. `slot_count` changes when the swapchain is rebuilt,
+	 * up or down, and a frame still in flight may read a copy past the new
+	 * count, so keep every copy until on_gpu_lost. Since 1.1. */
+	uint32_t slot;
+	uint32_t slot_count;
 } FnlFrame;
 
 /* Antialiasing. The values are pinned for FnlKey's reason; what refuses the

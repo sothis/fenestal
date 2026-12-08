@@ -136,6 +136,8 @@ static void record_scene_draws(App *a, VkCommandBuffer cb,
 		.jitter_y = ds->jitter_y,
 		/* The colour this frame's target holds; see FnlOutputColor. */
 		.color = a->draw_color,
+		.slot       = a->record_slot,
+		.slot_count = a->record_slots,
 	};
 
 	VK(a)->scene_cb = cb;
@@ -480,6 +482,10 @@ static void record_readback(App *a, VkCommandBuffer cb, uint32_t img,
 static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 								  const FnlDrawState *ds)
 {
+	/* The image is the slot: frame_record() has waited out its last
+	 * submission, and a recording is kept per image. */
+	a->record_slot  = img;
+	a->record_slots = VK(a)->image_count;
 	VkResult rr = vkResetCommandBuffer(cb, 0);
 	if (vk_lost(a, rr))
 		return false;

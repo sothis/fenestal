@@ -6,6 +6,13 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **API 1.1: `FnlFrame::slot` and `slot_count`**: which recording slot a
+  frame is recorded for -- the swapchain image under Vulkan, the frame in
+  flight under Direct3D 12 and Metal -- and how many there are. The
+  library calls `on_record` for a slot only once every earlier submission
+  of it has finished, which is now promised, so a scene keeps a copy a slot
+  of what it writes each frame and the GPU reads. Appended, so `FnlFrame`
+  grows from 64 bytes to 72.
 - **API 1.1: `fnl_set_max_fps()` and `fnl_max_fps()`**: the cap on a
   window's frames without vsync, which only `FNL_MAX_FPS`, the titlebar's
   spin box and the MCP port could set. In whole frames a second, 0 for

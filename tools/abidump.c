@@ -113,6 +113,8 @@ int main(int argc, char **argv)
 	F(FnlFrame, jitter_x);
 	F(FnlFrame, jitter_y);
 	F(FnlFrame, color);
+	F(FnlFrame, slot);
+	F(FnlFrame, slot_count);
 	S(FnlCallbacks);
 	F(FnlCallbacks, size);
 	F(FnlCallbacks, ud);

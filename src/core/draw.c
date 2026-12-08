@@ -485,6 +485,8 @@ FnlResult draw_overlay(App *a, const FnlDrawState *ds, uint32_t img)
 						  * are given, so a caller reading it in either
 						  * sees the output it is drawing into. */
 						 .color      = a->draw_color,
+						 .slot       = a->record_slot,
+						 .slot_count = a->record_slots,
 		};
 		f.area_w_px = aw;
 		f.area_h_px = ah;

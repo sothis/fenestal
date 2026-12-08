@@ -6654,6 +6654,24 @@ less forgiving on the same per-image pattern would make it visible.
 Retired swapchains are freed once `MAX_FRAMES_IN_FLIGHT` further frames have
 been submitted; a burst deeper than `MAX_RETIRED` forces an early flush.
 
+**The caller's copies ride on the same guarantee.** A scene that writes host
+memory the GPU reads each frame -- a mapped buffer of a frame's pixels a draw
+samples -- has the overlay's problem, and the recording it lives in is kept
+per image just as the overlay's is. So `FnlFrame` says which slot a recording
+is for and how many there are (`slot`, `slot_count`), and the promise is the
+one the overlay's arenas already stand on: `on_record` runs for a slot only
+once every earlier submission of that slot has finished -- `frame_record()`
+waits on `images_in_flight`, seeded as above across a rebuild -- so a copy a
+slot, written there and nowhere else, is never written under a read. Under
+Vulkan the slot is the image and the count `image_count`; under Direct3D 12
+and Metal, which record anew every frame into the frame slot's allocator or
+encoder after `wait_slot()`, it is that slot and `MAX_FRAMES_IN_FLIGHT`. Each
+renderer sets `App::record_slot` and `record_slots` before it records, and
+every `FnlFrame` built, the overlay's included, takes them from there. The
+count follows the swapchain, and a retired chain's command buffers still
+read the copies of slots past a smaller new count, so the caller keeps them
+all until `on_gpu_lost`, as the overlay's buffers are kept to the ceiling.
+
 **The presentation engine is a thread of its own on some drivers, and the
 countdown does not see it.** `vkQueueWaitIdle` says the queue's work is done,
 and the countdown says further frames were submitted, but neither says the

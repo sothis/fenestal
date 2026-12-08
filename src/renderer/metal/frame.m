@@ -191,6 +191,8 @@ static void record_scene(App *a, const FnlDrawState *ds,
 		.jitter_y = ds->jitter_y,
 		/* The colour this frame's target holds; see FnlOutputColor. */
 		.color = a->draw_color,
+		.slot       = a->record_slot,
+		.slot_count = a->record_slots,
 	};
 	struct RendererState *g = MT(a);
 	g->scene_enc_now = enc;
@@ -318,6 +320,10 @@ static bool draw(App *a, const FnlDrawState *ds, uint32_t slot,
 				 id<MTLCommandBuffer> cb, id<MTLTexture> target)
 {
 	struct RendererState *g = MT(a);
+	/* The frame slot, whose buffer wait_slot() has seen complete: every
+	 * frame is encoded anew. */
+	a->record_slot  = slot;
+	a->record_slots = MAX_FRAMES_IN_FLIGHT;
 	if (scene_offscreen(a, ds) && !scene_pass(a, ds, cb))
 		return false;
 
