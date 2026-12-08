@@ -177,6 +177,11 @@ struct BackendState {
 	/* The first half of a surrogate pair, held between the two WM_CHAR that
 	 * carry one character outside the basic plane. Zero when none is. */
 	uint32_t char_high;
+
+	/* The Shift keys whose release Windows made up round a keypad key with
+	 * Num Lock on, and which the caller still holds (win32.c,
+	 * shift_made_up()): bit 0 the left, bit 1 the right. Pump thread. */
+	uint8_t shift_hidden;
 };
 
 /* The window the renderer presents into: the child a move made, or the

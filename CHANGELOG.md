@@ -10,7 +10,12 @@ promised: from 1.0, only additions within a major release.
   and up under a held Shift, with Num Lock on or off, no Shift release or
   press the system makes up reaches the caller, and no keyboard's fake
   shift arrives as a Shift. Seen to hold on X11, Wayland and KMS with a
-  uinput keyboard; Win32 is still to be run on a keyboard (TODO).
+  uinput keyboard.
+- **Win32: Shift round the keypad, and the second Shift.** With Num Lock
+  on, the Shift release and press Windows makes up round a keypad key no
+  longer reach the caller; and the second Shift held down is a press, where
+  it was dropped as a repeat, since both Shifts share the repeat bit of
+  `VK_SHIFT`.
 - **API 1.1: a program opens the MCP port and adds tools of its own.**
   `FnlInitDesc::mcp_socket` (appended) takes `FNL_MCP`'s words -- `1`, a
   path, `0` -- and `FNL_MCP`, where set, still overrides it.

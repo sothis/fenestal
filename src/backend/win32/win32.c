@@ -1532,6 +1532,7 @@ static void on_focus(App *a, bool in)
 	 * is dropped; and the keys already down are seeded before the caller
 	 * hears about the focus, so fnl_key_down() already answers by then. */
 	app_keys_clear(a);
+	a->backend_state->shift_hidden = 0;
 	/* Nor does the low half of a pair cut by the move: a later lone one
 	 * must not be joined to this high one. */
 	a->backend_state->char_high = 0;
@@ -1555,15 +1556,88 @@ static void on_focus(App *a, bool in)
 	raw_follow(a);
 }
 
+/* ---- Shift round the keypad ---------------------------------------------
+ *
+ * With Num Lock on and Shift held, Windows lets Shift go before a keypad
+ * key goes down and presses it again after the key comes up, so that the
+ * layout gives the navigation key: a WM_KEYUP and a WM_KEYDOWN of the Shift
+ * the person holds, spelt as the real ones are (scancode 0x2a or 0x36, not
+ * extended). fenestal.h promises the caller neither. What tells them apart
+ * is the time: the release made up carries the keypad press's own message
+ * time, and the press made up the keypad release's (schenker, Windows 11
+ * 26300, 2026-12-08; DESIGN *Shift is held as the person holds it*). */
+
+/* A keypad key of the ones Num Lock turns into the navigation cluster:
+ * not extended, 7 to the point, minus and plus aside. */
+static bool keypad_nav(LPARAM lp)
+{
+	const unsigned sc = (unsigned)(lp >> 16) & 0xffu;
+	return !((lp >> 24) & 1) && sc >= SC_KP_FIRST && sc <= SC_KP_LAST &&
+		   sc != SC_KP_SUBTRACT && sc != SC_KP_ADD;
+}
+
+static uint8_t shift_bit(FnlKey k)
+{
+	return k == FNL_KEY_LSHIFT ? 1u : k == FNL_KEY_RSHIFT ? 2u : 0u;
+}
+
+/* Whether this Shift release is Windows' own: the next key message waiting
+ * is a keypad press, or the other Shift's release on its way to one, at
+ * this message's time. Peeked, not taken: the loop dispatches it next. */
+static bool shift_made_up(App *a)
+{
+	MSG next;
+	if (!PeekMessageW(&next, a->backend_state->hwnd, WM_KEYFIRST, WM_KEYLAST,
+					  PM_NOREMOVE | PM_NOYIELD) ||
+		(LONG)next.time != GetMessageTime())
+		return false;
+	if (next.message == WM_KEYDOWN || next.message == WM_SYSKEYDOWN)
+		return keypad_nav(next.lParam);
+	return (next.message == WM_KEYUP || next.message == WM_SYSKEYUP) &&
+		   shift_bit(key_from_scancode(next.lParam)) != 0;
+}
+
+/* A keypad key's release with a Shift hidden: Windows presses that Shift
+ * again next, unless the person let go of it meanwhile, which only the
+ * system's own state says. */
+static void shift_let_go(App *a)
+{
+	static const int VK[2] = { VK_LSHIFT, VK_RSHIFT };
+	static const FnlKey KEY[2] = { FNL_KEY_LSHIFT, FNL_KEY_RSHIFT };
+	struct BackendState *s = a->backend_state;
+	for (int i = 0; i < 2; i++)
+		if ((s->shift_hidden & (1u << i)) &&
+			!(GetAsyncKeyState(VK[i]) & ASYNC_KEY_DOWN)) {
+			s->shift_hidden = (uint8_t)(s->shift_hidden & ~(1u << i));
+			app_key(a, KEY[i], false);
+		}
+}
+
 /* WM_KEYDOWN and WM_SYSKEYDOWN. A repeat is never a press: it reaches the
  * caller only as the repeat a text field asks for, which app_key_repeat()
- * drops otherwise. */
+ * drops otherwise.
+ *
+ * The repeat bit is the virtual key's, and both Shifts are VK_SHIFT: the
+ * second one down says it was down already, and is a press all the same.
+ * So a Shift's press is one the caller does not hold yet. That takes in the
+ * press Windows makes up after a keypad key for the Shift that is still
+ * held -- with both down it lets one go with no message at all. */
 static void on_key_down(App *a, LPARAM lp)
 {
-	if (!(lp & LPARAM_KEY_REPEAT))
-		app_key(a, key_from_scancode(lp), true);
+	const FnlKey k  = key_from_scancode(lp);
+	const uint8_t b = shift_bit(k);
+	/* The press after the keypad key: the caller never heard it let go. */
+	if (b && (a->backend_state->shift_hidden & b)) {
+		a->backend_state->shift_hidden =
+			(uint8_t)(a->backend_state->shift_hidden & ~b);
+		return;
+	}
+	const bool repeat =
+		b ? fnl_key_down(a, k) : (lp & LPARAM_KEY_REPEAT) != 0;
+	if (!repeat)
+		app_key(a, k, true);
 	else
-		app_key_repeat(a, key_from_scancode(lp));
+		app_key_repeat(a, k);
 }
 
 /* WM_KEYUP and WM_SYSKEYUP. With both Shift keys held Windows sends no
@@ -1572,8 +1646,18 @@ static void on_key_down(App *a, LPARAM lp)
  * it is up, or it would read as held until the focus next left. */
 static void on_key_up(App *a, LPARAM lp)
 {
-	const FnlKey k = key_from_scancode(lp);
+	const FnlKey k  = key_from_scancode(lp);
+	const uint8_t b = shift_bit(k);
+	if (b && fnl_key_down(a, k) && shift_made_up(a)) {
+		a->backend_state->shift_hidden |= b;
+		return;
+	}
+	if (b)
+		a->backend_state->shift_hidden =
+			(uint8_t)(a->backend_state->shift_hidden & ~b);
 	app_key(a, k, false);
+	if (keypad_nav(lp) && a->backend_state->shift_hidden)
+		shift_let_go(a);
 	if (k != FNL_KEY_LSHIFT && k != FNL_KEY_RSHIFT)
 		return;
 	const FnlKey other = k == FNL_KEY_LSHIFT ? FNL_KEY_RSHIFT : FNL_KEY_LSHIFT;

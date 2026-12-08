@@ -4579,14 +4579,38 @@ E0 AA, a left Shift with the extended prefix, round its navigation cluster:
 Win32's `SC_EXTENDED` has no row at 0x2a or 0x36, so one that reached a
 message would be `FNL_KEY_UNKNOWN`; the evdev backends name a key by the
 kernel's keycode, and what the kernel's PS/2 driver makes of E0 2A is the
-kernel's, with no PS/2 board here to see it. And Windows itself, with Num
-Lock on, is reported to send a Shift release when a keypad key goes down
-under a held Shift, and a Shift press after it comes up, so that the
-layout's keypad gives the navigation key. A message's scancode is eight
-bits and the extended bit, which may well spell that left Shift as the
-real one: **whether it reaches the caller is unverified** -- not run on a
-keyboard on Windows, which TODO keeps, with the guard it would take. The three evdev paths make nothing
-up: on 2026-12-08 a uinput keyboard on this desk held left Shift, tapped
+kernel's, with no PS/2 board here to see it.
+
+And Windows itself, with Num Lock on, lets Shift go when a keypad key goes
+down under it and presses it again when the key comes up, so that the
+layout's keypad gives the navigation key. Seen on schenker (Windows 11
+26300, 2026-12-08) by SendInput scancodes into a probe window of its own,
+whose messages, raw input and key state were logged, and then into the
+testbed: the release and the press are a `WM_KEYUP` and a `WM_KEYDOWN` of
+the Shift held, scancode 0x2a or 0x36 and not extended, spelt as the real
+ones are. Raw input knows them -- the keypad key's make code with
+`VKey` Shift -- but the raw thread is the latency's and not always there.
+The time tells them: the release made up carries the message time of the
+keypad press queued behind it, and the press made up the keypad release's.
+So `on_key_up()` peeks at the next key message without taking it, and a
+Shift release the caller holds, followed at its own time by a keypad press
+(or by the other Shift's release on its way to one), is hidden
+(`BackendState::shift_hidden`); the next press of that Shift is the made-up
+one and is dropped. A person who lets go of Shift while the keypad key is
+down gets no press made up after it, so at the keypad key's release a
+hidden Shift that `GetAsyncKeyState()` calls up is released there. A real
+release a millisecond-exact step before a keypad press would be taken for
+the made-up one and come late, at the keypad key's release.
+
+The same probe showed why a program here never heard the second Shift: the
+repeat bit is the virtual key's, both Shifts are `VK_SHIFT`, and the second
+one down says it was down already. A Shift's press is now one the caller
+does not hold yet, whatever the bit says, which also takes in the press
+Windows makes up for the right Shift with both held (it lets that one go
+with no message at all). Left, right, both, and a Shift let go under keypad
+4, with Num Lock on and off, now reach the testbed as they were typed.
+
+The three evdev paths make nothing up: on 2026-12-08 a uinput keyboard on this desk held left Shift, tapped
 keypad 4, 6 and 8 and let go, with Num Lock on and then off, into the
 testbed under `FNL_ECHO_EVENTS=1`, on X11 (Xwayland under KWin 6), on
 Wayland (KWin) and on KMS (VT 8): each time one Shift press, the three

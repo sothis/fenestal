@@ -716,8 +716,8 @@ typedef enum {
  * makes it a 4 or a left arrow. And Shift is the person's: while keypad
  * keys go down and up under a held Shift, with Num Lock on or off, the
  * caller hears no Shift release or press the system makes up round them
- * (Windows is reported to, so that Shift turns Num Lock's digits back
- * into arrows), and no keyboard's fake shift (the E0 2A and E0 AA a PS/2 board
+ * (Windows does, so that Shift turns Num Lock's digits back into
+ * arrows), and no keyboard's fake shift (the E0 2A and E0 AA a PS/2 board
  * sends round its navigation keys) arrives as a Shift. Since 1.1.
  *
  * The values are pinned, because a caller stores them in its own config and
