@@ -712,6 +712,14 @@ typedef enum {
  * up, the Japanese and Korean extras, and media keys other than the three
  * speaker keys at the end of the list arrive as FNL_KEY_UNKNOWN.
  *
+ * The keypad is places as well: FNL_KEY_KP_4 is that key whether Num Lock
+ * makes it a 4 or a left arrow. And Shift is the person's: while keypad
+ * keys go down and up under a held Shift, with Num Lock on or off, the
+ * caller hears no Shift release or press the system makes up round them
+ * (Windows is reported to, so that Shift turns Num Lock's digits back
+ * into arrows), and no keyboard's fake shift (the E0 2A and E0 AA a PS/2 board
+ * sends round its navigation keys) arrives as a Shift. Since 1.1.
+ *
  * The values are pinned, because a caller stores them in its own config and
  * links against a shared object it did not compile. New keys are added at the
  * end; none is ever inserted or renumbered. */

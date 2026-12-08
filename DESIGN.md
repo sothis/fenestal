@@ -4571,6 +4571,29 @@ press is the shell's. And where right Alt is AltGr, Windows sends a left Ctrl
 press ahead of it. Print Screen's row is the documented behaviour and
 **unverified**.
 
+**Shift is held as the person holds it, keypad or not.** A game takes Shift
+with the keypad's digits as one chord, so `FnlKey` promises it: no Shift
+release or press made up round a keypad key, and no keyboard's fake shift
+taken for a Shift. Two things could break it. A PS/2 board sends E0 2A and
+E0 AA, a left Shift with the extended prefix, round its navigation cluster:
+Win32's `SC_EXTENDED` has no row at 0x2a or 0x36, so one that reached a
+message would be `FNL_KEY_UNKNOWN`; the evdev backends name a key by the
+kernel's keycode, and what the kernel's PS/2 driver makes of E0 2A is the
+kernel's, with no PS/2 board here to see it. And Windows itself, with Num
+Lock on, is reported to send a Shift release when a keypad key goes down
+under a held Shift, and a Shift press after it comes up, so that the
+layout's keypad gives the navigation key. A message's scancode is eight
+bits and the extended bit, which may well spell that left Shift as the
+real one: **whether it reaches the caller is unverified** -- not run on a
+keyboard on Windows, which TODO keeps, with the guard it would take. The three evdev paths make nothing
+up: on 2026-12-08 a uinput keyboard on this desk held left Shift, tapped
+keypad 4, 6 and 8 and let go, with Num Lock on and then off, into the
+testbed under `FNL_ECHO_EVENTS=1`, on X11 (Xwayland under KWin 6), on
+Wayland (KWin) and on KMS (VT 8): each time one Shift press, the three
+keypad keys as `KP4`, `KP6` and `KP8` down and up, and one Shift release,
+the Num Lock LED read back from the device to say which state each pass
+had.
+
 **Auto-repeat is delivered only to a text field.** Every binding this library
 owns acts once a press, and a held F11 fullscreening thirty times a second would
 be worse than useless. So a repeat is never a press: no binding acts on one, the

@@ -207,6 +207,15 @@ Tools optional feature), so the checks that name it wait on that.
   beside the caret on a window not at the screen's origin.
 - **Win32's held keys at focus** with each layout's codes kept, a layout
   switch while the window is away included.
+- **Win32's made-up Shift round a keypad key** (DESIGN *Shift is held as the
+  person holds it*): left and right Shift held, keypad 4, 6 and 8 tapped,
+  Num Lock on and off, on a laptop's own keyboard, under
+  `FNL_ECHO_EVENTS=1`. If Windows' Shift release and press reach the
+  caller, they are dropped: a Shift release whose next message is a keypad
+  key's press at the same message time, and the Shift press that follows
+  that key's release, unless the Shift was let go meanwhile
+  (`GetAsyncKeyState`). SendInput's scancodes may not take the path a
+  keyboard's do, so the agent's hands do not settle it.
 - **The `win64-msvc` tree on a Windows with no Visual C++ redistributable**:
   its images import the UCRT and the system's DLLs alone, and it ran on
   schenker, whose redistributables were not looked at.
