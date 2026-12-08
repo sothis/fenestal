@@ -10,7 +10,7 @@ promised: from 1.0, only additions within a major release.
   and up under a held Shift, with Num Lock on or off, no Shift release or
   press the system makes up reaches the caller, and no keyboard's fake
   shift arrives as a Shift. Seen to hold on X11, Wayland and KMS with a
-  uinput keyboard.
+  uinput keyboard, and on Cocoa with posted events.
 - **Win32: Shift round the keypad, and the second Shift.** With Num Lock
   on, the Shift release and press Windows makes up round a keypad key no
   longer reach the caller; and the second Shift held down is a press, where

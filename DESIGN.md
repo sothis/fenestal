@@ -4618,6 +4618,16 @@ keypad keys as `KP4`, `KP6` and `KP8` down and up, and one Shift release,
 the Num Lock LED read back from the device to say which state each pass
 had.
 
+Cocoa has no Num Lock to make anything up for: the keypad's digits are
+digits, and the key in Num Lock's place is Clear, which the table names
+`FNL_KEY_NUM_LOCK`. On schenker under macOS 26.7.1 (2026-12-08), the
+testbed made frontmost through Accessibility and the keys posted as
+`CGEvent`s at the HID tap -- Shift as a flags change with its side's
+device bit, the keypad keys with the numeric-pad flag, as a keyboard's
+arrive -- left, right and both Shifts round keypad 4, 6 and 8 and a Shift
+let go under keypad 4, either side of a Clear, each reached the caller as
+typed.
+
 **Auto-repeat is delivered only to a text field.** Every binding this library
 owns acts once a press, and a held F11 fullscreening thirty times a second would
 be worse than useless. So a repeat is never a press: no binding acts on one, the
