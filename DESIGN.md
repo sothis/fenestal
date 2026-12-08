@@ -6416,6 +6416,20 @@ those two set it themselves. What
 a frame costs is `fnl_frame_gpu_ms()` and `fnl_frame_cpu_ms()`, vsync or
 not.
 
+**A program's own cap.** `fnl_set_max_fps()` is the same figure set by the
+caller, in whole frames a second, `[any]`, for a program whose frame rate is
+an option of its own; `fnl_max_fps()` reads it back, a fraction rounded. The
+figure is kept in millihertz, as `FNL_MAX_FPS`'s fraction needs, and a
+32-bit atomic in millihertz ends at 4,294,967 Hz, so `App::fps_cap_mhz` is
+64 bits (`FnlAtomicU64`, `core/compiler.h`): every 32-bit figure is kept
+exactly and read back as it was set. The 64-bit pair is lock-free on every
+target, each a 64-bit processor -- `_InterlockedOr64` and
+`_InterlockedExchange64` under MSVC, C11's atomics elsewhere, where the
+build refuses a compiler that would call out to libatomic for them -- so it
+puts nothing on the link line. A figure the GPU cannot reach is frames as
+fast as it draws them, as `0` is. An edit open in the spin box is dropped,
+since committing it later would put the person's figure over the program's.
+
 The mode is chosen at each swapchain build, from what the surface offered when
 the device was built, a rebuild after a loss included
 (`choose_present_modes()`), so the status line always reports the mode the

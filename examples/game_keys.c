@@ -6,14 +6,15 @@
  * A game's window, which keeps time by itself: every key press is put on
  * the library's clock and said with how long ago it went down when the
  * game read it -- the figure a game ticking at its own rate schedules the
- * key by.
+ * key by. Its frame rate is its own option, `--max-fps=<n>`, 0 for none.
  *
- * Shows: fnl_time
+ * Shows: fnl_time fnl_set_max_fps fnl_max_fps
  */
 
 #include <fenestal/fenestal.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
@@ -33,7 +34,7 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	}
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	FnlInitDesc desc;
 	memset(&desc, 0, sizeof desc);
@@ -48,6 +49,13 @@ int main(void)
 		fprintf(stderr, "%s: %s\n", fnl_result_str(rc), fnl_last_error());
 		return 1;
 	}
+
+	/* The program's own option over the library's default, 360. */
+	for (int i = 1; i < argc; i++)
+		if (!strncmp(argv[i], "--max-fps=", 10))
+			fnl_set_max_fps(app, (uint32_t)strtoul(argv[i] + 10, NULL, 10));
+	fprintf(stderr, "frames capped at %u a second (0: none)\n",
+			(unsigned)fnl_max_fps(app));
 
 	FnlCallbacks cb;
 	memset(&cb, 0, sizeof cb);

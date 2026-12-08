@@ -570,14 +570,14 @@ static bool ctl_fps_focused(const App *a)
  * the cap in force, in whole hertz and held to the digits it has. */
 static uint32_t ctl_fps_value(const App *a)
 {
-	uint32_t mhz = fnl_atomic_load_u32(&a->fps_cap_mhz);
+	uint64_t mhz = fnl_atomic_load_u64(&a->fps_cap_mhz);
 	if (fnl_vsync(a)) {
 		const uint32_t out = fnl_atomic_load_u32(&a->out_refresh_mhz);
 		if (out)
 			mhz = out;
 	}
-	const uint32_t hz = (uint32_t)(((uint64_t)mhz + 500) / 1000);
-	return hz > CTL_FPS_MAX ? CTL_FPS_MAX : hz;
+	const uint64_t hz = (mhz + 500) / 1000;
+	return hz > CTL_FPS_MAX ? CTL_FPS_MAX : (uint32_t)hz;
 }
 
 /* The digits, which are the edit's while it is being typed into. */
@@ -1432,7 +1432,7 @@ static void ctl_fps_commit(App *a)
 {
 	if (!CTL_FPS_FOCUS(a))
 		return;
-	fnl_atomic_store_u32(&a->fps_cap_mhz, CTL_FPS_EDIT(a) * 1000u);
+	fnl_atomic_store_u64(&a->fps_cap_mhz, (uint64_t)CTL_FPS_EDIT(a) * 1000u);
 	fnl_atomic_store_bool(&a->ctl_fps_focus, false);
 	fnl_invalidate(a);
 }
@@ -1462,7 +1462,7 @@ static void ctl_fps_step(App *a, int d)
 		v = 0;
 	if (v > CTL_FPS_MAX)
 		v = CTL_FPS_MAX;
-	fnl_atomic_store_u32(&a->fps_cap_mhz, (uint32_t)v * 1000u);
+	fnl_atomic_store_u64(&a->fps_cap_mhz, (uint64_t)v * 1000u);
 	fnl_invalidate(a);
 }
 

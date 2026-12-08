@@ -331,6 +331,8 @@ FUNC(fnl_output_name, const char *, (const FnlApp *app));
 FUNC(fnl_present_mode, const char *, (const FnlApp *app));
 FUNC(fnl_set_vsync, void, (FnlApp *app, bool on));
 FUNC(fnl_vsync, bool, (const FnlApp *app));
+FUNC(fnl_set_max_fps, void, (FnlApp *app, uint32_t hz));
+FUNC(fnl_max_fps, uint32_t, (const FnlApp *app));
 FUNC(fnl_backend_name, const char *, (const FnlApp *app));
 FUNC(fnl_backend, FnlBackend, (const FnlApp *app));
 FUNC(fnl_window_host, const char *, (const FnlApp *app));

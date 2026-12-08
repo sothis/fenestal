@@ -186,4 +186,6 @@ FENESTAL_1_1 {
 		fnl_rates;
 		fnl_pixel_aspect;
 		fnl_time;
+		fnl_set_max_fps;
+		fnl_max_fps;
 } FENESTAL_1_0;

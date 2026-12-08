@@ -143,11 +143,13 @@ static inline void fnl_aligned_free(void *p)
 /* ---- atomics -------------------------------------------------------------
  *
  * Everything this library shares between threads without a lock is a plain
- * load or store of a 32-bit scalar or a pointer, and fetch-and-add for two
- * counters: the signal handlers in flight (app.c), which teardown has to
- * wait out and which no lock can guard, and the Debug trees' fault sites
- * (fault.c). No compare-and-swap. Every operation is sequentially
- * consistent.
+ * load or store of a 32-bit scalar, a 64-bit one or a pointer, and
+ * fetch-and-add for two counters: the signal handlers in flight (app.c),
+ * which teardown has to wait out and which no lock can guard, and the
+ * Debug trees' fault sites (fault.c). No compare-and-swap. Every operation
+ * is sequentially consistent. The 64-bit pair is lock-free on every target,
+ * each a 64-bit processor, so it inlines and links nothing (no libatomic);
+ * the C11 branch refuses a compiler that says otherwise.
  *
  * Not _Atomic, because MSVC supports C11 atomics only behind
  * /experimental:c11atomics.
@@ -161,6 +163,7 @@ static inline void fnl_aligned_free(void *p)
 #  include <intrin.h>
 
 typedef struct { volatile long v; }  FnlAtomicU32;
+typedef struct { volatile __int64 v; } FnlAtomicU64;
 typedef struct { void *volatile v; } FnlAtomicPtr;
 
 static inline uint32_t fnl_atomic_load_u32(const FnlAtomicU32 *a)
@@ -173,6 +176,15 @@ static inline uint32_t fnl_atomic_load_u32(const FnlAtomicU32 *a)
 static inline void fnl_atomic_store_u32(FnlAtomicU32 *a, uint32_t v)
 {
 	_InterlockedExchange(&a->v, (long)v);
+}
+static inline uint64_t fnl_atomic_load_u64(const FnlAtomicU64 *a)
+{
+	/* As the 32-bit load: an OR of zero, which is a locked read. */
+	return (uint64_t)_InterlockedOr64((volatile __int64 *)&a->v, 0);
+}
+static inline void fnl_atomic_store_u64(FnlAtomicU64 *a, uint64_t v)
+{
+	_InterlockedExchange64(&a->v, (__int64)v);
 }
 static inline void *fnl_atomic_load_ptr(const FnlAtomicPtr *a)
 {
@@ -192,7 +204,12 @@ static inline uint32_t fnl_atomic_add_u32(FnlAtomicU32 *a, uint32_t d)
 #else
 #  include <stdatomic.h>
 
+#  if ATOMIC_LLONG_LOCK_FREE != 2
+#    error "a 64-bit atomic that is not lock-free would link libatomic"
+#  endif
+
 typedef struct { _Atomic uint32_t v; }  FnlAtomicU32;
+typedef struct { _Atomic uint64_t v; }  FnlAtomicU64;
 typedef struct { _Atomic(void *) v; }   FnlAtomicPtr;
 
 static inline uint32_t fnl_atomic_load_u32(const FnlAtomicU32 *a)
@@ -200,6 +217,14 @@ static inline uint32_t fnl_atomic_load_u32(const FnlAtomicU32 *a)
 	return atomic_load(&a->v);
 }
 static inline void fnl_atomic_store_u32(FnlAtomicU32 *a, uint32_t v)
+{
+	atomic_store(&a->v, v);
+}
+static inline uint64_t fnl_atomic_load_u64(const FnlAtomicU64 *a)
+{
+	return atomic_load(&a->v);
+}
+static inline void fnl_atomic_store_u64(FnlAtomicU64 *a, uint64_t v)
 {
 	atomic_store(&a->v, v);
 }

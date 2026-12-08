@@ -4044,7 +4044,7 @@ static bool scan_skip(App *a, double now, double vb, bool alone)
 	/* Under the cap a step is the cap's period once the loop has caught
 	 * up, and shorter while it catches up: the shorter is the one measured
 	 * most, and the longer the one that comes when it matters. */
-	const uint32_t cap = fnl_atomic_load_u32(&a->fps_cap_mhz);
+	const uint64_t cap = fnl_atomic_load_u64(&a->fps_cap_mhz);
 	if (cap) {
 		const double period = 1000.0 / (double)cap;
 		next                = next > period ? next : period;

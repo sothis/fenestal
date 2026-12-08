@@ -6,6 +6,12 @@ promised: from 1.0, only additions within a major release.
 
 ## Unreleased
 
+- **API 1.1: `fnl_set_max_fps()` and `fnl_max_fps()`**: the cap on a
+  window's frames without vsync, which only `FNL_MAX_FPS`, the titlebar's
+  spin box and the MCP port could set. In whole frames a second, 0 for
+  none, any 32-bit figure kept exactly; the default is still 360. The MCP
+  `window` tool's `fps_cap` takes the same range. The shared object's new
+  symbols are in `FENESTAL_1_1`.
 - **API 1.1: `fnl_time()` reads the library's clock now**: seconds since
   the window opened, the clock `FnlEvent::time`, `FnlFrame::time` and
   `FnlFrameShown::time` are on, from any thread. The stamps arrive with

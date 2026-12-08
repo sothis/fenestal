@@ -1310,7 +1310,7 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	sb_key(&s, "vsync");
 	sb_bool(&s, fnl_vsync(a));
 	sb_key(&s, "fps_cap");
-	sb_num(&s, fnl_atomic_load_u32(&a->fps_cap_mhz) / 1000.0);
+	sb_num(&s, (double)fnl_atomic_load_u64(&a->fps_cap_mhz) / 1000.0);
 	sb_key(&s, "window_pt");
 	sb_f(&s, "[%d,%d]", ww, wh);
 	sb_key(&s, "content_rect_pt");
@@ -2121,12 +2121,12 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 	if ((v = json_get(args, "fps_cap"))) {
 		/* The titlebar's spin box, which writes the same figure: the cap
 		 * a frame drawn without vsync keeps to, 0 for none. Its range is
-		 * fps_cap_mhz()'s for FNL_MAX_FPS. */
+		 * fnl_set_max_fps()'s, a fraction kept, as FNL_MAX_FPS's is. */
 		double hz;
-		if (!json_num(v, &hz) || !(hz >= 0.0) || hz > 4294967.0)
+		if (!json_num(v, &hz) || !(hz >= 0.0) || hz > (double)UINT32_MAX)
 			return say(c, "fps_cap: hertz, 0 for none");
-		fnl_atomic_store_u32(&a->fps_cap_mhz,
-							 (uint32_t)(hz * 1000.0 + 0.5));
+		fnl_atomic_store_u64(&a->fps_cap_mhz,
+							 (uint64_t)(hz * 1000.0 + 0.5));
 		fnl_invalidate(a);
 		sb_s(done, " fps_cap");
 	}

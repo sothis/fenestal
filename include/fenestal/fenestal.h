@@ -2424,10 +2424,10 @@ FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
  * fastest present the surface offers -- MAILBOX, then IMMEDIATE, under Vulkan;
  * a swap or sync interval of 0 elsewhere -- and may still be paced by the
  * refresh where nothing else is on offer (DESIGN *Vsync and present modes*).
- * The frames of a window without vsync are capped at 360 a second; FNL_MAX_FPS
- * names another figure, 0 for none, read as the window is made as well, and the
- * library's own titlebar carries a spin box that changes it at run time (*The
- * titlebar's controls* in DESIGN). */
+ * The frames of a window without vsync are capped at 360 a second;
+ * fnl_set_max_fps() sets another figure, 0 for none, FNL_MAX_FPS names one as
+ * the window is made, and the library's own titlebar carries a spin box that
+ * changes it at run time (*The titlebar's controls* in DESIGN). */
 FNL_API const char *fnl_output_name(const FnlApp *app);  /* [any] */
 FNL_API const char *fnl_present_mode(const FnlApp *app); /* [any] */
 
@@ -2448,6 +2448,18 @@ FNL_API const char *fnl_present_mode(const FnlApp *app); /* [any] */
  * fnl_frame_samples() what the pacing then cost. */
 FNL_API void fnl_set_vsync(FnlApp *app, bool on); /* [any] */
 FNL_API bool fnl_vsync(const FnlApp *app);        /* [any] */
+
+/* The cap on the frames of a window without vsync, in frames a second:
+ * 360 until set, or what FNL_MAX_FPS named, and 0 for none. Any 32-bit
+ * figure is kept exactly; one the GPU cannot reach means frames as fast as
+ * it draws them. Vsync on paces by the display instead and leaves the cap
+ * for when it goes off again. This is the figure the titlebar's spin box
+ * shows and edits; a program that sets its own leaves the box out
+ * (FNL_TITLEBAR_FPS) or lets the person change it. An edit open in the box
+ * is dropped. The getter rounds a fraction FNL_MAX_FPS named, such as
+ * 59.94, to whole frames a second. Since 1.1. */
+FNL_API void fnl_set_max_fps(FnlApp *app, uint32_t hz); /* [any] */
+FNL_API uint32_t fnl_max_fps(const FnlApp *app);        /* [any] */
 
 /* Which backend and which renderer this program is running on -- together,
  * its platform. The backend is "Wayland", "X11", "Win32", "Cocoa" or "KMS"

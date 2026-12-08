@@ -367,6 +367,31 @@ bool fnl_vsync(const FnlApp *app)
 	return a ? fnl_atomic_load_bool(&a->vsync) : false;
 }
 
+/* Millihertz in 64 bits, so every 32-bit figure fits; the render thread
+ * takes it at its next frame (frame_cap_wait()). An edit open in the
+ * titlebar's box would commit a figure of the person's over the caller's
+ * later, so it is dropped, as fnl_set_vsync() drops it. */
+void fnl_set_max_fps(FnlApp *app, uint32_t hz)
+{
+	App *a = (App *)app;
+	if (!a)
+		return;
+	fnl_atomic_store_bool(&a->ctl_fps_focus, false);
+	fnl_atomic_store_u64(&a->fps_cap_mhz, (uint64_t)hz * 1000u);
+	fnl_invalidate(a);
+}
+
+uint32_t fnl_max_fps(const FnlApp *app)
+{
+	const App *a = (const App *)app;
+	if (!a)
+		return 0;
+	/* Rounded, for a fraction FNL_MAX_FPS or the MCP port set; past
+	 * UINT32_MAX nothing writes. */
+	const uint64_t hz = (fnl_atomic_load_u64(&a->fps_cap_mhz) + 500) / 1000;
+	return hz > UINT32_MAX ? UINT32_MAX : (uint32_t)hz;
+}
+
 void fnl_set_fullscreen(FnlApp *app, bool on)
 {
 	App *a = (App *)app;

@@ -178,7 +178,7 @@ void app_present_due(App *a)
  * like any hold. 0, FNL_MAX_FPS's or the spin box's own, is no cap. */
 static void frame_cap_wait(App *a)
 {
-	const uint32_t mhz = fnl_atomic_load_u32(&a->fps_cap_mhz);
+	const uint64_t mhz = fnl_atomic_load_u64(&a->fps_cap_mhz);
 	if (mhz == 0)
 		return;
 	const double period = 1000.0 / (double)mhz;

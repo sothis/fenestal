@@ -2704,12 +2704,14 @@ struct FnlApp {
 	 * pump spends on the backend. */
 	FnlAtomicU32 aspect_fit, overscan_fit, rates_fit;
 	/* The frame rate cap, in millihertz, for a frame drawn without vsync;
-	 * 0 for none. fnl_init() sets it from the environment and the titlebar's
-	 * spin box changes it live; the render thread reads it and keeps
-	 * `cap_at`, when the last such frame was let go (frame_cap_wait()).
+	 * 0 for none. fnl_init() sets it from the environment, and
+	 * fnl_set_max_fps() and the titlebar's spin box change it live; the
+	 * render thread reads it and keeps `cap_at`, when the last such frame
+	 * was let go (frame_cap_wait()).
 	 * Millihertz rather than a period so the box's whole number and
-	 * FNL_MAX_FPS's fraction name the same figure. */
-	FnlAtomicU32 fps_cap_mhz;
+	 * FNL_MAX_FPS's fraction name the same figure, and 64 bits so that
+	 * fnl_set_max_fps() keeps every 32-bit figure in hertz exactly. */
+	FnlAtomicU64 fps_cap_mhz;
 	double cap_at;
 	/* fnl_set_cost_sampling()'s: a window at rest draws a frame every
 	 * COST_WINDOW, to keep the cost figures measured. */

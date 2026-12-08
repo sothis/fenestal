@@ -3441,19 +3441,18 @@ static void fit_defaults(App *a)
 /* The frame rate cap's figure in millihertz, which a frame drawn without
  * vsync keeps to: FRAME_CAP_HZ, or FNL_MAX_FPS in the environment, where 0
  * is no cap (for measuring). 0 here is no cap. A fraction is kept, since a
- * panel may run at 59.94; the titlebar's box rewrites it in whole hertz. */
-static uint32_t fps_cap_mhz(void)
+ * panel may run at 59.94; the titlebar's box rewrites it in whole hertz.
+ * Held to fnl_set_max_fps()'s range, which no display is near. */
+static uint64_t fps_cap_mhz(void)
 {
 	double hz       = FRAME_CAP_HZ;
 	const char *cap = getenv("FNL_MAX_FPS");
 	if (cap && cap[0]) {
 		double got = 0.0;
-		/* Past this the millhertz figure would not fit the atomic, and no
-		 * display is within four orders of it. */
-		if (env_number(cap, &got) && got <= 4294967.0)
+		if (env_number(cap, &got) && got <= (double)UINT32_MAX)
 			hz = got;
 	}
-	return hz > 0.0 ? (uint32_t)(hz * 1000.0 + 0.5) : 0;
+	return hz > 0.0 ? (uint64_t)(hz * 1000.0 + 0.5) : 0;
 }
 
 FnlResult fnl_init(const FnlInitDesc *desc, App **out)
@@ -3546,7 +3545,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
 	fit_defaults(a);
 	fnl_atomic_store_bool(&a->scene_motion, true);
-	fnl_atomic_store_u32(&a->fps_cap_mhz, fps_cap_mhz());
+	fnl_atomic_store_u64(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
 	/* The metrics panel hidden, on F5 until the caller binds another key,
@@ -3894,7 +3893,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
 	fit_defaults(a);
 	fnl_atomic_store_bool(&a->scene_motion, true);
-	fnl_atomic_store_u32(&a->fps_cap_mhz, fps_cap_mhz());
+	fnl_atomic_store_u64(&a->fps_cap_mhz, fps_cap_mhz());
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->metrics_key, (uint32_t)FNL_KEY_F5);
