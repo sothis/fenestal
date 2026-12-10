@@ -24,9 +24,20 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* The sticky bit is XSI's, not POSIX's, so a strict feature set -- the
+ * bridge pins one -- hides it. 01000, which every system this builds for
+ * spells the same. */
+#ifndef S_ISVTX
+#define S_ISVTX 0x200
+#endif
 #endif
 
-#define MCP_PATH_MAX 512
+/* The longest directory this holds. A socket path must fit sun_path's 108
+ * bytes, and the harness appends "/fenestal-<pid>" and ".sock" to one
+ * before putting it in a 512-byte field: 200 is more than any of those can
+ * use and short enough that the appends cannot be cut. */
+#define MCP_PATH_MAX 200
 
 static inline bool mcp_path_copy(char *out, size_t cap, const char *path)
 {
