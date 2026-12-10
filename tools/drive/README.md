@@ -442,7 +442,9 @@ it, and one that fails is named and left out.
 `build/linux/linux-x86_64-v2/release/mcp-check <name> --socket <path>` (or
 `--command "ssh host fenestal-mcp"`, how Windows and a Mac are reached) is
 `mcp_check.c`: the port checked against a testbed started with `FNL_MCP` set and
-`--text-input`. It drives it as an agent would -- state, a key and a modifier,
+`--text-input`. `fenestal-mcp --dir` prints the private directory the port uses;
+the round and stress ask it rather than keep a second copy of the rule. It
+drives it as an agent would -- state, a key and a modifier,
 text a character an event, the titlebar's controls found by `controls` and
 clicked (the antialiasing drop-down, the frame-rate spinner with a wheel notch,
 the vsync box), a capture and its geometry against the window and the grab ring,

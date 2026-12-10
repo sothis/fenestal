@@ -145,7 +145,7 @@ int main(int argc, char **argv)
 	desc.width_pt       = 480;
 	desc.height_pt      = 270;
 	desc.renderers      = FNL_RENDERERS_ANY;
-	/* FNL_MCP, where the environment sets it, still has the last say. */
+	/* The descriptor decides: FNL_MCP is for a program that leaves it NULL. */
 	desc.mcp_socket     = port;
 
 	FnlApp *app;

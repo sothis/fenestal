@@ -9,11 +9,16 @@
  * and nothing more, except for the path:
  *
  *   fenestal-mcp [<path>]
+ *   fenestal-mcp --dir
  *
- * With none, the newest fenestal-*.sock in the directory the port makes them
- * in ($XDG_RUNTIME_DIR, $TMPDIR, /tmp; %TEMP% on Windows) that something
- * answers on, which is the one program running with FNL_MCP=1 there. A line
- * is a message in both directions, so bytes are passed as they come.
+ * `--dir` prints the directory the port puts its sockets in, which the
+ * harnesses read rather than keeping a second copy of the rule. With no
+ * path, the newest fenestal-*.sock owned by the caller in the
+ * directory the port makes them in -- a runtime directory of the user's,
+ * or a private fenestal-<uid> below a shared one (%TEMP% on Windows) --
+ * that something answers on, which is the one program running with
+ * FNL_MCP=1 there. A line is a message in both directions, so bytes are
+ * passed as they come.
  */
 
 #if defined(_WIN32)
@@ -39,6 +44,8 @@ typedef int Sock;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "../src/core/mcp_path.h"
 
 static Sock dial(const char *path)
 {
@@ -73,32 +80,25 @@ typedef struct {
  * more live ones. */
 #define CAND_MAX 64
 
-/* The newest fenestal-*.sock that answers, connected; the path in `out`.
- * The candidates are listed first and dialled newest first, so no socket is
- * held across a turn of the directory loop: that is also the shape -fanalyzer
- * can follow, which read a socket kept in `best` through the loop as a
- * second connect on one descriptor. */
+/* The newest fenestal-*.sock of this user's that answers, connected; the
+ * path in `out`. The candidates are listed first and dialled newest first,
+ * so no socket is held across a turn of the directory loop: that is also
+ * the shape -fanalyzer can follow, which read a socket kept in `best`
+ * through the loop as a second connect on one descriptor. */
 static Sock find(char *out, size_t cap)
 {
 #if defined(_WIN32)
-	static const char *const VARS[] = { "TEMP", "TMP" };
 	static const char SEP = '\\';
+	const char *first = getenv("TEMP");
+	const char *second = getenv("TMP");
 #else
-	static const char *const VARS[] = { "XDG_RUNTIME_DIR", "TMPDIR" };
 	static const char SEP = '/';
+	const char *first = getenv("XDG_RUNTIME_DIR");
+	const char *second = getenv("TMPDIR");
 #endif
-	const char *dir = NULL;
-	for (size_t i = 0; i < sizeof VARS / sizeof VARS[0] && !dir; i++) {
-		const char *v = getenv(VARS[i]);
-		if (v && *v)
-			dir = v;
-	}
-	if (!dir)
-#if defined(_WIN32)
-		dir = ".";
-#else
-		dir = "/tmp";
-#endif
+	char dir[MCP_PATH_MAX];
+	if (!mcp_path_dir(dir, sizeof dir, first, second))
+		return SOCK_NONE;
 
 	Cand c[CAND_MAX];
 	int n = 0;
@@ -130,7 +130,11 @@ static Sock find(char *out, size_t cap)
 			!strstr(e->d_name, ".sock"))
 			continue;
 		snprintf(path, sizeof path, "%s%c%s", dir, SEP, e->d_name);
-		if (stat(path, &st) != 0 || !S_ISSOCK(st.st_mode))
+		/* Another user's socket is not this user's program, whatever
+		 * its name and age say: lstat, so a symlink is not followed to
+		 * one either. */
+		if (lstat(path, &st) != 0 || !S_ISSOCK(st.st_mode) ||
+			st.st_uid != geteuid())
 			continue;
 		snprintf(c[n].path, sizeof c[n].path, "%s", path);
 		c[n].when  = (unsigned long long)st.st_mtime;
@@ -238,8 +242,24 @@ static int pump(Sock s)
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "--dir")) {
+#if defined(_WIN32)
+		const char *first = getenv("TEMP");
+		const char *second = getenv("TMP");
+#else
+		const char *first = getenv("XDG_RUNTIME_DIR");
+		const char *second = getenv("TMPDIR");
+#endif
+		char dir[MCP_PATH_MAX];
+		if (!mcp_path_dir(dir, sizeof dir, first, second)) {
+			fprintf(stderr, "fenestal-mcp: no private socket directory\n");
+			return 1;
+		}
+		puts(dir);
+		return 0;
+	}
 	if (argc > 2 || (argc == 2 && argv[1][0] == '-')) {
-		fprintf(stderr, "usage: fenestal-mcp [<socket path>]\n");
+		fprintf(stderr, "usage: fenestal-mcp [--dir | <socket path>]\n");
 		return 2;
 	}
 #if defined(_WIN32)

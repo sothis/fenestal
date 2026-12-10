@@ -366,7 +366,7 @@ The library reads these in every program's environment.
 | `FNL_NO_INPUT_METHOD=1` | Wayland: leave the compositor's input method unbound, so the library composes text itself |
 | `FNL_VK_VALIDATION=1` | Khronos' validation layer in the library's Vulkan instance alone, and so in a caller's scene drawn on it; a loader without the layer makes the instance without it and says so |
 | `FNL_FAULT=<name>` | a Debug tree: force the named fallback path (DESIGN *Forcing the paths that never run*) |
-| `FNL_MCP=1` / `<path>` | open an MCP server in the program, on `$XDG_RUNTIME_DIR/fenestal-<pid>.sock` (`$TMPDIR`, else `/tmp`, without that variable; `%TEMP%` on Windows) or that path, for an agent to drive the window (*Driving it from an agent*); `0`, `false`, `off` and `no` are off |
+| `FNL_MCP=1` / `<path>` | open an MCP server in the program, on `fenestal-<pid>.sock` in the user's runtime directory (`$XDG_RUNTIME_DIR`, `$TMPDIR`, or a private `fenestal-<uid>` made below a shared one; `%TEMP%` on Windows) or that path, for an agent to drive the window (*Driving it from an agent*); `0`, `false`, `off` and `no` are off. A program's `FnlInitDesc::mcp_socket` decides where it is non-NULL; `FNL_MCP` is read where that is NULL, and not at all by a process given privileges by its file |
 | `FNL_MCP_WARP=1` | with the MCP port: put the window server's real cursor where the port's pointer goes (KMS's own cursor always follows; on Wayland only where the compositor has `wp_pointer_warp_v1` and allows it) |
 
 ## Driving it from an agent
@@ -384,14 +384,17 @@ starts a command reaches it through `socat`; in a project's `.mcp.json`:
         "args": ["-", "UNIX-CONNECT:/run/user/1000/fenestal-1234.sock"] } } }
 
 Where there is no `socat` -- Windows -- every tree builds `fenestal-mcp`,
-which is the same bridge and finds the newest `fenestal-*.sock` by itself
-when it is given no path (`"command": "fenestal-mcp"`).
+which is the same bridge and, given no path (`"command": "fenestal-mcp"`),
+finds the newest `fenestal-*.sock` the user owns in the same private
+directory; `--dir` prints that directory.
 
 (`FNL_MCP=/some/fixed.sock` names the path, which suits a `.mcp.json`.) A
 program opens the port itself with `FnlInitDesc::mcp_socket`, which takes the
-same words and which `FNL_MCP` overrides, and adds tools of its own with
-`fnl_mcp_add_tool()`: a name, a description, an input schema and a handler
-that answers with text or an image (`examples/mcp_tools.c`). The library's
+same words; where it is non-NULL it is the program's decision, and `FNL_MCP`
+applies only where it is NULL, so `mcp_socket = "0"` forbids the port. It
+adds tools of its own with `fnl_mcp_add_tool()`: a name, a description, an
+input schema and a handler that answers with text or an image
+(`examples/mcp_tools.c`). The library's
 tools are `state`, `events`, `key`, `text`, `pointer`, `capture` (a PNG of
 the frame as drawn, not as composited), `controls` (where the library's
 titlebar controls are), `window` (the knobs the titlebar drives), `log` (the

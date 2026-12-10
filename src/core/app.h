@@ -1455,9 +1455,10 @@ struct FnlApp {
 
 	/* FnlInitDesc::echo_events, or FNL_ECHO_EVENTS in the environment. */
 	bool echo_events;
-	/* The MCP port (mcp.c), from FNL_MCP; NULL for none. Set by fnl_init()
-	 * before any thread of the window's exists and cleared in its teardown
-	 * after the render thread is joined. */
+	/* The MCP port (mcp.c), from FnlInitDesc::mcp_socket or, where that
+	 * is NULL, FNL_MCP; NULL for none. Set by fnl_init() before any thread
+	 * of the window's exists and cleared in its teardown after the render
+	 * thread is joined. */
 	struct Mcp *mcp;
 	/* FnlInitDesc::content_is_ui: the presentable area is the caller's own
 	 * interface, so a press in it is the caller's event and takes no pointer
@@ -3397,9 +3398,10 @@ bool binding_acts(const App *a, FnlAction action, FnlKey k, bool *back);
  * agent that drives the window from inside -- see src/core/mcp.c and DESIGN
  * *Driven from inside*. */
 
-/* Opened as each window is built where FNL_MCP, or where it is unset
- * `asked` (Host::mcp_socket), asks for it, and closed in the window's
- * teardown. Main thread. */
+/* Opened as each window is built where `asked` (Host::mcp_socket), or
+ * where that is NULL and FNL_MCP, asks for it: the program's word wins,
+ * and "0" from it forbids the port. Closed in the window's teardown.
+ * Main thread. */
 void mcp_open(App *a, const char *asked);
 void mcp_close(App *a);
 /* The input the port asked for, handed to the pump's own entry points.

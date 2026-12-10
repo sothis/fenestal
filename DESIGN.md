@@ -2593,6 +2593,7 @@ src/core/      every platform's. Names no window server and no graphics API,
   fault.c        fault injection: the named sites a Debug tree forces
   mcp.c          the MCP port (*Driven from inside*), and json.c, the reader
                  of its requests
+  mcp_path.h     the port's private directory, shared with the bridge
   dynlib.h       a runtime opened at run time rather than linked
 
 src/backend/evdev_keys.h   evdev code to FnlKey: the table Wayland, X11 and
@@ -14214,13 +14215,20 @@ campaigns that came before the harnesses, and what they established:
 
 `FNL_MCP=1` (or `true`, `on`, `yes`) in a program's environment opens a Model
 Context Protocol server inside it, on a socket of its own:
-`$XDG_RUNTIME_DIR/fenestal-<pid>.sock` (else `$TMPDIR`, else `/tmp`; `%TEMP%`
-on Windows), or the path `FNL_MCP` names -- a value with a `/` or `\` in it.
-`0`, `false`, `off`, `no` and nothing are off; any other word is refused
-with a line in the log, since taking it for a path would make a file of that
-name in whatever directory the program started in. A program opens it the
-same way by `FnlInitDesc::mcp_socket`, which `FNL_MCP` overrides where it is
-set (*The program opens the port* below).
+`fenestal-<pid>.sock` in a directory only the user can change --
+`$XDG_RUNTIME_DIR` or `$TMPDIR` where that is the user's, and otherwise a
+`fenestal-<uid>` directory made 0700 below a shared sticky one, `/tmp` the
+last (`%TEMP%` on Windows) -- or the path `FNL_MCP` names, a value with a
+`/` or `\` in it. `0`, `false`, `off`, `no` and nothing are off; any other
+word is refused with a line in the log, since taking it for a path would
+make a file of that name in whatever directory the program started in. A
+program opens it the same way by `FnlInitDesc::mcp_socket`, and a non-NULL
+value there is the program's decision: the environment does not override
+it, so `"0"` forbids the port, and only NULL leaves the choice to
+`FNL_MCP` (*The program opens the port* below). A process given privileges
+by its file -- setuid, setgid, a file capability -- ignores `FNL_MCP` and
+`FNL_MCP_WARP` altogether, its environment being its caller's: Linux's
+`AT_SECURE`, `issetugid()` on FreeBSD and macOS.
 
 Every window of a program opens one, at the end of its own build: the first at
 `fenestal-<pid>.sock` and the ones after it at `fenestal-<pid>-2.sock`, `-3`,
@@ -14230,14 +14238,17 @@ one window's port to another's -- the port stays a thing of one `App`, its
 pump and its render thread. A path `FNL_MCP` names is the program's own and is
 not numbered: a second window then finds a program listening there and opens no
 port, with a line in the log, which is what a `.mcp.json` naming a fixed socket
-wants.
+wants. A path the descriptor names is the same, and is not numbered either.
 
 The framing is MCP's stdio transport, a JSON-RPC message a line (or a batch of
 them, a JSON array), so a client that speaks stdio reaches it through a bridge,
 `socat - UNIX-CONNECT:<path>`, or `fenestal-mcp` (`tools/mcpbridge.c`, built in
 every tree, which finds the newest socket itself and runs where there is no
-socat); README has the `.mcp.json` line. A request before `initialize` is
-answered with -32002 (`ping` apart), and `jsonrpc` must be
+socat); README has the `.mcp.json` line. The bridge looks in the same private
+directory -- `--dir` prints it, which is how the harness asks -- and takes
+only a socket `lstat()` says is the caller's own, so a socket another local
+user leaves in a shared directory is not an answer. A request before
+`initialize` is answered with -32002 (`ping` apart), and `jsonrpc` must be
 `"2.0"`. The port's tools:
 
 | tool | what it is |
@@ -14288,10 +14299,12 @@ none.
 from outside, which a harness sets; a program whose own tests drive it by
 the port -- a game that loads a level, steps its clock and reads its state
 back -- needs to open it itself and to answer what only it knows.
-`FnlInitDesc::mcp_socket` takes `FNL_MCP`'s words, and `FNL_MCP`, where it is
-set, still wins, as `FNL_RENDERER` wins over the descriptor's renderer: the
-harness keeps the last say. `fnl_mcp_add_tool()` adds a tool -- a name, a
-description, its arguments' schema and a handler -- to the window's port,
+`FnlInitDesc::mcp_socket` takes `FNL_MCP`'s words. A value there is the
+program's, and `FNL_MCP` is read only where it is NULL: a harness that
+starts a program which leaves the choice open keeps the last say, and a
+program that says `"0"` cannot have the port opened under it.
+`fnl_mcp_add_tool()` adds a tool -- a name, a description, its arguments'
+schema and a handler -- to the window's port,
 which lists it after the library's and calls it like them, on the port's
 thread, one call at a time. The handler is copied out of the table under the
 port's lock and run with no lock held, so it may call any `[any]` function
@@ -14549,11 +14562,12 @@ calls close together are the next of a run; `count` is how a double is asked
 for.
 
 It is a remote control of the window, so it is shut unless asked for, the socket
-is the user's alone (mode 0600, set before `listen()`, in a directory that is
-the user's where there is one), and a socket at the path is taken over only when
-nothing answers a connect on it: one a program is listening on is refused, or
-stepped past where the path is numbered, and the exit removes the file this
-program made, not one that has since taken its place. On Windows the socket is
+is the user's alone (mode 0600, set before `listen()`, in a directory only the
+user can change), and a socket at the path is taken over only when nothing
+answers a connect on it and it is the user's own: one a program is listening
+on is refused, or stepped past where the path is numbered, another user's is
+never unlinked, and the exit removes the file this program made, not one that
+has since taken its place. On Windows the socket is
 Winsock's `AF_UNIX`, there since 1803 and so on every Windows this runs on,
 which is why `ws2_32` is on a consumer's link line; the file has no mode there,
 `%TEMP%`, the default directory, is the user's by its ACL, and the exit's check

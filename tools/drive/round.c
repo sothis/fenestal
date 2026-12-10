@@ -328,6 +328,82 @@ static bool nvidia_own(const char *name)
 static char    *g_pass[PASS_MAX];
 static int      g_n_pass;
 
+/* `s` as one shell word, quoted. */
+static void shell_quote(Str *out, const char *s)
+{
+	str_addc(out, '\'');
+	for (; *s; s++)
+		if (*s == '\'')
+			str_adds(out, "'\\''");
+		else
+			str_addc(out, *s);
+	str_addc(out, '\'');
+}
+
+/* The directory the remote program's port is in, asked of the tree's own
+ * bridge under the environment remote_start() gives the program: the
+ * login shell's, with a localhost's XDG_RUNTIME_DIR and --pass's words
+ * over it. mcp.c's rule stays in one place. */
+static bool remote_socket_dir(const char *host, const char *dir, char *out,
+							  size_t cap)
+{
+	Str remote = { 0 };
+	str_adds(&remote, "cd ");
+	shell_quote(&remote, dir);
+	/* The bridge is a program of the tree and a checker tree's is
+	 * instrumented, as the testbed is: the runtime is staged beside it. */
+	str_adds(&remote, "; LD_LIBRARY_PATH=");
+	shell_quote(&remote, dir);
+	str_addc(&remote, ' ');
+	bool xdg = false;
+	for (int i = 0; i < g_n_pass; i++) {
+		const char *name = NULL;
+		const char *value = NULL;
+		if (!strncmp(g_pass[i], "XDG_RUNTIME_DIR=", 16)) {
+			name = "XDG_RUNTIME_DIR";
+			value = g_pass[i] + 16;
+			xdg = true;
+		} else if (!strncmp(g_pass[i], "TMPDIR=", 7)) {
+			name = "TMPDIR";
+			value = g_pass[i] + 7;
+		}
+		if (name) {
+			str_addf(&remote, "%s=", name);
+			shell_quote(&remote, value);
+			str_addc(&remote, ' ');
+		}
+	}
+	const bool here = !strcmp(host, "localhost") ||
+					  !strcmp(host, "127.0.0.1");
+	const char *local_xdg = here && !xdg ? getenv("XDG_RUNTIME_DIR") : NULL;
+	if (local_xdg && *local_xdg) {
+		str_adds(&remote, "XDG_RUNTIME_DIR=");
+		shell_quote(&remote, local_xdg);
+		str_addc(&remote, ' ');
+	}
+	str_adds(&remote, "./fenestal-mcp --dir");
+	Str cmd = { 0 };
+	str_adds(&cmd, "ssh -o BatchMode=yes ");
+	shell_quote(&cmd, host);
+	str_addc(&cmd, ' ');
+	shell_quote(&cmd, remote.p);
+	str_free(&remote);
+	Str o = { 0 };
+	int st = -1;
+	if (!sh_run(cmd.p, &o, &st) || st != 0 || !o.p) {
+		str_free(&cmd);
+		str_free(&o);
+		return false;
+	}
+	str_free(&cmd);
+	size_t n = o.n;
+	while (n && (o.p[n - 1] == '\n' || o.p[n - 1] == '\r'))
+		n--;
+	snprintf(out, cap, "%.*s", (int)n, o.p);
+	str_free(&o);
+	return n > 0;
+}
+
 static bool until(bool (*cond)(void *), void *ud, double base)
 {
 	const double end = now_s() + base * patience();
@@ -2303,39 +2379,16 @@ static int round_one(const char *variant, const char *backend,
 		 * that died leaves its own behind, and the newest file is then a
 		 * window nobody is drawing. */
 		char rt[256] = "";
-		/* A runtime directory handed to the program is where it puts its
-		 * socket, whatever the login shell's says (fpbox's sway wants its
-		 * own, and the shell there has none). */
-		for (int i = 0; i < g_n_pass; i++)
-			if (!strncmp(g_pass[i], "XDG_RUNTIME_DIR=", 16) &&
-				g_pass[i][16])
-				snprintf(rt, sizeof rt, "%.240s", g_pass[i] + 16);
-		if (!*rt) {
-			char q[512];
-			Str  o = { 0 };
-			int  st = -1;
-			/* The directory the program puts its socket in, as mcp.c
-			 * chooses it: XDG_RUNTIME_DIR, else TMPDIR (macOS's), else
-			 * /tmp. */
-			snprintf(q, sizeof q,
-					 "ssh -o BatchMode=yes %.120s 'echo "
-					 "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}'",
-					 g_ssh);
-			if (sh_run(q, &o, &st) == 0 || o.p) {
-				size_t n = o.n;
-				while (n && (o.p[n - 1] == '\n' || o.p[n - 1] == '\r'))
-					o.p[--n] = '\0';
-				snprintf(rt, sizeof rt, "%.240s", o.p ? o.p : "");
-			}
-			str_free(&o);
+		if (!remote_socket_dir(g_ssh, g_remote_dir ? g_remote_dir : ".", rt,
+							  sizeof rt)) {
+			fprintf(stderr, "round: no private socket directory on %s\n",
+					g_ssh);
+			remote_kill(g_ssh, pid);
+			return 2;
 		}
 		char sock_path[512];
-		if (*rt)
-			snprintf(sock_path, sizeof sock_path, "%.240s/fenestal-%ld.sock",
-					 rt, pid);
-		else
-			snprintf(sock_path, sizeof sock_path,
-					 "/tmp/fenestal-%ld.sock", pid);
+		snprintf(sock_path, sizeof sock_path, "%.240s/fenestal-%ld.sock",
+				 rt, pid);
 		/* The window's port is there once the program is: a checker tree
 		 * takes seconds to open one. Asked of the machine, as the local
 		 * round asks the file system. */

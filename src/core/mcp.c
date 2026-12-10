@@ -9,9 +9,14 @@
  * and the pointer, and the frame as the GPU drew it. DESIGN *Driven from
  * inside* has what it is for and what it cannot stand in for.
  *
- *   FNL_MCP=1        $XDG_RUNTIME_DIR/fenestal-<pid>.sock (else $TMPDIR, /tmp;
- *                    %TEMP% on Windows)
+ *   FNL_MCP=1        the user's runtime directory ($XDG_RUNTIME_DIR or
+ *                    $TMPDIR where it is theirs alone), or a private
+ *                    fenestal-<uid> made below a shared one (%TEMP% on
+ *                    Windows)
  *   FNL_MCP=<path>   that socket
+ *
+ * FnlInitDesc::mcp_socket takes the same words and decides when it is
+ * non-NULL; FNL_MCP is for a program that leaves the choice open.
  *
  * The framing is MCP's stdio transport, one JSON-RPC message a line, so a
  * client that speaks stdio reaches it through a bridge:
@@ -38,9 +43,15 @@
 #endif
 #include "core/app.h"
 
+#include "core/mcp_path.h"
+
 #include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
+
+#if defined(__linux__)
+#include <sys/auxv.h>
+#endif
 
 #if defined(_WIN32)
 
@@ -94,6 +105,13 @@ static bool path_is_socket(const char *path)
 	FindClose(h);
 	return (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
 		   fd.dwReserved0 == IO_REPARSE_TAG_AF_UNIX;
+}
+
+/* The user's own, so a stale one may be removed. Windows has no mode on
+ * the file: %TEMP% is the user's, and an explicit path is the caller's. */
+static bool path_is_own_socket(const char *path)
+{
+	return path_is_socket(path);
 }
 
 /* Windows has no mode on the file: the directory's ACL decides who may
@@ -211,6 +229,16 @@ static bool path_is_socket(const char *path)
 	return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode);
 }
 
+/* The user's own, so a stale one may be removed. A socket another user
+ * left at the path is theirs: taking it over would remove their file, and
+ * in a shared directory a caller may be meant to reach it. */
+static bool path_is_own_socket(const char *path)
+{
+	struct stat st;
+	return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode) &&
+		   st.st_uid == geteuid();
+}
+
 /* The user's alone. Set before listen(): nothing can connect until then,
  * so there is no moment the socket is anybody else's. */
 static bool path_private(const char *path)
@@ -243,23 +271,34 @@ static bool sock_gone(Sock s)
 	return sock_poll(&pf, 1, 0) > 0 && (pf.revents & (POLLHUP | POLLERR));
 }
 
-/* Where FNL_MCP=1 puts the socket: a directory of the user's alone where
- * there is one, since the socket is a remote control of the window. */
-static const char *socket_dir(void)
+/* The environment of a program given privileges by its file is its
+ * caller's, and a control socket opened from it would be the caller's too.
+ * Linux's auxiliary vector says so of a setuid, setgid or file-capability
+ * process, as secure_getenv() reads it; FreeBSD and macOS have
+ * issetugid(). */
+static const char *control_env(const char *name)
 {
 #if defined(_WIN32)
-	static const char *const VARS[] = { "TEMP", "TMP" };
-	const char *dir = ".";
+	return getenv(name);
+#elif defined(__linux__)
+	return getauxval(AT_SECURE) ? NULL : getenv(name);
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+	return issetugid() ? NULL : getenv(name);
 #else
-	static const char *const VARS[] = { "XDG_RUNTIME_DIR", "TMPDIR" };
-	const char *dir = "/tmp";
+	return getenv(name);
 #endif
-	for (size_t i = 0; i < sizeof VARS / sizeof VARS[0]; i++) {
-		const char *v = getenv(VARS[i]);
-		if (v && *v)
-			return v;
-	}
-	return dir;
+}
+
+/* Where FNL_MCP=1 puts the socket: a directory of the user's alone, since
+ * the socket is a remote control of the window. */
+static bool socket_dir(char *out, size_t cap)
+{
+#if defined(_WIN32)
+	return mcp_path_dir(out, cap, control_env("TEMP"), control_env("TMP"));
+#else
+	return mcp_path_dir(out, cap, control_env("XDG_RUNTIME_DIR"),
+						control_env("TMPDIR"));
+#endif
 }
 
 /* A request is a few hundred bytes; one longer than this is answered with
@@ -3073,14 +3112,15 @@ static McpWant want_of(const char *w)
 	return strchr(w, '/') || strchr(w, '\\') ? MCP_PATH : MCP_BAD;
 }
 
-/* FNL_MCP where it is set, the descriptor's word where not: a harness
- * that names a port, or none, has the last say over the program, as
- * FNL_RENDERER has over FnlInitDesc::renderer. */
+/* The descriptor's word where it has one, FNL_MCP only where the program
+ * left the choice open. A caller that says "0" forbids the port: an
+ * environment a launcher or a privileged binary's caller controls must
+ * not open it again. */
 void mcp_open(App *a, const char *asked)
 {
-	const char *env  = getenv("FNL_MCP");
-	const char *want = env ? env : asked;
-	const char *who  = env ? "FNL_MCP" : "FnlInitDesc::mcp_socket";
+	const char *env  = asked ? NULL : control_env("FNL_MCP");
+	const char *want = asked ? asked : env;
+	const char *who  = asked ? "FnlInitDesc::mcp_socket" : "FNL_MCP";
 	if (!want)
 		return;
 	const McpWant how = want_of(want);
@@ -3091,6 +3131,12 @@ void mcp_open(App *a, const char *asked)
 							  "(one with a '/' in it); port shut", who, want);
 		return;
 	}
+	char dir[MCP_PATH_MAX] = "";
+	if (how == MCP_DEFAULT && !socket_dir(dir, sizeof dir)) {
+		fnl_log(FNL_LOG_WARN, "%s: no private directory for a socket; "
+								  "port shut", who);
+		return;
+	}
 
 	Mcp *m = calloc(1, sizeof *m);
 	if (!m || !(m->ev = calloc(MCP_EVENTS, sizeof *m->ev))) {
@@ -3099,7 +3145,7 @@ void mcp_open(App *a, const char *asked)
 		return;
 	}
 	m->app       = a;
-	const char *warp = getenv("FNL_MCP_WARP");
+	const char *warp = control_env("FNL_MCP_WARP");
 	m->warp          = want_of(warp ? warp : "0") == MCP_DEFAULT;
 	m->listen_fd = SOCK_NONE;
 	m->cur       = SOCK_NONE;
@@ -3116,7 +3162,7 @@ void mcp_open(App *a, const char *asked)
 	 * and is not numbered: a second window then says the path is taken. */
 	int w = how == MCP_DEFAULT
 				? snprintf(path, cap, "%s" SEP "fenestal-%ld.sock",
-						   socket_dir(), own_pid())
+						   dir, own_pid())
 				: snprintf(path, cap, "%s", want);
 	if (w < 0 || (size_t)w >= cap) {
 		fnl_log(FNL_LOG_WARN, "%s: a socket path is %u bytes at most; "
@@ -3143,7 +3189,7 @@ void mcp_open(App *a, const char *asked)
 	for (int n = 1; n <= MCP_WINDOWS_MAX && !bound; n++) {
 		if (how == MCP_DEFAULT && n > 1) {
 			const int wn = snprintf(path, cap, "%s" SEP "fenestal-%ld-%d.sock",
-									socket_dir(), own_pid(), n);
+									dir, own_pid(), n);
 			if (wn < 0 || (size_t)wn >= cap)
 				break;
 		}
@@ -3159,6 +3205,24 @@ void mcp_open(App *a, const char *asked)
 					return;
 				}
 				continue;
+			}
+			/* A stale socket is taken over only from ourselves: the
+			 * environment names a path, not the right to remove another
+			 * user's file there. */
+			if (!path_is_own_socket(path)) {
+				if (how == MCP_DEFAULT) {
+					fnl_log(FNL_LOG_WARN,
+							"%s: %s is another user's socket; "
+							"trying the next path", who, path);
+					continue;
+				}
+				fnl_log(FNL_LOG_WARN,
+						"%s: %s is another user's socket; port shut",
+						who, path);
+				sock_close(fd);
+				m->listen_fd = SOCK_NONE;
+				mcp_free(m);
+				return;
 			}
 			path_remove(path);
 		}

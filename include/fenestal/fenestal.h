@@ -533,10 +533,13 @@ typedef struct {
 	/* The MCP port (see *the MCP port*), in FNL_MCP's words: "1" for the
 	 * default socket, numbered for each window after the first, a path
 	 * with a '/' or '\' in it for that socket, "0" for none. NULL leaves
-	 * it to FNL_MCP, and FNL_MCP, where it is set, has the last say over
-	 * this, as FNL_RENDERER has over `renderer`. Every window of the
-	 * program opens its port by it, so a path suits a program of one
-	 * window: a second says the path is taken. Copied. Since 1.1. */
+	 * the choice to FNL_MCP; a value here is the program's own, and the
+	 * environment does not override it -- "0" forbids the port. A process
+	 * given privileges by its file (setuid, setgid, a file capability)
+	 * ignores FNL_MCP. Every window of the program opens its port by this,
+	 * so a
+	 * path suits a program of one window: a second says the path is
+	 * taken. Copied. Since 1.1. */
 	const char *mcp_socket;
 } FnlInitDesc;
 

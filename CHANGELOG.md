@@ -18,13 +18,22 @@ promised: from 1.0, only additions within a major release.
   `VK_SHIFT`.
 - **API 1.1: a program opens the MCP port and adds tools of its own.**
   `FnlInitDesc::mcp_socket` (appended) takes `FNL_MCP`'s words -- `1`, a
-  path, `0` -- and `FNL_MCP`, where set, still overrides it.
+  path, `0`; a value is the program's decision, and `FNL_MCP` fills in
+  only where it is NULL, so `"0"` forbids the port.
   `fnl_mcp_add_tool()` adds a tool with a name, a description, an input
   schema and a handler, which the port lists after its own and runs on its
   thread; the handler answers with `fnl_mcp_reply_text()` and
   `fnl_mcp_reply_image()` (RGBA8, sent as a PNG). `fnl_mcp_socket()` is the
   path the window's port listens on. The new symbols are in
   `FENESTAL_1_1`; `examples/mcp_tools.c` shows them.
+- **The MCP port is the caller's alone.** `FNL_MCP` and `FNL_MCP_WARP`
+  are ignored where the process was given privileges by its file, and the
+  environment no longer opens a port a program's `mcp_socket = "0"`
+  forbids. The default socket is in a directory only the user can change:
+  the runtime directory where it is theirs, else a `fenestal-<uid>`
+  directory made 0700 below a shared sticky one, `/tmp` the last.
+  `fenestal-mcp` considers only sockets the caller owns, and a stale
+  socket of another user's is never unlinked.
 - **API 1.1: the library's own keys are actions a program binds.**
   Escape (close), F11 (fullscreen), F5 (the metrics panel), F2 (the scene's
   clock), F9 (letting the pointer go) and Tab (the focus, back with Shift)

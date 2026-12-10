@@ -35,6 +35,8 @@ typedef long ProcId;
 #include <unistd.h>
 #endif
 
+#include "../../src/core/mcp_path.h"
+
 #define DIE(...)                                                              \
 	do {                                                                      \
 		fprintf(stderr, "round: " __VA_ARGS__);                               \
@@ -822,22 +824,21 @@ void lines_read(Prog *pr)
 	fclose(f);
 }
 
+/* The port's directory, as src/core/mcp.c chooses it. Called for the
+ * agent's own temporary directories too, so the per-user one below a
+ * shared /tmp is made before they are. */
 const char *socket_dir(void)
 {
+	static char dir[MCP_PATH_MAX];
 #if defined(_WIN32)
-	const char *d = getenv("TEMP");
-	if (!d || !*d)
-		d = getenv("TMP");
-	if (!d || !*d)
-		d = ".";
+	const char *first = getenv("TEMP");
+	const char *second = getenv("TMP");
 #else
-	const char *d = getenv("XDG_RUNTIME_DIR");
-	if (!d || !*d)
-		d = getenv("TMPDIR");
-	if (!d || !*d)
-		d = "/tmp";
+	const char *first = getenv("XDG_RUNTIME_DIR");
+	const char *second = getenv("TMPDIR");
 #endif
-	return d;
+	(void)mcp_path_dir(dir, sizeof dir, first, second);
+	return dir;
 }
 
 void prog_sockets(Prog *pr)

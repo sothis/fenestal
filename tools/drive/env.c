@@ -1464,13 +1464,32 @@ static bool bare_busy(const char *dest, char *why, size_t n)
 	return busy;
 }
 
-/* The account's runtime directory there, as mcp.c chooses it. */
-static bool bare_runtime(const char *dest, char *out, size_t n)
+/* The directory the program's port is in, asked of the tree's own bridge
+ * there: mcp.c's rule is in one place, and the round does not keep a
+ * second copy of it. The environment is the program's own, `pre` where it
+ * differs from the login shell's (Wayland's runtime) and the machine's and
+ * the launcher's words after it. */
+static bool bare_runtime(const char *dest, const char *dir, const char *pre,
+						 const char *penv, const char *extra, char *out,
+						 size_t n)
 {
+	char qd[1100];
+	sh_word(qd, sizeof qd, dir);
+	const char *pe = penv ? penv : "";
+	const char *ex = extra ? extra : "";
+	char cmd[4096];
+	/* The bridge is a program of the tree too, and a checker tree's is
+	 * instrumented: its runtime is staged beside it, as the program's is. */
+	const int w = snprintf(cmd, sizeof cmd,
+						   "cd %s; LD_LIBRARY_PATH=%s %s%s%s%s%s"
+						   "./fenestal-mcp --dir",
+						   qd, qd, pre ? pre : "", pe, *pe ? " " : "", ex,
+						   *ex ? " " : "");
+	if (w < 0 || (size_t)w >= sizeof cmd)
+		return false;
 	char *o  = NULL;
 	int   rc = -1;
-	if (!bare_sh(dest, "echo ${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}", &o, &rc) ||
-		rc != 0 || !o) {
+	if (!bare_sh(dest, cmd, &o, &rc) || rc != 0 || !o) {
 		free(o);
 		return false;
 	}
@@ -2064,6 +2083,7 @@ static bool bare_start(Env *e, const char *variant)
 	hold_begin_bare(e, dest, dir);
 
 	char pre[1800] = "";
+	char extra[600] = "";
 	if (e->kind == EK_X11_BARE) {
 		snprintf(pre, sizeof pre, "DISPLAY=:9 XAUTHORITY=%.500s/%s/xauth ",
 				 home, "fenestal-drive");
@@ -2120,11 +2140,8 @@ static bool bare_start(Env *e, const char *variant)
 	 * under rapid swapchain recreation unless its WSI takes the copy path
 	 * (MESA_VK_WSI_DEBUG=noshm), and a line that says so is the one that
 	 * knows. */
-	{
-		char extra[600];
-		if (bare_line_env(name, extra, sizeof extra) && extra[0])
-			str_adds(&cmd, extra);
-	}
+	if (bare_line_env(name, extra, sizeof extra) && extra[0])
+		str_adds(&cmd, extra);
 	/* This desk's own for the run, after the machine's line: a layer, a
 	 * driver's option or a device named for one run is that run's to name.
 	 * Each value quoted, as the shell there reads it. */
@@ -2211,16 +2228,9 @@ static bool bare_start(Env *e, const char *variant)
 
 	char rt[300] = "";
 	/* The program's port lives in the runtime directory it was started
-	 * with: on FreeBSD's Wayland round that is the compositor's own run/
-	 * under the drive directory, which no ssh session's environment
-	 * carries, so it is named here and not probed. */
-	if (e->freebsd && e->kind == EK_WAYLAND_BARE &&
-		snprintf(rt, sizeof rt, "%s/fenestal-drive/run", home) >=
-			(int)sizeof rt) {
-		snprintf(e->skip, sizeof e->skip, "the run directory's path");
-		return false;
-	} else if (!(e->freebsd && e->kind == EK_WAYLAND_BARE) &&
-			   !bare_runtime(dest, rt, sizeof rt)) {
+	 * with, which is not always the login shell's (Wayland's is the
+	 * compositor's run/). Asked of the bridge under the same environment. */
+	if (!bare_runtime(dest, dir, pre, e->penv, extra, rt, sizeof rt)) {
 		snprintf(e->skip, sizeof e->skip, "no runtime directory there");
 		return false;
 	}
@@ -2508,16 +2518,30 @@ static bool agent_start(Env *e, const char *variant)
 		const long pid = strtol(out.p, NULL, 10);
 		str_free(&out);
 		e->remote_pid = pid;
+		/* The same rule the program's port uses, from the tree's own bridge
+		 * beside it: a Mac's TMPDIR is the user's, and where it is unset
+		 * the port makes a private directory below /tmp. */
+		char qd[1100];
+		sh_word(qd, sizeof qd, dir);
+		const char *pe = e->penv ? e->penv : "";
+		char dcmd[1800];
+		snprintf(dcmd, sizeof dcmd, "cd %s && %s%s./fenestal-mcp --dir", qd,
+				 pe, *pe ? " " : "");
 		Str rt = { 0 };
-		agent_ssh(e->agent, "echo ${TMPDIR:-/tmp}", &rt, &rc);
-		char rtd[300] = "/tmp";
-		if (rt.p && *rt.p) {
+		agent_ssh(e->agent, dcmd, &rt, &rc);
+		char rtd[300] = "";
+		if (rc == 0 && rt.p && *rt.p) {
 			size_t l = strlen(rt.p);
 			while (l && (rt.p[l - 1] == '\n' || rt.p[l - 1] == '\r'))
 				l--;
 			snprintf(rtd, sizeof rtd, "%.*s", (int)l, rt.p);
 		}
 		str_free(&rt);
+		if (!*rtd) {
+			snprintf(e->skip, sizeof e->skip,
+					 "no private socket directory on the Mac");
+			return false;
+		}
 		snprintf(e->sock, sizeof e->sock, "%.240s/fenestal-%ld.sock", rtd,
 				 pid);
 		char q[900];
