@@ -49,7 +49,8 @@
 # font, handed over as an artifact -- and the Vulkan headers from Homebrew on
 # the Mac.
 #
-# Actions are pinned by commit, the tag above each.
+# Actions are pinned by commit, the tag above each, the local ones
+# (.github/actions/) by the commit that carries them.
 
 name: CI
 
@@ -336,13 +337,10 @@ jobs:
                   .github/stage.sh common
                   .github/stage.sh linux-x86_64-${{ matrix.level }}
             - name: Keep the linux-x86_64-${{ matrix.level }} archive
-              # v7.0.2
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              uses: ./.github/actions/keep-archive
               with:
                   name: linux-x86_64-${{ matrix.level }}-archive
                   path: ${{ steps.linux.outputs.archive }}
-                  archive: false
-                  if-no-files-found: error
             # The same source in every level's job: the baseline's keeps it.
             - name: The source zip
               if: ${{ matrix.level == 'v2' }}
@@ -350,13 +348,10 @@ jobs:
               run: .github/stage.sh source
             - name: Keep the source zip
               if: ${{ matrix.level == 'v2' }}
-              # v7.0.2
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              uses: ./.github/actions/keep-archive
               with:
                   name: source-archive
                   path: ${{ steps.source.outputs.archive }}
-                  archive: false
-                  if-no-files-found: error
 
     linux-arm64:
         name: linux-arm64
@@ -448,13 +443,10 @@ jobs:
                   ./build.sh linux-arm64 release
                   .github/stage.sh linux-arm64
             - name: Keep the linux-arm64 archive
-              # v7.0.2
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              uses: ./.github/actions/keep-archive
               with:
                   name: linux-arm64-archive
                   path: ${{ steps.arm64.outputs.archive }}
-                  archive: false
-                  if-no-files-found: error
 
     win64-clang-ucrt:
         name: win64-clang-ucrt
@@ -564,13 +556,10 @@ jobs:
                   ./build.sh win64-clang-ucrt release
                   .github/stage.sh win64-clang-ucrt
             - name: Keep the win64-clang-ucrt archive
-              # v7.0.2
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              uses: ./.github/actions/keep-archive
               with:
                   name: win64-clang-ucrt-archive
                   path: ${{ steps.win64-clang-ucrt.outputs.archive }}
-                  archive: false
-                  if-no-files-found: error
 
     win64-gcc-ucrt:
         name: win64-gcc-ucrt
@@ -683,13 +672,10 @@ jobs:
                   ./build.sh win64-gcc-ucrt release
                   .github/stage.sh win64-gcc-ucrt
             - name: Keep the win64-gcc-ucrt archive
-              # v7.0.2
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              uses: ./.github/actions/keep-archive
               with:
                   name: win64-gcc-ucrt-archive
                   path: ${{ steps.win64-gcc-ucrt.outputs.archive }}
-                  archive: false
-                  if-no-files-found: error
 
     win64-msvc:
         name: win64-msvc
@@ -785,13 +771,10 @@ jobs:
                   ./build.sh win64-msvc release
                   .github/stage.sh win64-msvc
             - name: Keep the win64-msvc archive
-              # v7.0.2
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              uses: ./.github/actions/keep-archive
               with:
                   name: win64-msvc-archive
                   path: ${{ steps.msvc.outputs.archive }}
-                  archive: false
-                  if-no-files-found: error
 
     freebsd-x86_64:
         name: freebsd-x86_64
@@ -891,13 +874,10 @@ jobs:
                   ./build.sh freebsd-x86_64 release
                   .github/stage.sh freebsd-x86_64
             - name: Keep the freebsd-x86_64 archive
-              # v7.0.2
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              uses: ./.github/actions/keep-archive
               with:
                   name: freebsd-x86_64-archive
                   path: ${{ steps.freebsd.outputs.archive }}
-                  archive: false
-                  if-no-files-found: error
 
     # The checker trees, which a push to a branch does not build: the weekly
     # run, one asked for by hand, and a v* tag do -- the tag's before the
@@ -1176,13 +1156,10 @@ jobs:
                       -DBASE_ABI=tools/abi/fenestal-$major.abi \
                       -P tools/abi/check.cmake
             - name: Keep the macos-universal archive
-              # v7.0.2
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              uses: ./.github/actions/keep-archive
               with:
                   name: macos-universal-archive
                   path: ${{ steps.macos.outputs.archive }}
-                  archive: false
-                  if-no-files-found: error
             # The Mac's checker tree, as the Linux job's: gc on both
             # processors, with the same inputs as the release tree.
             - name: macos-universal gc

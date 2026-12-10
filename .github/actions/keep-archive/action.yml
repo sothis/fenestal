@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Janos Sonntag
+#
+# keep-archive -- upload a staged archive, and once more where the upload
+# stalled.
+#
+# actions/upload-artifact gives up after ten minutes without bytes
+# ("Upload progress stalled."), even where the connection is alive: on
+# 2026-12-10 a 41 MB archive sat at 25 MB for ten minutes, the action
+# failed the job, and the rest of the file arrived sixteen minutes later
+# with no artifact registered. A release tree had been built and was set
+# aside for a network pause, so the upload is given a second attempt, under
+# the same name, which the first attempt's half-made artifact gives way to
+# (`overwrite`, without which the name would be a conflict). A second stall
+# still fails the job, as the first did before this existed.
+#
+# Only an archive already packed is kept here, as the staged trees' are:
+# `archive: false` hands the file over as it is, never zipped again.
+name: Keep an archive
+description: Upload a staged archive, and once more where the upload stalled
+
+inputs:
+    name:
+        description: The artifact's name
+        required: true
+    path:
+        description: The staged archive's path
+        required: true
+
+runs:
+    using: composite
+    steps:
+        - name: Upload the archive
+          id: upload
+          # v7.0.2
+          uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          continue-on-error: true
+          with:
+              name: ${{ inputs.name }}
+              path: ${{ inputs.path }}
+              archive: false
+              overwrite: true
+              if-no-files-found: error
+        - name: Upload the archive again, the first attempt having stalled
+          if: steps.upload.outcome == 'failure'
+          # v7.0.2
+          uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          with:
+              name: ${{ inputs.name }}
+              path: ${{ inputs.path }}
+              archive: false
+              overwrite: true
+              if-no-files-found: error
