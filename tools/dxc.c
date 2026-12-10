@@ -113,8 +113,8 @@ static bool extract(const char *archive)
 			} else {
 				if (!fetch_tar_to_file(t, f))
 					ok = false;
+				fchmod(fileno(f), fetch_tar_mode(t));
 				fclose(f);
-				chmod(dest, fetch_tar_mode(t));
 			}
 		}
 		free(dest);

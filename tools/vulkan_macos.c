@@ -202,12 +202,13 @@ static void fetch_one(size_t i)
 			mkdir_parents(dest);
 			FILE *f = fopen(dest, "wb");
 			bool  ok = f && fetch_tar_to_file(t, f);
-			if (f)
+			if (f) {
+				fchmod(fileno(f), fetch_tar_mode(t));
 				fclose(f);
+			}
 			if (!ok)
 				die("vulkan_macos: %s: cannot unpack it",
 					archive);
-			chmod(dest, fetch_tar_mode(t));
 		}
 		free(dest);
 	}

@@ -177,11 +177,11 @@ static void unpack(const char *archive)
 			fetch_tar_close(t);
 			exit(1);
 		}
-		fclose(f);
 		unsigned mode = fetch_tar_mode(t);
 		if (!strcmp(base, "xwin"))
 			mode |= 0111;
-		chmod(dest, mode);
+		fchmod(fileno(f), mode);
+		fclose(f);
 		free(dest);
 	}
 	if (!fetch_tar_close(t)) {

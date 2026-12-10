@@ -2740,9 +2740,13 @@ bool bare_mac_loader_dir(char *out, size_t n)
 static const char *win64_tree(const char *root, const char *variant)
 {
 	const char *named = getenv("FNL_DRIVE_WIN64");
-	if (named && (!strcmp(named, "win64-clang-ucrt") ||
-				  !strcmp(named, "win64-gcc-ucrt")))
-		return named;
+	/* The two words are returned as literals, never as the caller's
+	 * string: a name that compared equal is the name, and nothing
+	 * the environment holds reaches a command line through it. */
+	if (named && !strcmp(named, "win64-clang-ucrt"))
+		return "win64-clang-ucrt";
+	if (named && !strcmp(named, "win64-gcc-ucrt"))
+		return "win64-gcc-ucrt";
 	/* Any other word -- a typo, or win64-msvc, whose tree this does not
 	 * choose -- is said once rather than passed over unseen. */
 	static bool told;

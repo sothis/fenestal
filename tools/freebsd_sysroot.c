@@ -174,15 +174,16 @@ static void place(Tar *t)
 			}
 			FILE *f = fopen(dest, "wb");
 			bool  ok = f && fetch_tar_to_file(t, f);
-			if (f)
+			if (f) {
+				fchmod(fileno(f), fetch_tar_mode(t));
 				fclose(f);
+			}
 			if (!ok) {
 				fprintf(stderr, "freebsd_sysroot: %s: cannot write "
 								"it\n",
 						dest);
 				exit(1);
 			}
-			chmod(dest, fetch_tar_mode(t));
 		}
 		free(target);
 	} else if (fetch_tar_issym(t)) {
@@ -212,14 +213,15 @@ static void place(Tar *t)
 		fetch_mkdir_p(dir);
 		FILE *f = fopen(dest, "wb");
 		bool  ok = f && fetch_tar_to_file(t, f);
-		if (f)
+		if (f) {
+			fchmod(fileno(f), fetch_tar_mode(t));
 			fclose(f);
+		}
 		if (!ok) {
 			fprintf(stderr, "freebsd_sysroot: %s: cannot write it\n",
 					dest);
 			exit(1);
 		}
-		chmod(dest, fetch_tar_mode(t));
 	}
 	free(dest);
 }

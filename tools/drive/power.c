@@ -979,7 +979,11 @@ static void magic(char macs[][32], int n)
 		}
 		for (int r = 0; r < 16; r++)
 			memcpy(packet + 6 + r * 6, bytes, 6);
+		/* The payload is the MACs `learn` read from wol-hosts, and
+		 * broadcasting it is what wakes the machine; the state
+		 * directory's path is not in the packet. */
 		for (int r = 0; r < 3; r++)
+			/* codeql[cpp/system-data-exposure]: a wake packet */
 			sendto(s, packet, sizeof packet, 0,
 				   (struct sockaddr *)&to, sizeof to);
 	}

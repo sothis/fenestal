@@ -67,28 +67,35 @@ void fetch_mkdir_p(const char *path)
 
 void fetch_rm_rf(const char *path)
 {
-	struct stat st;
-	if (lstat(path, &st) != 0)
+	/* The directory is opened once and read through that handle,
+	 * never tested by name and then reopened: what is a directory
+	 * here is what was opened, and O_NOFOLLOW keeps a link to one
+	 * from being taken for the directory it names. */
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	if (fd < 0) {
+		/* A file, a link to one, or a directory it may open nothing
+		 * of: an empty directory still goes. */
+		if (rmdir(path) != 0)
+			unlink(path);
 		return;
-	if (S_ISDIR(st.st_mode)) {
-		DIR *d = opendir(path);
-		if (d) {
-			struct dirent *e;
-			while ((e = readdir(d)) != NULL) {
-				if (!strcmp(e->d_name, ".") ||
-					!strcmp(e->d_name, ".."))
-					continue;
-				char child[4096];
-				snprintf(child, sizeof child, "%s/%s", path,
-						 e->d_name);
-				fetch_rm_rf(child);
-			}
-			closedir(d);
-		}
-		rmdir(path);
-	} else {
-		unlink(path);
 	}
+	DIR *d = fdopendir(fd);
+	if (!d) {
+		close(fd);
+		if (rmdir(path) != 0)
+			unlink(path);
+		return;
+	}
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL) {
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+			continue;
+		char child[4096];
+		snprintf(child, sizeof child, "%s/%s", path, e->d_name);
+		fetch_rm_rf(child);
+	}
+	closedir(d);
+	rmdir(path);
 }
 
 bool fetch_isfile(const char *path)

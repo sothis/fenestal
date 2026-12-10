@@ -108,8 +108,8 @@ static void extract(const char *archive)
 			fetch_tar_close(t);
 			exit(1);
 		}
+		fchmod(fileno(f), fetch_tar_mode(t));
 		fclose(f);
-		chmod(dest, fetch_tar_mode(t));
 		free(dest);
 	}
 	if (!fetch_tar_close(t)) {

@@ -363,9 +363,16 @@ static void join(const char *lipo, const char *ar, const char *x86,
 		const int na = archs(lipo, out, a);
 		char     got[512] = "";
 		size_t   at       = 0;
-		for (int k = 0; k < na; k++)
-			at += (size_t)snprintf(got + at, sizeof got - at,
-								   "%s%s", k ? " " : "", a[k]);
+		for (int k = 0; k < na; k++) {
+			const size_t rem = sizeof got - at;
+			const int    m   = snprintf(got + at, rem, "%s%s",
+									k ? " " : "", a[k]);
+			/* snprintf's answer is what it wanted, not what it
+			 * wrote: a truncated name must not move `at`. */
+			if (m < 0 || (size_t)m >= rem)
+				break;
+			at += (size_t)m;
+		}
 		printf("macos_universal: %-24s %s\n", name,
 			   na ? got : "archive");
 	}
