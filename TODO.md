@@ -322,5 +322,5 @@ header's *stability* block lists most of them as what 1.0 is not:
   take up (2026-12-06).
 
 Android and iOS, which need touch and a text entry with no keyboard, are planned
-in `docs/mobile-plan.md`: Android first (1.1), iOS after (1.2), both additive.
+in `docs/mobile-plan.md`: Android first, iOS after, both additive.
 

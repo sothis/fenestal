@@ -4,7 +4,12 @@ What each release changed for a program that uses Fenestal. `DESIGN.md` is
 why; `fenestal.h` is the API, and its *stability* block says what is
 promised: from 1.0, only additions within a major release.
 
-## Unreleased
+## 1.1.0
+
+Additions to 1.0 alone: a program built against 1.0 builds and runs against
+this release unchanged. The shared object's new symbols are in
+`FENESTAL_1_1`, so a program that calls one is refused by a 1.0 loader. The
+MCP port's two security advisories are fixed here (below).
 
 - **`FnlKey` promises Shift round the keypad**: while keypad keys go down
   and up under a held Shift, with Num Lock on or off, no Shift release or
