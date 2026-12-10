@@ -33,7 +33,9 @@ promised: from 1.0, only additions within a major release.
   the runtime directory where it is theirs, else a `fenestal-<uid>`
   directory made 0700 below a shared sticky one, `/tmp` the last.
   `fenestal-mcp` considers only sockets the caller owns, and a stale
-  socket of another user's is never unlinked.
+  socket of another user's is never unlinked. Published as
+  [GHSA-mh92-97p6-jfqh](https://github.com/sothis/fenestal/security/advisories/GHSA-mh92-97p6-jfqh)
+  and [GHSA-4whv-6p2q-3rr5](https://github.com/sothis/fenestal/security/advisories/GHSA-4whv-6p2q-3rr5).
 - **API 1.1: the library's own keys are actions a program binds.**
   Escape (close), F11 (fullscreen), F5 (the metrics panel), F2 (the scene's
   clock), F9 (letting the pointer go) and Tab (the focus, back with Shift)
