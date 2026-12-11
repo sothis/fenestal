@@ -35,6 +35,7 @@
 
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <string.h>
 #include <unistd.h>
 
 /* The window's content view, declared here because everything below reaches
@@ -668,16 +669,45 @@ static NSCursor *image_cursor(App *a, NSCursor *__strong *old)
 	return cur;
 }
 
+/* The cursor with no picture: a transparent 16x16 image, made once and kept.
+ * AppKit names no invisible cursor, and a capture's counter is not the
+ * caller's to hold. */
+static NSCursor *invisible_cursor(void)
+{
+	static NSCursor *cur;
+	if (cur)
+		return cur;
+	NSBitmapImageRep *rep =
+		[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+												pixelsWide:16
+											   pixelsHigh:16
+											bitsPerSample:8
+										  samplesPerPixel:4
+												 hasAlpha:YES
+												 isPlanar:NO
+										   colorSpaceName:NSDeviceRGBColorSpace
+											  bytesPerRow:16 * 4
+											 bitsPerPixel:32];
+	if (rep.bitmapData)
+		memset(rep.bitmapData, 0, 16 * 4 * 16);
+	NSImage *im = [[NSImage alloc] initWithSize:NSMakeSize(16.0, 16.0)];
+	if (rep)
+		[im addRepresentation:rep];
+	cur = [[NSCursor alloc] initWithImage:im hotSpot:NSZeroPoint];
+	return cur ? cur : NSCursor.arrowCursor;
+}
+
 /* Put up what deco_cursor() says for the zone under the pointer, and keep it
  * there: -[NSCursor set] is a cursor update the window server answers, and a
  * pointer crossing the window makes a motion event after another for a shape
- * that changed once. Hidden is the capture's, whose counter capture_apply()
- * keeps. */
+ * that changed once. A capture's hidden pointer is its counter's
+ * (capture_apply); the caller's own request (fnl_set_cursor_hidden) is the
+ * invisible cursor over its area, and the shape comes back with the clear. */
 static void cursor_apply(App *a, Zone z, Edge edge)
 {
 	struct BackendState *p = a->backend_state;
 	const DecoCursor c = deco_cursor(a, z, edge);
-	if (c.kind == DECO_CURSOR_HIDDEN)
+	if (c.kind == DECO_CURSOR_HIDDEN && a->pointer_captured)
 		return;
 	/* The image's generation is a part of what was set, so a new image
 	 * under a pointer that stands still is still sent. */
@@ -691,9 +721,12 @@ static void cursor_apply(App *a, Zone z, Edge edge)
 	p->cursor_shape     = (int)c.shape;
 	p->cursor_edge      = (int)c.edge;
 	p->cursor_image_set = gen;
-	[(pic                            ? pic
-	  : c.kind == DECO_CURSOR_EDGE ? edge_cursor(c.edge)
-								   : caller_cursor(c.shape)) set];
+	if (c.kind == DECO_CURSOR_HIDDEN)
+		[invisible_cursor() set];
+	else
+		[(pic                            ? pic
+		  : c.kind == DECO_CURSOR_EDGE ? edge_cursor(c.edge)
+									   : caller_cursor(c.shape)) set];
 	/* Let go after the set: the one replaced may be the cursor up. */
 	old = nil;
 }
@@ -834,9 +867,9 @@ static void left_release(App *a, NSPoint pt)
 	const NSPoint pt = event_pt(app, e);
 	/* The desktop may have put its own cursor up -- a Space switched to, a
 	 * consent prompt answered -- so what is set on screen is not what
-	 * cursor_apply() last sent. Nothing applied is DECO_CURSOR_HIDDEN's
-	 * zero, which it never stores. */
-	app->backend_state->cursor_kind = DECO_CURSOR_HIDDEN;
+	 * cursor_apply() last sent. -1 is no answer of deco_cursor()'s, so
+	 * nothing applied reads as none. */
+	app->backend_state->cursor_kind = -1;
 	Edge edge;
 	const Zone z = deco_hit(app, pt.x, pt.y, &edge);
 	cursor_apply(app, z, edge);
@@ -1441,6 +1474,20 @@ static void fs_settle(App *a)
 	app_mark_urgent(app);
 }
 
+/* The keys held as a fullscreen transition ends are let go: AppKit moves
+ * the window to another space, and a key-up during the move reaches no view
+ * of ours -- Ctrl+F left Ctrl held, and a caller that ignores letters under
+ * Ctrl then ignored them for the window's life. A press still wanted is made
+ * again. */
+static void release_held_keys(App *a)
+{
+	for (int k = FNL_KEY_UNKNOWN + 1; k <= FNL_KEY_MUTE; k++) {
+		const FnlKey key = (FnlKey)k;
+		if (fnl_key_down(a, key))
+			app_key(a, key, false);
+	}
+}
+
 - (void)windowDidEnterFullScreen:(NSNotification *)n
 {
 	(void)n;
@@ -1448,6 +1495,7 @@ static void fs_settle(App *a)
 		return;
 	layer_hold(app->backend_state, false);
 	app->backend_state->fs_transition = false;
+	release_held_keys(app);
 	[self keysToView];
 	publish_size(app);
 	fs_settle(app);
@@ -1471,6 +1519,7 @@ static void fs_settle(App *a)
 		return;
 	layer_hold(app->backend_state, false);
 	app->backend_state->fs_transition = false;
+	release_held_keys(app);
 	[self keysToView];
 	hold_floor(app); /* minSize stands again, after the fullscreen's 1x1 */
 	publish_size(app);
@@ -1598,6 +1647,23 @@ static bool session_is_ending(NSAppleEventDescriptor *e)
 			.sharedAppleEventManager suspendCurrentAppleEvent];
 	for (App *w = host->windows; w; w = w->next)
 		app_close_requested(w);
+}
+
+/* The application became active. A window ordered front while it was not
+ * active does not become key -- a launch by Launch Services activates the
+ * application after the window exists -- and the keyboard then reaches it
+ * only once the user clicks it. Take it here, on the front window. */
+- (void)applicationDidBecomeActive:(NSNotification *)n
+{
+	(void)n;
+	if (!host)
+		return;
+	App *a = [self front];
+	if (!a)
+		return;
+	struct BackendState *p = a->backend_state;
+	if (p && p->window)
+		[WIN(p) makeKeyAndOrderFront:nil];
 }
 
 /* Hiding is the application's, so it is every window's -- as didWake: and
@@ -1913,6 +1979,8 @@ static FnlResult cocoa_open(App *a)
 		return fnl_fail(FNL_ERR_OUT_OF_MEMORY,
 						"out of memory for the Cocoa backend state");
 	struct BackendState *p = a->backend_state;
+	/* Nothing handed to AppKit yet: -1 is no DecoCursor kind. */
+	p->cursor_kind = -1;
 
 	@autoreleasepool {
 		/* Opened on the screen with the pointer's attention, the main one,

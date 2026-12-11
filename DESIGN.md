@@ -5007,12 +5007,13 @@ arrow, a resize edge shows its direction, and a captured pointer shows nothing.
 applies, and `deco_cursor()` in `app.h` is the one precedence — capture, edge,
 caller, arrow — whose answer each backend maps through its own tables.
 Wayland, X11 and KMS use all of it, in a `cursor_update()` each (KMS's window
-is the output, so its edges draw the arrow), and Cocoa's `cursor_apply()`
-leaves hiding to the capture's counter. Win32 takes the caller's shape, its
-image and its hidden state from it (`cursor_apply()`): its edges are answered
-from `WM_NCHITTEST` and drawn by Windows, a capture hides the cursor through
-`ShowCursor`'s count, and the caller's own hidden request is `SetCursor(NULL)`,
-the pointer off the window.
+is the output, so its edges draw the arrow). Cocoa's `cursor_apply()` sets the
+caller's shape, image and hidden state, the last as `NSCursor.invisibleCursor`,
+and a capture keeps its `NSCursor hide` counter. Win32 takes the caller's
+shape, its image and its hidden state from it (`cursor_apply()`): its edges are
+answered from `WM_NCHITTEST` and drawn by Windows, a capture hides the cursor
+through `ShowCursor`'s count, and the caller's own hidden request is
+`SetCursor(NULL)`, the pointer off the window.
 
 **Nine shapes, and the bound is X11.** Wayland asks the compositor for a named
 shape and Win32 loads the system's, so either could offer dozens. X11's come

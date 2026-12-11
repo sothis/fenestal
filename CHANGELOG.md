@@ -18,7 +18,16 @@ so a program that calls it is refused by a 1.1 loader.
   windowed program that wants the pointer keeps it. The library's titlebar,
   its resize edges and a capture keep their cursor. On Win32 the request
   hides the pointer over the caller's area of the window, where a capture
-  keeps its `ShowCursor` count.
+  keeps its `ShowCursor` count; on Cocoa it is the invisible cursor, where a
+  capture keeps its `NSCursor` counter.
+- **Cocoa: a window launched by Finder takes the keyboard.** A window ordered
+  front while the application was not yet active did not become key, so a
+  Launch Services launch received no keys until it was clicked; the front
+  window is now made key when the application becomes active.
+- **Cocoa: a fullscreen transition releases the keys still held.** AppKit
+  moves the window to another space, and a key-up made during the move
+  reached no view -- Ctrl stayed held after Ctrl+F, and a caller that ignores
+  letters under Ctrl then ignored them.
 
 ## 1.1.0
 

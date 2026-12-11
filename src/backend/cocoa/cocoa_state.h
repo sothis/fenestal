@@ -89,10 +89,9 @@ struct BackendState {
 	bool cursor_hidden;
 	/* The shape last handed to AppKit. An -[NSCursor set] is a cursor update
 	 * the window server answers, and a pointer crossing the window makes a
-	 * motion event after another, so only a change is sent. Zero is
-	 * DECO_CURSOR_HIDDEN, which cursor_apply() never stores, so nothing set
-	 * reads as none; cursorUpdate: puts it back, for a cursor the desktop
-	 * changed behind us. */
+	 * motion event after another, so only a change is sent. -1 is nothing
+	 * applied -- no answer of deco_cursor()'s -- so cursorUpdate: puts the
+	 * shape back after a cursor the desktop changed behind us. */
 	int cursor_kind;
 	int cursor_shape;
 	int cursor_edge;
