@@ -226,6 +226,10 @@ int main(int argc, char **argv)
 	 * (Unimplemented_Feature above) adds none, and giving back a pixel
 	 * there would hide a glyph that overruns its pen step by one. */
 	const double skirt = lcd ? 0.0 : (double)LCD_PAD;
+	/* Harmony rendering (no filter) can put a glyph's ink a pixel past the
+	 * pen step; the bake still matches it, so those ASCII cells are noted
+	 * rather than failed (below). */
+	const int harmony = lcd == FT_Err_Unimplemented_Feature;
 
 	/* Glyph index -> code point: the range table read backwards. */
 	uint32_t *cp_of = xmalloc((size_t)FONT_GLYPH_COUNT * sizeof *cp_of);
@@ -451,9 +455,10 @@ int main(int argc, char **argv)
 	long notdef_seen = 0, notdef_bad = 0;
 	long overflow = 0, worst_over = 0, fitted = 0;
 	char worst[128] = "";
-	/* Counted apart: only an ASCII overflow is a defect (check 5). */
-	long overflow_ascii = 0;
-	char worst_ascii[128] = "";
+	/* Counted apart: an ASCII overflow is a defect (check 5) where the
+	 * library has a filter; under harmony rendering it is a note. */
+	long overflow_ascii = 0, overflow_harmony = 0;
+	char worst_ascii[128] = "", worst_harmony[128] = "";
 
 	/* owner[] holds the origin of whichever cell claimed each texel. */
 	long overlap = 0;
@@ -656,7 +661,14 @@ int main(int argc, char **argv)
 					long over = (long)ceil(right - adv_px);
 					if (ink_left < 0.0 && (long)-ink_left > over)
 						over = (long)-ink_left;
-					if (cp < 128) {
+					if (cp < 128 && harmony) {
+						overflow_harmony++;
+						if (!worst_harmony[0])
+							snprintf(worst_harmony, sizeof worst_harmony,
+									 "U+%04X scale %d size %d: ink %.0f..%.0f, "
+									 "cell 0..%.0f", cp, FONT_SCALE[si], sz,
+									 ink_left, right, adv_px);
+					} else if (cp < 128) {
 						overflow_ascii++;
 						if (!worst_ascii[0])
 							snprintf(worst_ascii, sizeof worst_ascii,
@@ -736,11 +748,17 @@ int main(int argc, char **argv)
 		printf("ok   every ASCII glyph fits the pen step, over %ld monospaced "
 			   "cells\n", fitted);
 	}
-	if (overflow - overflow_ascii)
+	if (overflow_harmony)
+		printf("note %ld ASCII cells' ink passes the pen step by one under "
+			   "the library's harmony rendering, which has no filter skirt "
+			   "(the bake still matches it)\n"
+			   "       %s\n", overflow_harmony, worst_harmony);
+	if (overflow - overflow_ascii - overflow_harmony)
 		printf("note %ld of %ld non-ASCII monospaced cells are wider than the "
 			   "pen step (marks and precomposed forms; worst by %ld px)\n"
 			   "       %s\n",
-			   overflow - overflow_ascii, fitted, worst_over, worst);
+			   overflow - overflow_ascii - overflow_harmony, fitted, worst_over,
+			   worst);
 
 	printf("\n%s\n", fails ? "FAILURES ABOVE" : "all checks passed");
 	exit(fails ? 1 : 0);

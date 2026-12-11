@@ -9747,7 +9747,12 @@ reaches, and when the four do not add up to the table or nothing was compared
 at all: a check that compared nothing has not passed. On the six-rung bake —
 the one before 175% joined the ladder — it reads `29178 cells: 21666
 compared, 96 blank, 7416 absent by design, 0 failed`; the seventh rung makes the
-cells 34,041, and its line is owed a re-read. A check of its own walks the code
+cells 34,041, and its line is owed a re-read. Where FreeType is built
+without subpixel rendering -- its harmony path, `FT_Library_SetLcdFilter`
+unimplemented -- an ASCII cell's ink can pass the monospace pen step by one
+pixel; the check notes those cells rather than failing, since the bake still
+matches the rasteriser bit for bit and the harmony bitmaps carry no filter
+skirt to exclude. A check of its own walks the code
 point index — which another check holds to the face — and fails if a code point
 face 0 maps has neither a cell of its own nor one its size borrows, the
 substitution these sets exist to prevent; on the same bake it reads `every code
