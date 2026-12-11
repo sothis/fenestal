@@ -951,6 +951,12 @@ static HCURSOR image_cursor(App *a, HCURSOR *old)
  * itself; and a capture hides the cursor through ShowCursor's count, which no
  * SetCursor here undoes.
  *
+ * DECO_CURSOR_HIDDEN is the capture's, hidden above, or the caller's own
+ * request (fnl_set_cursor_hidden): the latter is SetCursor(NULL), the pointer
+ * off this window rather than the process's -- the window server's own
+ * alternative to it, other backends' hidden cursor -- and the next
+ * WM_SETCURSOR after the request clears puts the shape back.
+ *
  * Set every time, and never skipped for being the shape set last: Windows
  * puts its own arrows up over the edges in between, so the cursor on screen
  * is not necessarily the one this function left there.
@@ -971,8 +977,11 @@ static void cursor_apply(App *a, HWND hwnd)
 		deco_hit(a, px_to_ptf(pt.x, s120), px_to_ptf(pt.y, s120), &edge);
 	const DecoCursor c = deco_cursor(a, z, edge);
 	HCURSOR old        = NULL;
-	HCURSOR h          = c.image ? image_cursor(a, &old) : NULL;
-	SetCursor(h ? h : cursor_handle(a->backend_state, c.shape));
+	HCURSOR h          = NULL;
+	if (c.kind != DECO_CURSOR_HIDDEN || a->pointer_captured)
+		h = c.image ? image_cursor(a, &old)
+					: cursor_handle(a->backend_state, c.shape);
+	SetCursor(h);
 	if (old)
 		DestroyIcon(old); /* CreateIconIndirect's, and no longer up */
 }

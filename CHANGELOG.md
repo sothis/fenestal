@@ -16,7 +16,9 @@ so a program that calls it is refused by a 1.1 loader.
   not the window's state, so a fullscreen game asks for it -- KMS has no
   window server to take the console's pointer away otherwise -- and a
   windowed program that wants the pointer keeps it. The library's titlebar,
-  its resize edges and a capture keep their cursor.
+  its resize edges and a capture keep their cursor. On Win32 the request
+  hides the pointer over the caller's area of the window, where a capture
+  keeps its `ShowCursor` count.
 
 ## 1.1.0
 
