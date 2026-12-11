@@ -154,7 +154,7 @@ extern "C" {
 #endif
 
 #define FNL_VERSION_MAJOR 1
-#define FNL_VERSION_MINOR 1
+#define FNL_VERSION_MINOR 2
 #define FNL_VERSION_PATCH 0
 #define FNL_VERSION                                                            \
 	((FNL_VERSION_MAJOR << 16) | (FNL_VERSION_MINOR << 8) | FNL_VERSION_PATCH)
@@ -2419,11 +2419,19 @@ typedef enum {
  * show the arrow, the resize edges show their direction, and a captured
  * pointer shows nothing. None of those forgets the choice.
  *
- * There is no FNL_CURSOR_NONE; hiding the cursor is what a capture does. An
- * unknown value is ignored. On Wayland the shape is a request the compositor
- * draws from the user's theme, and one without wp_cursor_shape_v1 leaves the
- * cursor as it found it. */
+ * There is no FNL_CURSOR_NONE: fnl_set_cursor_hidden() hides the pointer over
+ * the caller's own area, and a capture hides it everywhere. An unknown value
+ * is ignored. On Wayland the shape is a request the compositor draws from the
+ * user's theme, and one without wp_cursor_shape_v1 leaves the cursor as it
+ * found it. */
 FNL_API void fnl_set_cursor(FnlApp *app, FnlCursor shape); /* [any] */
+
+/* Hide the pointer over what the caller draws -- the same area
+ * fnl_set_cursor()'s shape covers, on every backend -- as a fullscreen game
+ * does, without a capture's grab of the pointer. The library's titlebar, its
+ * resize edges and a capture keep their cursor. The shape and the image stay
+ * set, and `hidden` false shows them again. [any] */
+FNL_API void fnl_set_cursor_hidden(FnlApp *app, bool hidden); /* [any] */
 
 /* The largest side fnl_set_cursor_image() takes, in pixels. */
 #define FNL_CURSOR_IMAGE_MAX 256

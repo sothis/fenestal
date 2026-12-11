@@ -817,6 +817,24 @@ void fnl_set_cursor(FnlApp *app, FnlCursor shape)
 		app_wakeup(a);
 }
 
+/* Forwarded as the shape is: the pointer path is the pump's. */
+void fnl_set_cursor_hidden(FnlApp *app, bool hidden)
+{
+	App *a = (App *)app;
+	if (!a || !a->host->backend)
+		return;
+	fnl_mutex_lock(&a->lock);
+	const bool moved = a->cursor_hidden_asked != hidden;
+	if (moved) {
+		a->cursor_hidden_asked     = hidden;
+		a->req.cursor_hidden       = true;
+		a->req.cursor_hidden_val   = hidden;
+	}
+	fnl_mutex_unlock(&a->lock);
+	if (moved)
+		app_wakeup(a);
+}
+
 /* A hash of the image and its figures, which is what the call compares: a
  * caller sets the image every frame, and keeping a second copy to compare
  * against would be a copy made per frame. FNV-1a; 0 is kept for "none". */

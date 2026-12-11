@@ -480,7 +480,9 @@ void app_drain_requests(App *a)
 	}
 	if (r.cursor)
 		a->cursor = r.cursor_val;
-	if (r.cursor || r.cursor_image)
+	if (r.cursor_hidden)
+		a->cursor_hidden = r.cursor_hidden_val;
+	if (r.cursor || r.cursor_image || r.cursor_hidden)
 		BACKEND(a)->cursor_changed(a);
 	if (r.text_mode)
 		BACKEND(a)->text_input_changed(a);

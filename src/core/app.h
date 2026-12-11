@@ -444,6 +444,8 @@ typedef struct {
 	int bar_h, bar_min_w;
 	bool cursor;
 	FnlCursor cursor_val;
+	bool cursor_hidden;
+	bool cursor_hidden_val;
 	bool cursor_image; /* App::cursor_image_pending, NULL included */
 	bool text_mode;
 	bool clip_get;
@@ -1478,6 +1480,9 @@ struct FnlApp {
 	 * App::req and the drain stores it here, so the backends' pointer paths
 	 * read it without a lock. */
 	FnlCursor cursor;
+	/* fnl_set_cursor_hidden()'s, the pump's copy likewise: no pointer over
+	 * the caller's own area, the shape above kept for its return. */
+	bool cursor_hidden;
 	/* fnl_set_cursor_image()'s, the pump's own as `cursor` is: NULL for the
 	 * shape. `cursor_image_gen` counts the images taken, so a backend that
 	 * keeps a server-side copy can tell its copy is of an older one. */
@@ -2587,6 +2592,9 @@ struct FnlApp {
 	/* The last shape fnl_set_cursor() was given, under the same lock. Not
 	 * App::cursor, which is the pump's copy and one drain behind. */
 	FnlCursor cursor_asked;
+	/* The last state fnl_set_cursor_hidden() was given, under the same
+	 * lock, the pump's copy one drain behind. */
+	bool cursor_hidden_asked;
 	/* The image fnl_set_cursor_image() was last given, as a hash of its
 	 * pixels and figures (0 for none), and the copy on its way to the pump,
 	 * which the drain takes as App::cursor_image. */
@@ -3137,8 +3145,12 @@ static inline DecoCursor deco_cursor(const App *a, Zone z, Edge edge)
 		c.kind = DECO_CURSOR_EDGE;
 		c.edge = edge;
 	} else if (deco_cursor_is_callers(a, z)) {
-		c.shape = a->cursor;
-		c.image = a->cursor_image != NULL;
+		if (a->cursor_hidden)
+			c.kind = DECO_CURSOR_HIDDEN;
+		else {
+			c.shape = a->cursor;
+			c.image = a->cursor_image != NULL;
+		}
 	}
 	return c;
 }

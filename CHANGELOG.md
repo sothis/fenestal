@@ -4,12 +4,19 @@ What each release changed for a program that uses Fenestal. `DESIGN.md` is
 why; `fenestal.h` is the API, and its *stability* block says what is
 promised: from 1.0, only additions within a major release.
 
-## Unreleased
+## 1.2.0
 
-- **KMS fullscreen shows no cursor.** A fullscreen window there has lost its
-  titlebar and no window server takes the console's pointer off the picture,
-  so the library shows none while it is fullscreen; the pointer returns with
-  the titlebar.
+Additions to 1.1 alone: a program built against 1.1 builds and runs against
+this release unchanged. The shared object's new symbol is in `FENESTAL_1_2`,
+so a program that calls it is refused by a 1.1 loader.
+
+- **`fnl_set_cursor_hidden()`: the pointer hidden over the caller's own
+  area.** The shape `fnl_set_cursor()` chose and `fnl_set_cursor_image()`'s
+  image stay set; `hidden` false shows them again. It is the caller's choice,
+  not the window's state, so a fullscreen game asks for it -- KMS has no
+  window server to take the console's pointer away otherwise -- and a
+  windowed program that wants the pointer keeps it. The library's titlebar,
+  its resize edges and a capture keep their cursor.
 
 ## 1.1.0
 

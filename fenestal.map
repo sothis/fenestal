@@ -195,3 +195,8 @@ FENESTAL_1_1 {
 		fnl_mcp_reply_text;
 		fnl_mcp_reply_image;
 } FENESTAL_1_0;
+
+FENESTAL_1_2 {
+	global:
+		fnl_set_cursor_hidden;
+} FENESTAL_1_1;
