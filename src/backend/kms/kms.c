@@ -1846,9 +1846,16 @@ static void cursor_show(App *a, KmsGlyph g)
 }
 
 /* The caller's shape, or its image where one is set and its buffer made;
- * the shape where it could not be (image_make() said so). */
+ * the shape where it could not be (image_make() said so). A fullscreen
+ * window -- the titlebar gone -- shows no pointer: there is no window
+ * server to take the console's cursor away, and it would sit over the
+ * picture (DESIGN *KMS*, the cursor). */
 static void cursor_update(App *a, Zone z, Edge edge)
 {
+	if (a->is_fullscreen) {
+		cursor_show(a, KMS_GLYPH_NONE);
+		return;
+	}
 	const DecoCursor c = deco_cursor(a, z, edge);
 	KmsGlyph g         = c.kind == DECO_CURSOR_HIDDEN ? KMS_GLYPH_NONE
 						 : c.kind == DECO_CURSOR_EDGE ? KMS_GLYPH_ARROW
@@ -8626,6 +8633,8 @@ static void kms_set_fullscreen(App *a, bool on)
 	a->is_fullscreen = on;
 	publish_mode(a);
 	app_mark_urgent(a);
+	/* Entering hides the pointer, leaving shows it again. */
+	kms_cursor_changed(a);
 }
 
 /* Maximized is all there is, and the publish says so again. */

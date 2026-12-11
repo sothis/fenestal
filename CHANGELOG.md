@@ -4,6 +4,13 @@ What each release changed for a program that uses Fenestal. `DESIGN.md` is
 why; `fenestal.h` is the API, and its *stability* block says what is
 promised: from 1.0, only additions within a major release.
 
+## Unreleased
+
+- **KMS fullscreen shows no cursor.** A fullscreen window there has lost its
+  titlebar and no window server takes the console's pointer off the picture,
+  so the library shows none while it is fullscreen; the pointer returns with
+  the titlebar.
+
 ## 1.1.0
 
 Additions to 1.0 alone: a program built against 1.0 builds and runs against

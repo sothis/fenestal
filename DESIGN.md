@@ -5096,6 +5096,15 @@ new buffer; the one it replaced is kept until the plane shows another
 the plane off, and the mover thread is quiesced before either is touched,
 since its commit names the framebuffer by number.
 
+**Fullscreen on KMS shows no pointer.** Fullscreen there is the titlebar
+going away, and no window server remains to take the console's cursor off
+the picture for it, as a desktop's compositor would when a window hides its
+bar. `cursor_update()` answers `KMS_GLYPH_NONE` while `App::is_fullscreen`,
+and the fullscreen toggle re-asks, so the pointer goes with the bar and
+comes back with it. The caller's image cannot say this -- an image is shown
+over the caller's own area, and a transparent one is still the caller's
+choice -- so it is the backend's rule.
+
 **Win32 makes a cursor of its own with `CreateIconIndirect`**, from a 32-bit
 top-down DIB section and a one-bit mask (the alpha cut at half, read only
 where alpha cursors are not). Windows reads a cursor's alpha as straight,
