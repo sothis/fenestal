@@ -233,7 +233,7 @@ void app_process_sample(App *a, double now, uint32_t *cpu_pm, uint32_t *ram_mib)
  * own and a unit, so a column's figures end on one edge whatever they read,
  * and every field as wide as the widest it can hold, so the panel does not
  * breathe as the figures move. */
-#define MET_TITLE     "Metrics"
+#define MET_TITLE     "METRICS"
 #define MET_FPS_MAX   99999
 #define MET_FPS_TEXT  "99999 FPS"
 #define MET_LABEL     6       /* "Input " */
@@ -242,8 +242,14 @@ void app_process_sample(App *a, double now, uint32_t *cpu_pm, uint32_t *ram_mib)
 #define MET_COLUMN    (MET_LABEL + MET_FIGURE + MET_UNIT)
 #define MET_GUTTER    3
 #define MET_ROWS      4
-#define MET_PAD       10      /* the panel's padding, points */
-#define MET_MARGIN    12      /* from the presentable area's edges */
+#define MET_PAD       16      /* the card's padding, points */
+#define MET_MARGIN    16      /* from the presentable area's edges */
+#define MET_HEAD_H    25      /* a column heading to its first row */
+#define MET_RULE_Y    16      /* a heading's rule below its top */
+#define MET_CORNER    18.0f   /* the card's corner radius */
+#define MET_SHADOW    6       /* the card's shadow, points below it */
+#define MET_FOOT_GAP  20      /* the captions' bottom to the footer's top */
+#define MET_KEY_GAP   12      /* the footer chip to its text */
 
 static int met_panel_w(void)
 {
@@ -256,10 +262,13 @@ static int met_panel_w(void)
 
 static int met_panel_h(void)
 {
-	/* The header and its gap, the column headings, the rows, and the two
-	 * caption lines below them, the second half a line further down. */
+	/* The card's pad, the title's large line and gap, a column heading,
+	 * the rows, the two captions, the footer's gap, its text and the
+	 * bottom pad. */
 	const int line = FONT_LINE_PT[TEXT_BODY];
-	return (3 + MET_ROWS + 2) * line + line / 2 + 2 * MET_PAD;
+	return MET_PAD + FONT_LINE_PT[TEXT_LARGE] + 8 + MET_HEAD_H +
+		   MET_ROWS * line + 2 * line + MET_FOOT_GAP +
+		   text_height(TEXT_BODY) + MET_PAD;
 }
 
 /* A figure right-aligned in MET_FIGURE cells, clamped to the largest that
@@ -344,13 +353,13 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 		return FNL_OK;
 	const int pw = met_panel_w(), ph = met_panel_h();
 	/* The presentable area's top right, under whatever bar there is; and
-	 * nowhere where the window cannot hold it whole. */
+	 * nowhere where the window cannot hold it whole, its shadow included. */
 	const int x = w - MET_MARGIN - pw, y = ds->bar_h + MET_MARGIN;
-	if (x < MET_MARGIN || y + ph > h - MET_MARGIN)
+	if (x < MET_MARGIN || y + ph + MET_SHADOW > h - MET_MARGIN)
 		return FNL_OK;
 	a->met_fits = true;
 
-	/* Everything appended so far issued first, so the panel's background
+	/* Everything appended so far issued first, so the card's background
 	 * covers the caller's glyphs and strokes as well as its rectangles. */
 	overlay_flush_rects(a);
 	overlay_flush_shapes(a);
@@ -358,17 +367,36 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 
 	const int line = FONT_LINE_PT[TEXT_BODY];
 	const int adv = text_advance(TEXT_BODY);
-	const float *edge = a->pal[COL_LINE_ON];
-	overlay_rect(a, x, y, pw, ph, a->pal[COL_CTL_BOX]);
-	overlay_rect(a, x, y, pw, 1, edge);
-	overlay_rect(a, x, y + ph - 1, pw, 1, edge);
-	overlay_rect(a, x, y, 1, ph, edge);
-	overlay_rect(a, x + pw - 1, y, 1, ph, edge);
+	const float *amber = a->pal[COL_MET_HEAD];
+	const float *edge = a->pal[COL_LINE_OFF];
+	const float *ink = a->pal[COL_ICON_ON];
+	const float *dim = a->pal[COL_CTL_DIM];
 
-	/* The counter at the header's right edge, clamped to the width kept
-	 * for it, and the title on its baseline: the two sizes share the row
-	 * at different cap heights, and text_draw() takes a glyph box's top. */
+	/* The card: a shadow a step below it, a rounded panel the picture
+	 * shows through, and the amber hairline the help card wears. */
+	float shadow[4] = { 0.0f, 0.0f, 0.0f, 0.38f };
+	float panel[4] = { a->pal[COL_CTL_BOX][0] * 0.6f,
+					   a->pal[COL_CTL_BOX][1] * 0.6f,
+					   a->pal[COL_CTL_BOX][2] * 0.6f, 0.94f };
+	overlay_rect_round(a, x, y + MET_SHADOW, pw, ph, MET_CORNER, shadow);
+	overlay_rect_round(a, x, y, pw, ph, MET_CORNER, panel);
+
+	float amber_clear[4] = { amber[0], amber[1], amber[2], 0.0f };
+	const int span = pw / 2 - 20;
+	overlay_gradient(a, x + 20, y + 1, span, 2, 0.0f, amber_clear, amber);
+	overlay_gradient(a, x + 20 + span, y + 1, span, 2, 0.0f, amber,
+					 amber_clear);
+
+	/* The title's mark and the column headings share the same column, so
+	 * the card reads as one grid from the heading down. */
+	const int left = x + MET_PAD;
+	const int right = x + pw - MET_PAD - MET_COLUMN * adv;
 	int ty = y + MET_PAD;
+	overlay_rect_round(a, left, ty, 3, 22, 1.5f, amber);
+	text_draw(a, left + 13,
+			  ty + text_height(TEXT_LARGE) - text_height(TEXT_BODY),
+			  TEXT_BODY, amber, MET_TITLE);
+
 	int fps = ds->fps;
 	if (fps < 0)
 		fps = 0;
@@ -377,19 +405,29 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 	char fps_text[16];
 	snprintf(fps_text, sizeof fps_text, "%d FPS", fps);
 	text_draw(a, x + pw - MET_PAD - text_width(fps_text, TEXT_LARGE), ty,
-			  TEXT_LARGE, a->pal[COL_ICON_ON], fps_text);
-	text_draw(a, x + MET_PAD,
-			  ty + text_height(TEXT_LARGE) - text_height(TEXT_BODY),
-			  TEXT_BODY, a->pal[COL_MET_HEAD], MET_TITLE);
-	ty += 2 * line;
+			  TEXT_LARGE, ink, fps_text);
+	ty += FONT_LINE_PT[TEXT_LARGE] + 8;
 
-	/* The second column held to the right edge, so where the header is
-	 * the wider the gutter takes the difference. */
-	const int left = x + MET_PAD;
-	const int right = x + pw - MET_PAD - MET_COLUMN * adv;
-	text_draw(a, left, ty, TEXT_BODY, a->pal[COL_MET_HEAD], "Per frame");
-	text_draw(a, right, ty, TEXT_BODY, a->pal[COL_MET_HEAD], "Process");
-	ty += line;
+	/* The two columns' headings: a mark, a name and a hairline, as the
+	 * help card's sections are. */
+	overlay_rect_round(a, left, ty + 2, 5, 5, 1.5f, amber);
+	text_draw(a, left + 13, ty, TEXT_BODY, amber, "FRAME");
+	overlay_stroke(a, (float)left, (float)ty + MET_RULE_Y + 0.5f,
+				   (float)(left + MET_COLUMN * adv),
+				   (float)ty + MET_RULE_Y + 0.5f, 1.0f, edge);
+	overlay_rect_round(a, right, ty + 2, 5, 5, 1.5f, amber);
+	text_draw(a, right + 13, ty, TEXT_BODY, amber, "PROCESS");
+	overlay_stroke(a, (float)right, (float)ty + MET_RULE_Y + 0.5f,
+				   (float)(right + MET_COLUMN * adv),
+				   (float)ty + MET_RULE_Y + 0.5f, 1.0f, edge);
+	ty += MET_HEAD_H;
+
+	/* The column rule, dim enough to be structure rather than another
+	 * line of the table. */
+	float div[4] = { edge[0], edge[1], edge[2], 0.55f };
+	const int dx = left + MET_COLUMN * adv + (MET_GUTTER * adv) / 2;
+	overlay_stroke(a, (float)dx, (float)(ty - MET_HEAD_H - 2), (float)dx,
+				   (float)(ty + MET_ROWS * line + 2), 1.0f, div);
 
 	/* What a frame costs: the GPU's time on it and the render thread's,
 	 * the slower red and the faster green; then the rate the thread allows,
@@ -432,22 +470,37 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 	met_row(a, right, ty + 3 * line, "GPU",
 			gpu >= 0.0 ? met_value(ds->met_gpu_pm, METRICS_UNKNOWN, 0.1)
 					   : -1.0, 1, plain, "%");
-	ty += MET_ROWS * line + line / 2;
+	ty += MET_ROWS * line;
 
 	/* What the figures above are shares of: a core, so several busy threads
 	 * read past 100, and the frame's rows the render thread alone -- the
 	 * drivers' threads and a software device's workers are in the process's
 	 * CPU and not in them. */
-	text_draw(a, left, ty, TEXT_BODY, a->pal[COL_CTL_DIM],
-			  "per thread, % of a core");
+	text_draw(a, left, ty, TEXT_UI, dim, "per thread, % of a core");
 	ty += line;
 
-	/* The GPU every GPU figure above is on, cut to the panel's width. */
-	const int room = (pw - 2 * MET_PAD) / adv;
+	/* The GPU every GPU figure above is on, cut to the card's width. */
 	char name[64];
-	snprintf(name, sizeof name, "%.*s",
-			 room > 0 ? (room < 63 ? room : 63) : 0, fnl_gpu_short_name(a));
-	text_draw(a, left, ty, TEXT_BODY, a->pal[COL_CTL_DIM], name);
+	fnl_text_elide(name, sizeof name, fnl_gpu_short_name(a),
+				   pw - 2 * MET_PAD, TEXT_UI);
+	text_draw(a, left, ty, TEXT_UI, dim, name);
+	ty += line;
+
+	/* The footer: a rule, the key that closes the card and what it does,
+	 * as the help card closes. */
+	const int fy = ty + MET_FOOT_GAP;
+	overlay_stroke(a, (float)left, (float)fy - 10.5f,
+				   (float)(x + pw - MET_PAD), (float)fy - 10.5f, 1.0f,
+				   edge);
+	const char *key = "Ctrl+M";
+	const int kw = text_width(key, TEXT_BODY) + 12;
+	overlay_rect_round(a, left, fy - 3, kw, 16, 4.0f, a->pal[COL_BAR_ON]);
+	overlay_stroke(a, (float)left + 2.0f, (float)fy - 2.5f,
+				   (float)(left + kw) - 2.0f, (float)fy - 2.5f, 1.0f,
+				   edge);
+	text_draw(a, left + 6, fy, TEXT_BODY, ink, key);
+	text_draw(a, left + kw + MET_KEY_GAP, fy, TEXT_UI, dim,
+			  "hides this panel");
 	return rc;
 }
 
