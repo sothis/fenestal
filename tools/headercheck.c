@@ -60,6 +60,9 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	fnl_set_scene_motion_px(app, 0.0f, 0.0f);
 	/* The pointer hidden over the caller's own area and shown again. */
 	fnl_set_cursor_hidden(app, false);
+	/* A thread of the caller's own in the panel's count, and gone again. */
+	fnl_app_thread_started();
+	fnl_app_thread_ended();
 	/* An image the caller made and the device then lost: the query is what
 	 * says whether there is anything to draw with until on_gpu_created hands
 	 * the device back. A null image is not drawable, which is the answer here. */

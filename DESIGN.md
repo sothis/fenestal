@@ -1799,6 +1799,18 @@ threads or a software device's rasterisers are in the process's and not in it --
 the caption under the columns says so, one line, since a figure above 100
 reads as a defect until it says what it is a share of.
 
+**The threads figure counts the program's, not the process's.** It is the
+library's own threads, counted where each begins and ends, plus the
+program's, which it notes with `fnl_app_thread_started()` and
+`fnl_app_thread_ended()` -- its main thread included, once. Asking the
+system instead gets the whole process, and most of that is not the program:
+measured on schenker (2026-12-12) a bare Vulkan process ran 2 threads
+before an instance, 7 after one and 12 after a device, and one of the 12
+was its own, the rest the driver's and Windows' own pooled threads. Linux's
+reading of `/proc`'s thread names dropped Mesa's alone, and macOS's task
+count dropped none. A program that starts threads of its own and says
+nothing about them reads the library's alone.
+
 On the Mac (2026-10-31, `1d987ac`, the testbed at rest with
 `--footprint-log`, the Mac's own `ps` of the same process beside it) the
 RAM row is `task_info`'s resident size, within a MiB of `ps`'s RSS under

@@ -18,6 +18,16 @@
 
 #include "core/compiler.h"
 
+/* The process's threads that the library and its program run, counted where
+ * each begins and ends: the trampolines below note the library's own, and a
+ * program notes its own with fnl_app_thread_started() and
+ * fnl_app_thread_ended(). One count for the process; the metrics panel's
+ * "threads" figure is its value (metrics.c), so what a driver or a system
+ * library starts is left out. */
+void     fnl_thread_count_started(void);
+void     fnl_thread_count_ended(void);
+unsigned fnl_threads_live(void);
+
 #if defined(_WIN32)
 
 #include <windows.h>
@@ -143,7 +153,11 @@ static inline DWORD WINAPI fnl_thread_trampoline(LPVOID p)
 	FnlThreadStart *s = (FnlThreadStart *)p;
 	FnlThreadStart  local = *s;
 	free(s);
+	/* The new thread's own count, so a sample never sees it before it
+	 * runs or after it has stopped. */
+	fnl_thread_count_started();
 	local.fn(local.arg);
+	fnl_thread_count_ended();
 	return 0;
 }
 
@@ -334,6 +348,11 @@ static inline void fnl_cond_destroy(FnlCond *c) { pthread_cond_destroy(c); }
 
 typedef void *(*FnlThreadFn)(void *);
 
+typedef struct {
+	FnlThreadFn fn;
+	void       *arg;
+} FnlThreadStart;
+
 #if defined(__APPLE__)
 
 #include <mach/mach.h>
@@ -354,11 +373,6 @@ typedef void *(*FnlThreadFn)(void *);
  * runs past it is put back among the others by the kernel rather than left
  * to starve them. Refused, the thread runs as it would have, its waits late
  * again, which is a frame rate and not a fault. */
-typedef struct {
-	FnlThreadFn fn;
-	void       *arg;
-} FnlThreadStart;
-
 static inline void *fnl_thread_trampoline(void *p)
 {
 	FnlThreadStart s = *(FnlThreadStart *)p;
@@ -377,7 +391,10 @@ static inline void *fnl_thread_trampoline(void *p)
 						  (thread_policy_t)&pol,
 						  THREAD_TIME_CONSTRAINT_POLICY_COUNT);
 	}
-	return s.fn(s.arg);
+	fnl_thread_count_started();
+	void *r = s.fn(s.arg);
+	fnl_thread_count_ended();
+	return r;
 }
 
 static inline bool fnl_thread_start(FnlThread *t, FnlThreadFn fn, void *arg)
@@ -396,9 +413,30 @@ static inline bool fnl_thread_start(FnlThread *t, FnlThreadFn fn, void *arg)
 
 #else
 
+/* The entry, counted: the thread's own count from its first statement to
+ * its last, as on the other two systems. */
+static inline void *fnl_thread_trampoline(void *p)
+{
+	FnlThreadStart s = *(FnlThreadStart *)p;
+	free(p);
+	fnl_thread_count_started();
+	void *r = s.fn(s.arg);
+	fnl_thread_count_ended();
+	return r;
+}
+
 static inline bool fnl_thread_start(FnlThread *t, FnlThreadFn fn, void *arg)
 {
-	return pthread_create(t, NULL, fn, arg) == 0;
+	FnlThreadStart *s = malloc(sizeof *s);
+	if (!s)
+		return false;
+	s->fn  = fn;
+	s->arg = arg;
+	if (pthread_create(t, NULL, fnl_thread_trampoline, s) != 0) {
+		free(s);
+		return false;
+	}
+	return true;
 }
 
 #endif

@@ -1659,6 +1659,9 @@ int main(int argc, char **argv)
 #ifdef _WIN32
 	use_parent_console();
 #endif
+	/* This thread is the testbed's own, and the panel's thread figure counts
+	 * the program's threads beside the library's. */
+	fnl_app_thread_started();
 
 	FnlInitDesc desc = {
 		.size           = sizeof desc,

@@ -20,6 +20,14 @@ so a program that calls it is refused by a 1.1 loader.
   hides the pointer over the caller's area of the window, where a capture
   keeps its `ShowCursor` count; on Cocoa it is the invisible cursor, where a
   capture keeps its `NSCursor` counter.
+- **`fnl_app_thread_started()` and `fnl_app_thread_ended()`: the program's
+  own threads, for the metrics panel's "threads" figure.** The figure now
+  counts the library's threads where they begin and end plus the program's,
+  which it notes with these calls; a graphics driver's threads are left out,
+  so on Windows a Vulkan device's dozen no longer read as the program's.
+  The figure is exact on every system, in place of the Windows snapshot of
+  the whole process, Linux's reading of `/proc`'s thread names and macOS's
+  task's thread count.
 - **Cocoa: a window launched by Finder takes the keyboard.** A window ordered
   front while the application was not yet active did not become key, so a
   Launch Services launch received no keys until it was clicked; the front

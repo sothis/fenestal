@@ -199,4 +199,6 @@ FENESTAL_1_1 {
 FENESTAL_1_2 {
 	global:
 		fnl_set_cursor_hidden;
+		fnl_app_thread_started;
+		fnl_app_thread_ended;
 } FENESTAL_1_1;

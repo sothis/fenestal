@@ -2113,8 +2113,8 @@ FNL_API void fnl_set_scene_motion_px(FnlApp *app, float dx_px,
  * fnl_input_latency_ms() -- and what this process takes of the machine:
  * its CPU, over all the machine's cores, its resident memory, the GPU
  * memory it holds on the GPU drawing, and the share of that GPU's time its
- * frames take; and the GPU's name. A figure the system will not say is a
- * dash.
+ * frames take; under them how many threads the program and the library
+ * run, and the GPU's name. A figure the system will not say is a dash.
  *
  * The rate is the render thread's, from what all of a frame's turn costs
  * the thread and not the fragment of it the two rows above span, so flat
@@ -2123,6 +2123,11 @@ FNL_API void fnl_set_scene_motion_px(FnlApp *app, float dx_px,
  * The process's CPU is a share of the whole machine, not of one core: four
  * threads each at 20 % of a core on four cores read 20 %, not 80 %. The
  * frame's rows are the render thread's alone.
+ *
+ * The threads figure is the library's own threads and the program's, the
+ * latter noted with fnl_app_thread_started() and fnl_app_thread_ended(). A
+ * graphics driver's threads are not the program's and are left out, so the
+ * dozen a Vulkan device starts do not read as its own.
  *
  * Hidden until shown, and shown it keeps nothing measured at rest: a
  * window at rest draws a frame only where the process's figures move, at
@@ -2135,6 +2140,15 @@ FNL_API void fnl_set_scene_motion_px(FnlApp *app, float dx_px,
  * Since 0.9. */
 FNL_API void fnl_set_metrics_panel(FnlApp *app, bool shown); /* [any] */
 FNL_API bool fnl_metrics_panel(const FnlApp *app);           /* [any] */
+
+/* The program's own threads, for the panel's "threads" figure above: the
+ * program notes each thread once as it begins and once as it ends, from the
+ * thread itself or where it starts and joins it. The program's main thread
+ * -- which nothing starts, and which ends with the process -- is noted once.
+ * The library counts its own, so noting the library's here counts them
+ * twice. The calls are cheap and safe from any thread. Since 1.2. */
+FNL_API void fnl_app_thread_started(void); /* [any] */
+FNL_API void fnl_app_thread_ended(void);   /* [any] */
 
 /* The key that shows and hides the panel above: FNL_KEY_F5 until set, and
  * FNL_KEY_UNKNOWN for none, which leaves fnl_set_metrics_panel() the only

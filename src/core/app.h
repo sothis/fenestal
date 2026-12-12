@@ -901,9 +901,9 @@ typedef struct {
 	 * figures it shows, as App::met_* has them: CPU in tenths of a percent
 	 * of the machine's cores, the two memories in MiB, the GPU's time its
 	 * frames took in tenths of a percent, and the threads the process
-	 * runs, each METRICS_UNKNOWN where the system will not say. Moved at
-	 * most once a METRICS_WINDOW, and only while the panel is shown, so
-	 * they cost no more re-records than fps. */
+	 * runs of its own, each METRICS_UNKNOWN where the system will not
+	 * say. Moved at most once a METRICS_WINDOW, and only while the panel
+	 * is shown, so they cost no more re-records than fps. */
 	bool metrics;
 	uint32_t met_cpu_pm, met_ram_mib, met_vram_mib, met_gpu_pm, met_threads;
 	/* The scene's own resolution in pixels, or SCENE_NATIVE. Here because
@@ -2747,9 +2747,10 @@ struct FnlApp {
 	 * app_key() on the pump. */
 	FnlAtomicU32 bindings[FNL_ACTION_COUNT];
 	/* The process's figures the panel shows, as the draw state takes them
-	 * (METRICS_UNKNOWN where none); when the last sample was taken, 0
-	 * before the first; and what the two shares are measured from: the
-	 * process's CPU seconds and a monotonic clock at the last sample,
+	 * (METRICS_UNKNOWN where none; met_threads is the live count in
+	 * metrics.c); when the last sample was taken, 0 before the first; and
+	 * what the two shares are measured from: the process's CPU seconds
+	 * and a monotonic clock at the last sample,
 	 * met_cpu_s negative where there is none, and the GPU's seconds on
 	 * every frame read so far (app_gpu_time(), counted or not) and the
 	 * clock at the last sample, met_gpu_at 0 where there is none.

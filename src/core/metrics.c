@@ -41,11 +41,9 @@
 #if defined(_WIN32)
 #  include <windows.h>
 #  include <psapi.h>
-#  include <tlhelp32.h>
 #  define MET_CPU_SPAN 1.0
 #else
 #  include <sys/resource.h>
-#  include <dirent.h>
 #  include <time.h>
 #  include <unistd.h>
 #  if defined(__APPLE__)
@@ -136,72 +134,49 @@ static double proc_rss_mib(void)
 #endif
 }
 
-/* The threads this process runs; -1 where the system will not say. */
+/* ---- the threads the process runs of its own -----------------------------
+ *
+ * One count for the process, moved where each thread begins and ends: the
+ * library's by its trampolines (thread.h), the program's by the two calls
+ * below. A driver's threads are neither, so none is counted -- a Vulkan
+ * device alone starts a dozen in a process that runs one of its own, and
+ * the process's total would read as the program's. Counted rather than
+ * asked of the system, so every system answers alike -- /proc's comm and a
+ * thread's description name a driver's threads by conventions no two
+ * systems keep the same. */
+static FnlAtomicU32 threads_live;
+
+void fnl_thread_count_started(void)
+{
+	fnl_atomic_add_u32(&threads_live, 1);
+}
+
+void fnl_thread_count_ended(void)
+{
+	/* One less than none: fnl_atomic_add_u32() wraps. */
+	fnl_atomic_add_u32(&threads_live, (uint32_t)-1);
+}
+
+unsigned fnl_threads_live(void)
+{
+	return fnl_atomic_load_u32(&threads_live);
+}
+
+void fnl_app_thread_started(void)
+{
+	fnl_thread_count_started();
+}
+
+void fnl_app_thread_ended(void)
+{
+	fnl_thread_count_ended();
+}
+
+/* The threads the process runs of its own: the library's and the
+ * program's. */
 static double proc_threads(void)
 {
-#if defined(_WIN32)
-	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-	if (snap == INVALID_HANDLE_VALUE)
-		return -1.0;
-	THREADENTRY32 te;
-	te.dwSize = sizeof te;
-	const DWORD pid = GetCurrentProcessId();
-	double n = 0.0;
-	if (Thread32First(snap, &te)) {
-		do {
-			if (te.th32OwnerProcessID == pid)
-				n += 1.0;
-		} while (Thread32Next(snap, &te));
-	}
-	CloseHandle(snap);
-	return n;
-#elif defined(__APPLE__)
-	thread_act_array_t threads;
-	mach_msg_type_number_t count = 0;
-	if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
-		return -1.0;
-	for (mach_msg_type_number_t i = 0; i < count; i++)
-		mach_port_deallocate(mach_task_self(), threads[i]);
-	vm_deallocate(mach_task_self(), (vm_address_t)threads,
-				  count * sizeof(thread_t));
-	return (double)count;
-#elif defined(__FreeBSD__)
-	struct kinfo_proc kp;
-	size_t len = sizeof kp;
-	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)getpid() };
-	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof kp)
-		return -1.0;
-	return (double)kp.ki_numthreads;
-#else
-	/* The application's threads, not the driver's queues: Mesa names its
-	 * disk workers "<app>:disk$N" and its WSI threads "WSI swapchain *",
-	 * while the application's own threads carry the process's name or the
-	 * name its platform layer gave them. A name with neither a ':' nor a
-	 * space is one of the application's. */
-	DIR *d = opendir("/proc/self/task");
-	if (!d)
-		return -1.0;
-	double n = 0.0;
-	struct dirent *e;
-	while ((e = readdir(d))) {
-		if (e->d_name[0] == '.')
-			continue;
-		char path[64], name[32];
-		snprintf(path, sizeof path, "/proc/self/task/%s/comm",
-				 e->d_name);
-		FILE *f = fopen(path, "r");
-		if (!f)
-			continue;
-		if (fgets(name, sizeof name, f)) {
-			name[strcspn(name, "\n")] = '\0';
-			if (!strchr(name, ':') && !strchr(name, ' '))
-				n += 1.0;
-		}
-		fclose(f);
-	}
-	closedir(d);
-	return n;
-#endif
+	return (double)fnl_threads_live();
 }
 
 /* A figure as the draw state carries it: whole units, METRICS_UNKNOWN for
@@ -574,9 +549,9 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 			"MiB");
 	ty += MET_ROWS * line;
 
-	/* How many threads the process runs, so a CPU share past 100 % has
-	 * something to be read against; the frame's rows are the render
-	 * thread alone. */
+	/* How many threads the program and the library run, so the process's
+	 * CPU share above has something to be read against; a driver's are
+	 * left out, and the frame's rows are the render thread alone. */
 	char threads[32];
 	if (ds->met_threads == METRICS_UNKNOWN)
 		snprintf(threads, sizeof threads, "threads: -");
