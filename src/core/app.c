@@ -3558,7 +3558,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	binding_defaults(a);
 	binding_apply(a, d.bindings, d.binding_count);
 	a->met_cpu_pm = a->met_ram_mib = a->met_vram_mib = METRICS_UNKNOWN;
-	a->met_gpu_pm                                    = METRICS_UNKNOWN;
+	a->met_gpu_pm = a->met_threads = METRICS_UNKNOWN;
 	a->met_cpu_s                                     = -1.0;
 	/* The port's own sample of the two, with nothing yet to measure a
 	 * share from. */
@@ -3909,7 +3909,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	binding_defaults(a);
 	binding_apply(a, d.bindings, d.binding_count);
 	a->met_cpu_pm = a->met_ram_mib = a->met_vram_mib = METRICS_UNKNOWN;
-	a->met_gpu_pm                                    = METRICS_UNKNOWN;
+	a->met_gpu_pm = a->met_threads = METRICS_UNKNOWN;
 	a->met_cpu_s                                     = -1.0;
 	/* The port's own sample of the two, with nothing yet to measure a
 	 * share from. */

@@ -899,12 +899,13 @@ typedef struct {
 	uint32_t input_lat_us;
 	/* The metrics panel shown (fnl_set_metrics_panel()), and the process's
 	 * figures it shows, as App::met_* has them: CPU in tenths of a percent
-	 * of one core, the two memories in MiB, and the GPU's time its frames
-	 * took in tenths of a percent, each METRICS_UNKNOWN where the system
-	 * will not say. Moved at most once a METRICS_WINDOW, and only while the
-	 * panel is shown, so they cost no more re-records than fps. */
+	 * of the machine's cores, the two memories in MiB, the GPU's time its
+	 * frames took in tenths of a percent, and the threads the process
+	 * runs, each METRICS_UNKNOWN where the system will not say. Moved at
+	 * most once a METRICS_WINDOW, and only while the panel is shown, so
+	 * they cost no more re-records than fps. */
 	bool metrics;
-	uint32_t met_cpu_pm, met_ram_mib, met_vram_mib, met_gpu_pm;
+	uint32_t met_cpu_pm, met_ram_mib, met_vram_mib, met_gpu_pm, met_threads;
 	/* The scene's own resolution in pixels, or SCENE_NATIVE. Here because
 	 * the letterbox rectangle and the fetch that fills it are recorded, not
 	 * pushed. */
@@ -944,7 +945,7 @@ typedef struct {
  * overlay that stops refreshing when that field alone changes, so the size is
  * pinned and adding a field fails the build here. Update the comparison,
  * then the number. */
-_Static_assert(sizeof(FnlDrawState) == 408,
+_Static_assert(sizeof(FnlDrawState) == 412,
 			   "FnlDrawState changed -- keep "
 			   "fnl_draw_state_eq() in step, then update this size");
 
@@ -967,7 +968,8 @@ static inline bool fnl_draw_state_eq(const FnlDrawState *x,
 		   x->input_lat_us == y->input_lat_us && x->metrics == y->metrics &&
 		   x->met_cpu_pm == y->met_cpu_pm && x->met_ram_mib == y->met_ram_mib &&
 		   x->met_vram_mib == y->met_vram_mib &&
-		   x->met_gpu_pm == y->met_gpu_pm && x->scene_w == y->scene_w &&
+		   x->met_gpu_pm == y->met_gpu_pm &&
+		   x->met_threads == y->met_threads && x->scene_w == y->scene_w &&
 		   x->scene_h == y->scene_h && x->aa == y->aa &&
 		   x->scene_time == y->scene_time && x->veil == y->veil &&
 		   x->jitter_x == y->jitter_x && x->jitter_y == y->jitter_y &&
@@ -2752,7 +2754,7 @@ struct FnlApp {
 	 * every frame read so far (app_gpu_time(), counted or not) and the
 	 * clock at the last sample, met_gpu_at 0 where there is none.
 	 * Render thread's. */
-	uint32_t met_cpu_pm, met_ram_mib, met_vram_mib, met_gpu_pm;
+	uint32_t met_cpu_pm, met_ram_mib, met_vram_mib, met_gpu_pm, met_threads;
 	double met_at, met_cpu_s, met_wall_s;
 	/* Whether the last frame drew the panel: one shown that the window
 	 * cannot hold whole is not drawn, and is not sampled either -- the

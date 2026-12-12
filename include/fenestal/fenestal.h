@@ -2111,17 +2111,18 @@ FNL_API void fnl_set_scene_motion_px(FnlApp *app, float dx_px,
  * counts; under it what a frame costs -- fnl_frame_gpu_ms(),
  * fnl_frame_cpu_ms(), the rate the render thread allows and
  * fnl_input_latency_ms() -- and what this process takes of the machine:
- * its CPU, as the share of one core, its resident memory, the GPU memory
- * it holds on the GPU drawing, and the share of that GPU's time its frames
- * take; and the GPU's name. A figure the system will not say is a dash.
+ * its CPU, over all the machine's cores, its resident memory, the GPU
+ * memory it holds on the GPU drawing, and the share of that GPU's time its
+ * frames take; and the GPU's name. A figure the system will not say is a
+ * dash.
  *
  * The rate is the render thread's, from what all of a frame's turn costs
  * the thread and not the fragment of it the two rows above span, so flat
  * out it is what is drawn rather than a figure 1.4 times that; under a
  * display's own rate it stays the thread's, above what the display allows.
- * The process's CPU passes 100 where several threads are busy: its two
- * shares and the two rows above are each of one thread or of one core,
- * which the caption under them says.
+ * The process's CPU is a share of the whole machine, not of one core: four
+ * threads each at 20 % of a core on four cores read 20 %, not 80 %. The
+ * frame's rows are the render thread's alone.
  *
  * Hidden until shown, and shown it keeps nothing measured at rest: a
  * window at rest draws a frame only where the process's figures move, at

@@ -1927,6 +1927,7 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		.met_ram_mib  = a->met_ram_mib,
 		.met_vram_mib = a->met_vram_mib,
 		.met_gpu_pm   = a->met_gpu_pm,
+		.met_threads  = a->met_threads,
 		/* What was built, not what was asked for; zero is the native path. */
 		.scene_w    = (int)a->scene_extent.w,
 		.scene_h    = (int)a->scene_extent.h,
@@ -1965,6 +1966,7 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 	other.met_ram_mib  = a->last_draw.met_ram_mib;
 	other.met_vram_mib = a->last_draw.met_vram_mib;
 	other.met_gpu_pm   = a->last_draw.met_gpu_pm;
+	other.met_threads  = a->last_draw.met_threads;
 	const bool moved   = !fnl_draw_state_eq(&other, &a->last_draw);
 	if (!fnl_draw_state_eq(&ds, &a->last_draw)) {
 		/* What the renderer answers for (app_aa_refused()): a mode, at a

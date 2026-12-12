@@ -41,9 +41,11 @@
 #if defined(_WIN32)
 #  include <windows.h>
 #  include <psapi.h>
+#  include <tlhelp32.h>
 #  define MET_CPU_SPAN 1.0
 #else
 #  include <sys/resource.h>
+#  include <dirent.h>
 #  include <time.h>
 #  include <unistd.h>
 #  if defined(__APPLE__)
@@ -81,6 +83,18 @@ static bool proc_times(double *cpu, double *wall)
 #endif
 	*wall = now_seconds();
 	return true;
+}
+
+/* The machine's online logical processors; at least one. */
+static int proc_cores(void)
+{
+#if defined(_WIN32)
+	const DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+	return n > 0 ? (int)n : 1;
+#else
+	const long n = sysconf(_SC_NPROCESSORS_ONLN);
+	return n > 0 ? (int)n : 1;
+#endif
 }
 
 /* The resident set, in MiB; negative where the system will not say. */
@@ -122,6 +136,74 @@ static double proc_rss_mib(void)
 #endif
 }
 
+/* The threads this process runs; -1 where the system will not say. */
+static double proc_threads(void)
+{
+#if defined(_WIN32)
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+	if (snap == INVALID_HANDLE_VALUE)
+		return -1.0;
+	THREADENTRY32 te;
+	te.dwSize = sizeof te;
+	const DWORD pid = GetCurrentProcessId();
+	double n = 0.0;
+	if (Thread32First(snap, &te)) {
+		do {
+			if (te.th32OwnerProcessID == pid)
+				n += 1.0;
+		} while (Thread32Next(snap, &te));
+	}
+	CloseHandle(snap);
+	return n;
+#elif defined(__APPLE__)
+	thread_act_array_t threads;
+	mach_msg_type_number_t count = 0;
+	if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
+		return -1.0;
+	for (mach_msg_type_number_t i = 0; i < count; i++)
+		mach_port_deallocate(mach_task_self(), threads[i]);
+	vm_deallocate(mach_task_self(), (vm_address_t)threads,
+				  count * sizeof(thread_t));
+	return (double)count;
+#elif defined(__FreeBSD__)
+	struct kinfo_proc kp;
+	size_t len = sizeof kp;
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)getpid() };
+	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof kp)
+		return -1.0;
+	return (double)kp.ki_numthreads;
+#else
+	/* The application's threads, not the driver's queues: Mesa names its
+	 * disk workers "<app>:disk$N" and its WSI threads "WSI swapchain *",
+	 * while the application's own threads carry the process's name or the
+	 * name its platform layer gave them. A name with neither a ':' nor a
+	 * space is one of the application's. */
+	DIR *d = opendir("/proc/self/task");
+	if (!d)
+		return -1.0;
+	double n = 0.0;
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		if (e->d_name[0] == '.')
+			continue;
+		char path[64], name[32];
+		snprintf(path, sizeof path, "/proc/self/task/%s/comm",
+				 e->d_name);
+		FILE *f = fopen(path, "r");
+		if (!f)
+			continue;
+		if (fgets(name, sizeof name, f)) {
+			name[strcspn(name, "\n")] = '\0';
+			if (!strchr(name, ':') && !strchr(name, ' '))
+				n += 1.0;
+		}
+		fclose(f);
+	}
+	closedir(d);
+	return n;
+#endif
+}
+
 /* A figure as the draw state carries it: whole units, METRICS_UNKNOWN for
  * none, and clamped below it so a real figure is never read as none. */
 static uint32_t met_u32(double v)
@@ -145,7 +227,7 @@ void app_metrics_sample(App *a, double now)
 		a->met_cpu_s = -1.0;
 		a->met_gpu_at = 0.0;
 		a->met_cpu_pm = a->met_ram_mib = a->met_vram_mib = METRICS_UNKNOWN;
-		a->met_gpu_pm = METRICS_UNKNOWN;
+		a->met_gpu_pm = a->met_threads = METRICS_UNKNOWN;
 		return;
 	}
 	if (a->met_at > 0.0 && now >= a->met_at &&
@@ -153,8 +235,9 @@ void app_metrics_sample(App *a, double now)
 		return;
 	a->met_at = now;
 
-	/* The share of one core since the last sample: several busy threads
-	 * go past 100 %. Unknown on the first, which has nothing to measure
+	/* The share of the machine's cores since the last sample: spread over
+	 * every core, so four threads each at 20 % of a core on four cores read
+	 * 20 %, not 80 %. Unknown on the first, which has nothing to measure
 	 * from, and on the one after a reading the system refused, which
 	 * leaves none to measure from either. */
 	double cpu, wall;
@@ -163,7 +246,7 @@ void app_metrics_sample(App *a, double now)
 		if (!from || wall - a->met_wall_s >= MET_CPU_SPAN) {
 			a->met_cpu_pm = from
 				? met_u32(1000.0 * (cpu - a->met_cpu_s) /
-						  (wall - a->met_wall_s))
+						  ((wall - a->met_wall_s) * proc_cores()))
 				: METRICS_UNKNOWN;
 			a->met_cpu_s = cpu;
 			a->met_wall_s = wall;
@@ -188,6 +271,7 @@ void app_metrics_sample(App *a, double now)
 	a->met_gpu_base = a->met_gpu_s;
 	a->met_gpu_at = now;
 	a->met_ram_mib = met_u32(proc_rss_mib());
+	a->met_threads = met_u32(proc_threads());
 	double vram = -1.0;
 	if (!RENDERER(a)->gpu_memory || !RENDERER(a)->gpu_memory(a, &vram))
 		vram = -1.0;
@@ -239,7 +323,10 @@ void app_process_sample(App *a, double now, uint32_t *cpu_pm, uint32_t *ram_mib)
 #define MET_LABEL     6       /* "Input " */
 #define MET_FIGURE    7       /* "9999.99", "99999.9", "9999999" */
 #define MET_UNIT      4       /* " fps", " MiB" */
-#define MET_COLUMN    (MET_LABEL + MET_FIGURE + MET_UNIT)
+#define MET_CHIP_CELLS MET_FIGURE
+#define MET_CHIP_PAD  6       /* a readout chip's padding, points */
+#define MET_CHIP_H    16      /* and its height */
+#define MET_UNIT_GAP  6       /* a chip's right edge to its unit */
 #define MET_GUTTER    3
 #define MET_ROWS      4
 #define MET_PAD       16      /* the card's padding, points */
@@ -256,7 +343,10 @@ static int met_panel_w(void)
 	const int adv = text_advance(TEXT_BODY);
 	const int head = text_width(MET_TITLE, TEXT_BODY) + 2 * adv +
 					 text_width(MET_FPS_TEXT, TEXT_LARGE);
-	const int grid = (2 * MET_COLUMN + MET_GUTTER) * adv;
+	const int chip = MET_CHIP_CELLS * adv + 2 * MET_CHIP_PAD;
+	const int column = MET_LABEL * adv + chip + MET_UNIT_GAP +
+					   MET_UNIT * adv;
+	const int grid = 2 * column + MET_GUTTER * adv;
 	return (head > grid ? head : grid) + 2 * MET_PAD;
 }
 
@@ -330,12 +420,21 @@ static const char *met_figure(const char *label, const char *unit, double v,
 static void met_row(App *a, int x, int y, const char *label, double v,
 					int decimals, const float *fc, const char *unit)
 {
-	const int adv      = text_advance(TEXT_BODY);
-	const char *fig   = met_figure(label, unit, v, decimals);
-	const int fx      = x + MET_LABEL * adv;
+	const int adv    = text_advance(TEXT_BODY);
+	const char *fig = met_figure(label, unit, v, decimals);
+	const int chip_x = x + MET_LABEL * adv;
+	const int chip_w = MET_CHIP_CELLS * adv + 2 * MET_CHIP_PAD;
+	/* The readout in a frame of its own, as the help card's keys are: the
+	 * label outside it, the figure and its unit inside. */
+	overlay_rect_round(a, chip_x, y - 3, chip_w, MET_CHIP_H, 4.0f,
+					   a->pal[COL_BAR_ON]);
+	overlay_stroke(a, (float)chip_x + 2.0f, (float)y - 2.5f,
+				   (float)(chip_x + chip_w) - 2.0f, (float)y - 2.5f, 1.0f,
+				   a->pal[COL_LINE_OFF]);
 	text_draw(a, x, y, TEXT_BODY, a->pal[COL_ICON_OFF], label);
-	text_draw(a, fx, y, TEXT_BODY, v < 0.0 ? a->pal[COL_CTL_DIM] : fc, fig);
-	text_draw(a, fx + (MET_FIGURE + 1) * adv, y, TEXT_BODY,
+	text_draw(a, chip_x + MET_CHIP_PAD, y, TEXT_BODY,
+			  v < 0.0 ? a->pal[COL_CTL_DIM] : fc, fig);
+	text_draw(a, chip_x + chip_w + MET_UNIT_GAP, y, TEXT_BODY,
 			  a->pal[COL_CTL_DIM], unit);
 }
 
@@ -367,6 +466,9 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 
 	const int line = FONT_LINE_PT[TEXT_BODY];
 	const int adv = text_advance(TEXT_BODY);
+	const int chip_w = MET_CHIP_CELLS * adv + 2 * MET_CHIP_PAD;
+	const int column = MET_LABEL * adv + chip_w + MET_UNIT_GAP +
+					   MET_UNIT * adv;
 	const float *amber = a->pal[COL_MET_HEAD];
 	const float *edge = a->pal[COL_LINE_OFF];
 	const float *ink = a->pal[COL_ICON_ON];
@@ -390,7 +492,7 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 	/* The title's mark and the column headings share the same column, so
 	 * the card reads as one grid from the heading down. */
 	const int left = x + MET_PAD;
-	const int right = x + pw - MET_PAD - MET_COLUMN * adv;
+	const int right = x + pw - MET_PAD - column;
 	int ty = y + MET_PAD;
 	overlay_rect_round(a, left, ty, 3, 22, 1.5f, amber);
 	text_draw(a, left + 13,
@@ -413,19 +515,19 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 	overlay_rect_round(a, left, ty + 2, 5, 5, 1.5f, amber);
 	text_draw(a, left + 13, ty, TEXT_BODY, amber, "FRAME");
 	overlay_stroke(a, (float)left, (float)ty + MET_RULE_Y + 0.5f,
-				   (float)(left + MET_COLUMN * adv),
-				   (float)ty + MET_RULE_Y + 0.5f, 1.0f, edge);
+				   (float)(left + column), (float)ty + MET_RULE_Y + 0.5f,
+				   1.0f, edge);
 	overlay_rect_round(a, right, ty + 2, 5, 5, 1.5f, amber);
 	text_draw(a, right + 13, ty, TEXT_BODY, amber, "PROCESS");
 	overlay_stroke(a, (float)right, (float)ty + MET_RULE_Y + 0.5f,
-				   (float)(right + MET_COLUMN * adv),
-				   (float)ty + MET_RULE_Y + 0.5f, 1.0f, edge);
+				   (float)(right + column), (float)ty + MET_RULE_Y + 0.5f,
+				   1.0f, edge);
 	ty += MET_HEAD_H;
 
 	/* The column rule, dim enough to be structure rather than another
 	 * line of the table. */
 	float div[4] = { edge[0], edge[1], edge[2], 0.55f };
-	const int dx = left + MET_COLUMN * adv + (MET_GUTTER * adv) / 2;
+	const int dx = left + column + (MET_GUTTER * adv) / 2;
 	overlay_stroke(a, (float)dx, (float)(ty - MET_HEAD_H - 2), (float)dx,
 				   (float)(ty + MET_ROWS * line + 2), 1.0f, div);
 
@@ -464,19 +566,23 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 	met_row(a, right, ty + line, "RAM",
 			met_value(ds->met_ram_mib, METRICS_UNKNOWN, 1.0), 0, plain,
 			"MiB");
-	met_row(a, right, ty + 2 * line, "VRAM",
-			met_value(ds->met_vram_mib, METRICS_UNKNOWN, 1.0), 0, plain,
-			"MiB");
-	met_row(a, right, ty + 3 * line, "GPU",
+	met_row(a, right, ty + 2 * line, "GPU",
 			gpu >= 0.0 ? met_value(ds->met_gpu_pm, METRICS_UNKNOWN, 0.1)
 					   : -1.0, 1, plain, "%");
+	met_row(a, right, ty + 3 * line, "VRAM",
+			met_value(ds->met_vram_mib, METRICS_UNKNOWN, 1.0), 0, plain,
+			"MiB");
 	ty += MET_ROWS * line;
 
-	/* What the figures above are shares of: a core, so several busy threads
-	 * read past 100, and the frame's rows the render thread alone -- the
-	 * drivers' threads and a software device's workers are in the process's
-	 * CPU and not in them. */
-	text_draw(a, left, ty, TEXT_UI, dim, "per thread, % of a core");
+	/* How many threads the process runs, so a CPU share past 100 % has
+	 * something to be read against; the frame's rows are the render
+	 * thread alone. */
+	char threads[32];
+	if (ds->met_threads == METRICS_UNKNOWN)
+		snprintf(threads, sizeof threads, "threads: -");
+	else
+		snprintf(threads, sizeof threads, "threads: %u", ds->met_threads);
+	text_draw(a, left, ty, TEXT_UI, dim, threads);
 	ty += line;
 
 	/* The GPU every GPU figure above is on, cut to the card's width. */
@@ -493,13 +599,14 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 				   (float)(x + pw - MET_PAD), (float)fy - 10.5f, 1.0f,
 				   edge);
 	const char *key = "Ctrl+M";
-	const int kw = text_width(key, TEXT_BODY) + 12;
-	overlay_rect_round(a, left, fy - 3, kw, 16, 4.0f, a->pal[COL_BAR_ON]);
-	overlay_stroke(a, (float)left + 2.0f, (float)fy - 2.5f,
-				   (float)(left + kw) - 2.0f, (float)fy - 2.5f, 1.0f,
+	const int chip_x = left + MET_LABEL * adv;
+	overlay_rect_round(a, chip_x, fy - 3, chip_w, MET_CHIP_H, 4.0f,
+					   a->pal[COL_BAR_ON]);
+	overlay_stroke(a, (float)chip_x + 2.0f, (float)fy - 2.5f,
+				   (float)(chip_x + chip_w) - 2.0f, (float)fy - 2.5f, 1.0f,
 				   edge);
-	text_draw(a, left + 6, fy, TEXT_BODY, ink, key);
-	text_draw(a, left + kw + MET_KEY_GAP, fy, TEXT_UI, dim,
+	text_draw(a, chip_x + MET_CHIP_PAD, fy, TEXT_BODY, ink, key);
+	text_draw(a, chip_x + chip_w + MET_KEY_GAP, fy, TEXT_UI, dim,
 			  "hides this panel");
 	return rc;
 }
