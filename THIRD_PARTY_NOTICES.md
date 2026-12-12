@@ -67,6 +67,7 @@ generated file.
 | `relative-pointer-unstable-v1.xml` | 2014 Jonas Ådahl; 2015 Red Hat Inc. | MIT |
 | `text-input-unstable-v3.xml` | 2012, 2013 Intel Corporation; 2015, 2016 Jan Arne Petersen; 2017, 2018 Red Hat, Inc.; 2018 Purism SPC | HPND-sell-variant |
 | `viewporter.xml` | 2013-2016 Collabora, Ltd. | MIT |
+| `xdg-activation-v1.xml` | 2020 Aleix Pol Gonzalez; 2020 Carlos Garnacho | MIT |
 | `xdg-decoration-unstable-v1.xml` | 2018 Simon Ser | MIT |
 | `xdg-shell.xml` | 2008-2013 Kristian Høgsberg; 2013 Rafael Antognolli; 2013 Jasper St. Pierre; 2010-2013 Intel Corporation; 2015-2017 Samsung Electronics Co., Ltd; 2015-2017 Red Hat Inc. | MIT |
 | `xdg-toplevel-icon-v1.xml` | 2023-2024 Matthias Klumpp; 2024 David Edmundson | MIT |

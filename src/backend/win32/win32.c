@@ -3029,6 +3029,11 @@ static FnlResult win32_open(App *a)
 					 SWP_NOZORDER | SWP_NOACTIVATE);
 
 	ShowWindow(p->hwnd, SW_SHOWNORMAL);
+	/* Bring it to the foreground: ShowWindow activates a window the process
+	 * was allowed to foreground, and a launch from the background may not
+	 * have been. The foreground lock can still refuse; there is no retry
+	 * that helps. */
+	SetForegroundWindow(p->hwnd);
 
 	/* A cursor of the process's own needs nothing the system might lack;
 	 * one Windows will not make is that image's answer (image_cursor()). */

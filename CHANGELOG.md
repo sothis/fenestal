@@ -28,6 +28,13 @@ so a program that calls it is refused by a 1.1 loader.
   moves the window to another space, and a key-up made during the move
   reached no view -- Ctrl stayed held after Ctrl+F, and a caller that ignores
   letters under Ctrl then ignored them.
+- **A window asks for the keyboard when it opens.** X11 sends
+  `_NET_ACTIVE_WINDOW` (and sets the input focus where no manager runs),
+  Win32 calls `SetForegroundWindow()`, and Wayland asks through
+  `xdg_activation_v1` (vendored as `protocols/xdg-activation-v1.xml`); Cocoa
+  already made the window key. The window manager or compositor may refuse a
+  launch that carries no user action: the window is still shown, and a click
+  focuses it.
 
 ## 1.1.0
 

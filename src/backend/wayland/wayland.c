@@ -41,6 +41,7 @@ static void outputs_changed(App *a);
 static void kb_drop_held(App *a);
 static void release_pointer_capture(App *a);
 static void ti_apply(struct BackendHostState *hs);
+static void activation_request(App *a);
 
 /* The host behind a host-level listener's data. The connection, its registry,
  * the seat and its devices and the outputs are the host's, registered with the
@@ -2271,6 +2272,8 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 		hs->subcompositor = BIND(wl_subcompositor, 1);
 	} else if (IS(wl_shm)) {
 		hs->shm = BIND(wl_shm, 1);
+	} else if (IS(xdg_activation_v1)) {
+		hs->activation = BIND(xdg_activation_v1, 1);
 	} else if (IS(xdg_wm_base)) {
 		/* v4 for xdg_toplevel.configure_bounds; nothing above that is used. */
 		struct xdg_wm_base *wm = BIND(xdg_wm_base, 4);
@@ -3057,6 +3060,47 @@ static FNL_MUST_USE FnlResult connect_display(App *a)
 	return FNL_OK;
 }
 
+/* The token's answer: the compositor names the token to activate with, or
+ * never answers. The surface is the window's own, and the token is asked for
+ * after the first configure, so the window is mapped by the time it comes. */
+static void activation_done(void *data, struct xdg_activation_token_v1 *token,
+							const char *token_str)
+{
+	struct BackendState *p = data;
+	struct BackendHostState *hs = p->host;
+	if (hs && hs->activation && p->surface && token_str)
+		xdg_activation_v1_activate(hs->activation, token_str, p->surface);
+	xdg_activation_token_v1_destroy(token);
+	if (p->activation_token == token)
+		p->activation_token = NULL;
+}
+
+static const struct xdg_activation_token_v1_listener activation_listener = {
+	.done = activation_done,
+};
+
+/* Ask the compositor to activate the new window: the token names the app and
+ * the surface, and the compositor decides whether a launch may take focus.
+ * Mutter and KWin accept one that carries a user action; a launch from the
+ * background is their call, and a refused request is no error -- the window is
+ * shown and a click still focuses it. */
+static void activation_request(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	if (!hs->activation || p->activation_token)
+		return;
+	struct xdg_activation_token_v1 *token =
+		xdg_activation_v1_get_activation_token(hs->activation);
+	if (!token)
+		return;
+	p->activation_token = token;
+	xdg_activation_token_v1_add_listener(token, &activation_listener, p);
+	xdg_activation_token_v1_set_app_id(token, a->host->app_id);
+	xdg_activation_token_v1_set_surface(token, p->surface);
+	xdg_activation_token_v1_commit(token);
+}
+
 /* The window's surface and its xdg objects, on the host's connection. */
 static FNL_MUST_USE FnlResult create_window(App *a)
 {
@@ -3129,6 +3173,8 @@ static FNL_MUST_USE FnlResult create_window(App *a)
 	if (!a->configured)
 		return fnl_fail(FNL_ERR_NO_DISPLAY,
 						"the compositor never configured the window");
+	/* Mapped now: ask the compositor for the keyboard, best-effort. */
+	activation_request(a);
 	return FNL_OK;
 }
 
@@ -3852,6 +3898,10 @@ static void wl_window_close(App *a)
 	for (int i = 0; i < WL_FEEDBACK_SLOTS; i++)
 		if (p->feedback[i].fb)
 			wp_presentation_feedback_destroy(p->feedback[i].fb);
+	if (p->activation_token) {
+		xdg_activation_token_v1_destroy(p->activation_token);
+		p->activation_token = NULL;
+	}
 	if (p->xdg_toplevel)
 		xdg_toplevel_destroy(p->xdg_toplevel);
 	for (int i = 0; i < p->icon_buf_n; i++)
@@ -3936,6 +3986,8 @@ static void wl_host_close(App *a)
 		wl_seat_destroy(hs->seat);
 	for (int i = 0; i < hs->output_count; i++)
 		release_output(hs->outputs[i].handle);
+	if (hs->activation)
+		xdg_activation_v1_destroy(hs->activation);
 	if (hs->wm_base)
 		xdg_wm_base_destroy(hs->wm_base);
 	if (hs->compositor)

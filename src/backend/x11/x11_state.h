@@ -51,6 +51,7 @@
 	X(NET_WM_ICON, "_NET_WM_ICON")                                             \
 	X(UTF8_STRING, "UTF8_STRING")                                              \
 	X(NET_WM_STATE, "_NET_WM_STATE")                                           \
+	X(NET_ACTIVE_WINDOW, "_NET_ACTIVE_WINDOW")                                 \
 	X(NET_WM_STATE_FULLSCREEN, "_NET_WM_STATE_FULLSCREEN")                     \
 	X(NET_WM_STATE_MAXIMIZED_VERT, "_NET_WM_STATE_MAXIMIZED_VERT")             \
 	X(NET_WM_STATE_MAXIMIZED_HORZ, "_NET_WM_STATE_MAXIMIZED_HORZ")             \

@@ -3391,6 +3391,24 @@ checks exist to prevent, and from the same caller-supplied number.
 
 ## The window
 
+### Focus on launch
+
+**A window asks for the keyboard as it opens.** One that arrives unfocused
+from a launcher, a script or a test harness looks broken until it is clicked,
+and the request is the caller's ordinary expectation. Each platform is asked
+in its own way: X11 sends `_NET_ACTIVE_WINDOW` to the root, and sets the input
+focus itself where no EWMH manager runs; Win32 calls `SetForegroundWindow()`
+after the window is shown; Wayland asks through `xdg_activation_v1`, with a
+token naming the app and the surface (`protocols/xdg-activation-v1.xml`);
+Cocoa already made the window key and activated the application.
+
+**The decision stays the window server's.** A launch that carries no user
+action -- from a script, over ssh, from a background process -- may be refused
+by focus-stealing prevention, and Mutter and Weston may ignore a Wayland
+token that no user action backs. The window is still shown, and a click
+focuses it. The request is made for every window, so a caller's second window
+takes the keyboard as its first does.
+
 ### Decorations
 
 **This library draws the window's frame.** There is one kind of window and no

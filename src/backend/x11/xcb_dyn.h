@@ -107,6 +107,7 @@
 	X(xcb_screen_allowed_depths_iterator)       \
 	X(xcb_screen_next)                          \
 	X(xcb_send_event)                           \
+	X(xcb_set_input_focus)                      \
 	X(xcb_set_selection_owner)                  \
 	X(xcb_setup_roots_iterator)                 \
 	X(xcb_translate_coordinates)                \
@@ -216,6 +217,7 @@ X11_XCB_FUNCS(X11_XCB_DECLARE)
 	(*fnl_xcb_screen_allowed_depths_iterator)
 #define xcb_screen_next                          (*fnl_xcb_screen_next)
 #define xcb_send_event                           (*fnl_xcb_send_event)
+#define xcb_set_input_focus                      (*fnl_xcb_set_input_focus)
 #define xcb_set_selection_owner                  (*fnl_xcb_set_selection_owner)
 #define xcb_setup_roots_iterator                 (*fnl_xcb_setup_roots_iterator)
 #define xcb_translate_coordinates \

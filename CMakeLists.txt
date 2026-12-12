@@ -679,6 +679,7 @@ endfunction()
 
 if(wayland IN_LIST FNL_BACKENDS)
     wayland_protocol(xdg-shell)
+    wayland_protocol(xdg-activation-v1)
     wayland_protocol(xdg-decoration-unstable-v1)
     wayland_protocol(cursor-shape-v1)
     wayland_protocol(viewporter)

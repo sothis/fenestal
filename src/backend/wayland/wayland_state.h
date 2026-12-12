@@ -17,6 +17,7 @@
 #include "backend/wayland/wl_dyn.h"
 
 #include "xdg-shell-client-protocol.h"
+#include "xdg-activation-v1-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "cursor-shape-v1-client-protocol.h"
 #include "pointer-warp-v1-client-protocol.h"
@@ -99,6 +100,7 @@ struct BackendHostState {
 	struct wl_registry *registry;
 	struct wl_compositor *compositor;
 	struct xdg_wm_base *wm_base;
+	struct xdg_activation_v1 *activation;
 	struct wl_subcompositor *subcompositor;
 	struct wl_shm *shm;
 	struct wl_seat *seat;
@@ -337,6 +339,7 @@ struct BackendState {
 	bool present_old_shown;
 	struct xdg_surface *xdg_surface;
 	struct xdg_toplevel *xdg_toplevel;
+	struct xdg_activation_token_v1 *activation_token;
 	struct zxdg_toplevel_decoration_v1 *decoration;
 	/* The buffers of the icon last given (wl_set_icon()), kept until the
 	 * next is up or the window goes: the protocol wants them alive while an

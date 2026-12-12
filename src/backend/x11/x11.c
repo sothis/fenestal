@@ -3374,6 +3374,16 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 		fit_opening(a, s120);
 
 	xcb_map_window(p->conn, p->window);
+	/* Ask the manager to focus the new window. Focus stealing prevention
+	 * may refuse a launch that carries no user action; there is no answer
+	 * to the message either way. With no manager nothing would answer it,
+	 * so the input focus is set here instead. */
+	if (p->ewmh)
+		root_message(p, p->atom[FNL_ATOM_NET_ACTIVE_WINDOW], 1u,
+					 XCB_CURRENT_TIME, 0u, 0u, 0u);
+	else
+		xcb_set_input_focus(p->conn, XCB_INPUT_FOCUS_POINTER_ROOT,
+							p->window, XCB_CURRENT_TIME);
 	xcb_flush(p->conn);
 
 	if (xcb_connection_has_error(p->conn))
