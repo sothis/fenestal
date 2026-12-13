@@ -241,23 +241,6 @@ const GlyphCell *cell_for(const GlyphCell *row, uint32_t cp)
 	return gi < 0 ? NULL : cell_at(row, gi);
 }
 
-/* The width to reserve for a string, in logical points: no baked scale draws it
- * wider than this.
- *
- * Monospaced is a multiply. Proportional asks every baked scale what it would
- * draw and reserves the widest answer: the pen walks advances rounded to
- * whole pixels, and a sum of rounded advances runs long of the rounded sum,
- * so the 1.0 width alone is too small. Too large is a gap; too small is a
- * collision.
- *
- * Reads nothing but const tables and the decoded cells -- never the scale in
- * force: deco_reserved_rect() runs on the pointer thread as well, and
- * App::draw_scale120 is the render thread's.
- *
- * There is deliberately no measure in *pixels*. If one is ever wanted,
- * convert this width for a monospaced size rather than summing the cells:
- * the pen rounds each point position on its own (see text_draw), which at the
- * 4/3 and 5/3 rungs is not the sum of the cells' advances. */
 /* ---- measuring, memoised --------------------------------------------------
  *
  * A UI measures the same strings every frame -- a label's width for the
@@ -339,6 +322,23 @@ static int text_width_uncached(const char *s, TextSize sz)
 	return worst > OVERLAY_COORD_MAX ? OVERLAY_COORD_MAX : (int)worst;
 }
 
+/* The width to reserve for a string, in logical points: no baked scale draws it
+ * wider than this.
+ *
+ * Monospaced is a multiply. Proportional asks every baked scale what it would
+ * draw and reserves the widest answer: the pen walks advances rounded to
+ * whole pixels, and a sum of rounded advances runs long of the rounded sum,
+ * so the 1.0 width alone is too small. Too large is a gap; too small is a
+ * collision.
+ *
+ * Reads nothing but const tables and the decoded cells -- never the scale in
+ * force: deco_reserved_rect() runs on the pointer thread as well, and
+ * App::draw_scale120 is the render thread's.
+ *
+ * There is deliberately no measure in *pixels*. If one is ever wanted,
+ * convert this width for a monospaced size rather than summing the cells:
+ * the pen rounds each point position on its own (see text_draw), which at the
+ * 4/3 and 5/3 rungs is not the sum of the cells' advances. */
 int text_width(const char *s, TextSize sz)
 {
 	const size_t n = strnlen(s, WIDTH_MEMO_KEY);

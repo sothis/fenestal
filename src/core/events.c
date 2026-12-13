@@ -150,6 +150,28 @@ int app_events_pending(App *a)
 
 /* ---- what the backends call ---------------------------------------------- */
 
+/* A loop at rest draws the frame that drains the queue (see events_pending).
+ * The wake is one a batch: rest_wait() clears ev_wake when it next comes to
+ * rest, so a post with the flag already set -- a motion report, mostly --
+ * wakes nothing. The flag is atomic, so the burst after the first report is
+ * not a lock and a signal apiece: only the post that finds it clear takes
+ * App::lock at all, and it takes and releases it before the signal, so a
+ * poster and the waiter clearing the flag cannot lose each other
+ * (rest_wait()). The lock is only that barrier -- the waiter is inside its
+ * wait, or has not yet read the flag -- and the signal goes after it: sent
+ * under the lock, the woken thread would find the lock held and sleep
+ * again, a second wake on the path an input event takes to a loop at rest.
+ * Called after ev_lock is let go, never inside it. */
+static void events_wake(App *a)
+{
+	if (!fnl_atomic_load_bool(&a->ev_wake) &&
+		fnl_atomic_add_u32(&a->ev_wake, 1) == 0) {
+		fnl_mutex_lock(&a->lock);
+		fnl_mutex_unlock(&a->lock);
+		fnl_cond_signal(&a->cond);
+	}
+}
+
 /* What fnl_input_latency_ms() counts: what a hand did, once. Not a repeat,
  * which the library times; not text or a composition, which the key that
  * made it has counted already; and none of the library's notifications. */
@@ -227,27 +249,8 @@ void app_event(App *a, FnlEvent *ev)
 	queue_push(a, ev, &in);
 	fnl_mutex_unlock(&a->ev_lock);
 
-	/* A loop at rest draws the frame that drains it (see events_pending).
-	 * After ev_lock, never inside it: the two are not nested anywhere. The
-	 * wake is one a batch: rest_wait() clears ev_wake when it next comes
-	 * to rest, so an event with the flag already set -- a motion report,
-	 * mostly -- wakes nothing. */
-	/* The flag is atomic, so the burst after the first report is not a
-	 * lock and a signal apiece: only the post that finds it clear takes
-	 * App::lock at all. It takes and releases it before the signal, so a
-	 * poster and the waiter clearing the flag cannot lose each other
-	 * (rest_wait()). */
-	if (!fnl_atomic_load_bool(&a->ev_wake) &&
-	    fnl_atomic_add_u32(&a->ev_wake, 1) == 0) {
-		/* The lock is only the barrier rest_wait() relies on -- the waiter
-		 * is inside its wait, or has not yet read the flag -- and the
-		 * signal goes after it: were it sent under the lock, the woken
-		 * thread would find the lock held and sleep again, a second wake
-		 * on the path an input event takes to a loop at rest. */
-		fnl_mutex_lock(&a->lock);
-		fnl_mutex_unlock(&a->lock);
-		fnl_cond_signal(&a->cond);
-	}
+	/* After ev_lock, never inside it: the two are not nested anywhere. */
+	events_wake(a);
 }
 
 /* The library's own notification, posted from the render thread: the same
@@ -262,23 +265,7 @@ void app_event_post(App *a, FnlEvent *ev)
 	fnl_mutex_lock(&a->ev_lock);
 	queue_push(a, ev, &none);
 	fnl_mutex_unlock(&a->ev_lock);
-	/* As app_event(): a loop at rest draws the frame that drains it. */
-	/* The flag is atomic, so the burst after the first report is not a
-	 * lock and a signal apiece: only the post that finds it clear takes
-	 * App::lock at all. It takes and releases it before the signal, so a
-	 * poster and the waiter clearing the flag cannot lose each other
-	 * (rest_wait()). */
-	if (!fnl_atomic_load_bool(&a->ev_wake) &&
-	    fnl_atomic_add_u32(&a->ev_wake, 1) == 0) {
-		/* The lock is only the barrier rest_wait() relies on -- the waiter
-		 * is inside its wait, or has not yet read the flag -- and the
-		 * signal goes after it: were it sent under the lock, the woken
-		 * thread would find the lock held and sleep again, a second wake
-		 * on the path an input event takes to a loop at rest. */
-		fnl_mutex_lock(&a->lock);
-		fnl_mutex_unlock(&a->lock);
-		fnl_cond_signal(&a->cond);
-	}
+	events_wake(a);
 }
 
 /* ---- what the frame calls ------------------------------------------------

@@ -3454,6 +3454,49 @@ static uint64_t fps_cap_mhz(void)
 	return hz > 0.0 ? (uint64_t)(hz * 1000.0 + 0.5) : 0;
 }
 
+/* What every window starts from, the first (fnl_init()) and each after it
+ * (fnl_window_create()), in one place so the two cannot drift: vsync off
+ * and the frame rate capped unless FNL_VSYNC and FNL_MAX_FPS say otherwise
+ * (diagnostics read once, as FNL_ECHO_EVENTS is), the default sizes, the
+ * scene's clock running until F2 stops it, the library's keys as the
+ * descriptor binds them, the metrics panel hidden with none of its figures
+ * known yet, the library's own titlebar, and no measurement taken. */
+static void window_defaults(App *a, const FnlBinding *bindings, size_t count)
+{
+	fnl_atomic_store_bool(&a->vsync, vsync_default());
+	fit_defaults(a);
+	fnl_atomic_store_bool(&a->scene_motion, true);
+	fnl_atomic_store_u64(&a->fps_cap_mhz, fps_cap_mhz());
+	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
+	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
+	binding_defaults(a);
+	binding_apply(a, bindings, count);
+	a->met_cpu_pm = a->met_ram_mib = a->met_vram_mib = METRICS_UNKNOWN;
+	a->met_gpu_pm = a->met_threads = METRICS_UNKNOWN;
+	a->met_cpu_s  = -1.0;
+	/* The port's own sample of the two, with nothing yet to measure a
+	 * share from. */
+	a->pp_cpu_s    = -1.0;
+	a->wall_mark   = -1.0;
+	a->focus_claim = -1;
+	a->want_scale120 = a->draw_scale120 = a->applied_scale120 = 120;
+	a->pub_color.sdr_scale = 1.0f;
+	a->pub_color.peak      = 1.0f;
+	a->display_peak        = 1.0f;
+	/* The library's own bar until a caller replaces it. Zero would be a
+	 * window with no titlebar band at all, a state this library does not
+	 * have and every geometry site would then compute from. */
+	a->deco_h = DECO_TITLEBAR_H;
+	/* "No measurement", which the memset cannot express: zero is a
+	 * legitimate reading for either. See App::present_block. */
+	a->present_block = -1.0;
+	a->late_held     = -1.0;
+	/* The one figure every layout number is multiplied by, so it is held to
+	 * app.h's range first: past it scale_pt() is a signed overflow. Clamped
+	 * and said out loud rather than refused. */
+	a->scale_override120 = env_scale120();
+}
+
 FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 {
 	FnlResult rc;
@@ -3546,47 +3589,9 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	h->windows_tail = a;
 	fnl_atomic_store_u32(&h->window_count, 1);
 
-	/* Vsync is off and the frame rate capped, unless FNL_VSYNC and
-	 * FNL_MAX_FPS say otherwise: diagnostics read once, as FNL_ECHO_EVENTS
-	 * is. The scene's clock runs from the first frame until F2 stops it. */
-	fnl_atomic_store_bool(&a->vsync, vsync_default());
-	fit_defaults(a);
-	fnl_atomic_store_bool(&a->scene_motion, true);
-	fnl_atomic_store_u64(&a->fps_cap_mhz, fps_cap_mhz());
-	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
-	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
-	/* The library's keys as they have always been, until the descriptor or
-	 * the caller binds others, the metrics panel hidden on F5, and none of
-	 * its process figures known yet. */
-	binding_defaults(a);
-	binding_apply(a, d.bindings, d.binding_count);
-	a->met_cpu_pm = a->met_ram_mib = a->met_vram_mib = METRICS_UNKNOWN;
-	a->met_gpu_pm = a->met_threads = METRICS_UNKNOWN;
-	a->met_cpu_s                                     = -1.0;
-	/* The port's own sample of the two, with nothing yet to measure a
-	 * share from. */
-	a->pp_cpu_s = -1.0;
-	a->wall_mark                                     = -1.0;
-	a->focus_claim                                   = -1;
-	a->want_scale120 = a->draw_scale120 = a->applied_scale120 = 120;
-	a->pub_color.sdr_scale                                   = 1.0f;
-	a->pub_color.peak                                        = 1.0f;
-	a->display_peak                                          = 1.0f;
-
-	/* The library's own bar until a caller replaces it. Zero would be a
-	 * window with no titlebar band at all, a state this library does not
-	 * have and every geometry site would then compute from. */
-	a->deco_h     = DECO_TITLEBAR_H;
+	window_defaults(a, d.bindings, d.binding_count);
 	a->late_latch = !d.no_late_latch;
 	a->late_fixed = env_late_latch_s();
-	/* "No measurement", which the memset cannot express: zero is a
-	 * legitimate reading for either. See App::present_block. */
-	a->present_block = -1.0;
-	a->late_held     = -1.0;
-	/* The one figure every layout number is multiplied by, so it is held to
-	 * app.h's range first: past it scale_pt() is a signed overflow. Clamped
-	 * and said out loud rather than refused. */
-	a->scale_override120 = env_scale120();
 	gpu_choice(a, &d);
 	if ((rc = color_request(a, &d)) < 0)
 		goto fail;
@@ -3900,43 +3905,17 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	memset(a, 0, sizeof(App));
 	a->host = h;
 
-	/* Vsync, the metrics panel, the titlebar and the frame clock are the
-	 * window's, seeded as fnl_init() seeds the first's: the library's keys as
-	 * the descriptor binds them, the panel hidden, the default sizes and the
-	 * library's own titlebar. */
-	fnl_atomic_store_bool(&a->vsync, vsync_default());
-	fit_defaults(a);
-	fnl_atomic_store_bool(&a->scene_motion, true);
-	fnl_atomic_store_u64(&a->fps_cap_mhz, fps_cap_mhz());
-	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
-	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
-	binding_defaults(a);
-	binding_apply(a, d.bindings, d.binding_count);
-	a->met_cpu_pm = a->met_ram_mib = a->met_vram_mib = METRICS_UNKNOWN;
-	a->met_gpu_pm = a->met_threads = METRICS_UNKNOWN;
-	a->met_cpu_s                                     = -1.0;
-	/* The port's own sample of the two, with nothing yet to measure a
-	 * share from. */
-	a->pp_cpu_s = -1.0;
-	a->wall_mark                                     = -1.0;
-	a->focus_claim                                   = -1;
-	a->want_scale120 = a->draw_scale120 = a->applied_scale120 = 120;
-	a->pub_color.sdr_scale                                   = 1.0f;
-	a->pub_color.peak                                        = 1.0f;
-	a->display_peak                                          = 1.0f;
+	/* Seeded as fnl_init() seeds the first window (window_defaults()). */
+	window_defaults(a, d.bindings, d.binding_count);
 	/* The colour is the host's first window's: one device presents them all,
 	 * and FnlWindowDesc has no field for it. */
 	a->want_color  = h->windows ? h->windows->want_color : FNL_COLOR_SRGB;
 	a->color_named = h->windows ? h->windows->color_named : false;
-	a->deco_h        = DECO_TITLEBAR_H;
-	/* The first window's, as the colour below is: FnlWindowDesc has no
-	 * field for either, and the program-level ask (FnlInitDesc's
-	 * no_late_latch, FNL_LATE_LATCH_MS) is the first window's. */
+	/* The first window's, as the colour is: FnlWindowDesc has no field for
+	 * either, and the program-level ask (FnlInitDesc's no_late_latch,
+	 * FNL_LATE_LATCH_MS) is the first window's. */
 	a->late_latch = h->windows ? h->windows->late_latch : true;
 	a->late_fixed = h->windows ? h->windows->late_fixed : 0.0;
-	a->present_block = -1.0;
-	a->late_held     = -1.0;
-	a->scale_override120 = env_scale120();
 	a->content_is_ui        = d.content_is_ui;
 	a->scene_transfer       = d.scene_transfer;
 	a->no_titlebar_controls = d.no_titlebar_controls;

@@ -1213,11 +1213,11 @@ static void compose_discard(App *a)
 - (BOOL)canBecomeMainWindow { return YES; }
 @end
 
-/* What AppKit tells the window, each turned into the publish it moves. */
 /* fs_settle(), defined below the delegate class the owed toggle is asked
  * through. */
 static void fs_settle(App *a);
 
+/* What AppKit tells the window, each turned into the publish it moves. */
 @interface FnlCocoaWindowDelegate : NSObject <NSWindowDelegate>
 {
 @public

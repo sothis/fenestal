@@ -326,12 +326,6 @@ static void record_taau_pass(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 	VK(a)->taau_present           = app_frame_seq(a);
 }
 
-/* The scene onto the window, inside the window's pass and under the overlay:
- * drawn directly at the area's own resolution, or the image it was rendered
- * into fetched across the letterboxed rectangle that keeps its aspect.
- *
- * Leaves the viewport and scissor on that rectangle; the caller restores the
- * full extent the overlay pipelines are recorded against. */
 /* The content rectangle as far as it lies on the window's image, empty at its
  * corner where it does not: a copy, unlike a viewport, may not reach past
  * the image, and the window's extent can trail its content's for a frame of
@@ -507,6 +501,12 @@ static void clear_around_scene(App *a, VkCommandBuffer cb,
 	vkCmdClearAttachments(cb, 1, &att, k, cr);
 }
 
+/* The scene onto the window, inside the window's pass and under the overlay:
+ * drawn directly at the area's own resolution, or the image it was rendered
+ * into fetched across the letterboxed rectangle that keeps its aspect.
+ *
+ * Leaves the viewport and scissor on that rectangle; the caller restores the
+ * full extent the overlay pipelines are recorded against. */
 static void draw_scene(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 {
 	int ax, ay, aw, ah;

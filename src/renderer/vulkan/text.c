@@ -178,13 +178,13 @@ static FnlResult build_atlas(App *a, int si)
 	 * HOST_VISIBLE|HOST_COHERENT type is uncached, at several times the
 	 * decode. HOST_CACHED is not guaranteed to exist. DESIGN *The blob*.
 	 *
-	 * Zeroed: a decode that succeeds has written every byte, which
-	 * -fanalyzer cannot follow through the range decoder. */
-	/* Decoded ahead on a thread of its own, at the first build and at a
+	 * Decoded ahead on a thread of its own, at the first build and at a
 	 * scale change (text_atlas_prefetch()); the decode here is what a guess
 	 * that missed costs. */
 	unsigned char *scratch = text_atlas_take(si, (size_t)bytes);
 	if (!scratch) {
+		/* Zeroed: a decode that succeeds has written every byte, which
+		 * -fanalyzer cannot follow through the range decoder. */
 		scratch = calloc(1, (size_t)bytes);
 		if (!scratch) {
 			rc = fnl_fail(FNL_ERR_OUT_OF_MEMORY,

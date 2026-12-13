@@ -1867,10 +1867,7 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		a->record_gen++;
 	}
 	/* Frozen at 0 while motion is off, so the draw state stops changing and
-	 * an idle window presents the command buffer it has. A calibration
-	 * runs it whatever the caller set (rank.c's begin()), read here and
-	 * not stored into App::scene_motion: a store put back at its end would
-	 * undo a fnl_set_scene_motion() or an F2 made meanwhile. */
+	 * an idle window presents the command buffer it has. */
 	float scene_time = 0.0f;
 	/* FNL_AA_TAAU's subpixel offset, zero unless that mode is in force and
 	 * the scene is moving: a jitter on a still frame would make the draw
