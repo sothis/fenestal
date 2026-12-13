@@ -1554,3 +1554,10 @@ void vk_retire_tick(App *a)
 	 * let go on the same countdown, with no drain of its own. */
 	vk_images_tick(a);
 }
+
+/* The seam's retiring: what vk_retire_tick() still counts down. */
+bool vk_retiring(const App *a)
+{
+	return VK(a)->retired_count > 0 || VK(a)->img_retire_n > 0 ||
+		   VK(a)->uploads_n > 0;
+}

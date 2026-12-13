@@ -6078,10 +6078,19 @@ frame nor a long period.
 **Three things keep a window drawing.** `REST_AFTER_PRESENTS`, 120: a window
 does not rest until its period is learnt, or the first drag after a rest is
 spaced by nothing where nothing announces the period (no refresh reported; see
-the NVIDIA figures above). `REST_SETTLE`, `MAX_FRAMES_IN_FLIGHT` frames after
-each change: a retired swapchain is freed only by submitted frames counting it
-down. And a queued event, as before, where there is a callback to drain it: a
-caller that never drains records every frame, as it always did.
+the NVIDIA figures above). `REST_SETTLE`, up to `MAX_FRAMES_IN_FLIGHT` frames
+after each change: a retired swapchain is freed only by submitted frames
+counting it down, and so are a caller's images destroyed and their uploads.
+They stop as soon as the renderer holds none of those
+(`FnlRendererVtbl::retiring`, Vulkan's `vk_retiring()`), so a change that
+retired nothing is one frame, not three; a renderer that does not say
+(Direct3D 12, Metal: neither counts anything down, and neither was measured
+without them) draws all of them. A program whose picture changes twelve
+times a second on fpbox's lavapipe presented 39.7 frames a second with them
+and 16.6 without, every picture shown, at 5.5% of a core where it was 8.8
+(*The scene as pixels, on a software device*). And a queued event, as
+before, where there is a callback to drain it: a caller that never drains
+records every frame, as it always did.
 
 What it is worth, `pace_sweep.c` before and after, the same programs on the same
 machines: frames presented and per cent of one core. A size request is a
@@ -6207,7 +6216,7 @@ window closed, and `app_cost_publish()` publishes with it), so the three
 figures move in one re-record rather than two out of phase, and a change to
 the counter alone is a change to the figures (`draw_state_update()` leaves
 it out of what counts as moved). Neither that frame nor one drawn for
-the figures alone restarts `REST_SETTLE`: no swapchain was retired, and three
+the figures alone restarts `REST_SETTLE`: nothing was retired, and three
 frames a time would triple what sampling costs. Off by default, since a
 window nobody is reading the figures of should not pay for them, and the
 metrics panel shown does not turn it on (*The metrics panel*); the
@@ -9657,11 +9666,13 @@ The readback fell from 2.9 ms to 0.37.
 | and the copy-out's damage | 25% |
 | and the overlay kept outside the scene | 14% |
 | and solid rectangles cleared | 9% |
+| and no frames after a change that retired nothing (*At rest*) | 5.5% |
 
 The same timeline of play in each, 30 s after a 6 s warm-up; a second level
-reads 193% before and 10% after. Drawn at 60 frames a second
-(`--frame-times`), every picture, it was six; in play it shows 39.7 a
-second, the game's own rate, at 9% of a core.
+reads 193% before and 7% after. Drawn at 60 frames a second
+(`--frame-times`), every picture, it was six. In play its picture changes
+twelve times a second, and it presents 16.6 frames a second, where the
+frames drawn after each change made that 39.7.
 
 **The overlay, kept where it is the same.** With the scene cheap, the
 window's pass was 2.4 ms of a 3.7 ms frame, and it was the overlay

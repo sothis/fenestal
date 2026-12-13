@@ -151,6 +151,12 @@ typedef struct FnlRendererVtbl {
 	 * use. */
 	void (*retire_tick)(App *a);
 
+	/* Optional: whether anything retire_tick() counts down is still held.
+	 * The frames drawn after a change (REST_SETTLE) are owed to that alone,
+	 * and stop once it says nothing is. NULL keeps drawing them all.
+	 * Render thread. */
+	bool (*retiring)(const App *a);
+
 	/* The surface scale moved, so anything rasterised for the old one is
 	 * rasterised again -- the glyph atlas is baked per scale. A failure costs
 	 * the frame its atlas rather than the frame, so it is reported and not

@@ -130,7 +130,8 @@
  * past LATE_SETTLE_PRESENTS. */
 #define REST_AFTER_PRESENTS 120
 /* Frames still drawn after the last change: a retired swapchain is freed
- * only by submitted frames counting it down. */
+ * only by submitted frames counting it down. At most: they stop once the
+ * renderer holds nothing so counted (FnlRendererVtbl::retiring). */
 #define REST_SETTLE MAX_FRAMES_IN_FLIGHT
 /* How long a resting loop waits for a signal before looking for itself, where
  * no period is known. Seconds. */
@@ -2724,6 +2725,12 @@ void *render_loop(void *arg)
 				a->rest_settle--;
 			const double t_retire = a->timing ? now_seconds() : 0.0;
 			RENDERER(a)->retire_tick(a);
+			/* The frames after a change are for what retire_tick() counts
+			 * down: with nothing held the window rests at once, where every
+			 * change used to cost two frames more (DESIGN *At rest*). */
+			if (a->rest_settle > 0 && RENDERER(a)->retiring &&
+				!RENDERER(a)->retiring(a))
+				a->rest_settle = 0;
 			/* The veil is down: the cover and the readback are let go,
 			 * once the device is done with the frames that read them. */
 			if (a->veil_phase == VEIL_NONE)

@@ -2667,6 +2667,7 @@ const FnlRendererVtbl fnl_renderer_vulkan = {
 	.present_waits         = vk_present_waits,
 	.shown_wait            = vk_shown_wait,
 	.retire_tick           = vk_retire_tick,
+	.retiring              = vk_retiring,
 	.scale_changed         = text_set_scale,
 	.set_scene_size        = scene_set_size,
 	.draw_frame            = draw_frame,

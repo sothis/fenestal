@@ -513,6 +513,7 @@ bool vk_present_mode_matches(const App *a, bool vsync);
 bool vk_present_waits(const App *a);
 int vk_shown_wait(App *a, int ahead, double timeout_s);
 void vk_retire_tick(App *a);
+bool vk_retiring(const App *a);
 void free_all_retired(App *a);
 void reap_stop(App *a);
 

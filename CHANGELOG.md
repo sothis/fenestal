@@ -27,8 +27,14 @@ so a program that calls one is refused by a 1.1 loader.
   again only inside the scene's rectangle where it did not change, and its
   solid rectangles are clears. On a two-core 1.1 GHz Celeron with
   lavapipe, a 320x200 picture filtered to 2048x1152 went from 193% of a
-  core at six frames a second to 9% showing every picture the program
+  core at six frames a second to 5.5% showing every picture the program
   makes (DESIGN *The scene as pixels, on a software device*).
+- **A change at rest costs one frame on Vulkan, not three.** The two frames
+  drawn after each change counted down a retired swapchain, and were drawn
+  whether one was retired or not; they now stop once the renderer holds
+  nothing that frames count down. A window whose content changes now and
+  then presents a third of the frames it did. Direct3D 12 and Metal draw
+  them as before.
 
 - **`fnl_set_cursor_hidden()`: the pointer hidden over the caller's own
   area.** The shape `fnl_set_cursor()` chose and `fnl_set_cursor_image()`'s
