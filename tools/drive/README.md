@@ -558,9 +558,12 @@ sends the input. `env.c` is what is done with an answer, and `agent.c` the
 asking and the way in. Input is the agent's `SendInput` -- scancodes, absolute
 moves over the virtual desktop, and relative ones for a captured pointer, since
 the library reads a captured pointer from raw input and raw input counts only
-device motion -- which enters above the device drivers: Windows marks the
-events injected and then delivers them as it would a hand's, but nothing below
-that is exercised. A key the agent holds would never repeat -- the repeat is
+device motion -- which enters above the device drivers: Windows marks the events
+injected and then delivers them as it would a hand's, but nothing below that is
+exercised. The agent knows a captured pointer by the cursor confined to the
+window's client area, and moves any other absolutely, so that the user's pointer
+speed and acceleration, which scale a relative move, do not shorten a drag. A
+key the agent holds would never repeat -- the repeat is
 the keyboard's or its driver's, below `SendInput` -- so the agent sends the
 press again itself, after the delay and at the rate that user has set. The
 program is the agent's child, started on the desktop because the agent is on

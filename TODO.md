@@ -216,15 +216,6 @@ Tools optional feature), so the checks that name it wait on that.
 - **A Windows program's port dialled again**: `env_start()` dials the bridge
   again for up to a minute while the program lives. The first dial has
   answered every time since, so the second has not been seen.
-- **The drag and size-floor checks on schenker's Windows** (125% scale): the
-  Direct3D 12 rounds on both GPUs fail *and back* -- the titlebar drags the
-  window +41,+25 and the drag back leaves it 37-41 px right and 20-24 px
-  down of where it was (32,32 -> 69,52) -- and so *and back from it* after
-  the edge's resize, and on one GPU of the two, either one, *a hand stops at
-  the floor* (1280 wide, the floor 686). The same five of 180 with
-  Direct3D 12's retiring entry and without it (2026-12-13), so not the
-  frames after a change; whether the Vulkan rounds there fail them too, and
-  whether the drag back is the harness's or the window's, is not known.
 
 ### The Mac
 

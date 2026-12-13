@@ -1701,9 +1701,30 @@ static void answer(Buf *r, char **a, int n)
 			return;
 		}
 		if (!strcmp(v, "nudge")) {
-			/* Relative, which is what raw input counts and so all a
-			 * captured pointer hears. */
-			mouse(r, x, y, 0, MOUSEEVENTF_MOVE);
+			/* A captured pointer is confined to its window's client
+			 * area (win32.c's clip_to()) and hears raw input alone,
+			 * which counts a relative move as sent. Any other is
+			 * carried by the delta in pixels, as an absolute move:
+			 * Windows scales a relative one by the user's pointer
+			 * speed and acceleration, which took a 150 px drag to 41
+			 * on schenker, and a short step back to nothing. Only the
+			 * client area tells a capture: a window's move loop
+			 * confines the pointer too. */
+			RECT  clip, area;
+			POINT at, tl = { 0, 0 }, br;
+			bool  captured = false;
+			if (g_hwnd && GetClipCursor(&clip) &&
+				GetClientRect(g_hwnd, &area)) {
+				br = (POINT){ area.right, area.bottom };
+				ClientToScreen(g_hwnd, &tl);
+				ClientToScreen(g_hwnd, &br);
+				captured = clip.left == tl.x && clip.top == tl.y &&
+						   clip.right == br.x && clip.bottom == br.y;
+			}
+			if (!captured && GetCursorPos(&at))
+				warp(r, at.x + x, at.y + y);
+			else
+				mouse(r, x, y, 0, MOUSEEVENTF_MOVE);
 			return;
 		}
 	}

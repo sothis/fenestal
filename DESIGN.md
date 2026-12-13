@@ -14749,6 +14749,21 @@ same two checks, both the round's own: its size floor asked through the
 port's `size`, which sizes the area under the bar, with the window's height
 (`set_size()` in `stress.c` takes the bar off now).
 
+A drag by a Windows agent is carried in the desktop's pixels, by absolute
+moves: a relative `SendInput` is scaled by the user's pointer speed and
+acceleration as a device's would be, and on schenker (speed 3 of 20, precision
+on) a 150 px titlebar drag went 41 px and its way back next to nothing. Only a
+captured pointer is nudged relatively, raw input counting what was sent, and
+the agent knows one by the cursor confined to exactly the window's client area
+(`clip_to()`): a window's move loop confines it too. `drag_at()` multiplies its
+window points by the scale for that agent, a Mac's being in points already, and
+the size floor's corner is brought inside the work area as well as the monitor,
+since at 125% it was behind the taskbar, which took the press. The drag back,
+the resize back and the hand at the floor had failed on both renderers and both
+GPUs there, the same with Direct3D 12's retiring entry and without it; after
+the three, `win64-vulkan-native` and `win64-d3d12-native` passed 90 checks on
+each GPU (2026-12-13).
+
 Beside them is the compositor's side, which nothing inside the window can reach:
 `portal` (`tools/drive/portal.c`) speaks the session bus through a client of
 this tree's own (`dbus.c`: EXTERNAL authentication, a method call matched to its

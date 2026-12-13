@@ -379,11 +379,17 @@ static void section_fullscreen(Env *e)
 
 /* Press at one window point, carry the pointer by the delta and let go;
  * the pointer's own travel is the answer, so a bare server's acceleration is
- * measured and not assumed. */
+ * measured and not assumed. A Windows agent carries it in the desktop's
+ * pixels, which are window points times the scale: unscaled, a drag out at
+ * 125% went 120 px and its way back, the window's travel in points, 96. A
+ * Mac's are points already. */
 static bool drag_at(Env *e, double x0, double y0, double x1, double y1,
 					int steps, int *dx, int *dy)
 {
 	int ax = 0, ay = 0, bx = 0, by = 0;
+	double k = 1.0;
+	if (e->agent && agent_windows_p(e->agent))
+		k = st_of(e).scale120 / 120.0;
 	if (!env_move_to(e, x0, y0))
 		return false;
 	env_pointer(e, &ax, &ay);
@@ -391,7 +397,7 @@ static bool drag_at(Env *e, double x0, double y0, double x1, double y1,
 		return false;
 	nap(0.05);
 	for (int i = 1; i <= steps; i++) {
-		if (!env_rel(e, (x1 - x0) / steps, (y1 - y0) / steps)) {
+		if (!env_rel(e, (x1 - x0) * k / steps, (y1 - y0) * k / steps)) {
 			/* Let go: a button left down holds the window server's drag
 			 * through every section after this one. */
 			(void)env_press(e, false);
@@ -735,11 +741,23 @@ static void section_floor(Env *e)
 	}
 	/* The corner the hand takes must be on a screen: a window as wide as
 	 * its monitor, a few pixels off it after the drag section's way back
-	 * (the Pi's 1024, at x 9, 2026-12-02), has it where no pointer goes. */
-	Mon m;
+	 * (the Pi's 1024, at x 9, 2026-12-02), has it where no pointer goes.
+	 * And in the work area, where there is one: a corner behind a taskbar
+	 * is the taskbar's to press (schenker's at 125%, the window's bottom
+	 * at 1043 of 1080, 2026-12-13). */
+	Mon      m;
+	int      ax = 0, ay = 0;
+	unsigned aw = 0, ah = 0;
 	if (env_monitor(e, &m) && m.w > 0 && m.h > 0) {
-		const int over_x = x + (int)w - (m.x + (int)m.w);
-		const int over_y = y + (int)h - (m.y + (int)m.h);
+		int right = m.x + (int)m.w, bottom = m.y + (int)m.h;
+		if (env_work_area(e, &ax, &ay, &aw, &ah) && aw > 0 && ah > 0) {
+			if (ax + (int)aw < right)
+				right = ax + (int)aw;
+			if (ay + (int)ah < bottom)
+				bottom = ay + (int)ah;
+		}
+		const int over_x = x + (int)w - right;
+		const int over_y = y + (int)h - bottom;
 		if ((over_x > 0 || over_y > 0) &&
 			env_move_window_by(e, over_x > 0 ? -over_x : 0,
 							   over_y > 0 ? -over_y : 0))
