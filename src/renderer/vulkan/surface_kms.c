@@ -439,7 +439,9 @@ static bool hdr_wants_copy(const App *a)
  * which pick_device() then chooses among -- and otherwise no surface at all
  * (RendererState::surfaceless), whose images are the renderer's own. The
  * headless surface first because it is the swapchain every other backend
- * has, the one the rest of this renderer was measured on. */
+ * has, the one the rest of this renderer was measured on; but not for a
+ * software device whose headless swapchain is more images than the two of
+ * the renderer's own, each of which it copies into on the CPU. */
 static FnlResult copy_surface(App *a)
 {
 	/* No display surface has been made for this selection now: a refusal
@@ -470,12 +472,41 @@ static FnlResult copy_surface(App *a)
 			n = 0;
 		bool by_index;
 		const VkPhysicalDevice want = wanted_device(a, devs, n, &by_index);
-		for (uint32_t i = 0; i < n; i++)
-			if ((want == VK_NULL_HANDLE || devs[i] == want) &&
-				vk_find_present_queue(devs[i], VK(a)->vk_surface) >= 0)
-				return FNL_OK;
+		/* The pick ranks a software device last, so it is the one that
+		 * draws only where it was named or nothing else presents here. */
+		bool any = false, soft = true;
+		uint32_t images = 0;
+		for (uint32_t i = 0; i < n; i++) {
+			if ((want != VK_NULL_HANDLE && devs[i] != want) ||
+				vk_find_present_queue(devs[i], VK(a)->vk_surface) < 0)
+				continue;
+			any = true;
+			VkPhysicalDeviceProperties props;
+			vkGetPhysicalDeviceProperties(devs[i], &props);
+			VkSurfaceCapabilitiesKHR caps;
+			if (props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU)
+				soft = false;
+			else if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+						 devs[i], VK(a)->vk_surface, &caps) == VK_SUCCESS &&
+					 caps.minImageCount > images)
+				images = caps.minImageCount;
+		}
+		/* A software device copies into every image on the CPU, and a
+		 * scene copied in catches each one up on what changed: lavapipe's
+		 * headless swapchain is at least four images, the renderer's own
+		 * two (DESIGN *The copy path stays on the headless surface*). */
+		const bool own = any && soft && images > 2;
+		if (any && !own)
+			return FNL_OK;
 		vkDestroySurfaceKHR(VK(a)->instance, VK(a)->vk_surface, NULL);
 		VK(a)->vk_surface = VK_NULL_HANDLE;
+		if (own) {
+			fnl_log(FNL_LOG_INFO, "KMS: the software rasteriser's headless "
+					"swapchain is %u images, each copied into on the CPU; "
+					"it draws into two of its own", images);
+			VK(a)->surfaceless = true;
+			return FNL_OK;
+		}
 	}
 	fnl_log(FNL_LOG_INFO, "KMS: no headless surface for the GPU that will "
 			"draw; it draws into images of its own");

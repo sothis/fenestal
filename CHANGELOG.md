@@ -35,6 +35,12 @@ so a program that calls one is refused by a 1.1 loader.
   nothing that frames count down. A window whose content changes now and
   then presents a third of the frames it did. Direct3D 12 and Metal draw
   them as before.
+- **KMS: a software device's copy path draws into two images of its own.**
+  lavapipe's headless swapchain is at least four images, and the CPU copies
+  into each; where every device that would draw is a software one and its
+  headless swapchain is more than two images, the window takes the two the
+  renderer makes itself, and says so in the log. A hardware device keeps
+  the headless swapchain.
 
 - **`fnl_set_cursor_hidden()`: the pointer hidden over the caller's own
   area.** The shape `fnl_set_cursor()` chose and `fnl_set_cursor_image()`'s

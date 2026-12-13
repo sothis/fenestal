@@ -7187,7 +7187,9 @@ lets the held display go (`let_display_go()`) and decides the way afresh:
 
 * the new device takes the display, where it will and the window is not HDR;
 * else the copy path on a headless surface, where the device presents to
-  one -- Intel's, lavapipe, NVK;
+  one -- Intel's, NVK, and lavapipe but where its headless swapchain is
+  more images than two (below, *The copy path stays on the headless
+  surface*);
 * else the copy path with **no surface at all** (`RendererState::
   surfaceless`): the window is two images of the renderer's own, taken in
   turn where a swapchain's would be acquired, with no semaphores, no
@@ -9667,9 +9669,10 @@ The readback fell from 2.9 ms to 0.37.
 | and the overlay kept outside the scene | 14% |
 | and solid rectangles cleared | 9% |
 | and no frames after a change that retired nothing (*At rest*) | 5.5% |
+| and two images of its own, not the headless four (and the program's silent audio no longer mixed) | 4.6% |
 
 The same timeline of play in each, 30 s after a 6 s warm-up; a second level
-reads 193% before and 7% after. Drawn at 60 frames a second
+reads 193% before and 5.5% after. Drawn at 60 frames a second
 (`--frame-times`), every picture, it was six. In play its picture changes
 twelve times a second, and it presents 16.6 frames a second, where the
 frames drawn after each change made that 39.7.
@@ -12418,6 +12421,15 @@ schenker's and aspire's Intel fell from 210 and 195 fps uncapped to 155,
 their GPU time a frame up by 1.2 ms, and their CPU the same. The headless
 swapchain has two images too, so the count is not it. Not taken: the
 swapchain stays the one every other backend has.
+
+Except for a software device whose headless swapchain is more images than
+two: there the count is it. lavapipe's is at least four (`minImageCount`
+4, Mesa with LLVM 19 on fpbox), each copied into on the CPU, and a scene
+copied in (`FNL_TARGET_TRANSFER`) catches every image up on what changed.
+`copy_surface()` therefore takes the renderer's own two where every device
+that would draw is a CPU and its headless minimum is above two, and says
+so. On fpbox a game whose picture changes twelve times a second fell from
+4.9% of a core to 4.6, and on a second level from 6.1 to 5.5.
 
 **No flip of the copy path tears.** The backend's own flip waits for the
 vblank with vsync or without (`scan_flip()`). Vsync off on a window server is
