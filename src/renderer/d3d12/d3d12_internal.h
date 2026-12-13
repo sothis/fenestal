@@ -152,6 +152,9 @@ void d3d_image_free(App *a, FnlImage *img);
  * dates the ones destroyed inside a recording once its list is submitted.
  * overlay.c. */
 void d3d_images_retire(App *a, bool all);
+/* The seam's retiring: whether d3d_images_retire() still holds anything,
+ * which only a frame's slot wait lets go. */
+bool d3d_images_held(const App *a);
 void d3d_images_tag(App *a, uint64_t value);
 
 /* ---- frame.c ------------------------------------------------------------- */

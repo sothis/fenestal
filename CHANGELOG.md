@@ -29,12 +29,14 @@ so a program that calls one is refused by a 1.1 loader.
   lavapipe, a 320x200 picture filtered to 2048x1152 went from 193% of a
   core at six frames a second to 5.5% showing every picture the program
   makes (DESIGN *The scene as pixels, on a software device*).
-- **A change at rest costs one frame on Vulkan, not three.** The two frames
-  drawn after each change counted down a retired swapchain, and were drawn
+- **A change at rest costs one frame, not three.** The two frames drawn
+  after each change counted down a retired swapchain, and were drawn
   whether one was retired or not; they now stop once the renderer holds
-  nothing that frames count down. A window whose content changes now and
-  then presents a third of the frames it did. Direct3D 12 and Metal draw
-  them as before.
+  nothing that frames count down -- on Vulkan a retired swapchain, a
+  caller's image or an upload, on Direct3D 12 a caller's image or an upload
+  its fence has not passed, and on Metal nothing, its command buffers
+  keeping what they name. A window whose content changes now and then
+  presents a third of the frames it did.
 - **KMS: a software device's copy path draws into two images of its own.**
   lavapipe's headless swapchain is at least four images, and the CPU copies
   into each; where every device that would draw is a software one and its

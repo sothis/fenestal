@@ -597,6 +597,15 @@ static const char *mt_present_mode_name(const App *a)
 			   : "display sync off";
 }
 
+/* The seam's retiring: nothing waits on frames to be let go here -- an
+ * image is released at once, its command buffers keeping it while they
+ * run -- so a change is one frame, not the settle's three. */
+static bool mt_retiring(const App *a)
+{
+	(void)a;
+	return false;
+}
+
 const FnlRendererVtbl fnl_renderer_metal = {
 	.name                  = "Metal",
 	.api                   = FNL_RENDERER_METAL,
@@ -620,6 +629,7 @@ const FnlRendererVtbl fnl_renderer_metal = {
 	.shown_wait            = mt_shown_wait,
 	/* Nothing is retired: the command buffers keep what they name. */
 	.retire_tick           = renderer_noop,
+	.retiring              = mt_retiring,
 	.scale_changed         = mt_text_set_scale,
 	.set_scene_size        = mt_scene_set_size,
 	.draw_frame            = mt_draw_frame,

@@ -1331,6 +1331,11 @@ void d3d_images_retire(App *a, bool all)
 	g->upl_keep = held;
 }
 
+bool d3d_images_held(const App *a)
+{
+	return D3D(a)->img_retire != NULL || D3D(a)->upl_keep != NULL;
+}
+
 /* The frame's list is on the queue, signalling `value`: the images destroyed
  * while it was being recorded are let go once that has passed. */
 void d3d_images_tag(App *a, uint64_t value)

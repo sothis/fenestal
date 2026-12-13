@@ -841,6 +841,9 @@ const FnlRendererVtbl fnl_renderer_d3d12 = {
 	.shown_wait             = d3d_shown_wait,
 	/* Nothing is retired: a resize waits for the queue first (target.c). */
 	.retire_tick          = renderer_noop,
+	/* The caller's images and uploads still held for the fence, which the
+	 * frames' slot waits let go (d3d_images_retire()). */
+	.retiring             = d3d_images_held,
 	.scale_changed        = d3d_text_set_scale,
 	.set_scene_size       = d3d_scene_set_size,
 	.draw_frame           = d3d_draw_frame,

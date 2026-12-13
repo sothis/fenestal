@@ -6086,13 +6086,18 @@ the NVIDIA figures above). `REST_SETTLE`, up to `MAX_FRAMES_IN_FLIGHT` frames
 after each change: a retired swapchain is freed only by submitted frames
 counting it down, and so are a caller's images destroyed and their uploads.
 They stop as soon as the renderer holds none of those
-(`FnlRendererVtbl::retiring`, Vulkan's `vk_retiring()`), so a change that
-retired nothing is one frame, not three; a renderer that does not say
-(Direct3D 12, Metal: neither counts anything down, and neither was measured
-without them) draws all of them. A program whose picture changes twelve
-times a second on fpbox's lavapipe presented 39.7 frames a second with them
-and 16.6 without, every picture shown, at 5.5% of a core where it was 8.8
-(*The scene as pixels, on a software device*). And a queued event, as
+(`FnlRendererVtbl::retiring`), so a change that retired nothing is one
+frame, not three. Vulkan's `vk_retiring()` asks for retired swapchains,
+images and uploads; Direct3D 12's `d3d_images_held()` for the images and
+uploads `d3d_images_retire()` keeps until the fence passes, which the
+frames' slot waits let go -- its swapchain is resized in place after a
+queue wait, so nothing else is held; and Metal holds nothing, an image
+being released at once and its command buffers keeping it while they run.
+A renderer that does not say draws all of them. A program whose picture
+changes twelve times a second on fpbox's lavapipe presented 39.7 frames a
+second with them and 16.6 without, every picture shown, at 5.5% of a core
+where it was 8.8 (*The scene as pixels, on a software device*). And a queued
+event, as
 before, where there is a callback to drain it: a caller that never drains
 records every frame, as it always did.
 
