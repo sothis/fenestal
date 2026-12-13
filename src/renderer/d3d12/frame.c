@@ -617,7 +617,10 @@ static void *shown_main(void *arg)
 		fnl_mutex_lock(&g->shown_lock);
 		shown_note(g, said);
 		g->shown_busy = false;
-		fnl_cond_signal(&g->shown_cond);
+		/* shown_done and not shown_cond: a condition is an auto-reset
+		 * event here, and this thread's own wait, next, would take the
+		 * wake d3d_shown_idle() is waiting for (thread.h). */
+		fnl_cond_signal(&g->shown_done);
 	}
 	fnl_mutex_unlock(&g->shown_lock);
 	return NULL;
@@ -631,6 +634,7 @@ static bool shown_start(App *a)
 	if (!g->shown_ready) {
 		fnl_mutex_init(&g->shown_lock);
 		fnl_cond_init(&g->shown_cond);
+		fnl_cond_init(&g->shown_done);
 		g->shown_busy = g->shown_quit = false;
 		g->shown_out = NULL;
 		g->shown_ready = true;
@@ -718,7 +722,7 @@ void d3d_shown_idle(App *a)
 		return;
 	fnl_mutex_lock(&g->shown_lock);
 	while (g->shown_busy)
-		fnl_cond_wait_for(&g->shown_cond, &g->shown_lock, 1.0);
+		fnl_cond_wait_for(&g->shown_done, &g->shown_lock, 1.0);
 	fnl_mutex_unlock(&g->shown_lock);
 }
 
@@ -734,6 +738,7 @@ void d3d_shown_stop(App *a)
 		fnl_cond_signal(&g->shown_cond);
 		fnl_thread_join(g->shown_thread);
 	}
+	fnl_cond_destroy(&g->shown_done);
 	fnl_cond_destroy(&g->shown_cond);
 	fnl_mutex_destroy(&g->shown_lock);
 	g->shown_ready = g->shown_started = false;

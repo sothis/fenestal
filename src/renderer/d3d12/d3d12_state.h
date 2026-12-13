@@ -238,11 +238,15 @@ struct RendererState {
 	 * goes on drawing. Started at the first frame that acks, its lock
 	 * made then whether or not the thread could be (shown_ready);
 	 * shown_lock guards the count, the output, the two flags after them,
-	 * and no_stats and stats_unseen above. */
+	 * and no_stats and stats_unseen above. Two conditions, one a waiter
+	 * (thread.h): shown_cond is the waiter's, woken for a frame or the
+	 * quit, and shown_done the render thread's, woken when a wait is done
+	 * (d3d_shown_idle()). */
 	bool shown_ready, shown_started;
 	FnlThread shown_thread;
 	FnlMutex shown_lock;
 	FnlCond shown_cond;
+	FnlCond shown_done;
 	UINT shown_want;
 	IDXGIOutput *shown_out;
 	bool shown_busy, shown_quit;

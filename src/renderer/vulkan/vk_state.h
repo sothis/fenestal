@@ -448,11 +448,15 @@ struct RendererState {
 	 * configure to reach the screen and then releases the ack
 	 * (FnlBackendVtbl::ack_release), so the render thread goes on drawing.
 	 * Started at the first such frame; see frame.c. shown_lock guards the
-	 * swapchain, the id and the two flags after it. */
+	 * swapchain, the id and the two flags after it. Two conditions, one a
+	 * waiter (thread.h): shown_cond is the waiter's, woken for a frame or
+	 * the quit, and shown_done the render thread's, woken when a wait is
+	 * done (shown_idle()). */
 	bool                  shown_started;
 	FnlThread             shown_thread;
 	FnlMutex              shown_lock;
 	FnlCond               shown_cond;
+	FnlCond               shown_done;
 	VkSwapchainKHR        shown_swapchain;
 	uint64_t              shown_id;
 	bool                  shown_busy, shown_quit;

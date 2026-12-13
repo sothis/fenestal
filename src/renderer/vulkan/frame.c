@@ -1567,7 +1567,10 @@ static void *shown_main(void *arg)
 
 		fnl_mutex_lock(&VK(a)->shown_lock);
 		VK(a)->shown_busy = false;
-		fnl_cond_signal(&VK(a)->shown_cond);
+		/* shown_done and not shown_cond: on Windows a condition is an
+		 * auto-reset event, and this thread's own wait, next, would take
+		 * the wake shown_idle() is waiting for (thread.h). */
+		fnl_cond_signal(&VK(a)->shown_done);
 	}
 	fnl_mutex_unlock(&VK(a)->shown_lock);
 	return NULL;
@@ -1580,8 +1583,10 @@ static bool shown_hand_over(App *a, uint64_t present_id)
 	if (!VK(a)->shown_started) {
 		fnl_mutex_init(&VK(a)->shown_lock);
 		fnl_cond_init(&VK(a)->shown_cond);
+		fnl_cond_init(&VK(a)->shown_done);
 		VK(a)->shown_busy = VK(a)->shown_quit = false;
 		if (!fnl_thread_start(&VK(a)->shown_thread, shown_main, a)) {
+			fnl_cond_destroy(&VK(a)->shown_done);
 			fnl_cond_destroy(&VK(a)->shown_cond);
 			fnl_mutex_destroy(&VK(a)->shown_lock);
 			return false;
@@ -1609,7 +1614,7 @@ void shown_idle(App *a)
 		return;
 	fnl_mutex_lock(&VK(a)->shown_lock);
 	while (VK(a)->shown_busy)
-		fnl_cond_wait_for(&VK(a)->shown_cond, &VK(a)->shown_lock, 1.0);
+		fnl_cond_wait_for(&VK(a)->shown_done, &VK(a)->shown_lock, 1.0);
 	fnl_mutex_unlock(&VK(a)->shown_lock);
 }
 
@@ -1622,6 +1627,7 @@ void shown_stop(App *a)
 	fnl_mutex_unlock(&VK(a)->shown_lock);
 	fnl_cond_signal(&VK(a)->shown_cond);
 	fnl_thread_join(VK(a)->shown_thread);
+	fnl_cond_destroy(&VK(a)->shown_done);
 	fnl_cond_destroy(&VK(a)->shown_cond);
 	fnl_mutex_destroy(&VK(a)->shown_lock);
 	VK(a)->shown_started = false;

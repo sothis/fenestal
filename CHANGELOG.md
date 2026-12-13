@@ -80,6 +80,13 @@ so a program that calls one is refused by a 1.1 loader.
   to draw from ever coming to rest. They now compare first, as
   `fnl_set_cursor()` and `fnl_set_title()` do; a change, or an edit open in
   the titlebar's frame-rate box that the call drops, still draws.
+- **Windows: a resize or a close no longer waits out a second for the
+  shown waiter.** Vulkan's and Direct3D 12's thread that holds a size's
+  answer until its frame is shown, and the render thread waiting for it to
+  finish, slept on one condition; on Windows a condition wakes one waiter,
+  so the waiter's own next wait could take the wake meant for the render
+  thread, which then slept to its bound. Each side has a condition of its
+  own.
 - **Cocoa: a window launched by Finder takes the keyboard.** A window ordered
   front while the application was not yet active did not become key, so a
   Launch Services launch received no keys until it was clicked; the front
