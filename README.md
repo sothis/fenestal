@@ -1,7 +1,7 @@
 # Fenestal
 
 [![CI](https://github.com/sothis/fenestal/actions/workflows/ci.yml/badge.svg)](https://github.com/sothis/fenestal/actions/workflows/ci.yml)
-[![API version](https://img.shields.io/badge/API-1.1-blue)](include/fenestal/fenestal.h)
+[![API version](https://img.shields.io/badge/API-1.2-blue)](include/fenestal/fenestal.h)
 [![License: MIT + third-party notices](https://img.shields.io/badge/license-MIT%20%2B%20notices-green)](LICENSE)
 [![C standard](https://img.shields.io/badge/C-C11-orange)](CMakeLists.txt)
 [![Repository](https://img.shields.io/badge/github-sothis%2Ffenestal-lightgrey)](https://github.com/sothis/fenestal)
@@ -418,11 +418,11 @@ compiles and links each of them that its renderers allow.
 
 ## Compatibility
 
-Fenestal is 1.1. A program built against 1.x builds and runs against every
+Fenestal is 1.2. A program built against 1.x builds and runs against every
 later 1.y, at the source and at the binary: `fnl_init()` accepts a header whose
 minor is not above the library's, the shared object's symbols are versioned by
-the release that added them (nodes `FENESTAL_1_0` and `FENESTAL_1_1`, in
-`libfenestal.so.1`), and only additions are made.
+the release that added them (nodes `FENESTAL_1_0`, `FENESTAL_1_1` and
+`FENESTAL_1_2`, in `libfenestal.so.1`), and only additions are made.
 The header's *stability* block is the promise, and says what 1.0 is not
 (gamepad and touch, a runtime move, per-pixel TAAU motion) and
 what is experimental (HDR). `CHANGELOG.md` says what each release added. The

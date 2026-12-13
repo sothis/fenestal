@@ -1456,8 +1456,10 @@ a caller somewhere the build compiles.
 
 ### Compatibility
 
-Fenestal is 1.1 (1.0, and `fnl_set_icon()`, `FnlAspect`, `FnlOverscan` and
-`FnlRates` in 1.1), and what the public headers declare is promised:
+Fenestal is 1.2 (1.0; `fnl_set_icon()`, `FnlAspect`, `FnlOverscan` and
+`FnlRates` in 1.1; `fnl_set_cursor_hidden()`, the program's own threads'
+count and `FNL_TARGET_TRANSFER` in 1.2), and what the public headers declare
+is promised:
 a program built against 1.x builds and runs against every later 1.y, at
 the source and at the binary, and a removal or a change waits for a major
 release and a `FNL_DEPRECATED` before it. Two things keep a mismatch loud
