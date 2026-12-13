@@ -1970,11 +1970,14 @@ FnlResult renderer_choose_and_build(App *a, const FnlInitDesc *d)
 	if (rc < 0)
 		return rc;
 	/* The ranked first entry's renderer tried first, where nothing named
-	 * one (app_rank_start()). */
+	 * one (app_rank_start()). Moved down an entry at a time: a memmove
+	 * into &cand[1] is, to gcc with one renderer, a write past the array,
+	 * though `n` is then at most 1 and the loop never runs. */
 	for (size_t i = 1; i < n && !named && a->renderer_first; i++)
 		if (cand[i]->api == a->renderer_first) {
 			const FnlRendererVtbl *g = cand[i];
-			memmove(&cand[1], &cand[0], i * sizeof cand[0]);
+			for (size_t k = i; k > 0; k--)
+				cand[k] = cand[k - 1];
 			cand[0] = g;
 		}
 	const uint32_t scenes = renderer_scenes(d);
