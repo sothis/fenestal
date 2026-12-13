@@ -324,14 +324,19 @@ static void record_image(App *a, VkDescriptorSet set, const ImagePush *push);
 /* Eight bytes at a time, folded and spread: one frame's overlay is some
  * kilobytes, and what the hash guards is a recording's own, not an
  * adversary's. */
+static uint64_t hash_word(uint64_t h, uint64_t w)
+{
+	h = (h ^ w) * 0x100000001b3u;
+	return h ^ (h >> 29);
+}
+
 static uint64_t hash_bytes(uint64_t h, const void *p, size_t n)
 {
 	const unsigned char *b = p;
 	for (; n >= 8; n -= 8, b += 8) {
 		uint64_t w;
 		memcpy(&w, b, 8);
-		h = (h ^ w) * 0x100000001b3u;
-		h ^= h >> 29;
+		h = hash_word(h, w);
 	}
 	for (; n; n--, b++)
 		h = (h ^ *b) * 0x100000001b3u;
@@ -354,9 +359,13 @@ uint64_t vk_overlay_hash(const App *a)
 				   (size_t)a->text_count * sizeof(GlyphInstance));
 	h = hash_bytes(h, VK(a)->ovl_clear,
 				   (size_t)VK(a)->ovl_clear_n * sizeof VK(a)->ovl_clear[0]);
-	const uint64_t tail[] = { VK(a)->ovl_gen, (uint64_t)a->extent.w,
-							  (uint64_t)a->extent.h, VK(a)->ovl_clear_n };
-	return hash_bytes(h, tail, sizeof tail);
+	/* Folded as words, which is what hash_bytes() makes of them: walked as
+	 * bytes, a local array is one the Clang Static Analyzer loses track of
+	 * eight bytes in, and reads as undefined. */
+	h = hash_word(h, VK(a)->ovl_gen);
+	h = hash_word(h, (uint64_t)a->extent.w);
+	h = hash_word(h, (uint64_t)a->extent.h);
+	return hash_word(h, (uint64_t)VK(a)->ovl_clear_n);
 }
 
 static VkRect2D rect_meet(VkRect2D p, VkRect2D q)
