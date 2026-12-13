@@ -28,9 +28,12 @@
 #   - a new struct or constant is allowed, a removed or renamed line is not;
 #   - every exported name is still exported.
 
-# IN_LIST below is the script's own cmake -P run, whose policies come from
-# nothing else: a CMake before 4 defaults CMP0057 to OLD.
+# The script is its own cmake -P run, whose policies come from nothing
+# else, and a CMake before 4 defaults these two to OLD: CMP0057 makes
+# IN_LIST below an operator, and CMP0054 keeps a quoted string such as
+# "ABI" a string where OLD reads it as the variable of that name.
 cmake_policy(SET CMP0057 NEW)
+cmake_policy(SET CMP0054 NEW)
 
 set(_major "${MAJOR}")
 if("${_major}" STREQUAL "")
