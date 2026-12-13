@@ -364,9 +364,10 @@ static void content_on_image(App *a, const FnlDrawState *ds, int *x, int *y,
  * holds what the copies of the image's last recording left there, but
  * where its overlay drew after them, and the rectangle is the same: the
  * caller is told (fnl_vulkan_scene_image(), fnl_vulkan_scene_lost()) and
- * may copy only what changed and what was lost. Otherwise they are not, every pixel being
- * written by the copy or cleared by the pass. The answer given, which
- * decides what the overlay may do to the recording (record_command_buffer()). */
+ * may copy only what changed and what was lost. Otherwise they are not:
+ * every pixel is written by the copy or cleared by the pass. Returns
+ * whether they were kept, which decides what the overlay may leave out of
+ * the recording (record_command_buffer()). */
 static bool record_scene_transfer(App *a, VkCommandBuffer cb,
 								  const FnlDrawState *ds, uint32_t img,
 								  bool kept)
@@ -467,10 +468,9 @@ static bool ink_restored(const VkRect2D *ink, uint32_t n, const VkRect2D *lost,
 /* What the clearing pass's clear would have left outside the scene, inside
  * the loading pass: opaque black over the window less the content
  * rectangle -- the titlebar's band and any edge the content does not reach
- * -- as the strips around it. The grab ring's transparent clear comes after
- * and over it, as it does over the clear. */
-static void clear_around_scene(App *a, VkCommandBuffer cb,
-							   const FnlDrawState *ds)
+ * -- as the strips around it, the number of them in `out`. The grab ring's
+ * transparent clear comes after and over it, as it does over the clear. */
+static uint32_t around_scene(App *a, const FnlDrawState *ds, VkRect2D out[4])
 {
 	int x0, y0, cw, ch;
 	content_on_image(a, ds, &x0, &y0, &cw, &ch);
@@ -482,16 +482,24 @@ static void clear_around_scene(App *a, VkCommandBuffer cb,
 		{ { 0, y0 }, { (uint32_t)x0, (uint32_t)(y1 - y0) } },     /* left   */
 		{ { x1, y0 }, { (uint32_t)(fw - x1), (uint32_t)(y1 - y0) } }, /* right */
 	};
-	VkClearRect cr[4];
 	uint32_t k = 0;
 	for (int i = 0; i < 4; i++)
-		if (strip[i].extent.width && strip[i].extent.height) {
-			const VkClearRect r = { .rect = strip[i], .baseArrayLayer = 0,
-									.layerCount = 1 };
-			cr[k++] = r;
-		}
+		if (strip[i].extent.width && strip[i].extent.height)
+			out[k++] = strip[i];
+	return k;
+}
+
+static void clear_around_scene(App *a, VkCommandBuffer cb,
+							   const FnlDrawState *ds)
+{
+	VkRect2D strip[4];
+	const uint32_t k = around_scene(a, ds, strip);
 	if (!k)
 		return;
+	VkClearRect cr[4];
+	for (uint32_t i = 0; i < k; i++)
+		cr[i] = (VkClearRect){ .rect = strip[i], .baseArrayLayer = 0,
+							   .layerCount = 1 };
 	const VkClearAttachment att = {
 		.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
 		.colorAttachment = 0,
@@ -755,6 +763,10 @@ static void frame_damage(App *a, bool transfer, bool last_ok, uint32_t img)
 					  was.offset.x == r.offset.x && was.offset.y == r.offset.y &&
 					  was.extent.width == r.extent.width &&
 					  was.extent.height == r.extent.height;
+	/* The same overlay draws the same pixels where the scene under it is
+	 * the same, and where it is not the scene's damage says so. */
+	const bool same_ink = VK(a)->ovl_this_ok && VK(a)->dmg_ovl_ok &&
+						  VK(a)->dmg_ovl == VK(a)->ovl_this;
 	if (!told) {
 		for (int s = 0; s < SCAN_SLOTS; s++)
 			VK(a)->scan_clean[s] = false;
@@ -764,9 +776,11 @@ static void frame_damage(App *a, bool transfer, bool last_ok, uint32_t img)
 		else
 			for (uint32_t i = 0; i < VK(a)->scene_dmg_n; i++)
 				dmg_add(a, VK(a)->scene_dmg[i]);
-		for (uint32_t i = 0; i < VK(a)->dmg_ink_n; i++)
+		for (uint32_t i = 0; !same_ink && i < VK(a)->dmg_ink_n; i++)
 			dmg_add(a, VK(a)->dmg_ink[i]);
 	}
+	VK(a)->dmg_ovl_ok = VK(a)->ovl_this_ok;
+	VK(a)->dmg_ovl    = VK(a)->ovl_this;
 	VK(a)->dmg_ok     = transfer;
 	VK(a)->dmg_rect   = r;
 	VK(a)->dmg_extent = a->extent;
@@ -776,7 +790,7 @@ static void frame_damage(App *a, bool transfer, bool last_ok, uint32_t img)
 		const VkRect2D b = { { k[0], k[1] },
 							 { (uint32_t)(k[2] - k[0]), (uint32_t)(k[3] - k[1]) } };
 		VK(a)->dmg_ink[VK(a)->dmg_ink_n++] = b;
-		if (told)
+		if (told && !same_ink)
 			dmg_add(a, b);
 	}
 }
@@ -870,8 +884,23 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 		.pClearValues = clears,
 	};
 	vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
-	if (transfer)
+	/* Under the transfer target the overlay is logged, and recorded with
+	 * the clears around the scene once it is whole (vk_overlay_replay()):
+	 * where the image holds it already outside the scene, neither is
+	 * recorded there again. Not with a grab ring, whose clear has to come
+	 * after those. */
+	const bool logged = transfer && a->draw_margin <= 0;
+	VK(a)->ovl_this_ok      = false;
+	VK(a)->ovl_pend_ok[img] = false;
+	if (logged) {
+		VK(a)->ovl_clear_n = around_scene(a, ds, VK(a)->ovl_clear);
+		int x0, y0, cw, ch;
+		content_on_image(a, ds, &x0, &y0, &cw, &ch);
+		VK(a)->ovl_clip = (VkRect2D){ { x0, y0 },
+									  { (uint32_t)cw, (uint32_t)ch } };
+	} else if (transfer) {
 		clear_around_scene(a, cb, ds);
+	}
 
 	/* The transparent grab ring, as the four strips the window rectangle
 	 * leaves over -- derived from that rectangle's own clipped edges, so ring
@@ -926,7 +955,23 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	 * type, and cleared so a stray call outside the pass draws nothing. */
 	VK(a)->overlay_pushed = false;  /* a new recording: nothing is pushed yet */
 	VK(a)->overlay_cb = cb;
+	VK(a)->ovl_log_on   = logged;
+	VK(a)->ovl_noretain = false;
+	VK(a)->ovl_ops_n    = 0;
 	FnlResult orc = draw_overlay(a, ds, img);
+	if (logged) {
+		/* Kept where the image holds this slot's last recording and that
+		 * recording's overlay is this one. */
+		const bool ok = !VK(a)->ovl_noretain && orc == FNL_OK;
+		const uint64_t h = ok ? vk_overlay_hash(a) : 0;
+		vk_overlay_replay(a, ok && kept && VK(a)->ovl_hash_ok[img] &&
+								 VK(a)->ovl_hash[img] == h);
+		VK(a)->ovl_this         = h;
+		VK(a)->ovl_this_ok      = ok;
+		VK(a)->ovl_pend[img]    = h;
+		VK(a)->ovl_pend_ok[img] = ok && VK(a)->present_copy;
+	}
+	VK(a)->ovl_log_on = false;
 	VK(a)->overlay_cb = VK_NULL_HANDLE;
 	a->record_transfer = false;
 	if (orc < 0)
@@ -2074,6 +2119,8 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	}
 	/* Submitted, so what its copies leave is what the image will hold. */
 	VK(a)->xfer_kept[img] = VK(a)->xfer_pend[img];
+	VK(a)->ovl_hash[img]    = VK(a)->ovl_pend[img];
+	VK(a)->ovl_hash_ok[img] = VK(a)->ovl_pend_ok[img];
 	VK(a)->xfer_lost_n[img] = VK(a)->xfer_pend_lost_n[img];
 	memcpy(VK(a)->xfer_lost[img], VK(a)->xfer_pend_lost[img],
 		   sizeof VK(a)->xfer_lost[img]);

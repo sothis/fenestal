@@ -23,10 +23,12 @@ so a program that calls one is refused by a 1.1 loader.
   drew over since (`fnl_vulkan_scene_lost()`). Told what changed
   (`fnl_vulkan_scene_damage()`), KMS's copy path copies only that into the
   buffer it flips. Anywhere else the program is asked for the targets it
-  was asked for before. On a two-core 1.1 GHz Celeron with lavapipe, a
-  320x200 picture filtered to 2048x1152 went from 193% of a core at six
-  frames a second to 25% at 59 (DESIGN *The scene as pixels, on a software
-  device*).
+  was asked for before. Under it the window's own overlay is recorded
+  again only inside the scene's rectangle where it did not change, and its
+  solid rectangles are clears. On a two-core 1.1 GHz Celeron with
+  lavapipe, a 320x200 picture filtered to 2048x1152 went from 193% of a
+  core at six frames a second to 9% showing every picture the program
+  makes (DESIGN *The scene as pixels, on a software device*).
 
 - **`fnl_set_cursor_hidden()`: the pointer hidden over the caller's own
   area.** The shape `fnl_set_cursor()` chose and `fnl_set_cursor_image()`'s

@@ -147,6 +147,7 @@ static void image_frames_reset(App *a)
 								MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT];
 		VK(a)->img_cmd_gen[i]      = 0;
 		VK(a)->xfer_kept[i] = VK(a)->xfer_pend[i] = false;
+		VK(a)->ovl_hash_ok[i] = VK(a)->ovl_pend_ok[i] = false;
 		/* A pair the retired swapchain left unread would be read against the
 		 * seed fence, which is signalled, and folded in under the old run's
 		 * index. destroy_device_objects() clears it for the same reason. */
@@ -1242,6 +1243,8 @@ void vk_handover_begin(App *a)
 	memset(VK(a)->img_cmd_gen, 0, sizeof VK(a)->img_cmd_gen);
 	memset(VK(a)->xfer_kept, 0, sizeof VK(a)->xfer_kept);
 	memset(VK(a)->xfer_pend, 0, sizeof VK(a)->xfer_pend);
+	memset(VK(a)->ovl_hash_ok, 0, sizeof VK(a)->ovl_hash_ok);
+	memset(VK(a)->ovl_pend_ok, 0, sizeof VK(a)->ovl_pend_ok);
 	VK(a)->handover_surface = VK(a)->vk_surface;
 	VK(a)->vk_surface       = VK_NULL_HANDLE;
 	VK(a)->handover_live    = true;
@@ -1309,6 +1312,8 @@ void destroy_swapchain(App *a)
 	memset(VK(a)->img_cmd_gen, 0, sizeof VK(a)->img_cmd_gen);
 	memset(VK(a)->xfer_kept, 0, sizeof VK(a)->xfer_kept);
 	memset(VK(a)->xfer_pend, 0, sizeof VK(a)->xfer_pend);
+	memset(VK(a)->ovl_hash_ok, 0, sizeof VK(a)->ovl_hash_ok);
+	memset(VK(a)->ovl_pend_ok, 0, sizeof VK(a)->ovl_pend_ok);
 }
 
 void free_all_retired(App *a)

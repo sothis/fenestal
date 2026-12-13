@@ -23,6 +23,9 @@
 
 #include "core/app.h"
 
+#include <math.h>
+#include <string.h>
+
 #include "renderer/vulkan/vk_internal.h"
 
 #include "shape.vert.h"
@@ -197,16 +200,13 @@ void destroy_overlay_pipelines(App *a)
 
 /* ---- recording ---------------------------------------------------------- */
 
-/* Draw the instances appended since this kind was last flushed. Instance-rate
- * attributes are fetched from firstInstance, so a second flush reads on from
- * where the first stopped -- nothing is copied. */
-static void flush(App *a, VkPipeline pipe, VkDeviceSize offset,
-				  const uint32_t *count, uint32_t *drawn)
+/* Draw instances first .. first + count of a kind. Instance-rate attributes
+ * are fetched from firstInstance, so a second flush reads on from where the
+ * first stopped -- nothing is copied. */
+static void record_instances(App *a, VkPipeline pipe, VkDeviceSize offset,
+							 uint32_t first, uint32_t count)
 {
 	VkCommandBuffer cb = VK(a)->overlay_cb;
-	if (*count == *drawn || cb == VK_NULL_HANDLE || pipe == VK_NULL_HANDLE)
-		return;
-
 	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
 	vkCmdBindVertexBuffers(cb, 0, 1, &VK(a)->ovl_vb[a->ovl_img], &offset);
 
@@ -220,13 +220,46 @@ static void flush(App *a, VkPipeline pipe, VkDeviceSize offset,
 		VK(a)->overlay_pushed = true;
 	}
 
-	vkCmdDraw(cb, 4, *count - *drawn, 0, *drawn);
+	vkCmdDraw(cb, 4, count, 0, first);
+}
+
+/* The next command of the log, or NULL where it is full: what was logged
+ * is then recorded, whole, and the rest is recorded as it comes. */
+OvlOp *vk_overlay_log(App *a, uint32_t kind)
+{
+	if (VK(a)->ovl_ops_n == OVL_OPS_MAX) {
+		VK(a)->ovl_noretain = true;
+		vk_overlay_replay(a, false);
+		return NULL;
+	}
+	OvlOp *o = &VK(a)->ovl_ops[VK(a)->ovl_ops_n++];
+	/* Whole, padding too: the log is hashed as bytes. */
+	memset(o, 0, sizeof *o);
+	o->kind = kind;
+	return o;
+}
+
+/* Draw the instances appended since this kind was last flushed. */
+static void flush(App *a, uint32_t kind, VkPipeline pipe, VkDeviceSize offset,
+				  const uint32_t *count, uint32_t *drawn)
+{
+	if (*count == *drawn || VK(a)->overlay_cb == VK_NULL_HANDLE ||
+		pipe == VK_NULL_HANDLE)
+		return;
+	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, kind) : NULL;
+	if (o) {
+		o->first = *drawn;
+		o->count = *count - *drawn;
+	} else {
+		record_instances(a, pipe, offset, *drawn, *count - *drawn);
+	}
 	*drawn = *count;
 }
 
 void vk_overlay_flush_rects(App *a)
 {
-	flush(a, VK(a)->rect_pipeline, 0, &a->rect_count, &a->rect_drawn);
+	flush(a, OVL_OP_RECTS, VK(a)->rect_pipeline, 0, &a->rect_count,
+		  &a->rect_drawn);
 }
 
 /* NULL restores the whole framebuffer, which is what everything but a reticle
@@ -243,13 +276,302 @@ void vk_overlay_scissor(App *a, const FnlRect *r)
 		sc.extent.width  = (uint32_t)r->w;
 		sc.extent.height = (uint32_t)r->h;
 	}
-	vkCmdSetScissor(VK(a)->overlay_cb, 0, 1, &sc);
+	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, OVL_OP_SCISSOR) : NULL;
+	if (o)
+		o->rect = sc;
+	else
+		vkCmdSetScissor(VK(a)->overlay_cb, 0, 1, &sc);
 }
 
 void vk_overlay_flush_shapes(App *a)
 {
-	flush(a, VK(a)->shape_pipeline, OVERLAY_SHAPE_OFF, &a->shape_count,
-		  &a->shape_drawn);
+	flush(a, OVL_OP_SHAPES, VK(a)->shape_pipeline, OVERLAY_SHAPE_OFF,
+		  &a->shape_count, &a->shape_drawn);
+}
+
+static void record_image(App *a, VkDescriptorSet set, const ImagePush *push);
+
+/* ---- the log ------------------------------------------------------------
+ *
+ * Under FNL_TARGET_TRANSFER the overlay is logged and recorded once it is
+ * whole (vk_overlay_replay(), from frame.c): only then is it known whether
+ * it is the one the image already holds, outside the scene's rectangle,
+ * from its last recording -- the titlebar, which on a software device
+ * costs more than the rest of the window's pass together (DESIGN *The
+ * scene as pixels, on a software device*). */
+
+/* Eight bytes at a time, folded and spread: one frame's overlay is some
+ * kilobytes, and what the hash guards is a recording's own, not an
+ * adversary's. */
+static uint64_t hash_bytes(uint64_t h, const void *p, size_t n)
+{
+	const unsigned char *b = p;
+	for (; n >= 8; n -= 8, b += 8) {
+		uint64_t w;
+		memcpy(&w, b, 8);
+		h = (h ^ w) * 0x100000001b3u;
+		h ^= h >> 29;
+	}
+	for (; n; n--, b++)
+		h = (h ^ *b) * 0x100000001b3u;
+	return h;
+}
+
+/* Everything the overlay's pixels depend on: its commands, the instances
+ * they draw, the uploads behind the handles they name, the clears under
+ * it and the framebuffer's size. */
+uint64_t vk_overlay_hash(const App *a)
+{
+	uint64_t h = 0xcbf29ce484222325u;
+	h = hash_bytes(h, VK(a)->ovl_ops,
+				   (size_t)VK(a)->ovl_ops_n * sizeof VK(a)->ovl_ops[0]);
+	h = hash_bytes(h, a->ovl_map[a->ovl_img],
+				   (size_t)a->rect_count * sizeof(RectInstance));
+	h = hash_bytes(h, a->ovl_map[a->ovl_img] + OVERLAY_SHAPE_OFF,
+				   (size_t)a->shape_count * sizeof(ShapeInstance));
+	h = hash_bytes(h, a->text_map[a->text_img],
+				   (size_t)a->text_count * sizeof(GlyphInstance));
+	h = hash_bytes(h, VK(a)->ovl_clear,
+				   (size_t)VK(a)->ovl_clear_n * sizeof VK(a)->ovl_clear[0]);
+	const uint64_t tail[] = { VK(a)->ovl_gen, (uint64_t)a->extent.w,
+							  (uint64_t)a->extent.h, VK(a)->ovl_clear_n };
+	return hash_bytes(h, tail, sizeof tail);
+}
+
+static VkRect2D rect_meet(VkRect2D p, VkRect2D q)
+{
+	const int32_t x0 = p.offset.x > q.offset.x ? p.offset.x : q.offset.x;
+	const int32_t y0 = p.offset.y > q.offset.y ? p.offset.y : q.offset.y;
+	const int32_t px1 = p.offset.x + (int32_t)p.extent.width;
+	const int32_t py1 = p.offset.y + (int32_t)p.extent.height;
+	const int32_t qx1 = q.offset.x + (int32_t)q.extent.width;
+	const int32_t qy1 = q.offset.y + (int32_t)q.extent.height;
+	const int32_t x1 = px1 < qx1 ? px1 : qx1, y1 = py1 < qy1 ? py1 : qy1;
+	VkRect2D r = { { x0, y0 }, { 0, 0 } };
+	if (x1 > x0 && y1 > y0) {
+		r.extent.width  = (uint32_t)(x1 - x0);
+		r.extent.height = (uint32_t)(y1 - y0);
+	}
+	return r;
+}
+
+/* Whether instance `i` of a kind can draw inside `c`: the quad its vertex
+ * shader makes, a stroke's grown as shape.vert grows it. */
+static bool inst_meets(const App *a, uint32_t kind, uint32_t i, VkRect2D c)
+{
+	float x0, y0, x1, y1;
+	if (kind == OVL_OP_SHAPES) {
+		const ShapeInstance *k =
+			(const ShapeInstance *)(const void *)(a->ovl_map[a->ovl_img] +
+												  OVERLAY_SHAPE_OFF) + i;
+		const float pad = k->shape_kind == (float)SHAPE_GRADIENT
+							  ? 0.0f : k->half_w + k->feather + 1.0f;
+		x0 = fminf(fminf(k->p0[0], k->p1[0]), k->p2[0]) - pad;
+		y0 = fminf(fminf(k->p0[1], k->p1[1]), k->p2[1]) - pad;
+		x1 = fmaxf(fmaxf(k->p0[0], k->p1[0]), k->p2[0]) + pad;
+		y1 = fmaxf(fmaxf(k->p0[1], k->p1[1]), k->p2[1]) + pad;
+	} else {
+		const float *r =
+			kind == OVL_OP_RECTS
+				? ((const RectInstance *)(const void *)a->ovl_map[a->ovl_img] +
+				   i)->rect
+				: a->text_map[a->text_img][i].rect;
+		x0 = r[0];
+		y0 = r[1];
+		x1 = r[0] + r[2];
+		y1 = r[1] + r[3];
+	}
+	return x1 > (float)c.offset.x &&
+		   x0 < (float)(c.offset.x + (int32_t)c.extent.width) &&
+		   y1 > (float)c.offset.y &&
+		   y0 < (float)(c.offset.y + (int32_t)c.extent.height);
+}
+
+static void record_run(App *a, const OvlOp *o, uint32_t first, uint32_t count)
+{
+	if (o->kind == OVL_OP_RECTS)
+		record_instances(a, VK(a)->rect_pipeline, 0, first, count);
+	else if (o->kind == OVL_OP_SHAPES)
+		record_instances(a, VK(a)->shape_pipeline, OVERLAY_SHAPE_OFF, first,
+						 count);
+	else {
+		TextPush push;
+		memcpy(&push, o->push, sizeof push);
+		vk_text_record(a, &push, first, count);
+	}
+}
+
+/* An instanced command, where the overlay is kept: only the runs of its
+ * instances that reach into `c`, the rest drawing where nothing changed. */
+static void record_meeting(App *a, const OvlOp *o, VkRect2D c)
+{
+	uint32_t run = 0, n = 0;
+	for (uint32_t i = o->first; i < o->first + o->count; i++) {
+		if (inst_meets(a, o->kind, i, c)) {
+			if (!n++)
+				run = i;
+			continue;
+		}
+		if (n)
+			record_run(a, o, run, n);
+		n = 0;
+	}
+	if (n)
+		record_run(a, o, run, n);
+}
+
+/* Solid rectangles as vkCmdClearAttachments where they are whole pixels:
+ * the rectangle pipeline writes without blending (overlay_pipelines()), so
+ * a clear of the same colour leaves the same pixels, and on lavapipe a
+ * clear is a fill where a draw is a pass of the rasteriser over every tile
+ * it touches -- the window's three 1-pixel edges cost 0.8 ms a frame drawn
+ * and 0.1 cleared (DESIGN *The scene as pixels, on a software device*).
+ * One clear call a run of one colour; the rest drawn, in their order, so
+ * that where two overlap the later still wins. */
+#define CLEAR_BATCH 8
+
+typedef struct {
+	float color[4];
+	VkClearRect rect[CLEAR_BATCH];
+	uint32_t n;
+} ClearBatch;
+
+static void clear_flush(App *a, ClearBatch *b)
+{
+	if (!b->n)
+		return;
+	VkClearAttachment att = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+							  .colorAttachment = 0 };
+	memcpy(att.clearValue.color.float32, b->color, sizeof b->color);
+	vkCmdClearAttachments(VK(a)->overlay_cb, 1, &att, b->n, b->rect);
+	b->n = 0;
+}
+
+/* Whether rectangle `r` covers whole pixels alone, as its pixel box `out`
+ * -- a draw's edges then fall between pixel centres, and its coverage is
+ * the box whatever the rasteriser's rounding. */
+static bool rect_whole(const float r[4], VkRect2D *out)
+{
+	if (!(r[2] > 0.0f && r[3] > 0.0f && r[0] > -65536.0f &&
+		  r[1] > -65536.0f && r[2] < 65536.0f && r[3] < 65536.0f))
+		return false;
+	const int32_t x = (int32_t)r[0], y = (int32_t)r[1];
+	const uint32_t w = (uint32_t)r[2], h = (uint32_t)r[3];
+	if ((float)x != r[0] || (float)y != r[1] || (float)w != r[2] ||
+		(float)h != r[3])
+		return false;
+	*out = (VkRect2D){ { x, y }, { w, h } };
+	return true;
+}
+
+static void record_rects(App *a, const OvlOp *o, VkRect2D c)
+{
+	const RectInstance *ri =
+		(const RectInstance *)(const void *)a->ovl_map[a->ovl_img];
+	ClearBatch b = { .n = 0 };
+	uint32_t run = 0, n = 0;
+	for (uint32_t i = o->first; i < o->first + o->count; i++) {
+		VkRect2D px;
+		if (rect_whole(ri[i].rect, &px)) {
+			if (n)
+				record_run(a, o, run, n);
+			n = 0;
+			const VkRect2D q = rect_meet(px, c);
+			if (!q.extent.width)
+				continue;
+			if (b.n && (b.n == CLEAR_BATCH ||
+						memcmp(b.color, ri[i].color, sizeof b.color)))
+				clear_flush(a, &b);
+			memcpy(b.color, ri[i].color, sizeof b.color);
+			b.rect[b.n++] = (VkClearRect){ .rect = q, .baseArrayLayer = 0,
+										   .layerCount = 1 };
+			continue;
+		}
+		if (!inst_meets(a, o->kind, i, c)) {
+			if (n)
+				record_run(a, o, run, n);
+			n = 0;
+			continue;
+		}
+		clear_flush(a, &b);
+		if (!n++)
+			run = i;
+	}
+	clear_flush(a, &b);
+	if (n)
+		record_run(a, o, run, n);
+}
+
+/* What was logged, recorded: under `retain`, the clears outside the scene's
+ * rectangle left out and every draw cut to that rectangle, ovl_clip, the
+ * image holding the rest from its last recording; otherwise all of it, the
+ * clears first, as it would have been recorded as it came. Called once
+ * the overlay is whole, and from vk_overlay_log() where the log is full,
+ * which records what it has and leaves the rest to be recorded as it
+ * comes. */
+void vk_overlay_replay(App *a, bool retain)
+{
+	VkCommandBuffer cb = VK(a)->overlay_cb;
+	if (!VK(a)->ovl_log_on || cb == VK_NULL_HANDLE)
+		return;
+	VK(a)->ovl_log_on = false;
+	const VkRect2D full = { { 0, 0 },
+							{ (uint32_t)a->extent.w, (uint32_t)a->extent.h } };
+	VkRect2D cur = full;
+	if (retain) {
+		cur = VK(a)->ovl_clip;
+		vkCmdSetScissor(cb, 0, 1, &cur);
+	} else if (VK(a)->ovl_clear_n) {
+		VkClearRect cr[4];
+		for (uint32_t i = 0; i < VK(a)->ovl_clear_n; i++)
+			cr[i] = (VkClearRect){ .rect = VK(a)->ovl_clear[i],
+								   .baseArrayLayer = 0, .layerCount = 1 };
+		const VkClearAttachment att = {
+			.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+			.colorAttachment = 0,
+			.clearValue.color.float32 = { 0.0f, 0.0f, 0.0f, 1.0f },
+		};
+		vkCmdClearAttachments(cb, 1, &att, VK(a)->ovl_clear_n, cr);
+	}
+	for (uint32_t i = 0; i < VK(a)->ovl_ops_n; i++) {
+		const OvlOp *o = &VK(a)->ovl_ops[i];
+		switch (o->kind) {
+		case OVL_OP_SCISSOR:
+			cur = retain ? rect_meet(o->rect, VK(a)->ovl_clip) : o->rect;
+			vkCmdSetScissor(cb, 0, 1, &cur);
+			break;
+		case OVL_OP_RECTS:
+			if (cur.extent.width && cur.extent.height)
+				record_rects(a, o, cur);
+			break;
+		case OVL_OP_SHAPES:
+		case OVL_OP_TEXT:
+			if (!retain)
+				record_run(a, o, o->first, o->count);
+			else if (cur.extent.width && cur.extent.height)
+				record_meeting(a, o, cur);
+			break;
+		case OVL_OP_IMAGE: {
+			ImagePush push;
+			memcpy(&push, o->push, sizeof push);
+			const VkRect2D at = {
+				{ (int32_t)floorf(push.rect[0]),
+				  (int32_t)floorf(push.rect[1]) },
+				{ (uint32_t)ceilf(push.rect[2]) + 1u,
+				  (uint32_t)ceilf(push.rect[3]) + 1u }
+			};
+			if (!retain || rect_meet(at, cur).extent.width)
+				record_image(a, o->set, &push);
+			break;
+		}
+		case OVL_OP_COVER:
+			vk_cover_record(a, o->push[0]);
+			break;
+		default:
+			break;
+		}
+	}
+	VK(a)->ovl_ops_n = 0;
 }
 
 /* ---- images ---------------------------------------------------------------
@@ -353,6 +675,7 @@ static FnlResult image_memory_type(App *a, uint32_t bits, uint32_t *out)
 static bool image_upload(App *a, FnlImage *img, VkImageObj **out)
 {
 	*out          = NULL;
+	VK(a)->ovl_gen++; /* a new image behind a handle an overlay may name */
 	VkImageObj *o = calloc(1, sizeof *o);
 	if (!o)
 		return false;
@@ -536,18 +859,30 @@ void vk_overlay_image(App *a, FnlImage *img, int x, int y, int w, int h)
 	/* What was appended before it is behind it: the core flushed the
 	 * rectangles and strokes before this call, so the image lands between
 	 * them in the command buffer as it did in call order. */
-	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
-					  VK(a)->image_pipeline);
-	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
-							VK(a)->image_layout, 0, 1,
-							&((VkImageObj *)img->gpu)->set, 0, NULL);
 	const ImagePush push = {
 		.rect   = { (float)x, (float)y, (float)w, (float)h },
 		.screen = { (float)a->extent.w, (float)a->extent.h },
 		.scale  = a->draw_color.sdr_scale,
 	};
+	const VkDescriptorSet set = ((VkImageObj *)img->gpu)->set;
+	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, OVL_OP_IMAGE) : NULL;
+	if (o) {
+		o->set = set;
+		memcpy(o->push, &push, sizeof push);
+		return;
+	}
+	record_image(a, set, &push);
+}
+
+static void record_image(App *a, VkDescriptorSet set, const ImagePush *push)
+{
+	VkCommandBuffer cb = VK(a)->overlay_cb;
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+					  VK(a)->image_pipeline);
+	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+							VK(a)->image_layout, 0, 1, &set, 0, NULL);
 	vkCmdPushConstants(cb, VK(a)->image_layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
-					   sizeof push, &push);
+					   sizeof *push, push);
 	vkCmdDraw(cb, 6, 1, 0, 0);
 	/* image_layout's range is not overlay_layout's, so what flush() pushed is
 	 * undefined from here: the next rect or stroke would read this image's

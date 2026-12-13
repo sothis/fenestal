@@ -139,6 +139,30 @@ _Static_assert(GPU_NAME_MAX >= VK_MAX_PHYSICAL_DEVICE_NAME_SIZE,
  * reaper that has stopped; past this many they are destroyed in line. */
 #define REAP_MAX 8
 
+/* The most overlay commands a recording logs under FNL_TARGET_TRANSFER
+ * (RendererState::ovl_ops); a recording with more records the rest as they
+ * come, and keeps none of its overlay. */
+#define OVL_OPS_MAX 256
+
+/* One command of the overlay's, logged (overlay.c's ovl_*), so that the
+ * recording knows the whole overlay before it records any of it. */
+typedef enum {
+	OVL_OP_SCISSOR, /* `rect`; a zero extent is the whole framebuffer     */
+	OVL_OP_RECTS,   /* instances first .. first + count of the rectangles */
+	OVL_OP_SHAPES,  /* of the strokes                                     */
+	OVL_OP_TEXT,    /* of the glyphs, with `push` as TextPush             */
+	OVL_OP_IMAGE,   /* `set`, with `push` as ImagePush                    */
+	OVL_OP_COVER    /* the veil's snapshot at weight push[0]              */
+} OvlOpKind;
+
+typedef struct {
+	uint32_t        kind;
+	uint32_t        first, count;
+	VkRect2D        rect;
+	VkDescriptorSet set;
+	float           push[8];
+} OvlOp;
+
 /* An image the renderer allocates for itself. All three are null together
  * when there is none. */
 typedef struct {
@@ -655,6 +679,11 @@ struct RendererState {
 	Extent                dmg_extent;
 	VkRect2D              dmg_ink[INK_BOXES];
 	uint32_t              dmg_ink_n;
+	/* And its overlay's hash (ovl_this), where it had one: an overlay
+	 * the next recording hashes the same draws the same pixels where the
+	 * scene under it is the same, so its ink is no change. */
+	bool                  dmg_ovl_ok;
+	uint64_t              dmg_ovl;
 	/* fnl_vulkan_scene_damage()'s rectangles for the recording being made,
 	 * merged where there are more than it keeps; `scene_dmg_set` once it
 	 * was called. */
@@ -830,6 +859,35 @@ struct RendererState {
 	 * a new recording, and a bind of a pipeline whose layout is not
 	 * compatible for push constants, which leaves the values undefined. */
 	bool                  overlay_pushed;
+	/* The overlay logged rather than recorded (ovl_log_on), under
+	 * FNL_TARGET_TRANSFER: ovl_ops, and the strips clear_around_scene()
+	 * clears, recorded with them by vk_overlay_replay() once the overlay is
+	 * whole. Where an image kept what its last recording left
+	 * (xfer_kept) and that recording's overlay hashed the same
+	 * (ovl_hash), everything outside the scene's rectangle, ovl_clip, is
+	 * still what this one would draw there, and only what reaches into
+	 * the rectangle is drawn again. ovl_noretain: this overlay cannot be
+	 * kept -- it logged too much, or draws the veil, whose snapshot the
+	 * hash does not cover. */
+	bool                  ovl_log_on;
+	bool                  ovl_noretain;
+	uint32_t              ovl_ops_n;
+	OvlOp                 ovl_ops[OVL_OPS_MAX];
+	VkRect2D              ovl_clear[4];
+	uint32_t              ovl_clear_n;
+	VkRect2D              ovl_clip;
+	/* Bumped by every upload the overlay draws from -- the glyph atlas, a
+	 * caller's image -- so that a hash covers what its handles name. */
+	uint64_t              ovl_gen;
+	/* The recording just made: its overlay's hash, ovl_this_ok where it
+	 * has one; per image, the hash of the overlay it holds, and what that
+	 * becomes once the recording is submitted. */
+	uint64_t              ovl_this;
+	bool                  ovl_this_ok;
+	uint64_t              ovl_hash[OVERLAY_MAX_IMAGES];
+	bool                  ovl_hash_ok[OVERLAY_MAX_IMAGES];
+	uint64_t              ovl_pend[OVERLAY_MAX_IMAGES];
+	bool                  ovl_pend_ok[OVERLAY_MAX_IMAGES];
 
 	/* ---- frame sync -------------------------------------------------- */
 	VkSemaphore           img_available[MAX_FRAMES_IN_FLIGHT];

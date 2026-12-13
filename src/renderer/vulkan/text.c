@@ -82,6 +82,7 @@ static FnlResult atlas_memory_type(App *a, uint32_t bits, uint32_t *out)
  * from one scale to the next, so a scale change replaces this one. */
 static FnlResult build_atlas(App *a, int si)
 {
+	VK(a)->ovl_gen++; /* new glyphs behind the coordinates an overlay names */
 	const uint32_t aw = FONT_ATLAS_W[si];
 	const uint32_t ah = FONT_ATLAS_H[si];
 	const VkDeviceSize bytes = (VkDeviceSize)aw * (VkDeviceSize)ah;
@@ -454,13 +455,11 @@ void destroy_text_pipeline(App *a)
 
 /* ---- recording --------------------------------------------------------- */
 
-FnlResult vk_text_end(App *a)
+/* Glyphs first .. first + count, under `push`. */
+void vk_text_record(App *a, const TextPush *push, uint32_t first,
+					uint32_t count)
 {
 	VkCommandBuffer cb = VK(a)->overlay_cb;
-	if (a->text_count == a->text_drawn || cb == VK_NULL_HANDLE ||
-		VK(a)->text_pipeline == VK_NULL_HANDLE)
-		return FNL_OK;
-
 	/* text_layout's push range is not the rectangles' and strokes', so what
 	 * they pushed is undefined from this bind on. */
 	VK(a)->overlay_pushed = false;
@@ -471,6 +470,19 @@ FnlResult vk_text_end(App *a)
 							0, NULL);
 	VkDeviceSize zero = 0;
 	vkCmdBindVertexBuffers(cb, 0, 1, &VK(a)->text_vb[a->text_img], &zero);
+	vkCmdPushConstants(cb, VK(a)->text_layout,
+					   VK_SHADER_STAGE_VERTEX_BIT |
+					   VK_SHADER_STAGE_FRAGMENT_BIT,
+					   0, sizeof *push, push);
+	vkCmdDraw(cb, 4, count, 0, first);
+}
+
+FnlResult vk_text_end(App *a)
+{
+	VkCommandBuffer cb = VK(a)->overlay_cb;
+	if (a->text_count == a->text_drawn || cb == VK_NULL_HANDLE ||
+		VK(a)->text_pipeline == VK_NULL_HANDLE)
+		return FNL_OK;
 
 	/* The blend space the weight is wanted in, and the width of one atlas
 	 * texel -- the step the subpixel path takes to the red and blue emitters.
@@ -485,13 +497,17 @@ FnlResult vk_text_end(App *a)
 					  .texel_u = text_resampled(a) || a->font_atlas_w <= 0
 									 ? 0.0f
 									 : 1.0f / (float)a->font_atlas_w };
-	vkCmdPushConstants(cb, VK(a)->text_layout,
-					   VK_SHADER_STAGE_VERTEX_BIT |
-					   VK_SHADER_STAGE_FRAGMENT_BIT,
-					   0, sizeof push, &push);
 
 	/* Every glyph appended since the last of these. */
-	vkCmdDraw(cb, 4, a->text_count - a->text_drawn, 0, a->text_drawn);
+	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, OVL_OP_TEXT) : NULL;
+	if (o) {
+		o->first = a->text_drawn;
+		o->count = a->text_count - a->text_drawn;
+		memcpy(o->push, &push, sizeof push);
+	} else {
+		vk_text_record(a, &push, a->text_drawn,
+					   a->text_count - a->text_drawn);
+	}
 	a->text_drawn = a->text_count;
 	return FNL_OK;
 }

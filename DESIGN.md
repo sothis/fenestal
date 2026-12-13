@@ -9655,12 +9655,48 @@ The readback fell from 2.9 ms to 0.37.
 | and only the rows that changed, made and copied | 49% |
 | and kept images, with the lost boxes | 39% |
 | and the copy-out's damage | 25% |
+| and the overlay kept outside the scene | 14% |
+| and solid rectangles cleared | 9% |
 
 The same timeline of play in each, 30 s after a 6 s warm-up; a second level
-reads 193% before and 25% after. It is shown at 59 frames a second
-(`--frame-times`), every picture, where it was six. What is left is mostly
-the window's pass, 2.4 ms a frame, the titlebar's and the border's shapes
-rasterised again.
+reads 193% before and 10% after. Drawn at 60 frames a second
+(`--frame-times`), every picture, it was six; in play it shows 39.7 a
+second, the game's own rate, at 9% of a core.
+
+**The overlay, kept where it is the same.** With the scene cheap, the
+window's pass was 2.4 ms of a 3.7 ms frame, and it was the overlay
+rasterised again: by scissoring it to one region at a time, the titlebar
+1.2 ms, the border inside the scene's rectangle 0.5 and the draws' own
+cost 0.3 (the clears around the scene, 0.03). Outside the scene's
+rectangle a kept image already holds its last recording's overlay, and
+that is what a frame of play draws again. Under the transfer target with
+no grab ring the overlay is therefore logged, not recorded (`ovl_ops`,
+`OvlOp`), and recorded once it is whole (`vk_overlay_replay()`): its
+commands, its instances, the clears around the scene, the framebuffer's
+size and a counter bumped by every upload behind a handle it names (the
+atlas, a caller's image: `ovl_gen`) are hashed, and where the image is kept
+and its last submitted recording's hash is this one, the clears are left
+out, the scissor is cut to the scene's rectangle and only the runs of
+instances whose quads reach into it are drawn. A log that fills
+(`OVL_OPS_MAX`, 256) records the rest as it comes and keeps nothing, and so
+does a cover, which reads back the whole frame. An overlay that did not
+change also adds no ink to the copy-out's damage (`same_ink` in
+`frame_damage()`), and the readback fell from 0.44 ms to 0.16. The window's
+pass fell to 1.1 ms.
+
+**Solid rectangles as clears.** What remained inside the scene's rectangle
+was the border: three 1-pixel rectangles, one instanced draw, 0.8 ms, where
+the pass with nothing drawn in it is 0.4. lavapipe's draw is a pass of the
+rasteriser over every tile the quads touch; its clear is a fill. The
+rectangle pipeline writes without blending, so in the logged overlay a
+rectangle on whole pixels is a `vkCmdClearAttachments` of its colour cut to
+the scissor (`record_rects()`), one call a run of one colour, and the rest
+are drawn in their order between them, the later still winning where two
+overlap. The window's pass fell to 0.56 ms. A clear and a draw may round a
+colour on a tie differently: the line colour, 0.30, is 76.5 in eight bits,
+and lavapipe's clear stores 76 where its draw stored 77 -- both within
+the format's precision, and every rectangle of the logged overlay goes the
+same way, so no frame mixes them.
 
 **Checked by comparing, not by eye.** A one-off grab of the scanout against
 the program's capture cannot tell which copy is wrong, and the faults here
@@ -9673,6 +9709,12 @@ on the same buffer, so the picture changed during the filter. The third
 found the short ink box. After both fixes, the help card opened and closed
 six times on two levels and a two-minute demo left 800 frames with no pixel
 different (2026-12-13).
+The kept overlay was checked the same way: where a recording could keep
+it, the rows outside the scene's rectangle were compared with the same
+image's last readback, the overlay recorded in full in one run and kept in
+another, through the help card, the metrics panel and the pointer over the
+titlebar's controls: 200 such frames of the last build, none different,
+with the scanout and image checks above clean beside them (2026-12-13).
 
 ### Colour
 

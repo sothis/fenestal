@@ -584,5 +584,14 @@ void vk_overlay_flush_rects(App *a);
 void vk_overlay_flush_shapes(App *a);
 void vk_overlay_scissor(App *a, const FnlRect *r);
 FNL_MUST_USE FnlResult vk_text_end(App *a);
+void vk_text_record(App *a, const TextPush *push, uint32_t first,
+					uint32_t count);
+void vk_cover_record(App *a, float alpha);
+/* The overlay's log under FNL_TARGET_TRANSFER (RendererState::ovl_ops):
+ * the next command, its hash once whole, and its recording -- `retain`
+ * drawing only what reaches into ovl_clip, the rest being kept. */
+OvlOp *vk_overlay_log(App *a, uint32_t kind);
+uint64_t vk_overlay_hash(const App *a);
+void vk_overlay_replay(App *a, bool retain);
 
 #endif  /* FNL_VK_INTERNAL_H */

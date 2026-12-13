@@ -857,6 +857,21 @@ bool vk_overlay_cover(App *a, float alpha)
 	}
 	if (!VK(a)->cover_live || VK(a)->cover.image == VK_NULL_HANDLE)
 		return false;
+	/* The snapshot is no part of the overlay's hash, so an overlay with
+	 * the veil is drawn whole every time. */
+	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, OVL_OP_COVER) : NULL;
+	if (o) {
+		VK(a)->ovl_noretain = true;
+		o->push[0] = alpha;
+		return true;
+	}
+	vk_cover_record(a, alpha);
+	return true;
+}
+
+void vk_cover_record(App *a, float alpha)
+{
+	VkCommandBuffer cb = VK(a)->overlay_cb;
 	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
 					  VK(a)->cover_pipeline);
 	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -868,7 +883,6 @@ bool vk_overlay_cover(App *a, float alpha)
 	vkCmdSetBlendConstants(cb, k);
 	vkCmdDraw(cb, 3, 1, 0, 0);
 	VK(a)->overlay_pushed = false;
-	return true;
 }
 
 /* The seam's cover_release: after a drain, as cover_upload() replaces the
