@@ -86,6 +86,7 @@ int main(int argc, char **argv)
 	F(FnlInitDesc, bindings);
 	F(FnlInitDesc, binding_count);
 	F(FnlInitDesc, mcp_socket);
+	F(FnlInitDesc, scene_transfer);
 	S(FnlWindowDesc);
 	F(FnlWindowDesc, size);
 	F(FnlWindowDesc, header_version);
@@ -101,6 +102,7 @@ int main(int argc, char **argv)
 	F(FnlWindowDesc, positioned);
 	F(FnlWindowDesc, bindings);
 	F(FnlWindowDesc, binding_count);
+	F(FnlWindowDesc, scene_transfer);
 	S(FnlOutputColor);
 	F(FnlOutputColor, space);
 	F(FnlOutputColor, sdr_scale);
@@ -312,6 +314,7 @@ int main(int argc, char **argv)
 	F(FnlVulkanGpu, get_instance_proc_addr);
 	F(FnlVulkanGpu, api_version);
 	E(FNL_VULKAN_SETUP_EXTENSIONS_MAX);
+	E(FNL_VULKAN_SCENE_LOST_MAX);
 	S(FnlVulkanSetup);
 	F(FnlVulkanSetup, size);
 	F(FnlVulkanSetup, api_version);
@@ -399,6 +402,7 @@ int main(int argc, char **argv)
 	E(FNL_TARGET_DIRECT);
 	E(FNL_TARGET_OFFSCREEN);
 	E(FNL_TARGET_OFFSCREEN_MS);
+	E(FNL_TARGET_TRANSFER);
 	E(FNL_TARGET_COUNT);
 	E(FNL_AA_NONE);
 	E(FNL_AA_MSAA);

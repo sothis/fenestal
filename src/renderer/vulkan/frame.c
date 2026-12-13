@@ -101,6 +101,20 @@ static bool taau_follows(const App *a)
 							VK(a)->taau_hist_ok[a->frame ^ 1u]);
 }
 
+/* FNL_TARGET_TRANSFER in force: what would otherwise be FNL_TARGET_DIRECT --
+ * no offscreen scene, no antialiasing -- where the program offered the copy
+ * and the loading pass and the images' TRANSFER_DST were made for it, which
+ * is on a software device in SDR alone (create_render_pass()). There a copy
+ * of the scene's pixels is the queue thread's memcpy, where drawing them is
+ * a fragment shader and an sRGB encode a pixel on the rasteriser's threads,
+ * after a clear of the colour and of the depth. */
+static bool scene_transfer(const App *a, const FnlDrawState *ds)
+{
+	return VK(a)->render_pass_load != VK_NULL_HANDLE && VK(a)->xfer_usage &&
+		   ds->aa == FNL_AA_NONE && !scene_offscreen(a, ds) &&
+		   a->cb.on_record != NULL;
+}
+
 /* The seam: the pass is begun, the viewport is set, and what goes in the
  * command buffer is the caller's. The buffer is stashed rather than passed,
  * because the public callback takes no Vulkan type; fnl_vulkan_scene_cmd()
@@ -317,6 +331,175 @@ static void record_taau_pass(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
  *
  * Leaves the viewport and scissor on that rectangle; the caller restores the
  * full extent the overlay pipelines are recorded against. */
+/* The content rectangle as far as it lies on the window's image, empty at its
+ * corner where it does not: a copy, unlike a viewport, may not reach past
+ * the image, and the window's extent can trail its content's for a frame of
+ * a resize. */
+static void content_on_image(App *a, const FnlDrawState *ds, int *x, int *y,
+							 int *w, int *h)
+{
+	int ax, ay, aw, ah;
+	content_px(a, ds, &ax, &ay, &aw, &ah);
+	const int fw = a->extent.w, fh = a->extent.h;
+	const int x0 = ax < 0 ? 0 : ax > fw ? fw : ax;
+	const int y0 = ay < 0 ? 0 : ay > fh ? fh : ay;
+	int x1 = aw > 0 ? ax + aw : x0, y1 = ah > 0 ? ay + ah : y0;
+	x1 = x1 < x0 ? x0 : x1 > fw ? fw : x1;
+	y1 = y1 < y0 ? y0 : y1 > fh ? fh : y1;
+	*x = x0;
+	*y = y0;
+	*w = x1 - x0;
+	*h = y1 - y0;
+}
+
+/* The scene as a copy (FNL_TARGET_TRANSFER), outside the window's pass and
+ * before it: the image taken into TRANSFER_DST, the caller's copies into the
+ * content rectangle, and the image handed on to the loading pass in the
+ * attachment layout. The first barrier's source is the colour output, where
+ * the submit waits for the acquire, so the transition is ordered behind it
+ * as a clearing pass's would be, and the transfer, where this image's last
+ * readback or copy out read it.
+ *
+ * Its old contents are kept where `kept` says the content rectangle still
+ * holds what the copies of the image's last recording left there, but
+ * where its overlay drew after them, and the rectangle is the same: the
+ * caller is told (fnl_vulkan_scene_image(), fnl_vulkan_scene_lost()) and
+ * may copy only what changed and what was lost. Otherwise they are not, every pixel being
+ * written by the copy or cleared by the pass. The answer given, which
+ * decides what the overlay may do to the recording (record_command_buffer()). */
+static bool record_scene_transfer(App *a, VkCommandBuffer cb,
+								  const FnlDrawState *ds, uint32_t img,
+								  bool kept)
+{
+	int ax, ay, aw, ah;
+	content_on_image(a, ds, &ax, &ay, &aw, &ah);
+	const VkRect2D r = { { ax, ay }, { (uint32_t)aw, (uint32_t)ah } };
+	const VkRect2D was = VK(a)->xfer_rect[img];
+	kept = kept && VK(a)->present_copy && was.offset.x == r.offset.x &&
+		   was.offset.y == r.offset.y && was.extent.width == r.extent.width &&
+		   was.extent.height == r.extent.height;
+	VK(a)->xfer_rect[img] = r;
+	VkImageMemoryBarrier in = {
+		.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+		.srcAccessMask       = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+		.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT,
+		/* Where the frame before left it (record_copy_out()). */
+		.oldLayout = kept ? vk_window_layout(a) : VK_IMAGE_LAYOUT_UNDEFINED,
+		.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image               = VK(a)->sc_images[img],
+		.subresourceRange    = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	vkCmdPipelineBarrier(cb,
+						 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+							 VK_PIPELINE_STAGE_TRANSFER_BIT,
+						 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
+						 1, &in);
+	VK(a)->scene_lost_n = 0;
+	if (kept) {
+		VK(a)->scene_lost_n = VK(a)->xfer_lost_n[img];
+		memcpy(VK(a)->scene_lost, VK(a)->xfer_lost[img],
+			   sizeof VK(a)->scene_lost[0] * VK(a)->scene_lost_n);
+	}
+	VK(a)->scene_dmg_set = false;
+	VK(a)->scene_dmg_n   = 0;
+	if (aw > 0 && ah > 0) {
+		VK(a)->scene_image = VK(a)->sc_images[img];
+		VK(a)->scene_kept  = kept;
+		record_scene_draws(a, cb, ds, FNL_TARGET_TRANSFER, ax, ay, aw, ah);
+		VK(a)->scene_image = VK_NULL_HANDLE;
+		VK(a)->scene_kept  = false;
+	}
+	VkImageMemoryBarrier out = in;
+	out.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	out.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+						VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	out.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	out.newLayout     = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+						 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0,
+						 NULL, 0, NULL, 1, &out);
+	return kept;
+}
+
+/* The boxes of this recording's overlay (App::ink) that fall inside the
+ * content rectangle the transfer wrote, cut to it, into `out`; their
+ * number. */
+static uint32_t ink_on_scene(const App *a, uint32_t img, VkRect2D *out)
+{
+	const VkRect2D r = VK(a)->xfer_rect[img];
+	const int rx1 = r.offset.x + (int)r.extent.width;
+	const int ry1 = r.offset.y + (int)r.extent.height;
+	uint32_t n = 0;
+	for (int i = 0; i < a->ink_n; i++) {
+		const int *k = a->ink[i];
+		const int x0 = k[0] > r.offset.x ? k[0] : r.offset.x;
+		const int y0 = k[1] > r.offset.y ? k[1] : r.offset.y;
+		const int x1 = k[2] < rx1 ? k[2] : rx1;
+		const int y1 = k[3] < ry1 ? k[3] : ry1;
+		if (x1 > x0 && y1 > y0)
+			out[n++] = (VkRect2D){ { x0, y0 },
+								   { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } };
+	}
+	return n;
+}
+
+/* Whether every box of `ink` lies inside one of `lost`'s. */
+static bool ink_restored(const VkRect2D *ink, uint32_t n, const VkRect2D *lost,
+						 uint32_t m)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		bool in = false;
+		for (uint32_t j = 0; j < m && !in; j++)
+			in = ink[i].offset.x >= lost[j].offset.x &&
+				 ink[i].offset.y >= lost[j].offset.y &&
+				 ink[i].offset.x + ink[i].extent.width <=
+					 lost[j].offset.x + lost[j].extent.width &&
+				 ink[i].offset.y + ink[i].extent.height <=
+					 lost[j].offset.y + lost[j].extent.height;
+		if (!in)
+			return false;
+	}
+	return true;
+}
+
+/* What the clearing pass's clear would have left outside the scene, inside
+ * the loading pass: opaque black over the window less the content
+ * rectangle -- the titlebar's band and any edge the content does not reach
+ * -- as the strips around it. The grab ring's transparent clear comes after
+ * and over it, as it does over the clear. */
+static void clear_around_scene(App *a, VkCommandBuffer cb,
+							   const FnlDrawState *ds)
+{
+	int x0, y0, cw, ch;
+	content_on_image(a, ds, &x0, &y0, &cw, &ch);
+	const int fw = a->extent.w, fh = a->extent.h;
+	const int x1 = x0 + cw, y1 = y0 + ch;
+	const VkRect2D strip[4] = {
+		{ { 0, 0 }, { (uint32_t)fw, (uint32_t)y0 } },             /* top    */
+		{ { 0, y1 }, { (uint32_t)fw, (uint32_t)(fh - y1) } },     /* bottom */
+		{ { 0, y0 }, { (uint32_t)x0, (uint32_t)(y1 - y0) } },     /* left   */
+		{ { x1, y0 }, { (uint32_t)(fw - x1), (uint32_t)(y1 - y0) } }, /* right */
+	};
+	VkClearRect cr[4];
+	uint32_t k = 0;
+	for (int i = 0; i < 4; i++)
+		if (strip[i].extent.width && strip[i].extent.height) {
+			const VkClearRect r = { .rect = strip[i], .baseArrayLayer = 0,
+									.layerCount = 1 };
+			cr[k++] = r;
+		}
+	if (!k)
+		return;
+	const VkClearAttachment att = {
+		.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+		.colorAttachment = 0,
+		.clearValue.color.float32 = { 0.0f, 0.0f, 0.0f, 1.0f },
+	};
+	vkCmdClearAttachments(cb, 1, &att, k, cr);
+}
+
 static void draw_scene(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 {
 	int ax, ay, aw, ah;
@@ -406,7 +589,7 @@ static void record_encode_pass(App *a, VkCommandBuffer cb, uint32_t img)
  * pitch in texels, 0 for rows of the extent's width. */
 static void record_copy_out(App *a, VkCommandBuffer cb, uint32_t img,
 							VkBuffer dst, uint32_t row, VkExtent2D ext,
-							bool scanout)
+							bool scanout, const VkRect2D *rects, uint32_t n)
 {
 	VkImageMemoryBarrier out = {
 		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -438,14 +621,41 @@ static void record_copy_out(App *a, VkCommandBuffer cb, uint32_t img,
 							 VK_PIPELINE_STAGE_TRANSFER_BIT,
 						 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL,
 						 scanout ? 1u : 0u, &take, 1, &out);
-	const VkBufferImageCopy region = {
-		.bufferRowLength = row,
-		.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-		.imageExtent = { ext.width, ext.height, 1 },
-	};
-	vkCmdCopyImageToBuffer(cb, VK(a)->sc_images[img],
-						   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1,
-						   &region);
+	/* The whole extent, or where `rects` is given, only its `n` rectangles,
+	 * each at its own place in the buffer's rows: none at all leaves the
+	 * barriers alone. */
+	VkBufferImageCopy region[SCAN_DMG_MAX];
+	uint32_t k = 0;
+	const uint32_t pitch = row ? row : ext.width;
+	for (uint32_t i = 0; i < n && i < SCAN_DMG_MAX; i++) {
+		const VkRect2D *r = &rects[i];
+		const uint32_t x0 = (uint32_t)r->offset.x, y0 = (uint32_t)r->offset.y;
+		if (x0 >= ext.width || y0 >= ext.height)
+			continue;
+		const uint32_t w = r->extent.width < ext.width - x0
+							   ? r->extent.width : ext.width - x0;
+		const uint32_t h = r->extent.height < ext.height - y0
+							   ? r->extent.height : ext.height - y0;
+		if (!w || !h)
+			continue;
+		region[k++] = (VkBufferImageCopy){
+			.bufferOffset = ((VkDeviceSize)y0 * pitch + x0) * 4u,
+			.bufferRowLength = row,
+			.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+			.imageOffset = { (int32_t)x0, (int32_t)y0, 0 },
+			.imageExtent = { w, h, 1 },
+		};
+	}
+	if (!rects)
+		region[k++] = (VkBufferImageCopy){
+			.bufferRowLength = row,
+			.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+			.imageExtent = { ext.width, ext.height, 1 },
+		};
+	if (k)
+		vkCmdCopyImageToBuffer(cb, VK(a)->sc_images[img],
+							   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, k,
+							   region);
 	VkImageMemoryBarrier back = out;
 	back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	back.dstAccessMask = 0;
@@ -476,7 +686,99 @@ static void record_readback(App *a, VkCommandBuffer cb, uint32_t img,
 							VkBuffer dst)
 {
 	const VkExtent2D ext = { (uint32_t)a->extent.w, (uint32_t)a->extent.h };
-	record_copy_out(a, cb, img, dst, 0, ext, false);
+	record_copy_out(a, cb, img, dst, 0, ext, false, NULL, 0);
+}
+
+void vk_rect_add(VkRect2D *list, uint32_t *n, uint32_t max, VkRect2D r)
+{
+	if (!r.extent.width || !r.extent.height)
+		return;
+	const int64_t x0 = r.offset.x, y0 = r.offset.y;
+	const int64_t x1 = x0 + r.extent.width, y1 = y0 + r.extent.height;
+	int best = -1;
+	int64_t grow = 0;
+	for (uint32_t i = 0; i < *n; i++) {
+		const int64_t dx0 = list[i].offset.x, dy0 = list[i].offset.y;
+		const int64_t dx1 = dx0 + list[i].extent.width;
+		const int64_t dy1 = dy0 + list[i].extent.height;
+		if (x0 >= dx0 && y0 >= dy0 && x1 <= dx1 && y1 <= dy1)
+			return;
+		const int64_t g = ((x1 > dx1 ? x1 : dx1) - (x0 < dx0 ? x0 : dx0)) *
+							  ((y1 > dy1 ? y1 : dy1) - (y0 < dy0 ? y0 : dy0)) -
+						  (dx1 - dx0) * (dy1 - dy0);
+		if (best < 0 || g < grow) {
+			best = (int)i;
+			grow = g;
+		}
+	}
+	if (*n < max) {
+		list[(*n)++] = r;
+		return;
+	}
+	VkRect2D *m = &list[best];
+	const int64_t mx0 = m->offset.x < x0 ? m->offset.x : x0;
+	const int64_t my0 = m->offset.y < y0 ? m->offset.y : y0;
+	const int64_t mx1 = m->offset.x + m->extent.width > x1
+							? m->offset.x + m->extent.width : x1;
+	const int64_t my1 = m->offset.y + m->extent.height > y1
+							? m->offset.y + m->extent.height : y1;
+	*m = (VkRect2D){ { (int32_t)mx0, (int32_t)my0 },
+					 { (uint32_t)(mx1 - mx0), (uint32_t)(my1 - my0) } };
+}
+
+/* A rectangle of change into the list of every scanout buffer that keeps
+ * one. */
+static void dmg_add(App *a, VkRect2D r)
+{
+	for (int s = 0; s < SCAN_SLOTS; s++)
+		if (VK(a)->scan_clean[s])
+			vk_rect_add(VK(a)->scan_dmg[s], &VK(a)->scan_dmg_n[s],
+						SCAN_DMG_MAX, r);
+}
+
+/* What the recording just made changed of the frame before it, into every
+ * scanout buffer's list (scan_record()): the scene's damage as the program
+ * told it (fnl_vulkan_scene_damage(), the whole rectangle where it did
+ * not), and the overlay's ink of both recordings -- where this one drew and
+ * where the last one drew what this one may not. Where it cannot be told
+ * -- the scene not a copy, the last recording's not told or failed, or
+ * another rectangle or extent than its -- every buffer is to be written
+ * whole. A frame that only
+ * resubmits shows what the last recording did, and adds nothing. */
+static void frame_damage(App *a, bool transfer, bool last_ok, uint32_t img)
+{
+	const VkRect2D r = VK(a)->xfer_rect[img];
+	const VkRect2D was = VK(a)->dmg_rect;
+	const bool told = transfer && last_ok &&
+					  VK(a)->dmg_extent.w == a->extent.w &&
+					  VK(a)->dmg_extent.h == a->extent.h &&
+					  was.offset.x == r.offset.x && was.offset.y == r.offset.y &&
+					  was.extent.width == r.extent.width &&
+					  was.extent.height == r.extent.height;
+	if (!told) {
+		for (int s = 0; s < SCAN_SLOTS; s++)
+			VK(a)->scan_clean[s] = false;
+	} else {
+		if (!VK(a)->scene_dmg_set)
+			dmg_add(a, r);
+		else
+			for (uint32_t i = 0; i < VK(a)->scene_dmg_n; i++)
+				dmg_add(a, VK(a)->scene_dmg[i]);
+		for (uint32_t i = 0; i < VK(a)->dmg_ink_n; i++)
+			dmg_add(a, VK(a)->dmg_ink[i]);
+	}
+	VK(a)->dmg_ok     = transfer;
+	VK(a)->dmg_rect   = r;
+	VK(a)->dmg_extent = a->extent;
+	VK(a)->dmg_ink_n  = 0;
+	for (int i = 0; i < a->ink_n; i++) {
+		const int *k = a->ink[i];
+		const VkRect2D b = { { k[0], k[1] },
+							 { (uint32_t)(k[2] - k[0]), (uint32_t)(k[3] - k[1]) } };
+		VK(a)->dmg_ink[VK(a)->dmg_ink_n++] = b;
+		if (told)
+			dmg_add(a, b);
+	}
 }
 
 static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
@@ -524,6 +826,20 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	 * it. The filter and the resolve come between them, each writing an
 	 * image the fetch then reads; the mode is one value, so no frame runs
 	 * both. */
+	/* The image's contents are the last submitted recording's, and this
+	 * one's only once it is submitted (xfer_pend). */
+	const bool transfer = scene_transfer(a, ds);
+	const bool was_kept = VK(a)->xfer_kept[img];
+	/* Told again once this recording is done: one that fails on the way
+	 * may have had the program's damage, which no buffer then counts. */
+	const bool dmg_was = VK(a)->dmg_ok;
+	VK(a)->dmg_ok      = false;
+	VK(a)->xfer_kept[img] = VK(a)->xfer_pend[img] = false;
+	VK(a)->xfer_once = false;
+	a->record_transfer = transfer;
+	bool kept          = false;
+	if (transfer)
+		kept = record_scene_transfer(a, cb, ds, img, was_kept);
 	if (scene_offscreen(a, ds)) {
 		record_scene_pass(a, cb, ds);
 		if (scene_mlaa(a, ds))
@@ -547,13 +863,15 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	};
 	VkRenderPassBeginInfo rp = {
 		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-		.renderPass = VK(a)->render_pass,
+		.renderPass = transfer ? VK(a)->render_pass_load : VK(a)->render_pass,
 		.framebuffer = VK(a)->framebuffers[img],
 		.renderArea.extent = win_vk_extent(a),
 		.clearValueCount = 2,
 		.pClearValues = clears,
 	};
 	vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
+	if (transfer)
+		clear_around_scene(a, cb, ds);
 
 	/* The transparent grab ring, as the four strips the window rectangle
 	 * leaves over -- derived from that rectangle's own clipped edges, so ring
@@ -595,9 +913,11 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 		}
 	}
 
-	/* The scene, under the overlay (see draw_scene); then the full extent the
-	 * overlay pipelines are recorded against. */
-	draw_scene(a, cb, ds);
+	/* The scene, under the overlay (see draw_scene), unless the copy before
+	 * the pass was it; then the full extent the overlay pipelines are
+	 * recorded against. */
+	if (!transfer)
+		draw_scene(a, cb, ds);
 	set_full_viewport(cb, win_vk_extent(a));
 
 	/* Everything below appends instances; nothing touches the command buffer
@@ -608,8 +928,22 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	VK(a)->overlay_cb = cb;
 	FnlResult orc = draw_overlay(a, ds, img);
 	VK(a)->overlay_cb = VK_NULL_HANDLE;
+	a->record_transfer = false;
 	if (orc < 0)
 		return false;
+	/* What the overlay drew over the scene is the next recording's to
+	 * copy again; and this one, where it copied only a part and not all of
+	 * what its overlay then drew over, cannot run twice: the overlay would
+	 * be drawn over the overlay. */
+	frame_damage(a, transfer, dmg_was, img);
+	if (transfer) {
+		const uint32_t n = ink_on_scene(a, img, VK(a)->xfer_pend_lost[img]);
+		VK(a)->xfer_pend_lost_n[img] = n;
+		VK(a)->xfer_pend[img] = VK(a)->present_copy;
+		VK(a)->xfer_once =
+			kept && !ink_restored(VK(a)->xfer_pend_lost[img], n,
+								  VK(a)->scene_lost, VK(a)->scene_lost_n);
+	}
 
 	if (parts)
 		vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, parts,
@@ -695,7 +1029,14 @@ static VkCommandBuffer scan_record(App *a, uint32_t frame, uint32_t img)
 			ext.width = (uint32_t)a->extent.w;
 		if (ext.height > (uint32_t)a->extent.h)
 			ext.height = (uint32_t)a->extent.h;
-		record_copy_out(a, cb, img, buf, row, ext, true);
+		/* What changed since the buffer was last written, where that is
+		 * known; nothing at all is still the copy's barriers, which hand
+		 * the buffer back to the display. */
+		const bool clean = slot >= 0 && slot < SCAN_SLOTS &&
+						   VK(a)->scan_clean[slot];
+		record_copy_out(a, cb, img, buf, row, ext, true,
+						clean ? VK(a)->scan_dmg[slot] : NULL,
+						clean ? VK(a)->scan_dmg_n[slot] : 0);
 		VK(a)->scan_slot = slot;
 	}
 	/* Before the frame's fence is reset (ensure_readback()); a readback
@@ -997,6 +1338,8 @@ static bool frame_record(App *a, uint32_t img, const FnlDrawState *ds,
 	if (a->timing)
 		a->fc_record = now_seconds() - *t_rec;
 	VK(a)->img_cmd_gen[img]   = a->record_gen;
+	if (VK(a)->xfer_once)
+		VK(a)->img_cmd_gen[img] = 0; /* see record_command_buffer() */
 	VK(a)->img_slot[img]      = a->frame;
 	VK(a)->img_taau[img]      = taau;
 	VK(a)->img_taau_prev[img] = prev;
@@ -1723,6 +2066,17 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 					  : vk_queue_submit(a, 1, &si, VK(a)->in_flight[frame]);
 	if (vk_lost(a, sr) || VKR(sr) < 0)
 		return frame_bail(a, frame, true);
+	/* The scanout buffer written holds this frame, and what changes from
+	 * here is counted afresh. */
+	if (VK(a)->scan_slot >= 0 && VK(a)->scan_slot < SCAN_SLOTS) {
+		VK(a)->scan_clean[VK(a)->scan_slot] = true;
+		VK(a)->scan_dmg_n[VK(a)->scan_slot] = 0;
+	}
+	/* Submitted, so what its copies leave is what the image will hold. */
+	VK(a)->xfer_kept[img] = VK(a)->xfer_pend[img];
+	VK(a)->xfer_lost_n[img] = VK(a)->xfer_pend_lost_n[img];
+	memcpy(VK(a)->xfer_lost[img], VK(a)->xfer_pend_lost[img],
+		   sizeof VK(a)->xfer_lost[img]);
 	VK(a)->ts_unread[img] = VK(a)->ts_pool != VK_NULL_HANDLE;
 	if (VK(a)->ts_unread[img])
 		VK(a)->ts_index[img] = app_gpu_timed(a);

@@ -201,4 +201,7 @@ FENESTAL_1_2 {
 		fnl_set_cursor_hidden;
 		fnl_app_thread_started;
 		fnl_app_thread_ended;
+		fnl_vulkan_scene_image;
+		fnl_vulkan_scene_lost;
+		fnl_vulkan_scene_damage;
 } FENESTAL_1_1;

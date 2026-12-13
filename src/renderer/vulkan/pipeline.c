@@ -718,13 +718,15 @@ VkRenderPass make_render_pass(App *a, const PassDesc *d)
 	const VkAttachmentDescription colour_att = {
 		.format = colour,
 		.samples = d->samples,
-		.loadOp = d->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR
-						   : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+		.loadOp = d->load    ? VK_ATTACHMENT_LOAD_OP_LOAD
+				  : d->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR
+							 : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
 		.storeOp = ms ? VK_ATTACHMENT_STORE_OP_DONT_CARE
 					  : VK_ATTACHMENT_STORE_OP_STORE,
 		.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
 		.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+		.initialLayout = d->load ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+								 : VK_IMAGE_LAYOUT_UNDEFINED,
 		.finalLayout = ms ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : result,
 	};
 	attachments[n++] = colour_att;
@@ -746,7 +748,10 @@ VkRenderPass make_render_pass(App *a, const PassDesc *d)
 		const VkAttachmentDescription depth_att = {
 			.format = VK(a)->depth_format,
 			.samples = d->samples,
-			.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+			/* The loading twin's scene is a copy, which tests no depth,
+			 * and a clear of it is a full-resolution write a frame. */
+			.loadOp = d->load ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
+							  : VK_ATTACHMENT_LOAD_OP_CLEAR,
 			/* A depth nothing reads is never stored, and asking for it
 			 * would cost a full-resolution write on every frame. Only
 			 * the mode that compares against it keeps it, and that pass

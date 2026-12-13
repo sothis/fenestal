@@ -1274,6 +1274,8 @@ static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 		return false;
 	}
 	VK(a)->scan_gen[slot] = t->gen;
+	/* Written by the device only from now: its first copy is whole. */
+	VK(a)->scan_clean[slot] = false;
 	if (first)
 		fnl_log(FNL_LOG_INFO, "KMS: the %s copies each frame into the "
 				"scanout buffer itself%s",

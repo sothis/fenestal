@@ -56,6 +56,15 @@ FnlResult create_render_pass(App *a)
 	/* The call that failed is already recorded. */
 	if (VK(a)->render_pass == VK_NULL_HANDLE)
 		return FNL_ERR_SYSTEM;
+	/* Its loading twin, where the scene may be copied in: a program that
+	 * offers it, on a device that rasterises on the CPU, in SDR. One the
+	 * driver refuses leaves the scene drawn (vk_scene_transfer()). */
+	VK(a)->render_pass_load = VK_NULL_HANDLE;
+	if (a->scene_transfer && VK(a)->phys_software && !VK(a)->hdr) {
+		PassDesc l = d;
+		l.load     = true;
+		VK(a)->render_pass_load = make_render_pass(a, &l);
+	}
 	if (VK(a)->hdr) {
 		/* The one pass that writes the swapchain: a covering triangle
 		 * reading the window's image, into the 10-bit PQ attachment. It
@@ -137,6 +146,7 @@ static void image_frames_reset(App *a)
 		VK(a)->img_serial[i] = VK(a)->slot_serial[(a->frame +
 								MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT];
 		VK(a)->img_cmd_gen[i]      = 0;
+		VK(a)->xfer_kept[i] = VK(a)->xfer_pend[i] = false;
 		/* A pair the retired swapchain left unread would be read against the
 		 * seed fence, which is signalled, and folded in under the old run's
 		 * index. destroy_device_objects() clears it for the same reason. */
@@ -515,6 +525,11 @@ static FnlResult swapchain_make(App *a, const VkSurfaceCapabilitiesKHR *caps,
 	VK(a)->snap_usage =
 		VK(a)->present_copy ||
 		(caps->supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+	/* Copied into, where the scene may be (FNL_TARGET_TRANSFER) and the
+	 * surface allows it. */
+	VK(a)->xfer_usage =
+		VK(a)->render_pass_load != VK_NULL_HANDLE &&
+		(caps->supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0;
 	VK(a)->sc_alpha = choose_composite_alpha(a, caps);
 	VkSwapchainCreateInfoKHR ci = {
 		.sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -526,7 +541,8 @@ static FnlResult swapchain_make(App *a, const VkSurfaceCapabilitiesKHR *caps,
 		.imageArrayLayers = 1,
 		.imageUsage =
 			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-			(VK(a)->snap_usage ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u),
+			(VK(a)->snap_usage ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u) |
+			(VK(a)->xfer_usage ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0u),
 		.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
 		.preTransform     = caps->currentTransform,
 		.compositeAlpha   = VK(a)->sc_alpha,
@@ -624,13 +640,18 @@ static FnlResult own_images_make(App *a, VkExtent2D e, uint32_t n)
 	VK(a)->swapchain  = VK_NULL_HANDLE;
 	VK(a)->own_next   = 0;
 	VK(a)->snap_usage = true; /* made with TRANSFER_SRC below */
+	/* And with TRANSFER_DST where the scene may be copied in. */
+	VK(a)->xfer_usage = VK(a)->render_pass_load != VK_NULL_HANDLE;
 	for (uint32_t i = 0; i < n; i++) {
 		TargetImage *t = &VK(a)->own[i];
 		if (!create_target_image(a, e.width, e.height,
 								 VK(a)->surf_format.format,
 								 VK_SAMPLE_COUNT_1_BIT,
 								 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-									 VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+									 VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+									 (VK(a)->xfer_usage
+										  ? VK_IMAGE_USAGE_TRANSFER_DST_BIT
+										  : 0u),
 								 false, t))
 			return fnl_fail(FNL_ERR_SYSTEM,
 							"could not create the window's "
@@ -1219,6 +1240,8 @@ void vk_handover_begin(App *a)
 	memset(VK(a)->images_in_flight, 0, sizeof VK(a)->images_in_flight);
 	memset(VK(a)->img_serial, 0, sizeof VK(a)->img_serial);
 	memset(VK(a)->img_cmd_gen, 0, sizeof VK(a)->img_cmd_gen);
+	memset(VK(a)->xfer_kept, 0, sizeof VK(a)->xfer_kept);
+	memset(VK(a)->xfer_pend, 0, sizeof VK(a)->xfer_pend);
 	VK(a)->handover_surface = VK(a)->vk_surface;
 	VK(a)->vk_surface       = VK_NULL_HANDLE;
 	VK(a)->handover_live    = true;
@@ -1284,6 +1307,8 @@ void destroy_swapchain(App *a)
 	memset(VK(a)->images_in_flight, 0, sizeof VK(a)->images_in_flight);
 	memset(VK(a)->img_serial, 0, sizeof VK(a)->img_serial);
 	memset(VK(a)->img_cmd_gen, 0, sizeof VK(a)->img_cmd_gen);
+	memset(VK(a)->xfer_kept, 0, sizeof VK(a)->xfer_kept);
+	memset(VK(a)->xfer_pend, 0, sizeof VK(a)->xfer_pend);
 }
 
 void free_all_retired(App *a)

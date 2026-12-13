@@ -9577,6 +9577,103 @@ load op flipped to `DONT_CARE`, three runs of each under the conditions of the
 table in *Antialiasing*, and a difference inside their own spread — a
 hierarchical-Z fast clear is what it should be.
 
+### The scene as pixels, on a software device
+
+On a software device the window's pass is the frame. lavapipe runs the
+scene's fragment shader on the CPU, a pixel at a time, after clearing the
+colour and the depth, and a scene that is a picture the program already has
+pays that for every pixel of the window. The program measured is a
+320x200 palette picture filtered to the window by an area filter. On fpbox
+(a Celeron 847E, two cores at 1.1 GHz; FreeBSD 15.1, lavapipe with LLVM 19;
+KMS's copy path at 2048x1152, 2026-12-12) its window pass took 160 ms. The
+process held 193% of a core and showed about six frames a second against the
+twelve its picture changes at.
+
+**`FNL_TARGET_TRANSFER`: the scene is copied in.** A program that sets
+`scene_transfer` (`FnlInitDesc`, `FnlWindowDesc`) is asked for this target
+wherever it would otherwise be asked for `FNL_TARGET_DIRECT`: a software
+device, SDR, no render scale and no antialiasing (`scene_transfer()` in
+`frame.c`). Anywhere else nothing changes. Under it, `on_record` gets the
+window's image outside any pass, in `TRANSFER_DST_OPTIMAL`
+(`fnl_vulkan_scene_image()`), and fills the scene's rectangle with
+`vkCmdCopyBufferToImage`. The window's pass is then the loading one
+(`render_pass_load`). It keeps what the copies left, clears only around the
+scene's rectangle (`clear_around_scene()`), clears no depth, and draws the
+overlay. On lavapipe a copy is the queue thread's `memcpy`, and a shader is
+a fragment invocation on the rasteriser's threads. The program makes its
+picture on the CPU in any case: it has the rows, and SIMD a shader has no
+better use of. On fpbox the frame fell from 160 ms to 8 (the scene's copy
+2.7 ms, the window 2.5, the readback 2.9), and CPU to 64%.
+
+**An image that keeps what was copied.** A recording runs again unrecorded
+until something moves (*Recording*), and a picture that changes between
+frames would make every frame a new one. Where the images are ones no
+present takes away (the copy path, `present_copy`), an image still holds,
+inside the scene's rectangle, what its slot's last copies left there. The
+exception is where the overlay drew over it since. `fnl_vulkan_scene_image()`
+says so with `kept`, and the program then copies only what changed since
+that slot was last made. The library cannot know what changed; the program
+can, and on fpbox the scene's part of the frame fell from 2.7 ms to 0.37.
+
+**The overlay's ink.** The overlay draws over the scene's rectangle: the
+window's border along its edges, a menu, the help card, a fade. Those
+pixels are not what the copies left. Each overlay call records the box it
+can draw in (`overlay_ink()`; `App::ink`, at most `INK_BOXES`, 16, a box that
+does not fit merged into the one it grows least). The boxes inside the
+rectangle are the next recording of that image's "lost" ones
+(`fnl_vulkan_scene_lost()`), which it copies again with what changed. One
+bounding box was tried first. The border alone reached all four edges, so
+nothing was ever kept. A box must be as large as the quad its shader grows.
+`shape.vert` grows a stroke's by its radius, the falloff and a pixel. An ink
+box short of that left 140 pixels of a capsule's edge stale on the
+scanout after the help card closed, found by the check below.
+
+A recording whose copies cover only part of what its overlay then draws
+over cannot run twice: the second run would copy the scene under only part
+of the overlay and draw the overlay again over the rest, blending it twice.
+Such a recording is marked to run once (`xfer_once`), and the next frame
+records afresh. Where the lost boxes cover the new ink, the recording stays
+cached and runs as often as nothing moves.
+
+**The copy path copies out only what changed.** The copy path reads each
+frame into the buffer the display flips next (*The copy path's frames are
+written where they are shown*): 9 MB a frame at 2048x1152, and once the scene was
+cheap, half the process's CPU in `memcpy`. Each scanout buffer keeps a list
+of what changed since it was last written (`scan_dmg`, at most
+`SCAN_DMG_MAX`, 32, a rectangle that does not fit merged by least growth). To
+it go, at each recording, the rectangles the program says changed
+(`fnl_vulkan_scene_damage()`, none said being the whole rectangle) and the
+overlay's ink of this recording and the one before. The readback copies
+only those. A buffer the frame cannot vouch for is copied whole: a new
+import, a new size, or a recording before which the program said nothing.
+The readback fell from 2.9 ms to 0.37.
+
+| fpbox, the copy path at 2048x1152 | CPU, one core = 100% |
+|---|---|
+| `FNL_TARGET_DIRECT`, the scene's shader | 193% |
+| `FNL_TARGET_TRANSFER`, every pixel copied | 64% |
+| and only the rows that changed, made and copied | 49% |
+| and kept images, with the lost boxes | 39% |
+| and the copy-out's damage | 25% |
+
+The same timeline of play in each, 30 s after a 6 s warm-up; a second level
+reads 193% before and 25% after. It is shown at 59 frames a second
+(`--frame-times`), every picture, where it was six. What is left is mostly
+the window's pass, 2.4 ms a frame, the titlebar's and the border's shapes
+rasterised again.
+
+**Checked by comparing, not by eye.** A one-off grab of the scanout against
+the program's capture cannot tell which copy is wrong, and the faults here
+are intermittent. A debug build therefore compared three things at every
+recording: the program's buffer against a fresh full filter, the image
+against that buffer (copied back), and the scanout buffer against a full
+readback of the image before its flip. The first found the program's own
+fault: its picture's triple buffer started with its middle and its writer
+on the same buffer, so the picture changed during the filter. The third
+found the short ink box. After both fixes, the help card opened and closed
+six times on two levels and a two-minute demo left 800 frames with no pixel
+different (2026-12-13).
+
 ### Colour
 
 Overlay colours are authored in sRGB, named by an enum in `app.h`, and converted

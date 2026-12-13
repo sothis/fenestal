@@ -2187,6 +2187,7 @@ static void destroy_device_objects(App *a, bool save_cache)
 	vkDestroyRenderPass(VK(a)->device, VK(a)->encode_pass, NULL);
 	VK(a)->encode_pass = VK_NULL_HANDLE;
 	vkDestroyRenderPass(VK(a)->device, VK(a)->render_pass, NULL);
+	vkDestroyRenderPass(VK(a)->device, VK(a)->render_pass_load, NULL);
 	/* The device is every window's: the last one out destroys it, and the
 	 * ones before leave it to the window still drawing (or rebuilding) on
 	 * it. A count of zero is what lets the next window make one. */
@@ -2206,6 +2207,7 @@ static void destroy_device_objects(App *a, bool save_cache)
 	VK(a)->cmd_spare_n    = 0; /* freed with the pool */
 	VK(a)->pipeline_cache = VK_NULL_HANDLE;
 	VK(a)->render_pass    = VK_NULL_HANDLE;
+	VK(a)->render_pass_load = VK_NULL_HANDLE;
 	VK(a)->swapchain      = VK_NULL_HANDLE;
 	VK(a)->image_count    = 0;
 
@@ -2764,6 +2766,21 @@ bool fnl_vulkan_scene_layout(App *a, FnlSceneTarget t,
 		pass = VK(a)->scene_pass_ms;
 		samples = scene_samples(a);
 		break;
+	case FNL_TARGET_TRANSFER: {
+		/* No pass: the copy's format alone, where the window may ask for
+		 * it (create_render_pass()). */
+		if (VK(a)->render_pass_load == VK_NULL_HANDLE)
+			return false;
+		const FnlVulkanSceneLayout copy = {
+			.render_pass  = VK_NULL_HANDLE,
+			.subpass      = 0,
+			.samples      = VK_SAMPLE_COUNT_1_BIT,
+			.color_format = VK(a)->color_format,
+			.depth_format = VK_FORMAT_UNDEFINED,
+		};
+		*out = copy;
+		return true;
+	}
 	default: return false;
 	}
 	/* Null means this window cannot use that target: the multisampled pass
@@ -2795,6 +2812,67 @@ bool fnl_vulkan_scene_cmd(App *a, VkCommandBuffer *out)
 		return false;
 	*out = VK(a)->scene_cb;
 	return true;
+}
+
+bool fnl_vulkan_scene_image(App *a, VkImage *out, bool *kept)
+{
+	/* Refused where fnl_vulkan_scene_cmd() is, and wherever the recording is
+	 * not a copy: the image is set only around FNL_TARGET_TRANSFER's
+	 * callback. */
+	if (!a || !out || !app_renderer_state_ours(a) ||
+		renderer_any(a) != &fnl_renderer_vulkan || !a->renderer_state ||
+		VK(a)->scene_cb == VK_NULL_HANDLE ||
+		VK(a)->scene_image == VK_NULL_HANDLE)
+		return false;
+	*out = VK(a)->scene_image;
+	if (kept)
+		*kept = VK(a)->scene_kept;
+	return true;
+}
+
+_Static_assert(INK_BOXES == FNL_VULKAN_SCENE_LOST_MAX,
+			   "a lost rectangle is a box of the overlay's ink");
+
+uint32_t fnl_vulkan_scene_lost(App *a, VkRect2D *out, uint32_t max)
+{
+	/* Refused where fnl_vulkan_scene_image() is. */
+	if (!a || (!out && max) || !app_renderer_state_ours(a) ||
+		renderer_any(a) != &fnl_renderer_vulkan || !a->renderer_state ||
+		VK(a)->scene_cb == VK_NULL_HANDLE ||
+		VK(a)->scene_image == VK_NULL_HANDLE || !VK(a)->scene_kept)
+		return 0;
+	const uint32_t n = VK(a)->scene_lost_n;
+	for (uint32_t i = 0; i < n && i < max; i++)
+		out[i] = VK(a)->scene_lost[i];
+	return n;
+}
+
+void fnl_vulkan_scene_damage(App *a, const VkRect2D *rects, uint32_t count)
+{
+	/* Refused where fnl_vulkan_scene_image() is. */
+	if (!a || (!rects && count) || !app_renderer_state_ours(a) ||
+		renderer_any(a) != &fnl_renderer_vulkan || !a->renderer_state ||
+		VK(a)->scene_cb == VK_NULL_HANDLE ||
+		VK(a)->scene_image == VK_NULL_HANDLE)
+		return;
+	VK(a)->scene_dmg_set = true;
+	const VkRect2D sr = VK(a)->scene_rect;
+	const int64_t sx1 = (int64_t)sr.offset.x + sr.extent.width;
+	const int64_t sy1 = (int64_t)sr.offset.y + sr.extent.height;
+	for (uint32_t i = 0; i < count; i++) {
+		const VkRect2D *r = &rects[i];
+		int64_t x0 = r->offset.x, y0 = r->offset.y;
+		int64_t x1 = x0 + r->extent.width, y1 = y0 + r->extent.height;
+		x0 = x0 > sr.offset.x ? x0 : sr.offset.x;
+		y0 = y0 > sr.offset.y ? y0 : sr.offset.y;
+		x1 = x1 < sx1 ? x1 : sx1;
+		y1 = y1 < sy1 ? y1 : sy1;
+		if (x1 <= x0 || y1 <= y0)
+			continue;
+		vk_rect_add(VK(a)->scene_dmg, &VK(a)->scene_dmg_n, SCAN_DMG_MAX,
+					(VkRect2D){ { (int32_t)x0, (int32_t)y0 },
+								{ (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } });
+	}
 }
 
 bool fnl_vulkan_scene_rect(App *a, VkRect2D *out)

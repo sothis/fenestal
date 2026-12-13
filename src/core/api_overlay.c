@@ -435,6 +435,8 @@ void fnl_overlay_image(FnlApp *app, int x, int y, int w, int h,
 	 * fnl_overlay_flush()). */
 	overlay_flush_rects(a);
 	overlay_flush_shapes(a);
+	overlay_ink(a, (float)r.x, (float)r.y, (float)(r.x + r.w),
+				(float)(r.y + r.h));
 	RENDERER(a)->overlay_image(a, (FnlImage *)img, r.x, r.y, r.w, r.h);
 }
 

@@ -422,6 +422,8 @@ static void draw_veil(App *a, float alpha, int w, int h)
 		return;
 	const float black[4] = { 0.0f, 0.0f, 0.0f, alpha };
 	overlay_scissor(a, &win);
+	overlay_ink(a, (float)win.x, (float)win.y, (float)(win.x + win.w),
+				(float)(win.y + win.h));
 	if (a->veil_black || !RENDERER(a)->overlay_cover(a, alpha)) {
 		overlay_rect_blend(a, -2, -2, w + 4, h + 4, black);
 		overlay_flush_shapes(a);
@@ -473,7 +475,8 @@ FnlResult draw_overlay(App *a, const FnlDrawState *ds, uint32_t img)
 						 .time       = now_seconds() - a->started_at,
 						 .scene_w_px = ds->scene_w,
 						 .scene_h_px = ds->scene_h,
-						 .target     = ds->scene_w <= 0 ? FNL_TARGET_DIRECT
+						 .target     = a->record_transfer ? FNL_TARGET_TRANSFER
+									   : ds->scene_w <= 0 ? FNL_TARGET_DIRECT
 									   : scene_samples > 1 ? FNL_TARGET_OFFSCREEN_MS
 														   : FNL_TARGET_OFFSCREEN,
 						 .samples    = scene_samples,

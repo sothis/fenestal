@@ -541,6 +541,20 @@ typedef struct {
 	 * path suits a program of one window: a second says the path is
 	 * taken. Copied. Since 1.1. */
 	const char *mcp_socket;
+
+	/* The scene can be handed over as pixels: a picture the program makes
+	 * on the CPU, copied into the window's image rather than drawn. Where
+	 * this is set and the window is drawn by Vulkan on a software device
+	 * (lavapipe, which rasterises on the CPU), the library asks for the
+	 * scene as FNL_TARGET_TRANSFER whenever it would otherwise ask for
+	 * FNL_TARGET_DIRECT in SDR: the window's pass then loads the copy where
+	 * it would have cleared the window and run the scene's shader over
+	 * every pixel, and clears no depth, which on such a device are the
+	 * frame's largest costs. A hardware GPU, another renderer, a render
+	 * scale, antialiasing and HDR keep the targets they have, so a program
+	 * that sets this still builds its pipelines for those (fnl_vulkan.h,
+	 * fnl_vulkan_scene_image()). Since 1.2. */
+	bool scene_transfer;
 } FnlInitDesc;
 
 /* Every descriptor's first field is its own sizeof, which is the ABI story
@@ -606,6 +620,10 @@ typedef struct {
 	 * 1.1. */
 	const struct FnlBinding *bindings;
 	size_t binding_count;
+
+	/* The scene can be handed over as pixels, as FnlInitDesc::scene_transfer
+	 * offers it for the first window. Since 1.2. */
+	bool scene_transfer;
 } FnlWindowDesc;
 
 /* ---- the frame -----------------------------------------------------------
@@ -617,11 +635,17 @@ typedef struct {
  * FnlFrame reports.
  *
  * Which one a frame uses is the library's to decide, from the render scale and
- * the antialiasing mode. */
+ * the antialiasing mode. FNL_TARGET_TRANSFER is no pass at all: the window's
+ * own image, outside any pass, which the scene fills by copying its pixels
+ * in. A window is asked for it only where the program offers it
+ * (FnlInitDesc::scene_transfer) and the device would draw the scene on the
+ * CPU anyway; it has no pipeline to build, and the renderer's header says
+ * what to record (fnl_vulkan_scene_image()). Since 1.2. */
 typedef enum {
 	FNL_TARGET_DIRECT       = 0, /* the swapchain, single-sampled */
 	FNL_TARGET_OFFSCREEN    = 1, /* an image the frame then scales onto it */
 	FNL_TARGET_OFFSCREEN_MS = 2, /* multisampled, resolved into that image */
+	FNL_TARGET_TRANSFER     = 3, /* the swapchain, filled by a copy */
 	FNL_TARGET_COUNT             /* a count; grows if a target is added */
 } FnlSceneTarget;
 

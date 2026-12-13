@@ -132,6 +132,8 @@ _Static_assert(GPU_NAME_MAX >= VK_MAX_PHYSICAL_DEVICE_NAME_SIZE,
 /* The backend's scanout buffers a device may import, at most: KMS's pair
  * and its third (KMS_SCAN_BUFS, which surface_kms.c holds this to). */
 #define SCAN_SLOTS 3
+/* The rectangles of change a scanout buffer keeps before they merge. */
+#define SCAN_DMG_MAX 32
 /* Swapchains waiting for the reaper. A new one is retired every few frames
  * at most and destroyed in a third of that, so more than two waiting is a
  * reaper that has stopped; past this many they are destroyed in line. */
@@ -431,6 +433,13 @@ struct RendererState {
 	bool                  shown_busy, shown_quit;
 
 	VkRenderPass          render_pass;
+	/* render_pass's twin for FNL_TARGET_TRANSFER (vk_scene_transfer()):
+	 * the colour loaded from COLOR_ATTACHMENT_OPTIMAL, where the scene's
+	 * copy left it, and the depth neither cleared nor kept. Compatible with
+	 * render_pass, dependencies included, so its framebuffers and every
+	 * pipeline built against it serve. Null where the window will never ask
+	 * for that target. */
+	VkRenderPass          render_pass_load;
 	VkPipelineCache       pipeline_cache;
 	/* The device's pipelines as create_device_objects() asks for them,
 	 * built together once every one is asked for (build_pipelines()); null
@@ -555,6 +564,10 @@ struct RendererState {
 	 * whether that try gave the image: one kept from an earlier snapshot,
 	 * where a drain refused its release, is never drawn. */
 	bool                  snap_usage;
+	/* The window's images were made to be copied into, for
+	 * FNL_TARGET_TRANSFER; a surface that offers no TRANSFER_DST leaves the
+	 * scene drawn. */
+	bool                  xfer_usage;
 	VkBuffer              snap_buf[1];
 	VkDeviceMemory        snap_mem;
 	void                 *snap_map[1];
@@ -624,6 +637,30 @@ struct RendererState {
 	size_t                scan_map_size[SCAN_SLOTS];
 	uint32_t              scan_gen[SCAN_SLOTS];
 	VkCommandBuffer       scan_cmd[MAX_FRAMES_IN_FLIGHT];
+	/* What a copy into each scanout buffer takes (scan_record()): where
+	 * `scan_clean`, the buffer holds a frame of this run and the parts of
+	 * the frame that have changed since are the `scan_dmg_n` rectangles of
+	 * `scan_dmg`, gathered as each frame is recorded (frame_damage());
+	 * otherwise the whole frame. False on import (a buffer the device has
+	 * not written), and for every buffer where a frame's change cannot be
+	 * told. */
+	bool                  scan_clean[SCAN_SLOTS];
+	VkRect2D              scan_dmg[SCAN_SLOTS][SCAN_DMG_MAX];
+	uint32_t              scan_dmg_n[SCAN_SLOTS];
+	/* The last recording's content rectangle and extent, and its overlay's
+	 * ink (App::ink): what it drew the next frame may not draw again.
+	 * `dmg_ok` false where that recording's change could not be told. */
+	bool                  dmg_ok;
+	VkRect2D              dmg_rect;
+	Extent                dmg_extent;
+	VkRect2D              dmg_ink[INK_BOXES];
+	uint32_t              dmg_ink_n;
+	/* fnl_vulkan_scene_damage()'s rectangles for the recording being made,
+	 * merged where there are more than it keeps; `scene_dmg_set` once it
+	 * was called. */
+	bool                  scene_dmg_set;
+	VkRect2D              scene_dmg[SCAN_DMG_MAX];
+	uint32_t              scene_dmg_n;
 	/* VK_EXT/KHR_swapchain_maintenance1's present fences, where the device
 	 * has the feature: every present names a slot's fence, which the
 	 * presentation engine signals when it has finished with that frame's
@@ -755,6 +792,37 @@ struct RendererState {
 	 * fnl_vulkan_scene_rect(); read only while scene_cb is set. */
 	VkCommandBuffer       scene_cb;
 	VkRect2D              scene_rect;
+	/* Under FNL_TARGET_TRANSFER the image the scene is copied into, for
+	 * fnl_vulkan_scene_image(); null under every other target. */
+	VkImage               scene_image;
+	/* fnl_vulkan_scene_image()'s `kept` for the recording being made, and
+	 * fnl_vulkan_scene_lost()'s rectangles. */
+	bool                  scene_kept;
+	VkRect2D              scene_lost[INK_BOXES];
+	uint32_t              scene_lost_n;
+	/* Per image, under FNL_TARGET_TRANSFER: whether its content rectangle,
+	 * xfer_rect, holds what the copies of its last recording left there,
+	 * but where that recording's overlay drew after them (xfer_lost).
+	 * On the copy path alone (present_copy), whose images only its
+	 * readback reads between frames -- the renderer's own, or a headless
+	 * surface's, whose present shows nothing and leaves them as they are;
+	 * a swapchain that shows its images hands them to the presentation
+	 * engine between frames. */
+	bool                  xfer_kept[OVERLAY_MAX_IMAGES];
+	VkRect2D              xfer_rect[OVERLAY_MAX_IMAGES];
+	VkRect2D              xfer_lost[OVERLAY_MAX_IMAGES][INK_BOXES];
+	uint32_t              xfer_lost_n[OVERLAY_MAX_IMAGES];
+	/* What those become once the image's recording is submitted: a
+	 * recording that never runs leaves the slot's pixels ahead of the
+	 * image's. */
+	bool                  xfer_pend[OVERLAY_MAX_IMAGES];
+	VkRect2D              xfer_pend_lost[OVERLAY_MAX_IMAGES][INK_BOXES];
+	uint32_t              xfer_pend_lost_n[OVERLAY_MAX_IMAGES];
+	/* The recording just made copied only part of the rectangle and then
+	 * drew its overlay over some of it that it did not copy: submitted
+	 * again, it would draw the overlay over itself, so it is not
+	 * (record_cached()). */
+	bool                  xfer_once;
 	/* What the overlay is being recorded into, set by the renderer around its
 	 * own drawing. */
 	VkCommandBuffer       overlay_cb;

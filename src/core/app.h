@@ -183,6 +183,9 @@ bool fault_selftest(const char *name);
 #define DEFAULT_AREA_H 720
 
 #define MAX_FRAMES_IN_FLIGHT 2
+/* App::ink's boxes at most: the window's border, its titlebar and a few
+ * more before they merge. */
+#define INK_BOXES 16
 #define MAX_OUTPUTS 16
 
 /* How long a wait for the server's invitation to draw may last: an occluded
@@ -1468,6 +1471,11 @@ struct FnlApp {
 	 * interface, so a press in it is the caller's event and takes no pointer
 	 * (deco_hit()). Read by the pump alone; written once at fnl_init. */
 	bool content_is_ui;
+	/* FnlInitDesc::scene_transfer (FnlWindowDesc's for a second window): the
+	 * scene can be copied in as pixels, FNL_TARGET_TRANSFER, which a
+	 * renderer asks for where its device draws on the CPU. Written once at
+	 * fnl_init, before the render thread exists; read by it. */
+	bool scene_transfer;
 	/* ---- pump thread ---------------------------------------------------
 	 * The thread that called fnl_init() and runs fnl_run(): it owns the
 	 * window server. Nothing here is read by the render thread except where
@@ -1595,6 +1603,11 @@ struct FnlApp {
 	 * and MAX_FRAMES_IN_FLIGHT -- each a slot whose last submission it has
 	 * waited out. Render thread. */
 	uint32_t record_slot, record_slots;
+	/* The recording being made fills the scene by a copy (FNL_TARGET_TRANSFER)
+	 * rather than drawing it: what FnlFrame::target says to on_overlay as
+	 * well as to on_record. Set by the renderer before it records, false
+	 * where it never offers that target. Render thread. */
+	bool record_transfer;
 	/* Times the render loop turned without a frame because the window was not
 	 * seen: what makes `presents` alone no measure of whether the frame before
 	 * this one was the one before (app_frame_seq()). */
@@ -2346,6 +2359,17 @@ struct FnlApp {
 	 * two still name the image the *previous* recording used, whose command
 	 * buffer may be executing. */
 	bool overlay_open;
+
+	/* The boxes of pixels the recording's overlay draws on, x0, y0
+	 * inclusive and x1, y1 exclusive, ink_n of them: every appender adds
+	 * what it draws, before any scissor narrows that, to a box that holds
+	 * it already, a new one, or once there are INK_BOXES the one it grows
+	 * least. Reset by overlay_begin(). Read once the recording is done by a
+	 * renderer that keeps what is under the overlay from frame to frame
+	 * (the Vulkan renderer's FNL_TARGET_TRANSFER), to know what it no
+	 * longer does. */
+	int ink[INK_BOXES][4];
+	int ink_n;
 
 	/* Whether fnl_overlay_clip() has narrowed the scissor and not put it
 	 * back. A clip is command state and would reach every later draw of the
@@ -3727,6 +3751,9 @@ void app_bar_srgb8(bool active, uint8_t rgb[3]);
  * that is no longer this frame's -- see App::overlay_open. */
 void overlay_begin(App *a, uint32_t img);
 void overlay_end(App *a);
+/* A box of pixels, x0, y0 to x1, y1, into App::ink, rounded outward and
+ * kept on the image. */
+void overlay_ink(App *a, float x0, float y0, float x1, float y1);
 /* A logical-point rectangle as a framebuffer-clipped pixel rectangle. False
  * when nothing of it is left. */
 bool overlay_clip(const App *a, int x, int y, int w, int h, FnlRect *out);

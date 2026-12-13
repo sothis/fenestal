@@ -212,6 +212,12 @@ int vk_find_present_queue(VkPhysicalDevice dev, VkSurfaceKHR surface);
  * layout, or where the window is images of the renderer's own
  * (RendererState::surfaceless), the readback's -- the present layout is a
  * swapchain image's alone. */
+/* `r` into a list of `*n` rectangles that holds at most `max`: nothing
+ * where one of them holds it, a new one where there is room, and
+ * otherwise the one it grows least grown to take it in. Empty ones are
+ * left out. */
+void vk_rect_add(VkRect2D *list, uint32_t *n, uint32_t max, VkRect2D r);
+
 static inline VkImageLayout vk_window_layout(const App *a)
 {
 	return a->renderer_state->surfaceless ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
@@ -277,6 +283,11 @@ typedef struct {
 	bool depth;                     /* a depth attachment, never stored      */
 	bool clear;                     /* clear the colour, or leave it to be
 									 * overwritten in full                   */
+	/* With `clear`: the clearing pass's compatible twin, which loads the
+	 * colour from COLOR_ATTACHMENT_OPTIMAL and does not clear the depth.
+	 * Everything else -- the dependencies above all, which compatibility
+	 * counts -- is the clearing pass's. */
+	bool load;
 	bool sampled;                   /* the result is fetched by a later pass
 									 * rather than presented                 */
 	bool depth_sampled;             /* the depth is kept and read by a later

@@ -144,7 +144,11 @@ FNL_API VkResult fnl_vulkan_queue_wait_idle(FnlApp *app);
  * one apiece.
  *
  * False when this window cannot use that target: FNL_TARGET_OFFSCREEN_MS on a
- * device that offers no sample count worth having, for instance. */
+ * device that offers no sample count worth having, for instance, and
+ * FNL_TARGET_TRANSFER where the window will not ask for it. That target is
+ * no pass: its layout names none (render_pass VK_NULL_HANDLE, no depth
+ * format) and is there for its colour format, the byte order and encoding
+ * the copied pixels must have. */
 typedef struct {
 	VkRenderPass          render_pass;
 	uint32_t              subpass;
@@ -152,7 +156,10 @@ typedef struct {
 	/* The colour attachment's format: an _SRGB one where the hardware
 	 * encodes linear light as it is written, and R16G16B16A16_SFLOAT where
 	 * HDR's target holds it as written. Either way a shader writes linear
-	 * values with no encoding of its own; see FnlOutputColor. */
+	 * values with no encoding of its own; see FnlOutputColor. A copy is
+	 * not encoded: under FNL_TARGET_TRANSFER, whose format is always an
+	 * 8-bit one, the bytes copied are the ones stored -- encoded already
+	 * for an _SRGB format. */
 	VkFormat              color_format;
 	VkFormat              depth_format;
 } FnlVulkanSceneLayout;
@@ -178,7 +185,9 @@ FNL_API bool fnl_vulkan_scene_layout(FnlApp *app, FnlSceneTarget target,
  *
  * On return the pass is already begun and the viewport and scissor are set to
  * the rectangle the frame is being drawn into -- the presentable area under
- * FNL_TARGET_DIRECT, and the offscreen image's own extent otherwise. The
+ * FNL_TARGET_DIRECT, and the offscreen image's own extent otherwise --
+ * except under FNL_TARGET_TRANSFER, where no pass is begun and the scene
+ * is copies alone (fnl_vulkan_scene_image()). The
  * overlay recorded afterwards resets both, so changing them affects only your
  * own later draws.
  *
@@ -195,6 +204,66 @@ FNL_API bool fnl_vulkan_scene_cmd(FnlApp *app,
  * fnl_vulkan_scene_cmd() is. */
 FNL_API bool fnl_vulkan_scene_rect(FnlApp *app,
 								   VkRect2D *out);           /* on_record */
+
+/* The image the scene is copied into under FNL_TARGET_TRANSFER: the window's
+ * own, outside any pass, in VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL. Record
+ * copies into it -- vkCmdCopyBufferToImage from a buffer of your pixels in
+ * the layout's colour format, vkCmdClearColorImage for a flat colour --
+ * that leave every pixel of fnl_vulkan_scene_rect() what the scene is to
+ * be: the window's pass loads that rectangle as the copies left it, with
+ * no clear under it, and clears the rest of the window itself, over
+ * whatever they wrote there.
+ *
+ * `kept`, where not NULL, says whether the image still holds, inside the
+ * rectangle, what this slot's last copies left there, but where the
+ * overlay drew over it since (fnl_vulkan_scene_lost()): then only what has
+ * changed since, and what was lost, need copying. FnlFrame::slot is the
+ * image; the rectangle and the image are the ones they were, and the
+ * images are ones no present takes away -- where the library reads each
+ * frame back to show it, as KMS's copy path does. Otherwise false, and
+ * every pixel of the rectangle is to be written. A recording runs again
+ * unrecorded on every frame until something moves (fnl_vulkan_scene_cmd()),
+ * so copies that write part of the rectangle read, each time, pixels that
+ * stay what they were when they were recorded: the slot's own buffer,
+ * written again only from this slot's next on_record, after its frames are
+ * done.
+ *
+ * The library orders the copies after the image's last use and before its
+ * pass, so record no barrier on the image; a host-coherent buffer the
+ * host wrote before the frame's submit needs none either, the submit
+ * making those writes visible. fnl_vulkan_scene_cmd() is the command
+ * buffer, outside a pass under this target: begin none, and set no
+ * viewport -- a copy reads none. Refused, with false, wherever
+ * fnl_vulkan_scene_cmd() is and under every other target. Since 1.2. */
+FNL_API bool fnl_vulkan_scene_image(FnlApp *app, VkImage *out,
+									bool *kept);             /* on_record */
+
+/* The most rectangles fnl_vulkan_scene_lost() has. */
+#define FNL_VULKAN_SCENE_LOST_MAX 16
+
+/* Where fnl_vulkan_scene_image() said `kept`: the parts of the scene's
+ * rectangle the image did not keep all the same, the overlay having drawn
+ * there since this slot's last copies -- the window's border along the
+ * rectangle's edges, a menu, a fade -- to be copied again with what
+ * changed. In the image's pixels, inside fnl_vulkan_scene_rect(); they may
+ * overlap. The number of them, at most FNL_VULKAN_SCENE_LOST_MAX, of which
+ * the first `max` go to `out`: where that is fewer than there are, copy
+ * the whole rectangle. 0 where nothing was lost, where `kept` was false,
+ * and wherever fnl_vulkan_scene_image() is refused. Since 1.2. */
+FNL_API uint32_t fnl_vulkan_scene_lost(FnlApp *app, VkRect2D *out,
+									   uint32_t max);        /* on_record */
+
+/* Under FNL_TARGET_TRANSFER, from on_record: the parts of the scene's
+ * rectangle, in the image's pixels as fnl_vulkan_scene_rect() is, whose
+ * pixels may differ from the scene the recording before this one made --
+ * the last on_record's, whatever its slot -- for the library to copy on
+ * only those where it copies each frame out (KMS's copy path, into the
+ * buffer the display shows). Rectangles past the scene's are cut to it;
+ * called more than once, they add up, and none at all is a scene that did
+ * not change. Not called, the whole rectangle is taken to have. Refused,
+ * doing nothing, wherever fnl_vulkan_scene_image() is. Since 1.2. */
+FNL_API void fnl_vulkan_scene_damage(FnlApp *app, const VkRect2D *rects,
+									 uint32_t count);        /* on_record */
 
 #ifdef __cplusplus
 }

@@ -7,8 +7,26 @@ promised: from 1.0, only additions within a major release.
 ## 1.2.0
 
 Additions to 1.1 alone: a program built against 1.1 builds and runs against
-this release unchanged. The shared object's new symbol is in `FENESTAL_1_2`,
-so a program that calls it is refused by a 1.1 loader.
+this release unchanged. The shared object's new symbols are in `FENESTAL_1_2`,
+so a program that calls one is refused by a 1.1 loader.
+
+- **The scene as pixels on a software device: `FNL_TARGET_TRANSFER`.** A
+  program that makes its picture on the CPU sets `scene_transfer`
+  (`FnlInitDesc`, `FnlWindowDesc`). Where the window is drawn by Vulkan on
+  a software device in SDR, with no render scale and no antialiasing, its
+  `on_record` is then asked for `FNL_TARGET_TRANSFER` in place of
+  `FNL_TARGET_DIRECT`. It copies its pixels into the window's image
+  (`fnl_vulkan_scene_image()`), and the window's pass loads them in place
+  of clearing the window and running the scene's shader over every pixel.
+  Where the image still holds what its slot's last copies left (`kept`,
+  on KMS's copy path), only what changed is copied, plus what the overlay
+  drew over since (`fnl_vulkan_scene_lost()`). Told what changed
+  (`fnl_vulkan_scene_damage()`), KMS's copy path copies only that into the
+  buffer it flips. Anywhere else the program is asked for the targets it
+  was asked for before. On a two-core 1.1 GHz Celeron with lavapipe, a
+  320x200 picture filtered to 2048x1152 went from 193% of a core at six
+  frames a second to 25% at 59 (DESIGN *The scene as pixels, on a software
+  device*).
 
 - **`fnl_set_cursor_hidden()`: the pointer hidden over the caller's own
   area.** The shape `fnl_set_cursor()` chose and `fnl_set_cursor_image()`'s

@@ -77,6 +77,7 @@ FIELD(FnlInitDesc, vulkan_setup, const struct FnlVulkanSetup *);
 FIELD(FnlInitDesc, bindings, const struct FnlBinding *);
 FIELD(FnlInitDesc, binding_count, size_t);
 FIELD(FnlInitDesc, mcp_socket, const char *);
+FIELD(FnlInitDesc, scene_transfer, bool);
 FIELD(FnlWindowDesc, size, size_t);
 FIELD(FnlWindowDesc, header_version, uint32_t);
 FIELD(FnlWindowDesc, title, const char *);
@@ -91,6 +92,7 @@ FIELD(FnlWindowDesc, frame_times, bool);
 FIELD(FnlWindowDesc, positioned, bool);
 FIELD(FnlWindowDesc, bindings, const struct FnlBinding *);
 FIELD(FnlWindowDesc, binding_count, size_t);
+FIELD(FnlWindowDesc, scene_transfer, bool);
 FIELD(FnlFrame, index, uint64_t);
 FIELD(FnlFrame, time, double);
 FIELD(FnlFrame, area_w_px, int);
@@ -420,6 +422,9 @@ FUNC(fnl_vulkan_queue_wait_idle, VkResult, (FnlApp *app));
 FUNC(fnl_vulkan_scene_layout, bool, (FnlApp *app, FnlSceneTarget target, FnlVulkanSceneLayout *out));
 FUNC(fnl_vulkan_scene_cmd, bool, (FnlApp *app, VkCommandBuffer *out));
 FUNC(fnl_vulkan_scene_rect, bool, (FnlApp *app, VkRect2D *out));
+FUNC(fnl_vulkan_scene_image, bool, (FnlApp *app, VkImage *out, bool *kept));
+FUNC(fnl_vulkan_scene_lost, uint32_t, (FnlApp *app, VkRect2D *out, uint32_t max));
+FUNC(fnl_vulkan_scene_damage, void, (FnlApp *app, const VkRect2D *rects, uint32_t count));
 #endif
 
 /* fnl_metal.h */

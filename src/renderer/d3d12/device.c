@@ -891,7 +891,7 @@ bool fnl_d3d12_scene_layout(App *a, FnlSceneTarget t, FnlD3D12SceneLayout *out)
 {
 	if (!a || !out || !app_renderer_state_ours(a) ||
 		renderer_any(a) != &fnl_renderer_d3d12 || !a->renderer_state ||
-		t < 0 || t >= FNL_TARGET_COUNT)
+		t < 0 || t >= FNL_TARGET_COUNT || t == FNL_TARGET_TRANSFER)
 		return false;
 	int samples = 1;
 	if (t == FNL_TARGET_OFFSCREEN_MS) {

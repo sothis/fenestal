@@ -670,7 +670,7 @@ bool fnl_metal_scene_layout(App *a, FnlSceneTarget t,
 {
 	if (!a || !out || !app_renderer_state_ours(a) ||
 		renderer_any(a) != &fnl_renderer_metal || !a->renderer_state ||
-		t < 0 || t >= FNL_TARGET_COUNT)
+		t < 0 || t >= FNL_TARGET_COUNT || t == FNL_TARGET_TRANSFER)
 		return false;
 	int samples = 1;
 	if (t == FNL_TARGET_OFFSCREEN_MS) {

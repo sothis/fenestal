@@ -3588,6 +3588,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	if ((rc = color_request(a, &d)) < 0)
 		goto fail;
 	a->content_is_ui        = d.content_is_ui;
+	a->scene_transfer       = d.scene_transfer;
 	a->rank_no_measure      = d.no_gpu_ranking;
 	a->no_titlebar_controls = d.no_titlebar_controls;
 	a->frame_times          = d.frame_times;
@@ -3934,6 +3935,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	a->late_held     = -1.0;
 	a->scale_override120 = env_scale120();
 	a->content_is_ui        = d.content_is_ui;
+	a->scene_transfer       = d.scene_transfer;
 	a->no_titlebar_controls = d.no_titlebar_controls;
 	a->frame_times          = d.frame_times;
 	/* The ranking is the host's: this window reads what the first window's

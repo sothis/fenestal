@@ -4,13 +4,17 @@
  * Written in 2026 by Janos Sonntag and dedicated to the public domain.
  *
  * A scene recorded by the caller, with the library choosing where it is
- * drawn: straight into the window, into a smaller image it scales up, or
- * multisampled. The scene here is one clear, so that the seam is all there
- * is to read; demos/motion/scene_vulkan.c is a real one, with
- * pipelines, in a program to copy.
+ * drawn: straight into the window, into a smaller image it scales up,
+ * multisampled, or -- on a software device, which would run a shader over
+ * every pixel on the CPU -- filled by a copy into the window's image. The
+ * scene here is one clear, so that the seam is all there is to read;
+ * demos/motion/scene_vulkan.c is a real one, with pipelines, in a program
+ * to copy.
  *
  * Shows: fnl_vulkan_gpu fnl_vulkan_scene_layout fnl_vulkan_scene_cmd
- *        fnl_vulkan_scene_rect fnl_set_antialias fnl_antialias fnl_max_samples
+ *        fnl_vulkan_scene_rect fnl_vulkan_scene_image fnl_vulkan_scene_lost
+ *        fnl_vulkan_scene_damage fnl_set_antialias fnl_antialias
+ *        fnl_max_samples
  *        fnl_offscreen_supported fnl_set_scene_size_px fnl_scene_size_px
  *        fnl_gpu_name fnl_renderer fnl_fps
  */
@@ -28,6 +32,10 @@ typedef struct {
 	FnlVulkanSceneLayout layout[FNL_TARGET_COUNT];
 	bool                 has[FNL_TARGET_COUNT];
 	PFN_vkCmdClearAttachments vkCmdClearAttachments;
+	PFN_vkCmdClearColorImage  vkCmdClearColorImage;
+	/* Under FNL_TARGET_TRANSFER: the colour each slot's image was last
+	 * cleared to, and the last recording's, whatever its slot. */
+	float slot_red[8], last_red;
 } Scene;
 
 /* Everything that belongs to the device is built here and dropped in
@@ -41,6 +49,9 @@ static void on_gpu_created(void *ud, FnlApp *app)
 	s->vkCmdClearAttachments = (PFN_vkCmdClearAttachments)
 		s->gpu.get_instance_proc_addr(s->gpu.instance,
 									  "vkCmdClearAttachments");
+	s->vkCmdClearColorImage = (PFN_vkCmdClearColorImage)
+		s->gpu.get_instance_proc_addr(s->gpu.instance,
+									  "vkCmdClearColorImage");
 	for (int t = 0; t < FNL_TARGET_COUNT; t++)
 		s->has[t] = fnl_vulkan_scene_layout(app, (FnlSceneTarget)t,
 											&s->layout[t]);
@@ -53,6 +64,42 @@ static void on_gpu_lost(void *ud, FnlApp *app)
 	memset(s, 0, sizeof *s);
 }
 
+/* FNL_TARGET_TRANSFER: no pass, the window's image to fill by copies. A
+ * clear of the whole image is the cheapest copy there is -- the library
+ * clears around the scene's rectangle itself -- and none is needed where
+ * the image kept this slot's last one, the colour is the same and the
+ * overlay drew over none of it since. A picture made on the CPU would copy
+ * the rectangles that changed and the lost ones, from a buffer of its own
+ * a slot (vkCmdCopyBufferToImage). */
+static void record_transfer(Scene *s, FnlApp *app, const FnlFrame *frame,
+							VkCommandBuffer cb, VkRect2D area, float red)
+{
+	VkImage image;
+	bool    kept;
+	if (!s->vkCmdClearColorImage || frame->slot >= 8 ||
+		!fnl_vulkan_scene_image(app, &image, &kept))
+		return;
+	VkRect2D lost[FNL_VULKAN_SCENE_LOST_MAX];
+	const bool same = kept && s->slot_red[frame->slot] == red &&
+					  fnl_vulkan_scene_lost(app, lost,
+											FNL_VULKAN_SCENE_LOST_MAX) == 0;
+	if (!same) {
+		const VkClearColorValue colour = { .float32 = { red, 0.12f, 0.16f,
+														1.0f } };
+		const VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
+											  0, 1 };
+		s->vkCmdClearColorImage(cb, image,
+								VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &colour,
+								1, &all);
+		s->slot_red[frame->slot] = red;
+	}
+	/* What differs from the last recording's scene: all of it where the
+	 * colour moved, nothing where it did not, so that KMS's copy path
+	 * copies out no more than that. */
+	fnl_vulkan_scene_damage(app, &area, s->last_red != red ? 1u : 0u);
+	s->last_red = red;
+}
+
 static void on_record(void *ud, FnlApp *app, const FnlFrame *frame)
 {
 	Scene *s = ud;
@@ -61,18 +108,22 @@ static void on_record(void *ud, FnlApp *app, const FnlFrame *frame)
 	if (!s->vkCmdClearAttachments || !fnl_vulkan_scene_cmd(app, &cb) ||
 		!fnl_vulkan_scene_rect(app, &area))
 		return;
+	const float t   = frame->scene_time;
+	const float red = 0.1f + 0.1f * (t - (float)(int)t);
+	if (frame->target == FNL_TARGET_TRANSFER) {
+		record_transfer(s, app, frame, cb, area, red);
+		return;
+	}
 	/* Inside the pass, with the viewport and scissor on `area`. A clear
 	 * takes neither, so it is given the rectangle: drawn straight into the
 	 * window, the attachment is the whole window and the scene starts past
 	 * the titlebar. The colour follows scene_time, which runs only while
 	 * the scene's motion is on -- and is what re-records a frame that
 	 * moves. */
-	const float t = frame->scene_time;
 	VkClearAttachment clear = {
 		.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
 		.colorAttachment = 0,
-		.clearValue.color.float32 = { 0.1f + 0.1f * (t - (float)(int)t),
-									  0.12f, 0.16f, 1.0f },
+		.clearValue.color.float32 = { red, 0.12f, 0.16f, 1.0f },
 	};
 	VkClearRect rect = { .rect = area, .layerCount = 1 };
 	s->vkCmdClearAttachments(cb, 1, &clear, 1, &rect);
@@ -123,6 +174,8 @@ int main(void)
 	/* The renderer the scene is written for, which a build of several
 	 * renderers must not trade for another. */
 	desc.renderer = FNL_RENDERER_VULKAN;
+	/* Its scene can be a copy, so a software device need not shade it. */
+	desc.scene_transfer = true;
 
 	FnlApp *app;
 	if (fnl_init(&desc, &app) < 0)
