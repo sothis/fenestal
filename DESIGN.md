@@ -6093,12 +6093,19 @@ uploads `d3d_images_retire()` keeps until the fence passes, which the
 frames' slot waits let go -- its swapchain is resized in place after a
 queue wait, so nothing else is held; and Metal holds nothing, an image
 being released at once and its command buffers keeping it while they run.
-A renderer that does not say draws all of them. A program whose picture
-changes twelve times a second on fpbox's lavapipe presented 39.7 frames a
-second with them and 16.6 without, every picture shown, at 5.5% of a core
-where it was 8.8 (*The scene as pixels, on a software device*). And a queued
-event, as
-before, where there is a callback to drain it: a caller that never drains
+A renderer that does not say draws all of them. A program whose picture changes
+twelve times a second on fpbox's lavapipe presented 39.7 frames a second with
+them and 16.6 without, every picture shown, at 5.5% of a core where it was 8.8
+(*The scene as pixels, on a software device*). The same program on schenker,
+the frames forced back by a switch in a throwaway build, 20 s a run,
+alternated: Metal presented 39.7 and 40.0 a second with them and 16.9 and 16.5
+without, at 6.2-6.4% of a core against 3.5-3.6 (14.4 against 34.8 on a second
+level), and Direct3D 12 on the HD 630 39.7 and 39.2 against 16.8 and 16.9 --
+what Vulkan on MoltenVK presents there, 17.1. The Metal round passed, 86
+checks; the Direct3D 12 rounds on both GPUs failed the same drag and size-floor
+checks with the entry and without it, five of 180 each time (2026-12-13). And a
+queued event, as before, where there is a callback to drain it: a caller that
+never drains
 records every frame, as it always did.
 
 What it is worth, `pace_sweep.c` before and after, the same programs on the same
