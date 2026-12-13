@@ -345,7 +345,10 @@ bool fnl_post(FnlApp *app, void (*fn)(void *ud), void *ud)
 
 /* The pacing changes with the ask, and the swapchain where the mode differs:
  * nothing else is needed, since the turn compares the mode it was built for
- * with the one asked for (swapchain_stale()). */
+ * with the one asked for (swapchain_stale()). A frame is asked for only where
+ * something moved, as fnl_set_cursor() and fnl_set_title() compare first: a
+ * caller that says the same every frame would otherwise keep a window that
+ * has nothing to draw from ever coming to rest. */
 void fnl_set_vsync(FnlApp *app, bool on)
 {
 	App *a = (App *)app;
@@ -355,10 +358,17 @@ void fnl_set_vsync(FnlApp *app, bool on)
 	 * longer paces by -- the spin box names the refresh instead -- and the
 	 * cap it would have set is not the old setting vsync off comes back
 	 * to. The edit is dropped, not committed. */
-	if (on)
+	bool moved = false;
+	if (on && fnl_atomic_load_bool(&a->ctl_fps_focus)) {
 		fnl_atomic_store_bool(&a->ctl_fps_focus, false);
-	fnl_atomic_store_bool(&a->vsync, on);
-	fnl_invalidate(a);
+		moved = true;
+	}
+	if (fnl_atomic_load_bool(&a->vsync) != on) {
+		fnl_atomic_store_bool(&a->vsync, on);
+		moved = true;
+	}
+	if (moved)
+		fnl_invalidate(a);
 }
 
 bool fnl_vsync(const FnlApp *app)
@@ -376,9 +386,18 @@ void fnl_set_max_fps(FnlApp *app, uint32_t hz)
 	App *a = (App *)app;
 	if (!a)
 		return;
-	fnl_atomic_store_bool(&a->ctl_fps_focus, false);
-	fnl_atomic_store_u64(&a->fps_cap_mhz, (uint64_t)hz * 1000u);
-	fnl_invalidate(a);
+	bool moved = false;
+	if (fnl_atomic_load_bool(&a->ctl_fps_focus)) {
+		fnl_atomic_store_bool(&a->ctl_fps_focus, false);
+		moved = true;
+	}
+	const uint64_t mhz = (uint64_t)hz * 1000u;
+	if (fnl_atomic_load_u64(&a->fps_cap_mhz) != mhz) {
+		fnl_atomic_store_u64(&a->fps_cap_mhz, mhz);
+		moved = true;
+	}
+	if (moved)
+		fnl_invalidate(a);
 }
 
 uint32_t fnl_max_fps(const FnlApp *app)
@@ -495,9 +514,12 @@ void fnl_set_scene_motion(FnlApp *app, bool on)
 	App *a = (App *)app;
 	if (!a)
 		return;
-	fnl_atomic_store_bool(&a->scene_motion, on);
 	/* A window at rest draws nothing until something wakes it, and the
-	 * clock starting is a change it cannot see until it draws. */
+	 * clock starting is a change it cannot see until it draws; an unchanged
+	 * setting wakes nothing (fnl_set_vsync()). */
+	if (fnl_atomic_load_bool(&a->scene_motion) == on)
+		return;
+	fnl_atomic_store_bool(&a->scene_motion, on);
 	fnl_invalidate(app);
 }
 

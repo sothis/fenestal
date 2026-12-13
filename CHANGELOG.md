@@ -74,6 +74,12 @@ so a program that calls one is refused by a 1.1 loader.
   The figure is exact on every system, in place of the Windows snapshot of
   the whole process, Linux's reading of `/proc`'s thread names and macOS's
   task's thread count.
+- **`fnl_set_vsync()`, `fnl_set_max_fps()` and `fnl_set_scene_motion()`
+  ask for a frame only for a change.** Each asked for one at every call, so
+  a program that set the same value every frame kept a window with nothing
+  to draw from ever coming to rest. They now compare first, as
+  `fnl_set_cursor()` and `fnl_set_title()` do; a change, or an edit open in
+  the titlebar's frame-rate box that the call drops, still draws.
 - **Cocoa: a window launched by Finder takes the keyboard.** A window ordered
   front while the application was not yet active did not become key, so a
   Launch Services launch received no keys until it was clicked; the front
