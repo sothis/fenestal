@@ -690,13 +690,17 @@ objcopy LLVM's, as the native tree's is: base's elftoolchain one takes no
 has is the base system the tree links against and the ports whose headers
 and `.pc` files it reads, so `tools/freebsd_sysroot.c` fetches both once
 from the release's own distribution servers -- `base.txz` for 15.1, and the
-packages `wayland`, `libxcb`, `libdrm` and `vulkan-headers` with every
-dependency -- pinned by SHA-256 all the way down, the repository's index
+packages `wayland`, `libxcb`, `libdrm`, `vulkan-headers` and `pipewire` with
+every dependency -- pinned by SHA-256 all the way down, the repository's index
 included, and kept under `~/.local/state/fenestal/freebsd-sysroot`, which
 survives `rm -rf build`. Of `base.txz` only what a compile and a link read is
 unpacked: the headers, the libraries, the compiler's own and the C++ standard
 library, and not `/usr/bin`, the kernel or the man pages, which are four fifths
-of the download.
+of the download. `pipewire` is not the library's: a consumer cross-built on the
+sysroot reads its headers for its sound (hourglass, which opens libpipewire
+with `dlopen`), and a tree built without them has none there. Each package has
+a marker file the fetch checks for, so a root fetched before a package was
+added is fetched again.
 
 The variant set is the point of the split: on FreeBSD itself the tree takes
 release, asan, tsan and gc, and has the runtimes those need; cross-compiled

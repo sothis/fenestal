@@ -45,16 +45,23 @@
 	"cfbd9c50689ffd3f70971634e85017ae5aa268ba8cac361014ad1cfdd955b9e2"
 
 /* What the build reads: the window servers', the Vulkan headers' and the
- * DRM's, each a port's. */
+ * DRM's, each a port's. PipeWire's the library never reads: a consumer
+ * cross-built on this sysroot does, for its sound (hourglass opens
+ * libpipewire with dlopen and needs only its headers), and without them it
+ * would build with no sound where its native build has it. */
 static const char *const PACKAGES[] = { "wayland", "libxcb", "libdrm",
-										"vulkan-headers" };
+										"vulkan-headers", "pipewire" };
 /* Of the base tarball, the directories a compile and a link read. */
 static const char *const BASE_PATHS[] = { "usr/include", "usr/lib", "lib",
 										  "usr/libdata" };
+/* A package added to PACKAGES wants a marker of its own here: a root fetched
+ * before it is otherwise whole, and is fetched again only where one is
+ * missing. */
 static const char *const MARKERS[] = {
 	"usr/include/sys/event.h", "usr/lib/crt1.o",
 	"usr/lib/libc.so",         "usr/local/include/wayland-client.h",
 	"usr/local/libdata/pkgconfig/xcb.pc",
+	"usr/local/include/pipewire-0.3/pipewire/pipewire.h",
 };
 
 static char *home;
@@ -211,6 +218,10 @@ static void place(Tar *t)
 		fetch_mkdir_p(dest);
 	} else {
 		fetch_mkdir_p(dir);
+		/* Unlinked first: a fetch again over a root keeps the archive's
+		 * modes, base's 0444 among them, and a read-only file cannot be
+		 * opened to write. */
+		unlink(dest);
 		FILE *f = fopen(dest, "wb");
 		bool  ok = f && fetch_tar_to_file(t, f);
 		if (f) {
