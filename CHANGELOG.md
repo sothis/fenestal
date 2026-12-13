@@ -37,6 +37,18 @@ so a program that calls one is refused by a 1.1 loader.
   its fence has not passed, and on Metal nothing, its command buffers
   keeping what they name. A window whose content changes now and then
   presents a third of the frames it did.
+- **Vulkan: what changed, on every target, to whatever takes it.**
+  `fnl_vulkan_scene_damage()` is taken under `FNL_TARGET_DIRECT` as well
+  as `FNL_TARGET_TRANSFER`, and a frame's change -- the scene's as the
+  program told it, or its whole rectangle, and the overlay's ink where the
+  overlay is not the last frame's -- is worked out for every recording
+  wherever something takes it. KMS's copy path copies only that into the
+  buffer it flips on any device, a GPU's included (vsync off, HDR's copy,
+  a squeezed mode, NVIDIA's own images). A present names it as the regions
+  that changed (`VK_KHR_incremental_present`, where the device has it), so
+  a compositor repaints that much rather than the window, on Wayland and
+  X11. An offscreen target's scene, filtered onto the window, is taken
+  whole.
 - **KMS: a software device's copy path draws into two images of its own.**
   lavapipe's headless swapchain is at least four images, and the CPU copies
   into each; where every device that would draw is a software one and its

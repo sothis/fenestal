@@ -859,13 +859,13 @@ bool vk_overlay_cover(App *a, float alpha)
 		return false;
 	/* The snapshot is no part of the overlay's hash, so an overlay with
 	 * the veil is drawn whole every time. */
-	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, OVL_OP_COVER) : NULL;
+	OvlOp *o = vk_overlay_note(a, OVL_OP_COVER);
 	if (o) {
 		VK(a)->ovl_noretain = true;
 		o->push[0] = alpha;
-		return true;
 	}
-	vk_cover_record(a, alpha);
+	if (!VK(a)->ovl_log_on)
+		vk_cover_record(a, alpha);
 	return true;
 }
 

@@ -253,15 +253,20 @@ FNL_API bool fnl_vulkan_scene_image(FnlApp *app, VkImage *out,
 FNL_API uint32_t fnl_vulkan_scene_lost(FnlApp *app, VkRect2D *out,
 									   uint32_t max);        /* on_record */
 
-/* Under FNL_TARGET_TRANSFER, from on_record: the parts of the scene's
- * rectangle, in the image's pixels as fnl_vulkan_scene_rect() is, whose
- * pixels may differ from the scene the recording before this one made --
- * the last on_record's, whatever its slot -- for the library to copy on
- * only those where it copies each frame out (KMS's copy path, into the
- * buffer the display shows). Rectangles past the scene's are cut to it;
- * called more than once, they add up, and none at all is a scene that did
- * not change. Not called, the whole rectangle is taken to have. Refused,
- * doing nothing, wherever fnl_vulkan_scene_image() is. Since 1.2. */
+/* Under FNL_TARGET_DIRECT and FNL_TARGET_TRANSFER, from on_record: the
+ * parts of the scene's rectangle, in the image's pixels as
+ * fnl_vulkan_scene_rect() is, whose pixels may differ from the scene the
+ * recording before this one made -- the last on_record's, whatever its
+ * slot -- for the library to pass on only those: where it copies each
+ * frame out (KMS's copy path, into the buffer the display shows), and on
+ * a present, as the regions that changed (VK_KHR_incremental_present,
+ * where the device has it: a compositor then repaints that much).
+ * Rectangles past the scene's are cut to it; called more than once, they
+ * add up, and none at all is a scene that did not change. Not called, the
+ * whole rectangle is taken to have. A scene drawn under FNL_TARGET_DIRECT
+ * is taken to stay inside its rectangle. Refused, doing nothing, wherever
+ * fnl_vulkan_scene_cmd() is and under the offscreen targets, whose scene
+ * is filtered onto the window. Since 1.2. */
 FNL_API void fnl_vulkan_scene_damage(FnlApp *app, const VkRect2D *rects,
 									 uint32_t count);        /* on_record */
 

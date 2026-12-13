@@ -154,7 +154,8 @@ static void record_scene_draws(App *a, VkCommandBuffer cb,
 		.slot_count = a->record_slots,
 	};
 
-	VK(a)->scene_cb = cb;
+	VK(a)->scene_cb  = cb;
+	VK(a)->scene_tgt = t;
 	const VkRect2D rect = { .offset = { x, y },
 							.extent = { (uint32_t)w, (uint32_t)h } };
 	VK(a)->scene_rect = rect;
@@ -403,8 +404,6 @@ static bool record_scene_transfer(App *a, VkCommandBuffer cb,
 		memcpy(VK(a)->scene_lost, VK(a)->xfer_lost[img],
 			   sizeof VK(a)->scene_lost[0] * VK(a)->scene_lost_n);
 	}
-	VK(a)->scene_dmg_set = false;
-	VK(a)->scene_dmg_n   = 0;
 	if (aw > 0 && ah > 0) {
 		VK(a)->scene_image = VK(a)->sc_images[img];
 		VK(a)->scene_kept  = kept;
@@ -742,22 +741,27 @@ static void dmg_add(App *a, VkRect2D r)
 		if (VK(a)->scan_clean[s])
 			vk_rect_add(VK(a)->scan_dmg[s], &VK(a)->scan_dmg_n[s],
 						SCAN_DMG_MAX, r);
+	if (VK(a)->pres_clean)
+		vk_rect_add(VK(a)->pres_dmg, &VK(a)->pres_dmg_n, SCAN_DMG_MAX, r);
 }
 
 /* What the recording just made changed of the frame before it, into every
- * scanout buffer's list (scan_record()): the scene's damage as the program
- * told it (fnl_vulkan_scene_damage(), the whole rectangle where it did
- * not), and the overlay's ink of both recordings -- where this one drew and
- * where the last one drew what this one may not. Where it cannot be told
- * -- the scene not a copy, the last recording's not told or failed, or
- * another rectangle or extent than its -- every buffer is to be written
- * whole. A frame that only
- * resubmits shows what the last recording did, and adds nothing. */
-static void frame_damage(App *a, bool transfer, bool last_ok, uint32_t img)
+ * scanout buffer's list (scan_record()) and the presents' (frame_present()):
+ * the scene's damage as the program told it (fnl_vulkan_scene_damage(), the
+ * whole rectangle where it did not), and the overlay's ink of both
+ * recordings -- where this one drew and where the last one drew what this
+ * one may not. Everything else the window's pass writes -- its clear, the
+ * grab ring, HDR's encode of it -- is the same from frame to frame at one
+ * extent. Where it cannot be told -- no list wants it, the last recording's
+ * not told or failed, or another rectangle or extent than its -- every
+ * buffer is to be written whole. A frame that only resubmits shows what the
+ * last recording did, and adds nothing. */
+static void frame_damage(App *a, bool last_ok)
 {
-	const VkRect2D r = VK(a)->xfer_rect[img];
+	const VkRect2D r = VK(a)->rec_rect;
 	const VkRect2D was = VK(a)->dmg_rect;
-	const bool told = transfer && last_ok &&
+	const bool told = VK(a)->dmg_on && last_ok &&
+					  VK(a)->dmg_mode == VK(a)->rec_mode &&
 					  VK(a)->dmg_extent.w == a->extent.w &&
 					  VK(a)->dmg_extent.h == a->extent.h &&
 					  was.offset.x == r.offset.x && was.offset.y == r.offset.y &&
@@ -770,6 +774,7 @@ static void frame_damage(App *a, bool transfer, bool last_ok, uint32_t img)
 	if (!told) {
 		for (int s = 0; s < SCAN_SLOTS; s++)
 			VK(a)->scan_clean[s] = false;
+		VK(a)->pres_clean = false;
 	} else {
 		if (!VK(a)->scene_dmg_set)
 			dmg_add(a, r);
@@ -781,7 +786,8 @@ static void frame_damage(App *a, bool transfer, bool last_ok, uint32_t img)
 	}
 	VK(a)->dmg_ovl_ok = VK(a)->ovl_this_ok;
 	VK(a)->dmg_ovl    = VK(a)->ovl_this;
-	VK(a)->dmg_ok     = transfer;
+	VK(a)->dmg_ok     = VK(a)->dmg_on;
+	VK(a)->dmg_mode   = VK(a)->rec_mode;
 	VK(a)->dmg_rect   = r;
 	VK(a)->dmg_extent = a->extent;
 	VK(a)->dmg_ink_n  = 0;
@@ -851,6 +857,23 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	VK(a)->xfer_kept[img] = VK(a)->xfer_pend[img] = false;
 	VK(a)->xfer_once = false;
 	a->record_transfer = transfer;
+	/* The recording's change, for whatever takes it (frame_damage()): the
+	 * program's word on its scene is this recording's alone. */
+	VK(a)->dmg_on        = VK(a)->present_copy || VK(a)->incremental;
+	VK(a)->scene_dmg_set = false;
+	VK(a)->scene_dmg_n   = 0;
+	/* How the scene is made: a copy and a shader, or two filters, may round
+	 * a pixel apart, so a recording made another way changes all of it. */
+	VK(a)->rec_mode = (uint32_t)ds->aa << 4 |
+					  (transfer ? 3u
+					   : scene_offscreen(a, ds) ? (scene_msaa(a, ds) ? 2u : 1u)
+												: 0u);
+	{
+		int x0, y0, cw, ch;
+		content_on_image(a, ds, &x0, &y0, &cw, &ch);
+		VK(a)->rec_rect = (VkRect2D){ { x0, y0 },
+									  { (uint32_t)cw, (uint32_t)ch } };
+	}
 	bool kept          = false;
 	if (transfer)
 		kept = record_scene_transfer(a, cb, ds, img, was_kept);
@@ -892,6 +915,7 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	const bool logged = transfer && a->draw_margin <= 0;
 	VK(a)->ovl_this_ok      = false;
 	VK(a)->ovl_pend_ok[img] = false;
+	VK(a)->ovl_clear_n      = 0;
 	if (logged) {
 		VK(a)->ovl_clear_n = around_scene(a, ds, VK(a)->ovl_clear);
 		int x0, y0, cw, ch;
@@ -956,9 +980,20 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	VK(a)->overlay_pushed = false;  /* a new recording: nothing is pushed yet */
 	VK(a)->overlay_cb = cb;
 	VK(a)->ovl_log_on   = logged;
+	VK(a)->ovl_hash_on  = !logged && VK(a)->dmg_on;
 	VK(a)->ovl_noretain = false;
 	VK(a)->ovl_ops_n    = 0;
 	FnlResult orc = draw_overlay(a, ds, img);
+	if (VK(a)->ovl_hash_on) {
+		/* Recorded as it came, and noted for its hash alone: the same
+		 * overlay as the last recording's draws the same pixels, so its
+		 * ink is no change (frame_damage()). */
+		const bool ok = !VK(a)->ovl_noretain && orc == FNL_OK;
+		VK(a)->ovl_this    = ok ? vk_overlay_hash(a) : 0;
+		VK(a)->ovl_this_ok = ok;
+		VK(a)->ovl_hash_on = false;
+		VK(a)->ovl_ops_n   = 0;
+	}
 	if (logged) {
 		/* Kept where the image holds this slot's last recording and that
 		 * recording's overlay is this one. */
@@ -980,7 +1015,7 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	 * copy again; and this one, where it copied only a part and not all of
 	 * what its overlay then drew over, cannot run twice: the overlay would
 	 * be drawn over the overlay. */
-	frame_damage(a, transfer, dmg_was, img);
+	frame_damage(a, dmg_was);
 	if (transfer) {
 		const uint32_t n = ink_on_scene(a, img, VK(a)->xfer_pend_lost[img]);
 		VK(a)->xfer_pend_lost_n[img] = n;
@@ -1775,6 +1810,43 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 		pi.pNext = &gti;
 		google = true;
 	}
+	/* What changed since the last present, where it is known and is not
+	 * the whole image: the rest of this image is what the last present
+	 * showed, since every recording draws all of it. None at all is a
+	 * frame that resubmits or whose change was nothing, sent as the whole
+	 * image, which is what a present without regions says. */
+	VkRectLayerKHR regions[SCAN_DMG_MAX];
+	uint32_t n_regions = 0;
+	if (VK(a)->incremental && !VK(a)->surfaceless && VK(a)->pres_clean)
+		for (uint32_t i = 0; i < VK(a)->pres_dmg_n; i++) {
+			const VkRect2D *d = &VK(a)->pres_dmg[i];
+			const int64_t x0 = d->offset.x < 0 ? 0 : d->offset.x;
+			const int64_t y0 = d->offset.y < 0 ? 0 : d->offset.y;
+			int64_t x1 = (int64_t)d->offset.x + d->extent.width;
+			int64_t y1 = (int64_t)d->offset.y + d->extent.height;
+			x1 = x1 > a->extent.w ? a->extent.w : x1;
+			y1 = y1 > a->extent.h ? a->extent.h : y1;
+			if (x1 > x0 && y1 > y0)
+				regions[n_regions++] = (VkRectLayerKHR){
+					{ (int32_t)x0, (int32_t)y0 },
+					{ (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) },
+					0
+				};
+		}
+	const VkPresentRegionKHR region = { n_regions, regions };
+	VkPresentRegionsKHR pregs = {
+		.sType = VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR,
+		.swapchainCount = 1,
+		.pRegions = &region,
+	};
+	if (n_regions) {
+		pregs.pNext = pi.pNext;
+		pi.pNext    = &pregs;
+	}
+	/* Counted afresh from this present: a refused one leaves the image's
+	 * next present unknown. */
+	VK(a)->pres_dmg_n = 0;
+	VK(a)->pres_clean = false;
 	double t_present = now_seconds();
 	app_frame_mark(a, FRAME_MARK_PRESENT);
 	/* What this frame cost -- recording and submitting -- which the late-latch
@@ -1833,6 +1905,7 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 	 * wants rebuilding. This gates the late-latch probe, which must not stall
 	 * for as long as a compositor keeps saying so. */
 	if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) {
+		VK(a)->pres_clean = VK(a)->incremental && !VK(a)->surfaceless;
 		if (timed)
 			VK(a)->timing_owed++;
 		if (timed || google)

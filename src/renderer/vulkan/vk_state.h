@@ -96,6 +96,7 @@ struct VkHost {
 	 * second takes the lesser of the two (create_device()). */
 	bool             dual_src_blend, present_fence, present_wait;
 	bool             present_timing, google_timing, dmabuf, host_scan;
+	bool             incremental;
 	/* The physical device's extension names, asked once for every window
 	 * (device_has_extension()). */
 	VkExtensionProperties *dev_exts;
@@ -147,7 +148,7 @@ _Static_assert(GPU_NAME_MAX >= VK_MAX_PHYSICAL_DEVICE_NAME_SIZE,
 /* One command of the overlay's, logged (overlay.c's ovl_*), so that the
  * recording knows the whole overlay before it records any of it. */
 typedef enum {
-	OVL_OP_SCISSOR, /* `rect`; a zero extent is the whole framebuffer     */
+	OVL_OP_SCISSOR, /* `rect`, the whole framebuffer where none was named */
 	OVL_OP_RECTS,   /* instances first .. first + count of the rectangles */
 	OVL_OP_SHAPES,  /* of the strokes                                     */
 	OVL_OP_TEXT,    /* of the glyphs, with `push` as TextPush             */
@@ -690,6 +691,31 @@ struct RendererState {
 	bool                  scene_dmg_set;
 	VkRect2D              scene_dmg[SCAN_DMG_MAX];
 	uint32_t              scene_dmg_n;
+	/* Whether a recording's change is wanted at all (dmg_on): where the
+	 * copy path writes scanout buffers or a present carries its regions
+	 * (pres_regions). Every target then has one: the scene's rectangle
+	 * whole, or what the program said under FNL_TARGET_DIRECT and
+	 * FNL_TARGET_TRANSFER (scene_tgt, the target on_record was asked
+	 * for), and the overlay's ink, the overlay hashed as it is recorded
+	 * where it is not logged (ovl_hash_on). `rec_rect` is the recording's
+	 * content rectangle on the image, the one the next compares with. */
+	bool                  dmg_on;
+	bool                  ovl_hash_on;
+	FnlSceneTarget        scene_tgt;
+	VkRect2D              rec_rect;
+	/* How the recording made its scene -- the target and the antialiasing
+	 * (record_command_buffer()) -- and how the last one did. */
+	uint32_t              rec_mode, dmg_mode;
+	/* VK_KHR_incremental_present, enabled: a present names the parts of
+	 * the image that changed since the last present, where `pres_clean`
+	 * says they are known -- the `pres_dmg_n` rectangles of `pres_dmg`,
+	 * gathered as scan_dmg is, from each recording since. A compositor
+	 * then repaints that much, and a window server that copies the frame
+	 * (X11's software path) copies that much. */
+	bool                  incremental;
+	bool                  pres_clean;
+	VkRect2D              pres_dmg[SCAN_DMG_MAX];
+	uint32_t              pres_dmg_n;
 	/* VK_EXT/KHR_swapchain_maintenance1's present fences, where the device
 	 * has the feature: every present names a slot's fence, which the
 	 * presentation engine signals when it has finished with that frame's

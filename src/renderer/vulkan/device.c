@@ -1340,6 +1340,15 @@ static FnlResult create_device(App *a, VkDevice borrow)
 						   !FNL_FAULT("no-present-timing");
 	if (VK(a)->google_timing)
 		exts[n_exts++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
+	/* The parts of a frame that changed, named on its present, where the
+	 * device takes them: a compositor repaints and scans out that much,
+	 * and X11's software present copies that much (frame_present()). A
+	 * hint the driver may ignore; it needs nothing else. */
+	VK(a)->incremental =
+		device_has_extension(a, VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME) &&
+		!FNL_FAULT("no-incremental-present");
+	if (VK(a)->incremental)
+		exts[n_exts++] = VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME;
 	/* A device that implements only part of Vulkan says so with this, and
 	 * the specification has it enabled wherever it is offered: MoltenVK's.
 	 * The name is spelt out because the header declares it only under
@@ -1529,6 +1538,7 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VK(a)->google_timing  = VK(a)->google_timing && VKH(a)->google_timing;
 		VK(a)->dmabuf         = VK(a)->dmabuf && VKH(a)->dmabuf;
 		VK(a)->host_scan      = VK(a)->host_scan && VKH(a)->host_scan;
+		VK(a)->incremental    = VK(a)->incremental && VKH(a)->incremental;
 	} else {
 		/* The handle a driver leaves on failure is undefined, and
 		 * destroy_device_objects() reads VK_NULL_HANDLE as "nothing to
@@ -1546,6 +1556,7 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VKH(a)->google_timing  = VK(a)->google_timing;
 		VKH(a)->dmabuf         = VK(a)->dmabuf;
 		VKH(a)->host_scan      = VK(a)->host_scan;
+		VKH(a)->incremental    = VK(a)->incremental;
 	}
 	VK(a)->wait_for_present = NULL;
 	if (VK(a)->present_wait)
@@ -2850,11 +2861,14 @@ uint32_t fnl_vulkan_scene_lost(App *a, VkRect2D *out, uint32_t max)
 
 void fnl_vulkan_scene_damage(App *a, const VkRect2D *rects, uint32_t count)
 {
-	/* Refused where fnl_vulkan_scene_image() is. */
+	/* Refused where fnl_vulkan_scene_cmd() is, and under a target whose
+	 * scene is filtered onto the window (an offscreen one), where a pixel
+	 * of the scene is not one of the window's. */
 	if (!a || (!rects && count) || !app_renderer_state_ours(a) ||
 		renderer_any(a) != &fnl_renderer_vulkan || !a->renderer_state ||
 		VK(a)->scene_cb == VK_NULL_HANDLE ||
-		VK(a)->scene_image == VK_NULL_HANDLE)
+		(VK(a)->scene_tgt != FNL_TARGET_DIRECT &&
+		 VK(a)->scene_tgt != FNL_TARGET_TRANSFER))
 		return;
 	VK(a)->scene_dmg_set = true;
 	const VkRect2D sr = VK(a)->scene_rect;

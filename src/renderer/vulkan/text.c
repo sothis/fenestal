@@ -499,15 +499,15 @@ FnlResult vk_text_end(App *a)
 									 : 1.0f / (float)a->font_atlas_w };
 
 	/* Every glyph appended since the last of these. */
-	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, OVL_OP_TEXT) : NULL;
+	OvlOp *o = vk_overlay_note(a, OVL_OP_TEXT);
 	if (o) {
 		o->first = a->text_drawn;
 		o->count = a->text_count - a->text_drawn;
 		memcpy(o->push, &push, sizeof push);
-	} else {
+	}
+	if (!VK(a)->ovl_log_on)
 		vk_text_record(a, &push, a->text_drawn,
 					   a->text_count - a->text_drawn);
-	}
 	a->text_drawn = a->text_count;
 	return FNL_OK;
 }

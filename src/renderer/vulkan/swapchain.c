@@ -1245,6 +1245,7 @@ void vk_handover_begin(App *a)
 	memset(VK(a)->xfer_pend, 0, sizeof VK(a)->xfer_pend);
 	memset(VK(a)->ovl_hash_ok, 0, sizeof VK(a)->ovl_hash_ok);
 	memset(VK(a)->ovl_pend_ok, 0, sizeof VK(a)->ovl_pend_ok);
+	VK(a)->pres_clean = false;
 	VK(a)->handover_surface = VK(a)->vk_surface;
 	VK(a)->vk_surface       = VK_NULL_HANDLE;
 	VK(a)->handover_live    = true;
@@ -1314,6 +1315,8 @@ void destroy_swapchain(App *a)
 	memset(VK(a)->xfer_pend, 0, sizeof VK(a)->xfer_pend);
 	memset(VK(a)->ovl_hash_ok, 0, sizeof VK(a)->ovl_hash_ok);
 	memset(VK(a)->ovl_pend_ok, 0, sizeof VK(a)->ovl_pend_ok);
+	/* A new swapchain's first present is all of it. */
+	VK(a)->pres_clean = false;
 }
 
 void free_all_retired(App *a)

@@ -9739,6 +9739,58 @@ another, through the help card, the metrics panel and the pointer over the
 titlebar's controls: 200 such frames of the last build, none different,
 with the scanout and image checks above clean beside them (2026-12-13).
 
+### What changed, on every target
+
+The copy path's damage (*The scene as pixels, on a software device*) needs
+nothing of the copy target but the program's word on its scene, and two
+more things take a frame's change: KMS's copy path on any device -- a GPU
+takes it for vsync off, HDR's statement, a squeezed mode and a move between
+drivers, and NVIDIA's own images always -- and a present, as the regions
+that changed (`VK_KHR_incremental_present`). In Mesa's
+Wayland WSI those are the buffer's damage, which a compositor repaints
+rather than the window, and in its X11 WSI the Present extension's update
+area; a driver that ignores them loses nothing. So every recording works its
+change out wherever one of them takes it (`RendererState::dmg_on`):
+
+- **The scene.** What the program told (`fnl_vulkan_scene_damage()`), taken
+  under `FNL_TARGET_DIRECT` as under the copy target: the scene is drawn
+  into its rectangle on the window, pixel for pixel. An offscreen target's
+  scene is filtered onto the window, so a pixel of it is not one of the
+  window's, and its rectangle is taken whole; so is every scene whose
+  program said nothing.
+- **The overlay.** Its ink (`App::ink`), this recording's and the last's,
+  unless the two overlays hash the same. Where the overlay is not logged
+  (anything but the copy target with no grab ring), each command is noted
+  as it is recorded (`vk_overlay_note()`) for the hash alone.
+- **Nothing else.** The window's clear, the grab ring and HDR's encode of
+  the window are the same at one extent.
+
+A recording is told against the last one only where both made the scene
+the same way (`rec_mode`: the target and the antialiasing). A copy and a
+shader, or two filters, may round a pixel apart -- lavapipe's clear and
+draw of one colour differ by one in eight bits (above) -- so a change of
+way is a change of all of it.
+
+Each scanout buffer gathers what changed since it was written, as before,
+and so does the present (`pres_dmg`), from the last present that succeeded:
+the rest of the image is what that present showed, since every recording
+draws all of it. A present that resubmits a recording, or whose recording
+changed nothing, names no regions, which the extension reads as the whole
+image; so does the first present of a swapchain, one after a refused
+present, and one whose change was not known.
+
+Measured on fpbox (lavapipe, KMS's copy path on its own two images), with
+hourglass, whose scene reports its damage under either target, and the
+scanout check of *The scene as pixels* -- the scanout against a full
+readback at every recording: under `FNL_TARGET_DIRECT`, forced, 211 of 211
+recordings told their scene and 209 of 211 scanout copies took their
+change alone, some twenty small rectangles where they took the frame, and
+200 scanout frames were checked with no pixel different; under the copy
+target 300 of each check, none different. The copy target's cost did not
+move: 4.1, 4.3, 4.3% of a core against 4.1, 4.3, 4.0 before on one level,
+4.8, 4.7, 4.8 against 4.9, 4.1, 4.6 on the other, alternated, 30 s each
+(2026-12-13). What a compositor saves by the regions was not measured.
+
 ### Colour
 
 Overlay colours are authored in sRGB, named by an enum in `app.h`, and converted

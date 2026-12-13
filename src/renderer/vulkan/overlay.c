@@ -239,6 +239,27 @@ OvlOp *vk_overlay_log(App *a, uint32_t kind)
 	return o;
 }
 
+/* A command noted where the overlay is logged (recorded later, whole) or
+ * hashed (recorded now as well, its hash telling the next recording
+ * whether the overlay changed, RendererState::ovl_hash_on); NULL where it
+ * is neither, or where the log is full. The caller fills what it returns
+ * and records the command itself unless the log is still on. */
+OvlOp *vk_overlay_note(App *a, uint32_t kind)
+{
+	if (VK(a)->ovl_log_on)
+		return vk_overlay_log(a, kind);
+	if (!VK(a)->ovl_hash_on)
+		return NULL;
+	if (VK(a)->ovl_ops_n == OVL_OPS_MAX) {
+		VK(a)->ovl_noretain = true; /* no hash: all of its ink is change */
+		return NULL;
+	}
+	OvlOp *o = &VK(a)->ovl_ops[VK(a)->ovl_ops_n++];
+	memset(o, 0, sizeof *o); /* hashed as bytes, padding too */
+	o->kind = kind;
+	return o;
+}
+
 /* Draw the instances appended since this kind was last flushed. */
 static void flush(App *a, uint32_t kind, VkPipeline pipe, VkDeviceSize offset,
 				  const uint32_t *count, uint32_t *drawn)
@@ -246,13 +267,13 @@ static void flush(App *a, uint32_t kind, VkPipeline pipe, VkDeviceSize offset,
 	if (*count == *drawn || VK(a)->overlay_cb == VK_NULL_HANDLE ||
 		pipe == VK_NULL_HANDLE)
 		return;
-	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, kind) : NULL;
+	OvlOp *o = vk_overlay_note(a, kind);
 	if (o) {
 		o->first = *drawn;
 		o->count = *count - *drawn;
-	} else {
-		record_instances(a, pipe, offset, *drawn, *count - *drawn);
 	}
+	if (!VK(a)->ovl_log_on)
+		record_instances(a, pipe, offset, *drawn, *count - *drawn);
 	*drawn = *count;
 }
 
@@ -276,10 +297,10 @@ void vk_overlay_scissor(App *a, const FnlRect *r)
 		sc.extent.width  = (uint32_t)r->w;
 		sc.extent.height = (uint32_t)r->h;
 	}
-	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, OVL_OP_SCISSOR) : NULL;
+	OvlOp *o = vk_overlay_note(a, OVL_OP_SCISSOR);
 	if (o)
 		o->rect = sc;
-	else
+	if (!VK(a)->ovl_log_on)
 		vkCmdSetScissor(VK(a)->overlay_cb, 0, 1, &sc);
 }
 
@@ -865,13 +886,13 @@ void vk_overlay_image(App *a, FnlImage *img, int x, int y, int w, int h)
 		.scale  = a->draw_color.sdr_scale,
 	};
 	const VkDescriptorSet set = ((VkImageObj *)img->gpu)->set;
-	OvlOp *o = VK(a)->ovl_log_on ? vk_overlay_log(a, OVL_OP_IMAGE) : NULL;
+	OvlOp *o = vk_overlay_note(a, OVL_OP_IMAGE);
 	if (o) {
 		o->set = set;
 		memcpy(o->push, &push, sizeof push);
-		return;
 	}
-	record_image(a, set, &push);
+	if (!VK(a)->ovl_log_on)
+		record_image(a, set, &push);
 }
 
 static void record_image(App *a, VkDescriptorSet set, const ImagePush *push)

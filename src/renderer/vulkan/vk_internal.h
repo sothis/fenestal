@@ -592,6 +592,7 @@ void vk_cover_record(App *a, float alpha);
  * the next command, its hash once whole, and its recording -- `retain`
  * drawing only what reaches into ovl_clip, the rest being kept. */
 OvlOp *vk_overlay_log(App *a, uint32_t kind);
+OvlOp *vk_overlay_note(App *a, uint32_t kind);
 uint64_t vk_overlay_hash(const App *a);
 void vk_overlay_replay(App *a, bool retain);
 
