@@ -3257,7 +3257,15 @@ typedef struct {
 	FnlAudioSample sample;
 	/* Frames a second, 8000 to 192000; 0 is 48000. */
 	uint32_t rate;
-	/* 1 or 2; 0 is 2. One channel is played on both of a stereo device. */
+	/* 1, 2, 4, 6 or 8, interleaved in this order; 0 is 2.
+	 *   1  mono, played on both of a stereo device
+	 *   2  stereo: FL FR
+	 *   4  quad: FL FR BL BR
+	 *   6  5.1: FL FR FC LFE SL SR
+	 *   8  7.1: FL FR FC LFE BL BR SL SR
+	 * -- front, centre, low-frequency, back and side, left and right. The
+	 * system's mixer fits the layout to the device's speakers, folding
+	 * surround down to stereo on a stereo one. */
 	uint32_t channels;
 	/* The frames a call is asked for, as a wish: 0 is the system's own
 	 * period, and FnlAudioInfo says what was opened. Shorter is less
@@ -3274,6 +3282,17 @@ typedef struct {
 	 * FNL_ERR_UNSUPPORTED, rather than opening the null stream in its
 	 * place with a line through the log sink. */
 	bool no_fallback;
+	/* The stream's voices (*audio voices* below), 0 to
+	 * FNL_AUDIO_VOICES_MAX: each mixed over what `fill` made, or over
+	 * silence where `fill` is NULL, which a stream with voices may leave
+	 * it. 0 is none, and `fill` then is needed. */
+	uint32_t voices;
+	/* How many of them are heard at once, at most: the rest play on
+	 * unheard, as virtual voices (*audio voices*). 0 is all of them. */
+	uint32_t mixed;
+	/* The stream's buses, 1 to FNL_AUDIO_BUSES_MAX: the master, 0, and the
+	 * groups that feed it. 0 is 1. */
+	uint32_t buses;
 } FnlAudioDesc;
 
 /* What a stream was opened with. */
@@ -3286,9 +3305,10 @@ typedef struct {
 } FnlAudioInfo;
 
 /* Opens a stream and starts it: `fill` is called from before this returns.
- * FNL_ERR_INVALID_ARGUMENT for a descriptor out of range or without
- * `fill`, FNL_ERR_UNSUPPORTED where no_fallback is set and the device would
- * not open, FNL_ERR_OUT_OF_MEMORY and FNL_ERR_SYSTEM for the rest. */
+ * FNL_ERR_INVALID_ARGUMENT for a descriptor out of range, or with neither
+ * `fill` nor voices, FNL_ERR_UNSUPPORTED where no_fallback is set and the
+ * device would not open, FNL_ERR_OUT_OF_MEMORY and FNL_ERR_SYSTEM for the
+ * rest. */
 FNL_API FnlResult fnl_audio_open(const FnlAudioDesc *desc,
 								 FnlAudio **out); /* [any] */
 /* Stops the stream, waiting for a call under way, and frees it. NULL does
@@ -3308,6 +3328,335 @@ FNL_API void fnl_audio_set_paused(FnlAudio *audio, bool paused); /* [any] */
 /* The frames the stream has played since it opened, skipped and paused ones
  * included: the stream's own clock, at its rate. */
 FNL_API uint64_t fnl_audio_frames(const FnlAudio *audio); /* [any] */
+
+/* ---- audio voices ---------------------------------------------------------
+ *
+ * Up to FNL_AUDIO_VOICES_MAX sounds at once on one stream, each on a voice
+ * of its own, placed in space around a listener or panned, filtered, sent
+ * to a reverb and gathered into buses, and mixed by the library on the
+ * stream's own thread -- over what `fill` made, where the stream has one --
+ * so a game's sound needs no mixer of its own and no call of its own on the
+ * audio thread.
+ *
+ * A sound is samples the library copies once (fnl_audio_sound_create()),
+ * at a rate of its own, which each voice plays at the stream's rate,
+ * resampled; one sound may play on any number of voices and streams at
+ * once. A streamed sound is a queue instead, which the program keeps fed
+ * (fnl_audio_sound_write()) -- music, speech, a decoder's output -- and
+ * which plays on one voice at a time. Releasing a sound is safe at any
+ * time: a voice still playing it keeps it until it stops.
+ *
+ * A voice is told what to play and how from any thread -- fnl_audio_play()
+ * starts a sound from its first frame, fnl_audio_voice_set() changes how
+ * it plays and keeps its place -- and the stream's thread takes the latest
+ * at the start of its next period, never waiting for the thread that told
+ * it: what two calls say between periods is one change, the later. Gains
+ * and place glide over the period that takes them, so a source moved every
+ * frame moves without a click. A voice stopped fades out over that period.
+ *
+ * Virtual voices. A stream may have more voices than it mixes (`mixed`):
+ * each period the voices playing are ranked by priority, then by how loud
+ * they would be heard, and the first `mixed` are mixed; the rest move on
+ * through their sounds unheard, as cheap as a counter, and are heard again
+ * from where they have got to once they rank high enough. A voice too
+ * quiet to hear is never mixed. A voice that leaves the mix fades out over
+ * a period, and one that joins it fades in. fnl_audio_play() on
+ * FNL_AUDIO_VOICE_ANY with every voice busy takes the one of lowest
+ * priority, the quietest among equals, where that priority is no higher
+ * than the new play's.
+ *
+ * Buses. Each voice plays into a bus (FnlAudioVoiceParams::bus); each bus
+ * but the master, 0, plays into one numbered below it, with a gain of its
+ * own and a mute -- music, effects, speech, the interface -- and may be
+ * ducked: turned down while another bus is heard above a level, as music
+ * under speech (fnl_audio_set_bus()).
+ *
+ * Space is right-handed, the listener's by default looking down -z with +y
+ * up, in units of the program's: the distances below, the speed of sound
+ * and the head's radius are in the same. A positional voice is heard by
+ * its direction, by its distance through the model asked for, and, where
+ * the listener asks for Doppler, at a pitch raised or lowered by how fast
+ * it and the listener close or part. On a stereo stream it is heard left
+ * and right at equal power -- straight ahead 0.71 in each channel, to one
+ * side 1 in that one -- or, where the listener asks for `hrtf`, through a
+ * model of a head for headphones: the far ear later and duller, a source
+ * behind duller than one ahead. On a quad, 5.1 or 7.1 stream it is panned
+ * between the two speakers either side of it, at equal power; the LFE
+ * channel has only what a voice sends it (`lfe`). On a mono stream each
+ * voice is heard at the power its pan would give it, by distance alone. A
+ * two-channel sound placed in space is heard as its two channels'
+ * mean.
+ *
+ * Effects. Each voice has a low-pass filter (`lowpass`) for a source behind
+ * a wall or under water, and one that closes with distance
+ * (`air_absorption`); and a send (`reverb`) to the stream's reverb, one
+ * room for every voice, whose return is mixed into the master bus
+ * (fnl_audio_set_reverb()).
+ *
+ * The voices hold their place while the stream is paused, and move on
+ * through the frames of a null stream, which nobody hears, and through
+ * `skipped` ones, so a sound ends when it would have been heard to. Since
+ * 1.2. */
+
+/* The most voices a stream has. */
+#define FNL_AUDIO_VOICES_MAX 256
+
+/* fnl_audio_play()'s voice: the first that is playing nothing -- a silent
+ * one before one still fading out -- else one taken from a play of
+ * priority no higher. */
+#define FNL_AUDIO_VOICE_ANY 0xffffffffu
+
+/* The most buses a stream has, the master included. */
+#define FNL_AUDIO_BUSES_MAX 16
+
+/* FnlAudioBusParams::duck_by: none. */
+#define FNL_AUDIO_BUS_NONE 0xffffffffu
+
+typedef struct FnlAudioSound FnlAudioSound;
+
+/* A point or a direction in the voices' space. */
+typedef struct {
+	float x, y, z;
+} FnlVec3;
+
+typedef struct {
+	size_t size;             /* sizeof(FnlAudioSoundDesc) */
+	uint32_t header_version; /* pass FNL_VERSION */
+	/* The samples' format: `data`'s, or what fnl_audio_sound_write() is
+	 * given for a streamed sound. */
+	FnlAudioSample sample;
+	/* Frames a second, 8000 to 192000; 0 is 48000. */
+	uint32_t rate;
+	/* 1 or 2, interleaved; 0 is 1. */
+	uint32_t channels;
+	/* `frames` frames, 1 to 2^30, copied before fnl_audio_sound_create()
+	 * returns. NULL for a streamed sound. */
+	const void *data;
+	uint32_t frames;
+	/* A queue the program fills, `frames` frames long, rather than samples
+	 * given now: fnl_audio_sound_write(). */
+	bool stream;
+} FnlAudioSoundDesc;
+
+/* A sound, holding one reference the program releases.
+ * FNL_ERR_INVALID_ARGUMENT for a descriptor out of range or without frames,
+ * FNL_ERR_OUT_OF_MEMORY where there is no room for the copy. */
+FNL_API FnlResult fnl_audio_sound_create(const FnlAudioSoundDesc *desc,
+										 FnlAudioSound **out); /* [any] */
+/* The program's reference given up: the sound is freed once no voice holds
+ * it, which a voice that played it to its end or was stopped gives up at the
+ * stream's next fnl_audio_play(), at the next call that names that voice,
+ * or as the stream closes. NULL does nothing. */
+FNL_API void fnl_audio_sound_release(FnlAudioSound *sound); /* [any] */
+
+/* Up to `frames` frames of a streamed sound's, in its format and channels,
+ * queued behind those before: how many were taken, fewer where the queue
+ * is full -- the rest are the program's to give again once it has played
+ * some (fnl_audio_sound_queued()). 0 for a sound not streamed, or ended.
+ * One thread at a time; any thread. */
+FNL_API uint32_t fnl_audio_sound_write(FnlAudioSound *sound, const void *data,
+									   uint32_t frames); /* [any] */
+/* The frames written to a streamed sound and not yet played: how far ahead
+ * the program is. A voice that finds the queue empty plays silence and
+ * waits for more, still playing. 0 for a sound not streamed. */
+FNL_API uint32_t fnl_audio_sound_queued(const FnlAudioSound *sound); /* [any] */
+/* No more frames will come: the voice playing a streamed sound ends once it
+ * has played what is queued. Nothing for a sound not streamed. */
+FNL_API void fnl_audio_sound_end(FnlAudioSound *sound); /* [any] */
+
+/* How a positional voice's gain falls with its distance d from the
+ * listener, d held between ref_distance and max_distance -- OpenAL's
+ * clamped models, the gain 1 at ref_distance:
+ *   INVERSE      ref / (ref + rolloff (d - ref))
+ *   LINEAR       1 - rolloff (d - ref) / (max - ref), not below 0
+ *   EXPONENTIAL  (d / ref) ^ -rolloff
+ *   NONE         1 */
+typedef enum {
+	FNL_AUDIO_DISTANCE_INVERSE     = 0,
+	FNL_AUDIO_DISTANCE_LINEAR      = 1,
+	FNL_AUDIO_DISTANCE_EXPONENTIAL = 2,
+	FNL_AUDIO_DISTANCE_NONE        = 3,
+	FNL_AUDIO_DISTANCE_COUNT /* a count; grows if a model is added */
+} FnlAudioDistance;
+
+/* How a voice plays. fnl_audio_voice_defaults() fills it: gain and pitch 1,
+ * centred, not positional, INVERSE from 1 with rolloff 1 and no maximum,
+ * priority 0 on the master bus, no filter, no reverb, no LFE. */
+typedef struct {
+	size_t size; /* sizeof(FnlAudioVoiceParams) */
+	/* A factor on the samples, 0 or more: 1 is as made. */
+	float gain;
+	/* The speed it plays at, above 0 and up to 16: 2 is an octave up and
+	 * twice as short. */
+	float pitch;
+	/* From its last frame on to its first, until stopped. Not for a
+	 * streamed sound, which plays what it is given. */
+	bool loop;
+	/* Silent until set false again, held where it is: a voice heard fades
+	 * out over a period first, and fades in again after. */
+	bool paused;
+	/* Placed at `position` around the listener, rather than panned. */
+	bool positional;
+	/* `position` and `velocity` are the listener's own -- +x right, +y up,
+	 * -z ahead -- and move with it: a sound of the player's own. */
+	bool relative;
+	/* Not positional: -1 left to 1 right, 0 centred, as a balance -- the
+	 * side away from it turned down, the other kept at 1 -- between the
+	 * front two speakers. */
+	float pan;
+	/* Positional: where it is and how fast it moves, units a second. */
+	FnlVec3 position;
+	FnlVec3 velocity;
+	FnlAudioDistance distance;
+	/* Above 0: the distance heard at `gain`, and nearer than which a voice
+	 * is louder no more and spreads towards every side. */
+	float ref_distance;
+	/* At least ref_distance: the distance beyond which it is quieter no
+	 * more. 0 is none. */
+	float max_distance;
+	/* 0 or more: how fast the gain falls past ref_distance. */
+	float rolloff;
+	/* Which voices are heard when more play than are mixed, and which is
+	 * taken for a new play: the higher first. Any value. */
+	int32_t priority;
+	/* The bus it plays into, below the stream's buses. */
+	uint32_t bus;
+	/* A low-pass filter's cutoff in Hz, above 0 -- 500 a wall between, 2000
+	 * a closed door -- at 12 dB an octave. 0 is none. */
+	float lowpass;
+	/* Positional: the air's dulling with distance, 0 or more, 0 none. At 1
+	 * the cutoff is 20 kHz / (1 + (d / ref_distance - 1) / 10): 10 kHz at
+	 * ten times ref_distance, 2 kHz at a hundred. */
+	float air_absorption;
+	/* 0 to 1: how much of it is sent to the stream's reverb, after its
+	 * gain, distance and buses. */
+	float reverb;
+	/* 0 or more: how much of it is sent to the LFE channel of a 5.1 or 7.1
+	 * stream, after its gain and distance. */
+	float lfe;
+} FnlAudioVoiceParams;
+
+/* Where the voices are heard from. fnl_audio_listener_defaults() fills it:
+ * at the origin, still, looking down -z with +y up, gain 1, no Doppler, no
+ * head model, a head 0.0875 across from its centre to an ear. */
+typedef struct {
+	size_t size; /* sizeof(FnlAudioListener) */
+	FnlVec3 position;
+	FnlVec3 velocity;
+	/* Which way it looks, and which way is up: neither need be of length
+	 * 1, nor exactly at right angles. Either 0, or the two in line, is the
+	 * default for both. */
+	FnlVec3 forward;
+	FnlVec3 up;
+	/* A factor on every voice, 0 or more. */
+	float gain;
+	/* 0 is none; 1 is the shift sound has at speed_of_sound, more is
+	 * stronger. Up to 10. */
+	float doppler;
+	/* In units a second; 0 is 343.3, a metre's units. */
+	float speed_of_sound;
+	/* On a stereo stream, heard through a model of a head -- for
+	 * headphones -- rather than panned: a spherical head's delay and
+	 * shadow at each ear (Brown and Duda's), and a source behind made
+	 * duller. Nothing on other layouts. */
+	bool hrtf;
+	/* The head's radius, in the space's units: 0 is 0.0875, a metre's. */
+	float head_radius;
+} FnlAudioListener;
+
+/* How a bus plays. fnl_audio_bus_defaults() fills it: into the master,
+ * gain 1, not muted, ducked by none, to a quarter in 10 ms and back in
+ * 300 ms above a level of 0.05. */
+typedef struct {
+	size_t size; /* sizeof(FnlAudioBusParams) */
+	/* The bus it plays into, numbered below it. The master's is not
+	 * read. */
+	uint32_t parent;
+	/* A factor on all it plays, 0 or more. */
+	float gain;
+	/* Silent, its voices playing on. */
+	bool muted;
+	/* The bus whose sound turns this one down while its peak is above
+	 * duck_threshold, or FNL_AUDIO_BUS_NONE. */
+	uint32_t duck_by;
+	/* 0 to 1: the gain while ducked. */
+	float duck_gain;
+	/* 0 or more: the peak, before duck_by's own gain, that ducks. */
+	float duck_threshold;
+	/* 0 or more: the seconds to turn down, and to come back. */
+	float duck_attack;
+	float duck_release;
+} FnlAudioBusParams;
+
+/* The stream's reverb: one room, which every voice sends to by its
+ * `reverb`. fnl_audio_reverb_defaults() fills it: gain 1, a middling room,
+ * half damped, full width. */
+typedef struct {
+	size_t size; /* sizeof(FnlAudioReverb) */
+	/* 0 or more: the return's level; 0 turns the reverb off. */
+	float gain;
+	/* 0 to 1: a small room to a hall, its tail short to long. */
+	float room;
+	/* 0 to 1: how fast its high frequencies die. */
+	float damping;
+	/* 0 to 1: mono to fully wide. */
+	float width;
+} FnlAudioReverb;
+
+/* `out` filled with the defaults above, `size` included: the start of a
+ * voice's parameters, to change what differs. NULL does nothing. */
+FNL_API void fnl_audio_voice_defaults(FnlAudioVoiceParams *out); /* [any] */
+/* As fnl_audio_voice_defaults(), for a listener. */
+FNL_API void fnl_audio_listener_defaults(FnlAudioListener *out); /* [any] */
+/* As fnl_audio_voice_defaults(), for a bus. */
+FNL_API void fnl_audio_bus_defaults(FnlAudioBusParams *out); /* [any] */
+/* As fnl_audio_voice_defaults(), for the reverb. */
+FNL_API void fnl_audio_reverb_defaults(FnlAudioReverb *out); /* [any] */
+
+/* Where the stream's voices are heard from, from its next period. False,
+ * changing nothing, for a stream without voices or a listener out of range
+ * (a value not finite among them). */
+FNL_API bool fnl_audio_set_listener(FnlAudio *audio,
+									const FnlAudioListener *listener); /* [any] */
+/* How `bus` plays, from the stream's next period. False, changing nothing,
+ * for a stream without voices, a bus out of range, or params out of range:
+ * a parent not below the bus, a bus ducked by itself. */
+FNL_API bool fnl_audio_set_bus(FnlAudio *audio, uint32_t bus,
+							   const FnlAudioBusParams *params); /* [any] */
+/* The stream's reverb, from its next period. False, changing nothing, for
+ * a stream without voices or a reverb out of range. */
+FNL_API bool fnl_audio_set_reverb(FnlAudio *audio,
+								  const FnlAudioReverb *reverb); /* [any] */
+
+/* Plays `sound` on `voice` from its first frame, cutting what the voice was
+ * playing, with `params` -- NULL for fnl_audio_voice_defaults()'. `voice`
+ * is 0 to the stream's voices less one, or FNL_AUDIO_VOICE_ANY (above);
+ * the one chosen is written to `voice_out`, which may be NULL. False,
+ * changing nothing, for a voice out of range, no voice to be had, no
+ * sound, params out of range, or a streamed sound another voice holds. */
+FNL_API bool fnl_audio_play(FnlAudio *audio, uint32_t voice,
+							FnlAudioSound *sound,
+							const FnlAudioVoiceParams *params,
+							uint32_t *voice_out); /* [any] */
+/* How `voice` plays from the stream's next period, its place in its sound
+ * kept: a source moved, a loop let end, a voice paused. False, changing
+ * nothing, for a voice out of range, or params NULL or out of range. A
+ * voice playing nothing keeps them for nothing: the next fnl_audio_play()
+ * brings its own. */
+FNL_API bool fnl_audio_voice_set(FnlAudio *audio, uint32_t voice,
+								 const FnlAudioVoiceParams *params); /* [any] */
+/* Stops `voice`, fading it over the stream's next period. A voice out of
+ * range, or playing nothing, does nothing. */
+FNL_API void fnl_audio_voice_stop(FnlAudio *audio, uint32_t voice); /* [any] */
+/* Whether `voice` plays a sound, paused, virtual or not, as last told or
+ * as the stream last played it: true from fnl_audio_play() until the sound
+ * ends or is stopped. False for a voice out of range. */
+FNL_API bool fnl_audio_voice_playing(FnlAudio *audio,
+									 uint32_t voice); /* [any] */
+/* Whether `voice` was mixed in the stream's last period: playing, not
+ * paused, and not virtual. False for a voice out of range. */
+FNL_API bool fnl_audio_voice_heard(FnlAudio *audio,
+								   uint32_t voice); /* [any] */
 
 #ifdef __cplusplus
 }

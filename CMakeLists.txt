@@ -1860,8 +1860,9 @@ set(FNL_CORE_SOURCES
 
 # The audio streams (fenestal.h *audio*): the system's own service, its
 # runtime opened at run time so nothing joins the link line, and a null
-# stream that keeps time where there is none.
-set(FNL_AUDIO_SOURCES src/audio/audio.c)
+# stream that keeps time where there is none; and the voices mixed into a
+# stream (*audio voices*), the same on every system.
+set(FNL_AUDIO_SOURCES src/audio/audio.c src/audio/mixer.c)
 if(WIN32)
     list(APPEND FNL_AUDIO_SOURCES src/audio/wasapi.c)
 elseif(APPLE)

@@ -961,7 +961,8 @@ src/core/              the lifetime, the two error tiers, the frame policy,
                        measure, and the two seams (backend.h, renderer.h) plus
                        the compiler and threading shims
 src/audio/             the audio streams: the system's sound service, no
-                       window's, naming no window server or graphics API
+                       window's, naming no window server or graphics API;
+                       mixer.c the voices mixed into a stream
 src/backend/           what the backends with no character delivery share
                        and none owns: the layout (keymap*.c), evdev's key
                        table and input ABI (evdev_keys.h, evdev_input.h),

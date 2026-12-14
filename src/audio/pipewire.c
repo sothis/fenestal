@@ -5,8 +5,9 @@
  *
  * The audio stream on PipeWire (Linux, FreeBSD): libpipewire-0.3 opened at
  * run time (core/dynlib.h), so a machine without it runs on the null
- * stream. One playback stream in the program's sample format and rate, in
- * stereo, which PipeWire converts for the device; its process callback
+ * stream. One playback stream in the program's sample format, rate and
+ * layout -- stereo for mono -- with each channel's position, which
+ * PipeWire converts and remaps for the device; its process callback
  * runs on PipeWire's real-time data thread (PW_STREAM_FLAG_RT_PROCESS) and
  * fills the buffer through audio_serve(): with no device left the graph
  * calls nothing, and audio.c's watch keeps the stream's clock meanwhile.
@@ -137,6 +138,20 @@ struct pw_stream_events {
 #define SPA_AUDIO_FORMAT_F32_LE 283u
 #define SPA_AUDIO_CHANNEL_FL   3u
 #define SPA_AUDIO_CHANNEL_FR   4u
+#define SPA_AUDIO_CHANNEL_FC   5u
+#define SPA_AUDIO_CHANNEL_LFE  6u
+#define SPA_AUDIO_CHANNEL_SL   7u
+#define SPA_AUDIO_CHANNEL_SR   8u
+#define SPA_AUDIO_CHANNEL_RL   12u
+#define SPA_AUDIO_CHANNEL_RR   13u
+
+/* audio.h's speakers as SPA's channels: its back pair is SPA's rear. */
+static const uint32_t SPA_POSITION[AUDIO_CHANNELS_MAX] = {
+	[AUDIO_FL] = SPA_AUDIO_CHANNEL_FL, [AUDIO_FR] = SPA_AUDIO_CHANNEL_FR,
+	[AUDIO_FC] = SPA_AUDIO_CHANNEL_FC, [AUDIO_LFE] = SPA_AUDIO_CHANNEL_LFE,
+	[AUDIO_BL] = SPA_AUDIO_CHANNEL_RL, [AUDIO_BR] = SPA_AUDIO_CHANNEL_RR,
+	[AUDIO_SL] = SPA_AUDIO_CHANNEL_SL, [AUDIO_SR] = SPA_AUDIO_CHANNEL_SR,
+};
 
 /* ---- the library, opened once ------------------------------------------ */
 
@@ -279,7 +294,7 @@ static void on_process(void *data)
 		return;
 	}
 	const uint32_t stride =
-		(uint32_t)(audio_sample_bytes(s) * AUDIO_DEVICE_CHANNELS);
+		(uint32_t)(audio_sample_bytes(s) * s->device_channels);
 	/* What the graph asks for this cycle, else the period: never the
 	 * buffer's whole size, which can be many cycles of it, each one queued
 	 * ahead of the device as latency. */
@@ -387,20 +402,26 @@ bool audio_open_pipewire(FnlAudio *s)
 								? SPA_AUDIO_FORMAT_F32_LE
 								: SPA_AUDIO_FORMAT_S16_LE;
 	/* The object's header, then six properties: key, flags, and a pod of
-	 * size and type whose value is padded to 8 bytes. */
-	const uint32_t pod[42] = {
-		160, SPA_TYPE_OBJECT, SPA_TYPE_OBJECT_FORMAT, SPA_PARAM_ENUM_FORMAT,
+	 * size and type whose value is padded to 8 bytes. The last is an array
+	 * of the channels' positions -- its child pod's header, then an id
+	 * each -- whose length, an even number of words, needs no padding. */
+	const uint32_t n = s->device_channels;
+	const AudioSpeaker *layout = audio_layout(n);
+	uint32_t pod[40 + AUDIO_CHANNELS_MAX] = {
+		152 + 4 * n, SPA_TYPE_OBJECT, SPA_TYPE_OBJECT_FORMAT,
+		SPA_PARAM_ENUM_FORMAT,
 		SPA_FORMAT_MEDIA_TYPE, 0, 4, SPA_TYPE_ID, SPA_MEDIA_TYPE_AUDIO, 0,
 		SPA_FORMAT_MEDIA_SUBTYPE, 0, 4, SPA_TYPE_ID, SPA_MEDIA_SUBTYPE_RAW, 0,
 		SPA_FORMAT_AUDIO_FORMAT, 0, 4, SPA_TYPE_ID, format, 0,
 		SPA_FORMAT_AUDIO_RATE, 0, 4, SPA_TYPE_INT, s->info.rate, 0,
-		SPA_FORMAT_AUDIO_CHANNELS, 0, 4, SPA_TYPE_INT, AUDIO_DEVICE_CHANNELS,
-		0,
-		/* An array of two ids: its child pod's header, then the values. */
-		SPA_FORMAT_AUDIO_POSITION, 0, 16, SPA_TYPE_ARRAY, 4, SPA_TYPE_ID,
-		SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR,
+		SPA_FORMAT_AUDIO_CHANNELS, 0, 4, SPA_TYPE_INT, n, 0,
+		SPA_FORMAT_AUDIO_POSITION, 0, 8 + 4 * n, SPA_TYPE_ARRAY, 4,
+		SPA_TYPE_ID,
 	};
-	_Static_assert(sizeof pod == 160 + 8, "the format pod's size");
+	_Static_assert(sizeof pod == 4 * (40 + AUDIO_CHANNELS_MAX),
+				   "the format pod's size, at its most channels");
+	for (uint32_t i = 0; i < n; i++)
+		pod[40 + i] = SPA_POSITION[layout[i]];
 	const struct spa_pod *params[1] = { (const struct spa_pod *)(const void *)
 											pod };
 	fnl_atomic_store_u64(&s->latency_ns, (uint64_t)s->info.period *

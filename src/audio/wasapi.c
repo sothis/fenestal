@@ -4,15 +4,16 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The audio stream on Windows: WASAPI in shared mode on the default render
- * device, in the program's sample format and rate, in stereo, which the
- * engine converts for the device (AUTOCONVERTPCM), event-driven. The stream
- * runs on a thread of the library's, registered with the Multimedia Class
- * Scheduler as "Pro Audio", which needs no rights; each event fills the
- * buffer to two periods, not to its end, every frame queued being one more
- * frame of latency. A program that asks for a period below the engine's
- * default of about 10 ms gets one where Windows 10's IAudioClient3 and the
- * device's driver offer it, at the engine's own rate, and the default
- * otherwise.
+ * device, in the program's sample format, rate and layout -- stereo for
+ * mono -- described by WAVEFORMATEXTENSIBLE's channel mask, which the
+ * engine converts and remaps for the device (AUTOCONVERTPCM),
+ * event-driven. The stream runs on a thread of the library's, registered
+ * with the Multimedia Class Scheduler as "Pro Audio", which needs no
+ * rights; each event fills the buffer to two periods, not to its end,
+ * every frame queued being one more frame of latency. A program that asks
+ * for a period below the engine's default of about 10 ms gets one where
+ * Windows 10's IAudioClient3 and the device's driver offer it, at the
+ * engine's own rate and channels, and the default otherwise.
  *
  * ole32 and avrt are opened at run time (core/dynlib.h) rather than linked:
  * the link line a consumer inherits is the window's (README *Consuming*),
@@ -37,6 +38,25 @@
 
 #include <audioclient.h>
 #include <mmdeviceapi.h>
+#include <mmreg.h>
+
+/* WAVEFORMATEXTENSIBLE's sub-formats, KSDATAFORMAT_SUBTYPE_PCM and _IEEE_FLOAT,
+ * defined here for the reason the interfaces' are. */
+static const GUID SUBTYPE_PCM = {
+	0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+								  0x71 }
+};
+static const GUID SUBTYPE_FLOAT = {
+	0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+								  0x71 }
+};
+/* ksmedia.h's SPEAKER_* bits for audio.h's speakers, whose order -- the
+ * bits' own -- is the order the channels are interleaved in. */
+static const DWORD SPEAKER_BIT[AUDIO_CHANNELS_MAX] = {
+	[AUDIO_FL] = 0x1,	[AUDIO_FR] = 0x2,	[AUDIO_FC] = 0x4,
+	[AUDIO_LFE] = 0x8,	[AUDIO_BL] = 0x10,	[AUDIO_BR] = 0x20,
+	[AUDIO_SL] = 0x200, [AUDIO_SR] = 0x400,
+};
 
 /* The buffer asked for where the program names no period: 20 ms, in
  * REFERENCE_TIME's 100 ns. */
@@ -182,7 +202,10 @@ static int init_short(const FnlAudio *s, IAudioClient *client,
 	WAVEFORMATEX *mix = NULL;
 	if (FAILED(IAudioClient_GetMixFormat(client, &mix)) || !mix)
 		return 0;
-	const bool same = mix->nSamplesPerSec == s->info.rate;
+	/* The engine's rate and channel count: a stream it converts it runs
+	 * at its default period alone. */
+	const bool same = mix->nSamplesPerSec == s->info.rate &&
+					  mix->nChannels == s->device_channels;
 	wa.co_free(mix);
 	IAudioClient3 *c3 = NULL;
 	if (!same || FAILED(IAudioClient_QueryInterface(client, &IID_CLIENT3,
@@ -220,13 +243,23 @@ static bool device_open(WaStream *w, WaDevice *d)
 {
 	FnlAudio *s = w->s;
 	const bool f32 = s->info.sample == FNL_AUDIO_F32;
-	WAVEFORMATEX wfx = { 0 };
-	wfx.wFormatTag = f32 ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM;
-	wfx.nChannels = AUDIO_DEVICE_CHANNELS;
-	wfx.nSamplesPerSec = s->info.rate;
-	wfx.wBitsPerSample = (WORD)(audio_sample_bytes(s) * 8u);
-	wfx.nBlockAlign = (WORD)(AUDIO_DEVICE_CHANNELS * audio_sample_bytes(s));
-	wfx.nAvgBytesPerSec = s->info.rate * wfx.nBlockAlign;
+	/* Extensible, whose mask says which speaker each channel is: a plain
+	 * WAVEFORMATEX says nothing past two. */
+	WAVEFORMATEXTENSIBLE ext;
+	memset(&ext, 0, sizeof ext);
+	WAVEFORMATEX *const fmt = &ext.Format;
+	fmt->wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+	fmt->nChannels = (WORD)s->device_channels;
+	fmt->nSamplesPerSec = s->info.rate;
+	fmt->wBitsPerSample = (WORD)(audio_sample_bytes(s) * 8u);
+	fmt->nBlockAlign = (WORD)(s->device_channels * audio_sample_bytes(s));
+	fmt->nAvgBytesPerSec = s->info.rate * fmt->nBlockAlign;
+	fmt->cbSize = (WORD)(sizeof ext - sizeof ext.Format);
+	ext.Samples.wValidBitsPerSample = fmt->wBitsPerSample;
+	const AudioSpeaker *layout = audio_layout(s->device_channels);
+	for (uint32_t i = 0; i < s->device_channels; i++)
+		ext.dwChannelMask |= SPEAKER_BIT[layout[i]];
+	ext.SubFormat = f32 ? SUBTYPE_FLOAT : SUBTYPE_PCM;
 	/* Two periods of buffer where the program names one, so that a period
 	 * can be filled while the other plays; the engine takes no less than
 	 * its own. */
@@ -246,7 +279,7 @@ static bool device_open(WaStream *w, WaDevice *d)
 	 * its default, read once the client is up. */
 	UINT32 period = 0;
 	const int short_rc =
-		SUCCEEDED(hr) ? init_short(s, d->client, &wfx, &period) : 0;
+		SUCCEEDED(hr) ? init_short(s, d->client, fmt, &period) : 0;
 	if (short_rc < 0) {
 		/* A client whose initialisation failed is not tried again. */
 		IAudioClient_Release(d->client);
@@ -260,7 +293,7 @@ static bool device_open(WaStream *w, WaDevice *d)
 						AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 	if (SUCCEEDED(hr) && short_rc <= 0)
 		hr = IAudioClient_Initialize(d->client, AUDCLNT_SHAREMODE_SHARED,
-									 flags, buffer, 0, &wfx, NULL);
+									 flags, buffer, 0, fmt, NULL);
 	if (SUCCEEDED(hr))
 		hr = IAudioClient_GetBufferSize(d->client, &d->frames);
 	if (SUCCEEDED(hr))

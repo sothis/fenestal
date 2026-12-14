@@ -35,7 +35,11 @@ byte a pixel through a palette -- needs no scene of its own: with
 `pixel_scene` it hands each picture to `fnl_pixels_present()` and the
 library places, filters and draws it on every renderer. And beside the
 window, `fnl_audio_open()` opens a sound stream on PipeWire, WASAPI or Core
-Audio, filled from a callback (`examples/pixels.c`, `examples/audio.c`).
+Audio, in stereo up to 7.1, filled from a callback, and mixes up to 256
+voices into it -- sounds and streamed music placed around a listener or
+panned, ranked by priority with the rest virtual, through buses with
+ducking, a filter and a reverb (`examples/pixels.c`, `examples/audio.c`,
+`examples/voices.c`).
 
 Every window can carry an MCP server inside the program, so that an agent
 drives it from inside the process -- its state, keys, text, the pointer and

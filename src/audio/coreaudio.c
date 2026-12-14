@@ -4,7 +4,8 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The audio stream on macOS: the default output unit, fed the program's
- * sample format and rate in stereo, which the unit converts for the device
+ * sample format, rate and layout -- stereo for mono -- each channel labelled
+ * with its speaker, which the unit converts and maps for the device
  * and moves to whatever device the user makes the default. Core Audio calls
  * the render callback on its own real-time I/O thread, through
  * audio_serve(): with no output left it calls nothing, and audio.c's watch
@@ -85,6 +86,57 @@ static bool ca_load(void)
 	const bool ok = loaded > 0;
 	fnl_mutex_unlock(&ca_once);
 	return ok;
+}
+
+/* audio.h's speakers as Core Audio's labels: the back pair its rear
+ * surround, the side pair its surround, as in its 7.1 layouts. */
+static const AudioChannelLabel CA_LABEL[AUDIO_CHANNELS_MAX] = {
+	[AUDIO_FL] = kAudioChannelLabel_Left,
+	[AUDIO_FR] = kAudioChannelLabel_Right,
+	[AUDIO_FC] = kAudioChannelLabel_Center,
+	[AUDIO_LFE] = kAudioChannelLabel_LFEScreen,
+	[AUDIO_BL] = kAudioChannelLabel_RearSurroundLeft,
+	[AUDIO_BR] = kAudioChannelLabel_RearSurroundRight,
+	[AUDIO_SL] = kAudioChannelLabel_LeftSurround,
+	[AUDIO_SR] = kAudioChannelLabel_RightSurround,
+};
+
+/* The unit told which speaker each of the stream's channels is, so it maps
+ * them onto the device's. Where it will not take the layout, the channels
+ * go to the device's in order, which a stereo stream does not mind; a line
+ * says so for a surround one. */
+static void set_layout(const FnlAudio *s, AudioComponentInstance unit)
+{
+	union {
+		AudioChannelLayout layout;
+		unsigned char bytes[sizeof(AudioChannelLayout) +
+							AUDIO_CHANNELS_MAX *
+								sizeof(AudioChannelDescription)];
+	} u;
+	memset(&u, 0, sizeof u);
+	const uint32_t n = s->device_channels;
+	const AudioSpeaker *layout = audio_layout(n);
+	u.layout.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions;
+	u.layout.mNumberChannelDescriptions = n;
+	/* Past the struct's declared one, through a pointer into the union,
+	 * whose bytes have room for them. */
+	AudioChannelDescription *desc =
+		(AudioChannelDescription *)(void *)(u.bytes +
+											offsetof(AudioChannelLayout,
+													 mChannelDescriptions));
+	for (uint32_t i = 0; i < n; i++)
+		desc[i].mChannelLabel = CA_LABEL[layout[i]];
+	const UInt32 size =
+		(UInt32)(offsetof(AudioChannelLayout, mChannelDescriptions) +
+				 n * sizeof(AudioChannelDescription));
+	const OSStatus st =
+		ca.set_property(unit, kAudioUnitProperty_AudioChannelLayout,
+						kAudioUnitScope_Input, 0, &u.layout, size);
+	if (st != noErr && n > 2)
+		fnl_log(FNL_LOG_WARN, "audio: Core Audio: the %u-channel layout was "
+							  "refused (%d); channels go to the device's in "
+							  "order",
+				n, (int)st);
 }
 
 typedef struct {
@@ -282,7 +334,7 @@ bool audio_open_coreaudio(FnlAudio *s)
 	OSStatus st = comp ? ca.instance_new(comp, &c->unit) : -1;
 	const bool f32 = s->info.sample == FNL_AUDIO_F32;
 	const UInt32 frame_bytes =
-		(UInt32)(AUDIO_DEVICE_CHANNELS * audio_sample_bytes(s));
+		(UInt32)(s->device_channels * audio_sample_bytes(s));
 	const AudioStreamBasicDescription fmt = {
 		.mSampleRate = s->info.rate,
 		.mFormatID = kAudioFormatLinearPCM,
@@ -292,12 +344,14 @@ bool audio_open_coreaudio(FnlAudio *s)
 		.mBytesPerPacket = frame_bytes,
 		.mFramesPerPacket = 1,
 		.mBytesPerFrame = frame_bytes,
-		.mChannelsPerFrame = AUDIO_DEVICE_CHANNELS,
+		.mChannelsPerFrame = s->device_channels,
 		.mBitsPerChannel = (UInt32)(audio_sample_bytes(s) * 8u),
 	};
 	if (st == noErr)
 		st = ca.set_property(c->unit, kAudioUnitProperty_StreamFormat,
 							 kAudioUnitScope_Input, 0, &fmt, sizeof fmt);
+	if (st == noErr)
+		set_layout(s, c->unit);
 	const AURenderCallbackStruct cb = { render, c };
 	if (st == noErr)
 		st = ca.set_property(c->unit, kAudioUnitProperty_SetRenderCallback,

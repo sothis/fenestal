@@ -2619,8 +2619,10 @@ src/core/      every platform's. Names no window server and no graphics API,
 
 src/audio/     the audio streams, no window's: audio.c (the descriptor,
                the choice, the null stream and the watch over a service
-               that falls quiet), and one file per sound service --
-               pipewire.c, wasapi.c, coreaudio.c -- each opened at run time
+               that falls quiet), mixer.c (the sounds, the listener and
+               the voices mixed into a stream), and one file per sound
+               service -- pipewire.c, wasapi.c, coreaudio.c -- each opened
+               at run time
 
 src/backend/evdev_keys.h   evdev code to FnlKey: the table Wayland, X11 and
                            KMS share
@@ -10127,15 +10129,228 @@ and the service's real-time thread never waits for it -- a period it finds
 the watch in is played as silence. The watch sleeps on its condition
 between looks, four a second while the service calls.
 
-**Mono and stereo only, at the rate asked.** Each service converts rate and
-format for a shared-mode client, so the stream is opened at what the program
-asked for, and the device's own figures stay the service's business. Mono is
-spread to both channels by the library rather than asked of the service:
-WASAPI's shared mode has no mono mix format, and Core Audio's default
-unit plays one channel on the left alone (`audio.h`).
+**Mono to 7.1, at the rate asked.** Each service converts rate and format
+for a shared-mode client, and maps a layout onto the device's speakers --
+folding 5.1 or 7.1 down to stereo where that is what the device has -- so
+the stream is opened at what the program asked for, and the device's own
+figures stay the service's business. A layout is stereo, quad, 5.1 or 7.1,
+interleaved in WAVEFORMATEXTENSIBLE's order (FL FR FC LFE BL BR SL SR, the
+ones the layout has), which WASAPI takes as a channel mask, PipeWire as
+the channels' positions in the format pod (its RL and RR for the back
+pair) and Core Audio as a channel layout of labelled channels on the
+unit's input (its rear surrounds for the back pair, its surrounds for the
+side); a unit that will not take the layout plays the channels in order,
+with a line. Mono is spread to both channels by the library rather than
+asked of the service: WASAPI's shared mode has no mono mix format, and
+Core Audio's default unit plays one channel on the left alone
+(`audio.h`).
 
 Not yet measured: no round opens a stream, and the latencies each service
 reports are untried on the lab's machines.
+
+## Audio voices
+
+A game's sound is mostly effects: many short sounds, some placed in the
+world, started and moved by the game's own thread, over music and speech
+that are streamed. Every program would otherwise write the same mixer
+inside its `fill`, with the same hazards -- a lock the audio thread waits
+on, a sound freed while it is read -- and a complex one the rest of what
+a sound engine has: more sounds than can be mixed, groups with their own
+levels, a room, a filter for a wall. So the library has one
+(`src/audio/mixer.c`), mixed into the stream on its own thread over what
+`fill` makes.
+
+**Up to 256 voices, fixed at the open, and as many mixed as asked.** A
+voice is a slot, not an object: the program names it by number, or asks
+for any free one, and nothing is allocated after `fnl_audio_open()`. The
+ceiling is a constant of the ABI (`FNL_AUDIO_VOICES_MAX`), which from a
+release on can never grow, so it is set well above what is mixed: the
+memory is the voices asked for, 1.2 KiB each with the head model's
+history, and an idle voice costs a test of a pointer. What is *mixed* at
+once is the other figure, `mixed`: engines mix 32 to 128 and track the
+rest.
+
+**Virtual voices, ranked each period.** Every voice playing is aimed each
+period -- its gains, its step, how loud it will be heard through its
+distance, its gain and its buses -- and ranked by priority, then by that
+level, by an insertion sort that starts from the last period's ranking
+-- kept for every voice, the ones not playing after -- so an order that
+changes little costs little more than a pass, where one rebuilt in the
+voices' numbers would cost a sort's worst at 256. The first `mixed` are
+mixed; the rest, and any voice
+quieter than -80 dB, move on through their sounds by arithmetic alone --
+a buffered sound's place by its step times the frames, a streamed one's
+queue drained as it would have played -- so a sound that ranks high
+enough again is heard from where it has got to, not from where it was
+dropped. A voice leaving the mix is mixed for one more period at a gain
+gliding to 0, and one joining glides up from 0, so the swap is not a
+click; that period may mix a few more than `mixed`. `FNL_AUDIO_VOICE_ANY`
+takes a silent voice before one still fading out from a stop, whose fade
+the new play would cut; with every voice busy it takes the voice of
+lowest priority no higher than the new play's, the quietest among equals by the level the audio thread
+last published, which is how a game's important sounds keep their voices
+when a hundred unimportant ones are asked for.
+
+**The program never waits for the audio thread, and it never for the
+program.** Each voice has a slot holding the latest play and parameters,
+behind a flag taken by an atomic add from 0, as the stream's `filling` is
+(*Audio*); the listener, the buses and the reverb have one each. The
+program's side, one call at a time under the mixer's lock, spins for the
+flag, which the audio thread holds for a copy of a hundred bytes; the
+audio thread only tries it, and a period that finds it held takes the
+change at the next. Changes between two periods are one: the slot holds
+the latest, not a queue, so a source moved every frame costs no more at a
+period of 20 ms than at 2 ms. A counter raised with each change lets the
+audio thread pass a slot untouched without the flag.
+
+**A sound is never freed by the audio thread, nor while it reads it.**
+Sounds are reference counted, and a play holds one reference for as long
+as the audio thread may read it. The audio thread publishes two numbers
+per voice -- the play it took last and the play whose sound it may still
+read -- and the program's side, on each call that names a voice, lets go
+of every play it holds that is neither the one being read nor the latest
+not yet taken (`reap()`). At most three plays are held per voice at once:
+the one read, the one waiting, and one being posted. A sound released
+while it plays is freed by a later call, or as the stream closes; nothing
+is freed on the real-time thread, where `free()` may take a lock.
+
+**Streamed sounds are a queue with one reader.** Music, speech and a
+decoder's output are too long to hold decoded, so a sound may be a queue
+of a length the program chooses, which it fills from any one thread
+(`fnl_audio_sound_write()`) as it plays: a single-producer,
+single-consumer ring whose two counters are 64-bit frames, all time, the
+writer publishing its count after the samples and the reader its own
+after reading them, so neither ever waits. Interpolation needs the frame
+after the one played, so a frame is played only once that one is queued
+or the sound has ended (`fnl_audio_sound_end()`); a queue that runs dry
+plays silence and waits, the voice still playing, which is what a
+decoder that fell behind wants. One voice reads a queue at a time -- a
+claim taken by an atomic add when the play is posted, and given up with
+its reference -- since two readers would each hear half of it.
+
+**Buses: a tree in index order, ducked by the last period's peak.** A
+voice plays into a bus, and each bus but the master into one numbered
+below it, so folding them from the last to the first adds every child
+into its parent before the parent is folded, with no sort and no cycle to
+refuse. A bus may be ducked by another: its gain moves towards
+`duck_gain` while the key bus's peak, before its own gain, was above
+`duck_threshold` in the last period, with an attack and a release in
+seconds as one-pole glides -- the last period's peak rather than this
+one's, since the key may be folded after the bus it ducks, and a period
+late is 10 ms, below what a duck is heard to lag by. Bus gains glide
+over each block. A bus is cleared the first time something plays into it
+in a block, and one nothing played into is neither cleared nor folded:
+sixteen buses of 7.1 are otherwise 32,000 samples a block cleared and
+added for nothing. A voice's reverb send is multiplied by its buses' gains
+up to but not the master's, since the reverb's return goes into the
+master.
+
+**Placed in stereo, in surround, or through a head.** The pan follows
+the stream's layout:
+
+- *Mono*: the program asked for one channel, which the device plays on
+  two, so each voice's gains to the two are made one, at the power the
+  stereo pan gave them: a mono mix, heard by distance alone.
+- *Stereo*: the sine of the bearing -- the source's offset along the
+  listener's right over its distance -- turned into gains by the
+  equal-power law, so loudness does not change as it circles; front and
+  back are not told apart, which two loudspeakers cannot.
+- *Quad, 5.1, 7.1*: Pulkki's vector-base amplitude panning in the plane,
+  between the two speakers either side of the source's bearing, at equal
+  power, the speakers at ITU-R BS.775's bearings (front at 30 degrees,
+  5.1's surrounds at 110, 7.1's sides at 90 and backs at 150; quad a
+  square). Elevation is not panned: no layout here has a height channel.
+  The LFE has only what a voice sends it (`lfe`): bass management is the
+  device's.
+- *Headphones* (`hrtf`, stereo only): Brown and Duda's structural model
+  of a spherical head -- the far ear delayed by Woodworth's formula,
+  (a/c)(theta + sin theta), read from a 256-sample history with linear
+  interpolation and gliding as the source moves, and each ear's head
+  shadow a first-order shelf whose high-frequency gain runs from 2 facing
+  the ear to 0.1 at 150 degrees from it -- and a low-pass that closes to 6
+  kHz for a source straight behind, standing in for the pinna, which
+  gives front from back. Measured responses (a KEMAR set) would be better
+  and are data this library would carry and license; the model is a few
+  multiplies a sample and has no data.
+
+Within `ref_distance` a source spreads towards every speaker (or, in
+stereo and through the head, towards the middle), so one passing through
+the listener sweeps rather than jumps. A voice that is not positional is
+a balance between the front pair, which leaves a centred sound as it was
+made.
+
+**OpenAL's distance models and Doppler.** The three clamped models --
+inverse, linear and exponential, with a reference distance, a maximum and
+a rolloff -- are the ones every engine's documentation describes, so a
+game's numbers carry over. The Doppler factor is OpenAL's, its two speeds
+held below nine tenths of the speed of sound and the shift within two
+octaves, so a source that passes through the listener sweeps rather than
+divides by zero.
+
+**Filters: one low-pass a voice, a state-variable one.** A wall, a door,
+water, and the air's dulling with distance are all a low-pass at the
+source, so each voice has one, 12 dB an octave with no resonance:
+Simper's trapezoidal state-variable filter, chosen over a biquad because
+its cutoff can move every period -- a source walking behind a wall --
+without the biquad's bursts. The cutoff is the least of the voice's
+`lowpass`, the air's (20 kHz over 1 + air (d/ref - 1)/10), and the head
+model's behind-cue; above 0.45 of the rate the filter is not run, and its
+state starts empty when it comes back.
+
+**One reverb, Freeverb.** A room on the stream, which each voice sends
+to: Jezar's Freeverb -- eight damped combs and four all-passes a side,
+the right's 23 samples longer, its lengths scaled from 44.1 kHz to the
+stream's rate -- because it is public domain, well known, and dense
+enough for a game's rooms at a few dozen multiplies a sample. Its stereo
+return goes to every left and right speaker but the centre and the LFE
+at equal power. Comb states below 1e-25 are made 0, since a tail decaying
+into denormals costs a hundred times the cycles on x86. With its gain at
+0 it is not run, and it stops itself once nothing has been sent to it and
+nothing of its tail has been above -120 dB for twice the time a sound
+takes through it -- its longest comb and its all-passes -- since its
+default is on and its 24 filters a sample are the mixer's dearest work
+where no voice uses it. Turned on again after its gain was 0, it starts
+empty rather than from the tail it was cut at.
+
+**Resampled by linear interpolation, in 32.32 fixed point.** A sound plays
+at its own rate times its pitch times the Doppler shift; its place is a
+64-bit fraction of frames, which neither drifts as a float would over a
+long loop nor loses the step's fraction. Linear interpolation is the
+cheapest that does not alias as badly as a held sample, and the sounds a
+game plays are mostly made at the rate they are heard at; a sound of a
+sharper rate wants its own resampling before it is made one. Buffered
+sounds are held to 2^30 frames, so a step of a thousand frames a frame
+cannot carry a place past 64 bits.
+
+**Glides, not steps.** Every gain from a voice to a channel, its reverb
+send, the head model's delays and gain, and each bus's gain move linearly
+across the period (the bus's across each block), so a source moved each
+frame is heard moving and not stepping; a voice started begins at its
+aim, and a voice stopped or paused fades to silence over the period that
+takes it -- a paused one playing on through that period, which it does
+not get back -- and its send with it. A cut by the next play on the same
+voice is not faded: the new sound starts where the old is dropped, as it
+does where FNL_AUDIO_VOICE_ANY takes a voice that is heard, which is the
+quietest of its priority. Nor is a change between the head model and the
+pan, which starts the voice's new placing from silence.
+
+**Silent time is time.** A voice moves on through the frames a null stream
+makes nobody hear and through `skipped` frames, without making a sample,
+so a sound ends when it would have been heard to and a game's clock and
+its sounds stay together. While the stream is paused, voices hold their
+place, as the program's own `fill` is not called.
+
+**Mixed in float, a block at a time.** Every voice is mixed into its
+bus's block of 256 frames in the device's channels; the buses are folded
+into the master, and the master added into the buffer the service handed
+over -- in place for a float stream, through the mixer's own block for a
+16-bit one, widened, added, and narrowed again, rounded and held at full
+scale. A float stream is not held: each service converts and limits it
+as it does any float client.
+
+Not yet measured: the mixer's cost at 256 voices and at `mixed` 64 on the
+lab's slowest machine, the head model against a measured set, and the
+glide's length against the periods each service runs at.
 
 ## Text
 

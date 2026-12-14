@@ -31,13 +31,34 @@ static const char *const BACKEND_NAMES[FNL_AUDIO_BACKEND_COUNT] = {
 	"auto", "PipeWire", "WASAPI", "Core Audio", "null",
 };
 
+const AudioSpeaker *audio_layout(uint32_t channels)
+{
+	static const AudioSpeaker STEREO[] = { AUDIO_FL, AUDIO_FR };
+	static const AudioSpeaker QUAD[] = { AUDIO_FL, AUDIO_FR, AUDIO_BL,
+										 AUDIO_BR };
+	static const AudioSpeaker FIVE[] = { AUDIO_FL,	AUDIO_FR, AUDIO_FC,
+										 AUDIO_LFE, AUDIO_SL, AUDIO_SR };
+	static const AudioSpeaker SEVEN[] = { AUDIO_FL, AUDIO_FR, AUDIO_FC,
+										  AUDIO_LFE, AUDIO_BL, AUDIO_BR,
+										  AUDIO_SL, AUDIO_SR };
+	switch (channels) {
+	case 4:
+		return QUAD;
+	case 6:
+		return FIVE;
+	case 8:
+		return SEVEN;
+	default:
+		return STEREO;
+	}
+}
+
 /* One channel made at the start of `out`, spread to two from the end back,
  * so that no sample is overwritten before it is read: a loop for each
  * sample width, since a copy of a width known only at run time is a call
  * a sample on the audio thread. */
 static void spread_mono(void *out, uint32_t frames, size_t bytes)
 {
-	_Static_assert(AUDIO_DEVICE_CHANNELS == 2, "the spread makes two");
 	/* Each through its own type, as the program wrote it. */
 	if (bytes == sizeof(float)) {
 		float *b = out;
@@ -52,18 +73,22 @@ static void spread_mono(void *out, uint32_t frames, size_t bytes)
 
 void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 {
+	const bool paused = fnl_atomic_load_bool(&s->paused);
 	if (out) {
 		const size_t bytes = audio_sample_bytes(s);
-		if (fnl_atomic_load_bool(&s->paused)) {
-			memset(out, 0, (size_t)frames * AUDIO_DEVICE_CHANNELS * bytes);
+		if (paused || !s->fill) {
+			memset(out, 0, (size_t)frames * s->device_channels * bytes);
 		} else {
 			s->fill(s->user, out, frames, skipped);
 			if (s->info.channels == 1)
 				spread_mono(out, frames, bytes);
 		}
-	} else if (!fnl_atomic_load_bool(&s->paused)) {
+	} else if (!paused && s->fill) {
 		s->fill(s->user, NULL, frames, skipped);
 	}
+	/* The voices over what the program made, in the device's channels. */
+	if (s->mixer)
+		mixer_run(s, out, frames, skipped, paused);
 	/* One writer at a time -- the stream's thread, or the service's and the
 	 * watch's taking turns by `filling` -- so a load and a store make the
 	 * sum. */
@@ -174,7 +199,7 @@ void audio_serve(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 {
 	const uint64_t now = now_ns();
 	const size_t bytes =
-		(size_t)frames * AUDIO_DEVICE_CHANNELS * audio_sample_bytes(s);
+		(size_t)frames * s->device_channels * audio_sample_bytes(s);
 	if (now < fnl_atomic_load_u64(&s->quiet_until_ns)) {
 		if (out)
 			memset(out, 0, bytes);
@@ -373,7 +398,7 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 						"FnlAudioDesc is %zu bytes; this build knows %zu",
 						desc->size, sizeof *desc);
 	/* The descriptor came with 1.2, so 1.2's every field is the least. */
-	if (desc->size < offsetof(FnlAudioDesc, no_fallback) + sizeof(bool) ||
+	if (desc->size < offsetof(FnlAudioDesc, buses) + sizeof(uint32_t) ||
 		desc->size % FNL_ALIGNOF(FnlAudioDesc) != 0)
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioDesc::size is %zu; pass sizeof "
@@ -387,9 +412,17 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 						"header is version %u.%u, library is %u.%u",
 						d.header_version >> 16, (d.header_version >> 8) & 0xff,
 						FNL_VERSION_MAJOR, FNL_VERSION_MINOR);
-	if (!d.fill)
+	if (d.voices > FNL_AUDIO_VOICES_MAX || d.mixed > d.voices ||
+		d.buses > FNL_AUDIO_BUSES_MAX)
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
-						"FnlAudioDesc::fill is NULL");
+						"FnlAudioDesc: %u voices, %u mixed, %u buses; a stream "
+						"has up to %u voices, as many mixed, and %u buses",
+						d.voices, d.mixed, d.buses,
+						(unsigned)FNL_AUDIO_VOICES_MAX,
+						(unsigned)FNL_AUDIO_BUSES_MAX);
+	if (!d.fill && d.voices == 0)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"FnlAudioDesc::fill is NULL and there are no voices");
 	if ((unsigned)d.backend >= FNL_AUDIO_BACKEND_COUNT ||
 		(unsigned)d.sample >= FNL_AUDIO_SAMPLE_COUNT)
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
@@ -397,7 +430,8 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 						(int)d.backend, (int)d.sample);
 	const uint32_t rate = d.rate ? d.rate : 48000u;
 	const uint32_t channels = d.channels ? d.channels : 2u;
-	if (rate < 8000u || rate > 192000u || channels > 2u)
+	if (rate < 8000u || rate > 192000u || channels > AUDIO_CHANNELS_MAX ||
+		(channels > 2u && channels % 2u != 0))
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioDesc: %u Hz in %u channels is not a stream "
 						"this takes",
@@ -409,12 +443,20 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 	s->info.sample = d.sample;
 	s->info.rate = rate;
 	s->info.channels = channels;
+	s->device_channels = channels == 1 ? 2u : channels;
 	s->fill = d.fill;
 	s->user = d.user;
 	/* A period of more than a second is no device's, and the backends'
 	 * arithmetic is in 32 bits of frames. */
 	s->want_period = d.period < rate ? d.period : rate;
 	name_copy(s->name, sizeof s->name, d.name);
+	/* Before the backend, which calls from its open on. */
+	if (d.voices > 0 &&
+		!mixer_create(s, d.voices, d.mixed ? d.mixed : d.voices,
+					  d.buses ? d.buses : 1u)) {
+		free(s);
+		return fnl_fail(FNL_ERR_OUT_OF_MEMORY, "out of memory for audio");
+	}
 
 	const FnlAudioBackend want =
 		d.backend == FNL_AUDIO_AUTO ? AUDIO_SYSTEM : d.backend;
@@ -424,6 +466,7 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 			   open_backend(s, want);
 	if (!ok && want != FNL_AUDIO_NULL) {
 		if (d.no_fallback) {
+			mixer_destroy(s);
 			free(s);
 			return fnl_fail(FNL_ERR_UNSUPPORTED,
 							"audio: %s would not open", BACKEND_NAMES[want]);
@@ -434,13 +477,14 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 		ok = audio_open_null(s);
 	}
 	if (!ok) {
+		mixer_destroy(s);
 		free(s);
 		return fnl_fail(FNL_ERR_SYSTEM, "audio: no thread for the stream");
 	}
 	fnl_log(FNL_LOG_INFO, "audio: %s, %u Hz, %u channel%s, %u frames a "
-						  "period",
+						  "period, %u voices",
 			BACKEND_NAMES[s->info.backend], s->info.rate, s->info.channels,
-			s->info.channels == 1 ? "" : "s", s->info.period);
+			s->info.channels == 1 ? "" : "s", s->info.period, d.voices);
 	/* The services that call nothing while they have no device, and leave
 	 * the gap uncounted; WASAPI's thread and the null stream keep their own
 	 * time. */
@@ -463,6 +507,8 @@ void fnl_audio_close(FnlAudio *audio)
 	 * silence for a gap. */
 	watch_stop(audio);
 	audio->close(audio);
+	/* Nothing calls now: what the voices hold can be given up. */
+	mixer_destroy(audio);
 	free(audio);
 }
 

@@ -66,6 +66,37 @@ so a program that calls one is refused by a 1.1 loader.
   `fnl_audio_set_paused()`, `fnl_audio_latency_ns()` and
   `fnl_audio_frames()` are the clock a game keeps its sound in step by;
   `fnl_audio_close()` ends it. It needs no window.
+- **Audio voices: up to 256 sounds on a stream, placed in space.** A
+  stream opened with `voices` (`FnlAudioDesc`, up to
+  `FNL_AUDIO_VOICES_MAX`, 256) mixes them on its own thread, over what
+  `fill` makes or over silence with no `fill` at all. A sound is samples
+  copied once (`fnl_audio_sound_create()`, 16-bit or float, one or two
+  channels, at a rate of its own, resampled as it plays), or a queue the
+  program keeps fed for music and speech (`stream`,
+  `fnl_audio_sound_write()`, `fnl_audio_sound_queued()`,
+  `fnl_audio_sound_end()`); it is freed once released and no voice plays
+  it. `fnl_audio_play()` starts one on a voice, or with
+  `FNL_AUDIO_VOICE_ANY` on a free one, else on the voice of lowest
+  `priority` no higher than its own; `fnl_audio_voice_set()` changes it
+  without a restart, gliding over a period; `fnl_audio_voice_stop()` fades
+  it out; `fnl_audio_voice_playing()` and `fnl_audio_voice_heard()` say
+  whether it plays and whether it was mixed. Only `mixed` voices are
+  mixed at once: the rest, ranked by priority and then by how loud they
+  would be, play on unheard as virtual voices and come back from where
+  they have got to. Voices play into buses (`buses`,
+  `fnl_audio_set_bus()`), a tree under the master with gains, mutes and
+  ducking by another bus's level. A positional voice is heard by its
+  direction from the listener (`fnl_audio_set_listener()`) -- panned in
+  stereo, quad, 5.1 or 7.1, or through a head model for headphones
+  (`hrtf`) -- by its distance through OpenAL's clamped models, dulled by a
+  low-pass (`lowpass`) and by the air (`air_absorption`), sent to the
+  stream's reverb (`reverb`, `fnl_audio_set_reverb()`) and to the LFE, and
+  with the Doppler shift where the listener asks for it. No call on the
+  program's side waits for the audio thread, nor that thread for one
+  (`examples/voices.c`; DESIGN *Audio voices*).
+- **Audio: quad, 5.1 and 7.1 streams.** `FnlAudioDesc::channels` takes 4, 6
+  and 8, interleaved in WAVEFORMATEXTENSIBLE's order; each service maps
+  them onto the device's speakers, and folds them down on a stereo one.
 - **A change at rest costs one frame, not three.** The two frames drawn
   after each change counted down a retired swapchain, and were drawn
   whether one was retired or not; they now stop once the renderer holds
