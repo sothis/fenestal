@@ -117,7 +117,12 @@ bool fnl_set_binding(FnlApp *app, FnlAction action, FnlKey key, uint32_t mods)
 	App *a = (App *)app;
 	if (!a || !bind_valid(action, key, mods))
 		return false;
-	fnl_atomic_store_u32(&a->bindings[action], bind_word(key, mods));
+	const uint32_t word = bind_word(key, mods);
+	if (fnl_atomic_load_u32(&a->bindings[action]) != word) {
+		fnl_atomic_store_u32(&a->bindings[action], word);
+		if (action == FNL_ACTION_METRICS && fnl_metrics_panel(app))
+			fnl_invalidate(app);
+	}
 	return true;
 }
 

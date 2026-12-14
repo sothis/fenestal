@@ -3171,8 +3171,9 @@ typedef struct {
 
 /* Hands the window its next picture. False, and nothing taken, where the
  * window has no pixel scene, a side is under 1 or over FNL_PIXELS_MAX, the
- * format is not one of the above, `pitch` is short of a row, `size` is not
- * a size FnlPicture has had, or memory runs out. */
+ * format is not one of the above, `pitch` is short of a row or the span
+ * overflows size_t, `size` is not a size FnlPicture has had, or memory
+ * runs out. */
 FNL_API bool fnl_pixels_present(FnlApp *app,
 								const FnlPicture *picture); /* [any] */
 

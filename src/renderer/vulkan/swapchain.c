@@ -60,7 +60,8 @@ FnlResult create_render_pass(App *a)
 	 * offers it, on a device that rasterises on the CPU, in SDR. One the
 	 * driver refuses leaves the scene drawn (vk_scene_transfer()). */
 	VK(a)->render_pass_load = VK_NULL_HANDLE;
-	if (a->scene_transfer && VK(a)->phys_software && !VK(a)->hdr) {
+	if (a->scene_transfer && VK(a)->phys_software && !VK(a)->hdr &&
+		!FNL_FAULT("no-transfer-pass")) {
 		PassDesc l = d;
 		l.load     = true;
 		VK(a)->render_pass_load = make_render_pass(a, &l);
@@ -139,6 +140,8 @@ choose_composite_alpha(const App *a, const VkSurfaceCapabilitiesKHR *caps)
  * instance buffers*. */
 static void image_frames_reset(App *a)
 {
+	VK(a)->pres_clean = false;
+	VK(a)->pres_dmg_n = 0;
 	VkFence seed = VK(a)->in_flight[(a->frame + MAX_FRAMES_IN_FLIGHT - 1) %
 									MAX_FRAMES_IN_FLIGHT];
 	for (uint32_t i = 0; i < OVERLAY_MAX_IMAGES; i++) {

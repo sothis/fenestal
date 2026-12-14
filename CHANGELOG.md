@@ -10,6 +10,13 @@ Additions to 1.1 alone: a program built against 1.1 builds and runs against
 this release unchanged. The shared object's new symbols are in `FENESTAL_1_2`,
 so a program that calls one is refused by a 1.1 loader.
 
+- **Frame and audio fixes.** A skipped KMS copy no longer lets a window
+  rest before its final picture. A replacement Vulkan swapchain starts
+  with full damage. Pixel scenes reject overflowing pitches, keep narrow
+  pictures visible and reuse filtered rows across full copies. PipeWire
+  latency includes queued frames, and closing a null stream wakes its
+  thread. The metrics panel shows its actual shortcut. A refused custom
+  cursor on Windows falls back to the system shape.
 - **The scene as pixels on a software device: `FNL_TARGET_TRANSFER`.** A
   program that makes its picture on the CPU sets `scene_transfer`
   (`FnlInitDesc`, `FnlWindowDesc`). Where the window is drawn by Vulkan on
@@ -23,9 +30,11 @@ so a program that calls one is refused by a 1.1 loader.
   drew over since (`fnl_vulkan_scene_lost()`). Told what changed
   (`fnl_vulkan_scene_damage()`), KMS's copy path copies only that into the
   buffer it flips. Anywhere else the program is asked for the targets it
-  was asked for before. Under it the window's own overlay is recorded
-  again only inside the scene's rectangle where it did not change, and its
-  solid rectangles are clears. On a two-core 1.1 GHz Celeron with
+  was asked for before. The window replays its full
+  overlay when the caller takes the image, since a clear may reach beyond
+  the scene. With confined library copies it can retain unchanged ink
+  outside the scene. Its solid rectangles are clears.
+  On a two-core 1.1 GHz Celeron with
   lavapipe, a 320x200 picture filtered to 2048x1152 went from 193% of a
   core at six frames a second to 5.5% showing every picture the program
   makes (DESIGN *The scene as pixels, on a software device*).

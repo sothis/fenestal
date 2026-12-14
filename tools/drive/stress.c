@@ -387,17 +387,20 @@ static bool drag_at(Env *e, double x0, double y0, double x1, double y1,
 					int steps, int *dx, int *dy)
 {
 	int ax = 0, ay = 0, bx = 0, by = 0;
-	double k = 1.0;
-	if (e->agent && agent_windows_p(e->agent))
-		k = st_of(e).scale120 / 120.0;
+	const bool physical = e->agent && agent_windows_p(e->agent);
+	const double k = physical ? st_of(e).scale120 / 120.0 : 1.0;
 	if (!env_move_to(e, x0, y0))
 		return false;
 	env_pointer(e, &ax, &ay);
 	if (!env_press(e, true))
 		return false;
 	nap(0.05);
+	const double sx = (x1 - x0) * k / steps, sy = (y1 - y0) * k / steps;
 	for (int i = 1; i <= steps; i++) {
-		if (!env_rel(e, (x1 - x0) * k / steps, (y1 - y0) * k / steps)) {
+		/* Round positions, not steps: the fractional pixels add up. */
+		const double mx = physical ? round(i * sx) - round((i - 1) * sx) : sx;
+		const double my = physical ? round(i * sy) - round((i - 1) * sy) : sy;
+		if (!env_rel(e, mx, my)) {
 			/* Let go: a button left down holds the window server's drag
 			 * through every section after this one. */
 			(void)env_press(e, false);

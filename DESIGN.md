@@ -9717,9 +9717,12 @@ no grab ring the overlay is therefore logged, not recorded (`ovl_ops`,
 commands, its instances, the clears around the scene, the framebuffer's
 size and a counter bumped by every upload behind a handle it names (the
 atlas, a caller's image: `ovl_gen`) are hashed, and where the image is kept
-and its last submitted recording's hash is this one, the clears are left
-out, the scissor is cut to the scene's rectangle and only the runs of
-instances whose quads reach into it are drawn. A log that fills
+and its last submitted recording's hash is this one, the clears can be left
+out, the scissor cut to the scene's rectangle and only the runs of
+instances whose quads reach into it drawn. This needs the transfer itself
+confined to the scene. A caller given the image may clear it whole, as may
+our own black fallback, so both take the full replay. The pixel scene's
+own copies stay inside the rectangle. A log that fills
 (`OVL_OPS_MAX`, 256) records the rest as it comes and keeps nothing, and so
 does a cover, which reads back the whole frame. An overlay that did not
 change also adds no ink to the copy-out's damage (`same_ink` in
@@ -9783,6 +9786,12 @@ change out wherever one of them takes it (`RendererState::dmg_on`):
   as it is recorded (`vk_overlay_note()`) for the hash alone.
 - **Nothing else.** The window's clear, the grab ring and HDR's encode of
   the window are the same at one extent.
+
+The pixel scene reports the placement and filter it drew, not a second
+reading of the caller's settings. For a shader, a row either side of the
+software filter's taps counts too: float and double can put a boundary on
+opposite sides of a source row. A staging buffer keeps its filtered rows
+even when the destination needs a full copy.
 
 A recording is told against the last one only where both made the scene
 the same way (`rec_mode`: the target and the antialiasing). A copy and a
@@ -10100,6 +10109,7 @@ own. Refused, the stream is opened at the default period as before
 **The null stream.** Where there is no service -- a console with no
 PipeWire, a machine with no output -- the stream opens anyway, on a thread
 of ours that keeps the same time and calls the callback with no buffer.
+Closing wakes that thread rather than waiting out the requested period.
 A game's clock that follows the stream keeps running, which is what a
 silent machine wants; `no_fallback` asks for the failure instead. A WASAPI
 device that goes away mid-stream is the same: the clock goes on for half a
@@ -10110,8 +10120,9 @@ nothing, and a clock that follows the stream would wait with them. A watch
 thread per stream on those two (`audio.c`) sees the calls stop -- none for
 a quarter of a second, or four periods, or a second after the open -- and
 calls the callback as the null stream does, the gap since the last call
-reported as `skipped`, until the service calls again. The two never fill
-at once: each takes a turn by an atomic counter, a turn taken only from 0,
+less the frames that call filled, reported as `skipped` until the service
+calls again. The two never fill at once: each takes a turn by an atomic
+counter, a turn taken only from 0,
 and the service's real-time thread never waits for it -- a period it finds
 the watch in is played as silence. The watch sleeps on its condition
 between looks, four a second while the service calls.
@@ -12725,6 +12736,11 @@ window moves off the copy path is flipped then, while the CRTC is still the
 copy path's, and waited out (`kms_present_window_renew()`): dropped, a switch
 to vsync on in its last milliseconds left its vblank nothing new.
 
+A skipped copy owes another turn before rest (`present_retry`). Where
+that turn would otherwise sleep, the copy cannot be skipped on a prediction
+of a newer frame: none is due. This reuses the recording and leaves the
+retirement countdown alone. A held copy already has its flip deadline.
+
 A frame drawn beside a held one, with time after it for one more, goes
 without its copy into the scanout buffer (`scan_skip()`): copied every
 frame, the copy cut the uncapped rate by half with NVIDIA's frames and by a
@@ -14603,6 +14619,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | no sound service (audio) | `FNL_FAULT=no-audio-service`, a Debug tree, after `fnl_init()` has read the variable, and `fnl_audio_open()` with `FNL_AUDIO_AUTO` | `audio: <service> would not open; the sound is dropped` and the null stream: the callback called with no buffer at the period's pace, and `fnl_audio_frames()` counting; with `no_fallback`, `FNL_ERR_UNSUPPORTED` |
 | no short engine period (WASAPI) | `FNL_FAULT=wasapi-no-short-period`, a Debug Windows tree, and `fnl_audio_open()` asking a period below 10 ms (`period` 128 at 48 kHz) | `audio: WASAPI, 48000 Hz, ...` with the engine's default period, about 480 frames, where it was the short one, and no `a N-frame engine period` line; the tone plays as before. Not yet run |
 | the sound service stops calling (PipeWire, Core Audio) | `FNL_FAULT=audio-service-quiet`, a Debug Linux or macOS tree, `examples/audio.c` on a working output | `audio: <service> has called nothing for <n> ms; the stream's clock goes on without it`, then `audio: <service> calls again` two seconds after the open; the example's seconds played keep counting through it, at the same pace, and the tone is silent for those two seconds. Not yet run |
+| the loading pass refused | `FNL_FAULT=no-transfer-pass`, a Debug tree on software Vulkan in SDR with `scene_transfer` and no antialiasing or scaling | `FNL_TARGET_DIRECT` instead of `FNL_TARGET_TRANSFER`. Not yet run |
 | the pixel scene's objects not made | `FNL_FAULT=pixels-refused`, a Debug tree, a program with `pixel_scene` (`examples/pixels.c`), on each renderer, and on Vulkan the software device too (`FNL_TARGET_TRANSFER`) | `pixels: refused (FNL_FAULT); the picture is black` at each device made, and a black scene with the overlay drawn over it -- on the copy path the image cleared black, not left as the image held it. Not yet run |
 | any one of the out-of-memory unwinds | `LD_PRELOAD` a `malloc` that fails the *n*th allocation whose caller `dladdr` places inside `libfenestal`, and sweep *n* | a clean `FNL_ERR_OUT_OF_MEMORY` out of `fnl_init()`, or one of the documented tolerances — `vk_find_present_queue()`, at each of its four call sites, and the pipeline cache's read-back and write-out. Never a crash, and nothing left behind across repeated lifetimes |
 

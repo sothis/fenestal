@@ -392,6 +392,7 @@ static bool record_scene_transfer(App *a, VkCommandBuffer cb,
 							 VK_PIPELINE_STAGE_TRANSFER_BIT,
 						 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
 						 1, &in);
+	VK(a)->scene_exposed = false;
 	VK(a)->scene_lost_n = 0;
 	if (kept) {
 		VK(a)->scene_lost_n = VK(a)->xfer_lost_n[img];
@@ -999,7 +1000,8 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 		 * recording's overlay is this one. */
 		const bool ok = !VK(a)->ovl_noretain && orc == FNL_OK;
 		const uint64_t h = ok ? vk_overlay_hash(a) : 0;
-		vk_overlay_replay(a, ok && kept && VK(a)->ovl_hash_ok[img] &&
+		const bool intact = kept && !VK(a)->scene_exposed;
+		vk_overlay_replay(a, ok && intact && VK(a)->ovl_hash_ok[img] &&
 								 VK(a)->ovl_hash[img] == h);
 		VK(a)->ovl_this         = h;
 		VK(a)->ovl_this_ok      = ok;

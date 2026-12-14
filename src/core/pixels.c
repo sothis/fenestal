@@ -282,7 +282,7 @@ bool fnl_pixels_present(FnlApp *app, const FnlPicture *given)
 	const size_t bpp = pic->format == FNL_PIXELS_INDEXED8 ? 1 : 4;
 	const size_t row = (size_t)pic->width * bpp;
 	const size_t pitch = pic->pitch ? pic->pitch : row;
-	if (pitch < row)
+	if (pitch < row || (size_t)(pic->height - 1) > (SIZE_MAX - row) / pitch)
 		return false;
 	struct Pixels *p = PIX(a);
 
@@ -437,7 +437,7 @@ PixRect pixels_place(App *a, int W, int H, const PixFrame *f)
 			const double w = square ? (double)f->w * k
 									: floor((double)f->w * k * px + 0.5);
 			if (w <= (double)W) {
-				r.w = (int)w;
+				r.w = w < 1.0 ? 1 : (int)w;
 				r.h = f->h * k;
 				break;
 			}
@@ -815,17 +815,15 @@ static void bars_black(uint32_t *dst, int w, int h, PixRect pic)
 }
 
 static int soft(App *a, PixSoftSlot *slot, uint32_t *dst, int w, int h,
-				bool bgra, const PixFrame *f, PixRect *out, int max)
+				bool bgra, const PixFrame *f, PixRect pic,
+				FnlPictureFilter filter, bool shader, PixRect *out, int max)
 {
 	struct Pixels *p = PIX(a);
-	const PixRect pic = pixels_place(a, w, h, f);
-	const FnlPictureFilter filter = pixels_filter(a);
-	if (!p || max < 1 || !scratch(p, pic.w, pic.h, f->h) ||
+	if (!p || max < 1 || !scratch(p, dst ? pic.w : 0, pic.h, f->h) ||
 		!slot_reserve(slot, f->h)) {
 		slot->valid = false;
 		return -1;
 	}
-	make_taps(p->yt, pic.h, f->h, filter);
 	const bool same =
 		slot->valid && slot->scene_w == w && slot->scene_h == h &&
 		!memcmp(&slot->pic, &pic, sizeof pic) && slot->filter == filter &&
@@ -834,6 +832,7 @@ static int soft(App *a, PixSoftSlot *slot, uint32_t *dst, int w, int h,
 	int n = 0;
 	if (!same) {
 		if (dst) {
+			make_taps(p->yt, pic.h, f->h, filter);
 			make_taps(p->xt, pic.w, f->w, filter);
 			bars_black(dst, w, h, pic);
 			draw_rows(p, dst, w, pic, f, NULL, bgra);
@@ -847,6 +846,7 @@ static int soft(App *a, PixSoftSlot *slot, uint32_t *dst, int w, int h,
 			any |= p->changed[s];
 		}
 		if (any) {
+			make_taps(p->yt, pic.h, f->h, filter);
 			/* A row of the rectangle is made again where a source row it
 			 * takes changed: those rows marked, then made into bands. */
 			bool *mark = p->mark;
@@ -855,6 +855,12 @@ static int soft(App *a, PixSoftSlot *slot, uint32_t *dst, int w, int h,
 				mark[i] = false;
 				for (int k = 0; k < t->n && !mark[i]; k++)
 					mark[i] = p->changed[t->first + k];
+				/* The shader rounds its tap boundaries in float. */
+				if (shader && !mark[i]) {
+					const int end = t->first + t->n;
+					mark[i] = (t->first > 0 && p->changed[t->first - 1]) ||
+							  (end < f->h && p->changed[end]);
+				}
 			}
 			for (int i = 0; i < pic.h;) {
 				if (!mark[i]) {
@@ -876,6 +882,8 @@ static int soft(App *a, PixSoftSlot *slot, uint32_t *dst, int w, int h,
 				make_taps(p->xt, pic.w, f->w, filter);
 				draw_rows(p, dst, w, pic, f, mark, bgra);
 			}
+		} else {
+			return 0;
 		}
 	}
 	slot->valid = true;
@@ -896,13 +904,16 @@ static int soft(App *a, PixSoftSlot *slot, uint32_t *dst, int w, int h,
 int pixels_soft_draw(App *a, PixSoftSlot *slot, uint32_t *dst, int w, int h,
 					 bool bgra, const PixFrame *f, PixRect *out, int max)
 {
-	return soft(a, slot, dst, w, h, bgra, f, out, max);
+	const PixRect pic = pixels_place(a, w, h, f);
+	return soft(a, slot, dst, w, h, bgra, f, pic, pixels_filter(a), false,
+				out, max);
 }
 
 int pixels_changes(App *a, PixSoftSlot *was, int w, int h, const PixFrame *f,
+				   PixRect pic, FnlPictureFilter filter, bool shader,
 				   PixRect *out, int max)
 {
-	return soft(a, was, NULL, w, h, false, f, out, max);
+	return soft(a, was, NULL, w, h, false, f, pic, filter, shader, out, max);
 }
 
 void pixels_slot_free(PixSoftSlot *s)

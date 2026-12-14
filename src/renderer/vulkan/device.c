@@ -2839,6 +2839,7 @@ bool fnl_vulkan_scene_image(App *a, VkImage *out, bool *kept)
 		VK(a)->scene_cb == VK_NULL_HANDLE ||
 		VK(a)->scene_image == VK_NULL_HANDLE)
 		return false;
+	VK(a)->scene_exposed = true;
 	*out = VK(a)->scene_image;
 	if (kept)
 		*kept = VK(a)->scene_kept;

@@ -44,6 +44,7 @@ struct FnlAudio {
 	 * the backend keeps its own time. */
 	FnlAtomicU32 filling;
 	FnlAtomicU64 served_ns;
+	FnlAtomicU32 served_frames;
 	FnlAtomicBool covered;
 	FnlAtomicU64 quiet_until_ns;
 	struct AudioWatch *watch;

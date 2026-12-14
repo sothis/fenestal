@@ -2230,7 +2230,7 @@ void *render_loop(void *arg)
 		RENDERER(a)->thread_enter(a);
 
 	for (;;) {
-		if (a->resting)
+		if (a->resting && !a->present_retry)
 			rest_wait(a);
 		/* After the wait, not before it: a resting loop wakes at the
 		 * deadline rest_wait() clamps its sleep to, and the turn that woke
@@ -2645,8 +2645,10 @@ void *render_loop(void *arg)
 			a->cost_counts = true;
 		else if (figures)
 			a->cost_counts = false;
-		if (!rest_owed(a, changed || sample, figures || sample, latched,
-					   sampling, vsync))
+		a->present_final = a->present_retry && !changed && !sample &&
+						   !a->rest_settle && a->presents > REST_AFTER_PRESENTS;
+		if (!rest_owed(a, changed || sample || a->present_retry,
+					   figures || sample, latched, sampling, vsync))
 			continue;
 
 		const double t_draw = a->timing ? now_seconds() : 0.0;
@@ -2658,6 +2660,7 @@ void *render_loop(void *arg)
 		a->device_copy  = 0.0;
 		a->gpu_timed    = false;
 		a->present_idle = 0.0;
+		a->present_retry = false;
 		/* The frame's index is the presents before it, and it was presented
 		 * where that count moved: a submit whose present the display
 		 * refused -- out of date -- counts nothing, and is a frame drawn and

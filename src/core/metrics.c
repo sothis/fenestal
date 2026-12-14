@@ -573,16 +573,30 @@ FnlResult app_metrics_draw(App *a, const FnlDrawState *ds, int w, int h)
 	overlay_stroke(a, (float)left, (float)fy - 10.5f,
 				   (float)(x + pw - MET_PAD), (float)fy - 10.5f, 1.0f,
 				   edge);
-	const char *key = "Ctrl+M";
-	const int chip_x = left + MET_LABEL * adv;
-	overlay_rect_round(a, chip_x, fy - 3, chip_w, MET_CHIP_H, 4.0f,
+	uint32_t mods;
+	const FnlKey bound = fnl_binding(a, FNL_ACTION_METRICS, &mods);
+	if (bound == FNL_KEY_UNKNOWN)
+		return rc;
+	char key[64];
+	snprintf(key, sizeof key, "%s%s%s%s%s", mods & FNL_MOD_CTRL ? "Ctrl+" : "",
+			 mods & FNL_MOD_ALT ? "Alt+" : "",
+			 mods & FNL_MOD_SHIFT ? "Shift+" : "",
+			 mods & FNL_MOD_SUPER ? "Super+" : "", fnl_key_name(bound));
+	const int key_w = text_width(key, TEXT_BODY) + 2 * MET_CHIP_PAD;
+	const char *hint = "hides this panel";
+	const int room = pw - 2 * MET_PAD - key_w - MET_KEY_GAP;
+	if (text_width(hint, TEXT_UI) > room)
+		hint = "hides";
+	const int gap = room - text_width(hint, TEXT_UI);
+	const int chip_x = left + (gap > 0 ? gap / 2 : 0);
+	overlay_rect_round(a, chip_x, fy - 3, key_w, MET_CHIP_H, 4.0f,
 					   a->pal[COL_BAR_ON]);
 	overlay_stroke(a, (float)chip_x + 2.0f, (float)fy - 2.5f,
-				   (float)(chip_x + chip_w) - 2.0f, (float)fy - 2.5f, 1.0f,
+				   (float)(chip_x + key_w) - 2.0f, (float)fy - 2.5f, 1.0f,
 				   edge);
 	text_draw(a, chip_x + MET_CHIP_PAD, fy, TEXT_BODY, ink, key);
-	text_draw(a, chip_x + chip_w + MET_KEY_GAP, fy, TEXT_UI, dim,
-			  "hides this panel");
+	if (gap >= 0)
+		text_draw(a, chip_x + key_w + MET_KEY_GAP, fy, TEXT_UI, dim, hint);
 	return rc;
 }
 

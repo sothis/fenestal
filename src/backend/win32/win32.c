@@ -978,9 +978,12 @@ static void cursor_apply(App *a, HWND hwnd)
 	const DecoCursor c = deco_cursor(a, z, edge);
 	HCURSOR old        = NULL;
 	HCURSOR h          = NULL;
-	if (c.kind != DECO_CURSOR_HIDDEN || a->pointer_captured)
-		h = c.image ? image_cursor(a, &old)
-					: cursor_handle(a->backend_state, c.shape);
+	if (c.kind != DECO_CURSOR_HIDDEN || a->pointer_captured) {
+		if (c.image)
+			h = image_cursor(a, &old);
+		if (!h)
+			h = cursor_handle(a->backend_state, c.shape);
+	}
 	SetCursor(h);
 	if (old)
 		DestroyIcon(old); /* CreateIconIndirect's, and no longer up */

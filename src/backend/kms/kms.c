@@ -4111,7 +4111,7 @@ static int scan_hold_slot(App *a, double now, bool pending)
 							? vb + scan_period(p)
 							: vb;
 	const bool alone = mine == vb && p->scan_held < 0 && !pending;
-	if (mine > 0.0 && scan_skip(a, now, mine, alone))
+	if (!a->present_final && mine > 0.0 && scan_skip(a, now, mine, alone))
 		return -1;
 	const int spare = scan_spare(p, pending);
 	if (spare >= 0)
@@ -4287,6 +4287,11 @@ static int scan_begin_once(App *a)
 	const int slot   = scan_hold_slot(a, now, pending);
 	if (slot < 0) {
 		/* A frame drawn without its copy: the step scan_skip() guesses. */
+		/* With just two buffers the final copy may need the pending
+		 * flip to free one. Do not spin on a lost completion. */
+		if (a->present_final && flip_pending_now(a))
+			(void)flip_wait(a, FLIP_WAIT_MS);
+		a->present_retry = true;
 		p->hold_skipped = now;
 		return -1;
 	}

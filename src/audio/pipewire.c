@@ -310,13 +310,15 @@ static void on_process(void *data)
 	d->chunk->offset = 0;
 	d->chunk->stride = (int32_t)stride;
 	d->chunk->size = frames * stride;
+	/* pw_time.queued sums the caller's sizes, not the chunks' bytes. */
+	b->size = frames;
 	if (timed) {
 		/* The delay to the device, in t.rate's units, and what waits in
 		 * the stream and its converter, in the stream's frames. */
 		uint64_t ns = 0;
 		if (t.delay > 0)
 			ns = (uint64_t)t.delay * 1000000000u * t.rate.num / t.rate.denom;
-		ns += (t.buffered + frames) * 1000000000u / s->info.rate;
+		ns += (t.queued + t.buffered + frames) * 1000000000u / s->info.rate;
 		fnl_atomic_store_u64(&s->latency_ns, ns);
 	}
 	pw.queue(p->stream, b);
@@ -401,6 +403,8 @@ bool audio_open_pipewire(FnlAudio *s)
 	_Static_assert(sizeof pod == 160 + 8, "the format pod's size");
 	const struct spa_pod *params[1] = { (const struct spa_pod *)(const void *)
 											pod };
+	fnl_atomic_store_u64(&s->latency_ns, (uint64_t)s->info.period *
+											 1000000000u / s->info.rate);
 	pw.loop_lock(p->loop);
 	int rc = pw.stream_connect(p->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
 							   PW_STREAM_FLAGS, params, 1);
@@ -425,8 +429,6 @@ bool audio_open_pipewire(FnlAudio *s)
 		pw_close(s);
 		return false;
 	}
-	fnl_atomic_store_u64(&s->latency_ns, (uint64_t)s->info.period *
-											 1000000000u / s->info.rate);
 	return true;
 }
 

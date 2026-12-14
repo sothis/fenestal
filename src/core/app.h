@@ -1658,6 +1658,9 @@ struct FnlApp {
 	 * its present, spent by the loop, and slept past by none of the loop's
 	 * waits. Render thread. */
 	double present_due_at;
+	/* A skipped copy owes a frame before rest, not a new recording. */
+	bool present_retry;
+	bool present_final;
 	/* The frame loop's hold on the queue ahead of the screen
 	 * (FnlBackendVtbl::display_waits, frame.c): how long this turn's wait
 	 * took, which the period estimate counts; how many frames may wait,

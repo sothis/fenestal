@@ -75,7 +75,9 @@ void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 
 typedef struct {
 	FnlThread thread;
-	FnlAtomicBool stop;
+	FnlMutex lock;
+	FnlCond cond;
+	bool stop;
 } NullStream;
 
 static void *null_run(void *arg)
@@ -84,23 +86,33 @@ static void *null_run(void *arg)
 	NullStream *n = s->impl;
 	const double period = (double)s->info.period / (double)s->info.rate;
 	double deadline = now_seconds();
-	while (!fnl_atomic_load_bool(&n->stop)) {
+	fnl_mutex_lock(&n->lock);
+	while (!n->stop) {
+		fnl_mutex_unlock(&n->lock);
 		audio_run(s, NULL, s->info.period, 0);
+		fnl_mutex_lock(&n->lock);
 		deadline += period;
-		const double now = now_seconds();
+		double now = now_seconds();
 		if (deadline + NULL_STALL_PERIODS * period < now)
 			deadline = now;
-		if (deadline > now)
-			fnl_sleep_seconds(deadline - now);
+		while (!n->stop && deadline > now &&
+			   fnl_cond_wait_for(&n->cond, &n->lock, deadline - now))
+			now = now_seconds();
 	}
+	fnl_mutex_unlock(&n->lock);
 	return NULL;
 }
 
 static void null_close(FnlAudio *s)
 {
 	NullStream *n = s->impl;
-	fnl_atomic_store_bool(&n->stop, true);
+	fnl_mutex_lock(&n->lock);
+	n->stop = true;
+	fnl_cond_signal(&n->cond);
+	fnl_mutex_unlock(&n->lock);
 	fnl_thread_join(n->thread);
+	fnl_cond_destroy(&n->cond);
+	fnl_mutex_destroy(&n->lock);
 	free(n);
 	s->impl = NULL;
 }
@@ -123,7 +135,11 @@ bool audio_open_null(FnlAudio *s)
 			: (uint32_t)((double)s->info.rate * NULL_PERIOD_S + 0.5);
 	fnl_atomic_store_u64(&s->latency_ns, (uint64_t)s->info.period *
 											 1000000000u / s->info.rate);
+	fnl_mutex_init(&n->lock);
+	fnl_cond_init(&n->cond);
 	if (!fnl_thread_start(&n->thread, null_run, s)) {
+		fnl_cond_destroy(&n->cond);
+		fnl_mutex_destroy(&n->lock);
 		free(n);
 		s->impl = NULL;
 		return false;
@@ -164,6 +180,7 @@ void audio_serve(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 			memset(out, 0, bytes);
 		return;
 	}
+	fnl_atomic_store_u32(&s->served_frames, frames);
 	fnl_atomic_store_u64(&s->served_ns, now);
 	/* Never waited for: a fill of the watch's is a call's length, and this
 	 * period is then silence rather than late. A turn not taken is handed
@@ -221,13 +238,16 @@ static void *watch_run(void *arg)
 			 * filled, or since the open, is time the clock has not
 			 * counted -- a second or more of it a suspend, from which the
 			 * clock starts again at now, as the null stream's does. */
-			const double gap = now - last - (ns ? period : 0.0);
+			const uint32_t filled = fnl_atomic_load_u32(&s->served_frames);
+			const double gap = now - last - (ns ? (double)filled / rate : 0.0);
 			if (gap > 0.0 && gap < (ns ? 1.0 : WATCH_FIRST_S + 1.0))
 				skipped = (uint32_t)(gap * rate);
 			deadline = now;
 		}
 		fnl_mutex_unlock(&w->lock);
-		if (fnl_atomic_add_u32(&s->filling, 1) == 0) {
+		/* A service fill may have come and gone since the gap was read. */
+		if (fnl_atomic_add_u32(&s->filling, 1) == 0 &&
+			ns == fnl_atomic_load_u64(&s->served_ns)) {
 			audio_run(s, NULL, frames, skipped);
 			fnl_atomic_store_bool(&s->covered, true);
 		}

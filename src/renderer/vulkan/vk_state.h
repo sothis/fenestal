@@ -856,6 +856,8 @@ struct RendererState {
 	VkImage               scene_image;
 	/* fnl_vulkan_scene_image()'s `kept` for the recording being made, and
 	 * fnl_vulkan_scene_lost()'s rectangles. */
+	/* A public writer may clear the whole image, decorations too. */
+	bool                  scene_exposed;
 	bool                  scene_kept;
 	VkRect2D              scene_lost[INK_BOXES];
 	uint32_t              scene_lost_n;

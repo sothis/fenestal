@@ -458,11 +458,16 @@ void vk_pixels_created(App *a)
  * library to pass on only that. Not told where it cannot be known, so that
  * it takes all of it. */
 static void report_damage(App *a, struct VkPixels *p, const VkRect2D *rect,
-						  const PixFrame *f)
+						  const PixFrame *f, PixRect pic,
+						  FnlPictureFilter filter, bool shader)
 {
+	if (!VK(a)->dmg_on) {
+		p->last.valid = false;
+		return;
+	}
 	const int n = pixels_changes(a, &p->last, (int)rect->extent.width,
-								 (int)rect->extent.height, f, p->rects,
-								 XFER_RECTS);
+								 (int)rect->extent.height, f, pic, filter,
+								 shader, p->rects, XFER_RECTS);
 	if (n < 0)
 		return;
 	for (int i = 0; i < n; i++) {
@@ -495,20 +500,16 @@ static void record_transfer(App *a, struct VkPixels *p, const FnlFrame *fr,
 							const PixFrame *f)
 {
 	VkCommandBuffer cb;
-	VkImage img;
-	VkRect2D rect;
-	bool kept = false;
-	if (!fnl_vulkan_scene_cmd(a, &cb) ||
-		!fnl_vulkan_scene_image(a, &img, &kept) ||
-		!fnl_vulkan_scene_rect(a, &rect))
+	const VkImage img = VK(a)->scene_image;
+	const VkRect2D rect = VK(a)->scene_rect;
+	const bool kept = VK(a)->scene_kept && !VK(a)->scene_exposed;
+	if (!fnl_vulkan_scene_cmd(a, &cb) || !img)
 		return;
 	const uint32_t w = rect.extent.width, h = rect.extent.height;
 	VkPixSlot *s = fr->slot < OVERLAY_MAX_IMAGES ? &p->slots[fr->slot] : NULL;
 	int n = -1;
 	if (f && p->xfer && s && slot_copy(a, s, (size_t)w * h)) {
-		/* An image that kept nothing holds none of the slot's picture. */
-		if (!kept)
-			s->made.valid = false;
+		/* The staging copy survives even where the image does not. */
 		n = pixels_soft_draw(a, &s->made, s->xmap, (int)w, (int)h,
 							 p->xfer_bgra, f, p->rects, XFER_RECTS);
 	}
@@ -516,6 +517,7 @@ static void record_transfer(App *a, struct VkPixels *p, const FnlFrame *fr,
 		if (s)
 			s->made.valid = false;
 		p->last.valid = false;
+		VK(a)->scene_exposed = true;
 		clear_black(cb, img);
 		return;
 	}
@@ -549,13 +551,28 @@ static void record_transfer(App *a, struct VkPixels *p, const FnlFrame *fr,
 		vkCmdCopyBufferToImage(cb, s->xbuf, img,
 							   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 							   (uint32_t)n, p->region);
-	report_damage(a, p, &rect, f);
+	report_damage(a, p, &rect, f, s->made.pic, s->made.filter, false);
 }
 
 void vk_pixels_record(App *a, const FnlFrame *fr)
 {
 	struct VkPixels *p = VK(a)->pixels;
 	const PixFrame *f = pixels_take(a);
+	/* The picture supersedes the caller's scene, even on a black
+	 * fallback. Only its damage describes the final pixels. */
+	VK(a)->scene_dmg_set = false;
+	VK(a)->scene_dmg_n = 0;
+	if (fr->target == FNL_TARGET_TRANSFER && VK(a)->scene_exposed) {
+		/* Order the picture or its black clear after the caller's writes. */
+		const VkMemoryBarrier writes = {
+			.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+			.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+			.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+		};
+		vkCmdPipelineBarrier(VK(a)->scene_cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+							 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &writes,
+							 0, NULL, 0, NULL);
+	}
 	if (!p) {
 		/* No objects for the picture: the scene's clear is the black on a
 		 * pass, and the copy target is cleared here, its one writer. */
@@ -604,8 +621,10 @@ void vk_pixels_record(App *a, const FnlFrame *fr)
 	 * Not under an offscreen target, whose scene is filtered onto the
 	 * window. */
 	VkRect2D rect;
-	if (fr->target == FNL_TARGET_DIRECT && fnl_vulkan_scene_rect(a, &rect))
-		report_damage(a, p, &rect, f);
-	else
+	if (fr->target == FNL_TARGET_DIRECT && fnl_vulkan_scene_rect(a, &rect)) {
+		const PixRect pic = { (int)push.pic_origin[0], (int)push.pic_origin[1],
+							  (int)push.pic_size[0], (int)push.pic_size[1] };
+		report_damage(a, p, &rect, f, pic, (FnlPictureFilter)push.filter, true);
+	} else
 		p->last.valid = false;
 }

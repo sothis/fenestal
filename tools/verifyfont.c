@@ -661,7 +661,7 @@ int main(int argc, char **argv)
 					long over = (long)ceil(right - adv_px);
 					if (ink_left < 0.0 && (long)-ink_left > over)
 						over = (long)-ink_left;
-					if (cp < 128 && harmony) {
+					if (cp < 128 && harmony && over <= 1) {
 						overflow_harmony++;
 						if (!worst_harmony[0])
 							snprintf(worst_harmony, sizeof worst_harmony,

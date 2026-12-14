@@ -161,8 +161,9 @@ void pixels_region_free(PixRegion *r);
 int pixels_soft_draw(App *a, PixSoftSlot *slot, uint32_t *dst, int w, int h,
 					 bool bgra, const PixFrame *f, PixRect *out, int max);
 /* The rectangles pixels_soft_draw() would make against `was`, making none,
- * for the change a frame reports; updates `was`. */
+ * using the placement and filter drawn, allowing for shader rounding. */
 int pixels_changes(App *a, PixSoftSlot *was, int w, int h, const PixFrame *f,
+				   PixRect pic, FnlPictureFilter filter, bool shader,
 				   PixRect *out, int max);
 void pixels_slot_free(PixSoftSlot *s);
 
