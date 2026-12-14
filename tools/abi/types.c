@@ -78,6 +78,7 @@ FIELD(FnlInitDesc, bindings, const struct FnlBinding *);
 FIELD(FnlInitDesc, binding_count, size_t);
 FIELD(FnlInitDesc, mcp_socket, const char *);
 FIELD(FnlInitDesc, scene_transfer, bool);
+FIELD(FnlInitDesc, pixel_scene, bool);
 FIELD(FnlWindowDesc, size, size_t);
 FIELD(FnlWindowDesc, header_version, uint32_t);
 FIELD(FnlWindowDesc, title, const char *);
@@ -93,6 +94,7 @@ FIELD(FnlWindowDesc, positioned, bool);
 FIELD(FnlWindowDesc, bindings, const struct FnlBinding *);
 FIELD(FnlWindowDesc, binding_count, size_t);
 FIELD(FnlWindowDesc, scene_transfer, bool);
+FIELD(FnlWindowDesc, pixel_scene, bool);
 FIELD(FnlFrame, index, uint64_t);
 FIELD(FnlFrame, time, double);
 FIELD(FnlFrame, area_w_px, int);
@@ -391,6 +393,41 @@ FUNC(fnl_mcp_reply_text, void, (FnlMcpReply *reply, const char *utf8));
 FUNC(fnl_mcp_reply_image, bool,
 	 (FnlMcpReply *reply, const void *rgba, int width, int height,
 	  size_t pitch));
+FIELD(FnlPicture, size, size_t);
+FIELD(FnlPicture, pixels, const void *);
+FIELD(FnlPicture, width, int);
+FIELD(FnlPicture, height, int);
+FIELD(FnlPicture, pitch, size_t);
+FIELD(FnlPicture, format, FnlPictureFormat);
+FIELD(FnlPicture, palette, const FnlColor *);
+FUNC(fnl_pixels_present, bool, (FnlApp *app, const FnlPicture *picture));
+FUNC(fnl_pixels_set_filter, void, (FnlApp *app, FnlPictureFilter filter));
+FUNC(fnl_pixels_set_fit, void, (FnlApp *app, FnlPictureFit fit, float shape));
+FUNC(fnl_pixels_at, bool,
+	 (const FnlApp *app, double x_pt, double y_pt, double *px, double *py));
+TYPEDEF(FnlAudioFillFn, void (*)(void *, void *, uint32_t, uint32_t));
+FIELD(FnlAudioDesc, size, size_t);
+FIELD(FnlAudioDesc, header_version, uint32_t);
+FIELD(FnlAudioDesc, backend, FnlAudioBackend);
+FIELD(FnlAudioDesc, sample, FnlAudioSample);
+FIELD(FnlAudioDesc, rate, uint32_t);
+FIELD(FnlAudioDesc, channels, uint32_t);
+FIELD(FnlAudioDesc, period, uint32_t);
+FIELD(FnlAudioDesc, fill, FnlAudioFillFn);
+FIELD(FnlAudioDesc, user, void *);
+FIELD(FnlAudioDesc, name, const char *);
+FIELD(FnlAudioDesc, no_fallback, bool);
+FIELD(FnlAudioInfo, backend, FnlAudioBackend);
+FIELD(FnlAudioInfo, sample, FnlAudioSample);
+FIELD(FnlAudioInfo, rate, uint32_t);
+FIELD(FnlAudioInfo, channels, uint32_t);
+FIELD(FnlAudioInfo, period, uint32_t);
+FUNC(fnl_audio_open, FnlResult, (const FnlAudioDesc *desc, FnlAudio **out));
+FUNC(fnl_audio_close, void, (FnlAudio *audio));
+FUNC(fnl_audio_info, bool, (const FnlAudio *audio, FnlAudioInfo *out));
+FUNC(fnl_audio_latency_ns, uint64_t, (const FnlAudio *audio));
+FUNC(fnl_audio_set_paused, void, (FnlAudio *audio, bool paused));
+FUNC(fnl_audio_frames, uint64_t, (const FnlAudio *audio));
 
 /* fnl_vulkan.h */
 #ifdef FNL_CHECK_VULKAN

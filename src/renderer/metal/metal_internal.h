@@ -122,4 +122,9 @@ bool mt_overlay_cover(App *a, float alpha);
 /* The seam's cover_release: the cover and the snapshot's buffer let go. */
 void mt_cover_release(App *a);
 
+/* ---- pixels.m: the pixel scene's three entries ------------------------- */
+void mt_pixels_created(App *a);
+void mt_pixels_lost(App *a);
+void mt_pixels_record(App *a, const FnlFrame *f);
+
 #endif /* FNL_METAL_INTERNAL_H */

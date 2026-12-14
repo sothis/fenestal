@@ -2613,6 +2613,14 @@ src/core/      every platform's. Names no window server and no graphics API,
                  of its requests
   mcp_path.h     the port's private directory, shared with the bridge
   dynlib.h       a runtime opened at run time rather than linked
+  pixels.c       the pixel scene: a picture handed over from any thread,
+                 where it goes, and its make on the CPU for a copy target;
+                 pixels.h, what the renderers read of it
+
+src/audio/     the audio streams, no window's: audio.c (the descriptor,
+               the choice, the null stream and the watch over a service
+               that falls quiet), and one file per sound service --
+               pipewire.c, wasapi.c, coreaudio.c -- each opened at run time
 
 src/backend/evdev_keys.h   evdev code to FnlKey: the table Wayland, X11 and
                            KMS share
@@ -2675,18 +2683,20 @@ src/renderer/vulkan/
   frame.c        recording, submit and present
   text.c         the atlas decode and upload, and the glyph pipeline
   overlay.c      the rectangle, stroke and image pipelines, and the flush
+  pixels.c       the pixel scene's pipelines, buffers and copy target
   surface_*.c    the bridges: one per (backend, renderer) pair
   vk_load.c      the loader, opened at run time, filling vk_fns.h's pointers
 
 src/renderer/d3d12/    Direct3D 12: device.c (the factory, adapter, device and
                        the seam), target.c (the swapchain's buffers and the
-                       scene's targets), overlay.c, frame.c and
-                       surface_win32.c, the bridge
+                       scene's targets), overlay.c, frame.c, pixels.c
+                       (the pixel scene) and surface_win32.c, the bridge
 
 src/renderer/metal/    Metal, in Objective-C: device.m (the device and the
                        seam), target.m (the drawables' size and the scene's
                        images), overlay.m (pipelines, atlas, arenas),
-                       frame.m, and surface_cocoa.m, the bridge
+                       frame.m, pixels.m (the pixel scene), and
+                       surface_cocoa.m, the bridge
 
 testbed/
   main.c         the program, as a client of the library
@@ -9800,6 +9810,98 @@ move: 4.1, 4.3, 4.3% of a core against 4.1, 4.3, 4.0 before on one level,
 4.8, 4.7, 4.8 against 4.9, 4.1, 4.6 on the other, alternated, 30 s each
 (2026-12-13). What a compositor saves by the regions was not measured.
 
+### The pixel scene
+
+A program whose picture is made on the CPU -- an emulator, a software
+renderer, a game of the DOS era drawn a byte a pixel -- had to write the
+same four things on every renderer to show it: a buffer a slot, a shader
+that reads it through the palette, a pipeline for each target, and, for
+the software device, the CPU's make of the same picture copied in
+(*The scene as pixels, on a software device*). hourglass, the program this
+was taken from, carried some two thousand lines for that across Vulkan,
+Direct3D 12 and Metal. `pixel_scene` (`FnlInitDesc`, `FnlWindowDesc`) is
+those lines once, in the library: `fnl_pixels_present()` hands a picture
+over, and the renderer's `pixels_record` draws it where `on_record` would
+be called (`app_scene_record()`, `core/pixels.c`). A program's own
+`on_record` is optional there and runs first: a picture handed over from
+it is the one that frame draws, where one handed over from `on_overlay` --
+which runs after the scene is recorded -- waits a frame. That frame is the
+latency of a program that makes its picture in the frame's callbacks; one
+that makes it on a thread of its own, as hourglass does, has at most the
+frame it lands before. A picture handed over from another thread asks for a
+frame; one handed over from the window's own `on_record` does not, since the
+frame recording it draws it, and asking would draw a second frame of the
+same picture each time. It moves the recording generation instead, on the
+render thread that owns it and before this recording is stamped, so that
+the recordings Vulkan keeps for the other swapchain images, which hold an
+older picture, are made again before they are shown.
+
+**Three frames, no waiting.** The picture comes from whatever thread the
+program makes it on, and the render thread must not wait for a copy of a
+megabyte, nor the program for a frame. The program's thread copies into a
+spare frame under a lock of its own and swaps it with the pending one under
+a lock held for two pointers; the render thread swaps the pending one with
+its own under that lock. A picture handed over while the render thread draws
+replaces the pending one, which is the latest-wins a game wants: a frame
+never shows a picture older than the newest at its start.
+
+**A buffer, not a texture.** The picture is a byte a pixel through a
+palette, which no sampler decodes, and the sharp area filter reads up to
+sixteen texels a side. So the region a slot draws from is the palette in
+linear light, then the pixels packed four to a word, read by
+`shaders/pixels.frag` as a storage buffer (a raw view bound as a root
+descriptor on Direct3D 12, so the scene never switches descriptor heaps
+under the overlay's; a buffer on Metal).
+The filter reads every texel it takes once per scene pixel, which for a
+picture larger than the GPU's caches is many reads of it a frame, so the
+region is kept in the GPU's own memory where it has any. On Vulkan it is in
+memory the host writes and the device holds where the device has such a
+type with room (`DEVICE_LOCAL` with `HOST_VISIBLE`: a discrete GPU's BAR),
+and in plain host memory where not. Direct3D 12 has no such heap before
+the Agility SDK's `GPU_UPLOAD`, so on an adapter that is not UMA the upload
+heap's region is copied into a default-heap buffer in the same recording
+(`CopyBufferRegion`, then a transition to a shader resource); a UMA
+adapter reads the upload heap. Metal's buffer is shared on unified memory
+and managed elsewhere, `didModifyRange` sending what changed to the GPU.
+What is written of a picture, everywhere, is what changed since the
+picture the slot holds (`pixels_region_update()`): the palette where it
+changed and one span of rows, the first that changed to the last, told
+apart by the hashes made as the picture was handed over -- all of it for
+a game that redraws every row, a few rows for a menu over a still scene,
+where the largest picture is 64 MiB a slot to write across the bus.
+RGBA8 is the same region with a word a pixel and the sRGB decode in the
+palette's place. Each slot has its own, written in its own recording, as
+`FnlFrame::slot` promises a caller (*Per-image instance buffers*); a
+slot's buffer is made again where a larger picture wants more, and on
+Vulkan its descriptor with it, which no recording in flight can still name.
+
+**The filter is in linear light, and the CPU's is the shader's.** SHARP
+is each scene pixel the area-weighted mean of the picture's pixels it
+covers -- exactly the nearest at a whole scale, blended along pixel edges
+otherwise, which is what keeps a 320x200 picture crisp at 1080 rows where
+nearest leaves uneven rows. The CPU's make for `FNL_TARGET_TRANSFER`
+(`pixels_soft_draw()`) is the same arithmetic separated: a table of taps for
+each column and each row of the rectangle, a source row filtered across once
+and kept in a ring while the rows that want it are made, and a row whose taps
+are the row above's copied. It encodes through a table of 2^14 steps of
+linear light, fine enough that the darkest sRGB steps land apart, so the
+copy matches the shader to within an 8-bit step. Of a frame only the rows
+whose source rows' hashes changed since the slot's buffer was made are made
+again, and those bands are what is copied and reported as damage.
+
+**Placement is the library's, so the pointer can be mapped back.** The fit
+(`fnl_pixels_set_fit()`) and the shape it takes -- 4:3 for a 320x200
+picture of its day -- are applied with `fnl_pixel_aspect()`, so a KMS mode
+the monitor stretches still shows the shape meant. The rectangle drawn is
+noted each frame, and `fnl_pixels_at()` maps a window point through the
+presentable area into the picture's own pixels: the one thing a game cannot
+work out for itself without knowing where the library put the picture.
+
+Not yet measured: no round has run a pixel scene. The figures of *The
+scene as pixels, on a software device* are hourglass's own make, of which
+this is a port; the library's want measuring on fpbox before they are
+quoted for it.
+
 ### Colour
 
 Overlay colours are authored in sRGB, named by an enum in `app.h`, and converted
@@ -9949,6 +10051,80 @@ restores that comparison and starting it is what breaks it. `scene_time == 0`
 is the one instant reproducible across runs and machines, which is what makes a
 captured frame something a later capture can be compared against -- `F2` stops
 the clock there.
+
+## Audio
+
+A game needs sound beside its window, and each system has one service worth
+having: PipeWire on Linux and FreeBSD, WASAPI on Windows, Core Audio on
+macOS. `fnl_audio_open()` (`src/audio/`) opens an output stream on the one
+the system has, filled from a callback on the service's own thread. The
+layer is the program's, not a window's: it needs no `FnlApp`, and a
+program with two windows has one stream.
+
+**Opened at run time, as every runtime not the system's.** PipeWire's
+client library is opened by `fnl_lib_open()` and its entries taken by name,
+and its structures and the format's pod are declared here, their
+layout checked against PipeWire 1.6's headers (`pipewire.c`): nothing of
+PipeWire's is on the link line or needed at build time, and a machine
+without it opens the null stream. WASAPI's `ole32` and `avrt` are opened
+the same way, so the Windows link line stays the one *Invariants* lists;
+Core Audio's two frameworks are `dlopen`ed by path, since the macOS link
+line is AppKit, QuartzCore and Metal alone.
+
+**Pull, from the service's thread.** The callback is called with the
+frames the service asks for, on PipeWire's real-time process thread
+(`PW_STREAM_FLAG_RT_PROCESS`), on a thread of ours that WASAPI's event wakes
+under MMCSS's "Pro Audio", and on Core Audio's render thread: no queue and
+no second thread between the program's samples and the device, which is
+the latency a game hears. The cost is the callback's rules -- no lock, no
+allocation, no wait -- stated in the header. `skipped` is the frames the
+service played as silence since the last call (an underrun, a device that
+went), so a program that keeps time by the stream does not drift.
+
+**Queued no deeper than two periods.** Every frame waiting ahead of the
+device is heard that much later, so no backend fills more than it is
+asked: PipeWire's process callback fills what the cycle requests, or a
+period, never the buffer's whole size; Core Audio's render callback is
+asked for one I/O buffer, set from the period wanted in the device's own
+frames and within its range; WASAPI's buffer, which the engine may make
+larger than asked, is filled on each event to two of the larger of the
+engine's period and the program's -- one playing, one ready -- and not to
+its end. A period below the engine's default of about 10 ms is Windows
+10's `IAudioClient3`: asked where the program wants one and the stream is
+at the engine's rate, since the engine resamples at its default period
+alone, rounded to the engine's unit and held to the driver's range, the
+period then read back, since another client may hold the engine at its
+own. Refused, the stream is opened at the default period as before
+(`FNL_FAULT=wasapi-no-short-period`).
+
+**The null stream.** Where there is no service -- a console with no
+PipeWire, a machine with no output -- the stream opens anyway, on a thread
+of ours that keeps the same time and calls the callback with no buffer.
+A game's clock that follows the stream keeps running, which is what a
+silent machine wants; `no_fallback` asks for the failure instead. A WASAPI
+device that goes away mid-stream is the same: the clock goes on for half a
+second at a time while the default device is looked for again. PipeWire
+and Core Audio move a stream to the next device themselves, but while no
+output is left at all -- or the service itself has gone -- they call
+nothing, and a clock that follows the stream would wait with them. A watch
+thread per stream on those two (`audio.c`) sees the calls stop -- none for
+a quarter of a second, or four periods, or a second after the open -- and
+calls the callback as the null stream does, the gap since the last call
+reported as `skipped`, until the service calls again. The two never fill
+at once: each takes a turn by an atomic counter, a turn taken only from 0,
+and the service's real-time thread never waits for it -- a period it finds
+the watch in is played as silence. The watch sleeps on its condition
+between looks, four a second while the service calls.
+
+**Mono and stereo only, at the rate asked.** Each service converts rate and
+format for a shared-mode client, so the stream is opened at what the program
+asked for, and the device's own figures stay the service's business. Mono is
+spread to both channels by the library rather than asked of the service:
+WASAPI's shared mode has no mono mix format, and Core Audio's default
+unit plays one channel on the left alone (`audio.h`).
+
+Not yet measured: no round opens a stream, and the latencies each service
+reports are untried on the lab's machines.
 
 ## Text
 
@@ -14424,6 +14600,10 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | a frame's Metal command buffer failed, the GPU still there | `FNL_FAULT=metal-cb-failed%120`, the `macos gc` tree, `FNL_RENDERER=metal` | `a frame's command buffer failed: FNL_FAULT`, once in the run, and every frame drawn as before: no loss, no rebuild. Run 2026-12-03 on schenker's HD 630 under macOS 26.7.1: the line once in twenty firings, about 130 frames a second through them, nothing lost or rebuilt. Most buffers are let go by `mt_gpu_time_poll()`, not `wait_slot()`, so both ask `mt_cb_lost()`: asked by the second alone, the site was never reached |
 | input stamped by the tick alone on Windows (Win32) | `FNL_FAULT=win32-no-raw-thread`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree on Windows, with `--frame-times` | `no raw input thread (FNL_FAULT); input latency is read in the tick's steps`, once; no `raw input:` tally at close, a key's `input` figure 0 or about 16 ms over one, and a capture registered on the window as before. Run 2026-11-03: `win64-vulkan-vm` on win10 and win11, `gc`, the line once and 91 checks otherwise clean each |
 | no input method composition reported (Win32) | `FNL_FAULT=win32-no-imm32`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree, a dead key typed | `no input method composition (FNL_FAULT): the system shows it in a window of its own`, once, and no `FNL_EVENT_COMPOSE`; the letter after it typed accented as before |
+| no sound service (audio) | `FNL_FAULT=no-audio-service`, a Debug tree, after `fnl_init()` has read the variable, and `fnl_audio_open()` with `FNL_AUDIO_AUTO` | `audio: <service> would not open; the sound is dropped` and the null stream: the callback called with no buffer at the period's pace, and `fnl_audio_frames()` counting; with `no_fallback`, `FNL_ERR_UNSUPPORTED` |
+| no short engine period (WASAPI) | `FNL_FAULT=wasapi-no-short-period`, a Debug Windows tree, and `fnl_audio_open()` asking a period below 10 ms (`period` 128 at 48 kHz) | `audio: WASAPI, 48000 Hz, ...` with the engine's default period, about 480 frames, where it was the short one, and no `a N-frame engine period` line; the tone plays as before. Not yet run |
+| the sound service stops calling (PipeWire, Core Audio) | `FNL_FAULT=audio-service-quiet`, a Debug Linux or macOS tree, `examples/audio.c` on a working output | `audio: <service> has called nothing for <n> ms; the stream's clock goes on without it`, then `audio: <service> calls again` two seconds after the open; the example's seconds played keep counting through it, at the same pace, and the tone is silent for those two seconds. Not yet run |
+| the pixel scene's objects not made | `FNL_FAULT=pixels-refused`, a Debug tree, a program with `pixel_scene` (`examples/pixels.c`), on each renderer, and on Vulkan the software device too (`FNL_TARGET_TRANSFER`) | `pixels: refused (FNL_FAULT); the picture is black` at each device made, and a black scene with the overlay drawn over it -- on the copy path the image cleared black, not left as the image held it. Not yet run |
 | any one of the out-of-memory unwinds | `LD_PRELOAD` a `malloc` that fails the *n*th allocation whose caller `dladdr` places inside `libfenestal`, and sweep *n* | a clean `FNL_ERR_OUT_OF_MEMORY` out of `fnl_init()`, or one of the documented tolerances — `vk_find_present_queue()`, at each of its four call sites, and the pipeline cache's read-back and write-out. Never a crash, and nothing left behind across repeated lifetimes |
 
 Five parsers are worth fuzzing rather than reading, each load-bearing on

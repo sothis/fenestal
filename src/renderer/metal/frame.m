@@ -170,7 +170,7 @@ static void record_scene(App *a, const FnlDrawState *ds,
 						 id<MTLRenderCommandEncoder> enc, FnlSceneTarget t,
 						 int x, int y, int w, int h)
 {
-	if (!a->cb.on_record)
+	if (!app_has_scene(a))
 		return;
 	int ax, ay, aw, ah;
 	content_px(a, ds, &ax, &ay, &aw, &ah);
@@ -201,7 +201,7 @@ static void record_scene(App *a, const FnlDrawState *ds,
 	g->scene_y_now = y;
 	g->scene_w_now = w;
 	g->scene_h_now = h;
-	a->cb.on_record(a->cb.ud, a, &f);
+	app_scene_record(a, &f);
 	g->scene_enc_now = nil;
 	g->scene_cb_now  = nil;
 }

@@ -30,6 +30,13 @@ render scale, antialiasing, device-loss recovery -- and stops at one place:
 the `on_record` callback, where the caller records the scene. The overlay
 and the client titlebar are composited over whatever was recorded.
 
+A program whose picture is made on the CPU -- an emulator, a game drawn a
+byte a pixel through a palette -- needs no scene of its own: with
+`pixel_scene` it hands each picture to `fnl_pixels_present()` and the
+library places, filters and draws it on every renderer. And beside the
+window, `fnl_audio_open()` opens a sound stream on PipeWire, WASAPI or Core
+Audio, filled from a callback (`examples/pixels.c`, `examples/audio.c`).
+
 Every window can carry an MCP server inside the program, so that an agent
 drives it from inside the process -- its state, keys, text, the pointer and
 the frame as drawn -- with tools the program adds beside the library's own

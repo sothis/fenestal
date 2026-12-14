@@ -2702,6 +2702,9 @@ const FnlRendererVtbl fnl_renderer_vulkan = {
 	.text_end              = vk_text_end,
 	.overlay_cover         = vk_overlay_cover,
 	.cover_release         = vk_cover_release,
+	.pixels_created        = vk_pixels_created,
+	.pixels_lost           = vk_pixels_lost,
+	.pixels_record         = vk_pixels_record,
 	.prewarm               = vk_prewarm,
 	.prewarm_end           = vk_prewarm_end,
 };

@@ -204,4 +204,14 @@ FENESTAL_1_2 {
 		fnl_vulkan_scene_image;
 		fnl_vulkan_scene_lost;
 		fnl_vulkan_scene_damage;
+		fnl_pixels_present;
+		fnl_pixels_set_filter;
+		fnl_pixels_set_fit;
+		fnl_pixels_at;
+		fnl_audio_open;
+		fnl_audio_close;
+		fnl_audio_info;
+		fnl_audio_latency_ns;
+		fnl_audio_set_paused;
+		fnl_audio_frames;
 } FENESTAL_1_1;

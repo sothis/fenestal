@@ -316,6 +316,14 @@ static void app_teardown(App *a)
 	 * which frees the renderer state the leave reads. */
 	if (a->renderer && a->renderer_ready)
 		RENDERER(a)->thread_enter(a);
+	/* A run that never delivered its last loss leaves the pixel scene's
+	 * objects made: let go here, the queue drained, before the device they
+	 * are made on. Then the pictures, which nothing draws from now. */
+	if (pixels_gpu_live(a) && a->renderer && a->renderer_ready) {
+		RENDERER(a)->wait_idle(a);
+		pixels_gpu_lost(a);
+	}
+	pixels_close(a);
 	app_images_free(a);
 
 	/* Both seams, renderer first: the surface belongs to the graphics API and
@@ -1311,6 +1319,10 @@ static FnlResult renderer_candidates(const FnlInitDesc *d,
 			(unsigned)d->renderer < 32 ? FNL_RENDERER_BIT(d->renderer) : 0;
 	else if (d->renderers)
 		allowed = d->renderers;
+	/* The library draws a pixel scene, on whichever renderer: there is no
+	 * scene of the caller's to be handed the wrong API. */
+	else if (d->pixel_scene)
+		allowed = FNL_RENDERERS_ANY;
 	else if ((RENDERER_COUNT == 1))
 		allowed = FNL_RENDERER_BIT(RENDERERS[0]->api);
 	else
@@ -3246,7 +3258,7 @@ const char *fnl_font_licence(void)
  * match and the header's minor may not exceed the library's: a header from
  * 1.3 may name things 1.1 lacks, and a static, Windows or macOS build has no
  * symbol versions to say so. The patch is never compared. */
-static bool header_accepted(uint32_t header)
+bool app_header_accepted(uint32_t header)
 {
 	const uint32_t major = header >> 16, minor = (header >> 8) & 0xff;
 	if (major != FNL_VERSION_MAJOR)
@@ -3542,7 +3554,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	memcpy(&d, desc, desc->size);
 	fnl_set_log_fn(d.log, d.log_ud);
 
-	if (!header_accepted(d.header_version))
+	if (!app_header_accepted(d.header_version))
 		return fnl_fail(FNL_ERR_VERSION_MISMATCH,
 						"header is version %u.%u, library is %u.%u",
 						d.header_version >> 16, (d.header_version >> 8) & 0xff,
@@ -3596,8 +3608,14 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	if ((rc = color_request(a, &d)) < 0)
 		goto fail;
 	a->content_is_ui        = d.content_is_ui;
-	a->scene_transfer       = d.scene_transfer;
+	/* The pixel scene makes its picture on the CPU where the device would:
+	 * it offers the copy, as a program of pixels does. */
+	a->scene_transfer       = d.scene_transfer || d.pixel_scene;
 	a->rank_no_measure      = d.no_gpu_ranking;
+	if (d.pixel_scene && !pixels_open(a)) {
+		rc = fnl_fail(FNL_ERR_OUT_OF_MEMORY, "out of memory for the pixels");
+		goto fail;
+	}
 	a->no_titlebar_controls = d.no_titlebar_controls;
 	a->frame_times          = d.frame_times;
 	parts_open(a);
@@ -3839,8 +3857,8 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 						"FnlWindowDesc's size is not a multiple of its "
 						"alignment");
 	/* The version check fnl_init() makes of FnlInitDesc, for the same
-	 * reason (header_accepted()). */
-	if (!header_accepted(desc->header_version))
+	 * reason (app_header_accepted()). */
+	if (!app_header_accepted(desc->header_version))
 		return fnl_fail(FNL_ERR_VERSION_MISMATCH,
 						"header is version %u.%u, library is %u.%u",
 						desc->header_version >> 16,
@@ -3917,7 +3935,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	a->late_latch = h->windows ? h->windows->late_latch : true;
 	a->late_fixed = h->windows ? h->windows->late_fixed : 0.0;
 	a->content_is_ui        = d.content_is_ui;
-	a->scene_transfer       = d.scene_transfer;
+	a->scene_transfer       = d.scene_transfer || d.pixel_scene;
 	a->no_titlebar_controls = d.no_titlebar_controls;
 	a->frame_times          = d.frame_times;
 	/* The ranking is the host's: this window reads what the first window's
@@ -3979,6 +3997,10 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	 * the host's. Only this thread writes the counter; every window's render
 	 * thread reads it. */
 	fnl_atomic_add_u32(&h->opening, 1);
+	if (d.pixel_scene && !pixels_open(a)) {
+		rc = fnl_fail(FNL_ERR_OUT_OF_MEMORY, "out of memory for the pixels");
+		goto fail;
+	}
 	/* The window's half of the backend only: the host's connection and pump
 	 * are already up, so this joins a new window to them (x11_window_open()
 	 * watches the new connection's fd on the host's epoll). */
@@ -4086,6 +4108,9 @@ bool fnl_is_closing(const App *a)
  * marked: the thread test refuses those. */
 static void deliver_gpu_created(App *a)
 {
+	/* The pixel scene's objects before the caller's, as on the render
+	 * thread (device_recover()). */
+	pixels_gpu_created(a);
 	if (!a->cb.on_gpu_created)
 		return;
 	const bool was        = a->host->in_callback;
@@ -4096,12 +4121,13 @@ static void deliver_gpu_created(App *a)
 
 static void deliver_gpu_lost(App *a)
 {
-	if (!a->cb.on_gpu_lost)
-		return;
-	const bool was        = a->host->in_callback;
-	a->host->in_callback = true;
-	a->cb.on_gpu_lost(a->cb.ud, a);
-	a->host->in_callback = was;
+	if (a->cb.on_gpu_lost) {
+		const bool was        = a->host->in_callback;
+		a->host->in_callback = true;
+		a->cb.on_gpu_lost(a->cb.ud, a);
+		a->host->in_callback = was;
+	}
+	pixels_gpu_lost(a);
 }
 
 /* The render thread and the device for one window, started from fnl_start()
@@ -4164,7 +4190,7 @@ static FnlResult window_start(App *a)
 		 * nothing to take back. */
 		if (created) {
 			a->cb_gpu_created = false;
-			if (a->cb.on_gpu_lost) {
+			if (a->cb.on_gpu_lost || pixels_gpu_live(a)) {
 				FNL_ASSERT(a->renderer); /* created says so */
 				RENDERER(a)->wait_idle(a);
 				deliver_gpu_lost(a);

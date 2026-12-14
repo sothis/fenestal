@@ -653,6 +653,9 @@ const FnlRendererVtbl fnl_renderer_metal = {
 	.text_end              = mt_text_end,
 	.overlay_cover         = mt_overlay_cover,
 	.cover_release         = mt_cover_release,
+	.pixels_created        = mt_pixels_created,
+	.pixels_lost           = mt_pixels_lost,
+	.pixels_record         = mt_pixels_record,
 };
 
 /* ---- the public Metal interop -----------------------------------------------

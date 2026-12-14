@@ -29,6 +29,34 @@ so a program that calls one is refused by a 1.1 loader.
   lavapipe, a 320x200 picture filtered to 2048x1152 went from 193% of a
   core at six frames a second to 5.5% showing every picture the program
   makes (DESIGN *The scene as pixels, on a software device*).
+- **The pixel scene: a picture of the program's, drawn by the library.**
+  `pixel_scene` (`FnlInitDesc`, `FnlWindowDesc`) makes the window's scene a
+  picture the program hands over from any thread with
+  `fnl_pixels_present()` -- a byte a pixel through a 256-colour palette, or
+  RGBA8 -- with no `on_record`, shader or interop header of its own, on
+  Vulkan, Direct3D 12 and Metal alike, and `renderers` left 0. An
+  `on_record` it does set runs first, so a picture handed over there is
+  the one that frame draws. The library places it
+  (`fnl_pixels_set_fit()`: the largest of its shape, whole multiples, or
+  stretched, the shape given for pixels that are not square), filters it
+  (`fnl_pixels_set_filter()`: an area filter that stays sharp at any
+  scale, nearest or bilinear, each in linear light) and maps a pointer back
+  into it (`fnl_pixels_at()`). On a software device it makes the picture
+  on the CPU and copies only the rows that changed
+  (`FNL_TARGET_TRANSFER`, above).
+- **Audio: a stream on the system's sound service.** `fnl_audio_open()`
+  opens an output stream on PipeWire (Linux, FreeBSD), WASAPI (Windows)
+  or Core Audio (macOS) -- each opened at run time, so nothing joins the
+  link line -- filled from a callback on the stream's real-time thread,
+  16-bit or float, mono or stereo, at the rate asked for, and on Windows
+  at a period below the engine's 10 ms where the driver offers one. Where
+  there is no sound service, a null stream keeps the same time and plays
+  nothing, unless `no_fallback` asks for the failure; and where the service
+  is left with no output at all, the stream's time goes on until it has
+  one.
+  `fnl_audio_set_paused()`, `fnl_audio_latency_ns()` and
+  `fnl_audio_frames()` are the clock a game keeps its sound in step by;
+  `fnl_audio_close()` ends it. It needs no window.
 - **A change at rest costs one frame, not three.** The two frames drawn
   after each change counted down a retired swapchain, and were drawn
   whether one was retired or not; they now stop once the renderer holds

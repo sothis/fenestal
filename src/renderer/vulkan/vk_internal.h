@@ -530,6 +530,8 @@ void shown_stop(App *a);
 /* The scene's passes, the fetch and filter pipelines and the sampler they
  * share. Built once with the device; the images come and go below. */
 FNL_MUST_USE FnlResult create_scene_objects(App *a);
+/* shaders/fullscreen.vert's SPIR-V, defined here alone. */
+void vk_fullscreen_code(const uint32_t **code, size_t *bytes);
 void destroy_scene_objects(App *a);
 /* Resize the offscreen scene image, or drop it for SCENE_NATIVE. A no-op when
  * the size already matches. Drains the queue first when there is something to
@@ -595,5 +597,11 @@ OvlOp *vk_overlay_log(App *a, uint32_t kind);
 OvlOp *vk_overlay_note(App *a, uint32_t kind);
 uint64_t vk_overlay_hash(const App *a);
 void vk_overlay_replay(App *a, bool retain);
+
+/* ---- pixels.c: the pixel scene's three entries ------------------------- */
+
+void vk_pixels_created(App *a);
+void vk_pixels_lost(App *a);
+void vk_pixels_record(App *a, const FnlFrame *f);
 
 #endif  /* FNL_VK_INTERNAL_H */

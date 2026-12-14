@@ -1,0 +1,471 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Copyright (c) 2026 Janos Sonntag
+ *
+ * fenestal.h *audio*: the descriptor judged, the backend chosen -- the
+ * system's own, or the one named -- the null stream where it will not
+ * open, and what every stream shares.
+ *
+ * The null stream is a thread that asks for a period on the monotonic
+ * clock -- the one asked for, 1 ms at least, else 10 ms -- as a device
+ * would, and has no buffer: nothing hears it, so its frames are counted
+ * and not made. A program that keeps its time by the frames it is asked
+ * for runs on it as on a device; one that wants to know says no_fallback.
+ */
+
+#include "core/app.h"
+
+#include "audio/audio.h"
+
+/* The null stream's period: 10 ms, as a desktop mixer's quantum. */
+#define NULL_PERIOD_S 0.010
+/* The shortest it takes: a millisecond, a thousand wakes a second, where a
+ * period of a frame would be a thread that never sleeps. */
+#define NULL_PERIOD_MIN_S 0.001
+/* Behind by this many periods -- a stopped process, a suspend -- the null
+ * stream starts again from now rather than calling to catch up. */
+#define NULL_STALL_PERIODS 10
+
+static const char *const BACKEND_NAMES[FNL_AUDIO_BACKEND_COUNT] = {
+	"auto", "PipeWire", "WASAPI", "Core Audio", "null",
+};
+
+/* One channel made at the start of `out`, spread to two from the end back,
+ * so that no sample is overwritten before it is read: a loop for each
+ * sample width, since a copy of a width known only at run time is a call
+ * a sample on the audio thread. */
+static void spread_mono(void *out, uint32_t frames, size_t bytes)
+{
+	_Static_assert(AUDIO_DEVICE_CHANNELS == 2, "the spread makes two");
+	/* Each through its own type, as the program wrote it. */
+	if (bytes == sizeof(float)) {
+		float *b = out;
+		for (uint32_t i = frames; i-- > 0;)
+			b[2 * (size_t)i] = b[2 * (size_t)i + 1] = b[i];
+	} else {
+		int16_t *b = out;
+		for (uint32_t i = frames; i-- > 0;)
+			b[2 * (size_t)i] = b[2 * (size_t)i + 1] = b[i];
+	}
+}
+
+void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
+{
+	if (out) {
+		const size_t bytes = audio_sample_bytes(s);
+		if (fnl_atomic_load_bool(&s->paused)) {
+			memset(out, 0, (size_t)frames * AUDIO_DEVICE_CHANNELS * bytes);
+		} else {
+			s->fill(s->user, out, frames, skipped);
+			if (s->info.channels == 1)
+				spread_mono(out, frames, bytes);
+		}
+	} else if (!fnl_atomic_load_bool(&s->paused)) {
+		s->fill(s->user, NULL, frames, skipped);
+	}
+	/* One writer at a time -- the stream's thread, or the service's and the
+	 * watch's taking turns by `filling` -- so a load and a store make the
+	 * sum. */
+	fnl_atomic_store_u64(&s->frames, fnl_atomic_load_u64(&s->frames) +
+										 frames + skipped);
+}
+
+/* ---- the null stream --------------------------------------------------- */
+
+typedef struct {
+	FnlThread thread;
+	FnlAtomicBool stop;
+} NullStream;
+
+static void *null_run(void *arg)
+{
+	FnlAudio *s = arg;
+	NullStream *n = s->impl;
+	const double period = (double)s->info.period / (double)s->info.rate;
+	double deadline = now_seconds();
+	while (!fnl_atomic_load_bool(&n->stop)) {
+		audio_run(s, NULL, s->info.period, 0);
+		deadline += period;
+		const double now = now_seconds();
+		if (deadline + NULL_STALL_PERIODS * period < now)
+			deadline = now;
+		if (deadline > now)
+			fnl_sleep_seconds(deadline - now);
+	}
+	return NULL;
+}
+
+static void null_close(FnlAudio *s)
+{
+	NullStream *n = s->impl;
+	fnl_atomic_store_bool(&n->stop, true);
+	fnl_thread_join(n->thread);
+	free(n);
+	s->impl = NULL;
+}
+
+bool audio_open_null(FnlAudio *s)
+{
+	NullStream *n = calloc(1, sizeof *n);
+	if (!n)
+		return false;
+	s->impl = n;
+	s->close = null_close;
+	s->info.backend = FNL_AUDIO_NULL;
+	/* The period asked for, as a device would take it -- no shorter than
+	 * NULL_PERIOD_MIN_S, as no device's is -- else 10 ms. */
+	const uint32_t least =
+		(uint32_t)((double)s->info.rate * NULL_PERIOD_MIN_S + 0.5);
+	s->info.period =
+		s->want_period
+			? (s->want_period > least ? s->want_period : least)
+			: (uint32_t)((double)s->info.rate * NULL_PERIOD_S + 0.5);
+	fnl_atomic_store_u64(&s->latency_ns, (uint64_t)s->info.period *
+											 1000000000u / s->info.rate);
+	if (!fnl_thread_start(&n->thread, null_run, s)) {
+		free(n);
+		s->impl = NULL;
+		return false;
+	}
+	return true;
+}
+
+/* ---- the watch --------------------------------------------------------- */
+
+/* A service quiet for this long has nothing to play on: a few periods of any
+ * device's. A stream that has never been called is given longer, since a
+ * service may take a moment to start one. */
+#define WATCH_QUIET_S 0.25
+#define WATCH_FIRST_S 1.0
+/* How long FNL_FAULT=audio-service-quiet drops the service's calls: long
+ * enough for the watch to take over, short enough to see it hand back. */
+#define WATCH_FAULT_S 2.0
+
+struct AudioWatch {
+	FnlThread thread;
+	FnlMutex lock;
+	FnlCond cond;
+	bool stop; /* under lock */
+};
+
+static uint64_t now_ns(void)
+{
+	return (uint64_t)(now_seconds() * 1e9);
+}
+
+void audio_serve(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
+{
+	const uint64_t now = now_ns();
+	const size_t bytes =
+		(size_t)frames * AUDIO_DEVICE_CHANNELS * audio_sample_bytes(s);
+	if (now < fnl_atomic_load_u64(&s->quiet_until_ns)) {
+		if (out)
+			memset(out, 0, bytes);
+		return;
+	}
+	fnl_atomic_store_u64(&s->served_ns, now);
+	/* Never waited for: a fill of the watch's is a call's length, and this
+	 * period is then silence rather than late. A turn not taken is handed
+	 * back at once, so the other side never finds it held for a memset. */
+	const bool mine = fnl_atomic_add_u32(&s->filling, 1) == 0;
+	if (mine) {
+		if (fnl_atomic_load_bool(&s->covered)) {
+			fnl_atomic_store_bool(&s->covered, false);
+			skipped = 0;
+		}
+		audio_run(s, out, frames, skipped);
+	}
+	fnl_atomic_add_u32(&s->filling, UINT32_MAX);
+	if (!mine && out)
+		memset(out, 0, bytes);
+}
+
+/* The stream's clock kept while the service calls nothing -- PipeWire or
+ * Core Audio with no output left at all, or a service that died -- as the
+ * null stream keeps it, from the time the calls stopped, and handed back
+ * when they start again. Waits on its condition otherwise, woken only to
+ * look again when the service could next have fallen quiet. */
+static void *watch_run(void *arg)
+{
+	FnlAudio *s = arg;
+	struct AudioWatch *w = s->watch;
+	const double rate = (double)s->info.rate;
+	const uint32_t frames =
+		s->info.period ? s->info.period : (uint32_t)(NULL_PERIOD_S * rate);
+	const double period = (double)frames / rate;
+	const char *const name = BACKEND_NAMES[s->info.backend];
+	const double quiet =
+		4.0 * period > WATCH_QUIET_S ? 4.0 * period : WATCH_QUIET_S;
+	const double opened = now_seconds();
+	double deadline = 0.0; /* the next period while covering, else 0 */
+	fnl_mutex_lock(&w->lock);
+	while (!w->stop) {
+		const double now = now_seconds();
+		const uint64_t ns = fnl_atomic_load_u64(&s->served_ns);
+		const double last = ns ? (double)ns * 1e-9 : opened;
+		const double due = ns ? last + quiet : opened + WATCH_FIRST_S;
+		if (now < due) {
+			if (deadline > 0.0)
+				fnl_log(FNL_LOG_INFO, "audio: %s calls again", name);
+			deadline = 0.0;
+			(void)fnl_cond_wait_for(&w->cond, &w->lock, due - now);
+			continue;
+		}
+		uint32_t skipped = 0;
+		if (deadline <= 0.0) {
+			fnl_log(FNL_LOG_WARN, "audio: %s has called nothing for %.0f ms; "
+								  "the stream's clock goes on without it",
+					name, (now - last) * 1e3);
+			/* The time since the last call, less the period that call
+			 * filled, or since the open, is time the clock has not
+			 * counted -- a second or more of it a suspend, from which the
+			 * clock starts again at now, as the null stream's does. */
+			const double gap = now - last - (ns ? period : 0.0);
+			if (gap > 0.0 && gap < (ns ? 1.0 : WATCH_FIRST_S + 1.0))
+				skipped = (uint32_t)(gap * rate);
+			deadline = now;
+		}
+		fnl_mutex_unlock(&w->lock);
+		if (fnl_atomic_add_u32(&s->filling, 1) == 0) {
+			audio_run(s, NULL, frames, skipped);
+			fnl_atomic_store_bool(&s->covered, true);
+		}
+		fnl_atomic_add_u32(&s->filling, UINT32_MAX);
+		fnl_mutex_lock(&w->lock);
+		deadline += period;
+		const double after = now_seconds();
+		if (deadline + NULL_STALL_PERIODS * period < after)
+			deadline = after;
+		if (deadline > after && !w->stop)
+			(void)fnl_cond_wait_for(&w->cond, &w->lock, deadline - after);
+	}
+	fnl_mutex_unlock(&w->lock);
+	return NULL;
+}
+
+/* The watch over a stream that has just opened on a service that leaves
+ * its gaps uncounted. Without a thread for it, the stream is as before:
+ * one line, and a gap that stops the clock. */
+static void watch_start(FnlAudio *s)
+{
+	struct AudioWatch *w = calloc(1, sizeof *w);
+	if (!w) {
+		fnl_log(FNL_LOG_WARN, "audio: out of memory for the watch; a gap "
+							  "in the service stops the stream's clock");
+		return;
+	}
+	fnl_mutex_init(&w->lock);
+	fnl_cond_init(&w->cond);
+	s->watch = w;
+	if (!fnl_thread_start(&w->thread, watch_run, s)) {
+		fnl_log(FNL_LOG_WARN, "audio: no thread for the watch; a gap in "
+							  "the service stops the stream's clock");
+		fnl_cond_destroy(&w->cond);
+		fnl_mutex_destroy(&w->lock);
+		free(w);
+		s->watch = NULL;
+	}
+}
+
+static void watch_stop(FnlAudio *s)
+{
+	struct AudioWatch *w = s->watch;
+	if (!w)
+		return;
+	fnl_mutex_lock(&w->lock);
+	w->stop = true;
+	fnl_cond_signal(&w->cond);
+	fnl_mutex_unlock(&w->lock);
+	fnl_thread_join(w->thread);
+	fnl_cond_destroy(&w->cond);
+	fnl_mutex_destroy(&w->lock);
+	free(w);
+	s->watch = NULL;
+}
+
+/* ---- choosing ---------------------------------------------------------- */
+
+/* The system's own backend, which AUTO opens. */
+#if defined(_WIN32)
+#define AUDIO_SYSTEM FNL_AUDIO_WASAPI
+#define AUDIO_HAVE_WASAPI 1
+#elif defined(__APPLE__)
+#define AUDIO_SYSTEM FNL_AUDIO_COREAUDIO
+#define AUDIO_HAVE_COREAUDIO 1
+#else
+#define AUDIO_SYSTEM FNL_AUDIO_PIPEWIRE
+#define AUDIO_HAVE_PIPEWIRE 1
+#endif
+
+/* One backend, or false where this system has none of that name: each
+ * backend's file is compiled on its own system alone. */
+static bool open_backend(FnlAudio *s, FnlAudioBackend b)
+{
+	switch (b) {
+#if defined(AUDIO_HAVE_PIPEWIRE)
+	case FNL_AUDIO_PIPEWIRE:
+		return audio_open_pipewire(s);
+#elif defined(AUDIO_HAVE_WASAPI)
+	case FNL_AUDIO_WASAPI:
+		return audio_open_wasapi(s);
+#else
+	case FNL_AUDIO_COREAUDIO:
+		return audio_open_coreaudio(s);
+#endif
+	case FNL_AUDIO_NULL:
+		return audio_open_null(s);
+	default:
+		fnl_log(FNL_LOG_WARN, "audio: %s is not this system's",
+				BACKEND_NAMES[b]);
+		return false;
+	}
+}
+
+/* `src` into `dst`, at most `cap` - 1 bytes, cut before a UTF-8
+ * continuation byte so no character is split. */
+static void name_copy(char *dst, size_t cap, const char *src)
+{
+	if (!src || !src[0])
+		src = "Fenestal";
+	size_t n = strlen(src);
+	if (n >= cap) {
+		n = cap - 1;
+		while (n > 0 && ((unsigned char)src[n] & 0xc0u) == 0x80u)
+			n--;
+	}
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
+FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
+{
+	if (!out)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"fnl_audio_open(): out is NULL");
+	*out = NULL;
+	if (!desc)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"fnl_audio_open(): desc is NULL");
+	/* fnl_init()'s three tests of a descriptor's size, for its reasons. */
+	if (desc->size > sizeof *desc)
+		return fnl_fail(FNL_ERR_VERSION_MISMATCH,
+						"FnlAudioDesc is %zu bytes; this build knows %zu",
+						desc->size, sizeof *desc);
+	/* The descriptor came with 1.2, so 1.2's every field is the least. */
+	if (desc->size < offsetof(FnlAudioDesc, no_fallback) + sizeof(bool) ||
+		desc->size % FNL_ALIGNOF(FnlAudioDesc) != 0)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"FnlAudioDesc::size is %zu; pass sizeof "
+						"(FnlAudioDesc)",
+						desc->size);
+	FnlAudioDesc d;
+	memset(&d, 0, sizeof d);
+	memcpy(&d, desc, desc->size);
+	if (!app_header_accepted(d.header_version))
+		return fnl_fail(FNL_ERR_VERSION_MISMATCH,
+						"header is version %u.%u, library is %u.%u",
+						d.header_version >> 16, (d.header_version >> 8) & 0xff,
+						FNL_VERSION_MAJOR, FNL_VERSION_MINOR);
+	if (!d.fill)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"FnlAudioDesc::fill is NULL");
+	if ((unsigned)d.backend >= FNL_AUDIO_BACKEND_COUNT ||
+		(unsigned)d.sample >= FNL_AUDIO_SAMPLE_COUNT)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"FnlAudioDesc: no backend %d or sample format %d",
+						(int)d.backend, (int)d.sample);
+	const uint32_t rate = d.rate ? d.rate : 48000u;
+	const uint32_t channels = d.channels ? d.channels : 2u;
+	if (rate < 8000u || rate > 192000u || channels > 2u)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"FnlAudioDesc: %u Hz in %u channels is not a stream "
+						"this takes",
+						rate, channels);
+
+	FnlAudio *s = calloc(1, sizeof *s);
+	if (!s)
+		return fnl_fail(FNL_ERR_OUT_OF_MEMORY, "out of memory for audio");
+	s->info.sample = d.sample;
+	s->info.rate = rate;
+	s->info.channels = channels;
+	s->fill = d.fill;
+	s->user = d.user;
+	/* A period of more than a second is no device's, and the backends'
+	 * arithmetic is in 32 bits of frames. */
+	s->want_period = d.period < rate ? d.period : rate;
+	name_copy(s->name, sizeof s->name, d.name);
+
+	const FnlAudioBackend want =
+		d.backend == FNL_AUDIO_AUTO ? AUDIO_SYSTEM : d.backend;
+	/* The site is read once fnl_init() has armed it: the stream needs no
+	 * window, and arming it here would race a first fnl_init(). */
+	bool ok = (want == FNL_AUDIO_NULL || !FNL_FAULT("no-audio-service")) &&
+			   open_backend(s, want);
+	if (!ok && want != FNL_AUDIO_NULL) {
+		if (d.no_fallback) {
+			free(s);
+			return fnl_fail(FNL_ERR_UNSUPPORTED,
+							"audio: %s would not open", BACKEND_NAMES[want]);
+		}
+		fnl_log(FNL_LOG_WARN,
+				"audio: %s would not open; the sound is dropped",
+				BACKEND_NAMES[want]);
+		ok = audio_open_null(s);
+	}
+	if (!ok) {
+		free(s);
+		return fnl_fail(FNL_ERR_SYSTEM, "audio: no thread for the stream");
+	}
+	fnl_log(FNL_LOG_INFO, "audio: %s, %u Hz, %u channel%s, %u frames a "
+						  "period",
+			BACKEND_NAMES[s->info.backend], s->info.rate, s->info.channels,
+			s->info.channels == 1 ? "" : "s", s->info.period);
+	/* The services that call nothing while they have no device, and leave
+	 * the gap uncounted; WASAPI's thread and the null stream keep their own
+	 * time. */
+	if (s->info.backend == FNL_AUDIO_PIPEWIRE ||
+		s->info.backend == FNL_AUDIO_COREAUDIO) {
+		if (FNL_FAULT("audio-service-quiet"))
+			fnl_atomic_store_u64(&s->quiet_until_ns,
+								 now_ns() + (uint64_t)(WATCH_FAULT_S * 1e9));
+		watch_start(s);
+	}
+	*out = s;
+	return FNL_OK;
+}
+
+void fnl_audio_close(FnlAudio *audio)
+{
+	if (!audio)
+		return;
+	/* The watch first: with the service closed it would take the stream's
+	 * silence for a gap. */
+	watch_stop(audio);
+	audio->close(audio);
+	free(audio);
+}
+
+bool fnl_audio_info(const FnlAudio *audio, FnlAudioInfo *out)
+{
+	if (!audio || !out)
+		return false;
+	*out = audio->info;
+	return true;
+}
+
+uint64_t fnl_audio_latency_ns(const FnlAudio *audio)
+{
+	return audio ? fnl_atomic_load_u64(&audio->latency_ns) : 0;
+}
+
+void fnl_audio_set_paused(FnlAudio *audio, bool paused)
+{
+	if (audio)
+		fnl_atomic_store_bool(&audio->paused, paused);
+}
+
+uint64_t fnl_audio_frames(const FnlAudio *audio)
+{
+	return audio ? fnl_atomic_load_u64(&audio->frames) : 0;
+}

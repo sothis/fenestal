@@ -21,6 +21,14 @@
 #include "taau.frag.h"
 #include "encode.frag.h"
 
+/* The covering triangle's SPIR-V, for the pixel scene (pixels.c): the
+ * generated array has external linkage, so it is defined in this one file. */
+void vk_fullscreen_code(const uint32_t **code, size_t *bytes)
+{
+	*code  = fullscreen_vert_spv;
+	*bytes = sizeof fullscreen_vert_spv;
+}
+
 /* ---- built once with the device ----------------------------------------- */
 
 FnlResult create_scene_objects(App *a)

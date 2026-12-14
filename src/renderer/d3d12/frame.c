@@ -157,7 +157,7 @@ static void record_scene(App *a, const FnlDrawState *ds,
 						 D3D12_CPU_DESCRIPTOR_HANDLE dsv, FnlSceneTarget t,
 						 int x, int y, int w, int h)
 {
-	if (!a->cb.on_record)
+	if (!app_has_scene(a))
 		return;
 	int ax, ay, aw, ah;
 	content_px(a, ds, &ax, &ay, &aw, &ah);
@@ -188,7 +188,7 @@ static void record_scene(App *a, const FnlDrawState *ds,
 	g->scene_dsv_now  = dsv;
 	const D3D12_RECT rect = { x, y, x + w, y + h };
 	g->scene_rect_now = rect;
-	a->cb.on_record(a->cb.ud, a, &f);
+	app_scene_record(a, &f);
 	g->scene_list_now = NULL;
 	g->heaps_bound    = false;
 }

@@ -112,7 +112,7 @@ static bool scene_transfer(const App *a, const FnlDrawState *ds)
 {
 	return VK(a)->render_pass_load != VK_NULL_HANDLE && VK(a)->xfer_usage &&
 		   ds->aa == FNL_AA_NONE && !scene_offscreen(a, ds) &&
-		   a->cb.on_record != NULL;
+		   app_has_scene(a);
 }
 
 /* The seam: the pass is begun, the viewport is set, and what goes in the
@@ -126,7 +126,7 @@ static void record_scene_draws(App *a, VkCommandBuffer cb,
 							   const FnlDrawState *ds, FnlSceneTarget t, int x,
 							   int y, int w, int h)
 {
-	if (!a->cb.on_record)
+	if (!app_has_scene(a))
 		return;
 
 	/* Both sizes are reported: screen-space layout needs the area, rasterising
@@ -159,7 +159,7 @@ static void record_scene_draws(App *a, VkCommandBuffer cb,
 	const VkRect2D rect = { .offset = { x, y },
 							.extent = { (uint32_t)w, (uint32_t)h } };
 	VK(a)->scene_rect = rect;
-	a->cb.on_record(a->cb.ud, a, &f);
+	app_scene_record(a, &f);
 	VK(a)->scene_cb = VK_NULL_HANDLE;
 }
 

@@ -71,7 +71,7 @@ set(_fnl_frozen
     FnlBinding
     FnlVulkanGpu FnlD3D12Gpu FnlMetalGpu
     FnlVulkanSceneLayout FnlD3D12SceneLayout FnlMetalSceneLayout
-    FnlD3D12Scene FnlMetalScene)
+    FnlD3D12Scene FnlMetalScene FnlAudioInfo)
 
 function(fnl_abi_additions now_file base_file)
     fnl_abi_read(${now_file} now)

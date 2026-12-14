@@ -1660,6 +1660,9 @@ embed_shader(mlaa.frag mlaa_frag_spv)
 # offset each was rasterised at: FNL_AA_TAAU, which every renderer draws
 # (FnlRendererVtbl::temporal_upscale).
 embed_shader(taau.frag taau_frag_spv)
+# The program's picture, filtered into the scene: fenestal.h *the pixel
+# scene*, drawn by every renderer from shaders/fullscreen.vert.
+embed_shader(pixels.frag pixels_frag_spv)
 
 # ---- The checkout's own checks ----------------------------------------------
 # The layering, the tables, the API reference, the source zips and the
@@ -1820,6 +1823,7 @@ if(d3d12 IN_LIST FNL_RENDERERS)
                                      src/renderer/d3d12/frame.c
                                      src/renderer/d3d12/target.c
                                      src/renderer/d3d12/overlay.c
+                                     src/renderer/d3d12/pixels.c
                                      src/renderer/d3d12/surface_win32.c)
 endif()
 if(metal IN_LIST FNL_RENDERERS)
@@ -1827,6 +1831,7 @@ if(metal IN_LIST FNL_RENDERERS)
                                      src/renderer/metal/frame.m
                                      src/renderer/metal/target.m
                                      src/renderer/metal/overlay.m
+                                     src/renderer/metal/pixels.m
                                      src/renderer/metal/surface_cocoa.m)
 endif()
 if(vulkan IN_LIST FNL_RENDERERS)
@@ -1838,6 +1843,7 @@ if(vulkan IN_LIST FNL_RENDERERS)
                                      src/renderer/vulkan/frame.c
                                      src/renderer/vulkan/text.c
                                      src/renderer/vulkan/overlay.c
+                                     src/renderer/vulkan/pixels.c
                                      ${_fnl_vk_bridges})
 endif()
 
@@ -1850,10 +1856,23 @@ set(FNL_CORE_SOURCES
     src/core/events.c src/core/controls.c src/core/echo.c
     src/core/fault.c src/core/drivers.c src/core/rank.c
     src/core/parts.c src/core/metrics.c src/core/json.c src/core/binding.c
-    src/core/mcp.c)
+    src/core/mcp.c src/core/pixels.c)
+
+# The audio streams (fenestal.h *audio*): the system's own service, its
+# runtime opened at run time so nothing joins the link line, and a null
+# stream that keeps time where there is none.
+set(FNL_AUDIO_SOURCES src/audio/audio.c)
+if(WIN32)
+    list(APPEND FNL_AUDIO_SOURCES src/audio/wasapi.c)
+elseif(APPLE)
+    list(APPEND FNL_AUDIO_SOURCES src/audio/coreaudio.c)
+else()
+    list(APPEND FNL_AUDIO_SOURCES src/audio/pipewire.c)
+endif()
 
 set(FNL_SOURCES
-    ${FNL_CORE_SOURCES} ${FNL_BACKEND_SOURCES} ${FNL_RENDERER_SOURCES}
+    ${FNL_CORE_SOURCES} ${FNL_AUDIO_SOURCES} ${FNL_BACKEND_SOURCES}
+    ${FNL_RENDERER_SOURCES}
     ${FNL_FONT_STUB} ${FNL_LICENCE_STUB}
     ${FNL_PROTO_SRCS} ${FNL_GEN_FILES})
 

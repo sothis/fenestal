@@ -867,6 +867,9 @@ const FnlRendererVtbl fnl_renderer_d3d12 = {
 	.text_end             = d3d_text_end,
 	.overlay_cover        = d3d_overlay_cover,
 	.cover_release        = d3d_cover_release,
+	.pixels_created       = d3d_pixels_created,
+	.pixels_lost          = d3d_pixels_lost,
+	.pixels_record        = d3d_pixels_record,
 };
 
 /* ---- the public Direct3D 12 interop ---------------------------------------

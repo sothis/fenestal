@@ -7,8 +7,9 @@
 #version 450
 /*
  * The covering triangle, for every pass that fills whatever it is pointed at:
- * the fetch that scales the scene onto the window (shaders/blit.frag) and the
- * morphological filter between them (shaders/mlaa.frag).
+ * the fetch that scales the scene onto the window (shaders/blit.frag), the
+ * morphological filter between them (shaders/mlaa.frag), and the pixel
+ * scene (shaders/pixels.frag).
  *
  * A caller's scene shader carries its own copy of these four lines rather than
  * sharing this one -- cheaper than a seam for a triangle.

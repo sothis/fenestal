@@ -126,6 +126,10 @@ void app_render_window_set(App *a); /* app.c, by render_loop() */
  * on_gpu_lost's. Asked by the interop getters a caller may call from
  * anywhere; the library's own paths assert the thread instead. */
 bool app_renderer_state_ours(const App *a); /* app.c */
+/* Whether a descriptor's header_version is one this library takes: the same
+ * major, and a minor not above its own. Every descriptor with the field asks
+ * it -- FnlInitDesc, FnlWindowDesc, FnlAudioDesc. */
+bool app_header_accepted(uint32_t header); /* app.c */
 
 /* ---- the host --------------------------------------------------------------
  * An App's host, which owns the process-wide state and the window registry.
@@ -1246,6 +1250,8 @@ _Static_assert(offsetof(GlyphCell, x) == 0 && offsetof(GlyphCell, y) == 2 &&
  * App, which holds a pointer to each. */
 #include "core/backend.h"
 #include "core/renderer.h"
+/* The pixel scene's, which the renderers' entries for it read. */
+#include "core/pixels.h"
 
 /* ---- the host and the window ----------------------------------------------
  *
@@ -1476,6 +1482,11 @@ struct FnlApp {
 	 * renderer asks for where its device draws on the CPU. Written once at
 	 * fnl_init, before the render thread exists; read by it. */
 	bool scene_transfer;
+	/* FnlInitDesc::pixel_scene (FnlWindowDesc's): the picture the program
+	 * hands over, where it goes and its make on the CPU (core/pixels.c);
+	 * NULL for a scene of the caller's own. Made at fnl_init, freed in the
+	 * teardown. */
+	struct Pixels *pixels;
 	/* ---- pump thread ---------------------------------------------------
 	 * The thread that called fnl_init() and runs fnl_run(): it owns the
 	 * window server. Nothing here is read by the render thread except where

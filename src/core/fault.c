@@ -86,6 +86,10 @@ static const char *const SITES[] = {
 	"cocoa-no-cursor-image", /* image_cursor: the shape instead */
 	"metal-after-layer",    /* create_device_objects: fails after it */
 	"metal-cb-failed",      /* mt_cb_lost: a frame's buffer, not a loss */
+	"no-audio-service",     /* fnl_audio_open: the service refuses */
+	"wasapi-no-short-period", /* init_short: the engine's default period */
+	"audio-service-quiet",  /* fnl_audio_open: 2 s of calls dropped */
+	"pixels-refused",       /* pixels_gpu_created: no objects, black */
 };
 #define SITE_COUNT (sizeof SITES / sizeof SITES[0])
 

@@ -169,6 +169,10 @@ struct RendererState {
 	/* The encoder the overlay draws into, while it is being drawn: a flush
 	 * outside it draws nothing, as one outside a Vulkan recording does. */
 	__strong id<MTLRenderCommandEncoder> enc;
+
+	/* The pixel scene's objects (pixels.m), between pixels_created and
+	 * pixels_lost; NULL otherwise. */
+	struct MtPixels *pixels;
 };
 
 #endif /* FNL_METAL_STATE_H */

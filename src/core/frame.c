@@ -882,6 +882,7 @@ static void device_recover(App *a)
 		a->cb_gpu_created = false;
 		if (a->cb.on_gpu_lost)
 			a->cb.on_gpu_lost(a->cb.ud, a);
+		pixels_gpu_lost(a);
 		/* The caller's images are not drawable until the device that replaces
 		 * this one is up (fnl_image_valid()), and the gap is otherwise silent:
 		 * a caller that keeps a picture across a loss redraws rather than
@@ -943,6 +944,7 @@ static void device_recover(App *a)
 		 * without FSAA drops it, and the next with it puts it back. */
 		app_aa_settle(a);
 		a->cb_gpu_created = true;
+		pixels_gpu_created(a);
 		if (a->cb.on_gpu_created)
 			a->cb.on_gpu_created(a->cb.ud, a);
 		return;

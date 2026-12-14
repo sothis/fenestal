@@ -965,6 +965,9 @@ struct RendererState {
 	/* What the vsync toggle switches to, resolved with the surface. Vsync
 	 * itself is FIFO, which every surface has. */
 	VkPresentModeKHR      mode_tearing;    /* MAILBOX, else IMMEDIATE */
+	/* The pixel scene's objects (pixels.c), between pixels_created and
+	 * pixels_lost; NULL otherwise. */
+	struct VkPixels      *pixels;
 };
 
 #endif /* FNL_VK_STATE_H */

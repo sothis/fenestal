@@ -124,6 +124,8 @@ void d3d_barrier(App *a, ID3D12Resource *r, D3D12_RESOURCE_STATES from,
 
 /* ---- overlay.c ----------------------------------------------------------- */
 FNL_MUST_USE FnlResult d3d_create_overlay(App *a);
+/* shaders/fullscreen.vert's DXIL, defined in overlay.c alone. */
+void d3d_fullscreen_vs(const void **code, size_t *bytes);
 /* Whether `dev` builds the library's pipeline states, asked of a device
  * made for the question: the adapter lists (device.c) leave out one that
  * does not. Any thread. */
@@ -172,5 +174,10 @@ FNL_MUST_USE FnlResult d3d_text_end(App *a);
 bool d3d_overlay_cover(App *a, float alpha);
 /* The seam's cover_release: the cover and the snapshot's readback let go. */
 void d3d_cover_release(App *a);
+
+/* ---- pixels.c: the pixel scene's three entries ------------------------- */
+void d3d_pixels_created(App *a);
+void d3d_pixels_lost(App *a);
+void d3d_pixels_record(App *a, const FnlFrame *f);
 
 #endif /* FNL_D3D12_INTERNAL_H */

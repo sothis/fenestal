@@ -339,6 +339,9 @@ struct RendererState {
 	/* Whether the overlay is being drawn: a flush outside it draws
 	 * nothing, as one outside a Vulkan recording does. */
 	bool overlay_on;
+	/* The pixel scene's objects (pixels.c), between pixels_created and
+	 * pixels_lost; NULL otherwise. */
+	struct D3dPixels *pixels;
 };
 
 #endif /* FNL_D3D12_STATE_H */

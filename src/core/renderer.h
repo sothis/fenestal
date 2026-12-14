@@ -275,6 +275,21 @@ typedef struct FnlRendererVtbl {
 	 * whatever in flight still reads it. Render thread, outside a
 	 * recording. */
 	void (*cover_release)(App *a);
+	/* ---- the pixel scene (FnlInitDesc::pixel_scene) ----------------------
+	 *
+	 * The scene drawn from the program's picture (core/pixels.h), after the
+	 * caller's on_record where it set one (app_scene_record()).
+	 * `pixels_created` makes the renderer's objects for it on the thread
+	 * that delivers on_gpu_created, before it; `pixels_lost` lets them go
+	 * after on_gpu_lost, the queue drained. `pixels_record` runs where
+	 * on_record does: inside the scene's recording, the frame's slot's
+	 * earlier submissions finished. A picture not yet handed over draws
+	 * nothing, which is the black the scene is cleared to -- and the copy
+	 * target, which no pass clears, is cleared by it. */
+	void (*pixels_created)(App *a);
+	void (*pixels_lost)(App *a);
+	void (*pixels_record)(App *a, const FnlFrame *f);
+
 	/* Optional, NULL for a renderer with nothing to warm. `prewarm` starts
 	 * the part of the renderer's first build that needs neither the window
 	 * nor a device -- Vulkan's loader and its driver scan -- on a thread of

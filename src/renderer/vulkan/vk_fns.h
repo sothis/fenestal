@@ -71,6 +71,7 @@
 	X(vkCmdBindPipeline)                                                      \
 	X(vkCmdBindVertexBuffers)                                                 \
 	X(vkCmdClearAttachments)                                                  \
+	X(vkCmdClearColorImage)                                                   \
 	X(vkCmdCopyBufferToImage)                                                 \
 	X(vkCmdCopyImage)                                                          \
 	X(vkCmdCopyImageToBuffer)                                                 \
@@ -191,6 +192,7 @@ VK_INSTANCE_FNS(X_DECLARE)
 #define vkCmdBindPipeline (*fnl_vkCmdBindPipeline)
 #define vkCmdBindVertexBuffers (*fnl_vkCmdBindVertexBuffers)
 #define vkCmdClearAttachments (*fnl_vkCmdClearAttachments)
+#define vkCmdClearColorImage (*fnl_vkCmdClearColorImage)
 #define vkCmdCopyBufferToImage (*fnl_vkCmdCopyBufferToImage)
 #define vkCmdCopyImage (*fnl_vkCmdCopyImage)
 #define vkCmdCopyImageToBuffer (*fnl_vkCmdCopyImageToBuffer)

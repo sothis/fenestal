@@ -555,6 +555,13 @@ typedef struct {
 	 * that sets this still builds its pipelines for those (fnl_vulkan.h,
 	 * fnl_vulkan_scene_image()). Since 1.2. */
 	bool scene_transfer;
+
+	/* The scene is a picture of the program's pixels, which the library
+	 * draws (*the pixel scene*), and fnl_pixels_present() hands it each
+	 * picture. The library has that scene for every renderer, so `renderers`
+	 * may be left 0 here. It implies scene_transfer, the library making the
+	 * picture on the CPU where the device would. Since 1.2. */
+	bool pixel_scene;
 } FnlInitDesc;
 
 /* Every descriptor's first field is its own sizeof, which is the ABI story
@@ -624,6 +631,10 @@ typedef struct {
 	/* The scene can be handed over as pixels, as FnlInitDesc::scene_transfer
 	 * offers it for the first window. Since 1.2. */
 	bool scene_transfer;
+
+	/* The scene is the program's pixels, as FnlInitDesc::pixel_scene makes
+	 * it for the first window. Since 1.2. */
+	bool pixel_scene;
 } FnlWindowDesc;
 
 /* ---- the frame -----------------------------------------------------------
@@ -3065,6 +3076,237 @@ FNL_API void fnl_mcp_reply_text(FnlMcpReply *reply,
 FNL_API bool fnl_mcp_reply_image(FnlMcpReply *reply, const void *rgba,
 								 int width, int height,
 								 size_t pitch); /* [any] */
+
+/* ---- the pixel scene ------------------------------------------------------
+ *
+ * A program that makes its picture on the CPU -- an emulator's frame, a
+ * software renderer's, a game drawn into a byte a pixel -- hands it over
+ * and the library draws it as the scene, on every renderer, with no
+ * shader, pipeline or interop header of the program's. FnlInitDesc::
+ * pixel_scene (FnlWindowDesc's for a later window) makes a window's scene
+ * the pixels, and on_overlay draws over the picture as over any scene.
+ * on_record is optional there and runs first, before the picture is taken:
+ * a picture handed over from it is the one that frame draws, where one
+ * handed over from on_overlay is drawn by the frame after. Anything it
+ * records is drawn over.
+ *
+ * The picture is placed in the scene by the fit, filtered by the filter,
+ * and black around it:
+ *
+ *   FNL_PIXELS_FIT_ASPECT   the largest rectangle of the picture's shape
+ *                           that fits, centred. The default.
+ *   FNL_PIXELS_FIT_INTEGER  the picture's rows each shown a whole number
+ *                           of times, as many as fit -- each column too,
+ *                           where its pixels are square -- centred; where
+ *                           even one time does not fit, as ASPECT.
+ *   FNL_PIXELS_FIT_STRETCH  the whole scene, whatever its shape.
+ *
+ *   FNL_PIXELS_SHARP    each pixel of the scene the mean, in linear light,
+ *                       of the picture's pixels it covers: at a whole scale
+ *                       exactly the nearest, and otherwise blended along the
+ *                       picture's pixel edges alone. The default.
+ *   FNL_PIXELS_NEAREST  the picture's pixel under each scene pixel's centre.
+ *   FNL_PIXELS_LINEAR   bilinear, in linear light.
+ *
+ * The shape is the picture's width over its height as it is meant to be
+ * seen -- 4/3 for a 320x200 picture made for a 4:3 monitor -- or 0 for
+ * square pixels, its own width over its height. fnl_pixel_aspect() is
+ * taken into account with it, so the shape is right on a KMS mode the
+ * monitor stretches.
+ *
+ * Each picture is copied when it is handed over, from any thread, and the
+ * window draws the newest each frame: a program that makes pictures faster
+ * than the window shows them loses the ones in between, and one that makes
+ * none keeps the last on screen. A picture handed over asks for a frame, as
+ * fnl_invalidate() does -- but for one handed over from the window's own
+ * on_record, which the frame being recorded draws: a program that animates
+ * from there asks for the next frame itself.
+ *
+ * Where Vulkan draws on a software device (lavapipe), the picture is made
+ * on the CPU and copied into the window (FnlInitDesc::scene_transfer), and
+ * of each frame only the rows whose picture rows changed are made again
+ * and copied. Since 1.2. */
+typedef enum {
+	/* A byte a pixel, an index into the palette. */
+	FNL_PIXELS_INDEXED8 = 0,
+	/* Four bytes a pixel, R, G, B and A in that order, sRGB-encoded as a
+	 * colour picker gives them; A is not read. */
+	FNL_PIXELS_RGBA8 = 1,
+	FNL_PIXELS_FORMAT_COUNT /* a count; grows if a format is added */
+} FnlPictureFormat;
+
+typedef enum {
+	FNL_PIXELS_SHARP   = 0,
+	FNL_PIXELS_NEAREST = 1,
+	FNL_PIXELS_LINEAR  = 2,
+	FNL_PIXELS_FILTER_COUNT /* a count; grows if a filter is added */
+} FnlPictureFilter;
+
+typedef enum {
+	FNL_PIXELS_FIT_ASPECT  = 0,
+	FNL_PIXELS_FIT_INTEGER = 1,
+	FNL_PIXELS_FIT_STRETCH = 2,
+	FNL_PIXELS_FIT_COUNT /* a count; grows if a fit is added */
+} FnlPictureFit;
+
+/* The largest picture, on either side. */
+#define FNL_PIXELS_MAX 4096
+
+/* One picture, read during fnl_pixels_present() and not kept. */
+typedef struct {
+	size_t size; /* sizeof(FnlPicture) */
+	/* `height` rows of `width` pixels, each row `pitch` bytes after the one
+	 * before; a pitch of 0 is the row's own length. */
+	const void *pixels;
+	int width, height;
+	size_t pitch;
+	FnlPictureFormat format;
+	/* FNL_PIXELS_INDEXED8's 256 colours, as FnlColor is authored (sRGB,
+	 * alpha not read). NULL keeps the palette last given, black before
+	 * one is; unread for FNL_PIXELS_RGBA8. Each entry is taken in float, so
+	 * a palette made in linear light and encoded again keeps its
+	 * precision. */
+	const FnlColor *palette;
+} FnlPicture;
+
+/* Hands the window its next picture. False, and nothing taken, where the
+ * window has no pixel scene, a side is under 1 or over FNL_PIXELS_MAX, the
+ * format is not one of the above, `pitch` is short of a row, `size` is not
+ * a size FnlPicture has had, or memory runs out. */
+FNL_API bool fnl_pixels_present(FnlApp *app,
+								const FnlPicture *picture); /* [any] */
+
+/* How the picture is filtered, and how it is placed: see above. A value
+ * out of range, or a shape below 0, does nothing. From the next frame. */
+FNL_API void fnl_pixels_set_filter(FnlApp *app,
+								   FnlPictureFilter filter); /* [any] */
+FNL_API void fnl_pixels_set_fit(FnlApp *app, FnlPictureFit fit,
+								float shape); /* [any] */
+
+/* Where a point of the window -- an FNL_EVENT_MOTION's or a button's x and
+ * y -- falls in the picture as last drawn, in the picture's own pixels,
+ * fractions included: (0.5, 0.5) is the middle of its first pixel. True
+ * where the point is inside the picture. False, writing nothing, before a
+ * picture has been drawn; otherwise the position is written either way, so
+ * a drag carried outside still has one. */
+FNL_API bool fnl_pixels_at(const FnlApp *app, double x_pt, double y_pt,
+						   double *px, double *py); /* [any] */
+
+/* ---- audio ----------------------------------------------------------------
+ *
+ * One output stream: interleaved samples at a rate, pulled from the
+ * program by a callback on the system's audio thread, raised as the system
+ * raises such threads -- PipeWire's real-time data thread on Linux and
+ * FreeBSD, a thread of the library's registered with the Multimedia Class
+ * Scheduler as "Pro Audio" under WASAPI, Core Audio's own I/O thread on
+ * macOS. Each takes the format it is given and converts it for the device
+ * in the system's mixer, so the stream is opened at the rate the program
+ * makes and never fails for want of the device's.
+ *
+ * A stream is not a window's: it needs no FnlApp and no fnl_init(), and a
+ * program may open several. Every runtime is opened at run time as the
+ * window's are -- libpipewire-0.3, ole32 and avrt, AudioToolbox -- so a
+ * machine without one runs the program, on the null stream: a clock of the
+ * library's that asks for a period -- the one asked for, 1 ms at least,
+ * else 10 ms -- as a device would, and drops what it is given. A program
+ * whose time follows its audio keeps running on it as with a device.
+ *
+ * The callback fills `frames` frames of the stream's channels into `out`,
+ * in the stream's sample format, and must not block: no lock another
+ * thread holds for long, no allocation, no file. `out` is NULL on the null
+ * stream, whose frames nobody hears: they are passed over and not made. So
+ * it is where PipeWire or Core Audio has no output left at all and calls
+ * nothing: the library then calls from a thread of its own at the same
+ * pace, so the stream's clock goes on, until the system calls again. Two
+ * calls never overlap. `skipped` is how many frames the device played
+ * since the call before without a call having filled them -- a cycle the
+ * system woke too late for -- where the system says so, else 0: a program
+ * that keeps its own clock by the frames it made adds them. It runs from
+ * fnl_audio_open() on until fnl_audio_close() returns, which waits for a
+ * call under way; never close the stream from inside it. Since 1.2. */
+typedef struct FnlAudio FnlAudio;
+
+typedef enum {
+	/* The system's own: WASAPI on Windows, Core Audio on macOS, PipeWire
+	 * on Linux and FreeBSD. */
+	FNL_AUDIO_AUTO      = 0,
+	FNL_AUDIO_PIPEWIRE  = 1,
+	FNL_AUDIO_WASAPI    = 2,
+	FNL_AUDIO_COREAUDIO = 3,
+	/* No device: the clock described above. */
+	FNL_AUDIO_NULL = 4,
+	FNL_AUDIO_BACKEND_COUNT /* a count; grows if a backend is added */
+} FnlAudioBackend;
+
+typedef enum {
+	FNL_AUDIO_S16 = 0, /* int16_t */
+	FNL_AUDIO_F32 = 1, /* float, -1 to 1 */
+	FNL_AUDIO_SAMPLE_COUNT /* a count; grows if a format is added */
+} FnlAudioSample;
+
+typedef void (*FnlAudioFillFn)(void *user, void *out, uint32_t frames,
+							   uint32_t skipped);
+
+typedef struct {
+	size_t size;             /* sizeof(FnlAudioDesc) */
+	uint32_t header_version; /* pass FNL_VERSION */
+	/* FNL_AUDIO_AUTO, or one by name: one this system does not have
+	 * fails to open, as one that cannot open does. */
+	FnlAudioBackend backend;
+	FnlAudioSample sample;
+	/* Frames a second, 8000 to 192000; 0 is 48000. */
+	uint32_t rate;
+	/* 1 or 2; 0 is 2. One channel is played on both of a stereo device. */
+	uint32_t channels;
+	/* The frames a call is asked for, as a wish: 0 is the system's own
+	 * period, and FnlAudioInfo says what was opened. Shorter is less
+	 * latency and more wakes; below about 10 ms WASAPI has it only where
+	 * the driver offers short periods and `rate` is the mixer's own. The
+	 * stream queues no more than two periods ahead of the device. */
+	uint32_t period;
+	FnlAudioFillFn fill;
+	void *user;
+	/* The stream's name in the system's mixer, UTF-8 and copied; NULL or
+	 * empty is "Fenestal". */
+	const char *name;
+	/* A device that cannot be opened fails fnl_audio_open() with
+	 * FNL_ERR_UNSUPPORTED, rather than opening the null stream in its
+	 * place with a line through the log sink. */
+	bool no_fallback;
+} FnlAudioDesc;
+
+/* What a stream was opened with. */
+typedef struct {
+	FnlAudioBackend backend; /* never AUTO: the one that opened */
+	FnlAudioSample sample;
+	uint32_t rate;
+	uint32_t channels;
+	uint32_t period; /* the frames a call is asked for, as opened */
+} FnlAudioInfo;
+
+/* Opens a stream and starts it: `fill` is called from before this returns.
+ * FNL_ERR_INVALID_ARGUMENT for a descriptor out of range or without
+ * `fill`, FNL_ERR_UNSUPPORTED where no_fallback is set and the device would
+ * not open, FNL_ERR_OUT_OF_MEMORY and FNL_ERR_SYSTEM for the rest. */
+FNL_API FnlResult fnl_audio_open(const FnlAudioDesc *desc,
+								 FnlAudio **out); /* [any] */
+/* Stops the stream, waiting for a call under way, and frees it. NULL does
+ * nothing. Never from the stream's own callback. */
+FNL_API void fnl_audio_close(FnlAudio *audio); /* [any] */
+/* False, writing nothing, for NULL. */
+FNL_API bool fnl_audio_info(const FnlAudio *audio,
+							FnlAudioInfo *out); /* [any] */
+/* How long a frame takes from the call that filled it to being heard, in
+ * nanoseconds, as the system last reported it: the time between a picture
+ * shown and the sound that goes with it, to schedule one against the other.
+ * 0 for NULL. */
+FNL_API uint64_t fnl_audio_latency_ns(const FnlAudio *audio); /* [any] */
+/* Paused, the callback is not called and silence is played; the frames
+ * still count. From the next period. */
+FNL_API void fnl_audio_set_paused(FnlAudio *audio, bool paused); /* [any] */
+/* The frames the stream has played since it opened, skipped and paused ones
+ * included: the stream's own clock, at its rate. */
+FNL_API uint64_t fnl_audio_frames(const FnlAudio *audio); /* [any] */
 
 #ifdef __cplusplus
 }

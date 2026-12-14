@@ -320,6 +320,9 @@ typedef struct {
 
 static const Layer ALLOWED[] = {
 	{ "src/core", -1 },
+	/* The audio streams: the system's sound service, which is no window
+	 * server and no graphics API. */
+	{ "src/audio", -1 },
 	{ "src/backend", -1 },
 	{ "src/backend/wayland", 0 },
 	{ "src/backend/x11", 1 },

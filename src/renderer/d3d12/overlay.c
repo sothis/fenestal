@@ -178,6 +178,14 @@ static HRESULT root_make(ID3D12Device *dev, ID3D12RootSignature **out)
 	return hr;
 }
 
+/* The covering triangle's DXIL, for the pixel scene (pixels.c): the
+ * generated array has external linkage, so it is defined in this one file. */
+void d3d_fullscreen_vs(const void **code, size_t *bytes)
+{
+	*code  = fullscreen_vert_dxil;
+	*bytes = sizeof fullscreen_vert_dxil;
+}
+
 static FnlResult make_root(App *a)
 {
 	const HRESULT hr = root_make(D3D(a)->device, &D3D(a)->root);
