@@ -639,7 +639,7 @@ static void make_taps(PixTap *t, int dn, int sn, FnlPictureFilter filter)
 			/* Over the overlaps' sum rather than the scale: the same where
 			 * every tap is taken, and still a mean where MAX_SPAN cut the
 			 * span short, as the shader's is. */
-			double cover[PIX_TAPS], sum = 0.0;
+			double cover[PIX_TAPS] = { 0 }, sum = 0.0;
 			for (int s = first; s <= last; s++) {
 				const double a = lo > s ? lo : s;
 				const double b = hi < s + 1 ? hi : s + 1;

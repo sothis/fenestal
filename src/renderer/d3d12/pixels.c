@@ -145,7 +145,7 @@ static ID3D12PipelineState *make_pso(ID3D12Device *dev,
 
 static void slot_free(D3dPixSlot *s)
 {
-	if (s->map)
+	if (s->map && s->upload)
 		ID3D12Resource_Unmap(s->upload, 0, NULL);
 	D3D_RELEASE(s->upload);
 	D3D_RELEASE(s->local);
