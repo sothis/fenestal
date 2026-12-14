@@ -229,14 +229,15 @@ static void on_record(void *ud, FnlApp *app, const FnlFrame *f)
 		FOV_Y, (float)f->scene_w_px / (float)f->scene_h_px, Z_NEAR, Z_FAR);
 	/* The temporal accumulation's subpixel offset, which only the caller can
 	 * put in its projection (FnlFrame::jitter_x): a uniform shift of the
-	 * picture by that many scene pixels, which the shader's `+ jitter` undoes
-	 * exactly. A pixel-space shift in NDC is 2*jx/scene_w on x, applied to
-	 * every vertex alike -- so it rides in column 2, which multiplies z, by
-	 * the -z that clip.w is: clip.x += delta*w = delta*(-z). A constant added
-	 * to clip.x instead would be scaled by the perspective divide and land
-	 * only 1/depth of the way at the cube, which is a different, wrong
-	 * offset. Zero unless FNL_AA_TAAU is in force and the scene moves, so a
-	 * program that never asks for the mode draws exactly as before. */
+	 * picture by that many scene pixels, so each frame is another point
+	 * inside the pixel for the resolve to gather. A pixel-space shift in NDC
+	 * is 2*jx/scene_w on x, applied to every vertex alike -- so it rides in
+	 * column 2, which multiplies z, by the -z that clip.w is: clip.x +=
+	 * delta*w = delta*(-z). A constant added to clip.x instead would be
+	 * scaled by the perspective divide and land only 1/depth of the way at
+	 * the cube, which is a different, wrong offset. Zero unless FNL_AA_TAAU
+	 * is in force and the scene moves, so a program that never asks for the
+	 * mode draws exactly as before. */
 	proj.m[8] -= 2.0f * f->jitter_x / (float)f->scene_w_px;
 	proj.m[9] -= 2.0f * f->jitter_y / (float)f->scene_h_px;
 	const Mat4 view = camera(f->scene_time);

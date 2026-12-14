@@ -10,6 +10,14 @@ Additions to 1.1 alone: a program built against 1.1 builds and runs against
 this release unchanged. The shared object's new symbols are in `FENESTAL_1_2`,
 so a program that calls one is refused by a 1.1 loader.
 
+- **A sharper TAAU.** The resolve takes each frame's sample as it was
+  drawn rather than filtering it back to the pixel's centre, which had
+  blurred every frame and kept the jitter from adding detail; it reads a
+  moving history by a Catmull-Rom cubic rather than bilinearly, and clips
+  it to the neighbourhood's mean and spread in YCoCg rather than clamping
+  it to the min/max box, so a history from the wrong place ghosts less. A
+  history whose lookup falls off the image is not mixed. Nothing changes
+  for a caller: the jitter goes in the projection as before.
 - **Frame and audio fixes.** A skipped KMS copy no longer lets a window
   rest before its final picture. A replacement Vulkan swapchain starts
   with full damage. Pixel scenes reject overflowing pitches, keep narrow

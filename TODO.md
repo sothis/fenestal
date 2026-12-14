@@ -93,6 +93,13 @@ ledger, `tools/drive/status.c`); none of these is among them.
   (`frame_skip()`); an X11 resize drag with a swapchain made without the
   scaling chain leaves `present_scale` alone (`scale_check()`); its depth
   history, in a half-float image of its own, keeps a reverse-Z scene's.
+- **TAAU's resolve as it now is** (DESIGN *Antialiasing*: the sample taken
+  as drawn, the history read by a cubic and clipped to a variance box): its
+  cost against a direct frame at native size and pinned at a half and a
+  quarter, the depth rejection's table on `demos/motion` again, and the
+  star's edge steps against FSAA and MLAA -- every figure in that section
+  was the earlier resolve's. Its translations drawn on Direct3D 12 and
+  Metal, which read the scene by `texelFetch` now (`Load`, `read()`).
 - **Antialiasing refused at a size**, the two not run with TAAU's and the
   whole target's (DESIGN *Antialiasing*): MLAA's own image, which wants a
   pinned scene (`scene-mlaa` under the testbed's `--bench-run

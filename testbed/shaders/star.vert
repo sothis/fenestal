@@ -89,8 +89,9 @@ void main()
 	float lin = to_linear(0.82) * avg * pc.colour.x;
 	v_shade   = pc.srgb != 0u ? lin : to_srgb(lin);
 	/* The temporal accumulation's subpixel offset (FnlFrame::jitter_x): a
-	 * uniform shift of the whole picture, which the resolve's `+ jitter`
-	 * undoes. NDC is 2 * pixels / size, and the scene is orthographic, so
+	 * uniform shift of the whole picture, so each frame samples another
+	 * point inside the pixel for the resolve to gather. NDC is 2 * pixels /
+	 * size, and the scene is orthographic, so
 	 * adding it to the clip-space xy is exactly the pixel shift. */
 	vec2 j = 2.0 * pc.jitter / pc.size;
 	gl_Position = vec4(p / pc.size * 2.0 - 1.0 + j, 0.0, 1.0);

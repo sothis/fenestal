@@ -2132,7 +2132,7 @@ FNL_API bool fnl_scene_motion(const FnlApp *app);        /* [any] */
  * camera. Zero, the default, is a still scene. Under FNL_AA_TAAU the
  * resolve reads the frame before it where the picture was rather than at
  * the same pixel, so moving content is gathered instead of dropped by the
- * neighbourhood clamp (FnlFrame::jitter_x is the other half of this). Set
+ * neighbourhood clip (FnlFrame::jitter_x is the other half of this). Set
  * it every frame the scene moves and back to (0, 0) when it stops: a stale
  * vector reprojects a picture that has already settled. A component that is
  * not finite -- a NaN from the caller's own arithmetic, say -- is taken as

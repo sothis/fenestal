@@ -43,7 +43,7 @@ void main()
 {
 	v_uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
 	/* The whole picture shifts by the jitter, background and star alike, so
-	 * the resolve undoes one shift and finds the samples it gathered. The
+	 * each frame samples one more point inside every pixel. The
 	 * covering triangle is oversized (uv to 2), so the shift only slides the
 	 * pattern under it; NDC is 2 * pixels / size, orthographically. */
 	vec2 j = 2.0 * pc.jitter / pc.size;

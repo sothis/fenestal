@@ -9259,17 +9259,53 @@ window keeps the image it converged on rather than gathering samples for ever.
 
 The history is reprojected by the scene's motion -- `fnl_set_scene_motion_px()`,
 in pixels of the scene, because the library never sees a camera and only the
-caller can say how far the picture moved -- and then *clamped* to the range its
-3x3 neighbourhood holds in this frame before it is mixed. The clamp is the
-whole of the motion handling beyond the vector, and it is what still catches
-what the vector gets wrong: moving content contributes what it left inside the
-box and an edge the box cannot hold is dropped rather than smeared. So this is
+caller can say how far the picture moved -- and then *clipped* toward this
+frame's 3x3 neighbourhood before it is mixed. The clip is the whole of the
+motion handling beyond the vector, and it is what still catches what the
+vector gets wrong: moving content contributes what it left inside the box and
+an edge the box cannot hold is dropped rather than smeared. So this is
 temporal antialiasing that happens to sit at a smaller grid than the window,
 with a reprojection of the history's lookup and not of the picture; it is not a
 reprojecting upscale, and what moves fast is resolved at the scene's
 resolution and no better.
 
-**Where the scene's depth is kept**, the clamp has a second input: a
+**The sample is taken as it was drawn.** The resolve fetches this frame's
+texel at the pixel and does not filter it back to the pixel's centre. The
+jitter put that texel at another point inside the pixel each frame, and the
+mix over eight offsets is the pixel's area supersampled -- the antialiased
+picture, and no softer than a pixel. Reading at `uv + jitter` through the
+bilinear sampler, which is what undoing the jitter would be, hands every frame
+the same picture interpolated to the centre: no new sample to gather and a
+blur of up to half a texel, averaged into the result. That is rejected for
+the same reason a Gaussian over the 3x3 (Karis's reconstruction filter) is
+not taken: either softens the one thing the mode exists to sharpen.
+
+**The history is read by a cubic where the scene moved.** The motion vector
+puts the history's lookup between texels, and a bilinear read there blurs it
+once a frame, a blur that compounds over every frame the history lives -- at
+the weight 0.85, some seven. The read is Catmull-Rom in nine fetches, the
+fetch's own filter (`blit.frag`), its overshoot bounded by the clip; with no
+motion the lookup is on texel centres and is a plain fetch. A history whose
+lookup falls off the image holds nothing of the pixel and is not mixed.
+
+**The clip is a variance box in YCoCg, toward its centre.** The box is the
+neighbourhood's mean plus and minus 1.25 standard deviations, inside its
+minimum and maximum (Salvi's variance clipping), and the history is moved
+along the line to the box's centre until it is inside, not clamped per
+channel. A bare min/max box is the loosest bound there is: on content that is
+noisy by design -- rays jittered per pixel, sampled dust -- it holds almost
+anything, and a history from the wrong place is mixed in whole. A clamp per
+channel moves a colour off its hue and tints the edges of moving things. At
+1 deviation the box flickers on edges the jitter crosses, and past 1.5 ghosts
+come through; 1.25 is between, and taken without a measurement here.
+
+The measurements in the rest of this section were taken with the earlier
+resolve, which read this frame at `uv + jitter` bilinearly, the history
+bilinearly and clamped it to a min/max box; its costs are the same shape (nine
+fetches of the scene, one to nine of the history) and its pictures are not
+this resolve's. TODO, *This desk*, owes them again.
+
+**Where the scene's depth is kept**, the clip has a second input: a
 history sample whose *eye depth* is further from the pixel's own than
 `TAAU_DEPTH_REJECT`, relative to it, is dropped as having moved across
 a discontinuity. The eye depth is the reciprocal of the buffer's value,
@@ -9430,7 +9466,7 @@ constant stays at 0.02. What the table also says is that on content moving
 this much TAAU's edges are no nearer the supersampled picture than a plain
 stretch of the small scene is: the mode gathers detail in the interior and in
 what holds still, and what moves is resolved at the scene's own resolution
-(*the clamp*, above).
+(*the clip*, above).
 
 **What it looks like, on the demo** (2026-11-22): `demos/motion` at a scene
 pinned to half the window (960x600 over 1920x1200), drifting under F2 with TAAU

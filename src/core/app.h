@@ -986,7 +986,7 @@ static inline bool fnl_draw_state_eq(const FnlDrawState *x,
 
 /* How much of the frame before a temporal accumulation (FNL_AA_TAAU) keeps:
  * high enough to gather eight subpixel samples within a few frames, low enough
- * that the shader's neighbourhood clamp has the last word on anything that
+ * that the shader's neighbourhood clip has the last word on anything that
  * moved. */
 #define TAAU_HISTORY 0.85f
 
