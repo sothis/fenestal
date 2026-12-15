@@ -331,3 +331,8 @@ header's *stability* block lists most of them as what 1.0 is not:
 Android and iOS, which need touch and a text entry with no keyboard, are planned
 in `docs/mobile-plan.md`: Android first, iOS after, both additive.
 
+Touch, pen, gamepads and joysticks are planned in `docs/input-devices-plan.md`,
+the API first, since the phones' touch is its touch. Its first backend item is
+Wayland's: no `wl_touch` is bound, so a touchscreen there reaches no window,
+the bar included, where X11, Win32 and KMS read one contact as the pointer.
+

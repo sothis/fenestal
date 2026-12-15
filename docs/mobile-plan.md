@@ -7,6 +7,13 @@ post-1.0 release, not a spec -- the decisions in section 10 become DESIGN
 *Android* and DESIGN *iOS*, with their measurements, before the platform
 code is written.
 
+Revised 2026-12-15 against `b97844f` (1.2 in preparation; 1.1.0 the last
+tag): line numbers are HEAD's there; the release numbers 1.1 and 1.2 are
+taken by other additions, so the phones are 1.3 and later (D1); M5's
+offset is corrected; the audio streams, which came after this plan, are
+M26; and touch, with the pen and the gamepads beside it, is designed in
+`docs/input-devices-plan.md`, which M3 and M8 now follow.
+
 **The verdict.** Both platforms are reachable, and everything they need of
 the API is an addition a 1.x can make. Neither is a port: each is a new
 backend, a renderer bridge of a few dozen lines, and a platform shim for
@@ -16,44 +23,46 @@ same Metal and `CAMetalLayer` the macOS renderer already presents into.
 The work is the window model, which is desktop-shaped by design, and the
 input that replaces a mouse and a keyboard.
 
-Proposed release shape (decision D1): **1.1 adds Android, 1.2 adds iOS**,
-both additive-only, so the 1.0 promise holds unchanged.
+Proposed release shape (decision D1): **the input API first, then a minor
+that adds Android and one after it that adds iOS** -- 1.3 and later, 1.2
+being in preparation -- all additive-only, so the 1.0 promise holds
+unchanged.
 
 ---
 
 ## 1. What the tree already gives
 
 - **Two dispatch tables, one platform per build.** `FnlBackendVtbl`
-  (`src/core/backend.h:73`) already declares every entry a mobile backend
+  (`src/core/backend.h:74`) already declares every entry a mobile backend
   needs, and several that exist for exactly this shape:
   - `text_input_changed` is "for a window server that has to be asked to
-    compose. A no-op where there is nobody to ask" (`backend.h:416`) --
+    compose. A no-op where there is nobody to ask" (`backend.h:418`) --
     which is the soft keyboard's show/hide;
   - `clipboard_set` / `clipboard_request` with the "always answer with an
-    event" rule (`backend.h:419`) fit a platform clipboard;
+    event" rule (`backend.h:421`) fit a platform clipboard;
   - `invites == false` with `backend_frame_wait_shown` is the Cocoa model
-    (`src/backend/cocoa/cocoa.m:2418`, `:2440`), and a mobile surface is
+    (`src/backend/cocoa/cocoa.m:2746`, `:2769`), and a mobile surface is
     throttled by the present in the same way;
   - `window_on_screen`, `present_window_hold`, `present_pixels` have
-    no-op forms already written (`backend.h:485`).
+    no-op forms already written (`backend.h:500`).
 - **The bridges are one file per real pair** (`DESIGN *One build per
   operating system*`), found by `FnlBackendVtbl::id`; a new pair adds
   files and changes no core.
 - **The loop can be the platform's.** `fnl_pump()` is documented "for a
-  caller that has an event loop of its own" (`fenestal.h:1205`) --
+  caller that has an event loop of its own" (`fenestal.h:1395`) --
   `UIApplicationMain` on iOS, `ALooper` on Android. The render thread's
   entry, exit and lifetime are already split from the pump's.
 - **Vulkan's needs are modest and already partly mobile.** The device
   wants the swapchain and treats everything else as optional
-  (`src/renderer/vulkan/device.c:1201`); the portability subset is enabled
-  wherever offered, for MoltenVK's sake (`device.c:1279`); the loader
+  (`src/renderer/vulkan/device.c:1267`); the portability subset is enabled
+  wherever offered, for MoltenVK's sake (`device.c:1356`); the loader
   names include `libvulkan.so`, which is Android's (`vk_load.c:47`).
 - **Metal is layer-based, not view-based.** `surface_cocoa.m:18` returns
   the `CAMetalLayer` the backend made; the MSL compiles on the device at
-  run time (`src/renderer/metal/device.m:89`), and MSL 2.1 is what the
-  build targets (`CMakeLists.txt:735`) -- iOS 12 and later. No AppKit type
+  run time (`src/renderer/metal/device.m:96`), and MSL 2.1 is what the
+  build targets (`CMakeLists.txt:797`) -- iOS 12 and later. No AppKit type
   appears in the Metal renderer, so it carries to iOS as it stands.
-- **Scale is 120ths** (`fenestal.h:948`), and Android densities land on
+- **Scale is 120ths** (`fenestal.h:1114`), and Android densities land on
   it exactly: `densityDpi * 3 / 4` is a whole number for every bucket
   (420 dpi is 315, 440 is 330, 480 is 360). iOS's 2x and 3x are 240 and
   360.
@@ -74,14 +83,14 @@ both additive-only, so the 1.0 promise holds unchanged.
 Four things, in the order they bind:
 
 1. **The window model.** The bar is promised "never the window manager's
-   frame, and never none" (`fenestal.h:26`), and `deco_client()`
-   (`src/core/app.h:2799`) gates the titlebar's drawing, the controls,
+   frame, and never none" (`fenestal.h:28`), and `deco_client()`
+   (`src/core/app.h:3075`) gates the titlebar's drawing, the controls,
    the hit test, the resize edges, the cursor and the size floor
-   (`src/core/draw.c:224`, `:267`; `src/core/controls.c:961`, `:1078`;
-   `src/core/decor.c:74`, `:243`, `:268`; `src/core/frame.c:1402`). Full
+   (`src/core/draw.c:224`, `:267`; `src/core/controls.c:1184`, `:1312`;
+   `src/core/decor.c:100`, `:265`; `src/core/frame.c:1623`). Full
    screen is the only state that drops the bar. A phone has no titlebar,
    no resize edges, no pointer and no window manager to hand a drag to.
-2. **Touch.** It is outside 1.0 on purpose (`fenestal.h:80`), there is no
+2. **Touch.** It is outside 1.0 on purpose (`fenestal.h:86`), there is no
    `FnlKey`/`FnlEvent` for it, and the only touch today is KMS reading a
    touchscreen as a pointer.
 3. **Text entry.** Android has no C input-method API at all: the soft
@@ -108,10 +117,10 @@ release that changes it.
 ### M1. Backend values
 
 Append `FNL_BACKEND_ANDROID` and `FNL_BACKEND_IOS` to `FnlBackend`
-(`fenestal.h:259`), to `BackendId` (`backend.h:46`) and to its
+(`fenestal.h:278`), to `BackendId` (`backend.h:47`) and to its
 `FNL_STATIC_ASSERT` pair. Add a `__ANDROID__` branch before the Linux
 list and a `TARGET_OS_IPHONE` branch before `__APPLE__` in
-`FNL_BACKENDS(X)` (`backend.h:444`); include `<TargetConditionals.h>`
+`FNL_BACKENDS(X)` (`backend.h:455`); include `<TargetConditionals.h>`
 there, which is C. Each names `backend_always_present()` for `absent()`,
 as KMS's one-backend case has it. `fnl_backend_name()` answers "Android"
 and "iOS"; `FNL_BACKEND` still names it, and naming another is a failure,
@@ -119,7 +128,7 @@ as everywhere. `FNL_RENDERER` is unchanged: Vulkan, or Metal.
 
 ### M2. No decorations, without a public field
 
-Add a vtbl bit, `decorates` (data like `is_output`, `backend.h:171`), and
+Add a vtbl bit, `decorates` (data like `is_output`, `backend.h:162`), and
 have `deco_client()` read it -- which means its signature grows to take
 the `App` (or an `app_deco_client(a, fs)` beside it). With it false:
 
@@ -139,12 +148,14 @@ a barless window (D5).
 
 ### M3. Touch
 
-Append event types: `FNL_EVENT_TOUCH_DOWN`, `_MOVE`, `_UP`, `_CANCEL`
-(after `FNL_EVENT_COLOR`/`_OUTPUT_LIST`, wherever 1.1 appends). One event
+Designed in `docs/input-devices-plan.md` I1 and I2, for the desktop's
+touchscreens as well; what follows is its summary. Append event types:
+`FNL_EVENT_TOUCH_DOWN`, `_MOVE`, `_UP`, `_CANCEL` (after
+`FNL_EVENT_OUTPUT_LIST`, wherever the release appends). One event
 per point per change, in logical points, with the point's id so a
-multi-touch sequence is reconstructible; a payload of 24 bytes fits the
-frozen `FnlEvent` (48; the union has 32 bytes after `type`,
-`input_age` and `time`):
+multi-touch sequence is reconstructible; 24 bytes of fields, 32 with
+their padding, which is exactly the room the frozen `FnlEvent` has (48;
+the union has 32 bytes after `type`, `input_age` and `time`):
 
 ```c
 typedef struct {
@@ -166,25 +177,28 @@ natural one.
 
 Append `FNL_EVENT_SUSPENDED` and `FNL_EVENT_RESUMED` (empty payload, or
 `FnlWindowEvent` if a reason word is wanted). Posted by the diff in
-`events_post_state()` (`src/core/events.c:285`), never at the site that
+`events_post_state()` (`src/core/events.c:292`), never at the site that
 knows, which is the rule for every notification. While suspended the
 frame does not present (`window_on_screen` false), the swapchain is
 dropped, and the device may follow; resumed rebuilds through the same
 recovery path. This is the event an application uses to stop audio or
 animation, and the one a test asserts on. If it proves redundant with the
-user's own `window_on_screen` observation it can be dropped before 1.1
-ships (D11).
+user's own `window_on_screen` observation it can be dropped before the
+release ships (D11). An audio stream has no window and so no queue to
+receive it: what suspends the streams is M26's.
 
 ### M5. A platform handle
 
 Append `const void *platform` to `FnlInitDesc` (behind `size`), whose
 documented meaning is the backend's: Android's `struct android_app *`
-from `android_main`; NULL elsewhere, and ignored elsewhere. Appended at
-offset 112, which is exactly the old size and a pointer-aligned start, so
-it grows the struct and is not the tail-padding trap
-(`docs/api-1.0-plan.md` A10). The second-window descriptor
-(`FnlWindowDesc`) gains nothing: both mobile backends refuse a second
-window (D10).
+from `android_main`; NULL elsewhere, and ignored elsewhere. Appended after
+the last field, which in 1.2 is `output_name`, a pointer: the new one
+starts pointer-aligned at the old size, so it grows the struct and is not
+the tail-padding trap (`docs/api-1.0-plan.md` A10). Its offset is the one
+`tools/abi/` records when it lands; the baseline there still stops at
+1.1's `mcp_socket` until 1.2's fields are added to it. The second-window
+descriptor (`FnlWindowDesc`) gains nothing: both mobile backends refuse a
+second window (D10).
 
 ### M6. Keys
 
@@ -216,7 +230,8 @@ what the program writes, so nothing is owed there:
   abstract form) is the least surprise;
 - a `touch` tool, beside `pointer`, so a round injects contacts through
   the same path the backend's input would take (DESIGN *Driven from
-  inside*).
+  inside*). It lands with the input API, beside a `pad` tool
+  (`docs/input-devices-plan.md` P1), and the desktop rounds use it first.
 
 ### Not an API change
 
@@ -230,11 +245,12 @@ tables: all reused as they stand.
 - Enum values appended only; `FnlEventType`'s `_COUNT` grows.
 - `FnlEvent` does not change size: the union takes the touch payload, and
   the `FNL_STATIC_ASSERT` on 40/48 stays.
-- Descriptor growth behind `size`; never a field in tail padding.
-  `FnlWindowDesc` is the live trap -- `frame_times` at 68 with
-  `sizeof 72` -- which is why M5 puts the pointer in `FnlInitDesc` and
-  M2 avoids a descriptor field altogether.
-- New symbols get their node in `fenestal.map` (`FENESTAL_1_1`,
+- Descriptor growth behind `size`; never a field in tail padding. In 1.2
+  both descriptors end with a pointer, `output_name`, so neither has tail
+  padding to fall into; the trap reopens whenever a release appends a
+  field smaller than a pointer last, which is why M5 appends a pointer
+  and M2 avoids a descriptor field altogether.
+- New symbols get their node in `fenestal.map` (one per minor, after
   `FENESTAL_1_2`), the baseline `tools/abi/fenestal-1.abi` grows,
   `tools/abidump.c` is extended to dump the new enum values, and
   `CHANGELOG.md` gets its line per release.
@@ -341,7 +357,7 @@ a peer process over a socket, and binder is synchronous.
   `CMakeLists.txt` (its own consumer lines, as `demos/README.md`
   prescribes for a demo).
 - The testbed needs an entry that is not `main()`: split
-  `testbed/main.c:1325` into `testbed_main(argc, argv)` and a thin
+  `testbed/main.c:1657` into `testbed_main(argc, argv)` and a thin
   `main()`, and add `testbed/android_main.c` calling `testbed_main` from
   `android_main`. Args come from a small config, or the app's intent
   extras, the way `--gpu=` and friends are given today.
@@ -373,7 +389,7 @@ Cocoa is), plus the `TARGET_OS_IPHONE` branches in `backend.h` and
 
 - the window is a `UIViewController` whose view is a `UIView` subclass
   with `+layerClass` `CAMetalLayer`; the layer is the bridge's object, as
-  `cocoa_state.h:39` holds Cocoa's;
+  `cocoa_state.h:57` holds Cocoa's;
 - `fnl_init()` is called from the app delegate's launch; `fnl_pump()` is
   called from a `CADisplayLink` (or a run-loop observer) for the app's
   life; `fnl_stop()` on termination. `fnl_run()` refuses with one line
@@ -435,6 +451,30 @@ linked) is out of scope (D8).
   UIKit) classified, and the core still naming neither.
 - `tools/headercheck.c`: a caller for any new function (none is proposed
   -- the touch payload rides `FnlEvent`).
+
+### M26. Audio
+
+The audio streams (`src/audio/`, fenestal.h *audio*) came after this plan
+and want a backend on each:
+
+- **Android: AAudio**, `src/audio/aaudio.c`, `libaaudio.so` opened at run
+  time as PipeWire's library is. AAudio is API 26, which is D2's minimum
+  already, so OpenSL ES is not needed. A stream that the system
+  disconnects (a headset pulled, the app backgrounded) reopens on the new
+  default, as the desktop backends follow theirs.
+- **iOS: Core Audio's RemoteIO unit**, beside `coreaudio.c`'s, which
+  enumerates devices through `AudioObject*` -- the HAL that iOS does not
+  have. The session (`AVAudioSession`: category, activation, the
+  interruption a phone call is) is Objective-C, in `src/audio/ios.m`; an
+  interruption stops the unit, and it is started again after.
+- **Suspend.** A stream has no window and no `FnlApp`, so M4's event
+  reaches no stream. Either the library pauses its streams on suspend and
+  resumes them after (`fnl_audio_set_paused()`'s path, from the backend's
+  lifecycle), or the program does on M4's event (D13). Proposed: the
+  library, since an app that keeps playing in the background breaks the
+  platform's rules on both systems, and an app that wants background audio
+  is the exception that would ask for it.
+- `FnlAudioDesc`'s backend names grow by one each, appended.
 
 ### M22. Documentation and the tree's checks
 
@@ -529,15 +569,20 @@ are sizes, not promises.
 - **P6.** M19, M6's iOS table, M20: text, composition, hardware keys,
   clipboard and background/foreground pass a round, and a signed device
   build is documented.
-- **P7.** M22, M23; versions 1.1 and 1.2: CHANGELOG, README, DESIGN and
+- **P7.** M22, M23; the two releases (D1): CHANGELOG, README, DESIGN and
   the ABI baseline agree, and both trees build in CI.
+
+M26 goes with the phase that opens each platform's window: P2 for
+Android's stream, P5 for iOS's.
 
 P1 is the only phase that touches the 1.x contract, and it touches it
 once: after it, the platforms are code behind an existing seam.
 
 ## 10. Decisions to make first
 
-- **D1. One release or two?** Android 1.1, iOS 1.2.
+- **D1. One release or two?** Two: Android in the minor after the input
+  API (`docs/input-devices-plan.md` P1), or in that one; iOS in the next.
+  1.3 at the earliest.
 - **D2. Minimum versions.** Android API 26 (Vulkan), the arm64-v8a and
   x86_64 ABIs; iOS 15.
 - **D3. How the consumer's handle reaches the library.** M5's `platform`
@@ -557,6 +602,9 @@ once: after it, the platforms are code behind an existing seam.
   show `window_on_screen` is enough.
 - **D12. Which machine.** An AVD on this desktop for the emulator and the
   Mac for the simulator; a device each is hardware the lab does not have.
+- **D13. Who suspends the audio.** M26: the library pauses its streams on
+  suspend and resumes them after, or the program does on M4's event.
+  Proposed: the library.
 
 ## 11. Risks
 
@@ -605,8 +653,8 @@ android_keys.h, android_jni.c}`, `src/backend/ios/{ios.m, ios_state.h}`,
 `src/renderer/metal/surface_ios.m`, `platform/android/` (Gradle, Java,
 manifest), `platform/ios/` (bundle, plist, entry), `testbed/android_main.c`,
 `testbed/ios_main.m`, `tools/android_ndk.c`, `tools/ios_sdk.c`,
-`tools/drive/android_driver.c`, `tools/drive/ios_driver.c`, and this
-file.
+`tools/drive/android_driver.c`, `tools/drive/ios_driver.c`,
+`src/audio/{aaudio.c, ios.m}` (M26), and this file.
 
 Changed: `include/fenestal/fenestal.h` (M1, M3, M4, M5, M7 and the prose),
 `src/core/{backend.h, app.h, app.c, decor.c, draw.c, controls.c, echo.c,
