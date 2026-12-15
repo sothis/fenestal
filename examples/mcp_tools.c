@@ -8,13 +8,16 @@
  * library's -- `paint`, which takes a colour, and `swatch`, which answers
  * with the colour as words and as a picture of its own making. The
  * handlers run on the port's thread, so the colour they share with the
- * frame is one atomic word. `--mcp=<path>` names the socket, `--mcp=0`
- * opens none; the default is the library's own path, which is printed.
+ * frame is one atomic word. `--mcp=<path>` names the socket,
+ * `--mcp=tcp:<port>` a loopback port instead, `--mcp=0` opens none; the
+ * default is the library's own path, which is printed.
  *
  *   socat - UNIX-CONNECT:<the printed path>
+ *   socat - TCP:127.0.0.1:<port>
  *
  * Shows: fnl_mcp_add_tool fnl_mcp_socket fnl_mcp_reply_text
- *        fnl_mcp_reply_image
+ *        fnl_mcp_reply_image fnl_mcp_arg_number fnl_mcp_arg_bool
+ *        fnl_mcp_arg_string
  */
 
 #include <fenestal/fenestal.h>
@@ -36,25 +39,18 @@ static const char PAINT_SCHEMA[] =
 	"\"b\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":255}},"
 	"\"required\":[\"r\",\"g\",\"b\"]}";
 
-/* A member of the arguments that is a whole number from 0 to 255. Enough
- * of JSON for the object the schema describes; a program with more to
- * read takes a parser of its own. */
+static const char SWATCH_SCHEMA[] =
+	"{\"type\":\"object\",\"properties\":{"
+	"\"framed\":{\"type\":\"boolean\"},"
+	"\"label\":{\"type\":\"string\",\"maxLength\":40}}}";
+
+/* A member of the arguments that is a whole number from 0 to 255: the
+ * library reads the JSON, and the range is the program's to check. */
 static bool channel(const char *args, const char *name, unsigned *out)
 {
-	char key[8];
-	snprintf(key, sizeof key, "\"%s\"", name);
-	const char *p = strstr(args, key);
-	if (!p)
-		return false;
-	p += strlen(key);
-	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
-		p++;
-	if (*p++ != ':')
-		return false;
-	char *end;
-	const long v = strtol(p, &end, 10);
-	if (end == p || v < 0 || v > 255 || *end == '.' || *end == 'e' ||
-		*end == 'E')
+	double v;
+	if (!fnl_mcp_arg_number(args, name, &v) || v < 0.0 || v > 255.0 ||
+		v != (double)(unsigned)v)
 		return false;
 	*out = (unsigned)v;
 	return true;
@@ -85,22 +81,29 @@ static bool tool_swatch(void *user, FnlApp *app, const char *args,
 {
 	(void)user;
 	(void)app;
-	(void)args;
+	/* Both optional: each reader leaves its default where the argument is
+	 * absent, and so where it is of another type. */
+	bool framed = true;
+	char label[41] = "";
+	(void)fnl_mcp_arg_bool(args, "framed", &framed);
+	(void)fnl_mcp_arg_string(args, "label", label, sizeof label);
 	enum { W = 48, H = 24 };
 	static unsigned char px[H][W][4];
 	const unsigned rgb = atomic_load(&paint_rgb);
-	/* The colour, framed in black, which the window's own capture would
-	 * show among everything else the library draws. */
+	/* The colour, framed in black unless asked not to be, which the
+	 * window's own capture would show among everything else the library
+	 * draws. */
 	for (int y = 0; y < H; y++)
 		for (int x = 0; x < W; x++) {
-			const bool edge = x < 2 || y < 2 || x >= W - 2 || y >= H - 2;
+			const bool edge =
+				framed && (x < 2 || y < 2 || x >= W - 2 || y >= H - 2);
 			px[y][x][0] = edge ? 0 : (unsigned char)(rgb >> 16);
 			px[y][x][1] = edge ? 0 : (unsigned char)(rgb >> 8);
 			px[y][x][2] = edge ? 0 : (unsigned char)rgb;
 			px[y][x][3] = 255;
 		}
-	char t[32];
-	snprintf(t, sizeof t, "#%06x", rgb);
+	char t[64];
+	snprintf(t, sizeof t, "%s%s#%06x", label, label[0] ? ": " : "", rgb);
 	fnl_mcp_reply_text(reply, t);
 	if (!fnl_mcp_reply_image(reply, px, W, H, sizeof px[0])) {
 		fnl_mcp_reply_text(reply, "no memory for the picture");
@@ -132,7 +135,8 @@ int main(int argc, char **argv)
 		if (!strncmp(argv[i], "--mcp=", 6)) {
 			port = argv[i] + 6;
 		} else {
-			fprintf(stderr, "usage: %s [--mcp=<path>|0|1]\n", argv[0]);
+			fprintf(stderr, "usage: %s [--mcp=<path>|tcp:<port>|0|1]\n",
+					argv[0]);
 			return 2;
 		}
 	}
@@ -164,8 +168,9 @@ int main(int argc, char **argv)
 							  PAINT_SCHEMA, tool_paint, NULL) ||
 			!fnl_mcp_add_tool(app, "swatch",
 							  "The colour the window is filled with, as "
-							  "#rrggbb and as a small picture.",
-							  NULL, tool_swatch, NULL))
+							  "#rrggbb and as a small picture, `framed` in "
+							  "black unless false, after `label`.",
+							  SWATCH_SCHEMA, tool_swatch, NULL))
 			fprintf(stderr, "the tools could not be added\n");
 		printf("mcp: %s\n", sock);
 		fflush(stdout);

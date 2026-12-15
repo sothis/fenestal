@@ -102,6 +102,75 @@ so a program that calls one is refused by a 1.1 loader.
   with the Doppler shift where the listener asks for it. No call on the
   program's side waits for the audio thread, nor that thread for one
   (`examples/voices.c`; DESIGN *Audio voices*).
+- **Audio: voices started together, placed as heard, and a close that
+  does not click.** `fnl_audio_play_at()` starts a sound on a stream frame
+  of `fnl_audio_frames()`'s clock, to the frame, whatever period the call
+  lands in, so two layers of one piece start in step; a frame already past
+  joins the sound where it would be. `fnl_audio_voice_position()` is where
+  a voice is in its sound as the ear has it now -- the last period run on
+  by the time since, less the device's latency -- for a picture that keeps
+  time with the sound. `FnlAudioDesc::reserved` keeps the first voices out
+  of `FNL_AUDIO_VOICE_ANY`'s reach, for the program to name. And
+  `fnl_audio_close()` fades the stream out over its next period before it
+  stops, where it cut it off mid-sample.
+- **A scene that will not build moves the window on.**
+  `fnl_scene_failed()`, from `on_gpu_created` or `on_record`, ends the
+  device pair and moves the window to the next renderer the program has a
+  scene for, as `fnl_init()` steps past a device that will not open; where
+  none is left, the window closes and `fnl_run()` returns
+  `FNL_ERR_NO_DEVICE` saying why.
+- **The scene sized to a GPU time: `fnl_set_scene_budget_ms()`.** The
+  library shrinks the scene where frames cost more than the budget and
+  grows it back where they cost well under it, reluctantly, since a new
+  size restarts TAAU's history; `fnl_set_scene_size_px()` turns it off.
+- **What to build pipelines for, and whether to encode.**
+  `fnl_scene_targets()` is the mask of targets the window may ask the
+  scene for on its GPU, so `on_gpu_created` builds those and no frame
+  compiles one. `FnlFrame::encode_srgb` says the target stores what is
+  written with no sRGB encode after it -- Vulkan on a surface that offers
+  no `_SRGB` format -- in place of reading it off the layout's format.
+- **TAAU's motion from the camera: `fnl_set_scene_motion_vp()`.** The
+  previous and the current view-projection matrices in place of a vector
+  worked out by hand: where the previous picture's far middle is now, any
+  depth range, y up or down.
+- **The scene's clock held: `fnl_set_scene_time_frozen()` and
+  `FNL_FREEZE_TIME`.** `FnlFrame::scene_time` stands at the seconds given,
+  so a capture or a check is one picture every run; the event clock runs on.
+- **Closing asked, not done: `confirm_close`.** In `FnlInitDesc` and
+  `FnlWindowDesc`, the window's close button, the close key and the window
+  manager's request post `FNL_EVENT_CLOSE` and leave the window open; the
+  program answers with `fnl_quit()`, or not. The end of the session still
+  closes it.
+- **A game's keys: `no_diagnostic_keys`.** Unbinds the metrics panel's and
+  the scene clock's keys (F5, F2) at the start, for a program whose own
+  keys those are.
+- **Opened on an output: `output_name`.** The window is asked onto the
+  output of that name (`fnl_output_name_at()`'s) as soon as the window
+  server lists it, as `fnl_request_output()` asks -- under Wayland, a
+  fullscreen window alone -- in place of a request the program times a few
+  frames in; a name no output has within ten seconds is given up.
+- **`fnl_overlay_rect()` with alpha below 1 is said once in a Debug
+  tree.** It writes the alpha, which is a hole in the window; the wash is
+  `fnl_overlay_rect_blend()`.
+- **The MCP port: on a loopback port, and with readers for a tool's
+  arguments.** `FNL_MCP=tcp:<port>` (or `mcp_socket`) listens on
+  127.0.0.1, 0 for any free port, for a client that cannot reach a socket
+  file; the log says it is every local user's to connect to, and
+  `fenestal-mcp tcp:<port>` bridges it. `fnl_mcp_arg_number()`,
+  `fnl_mcp_arg_bool()` and `fnl_mcp_arg_string()` read a handler's `args`
+  with the library's JSON reader, so a tool needs no parser of its own.
+  The port's `window` tool takes `scene_time`, the scene's clock held for a
+  capture, and `state` says whether it is held (`scene_time_held`).
+- **Building against Fenestal.** `fnl_add_shaders()`, defined for a
+  program that adds this tree (`cmake/fenestal_shaders.cmake`), compiles
+  its GLSL for each renderer it has a scene for, by the library's tools
+  and on its conventions -- SPIR-V, DXIL from spirv-cross's HLSL, MSL --
+  into headers named as the demos' are, which now use it.
+  `fenestal::headers` is the API's headers and nothing linked. A cross
+  build for Windows names the toolchain file alone where this checkout has
+  baked and fetched: the font, `dxc` and llvm-mingw's binutils `ld` and
+  `objcopy` are found as `build.sh` finds them, and the toolchain looks
+  for a UCRT compiler in `/opt` and `~/.local/opt` as well as on `PATH`.
 - **Audio: quad, 5.1 and 7.1 streams.** `FnlAudioDesc::channels` takes 4, 6
   and 8, interleaved in WAVEFORMATEXTENSIBLE's order; each service maps
   them onto the device's speakers, and folds them down on a stereo one.

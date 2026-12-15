@@ -155,8 +155,11 @@ typedef struct {
 	VkSampleCountFlagBits samples;
 	/* The colour attachment's format: an _SRGB one where the hardware
 	 * encodes linear light as it is written, and R16G16B16A16_SFLOAT where
-	 * HDR's target holds it as written. Either way a shader writes linear
-	 * values with no encoding of its own; see FnlOutputColor. A copy is
+	 * HDR's target holds it as written; either way a shader writes linear
+	 * values with no encoding of its own (see FnlOutputColor). Where the
+	 * surface offers no _SRGB format it is a UNORM one, which stores what
+	 * is written, and the shader encodes: FnlFrame::encode_srgb says so,
+	 * for every target alike, and is the test to make. A copy is
 	 * not encoded: under FNL_TARGET_TRANSFER, whose format is always an
 	 * 8-bit one, the bytes copied are the ones stored -- encoded already
 	 * for an _SRGB format. */

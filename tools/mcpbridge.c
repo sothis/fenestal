@@ -8,7 +8,7 @@
  * machine with no socat, which is Windows. It is socat - UNIX-CONNECT:<path>
  * and nothing more, except for the path:
  *
- *   fenestal-mcp [<path>]
+ *   fenestal-mcp [<path> | tcp:<port>]
  *   fenestal-mcp --dir
  *
  * `--dir` prints the directory the port puts its sockets in, which the
@@ -17,8 +17,9 @@
  * directory the port makes them in -- a runtime directory of the user's,
  * or a private fenestal-<uid> below a shared one (%TEMP% on Windows) --
  * that something answers on, which is the one program running with
- * FNL_MCP=1 there. A line is a message in both directions, so bytes are
- * passed as they come.
+ * FNL_MCP=1 there. `tcp:<port>` is 127.0.0.1's port, as FNL_MCP=tcp:<port>
+ * opens it. A line is a message in both directions, so bytes are passed as
+ * they come.
  */
 
 #if defined(_WIN32)
@@ -34,6 +35,8 @@ typedef SOCKET Sock;
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/un.h>
 #include <unistd.h>
 typedef int Sock;
@@ -47,8 +50,51 @@ typedef int Sock;
 
 #include "../src/core/mcp_path.h"
 
+static void sock_drop(Sock s)
+{
+#if defined(_WIN32)
+	closesocket(s);
+#else
+	close(s);
+#endif
+}
+
+/* `tcp:` and a port in decimal, as the port reads it. */
+static Sock dial_tcp(const char *w)
+{
+	long port = 0;
+	for (const char *p = w; *p; p++) {
+		if (*p < '0' || *p > '9')
+			return SOCK_NONE;
+		port = port * 10 + (*p - '0');
+		if (port > 65535)
+			return SOCK_NONE;
+	}
+	if (!*w || port == 0)
+		return SOCK_NONE;
+	struct sockaddr_in in;
+	memset(&in, 0, sizeof in);
+	in.sin_family      = AF_INET;
+	in.sin_port        = htons((unsigned short)port);
+	in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	const Sock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (s == SOCK_NONE)
+		return SOCK_NONE;
+	if (connect(s, (const struct sockaddr *)&in, sizeof in) != 0) {
+		sock_drop(s);
+		return SOCK_NONE;
+	}
+	/* A line at a time, each waited on: not held for an acknowledgement. */
+	int one = 1;
+	(void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one,
+					 sizeof one);
+	return s;
+}
+
 static Sock dial(const char *path)
 {
+	if (!strncmp(path, "tcp:", 4))
+		return dial_tcp(path + 4);
 	struct sockaddr_un a;
 	memset(&a, 0, sizeof a);
 	a.sun_family = AF_UNIX;
@@ -59,11 +105,7 @@ static Sock dial(const char *path)
 	if (s == SOCK_NONE)
 		return SOCK_NONE;
 	if (connect(s, (const struct sockaddr *)&a, sizeof a) != 0) {
-#if defined(_WIN32)
-		closesocket(s);
-#else
-		close(s);
-#endif
+		sock_drop(s);
 		return SOCK_NONE;
 	}
 	return s;
@@ -259,7 +301,8 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc > 2 || (argc == 2 && argv[1][0] == '-')) {
-		fprintf(stderr, "usage: fenestal-mcp [--dir | <socket path>]\n");
+		fprintf(stderr, "usage: fenestal-mcp "
+						"[--dir | <socket path> | tcp:<port>]\n");
 		return 2;
 	}
 #if defined(_WIN32)

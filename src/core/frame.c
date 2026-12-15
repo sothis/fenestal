@@ -1001,6 +1001,143 @@ static int gpu_req_find(const App *a) FNL_REQUIRES(a->lock)
 	return -1;
 }
 
+/* fnl_set_scene_budget_ms(): the scene's size, each way a fraction of the
+ * presentable area's, held where the GPU's time a frame
+ * (fnl_frame_gpu_ms()) comes under the budget. A new size restarts what
+ * TAAU has gathered and shows as a moment's blur, so the size moves
+ * reluctantly: down at once only where a frame is near missing the
+ * display (BUDGET_LATE), down after two readings over the band, and up
+ * only after six under it -- two seconds of the figure's third-of-a-second
+ * readings, which a burst of cost comes and goes inside. Near the whole
+ * area it is the whole area: a stretch that small blurs and saves little. */
+#define BUDGET_OVER 1.15      /* over the budget by this, a reading counts */
+#define BUDGET_UNDER 0.75     /* under it by this, one counts the other way */
+#define BUDGET_LATE 1.45      /* this far over, the size goes down at once */
+#define BUDGET_MIN 0.17f      /* the least fraction each way */
+#define BUDGET_SNAP 0.92f     /* above this, the whole area */
+#define BUDGET_CLIMB 1.25f    /* the most a step up grows the fraction */
+#define BUDGET_DROP 0.75f     /* the most a step down shrinks it */
+#define BUDGET_SETTLE_S 0.75  /* after a change, the readings it waits out */
+static void scene_budget_step(App *a, double now)
+{
+	const uint32_t budget_us = fnl_atomic_load_u32(&a->budget_us);
+	if (budget_us == 0) {
+		a->bud_on = false;
+		return;
+	}
+	fnl_mutex_lock(&a->lock);
+	const int w = a->pub_area_w_px, h = a->pub_area_h_px;
+	fnl_mutex_unlock(&a->lock);
+	if (w <= 0 || h <= 0)
+		return;
+	const double budget = (double)budget_us * 1e-3;
+	if (!a->bud_on) {
+		a->bud_scale = 1.0f;
+		a->bud_over = a->bud_under = 0;
+		a->bud_last_us = COST_UNKNOWN;
+	} else if (w == a->bud_w && h == a->bud_h) {
+		const uint32_t us = fnl_atomic_load_u32(&a->cost_gpu_us);
+		if (us == COST_UNKNOWN || us == a->bud_last_us ||
+			now < a->bud_settle_at)
+			return;
+		a->bud_last_us = us;
+		const double ms = (double)us * 1e-3;
+		a->bud_over  = ms > budget * BUDGET_OVER ? a->bud_over + 1 : 0;
+		a->bud_under = ms < budget * BUDGET_UNDER ? a->bud_under + 1 : 0;
+		const float f = (float)sqrt(budget / (ms > 1e-3 ? ms : 1e-3));
+		if (ms > budget * BUDGET_LATE || a->bud_over >= 2) {
+			const float s = a->bud_scale * (f > BUDGET_DROP ? f : BUDGET_DROP);
+			/* Never down to above the snap, which would snap it up. */
+			a->bud_scale = s < BUDGET_SNAP ? s : BUDGET_SNAP;
+		} else if (a->bud_under >= 6 && a->bud_scale < 1.0f) {
+			a->bud_scale *= f < BUDGET_CLIMB ? f : BUDGET_CLIMB;
+		} else {
+			return;
+		}
+		a->bud_over = a->bud_under = 0;
+	}
+	if (a->bud_scale < BUDGET_MIN)
+		a->bud_scale = BUDGET_MIN;
+	if (a->bud_scale > BUDGET_SNAP)
+		a->bud_scale = 1.0f;
+	a->bud_on        = true;
+	a->bud_w         = w;
+	a->bud_h         = h;
+	a->bud_settle_at = now + BUDGET_SETTLE_S;
+	/* Even sizes, so the jitter's half pixel stays where it was; the whole
+	 * area is the native scene, odd or not. */
+	int sw = 0, sh = 0;
+	if (a->bud_scale < 1.0f) {
+		sw = ((int)((float)w * a->bud_scale) + 1) & ~1;
+		sh = ((int)((float)h * a->bud_scale) + 1) & ~1;
+	}
+	/* Asked again under the lock: fnl_set_scene_size_px() turns the budget
+	 * off before it takes the lock to write its own size, so a step that
+	 * began before that call cannot land after it. */
+	fnl_mutex_lock(&a->lock);
+	if (fnl_atomic_load_u32(&a->budget_us) != 0) {
+		a->want_scene_w = sw;
+		a->want_scene_h = sh;
+	}
+	fnl_mutex_unlock(&a->lock);
+}
+
+/* fnl_scene_failed(): the caller's scene would not build on this renderer.
+ * The next one it has a scene for is moved to as a GPU of another renderer
+ * is (gpu_switch_owed() below): the device pair ended by device_recover(),
+ * the swap made there, its first GPU the automatic pick. Where none is
+ * left the window closes, and fnl_pump() says why (App::scene_dead). A
+ * renderer that will not build sends renderer_swap() back to the one that
+ * failed, whose scene fails again, and the next untried one is taken. */
+static void scene_failed_owed(App *a)
+{
+	if (!a->scene_failed)
+		return;
+	/* Kept for a later turn on gpu_switch_owed()'s terms: not over a loss
+	 * or a move being drawn across, nor while a window opens on the device
+	 * this one would leave. */
+	if (RENDERER(a)->lost(a) || a->mover_started || a->gpu_cross_landing ||
+		fnl_atomic_load_u32(&a->host->opening) > 0)
+		return;
+	a->scene_failed = false;
+	/* A second window draws on the same device, and the move would take
+	 * its scene too (DESIGN *A second window*): this one has nowhere to go. */
+	const bool alone = fnl_atomic_load_u32(&a->host->window_count) <= 1;
+	const FnlRendererVtbl *next = alone ? renderer_scene_next(a) : NULL;
+	if (!next) {
+		fnl_log(FNL_LOG_ERROR,
+				"the scene would not build on %s, and %s",
+				a->renderer ? a->renderer->name : "the renderer",
+				alone ? "the program has a scene for no other renderer "
+						"here to try"
+					  : "a second window shares the device");
+		a->scene_gone = true;
+		fnl_atomic_store_bool(&a->scene_dead, true);
+		fnl_atomic_store_bool(&a->should_close, true);
+		app_wakeup(a);
+		return;
+	}
+	/* Stored before the openers are counted again, as the GPU move's is,
+	 * so the two sees are sequenced; a window that began opening since
+	 * defers it a turn. */
+	fnl_atomic_store_u32(&a->host->renderer_moving, 1);
+	if (fnl_atomic_load_u32(&a->host->opening) > 0) {
+		fnl_atomic_store_u32(&a->host->renderer_moving, 0);
+		a->scene_tried &= ~FNL_RENDERER_BIT(next->api);
+		a->scene_failed = true;
+		return;
+	}
+	fnl_log(FNL_LOG_INFO, "the scene moves to %s", next->name);
+	a->gpu_back_index = a->gpu_index;
+	memcpy(a->gpu_back_want, a->gpu_want, sizeof a->gpu_back_want);
+	a->gpu_index       = 0;
+	a->gpu_want[0]     = '\0';
+	a->renderer_next   = next;
+	a->gpu_switching   = true;
+	a->gpu_switch_back = false;
+	a->surface_lost    = true;
+}
+
 /* A GPU asked for through fnl_request_gpu(): the rebuild a loss would make,
  * raised on purpose, with the GPU's place in the list as the choice it is
  * made by -- gpu_index, which every renderer's pick counts the same way,
@@ -1888,6 +2025,12 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		if (a->scene_motion_t0 == 0.0)
 			a->scene_motion_t0 = a->latch_time;
 		scene_time = (float)(a->latch_time - a->scene_motion_t0);
+		const uint64_t held = fnl_atomic_load_u64(&a->scene_frozen);
+		if (held != SCENE_TIME_RUNS) {
+			double s;
+			memcpy(&s, &held, sizeof s);
+			scene_time = (float)s;
+		}
 		if (l->aa == FNL_AA_TAAU) {
 			const int j = (int)(a->jitter_n % (uint32_t)TAAU_JITTER_STEPS);
 			jitter_x    = TAAU_JITTER[j][0];
@@ -2279,7 +2422,14 @@ void *render_loop(void *arg)
 		app_gpu_driver_poll(a);
 		app_gpu_hotplug_poll(a);
 		app_rank_tick(a);
+		scene_failed_owed(a);
 		gpu_switch_owed(a);
+		/* No scene to draw, and the window's stop on its way from the pump:
+		 * nothing to record until then, the turn's top seeing the quit. */
+		if (a->scene_gone) {
+			fnl_sleep_seconds(0.02);
+			continue;
+		}
 		/* A swap that failed both ways left the window owed a renderer and
 		 * set a->renderer to NULL (renderer_swap()): nothing below may
 		 * dereference it. The turn's top routes an owed window through
@@ -2586,6 +2736,7 @@ void *render_loop(void *arg)
 		 * draw state, which latches them. */
 		app_cost_poll(a);
 		app_cost_publish(a, a->latch_time, window);
+		scene_budget_step(a, a->latch_time);
 		events_latency_publish(a, a->latch_time, window);
 		/* The metrics panel's process figures here only at rest, where no
 		 * hold was run and a sample delays nothing that is paced. A

@@ -311,3 +311,45 @@ bool json_bool(const char *v, bool *out)
 	}
 	return false;
 }
+
+/* The port's handlers' readers of their own arguments, on this one: an
+ * argument is a key of the object's top level, and what the program gets
+ * is decoded or nothing -- never a value half read. */
+bool fnl_mcp_arg_number(const char *args, const char *key, double *out)
+{
+	double v;
+	if (!args || !key || !out || !json_num(json_get(args, key), &v) ||
+		!isfinite(v))
+		return false;
+	*out = v;
+	return true;
+}
+
+bool fnl_mcp_arg_bool(const char *args, const char *key, bool *out)
+{
+	bool v;
+	if (!args || !key || !out || !json_bool(json_get(args, key), &v))
+		return false;
+	*out = v;
+	return true;
+}
+
+/* Decoded into the caller's buffer only once it is known to fit, so a
+ * refusal leaves what was there. */
+bool fnl_mcp_arg_string(const char *args, const char *key, char *out,
+						size_t cap)
+{
+	if (!args || !key || !out || cap == 0)
+		return false;
+	const char *v = json_get(args, key);
+	if (!v || *v != '"')
+		return false;
+	char *tmp = malloc(cap);
+	if (!tmp)
+		return false;
+	const bool ok = json_str(v, tmp, cap);
+	if (ok)
+		memcpy(out, tmp, strlen(tmp) + 1);
+	free(tmp);
+	return ok;
+}

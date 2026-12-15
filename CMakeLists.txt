@@ -280,6 +280,27 @@ set(FNL_GENERATED_DIR "" CACHE PATH
     "A host build's generated directory, for a cross build")
 set(FNL_FONT_DIR "" CACHE PATH
     "Another tree's generated directory, to take the baked font from")
+# A consumer that adds this tree for a cross build need name none where this
+# checkout has baked: the shared bake (`./build.sh bake`), else the baseline
+# tree's, each taken only whole. The cache keeps the one taken, as if named.
+if(CMAKE_CROSSCOMPILING AND NOT FNL_GENERATED_DIR)
+    set(_b ${CMAKE_CURRENT_SOURCE_DIR}/build)
+    foreach(_g ${_b}/bake/generated
+            ${_b}/linux/linux-x86_64-v2/release/generated)
+        set(_whole TRUE)
+        foreach(_f font_data.h font_metrics.h font_atlas.bin font_cells.bin)
+            if(NOT EXISTS ${_g}/${_f})
+                set(_whole FALSE)
+            endif()
+        endforeach()
+        if(_whole)
+            set(FNL_GENERATED_DIR ${_g} CACHE PATH
+                "A host build's generated directory, for a cross build" FORCE)
+            message(STATUS "the font: baked in ${_g}")
+            break()
+        endif()
+    endforeach()
+endif()
 if(CMAKE_CROSSCOMPILING AND NOT FNL_GENERATED_DIR)
     message(FATAL_ERROR
         "Cross-compiling needs -DFNL_GENERATED_DIR=<host build>/generated, "
@@ -786,6 +807,25 @@ set(FNL_MSL_FLAGS --msl --msl-version 20100 --flip-vert-y
 # never linked. DESIGN *One shader source*.
 if(d3d12 IN_LIST FNL_RENDERERS)
     set(FNL_DXC "" CACHE FILEPATH "Microsoft's dxc: dxc --path")
+    # Unnamed, the one tools/dxc.c fetched on this host, found where it puts
+    # it by the version it pins -- read from it, so there is one pin -- as a
+    # consumer adding this tree would otherwise have to ask it.
+    if(NOT FNL_DXC AND NOT CMAKE_HOST_WIN32)
+        file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/tools/dxc.c _dxc_v
+             REGEX "^#define VERSION \"")
+        string(REGEX REPLACE "^#define VERSION \"([^\"]+)\".*" "\\1"
+               _dxc_v "${_dxc_v}")
+        if(NOT "$ENV{XDG_STATE_HOME}" STREQUAL "")
+            set(_st "$ENV{XDG_STATE_HOME}/fenestal")
+        else()
+            set(_st "$ENV{HOME}/.local/state/fenestal")
+        endif()
+        if(_dxc_v AND EXISTS "${_st}/dxc/${_dxc_v}/x/bin/dxc")
+            set(FNL_DXC "${_st}/dxc/${_dxc_v}/x/bin/dxc" CACHE FILEPATH
+                "Microsoft's dxc: dxc --path" FORCE)
+            message(STATUS "dxc: ${FNL_DXC}, tools/dxc.c's")
+        endif()
+    endif()
     if(NOT FNL_DXC OR NOT EXISTS ${FNL_DXC})
         message(FATAL_ERROR "the Direct3D 12 renderer draws with DXIL that "
                             "dxc compiles, and FNL_DXC names no dxc: "
@@ -799,6 +839,16 @@ endif()
 # set here is not seen by the directory that added this one.
 set(FNL_EMBED_TEXT ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_text.cmake
     CACHE INTERNAL "Embeds a text file as a C string: cmake -P")
+# fnl_add_shaders(), a consumer's shaders made as the library's are. It is
+# called from the directory that added this one and so reads the cache
+# alone: the three that are this directory's variables are copied there.
+set(FNL_SHADER_GLSLANG "${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE}"
+    CACHE INTERNAL "glslangValidator, for fnl_add_shaders()")
+set(FNL_SHADER_SPIRV_VAL "${FNL_SPIRV_VAL}"
+    CACHE INTERNAL "glslang's validation flag where it has one")
+set(FNL_SHADER_HLSL_MODEL "${FNL_HLSL_MODEL}"
+    CACHE INTERNAL "the shader model the HLSL translation targets")
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/fenestal_shaders.cmake)
 
 # embed_shader(<name> <var> [<out> <define>])
 # shaders/<name> as `const uint32_t <var>[]` in generated/<name>.h. The two
@@ -2148,17 +2198,53 @@ elseif(MINGW AND CMAKE_C_COMPILER_ID MATCHES "Clang")
     # llvm-objcopy takes no --keep-global-symbols on COFF: the archive's
     # one object is binutils' ld and objcopy's. Neither knows the CRT, so
     # the msvcrt-flavoured ones a Linux host has will do.
-    if(NOT FNL_MINGW_LD)
+    #
+    # Unnamed, each is found as build.sh finds it -- by binutils' name for
+    # the target, refused where it answers as LLVM's -- so that a consumer
+    # adding this tree names neither. CMAKE_OBJCOPY is llvm-mingw's own
+    # unless one was named, and is replaced the same way.
+    function(fnl_binutils_pe out tool)
+        # The usual path last: llvm-mingw's bin on PATH has an lld by
+        # binutils' name, which find_program() would stop at.
+        foreach(_cand ${${out}} x86_64-w64-mingw32-${tool}
+                /usr/bin/x86_64-w64-mingw32-${tool})
+            if(IS_ABSOLUTE "${_cand}")
+                set(_p "${_cand}")
+            else()
+                unset(_fnl_pe_found CACHE)
+                find_program(_fnl_pe_found ${_cand})
+                set(_p "${_fnl_pe_found}")
+                unset(_fnl_pe_found CACHE)
+            endif()
+            if(NOT _p OR NOT EXISTS "${_p}")
+                continue()
+            endif()
+            execute_process(COMMAND ${_p} --version OUTPUT_VARIABLE _v
+                            ERROR_QUIET)
+            string(TOUPPER "${_v}" _v)
+            if(NOT _v MATCHES "LLD|LLVM")
+                set(${out} "${_p}" PARENT_SCOPE)
+                return()
+            endif()
+        endforeach()
+        set(${out} "" PARENT_SCOPE)
+    endfunction()
+    fnl_binutils_pe(FNL_MINGW_LD ld)
+    set(_fnl_objcopy ${CMAKE_OBJCOPY})
+    fnl_binutils_pe(_fnl_objcopy objcopy)
+    if(NOT FNL_MINGW_LD OR NOT _fnl_objcopy)
         message(FATAL_ERROR
             "clang's MinGW link is lld's, which has no relocatable link: "
-            "the archive's one object needs binutils' PE ld and objcopy "
-            "(-DFNL_MINGW_LD=... -DCMAKE_OBJCOPY=...; build.sh finds them)")
+            "the archive's one object needs binutils' PE ld and objcopy, "
+            "x86_64-w64-mingw32-ld and -objcopy on PATH, or "
+            "-DFNL_MINGW_LD=... -DCMAKE_OBJCOPY=...")
     endif()
+    message(STATUS "binutils: ${FNL_MINGW_LD}, ${_fnl_objcopy}")
     add_custom_command(
         OUTPUT ${FNL_PARTIAL}
         COMMAND ${FNL_MINGW_LD} -r $<TARGET_OBJECTS:fenestal_objects>
                 -o ${FNL_PARTIAL}.r
-        COMMAND ${CMAKE_OBJCOPY} --wildcard -R .llvm.lto
+        COMMAND ${_fnl_objcopy} --wildcard -R .llvm.lto
                 --keep-global-symbols=${FNL_GEN_DIR}/fenestal.syms
                 ${FNL_PARTIAL}.r ${FNL_PARTIAL}
         COMMAND ${CMAKE_COMMAND} -E remove ${FNL_PARTIAL}.r
@@ -2334,6 +2420,16 @@ endif()
 add_library(fenestal ALIAS fenestal_shared)
 add_library(fenestal::fenestal ALIAS fenestal_shared)
 add_library(fenestal::static ALIAS fenestal_static)
+# The headers alone, for a program that reads the API's types and constants
+# and calls nothing -- a tool the build runs, say, which then links no
+# window system: the include directories fenestal_usage hands on (Vulkan's
+# for fnl_vulkan.h, the SDK's under clang-cl), and none of its libraries.
+add_library(fenestal_headers INTERFACE)
+target_include_directories(fenestal_headers INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_include_directories(fenestal_headers SYSTEM INTERFACE
+    $<TARGET_PROPERTY:fenestal_usage,INTERFACE_SYSTEM_INCLUDE_DIRECTORIES>)
+add_library(fenestal::headers ALIAS fenestal_headers)
 
 # ---- A pkg-config file for a build that is not CMake's ---------------------
 # The supported way in is add_subdirectory() above, and nothing is installed.

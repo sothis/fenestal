@@ -104,29 +104,11 @@ static struct {
 	VkDescriptorPool      pool;
 	VkDescriptorSet       set;
 	VkPipeline            pipeline[FNL_TARGET_COUNT];
-	bool                  srgb[FNL_TARGET_COUNT];
 	VkImage               tex;
 	VkDeviceMemory        tex_mem;
 	VkImageView           tex_view;
 	VkSampler             sampler;
 } g_dev;
-
-/* Whether the target holds linear light: the three _SRGB formats the library
- * picks a surface from, whose writes the hardware encodes, and the float one
- * HDR's target is, which holds it as written. Either way the shader writes
- * linear values and encodes nothing itself. */
-static bool format_is_linear(VkFormat f)
-{
-	switch (f) {
-	case VK_FORMAT_B8G8R8A8_SRGB:
-	case VK_FORMAT_R8G8B8A8_SRGB:
-	case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
-	case VK_FORMAT_R16G16B16A16_SFLOAT:
-		return true;
-	default:
-		return false;
-	}
-}
 
 static uint32_t memory_type(const FnlVulkanGpu *gpu, uint32_t bits,
 							VkMemoryPropertyFlags want)
@@ -531,20 +513,20 @@ void scene_vulkan_on_gpu_created(void *ud, FnlApp *app)
 {
 	FnlVulkanGpu gpu;
 	if (!fnl_vulkan_gpu(app, &gpu)) {
-		fprintf(stderr, "the running renderer is not Vulkan\n");
+		fnl_scene_failed(app, "the running renderer is not Vulkan");
 		return;
 	}
 	/* Before g_dev.device: on_gpu_lost destroys nothing without it, so a
 	 * loader that answered only some of the entries is never called. */
 	if (!load_vulkan(&gpu)) {
-		fprintf(stderr, "the Vulkan loader is missing an entry the scene "
-						"calls\n");
+		fnl_scene_failed(app, "the Vulkan loader is missing an entry the scene "
+							  "calls");
 		return;
 	}
 	g_dev.device = gpu.device;
 
 	if (!make_texture(app, &gpu) || !make_descriptors(&gpu)) {
-		fprintf(stderr, "could not build the scene's texture\n");
+		fnl_scene_failed(app, "could not build the scene's texture");
 		scene_vulkan_on_gpu_lost(ud, app);
 		return;
 	}
@@ -558,7 +540,6 @@ void scene_vulkan_on_gpu_created(void *ud, FnlApp *app)
 			FnlVulkanSceneLayout layout;
 			if (!fnl_vulkan_scene_layout(app, (FnlSceneTarget)i, &layout))
 				continue;          /* this window cannot use that target */
-			g_dev.srgb[i] = format_is_linear(layout.color_format);
 			g_dev.pipeline[i] = make_pipeline(&gpu, &layout, vert, frag);
 		}
 	vkDestroyShaderModule(gpu.device, vert, NULL);
@@ -576,7 +557,9 @@ void scene_vulkan_draw(FnlApp *app, const FnlFrame *f, CubePush *push)
 		g_dev.pipeline[f->target] == VK_NULL_HANDLE)
 		return;
 
-	push->srgb = g_dev.srgb[f->target] ? 1u : 0u;
+	/* Linear light in the target, which encodes on write or keeps it: the
+	 * shader encodes only where the frame says nothing after it will. */
+	push->srgb = f->encode_srgb ? 0u : 1u;
 	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
 					  g_dev.pipeline[f->target]);
 	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dev.layout,

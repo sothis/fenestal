@@ -14,6 +14,9 @@
  *                    fenestal-<uid> made below a shared one (%TEMP% on
  *                    Windows)
  *   FNL_MCP=<path>   that socket
+ *   FNL_MCP=tcp:<n>  127.0.0.1's port n, 0 for any free one: every local
+ *                    user's to connect to, for a client that cannot reach
+ *                    a socket file
  *
  * FnlInitDesc::mcp_socket takes the same words and decides when it is
  * non-NULL; FNL_MCP is for a program that leaves the choice open.
@@ -22,6 +25,7 @@
  * client that speaks stdio reaches it through a bridge:
  *
  *   socat - UNIX-CONNECT:/run/user/1000/fenestal-1234.sock
+ *   socat - TCP:127.0.0.1:7400
  *
  * One thread of its own, one client at a time. It never touches what the
  * window's two threads own: the input goes through a mailbox that the pump
@@ -59,6 +63,7 @@
 #include <afunix.h>
 
 typedef SOCKET Sock;
+typedef int SockLen;
 #define SOCK_NONE INVALID_SOCKET
 #define SEP "\\"
 
@@ -154,6 +159,25 @@ static void sock_flags(Sock s)
 	(void)SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
 }
 
+/* A reply is a line the client waits on: sent at once, not held for the
+ * acknowledgement of the last. */
+static void sock_nodelay(Sock s)
+{
+	BOOL one = TRUE;
+	(void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one,
+					 sizeof one);
+}
+
+/* A loopback port a program left is not taken while another holds it:
+ * Winsock's SO_REUSEADDR would let two bind one port, and its exclusive
+ * flag is what POSIX's default already is. */
+static void sock_listen_opts(Sock s)
+{
+	BOOL one = TRUE;
+	(void)setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&one,
+					 sizeof one);
+}
+
 static bool sock_up(void)
 {
 	WSADATA wsa;
@@ -167,11 +191,14 @@ static void sock_down(void) { WSACleanup(); }
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 typedef int Sock;
 #define SOCK_NONE (-1)
+typedef socklen_t SockLen;
 #define SEP "/"
 
 #ifdef MSG_NOSIGNAL
@@ -254,6 +281,23 @@ static void sock_flags(Sock s)
 	const int one = 1;
 	(void)setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
+}
+
+/* A reply is a line the client waits on: sent at once, not held for the
+ * acknowledgement of the last. */
+static void sock_nodelay(Sock s)
+{
+	const int one = 1;
+	(void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+}
+
+/* A port in TIME_WAIT from the program's last run is bound again, as the
+ * stale socket file is taken over; a port another program listens on is
+ * still refused. */
+static void sock_listen_opts(Sock s)
+{
+	const int one = 1;
+	(void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 }
 
 static bool sock_up(void) { return true; }
@@ -380,6 +424,10 @@ struct Mcp {
 	Sock listen_fd;
 	bool sock_up;
 	struct sockaddr_un addr;
+	/* FNL_MCP=tcp:<port>: a loopback port in the path's place, and the
+	 * name the log and fnl_mcp_socket() give it. */
+	bool tcp;
+	char tcp_name[32];
 	/* The file this program made at the path: the exit removes that one,
 	 * and not what a later program put in its place. */
 	PathId path_made;
@@ -1433,6 +1481,9 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	/* Whether the scene's clock runs: F2's, and fnl_set_scene_motion()'s. */
 	sb_key(&s, "scene_motion");
 	sb_bool(&s, fnl_scene_motion(a));
+	/* Held by fnl_set_scene_time_frozen(), FNL_FREEZE_TIME or `window`. */
+	sb_key(&s, "scene_time_held");
+	sb_bool(&s, fnl_atomic_load_u64(&a->scene_frozen) != SCENE_TIME_RUNS);
 	sb_key(&s, "antialias");
 	sb_jstr(&s, (unsigned)aa < 4 ? AA_NAMES[aa] : "?");
 	sb_key(&s, "windows");
@@ -2200,6 +2251,16 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 		fnl_invalidate(a);
 		sb_s(done, " fps_cap");
 	}
+	if ((v = json_get(args, "scene_time"))) {
+		/* fnl_set_scene_time_frozen()'s: a capture that is one picture
+		 * however late it lands. Negative lets the clock run again. */
+		double t;
+		if (!json_num(v, &t) || !isfinite(t))
+			return say(c, "scene_time: seconds to hold the scene's clock "
+						  "at, negative to let it run");
+		fnl_set_scene_time_frozen(a, t);
+		sb_s(done, " scene_time");
+	}
 	if ((v = json_get(args, "aspect"))) {
 		int k = -1;
 		if (json_str(v, buf, sizeof buf))
@@ -2461,7 +2522,9 @@ static const struct {
 	{ "window", tool_window,
 	  "The window's own knobs, as the titlebar and a caller drive them: "
 	  "fullscreen, maximized, minimize, antialias, title, vsync, fps_cap "
-	  "(hertz without vsync, 0 for none), aspect, "
+	  "(hertz without vsync, 0 for none), scene_time (seconds to hold the "
+	  "scene's clock at, so a capture is one picture; negative lets it "
+	  "run), aspect, "
 	  "overscan and rates (how a display mode is shown and which refreshes "
 	  "are offered, where the window is the "
 	  "output), metrics_panel, text_input, gpu (an index into state's gpus "
@@ -2474,6 +2537,7 @@ static const struct {
 	  "\"type\":\"boolean\"},\"antialias\":{\"type\":\"string\",\"enum\":["
 	  "\"none\",\"fsaa\",\"mlaa\",\"taau\"]},\"title\":{\"type\":\"string\"},"
 	  "\"vsync\":{\"type\":\"boolean\"},\"fps_cap\":{\"type\":\"number\"},"
+	  "\"scene_time\":{\"type\":\"number\"},"
 	  "\"aspect\":{\"type\":\"string\","
 	  "\"enum\":[\"squeeze\",\"native\",\"stretch\"]},\"overscan\":{\"type\":"
 	  "\"string\",\"enum\":[\"pc\",\"drop\",\"keep\"]},\"rates\":{\"type\":"
@@ -3029,6 +3093,8 @@ static void *serve(void *arg)
 		/* Not blocking: a client that stops reading would otherwise hold
 		 * a write, and the window's teardown waits on this thread. */
 		sock_flags(fd);
+		if (m->tcp)
+			sock_nodelay(fd);
 		/* A client starts from now: the lines of the program's start, or of
 		 * the last client's time, are not its. */
 		fnl_mutex_lock(&m->lock);
@@ -3067,11 +3133,17 @@ static void mcp_free(Mcp *m)
 	free(m);
 }
 
+/* Where the port listens, as it is said: the socket's path, or the port. */
+static const char *where(const Mcp *m)
+{
+	return m->tcp ? m->tcp_name : m->addr.sun_path;
+}
+
 /* Said once, with the socket API's own error, and the port shut. */
 static void refuse(Mcp *m, const char *what, int err)
 {
 	fnl_log(FNL_LOG_WARN, "mcp: %s %s (error %d: %s); port shut", what,
-			m->addr.sun_path, err, err_text(err));
+			where(m), err, err_text(err));
 	mcp_free(m);
 }
 
@@ -3094,8 +3166,28 @@ static bool path_live(Mcp *m)
 /* FNL_MCP's words: off for 0, false, off, no and nothing; the default socket
  * for 1, true, on and yes; anything else is a path, which must say so with a
  * separator -- a word that is neither would make a file of that name in
- * whatever directory the program was started in. */
-typedef enum { MCP_OFF, MCP_DEFAULT, MCP_PATH, MCP_BAD } McpWant;
+ * whatever directory the program was started in. `tcp:<port>` is a
+ * loopback port, 0 the system's choice of one. */
+typedef enum { MCP_OFF, MCP_DEFAULT, MCP_PATH, MCP_TCP, MCP_BAD } McpWant;
+
+/* `tcp:` and a port of 0 to 65535 in decimal, or -1: spelt out, as the
+ * names are, rather than strtol(), which takes a sign and a space. */
+static long tcp_port_of(const char *w)
+{
+	if (tolower((unsigned char)w[0]) != 't' ||
+		tolower((unsigned char)w[1]) != 'c' ||
+		tolower((unsigned char)w[2]) != 'p' || w[3] != ':' || !w[4])
+		return -1;
+	long port = 0;
+	for (const char *p = w + 4; *p; p++) {
+		if (*p < '0' || *p > '9')
+			return -1;
+		port = port * 10 + (*p - '0');
+		if (port > 65535)
+			return -1;
+	}
+	return port;
+}
 
 static McpWant want_of(const char *w)
 {
@@ -3109,7 +3201,74 @@ static McpWant want_of(const char *w)
 		if (ieq(w, ON[i]))
 			return MCP_DEFAULT;
 	}
+	if (tcp_port_of(w) >= 0)
+		return MCP_TCP;
 	return strchr(w, '/') || strchr(w, '\\') ? MCP_PATH : MCP_BAD;
+}
+
+/* The listening socket made, the port's thread started on it. */
+static void port_start(App *a, Mcp *m)
+{
+	fnl_mutex_init(&m->lock);
+	fnl_cond_init(&m->cond);
+	a->mcp = m;
+	if (!fnl_thread_start(&m->thread, serve, m)) {
+		a->mcp = NULL;
+		fnl_cond_destroy(&m->cond);
+		fnl_mutex_destroy(&m->lock);
+		refuse(m, "no thread for", 0);
+		return;
+	}
+	fnl_log(FNL_LOG_INFO, "mcp: serving on %s", where(m));
+}
+
+/* FNL_MCP=tcp:<port>: on 127.0.0.1 alone, for a client that cannot reach
+ * an AF_UNIX socket -- one in a container or a sandbox with the network
+ * but not the file, or a Windows tool with no AF_UNIX. A loopback port is
+ * every local user's to connect to, where the socket is in a directory of
+ * the user's alone, so it is said at the open. A port named is the
+ * program's own and is not numbered for a second window, which says it is
+ * taken; 0 is the system's choice for each, said in the log and by
+ * fnl_mcp_socket(). */
+static void open_tcp(App *a, Mcp *m, long port, const char *who)
+{
+	m->tcp = true;
+	(void)snprintf(m->tcp_name, sizeof m->tcp_name, "tcp:127.0.0.1:%ld",
+				   port);
+	if (!(m->sock_up = sock_up())) {
+		refuse(m, "no sockets for", 0);
+		return;
+	}
+	const Sock fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (fd == SOCK_NONE) {
+		refuse(m, "no socket for", sock_err());
+		return;
+	}
+	m->listen_fd = fd;
+	sock_flags(fd);
+	sock_listen_opts(fd);
+	struct sockaddr_in in;
+	memset(&in, 0, sizeof in);
+	in.sin_family      = AF_INET;
+	in.sin_port        = htons((unsigned short)port);
+	in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(fd, (const struct sockaddr *)&in, sizeof in) != 0) {
+		refuse(m, "cannot bind", sock_err());
+		return;
+	}
+	SockLen len = (SockLen)sizeof in;
+	if (getsockname(fd, (struct sockaddr *)&in, &len) == 0)
+		(void)snprintf(m->tcp_name, sizeof m->tcp_name,
+					   "tcp:127.0.0.1:%u", (unsigned)ntohs(in.sin_port));
+	if (listen(fd, MCP_BACKLOG) != 0) {
+		refuse(m, "cannot listen on", sock_err());
+		return;
+	}
+	fnl_log(FNL_LOG_WARN,
+			"%s: %s is open to every local user, not to this one alone "
+			"as a socket file is",
+			who, m->tcp_name);
+	port_start(a, m);
 }
 
 /* The descriptor's word where it has one, FNL_MCP only where the program
@@ -3127,8 +3286,10 @@ void mcp_open(App *a, const char *asked)
 	if (how == MCP_OFF)
 		return;
 	if (how == MCP_BAD) {
-		fnl_log(FNL_LOG_WARN, "%s=%s: neither 0 or 1 nor a socket path "
-							  "(one with a '/' in it); port shut", who, want);
+		fnl_log(FNL_LOG_WARN,
+				"%s=%s: neither 0 or 1, tcp:<port>, nor a socket path "
+				"(one with a '/' in it); port shut",
+				who, want);
 		return;
 	}
 	char dir[MCP_PATH_MAX] = "";
@@ -3149,6 +3310,10 @@ void mcp_open(App *a, const char *asked)
 	m->warp          = want_of(warp ? warp : "0") == MCP_DEFAULT;
 	m->listen_fd = SOCK_NONE;
 	m->cur       = SOCK_NONE;
+	if (how == MCP_TCP) {
+		open_tcp(a, m, tcp_port_of(want), who);
+		return;
+	}
 	m->addr.sun_family = AF_UNIX;
 	char *path = m->addr.sun_path;
 	const size_t cap = sizeof m->addr.sun_path;
@@ -3248,18 +3413,7 @@ void mcp_open(App *a, const char *asked)
 		refuse(m, "cannot listen on", sock_err());
 		return;
 	}
-
-	fnl_mutex_init(&m->lock);
-	fnl_cond_init(&m->cond);
-	a->mcp = m;
-	if (!fnl_thread_start(&m->thread, serve, m)) {
-		a->mcp = NULL;
-		fnl_cond_destroy(&m->cond);
-		fnl_mutex_destroy(&m->lock);
-		refuse(m, "no thread for", 0);
-		return;
-	}
-	fnl_log(FNL_LOG_INFO, "mcp: serving on %s", path);
+	port_start(a, m);
 }
 
 void mcp_close(App *a)
@@ -3384,7 +3538,7 @@ bool fnl_mcp_add_tool(FnlApp *app, const char *name, const char *description,
 const char *fnl_mcp_socket(const FnlApp *app)
 {
 	const App *a = app;
-	return a && a->mcp ? a->mcp->addr.sun_path : NULL;
+	return a && a->mcp ? where(a->mcp) : NULL;
 }
 
 void fnl_mcp_reply_text(FnlMcpReply *reply, const char *utf8)

@@ -1360,9 +1360,30 @@ caller whose own scene calls Vulkan links nothing for it either: it asks
 headers come with the library. `FNL_RENDERER` is the
 one cache variable a consumer normally sets, to one renderer or `all`;
 `FNL_BACKEND` names one Linux or FreeBSD backend for a build of that one alone,
-and a build with Direct3D 12 in it has to be told its `dxc` (`FNL_DXC`). A build
+and a build with Direct3D 12 in it is told its `dxc` (`FNL_DXC`) where
+`tools/dxc.c` has fetched none on the host. A build
 that is not CMake's has `fenestal.pc` in the Linux and FreeBSD build trees,
 which writes the include path and the link line down and installs nothing.
+
+**What a consumer names, and what it is spared.** A program with a scene
+compiles its shaders as the library does, and every demo carried the same
+thirty lines to do it. `fnl_add_shaders()` (`cmake/fenestal_shaders.cmake`)
+is those lines, defined by the library's `CMakeLists.txt` and so seen by
+the directory that added it: the renderers the program has a scene for, of
+the library's, each shader's headers named as the demos' were, one custom
+target for every program that takes them. A function runs in its caller's
+scope, so everything it reads is a cache entry, and the three that are the
+library's directory's own are copied there (`FNL_SHADER_GLSLANG`,
+`FNL_SHADER_SPIRV_VAL`, `FNL_SHADER_HLSL_MODEL`). `fenestal::headers` is the
+API's include directories and no library, for a tool that reads its types.
+A cross build for Windows took seven `-D`s; each now has the default
+`build.sh` would give it, found the way `build.sh` finds it and said at
+configure -- the shared bake or the baseline tree's, the `dxc`
+`tools/dxc.c` fetched (by the version it pins, read from it), binutils' PE
+`ld` and `objcopy` by the target's names where llvm-mingw's own answer as
+LLVM, and a UCRT compiler in `/opt` and `~/.local/opt` as well as on
+`PATH` -- and a value named still wins. `fnl_add_shaders` is one more name
+the library defines in a consumer's build, in its own prefix.
 
 The demos under `demos/` are such consumers, each complete: a folder with a
 `CMakeLists.txt` that configures on its own and takes the library from
@@ -5264,6 +5285,19 @@ event misses it and leaves the window on screen with its last frame.
 `fnl_is_closing(app)` is the question asked between two turns instead; it is
 true from the request until the app is given back.
 
+**A close can be a question.** Under `confirm_close` (`FnlInitDesc`,
+`FnlWindowDesc`) the close button, the close key and the window manager's
+request post `FNL_EVENT_CLOSE` and leave the window open; the program's
+`fnl_quit()` is the answer, and a program that says nothing has said no. A
+game asks whether to leave with the level unsaved, which a window that is
+already closing cannot. The request is still the event the window would
+have posted, so a program that drains it and calls `fnl_quit()` at once
+behaves as before, and a frame is asked for so that a window at rest draws
+the question. What is not a request is not asked: the end of the session
+(Cocoa's terminate and quit events, `app_close_forced()`), a signal and
+`WM_DESTROY` close the window whatever it says, since nothing will wait for
+the answer there.
+
 The backend seam split with it, and along a line the seam already drew:
 `open` became `host_open` and `window_open`, `close` became `window_close`
 and `host_close`, `pump`/`wakeup`/`check_error`/`absent`/`host` moved to the
@@ -7396,6 +7430,26 @@ a table that is static. Nothing such a reader then calls reaches the
 renderer's state: the sample count, the
 present mode and the GPU's name are App's, which each renderer writes.
 
+**A scene that will not build moves the window too.** A renderer's device
+can open and its scene still fail -- a pipeline the driver will not
+compile, a feature, a format -- and only the program knows.
+`fnl_scene_failed()` is how it says so: recorded where it is called
+(`on_gpu_created`, `on_record`) and spent at the render loop's next turn,
+where nothing is half-recorded, as the GPU move is (`scene_failed_owed()`,
+on `gpu_switch_owed()`'s terms: not over a loss or a move, not while a
+window opens). The next renderer is the next in the build's order that the
+program has a scene for and that has not been tried for this
+(`App::scene_tried`, `renderer_scene_next()`), and the move is the GPU
+move's own -- `renderer_next`, a surface loss, `device_recover()` -- so a
+renderer that will not build sends `renderer_swap()` back to the one that
+failed, whose scene fails again, and the next untried one is taken. Where
+none is left -- one renderer, all tried, a renderer named, which draws with
+that one or fails, or a second window on the same device, whose scene the
+move would take -- the window closes and `fnl_pump()` answers
+`FNL_ERR_NO_DEVICE` with the program's reason, once. The alternative, a
+window that draws nothing because the program's scene is absent, is the
+failure this replaces: nachhall's printed a line to stderr and showed black.
+
 ### Another kernel driver, with the window open
 
 An NVIDIA GPU on Linux has two kernel drivers, nouveau (under Mesa's NVK)
@@ -9142,6 +9196,32 @@ rendering small and scaling in-app keeps the buffer output-sized, which is what
 keeps the surface eligible for direct scanout, and costs a fetch per screen
 pixel instead — around 33 MB of writes at 4K.
 
+### The scene sized to a budget
+
+`fnl_set_scene_budget_ms()` makes the render scale the library's, held where
+the GPU's time a frame (`fnl_frame_gpu_ms()`, the cost figure's mean over a
+third of a second) comes under the budget -- for a GPU too slow for the
+window it draws, which a fixed scale either wastes or overloads. The policy
+is nachhall's, which ran it by hand first, moved here so a program does not
+carry sixty lines of it (`scene_budget_step()` in `frame.c`, run as the
+cost figures are published):
+
+- each way the same fraction of the presentable area, from 0.17 up; above
+  0.92 the whole area, since a stretch that small blurs and saves little;
+- down at once where a reading is 1.45 times the budget -- a frame near
+  missing the display -- and after two readings over 1.15 times it;
+- up only after six readings under 0.75 times it, two seconds, which a
+  burst of cost comes and goes inside, by at most 1.25 a step;
+- each step by the square root of the ratio, the cost following the area,
+  no more than a quarter down; then 0.75 s before the next reading counts;
+- even sizes, so the jitter's half pixel stays where it was.
+
+A new size restarts what TAAU has gathered and shows as a moment's blur,
+which is why it moves reluctantly and why up is slower than down. An
+explicit `fnl_set_scene_size_px()` turns the budget off, the size then the
+caller's -- one owner at a time -- and turning the budget off puts the scene
+back to native, the size it chose having been the library's.
+
 ### Antialiasing
 
 Three modes, set with `fnl_set_antialias()`, and the difference between them
@@ -10383,6 +10463,34 @@ over -- in place for a float stream, through the mixer's own block for a
 16-bit one, widened, added, and narrowed again, rounded and held at full
 scale. A float stream is not held: each service converts and limits it
 as it does any float client.
+
+**Voices started on a frame, and where a voice is as heard.** Two layers of
+one piece started by two `fnl_audio_play()` calls start in whatever periods
+the calls land in, up to a period apart; nachhall paused the stream and
+slept three periods to line them up. `fnl_audio_play_at()` carries a stream
+frame to the slot instead, and the mixer starts the voice at that frame of
+the period that holds it (`Voice::start`, `lead`: silence for the frames
+before it), or, for a frame already past, joins the sound where it would
+have been (`voice_skip()` by the difference). `fnl_audio_voice_position()`
+is the other half: each period publishes each voice's place, step and
+length through a seqlock in its slot (`publish()`), stamped with when it was
+mixed, and the reader runs it on by the time since, at the voice's step,
+less the device's latency -- clamped to two periods, so a stalled stream
+does not run on for ever. A place behind 0 is either a play not yet heard
+or a loop's last frames heard behind its seam, which the place alone
+cannot tell apart; each period also publishes how far the stream is past
+the play's first frame (`Voice::begun`), and only a play the ear has
+reached is wrapped. That is the clock a picture keeps time with, with no
+drift of the program's own to correct.
+
+**A close fades.** `fnl_audio_close()` on a playing stream cut it off
+mid-sample, which is a click on every device; nachhall turned its master
+down and slept before closing. The close now asks the audio thread for a
+fade over its next period (`FnlAudio::closing`, `fade_out()`, a ramp to
+silence in the device's format and channels, then silence) and waits for
+it, for at most two periods and a tenth of a second, then for the
+device's latency, at most a tenth, so the faded samples are heard before
+the stream stops. A paused stream is silent already and closes at once.
 
 Not yet measured: the mixer's cost at 256 voices and at `mixed` 64 on the
 lab's slowest machine, the head model against a measured set, and the
@@ -15320,6 +15428,29 @@ the probe's connection as a client come and gone. One per window, on the window 
 for: a program that opens a window for each run (`--bench`) has a port for each,
 a client reconnects between them, and a capture during a run costs the run what
 a readback does.
+
+**A port on the loopback, where a socket file cannot be reached.**
+`FNL_MCP=tcp:<port>` listens on 127.0.0.1 instead: a client in a container
+or a sandbox that has the network and not the user's runtime directory, or
+a Windows tool with no `AF_UNIX`. It gives up the one protection the file
+has -- a port on the loopback is every local user's to connect to -- so it
+is said at the open as a warning, and is never what `1` means. A port named
+is the program's own, as a path is, and a second window says it is taken;
+`0` is the system's choice for each, which the log and `fnl_mcp_socket()`
+say (`tcp:127.0.0.1:<n>`). Replies are lines waited on, so the socket is
+`TCP_NODELAY`; a port in `TIME_WAIT` from the last run is bound again
+(`SO_REUSEADDR`), and on Windows, where that flag would let two programs
+bind one port, `SO_EXCLUSIVEADDRUSE` is set instead. `fenestal-mcp
+tcp:<port>` bridges it.
+
+**A tool's arguments, read by the library.** A handler is handed its
+arguments as JSON text; every program that added a tool carried a reader
+of its own (`examples/mcp_tools.c` had `strstr` and `strtol`, nachhall a
+`json.c`). `fnl_mcp_arg_number()`, `fnl_mcp_arg_bool()` and
+`fnl_mcp_arg_string()` are the port's own reader (`src/core/json.c`, which
+the fuzz harness holds to its terminator) on one key of the top level,
+decoding into the caller's buffer only once the value is known to fit, so
+a refusal leaves the default there.
 
 ## Invariants
 

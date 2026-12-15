@@ -493,7 +493,8 @@ static bool section_match(const char *body, SectionMatch *m)
 	return false;
 }
 
-/* `\[(main|any|overlay)\]|\bon_record\b`: the leftmost, into `out`. */
+/* `\[(main|any|overlay|render)\]|\bon_record\b`: the leftmost, into `out`.
+ * [render] is a device callback's -- on_gpu_created as well as on_record. */
 static void thread_of(const char *s, char *out)
 {
 	out[0] = '\0';
@@ -508,6 +509,10 @@ static void thread_of(const char *s, char *out)
 		}
 		if (!strncmp(s + i, "[overlay]", 9)) {
 			snprintf(out, 16, "overlay");
+			return;
+		}
+		if (!strncmp(s + i, "[render]", 8)) {
+			snprintf(out, 16, "render");
 			return;
 		}
 		if (!strncmp(s + i, "on_record", 9) &&

@@ -41,7 +41,8 @@ if(NOT TEXTURE2_DEFS)
     return()
 endif()
 
-# The shaders, once for each scene, by the library's tools:
+# The shaders, once for each scene, by the library's tools through its
+# fnl_add_shaders() (cmake/fenestal_shaders.cmake):
 #
 #   Vulkan        SPIR-V by glslangValidator, embedded as `<file>_spv`
 #                 (cube_vert_spv) in <file>.h
@@ -50,44 +51,9 @@ endif()
 #                 Vulkan's (fnl_d3d12.h), and compiled to DXIL by
 #                 Microsoft's dxc (FNL_DXC, which build.sh names), embedded
 #                 as `<file>_dxil` in <file>.dxil.h
-set(TEXTURE2_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
-file(MAKE_DIRECTORY ${TEXTURE2_GEN_DIR})
-set(TEXTURE2_SHADER_HDRS)
-foreach(_s cube.vert cube.frag)
-    string(REPLACE "." "_" _var ${_s})
-    set(_in ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_s})
-    set(_out ${TEXTURE2_GEN_DIR}/${_s})
-    if(vulkan IN_LIST FNL_RENDERERS)
-        add_custom_command(
-            OUTPUT ${_out}.h
-            COMMAND ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE} -V ${_in}
-                    --vn ${_var}_spv -o ${_out}.h
-            DEPENDS ${_in}
-            VERBATIM)
-        list(APPEND TEXTURE2_SHADER_HDRS ${_out}.h)
-    endif()
-    if(d3d12 IN_LIST FNL_RENDERERS)
-        if(_s MATCHES "vert$")
-            set(_profile vs_6_0)
-        else()
-            set(_profile ps_6_0)
-        endif()
-        add_custom_command(
-            OUTPUT ${_out}.dxil.h
-            BYPRODUCTS ${_out}.spv ${_out}.hlsl
-            COMMAND ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE} -V ${_in}
-                    -o ${_out}.spv
-            COMMAND ${FNL_SPIRV_CROSS} ${_out}.spv --hlsl --shader-model 60
-                    --flip-vert-y --output ${_out}.hlsl
-            COMMAND ${FNL_DXC} -nologo -T ${_profile} -E main
-                    -Vn ${_var}_dxil -Fh ${_out}.dxil.h ${_out}.hlsl
-            DEPENDS ${_in} ${FNL_DXC}
-            VERBATIM)
-        list(APPEND TEXTURE2_SHADER_HDRS ${_out}.dxil.h)
-    endif()
-endforeach()
-add_custom_target(fenestal_demo_texture2_shaders
-                  DEPENDS ${TEXTURE2_SHADER_HDRS})
+fnl_add_shaders(fenestal_demo_texture2_shaders
+    SHADERS shaders/cube.vert shaders/cube.frag
+    RENDERERS vulkan d3d12)
 
 # libm on Linux; and on Windows what the Direct3D 12 scene calls itself, the
 # root signature's serializer and the interface ids, named here because the
@@ -118,7 +84,8 @@ foreach(_kind static dyn)
     set_target_properties(${_t} PROPERTIES
                           OUTPUT_NAME ${_out}
                           RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-    target_include_directories(${_t} PRIVATE ${TEXTURE2_GEN_DIR})
+    target_include_directories(${_t} PRIVATE
+                               ${fenestal_demo_texture2_shaders_DIR})
     target_compile_definitions(${_t} PRIVATE ${TEXTURE2_DEFS})
     target_link_libraries(${_t} PRIVATE ${_fnl} ${TEXTURE2_LIBS})
     if(NOT MSVC)

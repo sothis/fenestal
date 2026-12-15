@@ -1053,6 +1053,8 @@ void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px)
 	App *a = (App *)app;
 	if (!a)
 		return;
+	/* The caller's own size: the budget no longer decides it. */
+	fnl_atomic_store_u32(&a->budget_us, 0);
 	if (w_px < 0)
 		w_px = 0;
 	if (h_px < 0)
@@ -1450,4 +1452,176 @@ void fnl_request_size_pt(FnlApp *app, int w_pt, int h_pt)
 	a->req.size_h = clamp_pt(h_pt);
 	fnl_mutex_unlock(&a->lock);
 	app_wakeup(a);
+}
+
+/* Spent by the render thread (scene_budget_step() in frame.c) as the cost
+ * figures are published. Off, the scene is native again: the size the
+ * budget chose was the library's, not the caller's. */
+void fnl_set_scene_budget_ms(FnlApp *app, double ms)
+{
+	App *a = (App *)app;
+	if (!a)
+		return;
+	/* Held to a microsecond and a thousand seconds: a NaN or a negative is
+	 * off, as 0 is. */
+	uint32_t us = 0;
+	if (isfinite(ms) && ms > 0.0)
+		us = ms >= 1e6 ? 1000000000u
+			 : ms < 1e-3 ? 1u : (uint32_t)(ms * 1000.0);
+	const uint32_t was = fnl_atomic_load_u32(&a->budget_us);
+	fnl_atomic_store_u32(&a->budget_us, us);
+	if (us == 0 && was != 0)
+		fnl_set_scene_size_px(app, 0, 0);
+	fnl_invalidate(app);
+}
+
+/* From the same two answers fnl_offscreen_supported() and fnl_max_samples()
+ * give, so the mask cannot promise a target those deny. */
+uint32_t fnl_scene_targets(const FnlApp *app)
+{
+	const App *a = (const App *)app;
+	if (!a)
+		return 0;
+	uint32_t m = 1u << FNL_TARGET_DIRECT;
+	if (fnl_offscreen_supported(app)) {
+		m |= 1u << FNL_TARGET_OFFSCREEN;
+		if (fnl_max_samples(app) > 1)
+			m |= 1u << FNL_TARGET_OFFSCREEN_MS;
+	}
+	if (a->scene_transfer)
+		m |= 1u << FNL_TARGET_TRANSFER;
+	return m;
+}
+
+/* m (column-major, m[c * 4 + r]) times the column v. */
+static void mat4_mul_vec(const double m[16], const double v[4], double out[4])
+{
+	for (int r = 0; r < 4; r++)
+		out[r] = m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] +
+				 m[12 + r] * v[3];
+}
+
+/* The inverse by cofactors, in doubles: a projection's entries span orders
+ * of magnitude, and the motion is the small difference of two of its
+ * products. False for a matrix with no inverse. */
+static bool mat4_invert(const float in[16], double out[16])
+{
+	double m[16], inv[16];
+	for (int i = 0; i < 16; i++)
+		m[i] = (double)in[i];
+	inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] -
+			 m[9] * m[6] * m[15] + m[9] * m[7] * m[14] +
+			 m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+	inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] +
+			 m[8] * m[6] * m[15] - m[8] * m[7] * m[14] -
+			 m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+	inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] -
+			 m[8] * m[5] * m[15] + m[8] * m[7] * m[13] +
+			 m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+	inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] +
+			  m[8] * m[5] * m[14] - m[8] * m[6] * m[13] -
+			  m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+	inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] +
+			 m[9] * m[2] * m[15] - m[9] * m[3] * m[14] -
+			 m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+	inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] -
+			 m[8] * m[2] * m[15] + m[8] * m[3] * m[14] +
+			 m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+	inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] +
+			 m[8] * m[1] * m[15] - m[8] * m[3] * m[13] -
+			 m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+	inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] -
+			  m[8] * m[1] * m[14] + m[8] * m[2] * m[13] +
+			  m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+	inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] -
+			 m[5] * m[2] * m[15] + m[5] * m[3] * m[14] +
+			 m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+	inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] +
+			 m[4] * m[2] * m[15] - m[4] * m[3] * m[14] -
+			 m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+	inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] -
+			  m[4] * m[1] * m[15] + m[4] * m[3] * m[13] +
+			  m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+	inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] +
+			  m[4] * m[1] * m[14] - m[4] * m[2] * m[13] -
+			  m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+	inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] +
+			 m[5] * m[2] * m[11] - m[5] * m[3] * m[10] -
+			 m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+	inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] -
+			 m[4] * m[2] * m[11] + m[4] * m[3] * m[10] +
+			 m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+	inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] +
+			  m[4] * m[1] * m[11] - m[4] * m[3] * m[9] -
+			  m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+	inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] -
+			  m[4] * m[1] * m[10] + m[4] * m[2] * m[9] +
+			  m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+	const double det =
+		m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+	if (!isfinite(det) || fabs(det) < 1e-300)
+		return false;
+	for (int i = 0; i < 16; i++)
+		out[i] = inv[i] / det;
+	return true;
+}
+
+/* The direction the previous frame's centre looked along, as a point at
+ * infinity -- the line through two depths of the centre's ray, unprojected,
+ * with its w cancelled -- carried through the new matrix: where the far
+ * picture that sat in the middle sits now. A point at infinity has no
+ * depth, so reversed and infinite depth ranges do not matter, and the
+ * camera's own travel is no part of it: what a turn moves, which is what
+ * a whole picture's shift can stand for. */
+void fnl_set_scene_motion_vp(FnlApp *app, const FnlFrame *frame,
+							 const float prev_vp[16], const float vp[16],
+							 bool clip_y_up)
+{
+	if (!app)
+		return;
+	float dx = 0.0f, dy = 0.0f;
+	double inv[16];
+	if (frame && prev_vp && vp && frame->scene_w_px > 0 &&
+		frame->scene_h_px > 0 && mat4_invert(prev_vp, inv)) {
+		const double c0[4] = { 0.0, 0.0, 0.25, 1.0 };
+		const double c1[4] = { 0.0, 0.0, 0.75, 1.0 };
+		double h0[4], h1[4], d[4], was[4], now[4], old[16], cur[16];
+		mat4_mul_vec(inv, c0, h0);
+		mat4_mul_vec(inv, c1, h1);
+		for (int i = 0; i < 4; i++)
+			d[i] = h1[i] * h0[3] - h0[i] * h1[3];
+		d[3] = 0.0;
+		for (int i = 0; i < 16; i++) {
+			old[i] = (double)prev_vp[i];
+			cur[i] = (double)vp[i];
+		}
+		/* Facing the way the camera looked, which the line has no sense
+		 * of: the side the previous matrix puts in front. */
+		mat4_mul_vec(old, d, was);
+		if (was[3] < 0.0)
+			for (int i = 0; i < 3; i++)
+				d[i] = -d[i];
+		mat4_mul_vec(cur, d, now);
+		/* Behind the new camera, or a projection with no perspective,
+		 * which has no point at infinity in view: no figure to give. */
+		if (fabs(was[3]) > 0.0 && now[3] > 1e-12 * fabs(was[3])) {
+			const double nx = now[0] / now[3];
+			const double ny = (clip_y_up ? -now[1] : now[1]) / now[3];
+			dx = (float)(nx * 0.5 * frame->scene_w_px);
+			dy = (float)(ny * 0.5 * frame->scene_h_px);
+		}
+	}
+	fnl_set_scene_motion_px(app, dx, dy);
+}
+
+void fnl_set_scene_time_frozen(FnlApp *app, double seconds)
+{
+	App *a = (App *)app;
+	if (!a)
+		return;
+	uint64_t bits = SCENE_TIME_RUNS;
+	if (isfinite(seconds) && seconds >= 0.0)
+		memcpy(&bits, &seconds, sizeof bits);
+	fnl_atomic_store_u64(&a->scene_frozen, bits);
+	fnl_invalidate(app);
 }

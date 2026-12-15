@@ -106,6 +106,10 @@
  *              (fnl_image_*) are the exception: on_gpu_created and a
  *              fnl_post() run on that thread too, and an image is made,
  *              asked about or destroyed there.
+ *   [render]   only from inside a device callback -- on_gpu_created or
+ *              on_record -- on the thread that runs it, which for the first
+ *              on_gpu_created is the one that called fnl_run(). Outside
+ *              them it does nothing.
  *
  * The library owns a render thread of its own once fnl_run() is called -- one
  * per window. It is not yours to start, stop or join, and the only thing that
@@ -532,7 +536,8 @@ typedef struct {
 
 	/* The MCP port (see *the MCP port*), in FNL_MCP's words: "1" for the
 	 * default socket, numbered for each window after the first, a path
-	 * with a '/' or '\' in it for that socket, "0" for none. NULL leaves
+	 * with a '/' or '\' in it for that socket, "tcp:<port>" for
+	 * 127.0.0.1's port (since 1.2; 0 any free one), "0" for none. NULL leaves
 	 * the choice to FNL_MCP; a value here is the program's own, and the
 	 * environment does not override it -- "0" forbids the port. A process
 	 * given privileges by its file (setuid, setgid, a file capability)
@@ -562,6 +567,33 @@ typedef struct {
 	 * may be left 0 here. It implies scene_transfer, the library making the
 	 * picture on the CPU where the device would. Since 1.2. */
 	bool pixel_scene;
+
+	/* A close asked for by the window server -- its close button, Alt+F4,
+	 * the Dock's Quit -- or by FNL_ACTION_CLOSE is a question, not a close:
+	 * FNL_EVENT_CLOSE arrives and the window stays open until the program
+	 * calls fnl_quit(), so a game can ask "leave?" or save first. Off, the
+	 * default, the request closes the window as it always has, the event
+	 * beside it. fnl_quit() always closes, and so does a signal the library
+	 * handles (install_signal_handlers). Since 1.2. */
+	bool confirm_close;
+
+	/* The library's diagnostic keys bound to nothing: F5's metrics panel
+	 * (FNL_ACTION_METRICS) and F2's scene clock (FNL_ACTION_SCENE_CLOCK),
+	 * which a program a person plays should not let one stumble on. An
+	 * entry in `bindings` for either still binds it; fnl_set_binding()
+	 * later does too. The window's own keys -- fullscreen, close, the
+	 * pointer let go, the focus -- are left as they are. Since 1.2. */
+	bool no_diagnostic_keys;
+
+	/* The output the window opens on, by the name fnl_output_name_at()
+	 * gives it ("DP-1", "DISPLAY2"); NULL or empty is the window server's
+	 * choice. The name is kept until the window knows its outputs, which
+	 * is some frames after fnl_init() on most window servers, and then
+	 * asked for once as fnl_request_output() asks -- so under Wayland it
+	 * moves only a window that is also fullscreen. A name no output has
+	 * within ten seconds is given up with a line through the log sink.
+	 * Copied. Since 1.2. */
+	const char *output_name;
 } FnlInitDesc;
 
 /* Every descriptor's first field is its own sizeof, which is the ABI story
@@ -635,6 +667,11 @@ typedef struct {
 	/* The scene is the program's pixels, as FnlInitDesc::pixel_scene makes
 	 * it for the first window. Since 1.2. */
 	bool pixel_scene;
+
+	/* As FnlInitDesc's three of these names, for this window. Since 1.2. */
+	bool confirm_close;
+	bool no_diagnostic_keys;
+	const char *output_name;
 } FnlWindowDesc;
 
 /* ---- the frame -----------------------------------------------------------
@@ -718,6 +755,15 @@ typedef struct {
 	 * count, so keep every copy until on_gpu_lost. Since 1.1. */
 	uint32_t slot;
 	uint32_t slot_count;
+
+	/* Whether what the scene writes is stored as written, with no encode
+	 * after it, so a scene that composites in linear light encodes sRGB on
+	 * output itself: an SDR window whose format has no _SRGB view. False
+	 * where the target encodes on write or keeps linear light (an _SRGB
+	 * format, or HDR's float one) -- every target of a window shares it.
+	 * What the scene's colour space says, FnlFrame::color, it reads either
+	 * way. Since 1.2. */
+	bool encode_srgb;
 } FnlFrame;
 
 /* Antialiasing. The values are pinned for FnlKey's reason; what refuses the
@@ -900,7 +946,8 @@ typedef enum {
 	FNL_EVENT_RELATIVE = 3, /* ev.relative -- how far, while captured */
 	FNL_EVENT_SCROLL   = 4, /* ev.scroll */
 	FNL_EVENT_FOCUS    = 5, /* ev.focus  */
-	FNL_EVENT_CLOSE    = 6, /* the window was asked to close */
+	FNL_EVENT_CLOSE    = 6, /* the window was asked to close -- under
+							 * confirm_close a question fnl_quit() answers */
 
 	/* ---- what the library did ----
 	 *
@@ -1261,6 +1308,25 @@ typedef struct {
 	void (*on_record)(void *ud, FnlApp *app, const FnlFrame *frame);
 	void (*on_overlay)(void *ud, FnlApp *app, const FnlFrame *frame);
 } FnlCallbacks;
+
+/* The scene cannot be built on this renderer: a pipeline the driver will
+ * not compile, a feature or a format the device lacks, memory it will not
+ * give. Called from on_gpu_created -- or from on_record, where the scene
+ * builds what it draws with lazily -- with `why`, one line, copied and
+ * logged. The window does not draw a frame with a scene that is not
+ * there: before its next one the device pair is ended (on_gpu_lost) and
+ * the window moves to the next renderer the program has a scene for
+ * (FnlInitDesc::renderers), in the build's order, one tried each time,
+ * as fnl_init() steps past a renderer whose device will not open.
+ * on_gpu_created then runs on the new one.
+ *
+ * Where none is left -- one renderer, every one tried, or a renderer
+ * named, by FnlInitDesc::renderer or FNL_RENDERER, which draws with that
+ * one or fails, or a second window open on the same device, whose scene
+ * a move would take with it -- the window closes and fnl_run() (fnl_pump())
+ * returns FNL_ERR_NO_DEVICE, fnl_last_error() saying why. On the render
+ * thread, in a callback; anywhere else it does nothing. Since 1.2. */
+FNL_API void fnl_scene_failed(FnlApp *app, const char *why); /* [render] */
 
 /* The host and its first window. The connection, the pump, the signal
  * handlers and the GPU ranking are the host's and are made once; the window
@@ -2058,6 +2124,17 @@ FNL_API int fnl_max_samples(const FnlApp *app); /* [any] */
  * it is false, fnl_set_antialias() and fnl_set_scene_size_px() are both no-ops
  * and a control for either should be drawn dim. */
 FNL_API bool fnl_offscreen_supported(const FnlApp *app); /* [any] */
+/* The targets (FnlSceneTarget) this window's scene may be asked to record
+ * into on the GPU it has now, one bit each, 1u << target: what to build
+ * pipelines for in on_gpu_created, so the frame that first asks for one --
+ * an antialiasing mode or a scene size chosen mid-run -- finds it ready
+ * rather than compiling it there. FNL_TARGET_DIRECT always;
+ * FNL_TARGET_OFFSCREEN where fnl_offscreen_supported();
+ * FNL_TARGET_OFFSCREEN_MS where fnl_max_samples() is above 1 as well;
+ * FNL_TARGET_TRANSFER where the program offers the copy
+ * (FnlInitDesc::scene_transfer) -- may, not will: the device decides that
+ * one. 0 for NULL. Since 1.2. */
+FNL_API uint32_t fnl_scene_targets(const FnlApp *app); /* [any] */
 FNL_API FnlAntialias fnl_antialias(const FnlApp *app);   /* [any] */
 
 /* Presents per second, not loop turns, read over the last second and moved
@@ -2127,6 +2204,18 @@ FNL_API void fnl_set_cost_sampling(FnlApp *app, bool on); /* [any] */
 FNL_API void fnl_set_scene_motion(FnlApp *app, bool on); /* [any] */
 FNL_API bool fnl_scene_motion(const FnlApp *app);        /* [any] */
 
+/* The scene's clock held at `seconds`: FnlFrame::scene_time is that while
+ * motion is on, every frame, so a capture or a check sees one picture
+ * every run however late it lands. A negative or a NaN lets the clock run
+ * again from where it would have been. FnlFrame::time and fnl_time() are
+ * not held: they are the clock events are stamped on. The motion switch
+ * still decides whether the scene moves at all, and under FNL_AA_TAAU the
+ * jitter still steps, so a held frame gathers to its settled picture.
+ * FNL_FREEZE_TIME=<seconds> in the environment holds it from the window's
+ * start. Since 1.2. */
+FNL_API void fnl_set_scene_time_frozen(FnlApp *app,
+									   double seconds); /* [any] */
+
 /* How far the scene moved since the frame before it, in pixels of the
  * scene: what only the caller knows, since the library never sees a
  * camera. Zero, the default, is a still scene. Under FNL_AA_TAAU the
@@ -2139,6 +2228,23 @@ FNL_API bool fnl_scene_motion(const FnlApp *app);        /* [any] */
  * zero. Under any other mode the pair is ignored. Since 0.9. */
 FNL_API void fnl_set_scene_motion_px(FnlApp *app, float dx_px,
 									 float dy_px); /* [any] */
+/* fnl_set_scene_motion_px() worked out from the camera: the view-projection
+ * matrix the frame before was drawn with and this frame's, each 16 floats
+ * column by column (m[column * 4 + row]), clip space's depth either 0..1 or
+ * -1..1, reversed or infinite. The motion is where the middle of the
+ * previous picture, taken as far away, is now, in pixels of `frame`'s
+ * scene (FnlFrame::scene_w_px): a camera's turn, which is most of what a
+ * whole picture's shift can stand for; its travel, which moves near things
+ * more than far ones, is not in it. `clip_y_up` for a clip space whose y
+ * points up -- Direct3D's and Metal's own -- and false for Vulkan's, and
+ * for a scene that shares one matrix through a y flip. Zero, as a still
+ * scene, for a NULL argument, a matrix with no inverse, a projection
+ * without perspective, or a turn that puts that middle behind the camera.
+ * On a still camera, call it with one matrix twice. Since 1.2. */
+FNL_API void fnl_set_scene_motion_vp(FnlApp *app, const FnlFrame *frame,
+									 const float prev_vp[16],
+									 const float vp[16],
+									 bool clip_y_up); /* [any] */
 
 /* The metrics panel: the library's own readout of what it measures, drawn
  * over everything else at the presentable area's top right, on every
@@ -2593,8 +2699,30 @@ FNL_API void fnl_release_pointer(FnlApp *app); /* [any] */
  * A size larger than the presentable area on either axis is ignored rather than
  * fitted, because fitting means either distorting the aspect or picking a size
  * nobody chose. Needs the offscreen target, so fnl_offscreen_supported() is how
- * to tell before offering the control. */
+ * to tell before offering the control. A call turns fnl_set_scene_budget_ms()
+ * off: the size is the caller's again. */
 FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
+
+/* The scene sized by the library, to a GPU time a frame: from `ms` on, the
+ * scene's size follows fnl_frame_gpu_ms() -- smaller where frames cost more
+ * than `ms`, back up towards the presentable area's own where they cost
+ * well under it -- as fnl_set_scene_size_px() would size it, for a GPU too
+ * slow for the window it draws. Each way the same fraction, of 0.17 at the
+ * least, and the whole area once it is near it. A change restarts what
+ * TAAU has gathered, so the size moves reluctantly: down at once where a
+ * frame is near half again over, else after two readings of the figure
+ * over the budget; up after two seconds under it. Read the size chosen in
+ * FnlFrame::scene_w_px.
+ *
+ * 0, a negative or a NaN turns it off, and the scene is native again.
+ * fnl_set_scene_size_px() turns it off too, its size the caller's, as
+ * does the titlebar's own size control. Off by default. A budget is the
+ * GPU's time and not the display's: under a 60 Hz display's 16.7 ms, 9 to
+ * 10 leaves room for the frames that cost more than the mean. Needs the
+ * offscreen target, as a scene size does, and a GPU that times its frames:
+ * where fnl_frame_gpu_ms() has no figure the scene stays as it is. Since
+ * 1.2. */
+FNL_API void fnl_set_scene_budget_ms(FnlApp *app, double ms); /* [any] */
 
 /* Two diagnostics, for a caller drawing a status readout. Both can change
  * between calls -- a window dragged to another monitor changes the first,
@@ -3077,6 +3205,21 @@ FNL_API bool fnl_mcp_reply_image(FnlMcpReply *reply, const void *rgba,
 								 int width, int height,
 								 size_t pitch); /* [any] */
 
+/* A handler's own arguments, read from its `args` (or from any JSON
+ * object's text): the value of `key` at the object's top level, as a
+ * number, a boolean, or a string decoded into `out`, NUL-terminated, in
+ * `cap` bytes. False, `out` left as it was, where the key is absent, its
+ * value is of another type, a number is not finite, a string carries a NUL
+ * or does not fit, or a pointer is NULL; so an optional argument is a
+ * default in `out` and a call whose answer is ignored. With no parser of
+ * the program's own. Since 1.2. */
+FNL_API bool fnl_mcp_arg_number(const char *args, const char *key,
+								double *out); /* [any] */
+FNL_API bool fnl_mcp_arg_bool(const char *args, const char *key,
+							  bool *out); /* [any] */
+FNL_API bool fnl_mcp_arg_string(const char *args, const char *key, char *out,
+								size_t cap); /* [any] */
+
 /* ---- the pixel scene ------------------------------------------------------
  *
  * A program that makes its picture on the CPU -- an emulator's frame, a
@@ -3293,6 +3436,11 @@ typedef struct {
 	/* The stream's buses, 1 to FNL_AUDIO_BUSES_MAX: the master, 0, and the
 	 * groups that feed it. 0 is 1. */
 	uint32_t buses;
+	/* The first `reserved` voices are the program's to name: a play on
+	 * FNL_AUDIO_VOICE_ANY never takes one, so voices kept for the music or a
+	 * narration sit beside a pool the library hands out. 0 to `voices`;
+	 * 0 reserves none. Since 1.2. */
+	uint32_t reserved;
 } FnlAudioDesc;
 
 /* What a stream was opened with. */
@@ -3312,7 +3460,11 @@ typedef struct {
 FNL_API FnlResult fnl_audio_open(const FnlAudioDesc *desc,
 								 FnlAudio **out); /* [any] */
 /* Stops the stream, waiting for a call under way, and frees it. NULL does
- * nothing. Never from the stream's own callback. */
+ * nothing. Never from the stream's own callback. A stream that is playing
+ * is faded to silence over its next period first, and closed once that
+ * fade has had the device's latency to be heard -- a few tens of
+ * milliseconds, a tenth of a second at most past two periods -- so the
+ * close does not click; a paused one closes at once. */
 FNL_API void fnl_audio_close(FnlAudio *audio); /* [any] */
 /* False, writing nothing, for NULL. */
 FNL_API bool fnl_audio_info(const FnlAudio *audio,
@@ -3638,6 +3790,21 @@ FNL_API bool fnl_audio_play(FnlAudio *audio, uint32_t voice,
 							FnlAudioSound *sound,
 							const FnlAudioVoiceParams *params,
 							uint32_t *voice_out); /* [any] */
+/* As fnl_audio_play(), the sound's first frame played at stream frame
+ * `frame`, on fnl_audio_frames()'s clock, to the frame: the voice is
+ * silent and unheard until then, and playing (fnl_audio_voice_playing())
+ * from the call on. Voices given one frame start together, whatever
+ * period each call lands in, which is how two layers of one piece stay in
+ * step. A frame already past -- 0, or a frame the stream has played --
+ * joins the sound where it would be had it started on that frame, so a
+ * second voice started late still lines up with the first; a frame from
+ * fnl_audio_frames() and a period or two on gives the call time to land.
+ * False on fnl_audio_play()'s terms. Since 1.2. */
+FNL_API bool fnl_audio_play_at(FnlAudio *audio, uint32_t voice,
+							   FnlAudioSound *sound,
+							   const FnlAudioVoiceParams *params,
+							   uint64_t frame,
+							   uint32_t *voice_out); /* [any] */
 /* How `voice` plays from the stream's next period, its place in its sound
  * kept: a source moved, a loop let end, a voice paused. False, changing
  * nothing, for a voice out of range, or params NULL or out of range. A
@@ -3657,6 +3824,18 @@ FNL_API bool fnl_audio_voice_playing(FnlAudio *audio,
  * paused, and not virtual. False for a voice out of range. */
 FNL_API bool fnl_audio_voice_heard(FnlAudio *audio,
 								   uint32_t voice); /* [any] */
+/* Where `voice` is in its sound as the ear has it now: the sound's frame
+ * reaching the listener at this moment, fractional and in the sound's own
+ * frames -- its rate, not the stream's -- a looping sound's within its
+ * length, into `frames`. The stream's last period run on by the time since
+ * it was mixed, at the voice's pitch, less fnl_audio_latency_ns(): what a
+ * picture keeps time with, a beat or a lip, with no clock of the
+ * program's own. Negative where the sound has yet to be heard -- a
+ * fnl_audio_play_at() still to come, or the latency still to pass -- by as
+ * much as it has yet to go. False, writing nothing, where the voice plays
+ * nothing, is paused, or has not had a period since the play. Since 1.2. */
+FNL_API bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice,
+									  double *frames); /* [any] */
 
 #ifdef __cplusplus
 }

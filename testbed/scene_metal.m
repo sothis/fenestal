@@ -81,7 +81,6 @@ typedef struct {
 	id<MTLRenderPipelineState> pattern[FNL_TARGET_COUNT];
 	id<MTLRenderPipelineState> star[FNL_TARGET_COUNT];
 	id<MTLDepthStencilState>   no_depth;
-	bool                       srgb;
 } Scene;
 static Scene g_scenes[SCENE_WINDOWS];
 
@@ -121,7 +120,6 @@ static void scene_clear(Scene *s)
 		s->star[t] = nil;
 	}
 	s->no_depth = nil;
-	s->srgb = false;
 }
 
 /* The window's slot, emptied; a new one when it had none. NULL when every
@@ -211,11 +209,6 @@ void scene_metal_on_gpu_created(void *ud, FnlApp *app)
 		FnlMetalSceneLayout layout;
 		if (!fnl_metal_scene_layout(app, (FnlSceneTarget)t, &layout))
 			continue;          /* this window cannot use that target */
-		/* Whether the target holds linear light: hardware-encoded _sRGB, or
-		 * HDR's float format that keeps it as written. */
-		if (t == FNL_TARGET_DIRECT)
-			s->srgb = layout.color_format == MTLPixelFormatBGRA8Unorm_sRGB ||
-					  layout.color_format == MTLPixelFormatRGBA16Float;
 		s->pattern[t] = make_pso(gpu.device, &layout, sv, sf);
 		s->star[t] = make_pso(gpu.device, &layout, tv, tf);
 	}
@@ -268,7 +261,9 @@ void scene_metal_on_record(void *ud, FnlApp *app, const FnlFrame *f)
 		.tint = { view.tint[0], view.tint[1], view.tint[2], view.tint[3] },
 		.time = testbed_scene_time(f),
 		.time_bias = view.time_bias,
-		.srgb = s->srgb ? 1u : 0u,
+		/* Linear light in the target, which encodes on write or keeps it: the
+		 * shader encodes only where the frame says nothing after it will. */
+		.srgb = f->encode_srgb ? 0u : 1u,
 		.content = view.content,
 		.colour = { f->color.sdr_scale, f->color.peak, 0.0f, 0.0f },
 	};

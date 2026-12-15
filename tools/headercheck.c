@@ -58,6 +58,15 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	/* The scene's motion under FNL_AA_TAAU: the resolve reprojects the
 	 * history by it, and a still frame leaves it at (0, 0). */
 	fnl_set_scene_motion_px(app, 0.0f, 0.0f);
+	/* The same worked out from the camera: one matrix twice is a still one.
+	 * And the scene's clock held for a capture, then let run. */
+	{
+		const float vp[16] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+							   0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		fnl_set_scene_motion_vp(app, frame, vp, vp, false);
+		fnl_set_scene_time_frozen(app, 1.5);
+		fnl_set_scene_time_frozen(app, -1.0);
+	}
 	/* The pointer hidden over the caller's own area and shown again. */
 	fnl_set_cursor_hidden(app, false);
 	/* A thread of the caller's own in the panel's count, and gone again. */

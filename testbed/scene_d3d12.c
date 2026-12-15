@@ -76,7 +76,6 @@ typedef struct {
 	 * -- and the frame will never ask for it. */
 	ID3D12PipelineState *pattern[FNL_TARGET_COUNT];
 	ID3D12PipelineState *star[FNL_TARGET_COUNT];
-	bool srgb;
 	/* The adapter DXGI found for the device, for the memory its queries
 	 * read; let go with the device. A window's own, since two windows draw on
 	 * two devices from two render threads and one shared adapter would be
@@ -262,11 +261,6 @@ void scene_d3d12_on_gpu_created(void *ud, FnlApp *app)
 		FnlD3D12SceneLayout layout;
 		if (!fnl_d3d12_scene_layout(app, (FnlSceneTarget)t, &layout))
 			continue; /* this window cannot use that target */
-		/* Whether the target holds linear light: hardware-encoded _SRGB, or
-		 * HDR's float format that keeps it as written. */
-		if (t == FNL_TARGET_DIRECT)
-			s->srgb = layout.color_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
-					  layout.color_format == DXGI_FORMAT_R16G16B16A16_FLOAT;
 		s->pattern[t] = make_pso(gpu.device, s->root, &layout, scene_vert_dxil,
 								 sizeof scene_vert_dxil, scene_frag_dxil,
 								 sizeof scene_frag_dxil);
@@ -353,7 +347,9 @@ void scene_d3d12_on_record(void *ud, FnlApp *app, const FnlFrame *f)
 		.tint = { view.tint[0], view.tint[1], view.tint[2], view.tint[3] },
 		.time = testbed_scene_time(f),
 		.time_bias = view.time_bias,
-		.srgb = s->srgb ? 1u : 0u,
+		/* Linear light in the target, which encodes on write or keeps it: the
+		 * shader encodes only where the frame says nothing after it will. */
+		.srgb = f->encode_srgb ? 0u : 1u,
 		.content = view.content,
 		.colour = { f->color.sdr_scale, f->color.peak, 0.0f, 0.0f },
 	};

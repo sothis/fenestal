@@ -16,7 +16,8 @@
  *        fnl_vulkan_scene_damage fnl_set_antialias fnl_antialias
  *        fnl_max_samples
  *        fnl_offscreen_supported fnl_set_scene_size_px fnl_scene_size_px
- *        fnl_gpu_name fnl_renderer fnl_fps
+ *        fnl_gpu_name fnl_renderer fnl_fps fnl_scene_targets fnl_scene_failed
+ *        fnl_set_scene_budget_ms
  */
 
 /* Every Vulkan call is asked of the library's loader, so the program links
@@ -43,8 +44,10 @@ typedef struct {
 static void on_gpu_created(void *ud, FnlApp *app)
 {
 	Scene *s = ud;
-	if (!fnl_vulkan_gpu(app, &s->gpu))
+	if (!fnl_vulkan_gpu(app, &s->gpu)) {
+		fnl_scene_failed(app, "no Vulkan device to build on");
 		return;
+	}
 	/* The instance is new after every loss, and so is each entry. */
 	s->vkCmdClearAttachments = (PFN_vkCmdClearAttachments)
 		s->gpu.get_instance_proc_addr(s->gpu.instance,
@@ -52,8 +55,19 @@ static void on_gpu_created(void *ud, FnlApp *app)
 	s->vkCmdClearColorImage = (PFN_vkCmdClearColorImage)
 		s->gpu.get_instance_proc_addr(s->gpu.instance,
 									  "vkCmdClearColorImage");
+	if (!s->vkCmdClearAttachments || !s->vkCmdClearColorImage) {
+		/* What the scene cannot draw without: the library moves the window
+		 * to another renderer the program has a scene for, or ends the run
+		 * saying why where there is none -- this one has Vulkan alone. */
+		fnl_scene_failed(app, "the device has no vkCmdClearAttachments");
+		return;
+	}
+	/* Every target the window may ask for, built now rather than on the
+	 * frame that first asks. */
+	const uint32_t targets = fnl_scene_targets(app);
 	for (int t = 0; t < FNL_TARGET_COUNT; t++)
-		s->has[t] = fnl_vulkan_scene_layout(app, (FnlSceneTarget)t,
+		s->has[t] = (targets >> t & 1u) &&
+					fnl_vulkan_scene_layout(app, (FnlSceneTarget)t,
 											&s->layout[t]);
 }
 
@@ -147,6 +161,13 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 									   ? frame->area_w_px / 2 : 0,
 									   frame->scene_w_px == frame->area_w_px
 									   ? frame->area_h_px / 2 : 0);
+		/* Or the library sizes it, to a GPU time a frame: a toggle here,
+		 * which a size of the caller's own (S) turns off. */
+		if (ev.key.key == FNL_KEY_B) {
+			static bool budget;
+			budget = !budget;
+			fnl_set_scene_budget_ms(app, budget ? 2.0 : 0.0);
+		}
 	}
 
 	int sw, sh;

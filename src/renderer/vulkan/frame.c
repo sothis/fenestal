@@ -152,6 +152,7 @@ static void record_scene_draws(App *a, VkCommandBuffer cb,
 		.color = a->draw_color,
 		.slot       = a->record_slot,
 		.slot_count = a->record_slots,
+		.encode_srgb = !a->linear_target,
 	};
 
 	VK(a)->scene_cb  = cb;

@@ -27,7 +27,7 @@
  *        fnl_audio_set_listener fnl_audio_set_bus fnl_audio_set_reverb
  *        fnl_audio_play fnl_audio_voice_set fnl_audio_voice_stop
  *        fnl_audio_voice_playing fnl_audio_voice_heard fnl_audio_open
- *        fnl_audio_close
+ *        fnl_audio_close fnl_audio_play_at fnl_audio_voice_position
  */
 
 #include <fenestal/fenestal.h>
@@ -250,6 +250,15 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	fnl_overlay_text(app, 16, 64, FNL_TEXT_UI, ink,
 					 "space: blips, s: stop them, d: Doppler, h: head, "
 					 "o: wall, q: quit");
+	/* A square lit for the first quarter of each note as it reaches the
+	 * ear, not as it is made or mixed: the voice's place in the music,
+	 * the device's latency already taken off. */
+	double at;
+	if (fnl_audio_voice_position(s->audio, MUSIC_VOICE, &at) && at >= 0.0 &&
+		fmod(at, NOTE_FRAMES) < NOTE_FRAMES / 4) {
+		const FnlColor beat = { 0.95f, 0.75f, 0.30f, 1.0f };
+		fnl_overlay_rect(app, 16, 96, 24, 24, beat);
+	}
 	/* The hum moves while nothing else does. */
 	fnl_invalidate(app);
 }
@@ -288,6 +297,9 @@ int main(int argc, char **argv)
 	ad.voices         = VOICES; /* and no fill */
 	ad.mixed          = MIXED;
 	ad.buses          = 3;
+	/* The hum's voice and the music's: a blip on FNL_AUDIO_VOICE_ANY takes
+	 * neither, however many are asked for. */
+	ad.reserved       = 2;
 	ad.name           = "voices example";
 	FnlResult rc = fnl_audio_open(&ad, &s.audio);
 	if (rc < 0) {
@@ -308,9 +320,12 @@ int main(int argc, char **argv)
 	}
 	set_listener(&s);
 	set_mix(&s);
+	/* The hum and the music start on one frame of the stream, a tenth of
+	 * a second on: both calls land before it, in whichever periods. */
+	const uint64_t start = fnl_audio_frames(s.audio) + RATE / 10;
 	FnlAudioVoiceParams p;
 	hum_params(&s, &p, 0.0);
-	fnl_audio_play(s.audio, 0, s.hum, &p, &s.hum_voice);
+	fnl_audio_play_at(s.audio, 0, s.hum, &p, start, &s.hum_voice);
 	/* The voices hold what they play: the program's own reference can go
 	 * now, and the sound is freed once nothing plays it. */
 	fnl_audio_sound_release(s.hum);
@@ -318,7 +333,7 @@ int main(int argc, char **argv)
 	fnl_audio_voice_defaults(&p);
 	p.bus      = BUS_MUSIC;
 	p.priority = 20;
-	fnl_audio_play(s.audio, MUSIC_VOICE, s.music, &p, NULL);
+	fnl_audio_play_at(s.audio, MUSIC_VOICE, s.music, &p, start, NULL);
 
 	FnlInitDesc desc;
 	memset(&desc, 0, sizeof desc);

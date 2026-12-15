@@ -79,6 +79,9 @@ FIELD(FnlInitDesc, binding_count, size_t);
 FIELD(FnlInitDesc, mcp_socket, const char *);
 FIELD(FnlInitDesc, scene_transfer, bool);
 FIELD(FnlInitDesc, pixel_scene, bool);
+FIELD(FnlInitDesc, confirm_close, bool);
+FIELD(FnlInitDesc, no_diagnostic_keys, bool);
+FIELD(FnlInitDesc, output_name, const char *);
 FIELD(FnlWindowDesc, size, size_t);
 FIELD(FnlWindowDesc, header_version, uint32_t);
 FIELD(FnlWindowDesc, title, const char *);
@@ -95,6 +98,9 @@ FIELD(FnlWindowDesc, bindings, const struct FnlBinding *);
 FIELD(FnlWindowDesc, binding_count, size_t);
 FIELD(FnlWindowDesc, scene_transfer, bool);
 FIELD(FnlWindowDesc, pixel_scene, bool);
+FIELD(FnlWindowDesc, confirm_close, bool);
+FIELD(FnlWindowDesc, no_diagnostic_keys, bool);
+FIELD(FnlWindowDesc, output_name, const char *);
 FIELD(FnlFrame, index, uint64_t);
 FIELD(FnlFrame, time, double);
 FIELD(FnlFrame, area_w_px, int);
@@ -109,6 +115,7 @@ FIELD(FnlFrame, jitter_y, float);
 FIELD(FnlFrame, color, FnlOutputColor);
 FIELD(FnlFrame, slot, uint32_t);
 FIELD(FnlFrame, slot_count, uint32_t);
+FIELD(FnlFrame, encode_srgb, bool);
 FIELD(FnlKeyEvent, key, FnlKey);
 FIELD(FnlKeyEvent, pressed, bool);
 FIELD(FnlKeyEvent, repeat, bool);
@@ -310,6 +317,7 @@ FUNC(fnl_is_maximized, bool, (const FnlApp *app));
 FUNC(fnl_is_pointer_captured, bool, (const FnlApp *app));
 FUNC(fnl_max_samples, int, (const FnlApp *app));
 FUNC(fnl_offscreen_supported, bool, (const FnlApp *app));
+FUNC(fnl_scene_targets, uint32_t, (const FnlApp *app));
 FUNC(fnl_antialias, FnlAntialias, (const FnlApp *app));
 FUNC(fnl_fps, int, (const FnlApp *app));
 FUNC(fnl_frame_gpu_ms, double, (const FnlApp *app));
@@ -319,6 +327,12 @@ FUNC(fnl_set_cost_sampling, void, (FnlApp *app, bool on));
 FUNC(fnl_set_scene_motion, void, (FnlApp *app, bool on));
 FUNC(fnl_scene_motion, bool, (const FnlApp *app));
 FUNC(fnl_set_scene_motion_px, void, (FnlApp *app, float dx_px, float dy_px));
+FUNC(fnl_set_scene_motion_vp, void,
+	 (FnlApp *app, const FnlFrame *frame, const float prev_vp[16],
+	  const float vp[16], bool clip_y_up));
+FUNC(fnl_set_scene_time_frozen, void, (FnlApp *app, double seconds));
+FUNC(fnl_set_scene_budget_ms, void, (FnlApp *app, double ms));
+FUNC(fnl_scene_failed, void, (FnlApp *app, const char *why));
 FUNC(fnl_set_metrics_panel, void, (FnlApp *app, bool shown));
 FUNC(fnl_metrics_panel, bool, (const FnlApp *app));
 FUNC(fnl_set_metrics_key, void, (FnlApp *app, FnlKey key));
@@ -393,6 +407,11 @@ FUNC(fnl_mcp_reply_text, void, (FnlMcpReply *reply, const char *utf8));
 FUNC(fnl_mcp_reply_image, bool,
 	 (FnlMcpReply *reply, const void *rgba, int width, int height,
 	  size_t pitch));
+FUNC(fnl_mcp_arg_number, bool,
+	 (const char *args, const char *key, double *out));
+FUNC(fnl_mcp_arg_bool, bool, (const char *args, const char *key, bool *out));
+FUNC(fnl_mcp_arg_string, bool,
+	 (const char *args, const char *key, char *out, size_t cap));
 FIELD(FnlPicture, size, size_t);
 FIELD(FnlPicture, pixels, const void *);
 FIELD(FnlPicture, width, int);
@@ -420,6 +439,7 @@ FIELD(FnlAudioDesc, no_fallback, bool);
 FIELD(FnlAudioDesc, voices, uint32_t);
 FIELD(FnlAudioDesc, mixed, uint32_t);
 FIELD(FnlAudioDesc, buses, uint32_t);
+FIELD(FnlAudioDesc, reserved, uint32_t);
 FIELD(FnlAudioInfo, backend, FnlAudioBackend);
 FIELD(FnlAudioInfo, sample, FnlAudioSample);
 FIELD(FnlAudioInfo, rate, uint32_t);
@@ -511,6 +531,12 @@ FUNC(fnl_audio_voice_set, bool,
 	 (FnlAudio *audio, uint32_t voice, const FnlAudioVoiceParams *params));
 FUNC(fnl_audio_voice_stop, void, (FnlAudio *audio, uint32_t voice));
 FUNC(fnl_audio_voice_playing, bool, (FnlAudio *audio, uint32_t voice));
+FUNC(fnl_audio_play_at, bool,
+	 (FnlAudio *audio, uint32_t voice, FnlAudioSound *sound,
+	  const FnlAudioVoiceParams *params, uint64_t frame,
+	  uint32_t *voice_out));
+FUNC(fnl_audio_voice_position, bool,
+	 (FnlAudio *audio, uint32_t voice, double *frames));
 
 /* fnl_vulkan.h */
 #ifdef FNL_CHECK_VULKAN

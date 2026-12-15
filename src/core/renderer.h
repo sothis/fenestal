@@ -359,6 +359,13 @@ FNL_MUST_USE FnlResult renderer_choose_and_build(App *a, const FnlInitDesc *d);
 void renderer_swap(App *a);
 bool renderer_owed_retry(App *a);
 
+/* In app.c. The renderer to try a scene on that would not build on the one
+ * drawing (fnl_scene_failed()): the next in the build's order that the
+ * program has a scene for and that has not been tried for this, marked
+ * tried. NULL where none is left, or where a renderer was named -- by
+ * FNL_RENDERER or FnlInitDesc::renderer, which draw with that one or fail. */
+const FnlRendererVtbl *renderer_scene_next(App *a);
+
 /* The renderer drawing, for a thread that is not the render thread: the
  * render thread swaps App::renderer, and a reader elsewhere takes the
  * published copy, which names a table that is never freed. */

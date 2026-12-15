@@ -31,23 +31,11 @@ if(NOT vulkan IN_LIST FNL_RENDERERS)
 endif()
 
 # The shaders, compiled to SPIR-V and embedded as `<file>_spv` arrays
-# (cube_vert_spv), by the glslangValidator the library already found.
-set(MOTION_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
-file(MAKE_DIRECTORY ${MOTION_GEN_DIR})
-set(MOTION_SHADER_HDRS)
-foreach(_s cube.vert cube.frag)
-    string(REPLACE "." "_" _var ${_s})
-    set(_in ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_s})
-    set(_out ${MOTION_GEN_DIR}/${_s})
-    add_custom_command(
-        OUTPUT ${_out}.h
-        COMMAND ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE} -V ${_in}
-                --vn ${_var}_spv -o ${_out}.h
-        DEPENDS ${_in}
-        VERBATIM)
-    list(APPEND MOTION_SHADER_HDRS ${_out}.h)
-endforeach()
-add_custom_target(fenestal_demo_motion_shaders DEPENDS ${MOTION_SHADER_HDRS})
+# (cube_vert_spv), by the library's fnl_add_shaders()
+# (cmake/fenestal_shaders.cmake) and the glslangValidator it found.
+fnl_add_shaders(fenestal_demo_motion_shaders
+    SHADERS shaders/cube.vert shaders/cube.frag
+    RENDERERS vulkan)
 
 # sinf and friends are libm's on Linux; Windows and macOS have them in libc.
 set(MOTION_LIBS)
@@ -74,7 +62,8 @@ foreach(_kind static dyn)
     set_target_properties(${_t} PROPERTIES
                           OUTPUT_NAME ${_out}
                           RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-    target_include_directories(${_t} PRIVATE ${MOTION_GEN_DIR})
+    target_include_directories(${_t} PRIVATE
+                               ${fenestal_demo_motion_shaders_DIR})
     target_link_libraries(${_t} PRIVATE ${_fnl} ${MOTION_LIBS})
     if(NOT MSVC)
         target_compile_options(${_t} PRIVATE -Wall -Wextra)

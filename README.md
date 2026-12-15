@@ -293,6 +293,31 @@ a library to link synthesised from the sources (MoltenVK's stub on macOS), and
 points they call. A build that is not CMake's has `fenestal.pc` in a Linux or
 FreeBSD build tree.
 
+A program with a scene compiles its shaders as the library does, for each
+renderer it has a scene for, with the function the library defines:
+
+```cmake
+fnl_add_shaders(my_shaders
+    SHADERS shaders/scene.vert shaders/scene.frag
+    RENDERERS vulkan d3d12 metal       # those it has a scene for
+    TARGETS my_program)                # the headers' directory, and the order
+```
+
+`scene.vert.h` holds `scene_vert_spv` (SPIR-V), `scene.vert.dxil.h`
+`scene_vert_dxil` and `scene.vert.msl.h` `scene_vert_msl`, each made where
+the library has that renderer (`cmake/fenestal_shaders.cmake`).
+`fenestal::headers` is the headers alone, for a tool that reads the API's
+types and links nothing of it.
+
+Cross-compiled for Windows, a program names the toolchain file and nothing
+else where this checkout has baked and fetched (`./build.sh bake`, and
+`dxc --fetch` from a Linux tree's `dxc`, which a Windows tree's build does
+once): the font, `dxc` and llvm-mingw's binutils are found as `build.sh`
+finds them --
+
+    cmake -S . -B build-win \
+          -DCMAKE_TOOLCHAIN_FILE=third_party/fenestal/cmake/mingw-w64-x86_64.cmake
+
 `demos/` holds the programs to copy, each a folder with its scenes, its
 shaders and a `CMakeLists.txt` of its own that takes the library by those
 lines -- configured on its own, or added by this tree's build, which builds
@@ -370,6 +395,7 @@ The library reads these in every program's environment.
 | `FNL_VSYNC=1` | present with vsync; it is off by default, and `fnl_set_vsync()` turns it on at run time |
 | `FNL_MAX_FPS=<n>` | the frame rate a window without vsync is capped at, 360 by default; `0` draws flat out, for measuring; the titlebar's spin box changes it at run time |
 | `FNL_ECHO_EVENTS=1` | print every event the program is handed, on stderr |
+| `FNL_FREEZE_TIME=<seconds>` | hold the scene's clock (`FnlFrame::scene_time`) at that many seconds, for a capture that is the same picture every run; the event clock runs on (`fnl_set_scene_time_frozen()`) |
 | `FNL_COST_PARTS=1` | in the frame-times log (the testbed's `--frame-times`), what the two cost figures are made of (`docs/comparable-frame-costs.md`) |
 | `FNL_GPU_RANK` | the GPU list ranked by measured frame rate (the testbed's `--gpu-rank`) |
 | `FNL_KMS_OUTPUT`, `FNL_KMS_LAYOUT`, `FNL_GPU_DRIVER` | KMS: the output, the keyboard layout, a move between kernel drivers (*On a bare display*) |
@@ -377,7 +403,7 @@ The library reads these in every program's environment.
 | `FNL_NO_INPUT_METHOD=1` | Wayland: leave the compositor's input method unbound, so the library composes text itself |
 | `FNL_VK_VALIDATION=1` | Khronos' validation layer in the library's Vulkan instance alone, and so in a caller's scene drawn on it; a loader without the layer makes the instance without it and says so |
 | `FNL_FAULT=<name>` | a Debug tree: force the named fallback path (DESIGN *Forcing the paths that never run*) |
-| `FNL_MCP=1` / `<path>` | open an MCP server in the program, on `fenestal-<pid>.sock` in the user's runtime directory (`$XDG_RUNTIME_DIR`, `$TMPDIR`, or a private `fenestal-<uid>` made below a shared one; `%TEMP%` on Windows) or that path, for an agent to drive the window (*Driving it from an agent*); `0`, `false`, `off` and `no` are off. A program's `FnlInitDesc::mcp_socket` decides where it is non-NULL; `FNL_MCP` is read where that is NULL, and not at all by a process given privileges by its file |
+| `FNL_MCP=1` / `<path>` / `tcp:<port>` | open an MCP server in the program, on `fenestal-<pid>.sock` in the user's runtime directory (`$XDG_RUNTIME_DIR`, `$TMPDIR`, or a private `fenestal-<uid>` made below a shared one; `%TEMP%` on Windows), on that path, or on 127.0.0.1's port (`0` any free one; every local user's to connect to, where the socket is the user's alone), for an agent to drive the window (*Driving it from an agent*); `0`, `false`, `off` and `no` are off. A program's `FnlInitDesc::mcp_socket` decides where it is non-NULL; `FNL_MCP` is read where that is NULL, and not at all by a process given privileges by its file |
 | `FNL_MCP_WARP=1` | with the MCP port: put the window server's real cursor where the port's pointer goes (KMS's own cursor always follows; on Wayland only where the compositor has `wp_pointer_warp_v1` and allows it) |
 
 ## Driving it from an agent
@@ -399,21 +425,26 @@ which is the same bridge and, given no path (`"command": "fenestal-mcp"`),
 finds the newest `fenestal-*.sock` the user owns in the same private
 directory; `--dir` prints that directory.
 
-(`FNL_MCP=/some/fixed.sock` names the path, which suits a `.mcp.json`.) A
+(`FNL_MCP=/some/fixed.sock` names the path, which suits a `.mcp.json`;
+`FNL_MCP=tcp:7400` listens on 127.0.0.1's port 7400 instead, for a client
+that cannot reach a socket file, through `socat - TCP:127.0.0.1:7400` or
+`fenestal-mcp tcp:7400` -- a port every local user can connect to, which
+the log says.) A
 program opens the port itself with `FnlInitDesc::mcp_socket`, which takes the
 same words; where it is non-NULL it is the program's decision, and `FNL_MCP`
 applies only where it is NULL, so `mcp_socket = "0"` forbids the port. It
 adds tools of its own with `fnl_mcp_add_tool()`: a name, a description, an
 input schema and a handler that answers with text or an image
-(`examples/mcp_tools.c`). The library's
+and reads its arguments with `fnl_mcp_arg_number()`, `fnl_mcp_arg_bool()`
+and `fnl_mcp_arg_string()` (`examples/mcp_tools.c`). The library's
 tools are `state`, `events`, `key`, `text`, `pointer`, `capture` (a PNG of
 the frame as drawn, not as composited), `controls` (where the library's
 titlebar controls are), `window` (the knobs the titlebar drives), `log` (the
 warnings and errors it has logged), `process` (the process's CPU, memory and
 frames) and, in a Debug tree, `fault`;
 `tools/list` says what each takes. One client at a
-time, the socket is the user's alone, and nothing is open unless asked
-for. DESIGN *Driven from inside* has what it is and is not for.
+time, the socket is the user's alone (a port is not), and nothing is open
+unless asked for. DESIGN *Driven from inside* has what it is and is not for.
 
 ## The API reference
 

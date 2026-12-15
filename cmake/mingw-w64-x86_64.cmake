@@ -14,10 +14,20 @@
 #         -DFNL_DXC=$(build/<group>/<tree>/<variant>/dxc --path)
 #   cmake --build build/win64/win64-gcc-ucrt/release -j
 #
-# FNL_GENERATED_DIR is not optional and the configure step says so: the font
-# is baked by a tool that runs *during* the build, which a cross build would
-# compile for Windows. The shaders need no host build -- SPIR-V is
-# architecture-independent and glslangValidator on PATH is the host's.
+# FNL_GENERATED_DIR is needed, named or found (below), and the configure
+# step says so where it is neither: the font is baked by a tool that runs
+# *during* the build, which a cross build would compile for Windows. The
+# shaders need no host build -- SPIR-V is architecture-independent and
+# glslangValidator on PATH is the host's.
+#
+# A program that adds this tree (add_subdirectory) names this file and
+# nothing else where this checkout has baked and fetched: unnamed, the font
+# is the shared bake or the baseline tree's, dxc the one tools/dxc.c
+# fetched, and llvm-mingw's binutils ld and objcopy the target's on PATH --
+# each found as build.sh finds it, and the configure says which it took.
+#
+#   cmake -S . -B build-win \
+#         -DCMAKE_TOOLCHAIN_FILE=<fenestal>/cmake/mingw-w64-x86_64.cmake
 #
 # **The compiler must target the UCRT.** Ubuntu's mingw-w64 is configured
 # for msvcrt and will not do, though its sysroot has the UCRT libraries; one
@@ -27,12 +37,13 @@
 #
 #   -DFNL_MINGW_PREFIX=/opt/llvm-mingw/bin/x86_64-w64-mingw32-
 #
-# Unset, the two usual names are probed and the first whose mingw-w64
-# headers say _UCRT (or name the UCRT's __MSVCRT_VERSION__) is taken. That is
-# a header's answer and not a builtin macro's, so the probe includes
-# <_mingw.h>. build.sh refuses before configuring and CMakeLists.txt probes
-# again, so a configure that did not come through build.sh cannot fall back
-# to msvcrt silently.
+# Unset, the two usual names are probed, on PATH and then in /opt and
+# ~/.local/opt, and the first whose mingw-w64 headers say _UCRT (or name
+# the UCRT's __MSVCRT_VERSION__) is taken. That is a header's answer and
+# not a builtin macro's, so the probe includes <_mingw.h>. build.sh
+# refuses before configuring and CMakeLists.txt probes again, so a
+# configure that did not come through build.sh cannot fall back to msvcrt
+# silently.
 
 if(NOT FNL_MINGW_PREFIX AND DEFINED ENV{FNL_MINGW_PREFIX} AND
    NOT "$ENV{FNL_MINGW_PREFIX}" STREQUAL "")
@@ -42,12 +53,29 @@ endif()
 if(FNL_MINGW_PREFIX)
     set(TOOLCHAIN_PREFIX "${FNL_MINGW_PREFIX}")
 else()
-    foreach(_cand x86_64-w64-mingw32ucrt-gcc x86_64-w64-mingw32-gcc)
+    # The two names on PATH, then where build.sh also looks: a gcc unpacked
+    # under /opt or ~/.local/opt, and llvm-mingw's release there -- so a
+    # consumer configuring with this file alone finds what build.sh would.
+    set(_fnl_cands x86_64-w64-mingw32ucrt-gcc x86_64-w64-mingw32-gcc)
+    set(_fnl_opt "$ENV{HOME}/.local/opt")
+    foreach(_d /opt/mingw-w64-ucrt-gcc "${_fnl_opt}/mingw-w64-ucrt-gcc"
+            /opt/llvm-mingw "${_fnl_opt}/llvm-mingw")
+        foreach(_n x86_64-w64-mingw32ucrt-gcc x86_64-w64-mingw32-gcc)
+            if(EXISTS "${_d}/bin/${_n}")
+                list(APPEND _fnl_cands "${_d}/bin/${_n}")
+            endif()
+        endforeach()
+    endforeach()
+    foreach(_cand IN LISTS _fnl_cands)
         # find_program() caches its answer and skips the search when one is
         # there, so without this the second name would re-probe the first
         # compiler for ever -- and the cache survives the failed configure.
         unset(_cand_path CACHE)
-        find_program(_cand_path ${_cand})
+        if(IS_ABSOLUTE "${_cand}")
+            set(_cand_path "${_cand}")
+        else()
+            find_program(_cand_path ${_cand})
+        endif()
         if(NOT _cand_path)
             continue()
         endif()

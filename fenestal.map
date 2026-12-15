@@ -231,4 +231,14 @@ FENESTAL_1_2 {
 		fnl_audio_reverb_defaults;
 		fnl_audio_set_bus;
 		fnl_audio_set_reverb;
+		fnl_audio_play_at;
+		fnl_audio_voice_position;
+		fnl_scene_failed;
+		fnl_scene_targets;
+		fnl_set_scene_budget_ms;
+		fnl_set_scene_motion_vp;
+		fnl_set_scene_time_frozen;
+		fnl_mcp_arg_number;
+		fnl_mcp_arg_bool;
+		fnl_mcp_arg_string;
 } FENESTAL_1_1;

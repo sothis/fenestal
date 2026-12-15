@@ -446,6 +446,18 @@ void fnl_overlay_rect(FnlApp *app, int x, int y, int w, int h, FnlColor c)
 	if (!overlay_here(a) ||
 	    a->rect_count >= OVERLAY_MAX_RECTS)
 		return;
+#ifndef NDEBUG
+	/* A wash written as a hole is a fade that never shows, or a window the
+	 * desktop shows through, with nothing anywhere to say why. */
+	if (c.a < 1.0f && !a->ovl_alpha_said) {
+		a->ovl_alpha_said = true;
+		fnl_log(FNL_LOG_WARN,
+				"fnl_overlay_rect: alpha %.2f is written, not blended -- a "
+				"hole in the window; fnl_overlay_rect_blend() is the wash "
+				"(said once)",
+				(double)c.a);
+	}
+#endif
 	float col[4];
 	to_surface(a, c, col);
 	overlay_rect(a, clamp_pt(x), clamp_pt(y), clamp_pt(w), clamp_pt(h), col);

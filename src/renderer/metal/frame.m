@@ -193,6 +193,7 @@ static void record_scene(App *a, const FnlDrawState *ds,
 		.color = a->draw_color,
 		.slot       = a->record_slot,
 		.slot_count = a->record_slots,
+		.encode_srgb = !a->linear_target,
 	};
 	struct RendererState *g = MT(a);
 	g->scene_enc_now = enc;

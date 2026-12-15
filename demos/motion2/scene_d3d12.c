@@ -54,7 +54,6 @@
 static struct {
 	ID3D12RootSignature *root;
 	ID3D12PipelineState *pso[FNL_TARGET_COUNT];
-	bool                 srgb[FNL_TARGET_COUNT];
 } g_dev;
 
 /* CubePush as root constants at b0, for the vertex stage alone, which is
@@ -142,12 +141,12 @@ void scene_d3d12_on_gpu_created(void *ud, FnlApp *app)
 	memset(&g_dev, 0, sizeof g_dev);
 	FnlD3D12Gpu gpu;
 	if (!fnl_d3d12_gpu(app, &gpu)) {
-		fprintf(stderr, "the running renderer is not Direct3D 12\n");
+		fnl_scene_failed(app, "the running renderer is not Direct3D 12");
 		return;
 	}
 	g_dev.root = make_root(gpu.device);
 	if (!g_dev.root) {
-		fprintf(stderr, "could not build the scene's root signature\n");
+		fnl_scene_failed(app, "could not build the scene's root signature");
 		scene_d3d12_on_gpu_lost(ud, app);
 		return;
 	}
@@ -155,12 +154,6 @@ void scene_d3d12_on_gpu_created(void *ud, FnlApp *app)
 		FnlD3D12SceneLayout layout;
 		if (!fnl_d3d12_scene_layout(app, (FnlSceneTarget)i, &layout))
 			continue;          /* this window cannot use that target */
-		/* Whether the target holds linear light as written: the _SRGB
-		 * format, whose writes the hardware encodes, and the float one
-		 * HDR's target is. Either way the shader writes linear values. */
-		g_dev.srgb[i] =
-			layout.color_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
-			layout.color_format == DXGI_FORMAT_R16G16B16A16_FLOAT;
 		g_dev.pso[i] = make_pso(gpu.device, &layout);
 	}
 }
@@ -177,7 +170,9 @@ void scene_d3d12_draw(FnlApp *app, const FnlFrame *f, CubePush *push)
 		!g_dev.pso[f->target])
 		return;
 
-	push->srgb = g_dev.srgb[f->target] ? 1u : 0u;
+	/* Linear light in the target, which encodes on write or keeps it: the
+	 * shader encodes only where the frame says nothing after it will. */
+	push->srgb = f->encode_srgb ? 0u : 1u;
 	ID3D12GraphicsCommandList *l = sc.list;
 	ID3D12GraphicsCommandList_SetGraphicsRootSignature(l, g_dev.root);
 	ID3D12GraphicsCommandList_SetPipelineState(l, g_dev.pso[f->target]);

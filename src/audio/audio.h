@@ -57,6 +57,9 @@ struct FnlAudio {
 	FnlAtomicU64 latency_ns;
 	FnlAtomicU64 frames;
 	FnlAtomicBool paused;
+	/* fnl_audio_close()'s fade: 0 none, 1 asked for, 2 the period that
+	 * faded made (audio_run()), every one after it silence. */
+	FnlAtomicU32 closing;
 	/* The watch (audio.c), for a service that stops calling while it has no
 	 * device: the fill under way, the service's or the watch's -- one at a
 	 * time, taken by whoever finds it 0 -- when the service last called, in
@@ -101,7 +104,7 @@ void audio_serve(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped);
  * before the backend opens, since it calls from then on; mixer_destroy()
  * once it has closed, giving up every sound a voice holds. */
 bool mixer_create(FnlAudio *s, uint32_t voices, uint32_t mixed,
-				  uint32_t buses);
+				  uint32_t buses, uint32_t reserved);
 void mixer_destroy(FnlAudio *s);
 
 /* A period of the stream's voices on its audio thread, from audio_run():

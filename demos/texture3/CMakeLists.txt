@@ -48,7 +48,8 @@ if(NOT TEXTURE3_DEFS)
     return()
 endif()
 
-# The shaders, once for each scene, by the library's tools:
+# The shaders, once for each scene, by the library's tools through its
+# fnl_add_shaders() (cmake/fenestal_shaders.cmake):
 #
 #   Vulkan        SPIR-V by glslangValidator, embedded as `<file>_spv`
 #                 (cube_vert_spv) in <file>.h
@@ -59,39 +60,9 @@ endif()
 #                 library's script (FNL_EMBED_TEXT) as `<file>_msl` in
 #                 <file>.msl.h, which the device compiles at run time: only
 #                 Xcode has Metal's offline compiler
-set(TEXTURE3_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
-file(MAKE_DIRECTORY ${TEXTURE3_GEN_DIR})
-set(TEXTURE3_SHADER_HDRS)
-foreach(_s cube.vert cube.frag)
-    string(REPLACE "." "_" _var ${_s})
-    set(_in ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_s})
-    set(_out ${TEXTURE3_GEN_DIR}/${_s})
-    if(vulkan IN_LIST FNL_RENDERERS)
-        add_custom_command(
-            OUTPUT ${_out}.h
-            COMMAND ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE} -V ${_in}
-                    --vn ${_var}_spv -o ${_out}.h
-            DEPENDS ${_in}
-            VERBATIM)
-        list(APPEND TEXTURE3_SHADER_HDRS ${_out}.h)
-    endif()
-    if(metal IN_LIST FNL_RENDERERS)
-        add_custom_command(
-            OUTPUT ${_out}.msl.h
-            BYPRODUCTS ${_out}.spv ${_out}.msl
-            COMMAND ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE} -V ${_in}
-                    -o ${_out}.spv
-            COMMAND ${FNL_SPIRV_CROSS} ${_out}.spv ${FNL_MSL_FLAGS}
-                    --output ${_out}.msl
-            COMMAND ${CMAKE_COMMAND} -DIN=${_out}.msl -DOUT=${_out}.msl.h
-                    -DVAR=${_var}_msl -P ${FNL_EMBED_TEXT}
-            DEPENDS ${_in} ${FNL_EMBED_TEXT}
-            VERBATIM)
-        list(APPEND TEXTURE3_SHADER_HDRS ${_out}.msl.h)
-    endif()
-endforeach()
-add_custom_target(fenestal_demo_texture3_shaders
-                  DEPENDS ${TEXTURE3_SHADER_HDRS})
+fnl_add_shaders(fenestal_demo_texture3_shaders
+    SHADERS shaders/cube.vert shaders/cube.frag
+    RENDERERS vulkan metal)
 
 # libm on Linux. Nothing more for Metal: the framework, which is the
 # runtime, is on both libraries' own link line, and Foundation with it
@@ -118,7 +89,8 @@ foreach(_kind static dyn)
     set_target_properties(${_t} PROPERTIES
                           OUTPUT_NAME ${_out}
                           RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-    target_include_directories(${_t} PRIVATE ${TEXTURE3_GEN_DIR})
+    target_include_directories(${_t} PRIVATE
+                               ${fenestal_demo_texture3_shaders_DIR})
     target_compile_definitions(${_t} PRIVATE ${TEXTURE3_DEFS})
     target_link_libraries(${_t} PRIVATE ${_fnl} ${TEXTURE3_LIBS})
     if(NOT MSVC)

@@ -26,6 +26,9 @@
 /* Behind by this many periods -- a stopped process, a suspend -- the null
  * stream starts again from now rather than calling to catch up. */
 #define NULL_STALL_PERIODS 10
+/* The most fnl_audio_close() waits past the fade's two periods for the
+ * device to say it played it, and then for the fade to be heard. */
+#define CLOSE_FADE_WAIT_S 0.1
 
 static const char *const BACKEND_NAMES[FNL_AUDIO_BACKEND_COUNT] = {
 	"auto", "PipeWire", "WASAPI", "Core Audio", "null",
@@ -71,6 +74,29 @@ static void spread_mono(void *out, uint32_t frames, size_t bytes)
 	}
 }
 
+/* `out` faded from as it is to silence over its frames, or made silence
+ * where `silent`: a stream cut where it stands clicks. */
+static void fade_out(FnlAudio *s, void *out, uint32_t frames, bool silent)
+{
+	const size_t n = (size_t)frames * s->device_channels;
+	if (silent || frames == 0) {
+		memset(out, 0, n * audio_sample_bytes(s));
+		return;
+	}
+	const uint32_t ch = s->device_channels;
+	const float inv = 1.0f / (float)frames;
+	for (uint32_t i = 0; i < frames; i++) {
+		const float g = 1.0f - (float)(i + 1) * inv;
+		for (uint32_t c = 0; c < ch; c++) {
+			const size_t k = (size_t)i * ch + c;
+			if (s->info.sample == FNL_AUDIO_F32)
+				((float *)out)[k] *= g;
+			else
+				((int16_t *)out)[k] = (int16_t)((float)((int16_t *)out)[k] * g);
+		}
+	}
+}
+
 void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 {
 	const bool paused = fnl_atomic_load_bool(&s->paused);
@@ -89,6 +115,15 @@ void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 	/* The voices over what the program made, in the device's channels. */
 	if (s->mixer)
 		mixer_run(s, out, frames, skipped, paused);
+	/* fnl_audio_close()'s fade, over everything: the period after the ask
+	 * ramps to silence, and the ones after are silence. */
+	const uint32_t closing = fnl_atomic_load_u32(&s->closing);
+	if (closing != 0) {
+		if (out)
+			fade_out(s, out, frames, closing == 2);
+		if (closing == 1)
+			fnl_atomic_store_u32(&s->closing, 2);
+	}
 	/* One writer at a time -- the stream's thread, or the service's and the
 	 * watch's taking turns by `filling` -- so a load and a store make the
 	 * sum. */
@@ -420,6 +455,10 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 						d.voices, d.mixed, d.buses,
 						(unsigned)FNL_AUDIO_VOICES_MAX,
 						(unsigned)FNL_AUDIO_BUSES_MAX);
+	if (d.reserved > d.voices)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"FnlAudioDesc: %u voices reserved of %u",
+						d.reserved, d.voices);
 	if (!d.fill && d.voices == 0)
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioDesc::fill is NULL and there are no voices");
@@ -453,7 +492,7 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 	/* Before the backend, which calls from its open on. */
 	if (d.voices > 0 &&
 		!mixer_create(s, d.voices, d.mixed ? d.mixed : d.voices,
-					  d.buses ? d.buses : 1u)) {
+					  d.buses ? d.buses : 1u, d.reserved)) {
 		free(s);
 		return fnl_fail(FNL_ERR_OUT_OF_MEMORY, "out of memory for audio");
 	}
@@ -503,6 +542,26 @@ void fnl_audio_close(FnlAudio *audio)
 {
 	if (!audio)
 		return;
+	/* Out without a click: a stream playing is faded over its next period,
+	 * and closed once that period has had the device's latency to be
+	 * heard, so what the device drops at its close is silence. Bounded,
+	 * since a device that has stopped calling would never answer. */
+	if (!fnl_atomic_load_bool(&audio->paused)) {
+		const double period =
+			(double)audio->info.period / (double)audio->info.rate;
+		const double until = now_seconds() + 2.0 * period + CLOSE_FADE_WAIT_S;
+		fnl_atomic_store_u32(&audio->closing, 1);
+		while (fnl_atomic_load_u32(&audio->closing) != 2 &&
+			   now_seconds() < until)
+			fnl_sleep_seconds(0.001);
+		if (fnl_atomic_load_u32(&audio->closing) == 2) {
+			double heard =
+				(double)fnl_atomic_load_u64(&audio->latency_ns) * 1e-9;
+			if (heard > CLOSE_FADE_WAIT_S)
+				heard = CLOSE_FADE_WAIT_S;
+			fnl_sleep_seconds(heard);
+		}
+	}
 	/* The watch first: with the service closed it would take the stream's
 	 * silence for a gap. */
 	watch_stop(audio);

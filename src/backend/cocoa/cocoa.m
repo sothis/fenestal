@@ -1617,7 +1617,7 @@ static bool session_is_ending(NSAppleEventDescriptor *e)
 	if (session_is_ending(NSAppleEventManager.sharedAppleEventManager
 							  .currentAppleEvent)) {
 		for (App *w = a->host->windows; w; w = w->next)
-			app_close_requested(w);
+			app_close_forced(w);
 		return NSTerminateCancel;
 	}
 	app_close_requested(a);
@@ -1646,7 +1646,7 @@ static bool session_is_ending(NSAppleEventDescriptor *e)
 		hs->quit_held = (const void *)[NSAppleEventManager
 			.sharedAppleEventManager suspendCurrentAppleEvent];
 	for (App *w = host->windows; w; w = w->next)
-		app_close_requested(w);
+		app_close_forced(w);
 }
 
 /* The application became active. A window ordered front while it was not

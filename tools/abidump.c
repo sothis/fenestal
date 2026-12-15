@@ -88,6 +88,9 @@ int main(int argc, char **argv)
 	F(FnlInitDesc, mcp_socket);
 	F(FnlInitDesc, scene_transfer);
 	F(FnlInitDesc, pixel_scene);
+	F(FnlInitDesc, confirm_close);
+	F(FnlInitDesc, no_diagnostic_keys);
+	F(FnlInitDesc, output_name);
 	S(FnlWindowDesc);
 	F(FnlWindowDesc, size);
 	F(FnlWindowDesc, header_version);
@@ -105,6 +108,9 @@ int main(int argc, char **argv)
 	F(FnlWindowDesc, binding_count);
 	F(FnlWindowDesc, scene_transfer);
 	F(FnlWindowDesc, pixel_scene);
+	F(FnlWindowDesc, confirm_close);
+	F(FnlWindowDesc, no_diagnostic_keys);
+	F(FnlWindowDesc, output_name);
 	S(FnlOutputColor);
 	F(FnlOutputColor, space);
 	F(FnlOutputColor, sdr_scale);
@@ -124,6 +130,7 @@ int main(int argc, char **argv)
 	F(FnlFrame, color);
 	F(FnlFrame, slot);
 	F(FnlFrame, slot_count);
+	F(FnlFrame, encode_srgb);
 	S(FnlCallbacks);
 	F(FnlCallbacks, size);
 	F(FnlCallbacks, ud);
@@ -635,6 +642,7 @@ int main(int argc, char **argv)
 	F(FnlAudioDesc, voices);
 	F(FnlAudioDesc, mixed);
 	F(FnlAudioDesc, buses);
+	F(FnlAudioDesc, reserved);
 	S(FnlAudioInfo);
 	F(FnlAudioInfo, backend);
 	F(FnlAudioInfo, sample);

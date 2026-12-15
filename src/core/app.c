@@ -421,6 +421,43 @@ static void drain_size(App *a, const PendingReq *r)
 	}
 }
 
+/* How long FnlInitDesc::output_name waits for its output to be listed. */
+#define START_OUTPUT_S 10.0
+
+/* FnlInitDesc::output_name, asked for once the window lists that output:
+ * the list arrives some turns after the window opens, and a name asked for
+ * before it is one fnl_request_output() would drop. The publish wakes the
+ * pump for it (app_publish_outputs()), so a backend that drains only when
+ * woken (Win32, Cocoa) still comes here once the name can be found. */
+static void start_output_spend(App *a)
+{
+	if (!a->start_output[0])
+		return;
+	const double now = now_seconds();
+	if (a->start_output_at == 0.0)
+		a->start_output_at = now;
+	char names[OUTPUTS_MAX][OUTPUT_NAME_MAX];
+	int cur = -1;
+	const int n = BACKEND(a)->outputs(a, names, OUTPUTS_MAX, &cur);
+	for (int i = 0; i < n; i++) {
+		if (strcmp(names[i], a->start_output) != 0)
+			continue;
+		if (i != cur)
+			BACKEND(a)->set_output(a, a->start_output);
+		a->start_output[0] = '\0';
+		fnl_atomic_store_bool(&a->start_output_owed, false);
+		return;
+	}
+	if (now - a->start_output_at > START_OUTPUT_S) {
+		fnl_log(FNL_LOG_WARN,
+				"output_name: no output is called \"%s\"; the window "
+				"stays where it opened",
+				a->start_output);
+		a->start_output[0] = '\0';
+		fnl_atomic_store_bool(&a->start_output_owed, false);
+	}
+}
+
 /* Spend what the [any]-thread knobs recorded, on the pump's thread; see
  * App::req. The block is taken under one lock and released before anything
  * is spent: the backend calls below reach back into state this lock guards,
@@ -465,6 +502,8 @@ void app_drain_requests(App *a)
 	 * beside a move is looked for on the output moved to. */
 	if (r.output)
 		BACKEND(a)->set_output(a, r.output_name);
+	else
+		start_output_spend(a);
 	if (r.mode)
 		BACKEND(a)->set_mode(a, &r.mode_val);
 	/* After the mode: the knobs say how a mode is shown, so the one just
@@ -894,6 +933,8 @@ void app_publish_outputs(App *a, char (*names)[OUTPUT_NAME_MAX], int n,
 		fnl_cond_signal(&a->cond); /* for a loop at rest */
 	}
 	fnl_mutex_unlock(&a->lock);
+	if (!names_same && fnl_atomic_load_bool(&a->start_output_owed))
+		app_wakeup(a);
 }
 
 /* A backend that keeps its own list of outputs (KMS) says it changed, for
@@ -906,6 +947,8 @@ void app_publish_outputs_changed(App *a)
 	display_gen_bump(a);
 	fnl_cond_signal(&a->cond); /* for a loop at rest */
 	fnl_mutex_unlock(&a->lock);
+	if (fnl_atomic_load_bool(&a->start_output_owed))
+		app_wakeup(a);
 }
 
 /* Each axis alone: the offset kept, then the far edge pulled in, then the
@@ -1780,6 +1823,39 @@ bool renderer_owed_retry(App *a)
 	return true;
 }
 
+const FnlRendererVtbl *renderer_scene_next(App *a)
+{
+	if (a->renderer)
+		a->scene_tried |= FNL_RENDERER_BIT(a->renderer->api);
+	if (a->renderer_named != FNL_RENDERER_DEFAULT)
+		return NULL;
+	const uint32_t scenes = a->host->renderer_scenes;
+	for (size_t i = 0; i < RENDERER_COUNT; i++) {
+		const uint32_t bit = FNL_RENDERER_BIT(RENDERERS[i]->api);
+		if (!(scenes & bit) || (a->scene_tried & bit) ||
+			!RENDERERS[i]->draws_overlay)
+			continue;
+		a->scene_tried |= bit;
+		return RENDERERS[i];
+	}
+	return NULL;
+}
+
+/* Recorded here and spent at the render loop's next turn (frame.c), where
+ * nothing is half-recorded: from on_gpu_created that is before the first
+ * frame, and the device pair is ended there as for a move. */
+void fnl_scene_failed(FnlApp *app, const char *why)
+{
+	App *a = (App *)app;
+	if (!a || !app_renderer_state_ours(a))
+		return;
+	a->scene_failed = true;
+	snprintf(a->scene_why, sizeof a->scene_why, "%s",
+			 why && why[0] ? why : "no reason given");
+	fnl_log(FNL_LOG_WARN, "the scene would not build on %s: %s",
+			a->renderer ? a->renderer->name : "this renderer", a->scene_why);
+}
+
 /* The renderers the caller has a scene for, whatever named the one to
  * start with: the one FnlInitDesc::renderer names, else
  * FnlInitDesc::renderers, else the build's only one -- the order
@@ -2389,7 +2465,23 @@ void app_pointer_scroll(App *a, double x_pt, double y_pt, double dx, double dy)
 	ctl_scroll(a, x_pt, y_pt, dy);
 }
 
+/* Under confirm_close the request is the program's to answer with
+ * fnl_quit(); the event must then reach on_overlay, so the frame loop is
+ * woken for a window at rest. */
 void app_close_requested(App *a)
+{
+	FnlEvent ev = { .type = FNL_EVENT_CLOSE };
+	if (a->confirm_close) {
+		app_event(a, &ev);
+		fnl_invalidate(a);
+		return;
+	}
+	fnl_atomic_store_bool(&a->should_close, true);
+	app_event(a, &ev);
+}
+
+/* A close no one may refuse: the session ending under the window. */
+void app_close_forced(App *a)
 {
 	fnl_atomic_store_bool(&a->should_close, true);
 	FnlEvent ev = { .type = FNL_EVENT_CLOSE };
@@ -2654,9 +2746,11 @@ void app_key(App *a, FnlKey k, bool pressed)
 
 	/* Not on Escape while a text field has the keyboard: Escape is how a
 	 * field is cancelled. The event below still goes. */
+	/* Under confirm_close the key asks, as the close button does. */
 	if (binding_acts(a, FNL_ACTION_CLOSE, k, NULL) &&
 		!(k == FNL_KEY_ESCAPE && (app_text_input(a) || field)))
-		fnl_atomic_store_bool(&a->should_close, true);
+		a->confirm_close ? app_close_requested(a)
+						 : fnl_atomic_store_bool(&a->should_close, true);
 
 	/* The scene's animation clock, running from the first frame; stopped, a
 	 * still window re-records nothing (see FnlDrawState::scene_time). */
@@ -3473,16 +3567,42 @@ static uint64_t fps_cap_mhz(void)
  * scene's clock running until F2 stops it, the library's keys as the
  * descriptor binds them, the metrics panel hidden with none of its figures
  * known yet, the library's own titlebar, and no measurement taken. */
-static void window_defaults(App *a, const FnlBinding *bindings, size_t count)
+/* The descriptors' per-window fields both share: the keys, the close and
+ * the output to open on. */
+static void window_defaults(App *a, const FnlBinding *bindings, size_t count,
+							bool no_diag, bool confirm_close,
+							const char *output)
 {
 	fnl_atomic_store_bool(&a->vsync, vsync_default());
 	fit_defaults(a);
 	fnl_atomic_store_bool(&a->scene_motion, true);
 	fnl_atomic_store_u64(&a->fps_cap_mhz, fps_cap_mhz());
+	/* FNL_FREEZE_TIME: the scene's clock held for a capture or a check of
+	 * a program with no call of its own; read by the JSON reader, whose
+	 * decimal point is not the locale's. */
+	fnl_atomic_store_u64(&a->scene_frozen, SCENE_TIME_RUNS);
+	const char *freeze = getenv("FNL_FREEZE_TIME");
+	double held;
+	if (freeze && *freeze) {
+		if (json_num(freeze, &held) && held >= 0.0)
+			fnl_set_scene_time_frozen(a, held);
+		else
+			fnl_log(FNL_LOG_WARN, "FNL_FREEZE_TIME=%s: not seconds; the "
+								  "scene's clock runs", freeze);
+	}
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
 	binding_defaults(a);
+	if (no_diag) {
+		fnl_set_binding(a, FNL_ACTION_METRICS, FNL_KEY_UNKNOWN, 0);
+		fnl_set_binding(a, FNL_ACTION_SCENE_CLOCK, FNL_KEY_UNKNOWN, 0);
+	}
 	binding_apply(a, bindings, count);
+	a->confirm_close = confirm_close;
+	if (output && output[0]) {
+		snprintf(a->start_output, sizeof a->start_output, "%s", output);
+		fnl_atomic_store_bool(&a->start_output_owed, true);
+	}
 	a->met_cpu_pm = a->met_ram_mib = a->met_vram_mib = METRICS_UNKNOWN;
 	a->met_gpu_pm = a->met_threads = METRICS_UNKNOWN;
 	a->met_cpu_s  = -1.0;
@@ -3601,7 +3721,8 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	h->windows_tail = a;
 	fnl_atomic_store_u32(&h->window_count, 1);
 
-	window_defaults(a, d.bindings, d.binding_count);
+	window_defaults(a, d.bindings, d.binding_count, d.no_diagnostic_keys,
+					d.confirm_close, d.output_name);
 	a->late_latch = !d.no_late_latch;
 	a->late_fixed = env_late_latch_s();
 	gpu_choice(a, &d);
@@ -3924,7 +4045,8 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	a->host = h;
 
 	/* Seeded as fnl_init() seeds the first window (window_defaults()). */
-	window_defaults(a, d.bindings, d.binding_count);
+	window_defaults(a, d.bindings, d.binding_count, d.no_diagnostic_keys,
+					d.confirm_close, d.output_name);
 	/* The colour is the host's first window's: one device presents them all,
 	 * and FnlWindowDesc has no field for it. */
 	a->want_color  = h->windows ? h->windows->want_color : FNL_COLOR_SRGB;
@@ -4350,6 +4472,14 @@ FnlResult fnl_pump(App *a, int timeout_ms)
 	 * memory it still holds. fnl_shutdown() on each is what frees them, and
 	 * the host with its last. */
 	Host *h = a->host;
+	/* A scene that would build on no renderer here (fnl_scene_failed()): the
+	 * window has closed, and the run ends with why, once. */
+	for (App *w = h->windows; w; w = w->next)
+		if (fnl_atomic_load_bool(&w->scene_dead)) {
+			fnl_atomic_store_bool(&w->scene_dead, false);
+			return fnl_fail(FNL_ERR_NO_DEVICE, "the scene would not build: %s",
+							w->scene_why);
+		}
 	/* A terminating signal ends every window's run, not just the one that
 	 * installed the handler. */
 	if (fnl_atomic_load_bool(&h->quit))

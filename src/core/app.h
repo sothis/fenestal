@@ -723,6 +723,9 @@ void app_gpu_inventory(const App *a, int i, const char *name,
  * src/core/app.c. And the reset that starts the GPU's mean again on a
  * device that was rebuilt. */
 #define COST_UNKNOWN 0xffffffffu
+/* App::scene_frozen's word for a clock that runs: a NaN's bits, which no
+ * time held is. */
+#define SCENE_TIME_RUNS UINT64_MAX
 /* How often a sampling window at rest draws one (fnl_set_cost_sampling()),
  * and how often the figures are published while a window at rest is not
  * drawing. While frames are drawn the publishing rides the frame-rate
@@ -1487,6 +1490,44 @@ struct FnlApp {
 	 * NULL for a scene of the caller's own. Made at fnl_init, freed in the
 	 * teardown. */
 	struct Pixels *pixels;
+	/* FnlInitDesc::confirm_close (FnlWindowDesc's): a close request posts
+	 * FNL_EVENT_CLOSE and leaves should_close to fnl_quit(). Written once
+	 * at fnl_init, read by the pump (app_close_requested()). */
+	bool confirm_close;
+	/* FnlInitDesc::output_name, owed until the window knows an output of
+	 * that name (start_output_spend()): the pump's alone, written at
+	 * fnl_init before it runs. `start_output_at` is when the pump first
+	 * looked, for the deadline; 0 until it has. */
+	char start_output[OUTPUT_NAME_MAX];
+	double start_output_at;
+	/* fnl_scene_failed(): the caller's scene would not build on this
+	 * renderer, why, and the renderers tried for it (FNL_RENDERER_BIT()s),
+	 * so a move that fails back to one tried does not try it again. The
+	 * render thread's, and the main thread's while it delivers the first
+	 * on_gpu_created (there is no render thread then). `scene_dead` is set
+	 * once none is left, with `scene_why` written before it, for
+	 * fnl_pump() to answer with, and `scene_gone` with it, the render
+	 * thread's own, which keeps it from drawing until the window stops. */
+	bool scene_failed;
+	bool scene_gone;
+	uint32_t scene_tried;
+	char scene_why[256];
+	FnlAtomicBool scene_dead;
+	/* fnl_set_scene_budget_ms(), in microseconds, 0 for none: set from any
+	 * thread, the scene sized to it by the render thread
+	 * (scene_budget_step() in frame.c), whose own the rest are -- on, the
+	 * scale, the area it was taken for, the readings over and under the
+	 * budget in a row, the last reading taken and when the next may be. */
+	FnlAtomicU32 budget_us;
+	bool bud_on;
+	float bud_scale;
+	int bud_w, bud_h;
+	int bud_over, bud_under;
+	uint32_t bud_last_us;
+	double bud_settle_at;
+	/* Whether start_output is still owed, for the publish (any thread) to
+	 * wake the pump by: the name itself is the pump's alone. */
+	FnlAtomicBool start_output_owed;
 	/* ---- pump thread ---------------------------------------------------
 	 * The thread that called fnl_init() and runs fnl_run(): it owns the
 	 * window server. Nothing here is read by the render thread except where
@@ -2098,6 +2139,11 @@ struct FnlApp {
 	/* When the scene's clock started, so the first moving frame begins at
 	 * zero however long the window has been up. */
 	double scene_motion_t0;
+	/* fnl_set_scene_time_frozen() and FNL_FREEZE_TIME: the seconds the scene's
+	 * clock stands at while it runs, as a double's bits, SCENE_TIME_RUNS
+	 * where it is not held. Any thread sets it; the render thread reads it
+	 * where it latches scene_time. */
+	FnlAtomicU64 scene_frozen;
 	/* Where FNL_AA_TAAU's subpixel sequence stands (draw_state_update() in
 	 * frame.c). Render thread's. */
 	uint32_t jitter_n;
@@ -2402,6 +2448,9 @@ struct FnlApp {
 	uint32_t rect_count, rect_drawn;
 	uint32_t shape_count, shape_drawn;
 	uint32_t ovl_img;
+	/* Debug: fnl_overlay_rect() was handed an alpha below one, which it
+	 * writes as a hole and not a wash, and has said so once. */
+	bool ovl_alpha_said;
 
 	/* ---- shared: under App::lock -------------------------------------- */
 	FNL_ALIGNAS(64) FnlMutex lock;
@@ -3228,6 +3277,9 @@ void app_key_repeat(App *a, FnlKey k);
  * own close button. The run ends, and the caller is told and cannot veto.
  * Pump thread; the pump re-reads the flag, so there is no wakeup. */
 void app_close_requested(App *a);
+/* As app_close_requested(), whatever confirm_close says: for a session
+ * that is ending, which waits on nothing. */
+void app_close_forced(App *a);
 
 /* ---- pointer input, as every backend delivers it -------------------------
  * Window points, after the backend has done what is its own: converted the

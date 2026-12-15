@@ -71,7 +71,6 @@ enum { BUF_PUSH = 0, TEX_SLOT = 0 };
  * testbed/scene_metal.m keeps its own: each is let go when on_gpu_lost
  * sets it to nil. */
 static id<MTLRenderPipelineState> g_pso[FNL_TARGET_COUNT];
-static bool                       g_srgb[FNL_TARGET_COUNT];
 static id<MTLTexture>             g_tex;
 static id<MTLSamplerState>        g_sampler;
 static id<MTLDepthStencilState>   g_depth;
@@ -198,7 +197,6 @@ void scene_metal_on_gpu_lost(void *ud, FnlApp *app)
 	(void)app;
 	for (int i = 0; i < FNL_TARGET_COUNT; i++) {
 		g_pso[i] = nil;
-		g_srgb[i] = false;
 	}
 	g_tex = nil;
 	g_sampler = nil;
@@ -213,7 +211,7 @@ void scene_metal_on_gpu_created(void *ud, FnlApp *app)
 	scene_metal_on_gpu_lost(ud, app);
 	FnlMetalGpu gpu;
 	if (!fnl_metal_gpu(app, &gpu)) {
-		fprintf(stderr, "the running renderer is not Metal\n");
+		fnl_scene_failed(app, "the running renderer is not Metal");
 		return;
 	}
 	id<MTLFunction> vs = stage(gpu.device, cube_vert_msl);
@@ -225,7 +223,7 @@ void scene_metal_on_gpu_created(void *ud, FnlApp *app)
 	dd.depthWriteEnabled = YES;
 	g_depth = [gpu.device newDepthStencilStateWithDescriptor:dd];
 	if (!vs || !fs || !g_depth || !make_texture(gpu.device, gpu.queue)) {
-		fprintf(stderr, "could not build the scene's shaders or texture\n");
+		fnl_scene_failed(app, "could not build the scene's shaders or texture");
 		scene_metal_on_gpu_lost(ud, app);
 		return;
 	}
@@ -233,11 +231,6 @@ void scene_metal_on_gpu_created(void *ud, FnlApp *app)
 		FnlMetalSceneLayout layout;
 		if (!fnl_metal_scene_layout(app, (FnlSceneTarget)i, &layout))
 			continue;          /* this window cannot use that target */
-		/* Whether the target holds linear light as written: the _SRGB
-		 * format, whose writes the hardware encodes, and the float one
-		 * HDR's target is. Either way the shader writes linear values. */
-		g_srgb[i] = layout.color_format == MTLPixelFormatBGRA8Unorm_sRGB ||
-					layout.color_format == MTLPixelFormatRGBA16Float;
 		g_pso[i] = make_pso(gpu.device, &layout, vs, fs);
 	}
 }
@@ -255,7 +248,9 @@ void scene_metal_draw(FnlApp *app, const FnlFrame *f, CubePush *push)
 		!g_pso[f->target] || !g_tex)
 		return;
 
-	push->srgb = g_srgb[f->target] ? 1u : 0u;
+	/* Linear light in the target, which encodes on write or keeps it: the
+	 * shader encodes only where the frame says nothing after it will. */
+	push->srgb = f->encode_srgb ? 0u : 1u;
 	CubePushMsl p;
 	memset(&p, 0, sizeof p);
 	p.push = *push;
