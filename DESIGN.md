@@ -7450,6 +7450,72 @@ move would take -- the window closes and `fnl_pump()` answers
 window that draws nothing because the program's scene is absent, is the
 failure this replaces: nachhall's printed a line to stderr and showed black.
 
+### The scene prepared off the render thread
+
+A scene's pipelines cost a driver with no cache seconds, and a scene that
+builds them on the render thread -- in `on_gpu_created`, or on the frame
+that first asks for a target -- holds the window that long: nothing is
+presented, the clock does not move, and the first window of a run does
+not show at all. Seen on schenker (GTX 1050 Ti, Windows, NVIDIA's driver),
+nachhall moved from Direct3D 12 to Vulkan the first time on that machine:
+the device rebuilt in 1.1 s and then no frame for the 13 s the port was
+asked; every later run, the driver's cache warm, drew within the first
+second. With the caches cleared (NVIDIA's `DXCache` and `GLCache`,
+Windows' `D3DSCache`, fenestal's pipeline cache), 2026-12-15, the job
+building nachhall's six pipelines for its one target ran 11 s on
+Direct3D 12 and 15 s on Vulkan, the window drawing the panel at 50 to 60
+frames a second throughout.
+
+**`fnl_scene_prepare()` runs the work on a thread of the library's and
+draws in the scene's place meanwhile** (`src/core/prepare.c`). While the
+job runs `app_has_scene()` says there is none, so every renderer clears the
+scene's area and records nothing of the caller's -- no change to any of
+them -- and `draw_overlay()` puts a panel over it: the caller's line, the
+seconds and a bar, filled by `fnl_scene_prepare_progress()` or sweeping
+where the job says nothing, since a bar that stood would read as hung. The
+frames count as moving for the while (`draw_state_update()`, as a
+calibration's do), and `FnlDrawState::preparing` re-records the frame the
+job ends before, however still the scene is.
+
+**on_record is not called while the job runs; on_overlay is.** A scene
+called beside its own job would have to guard every field the two share;
+not called, what the job wrote is the scene's from the join on, the join
+the fence. on_overlay still drains input -- Escape still closes -- and
+draws over the panel's black.
+
+**The library waits for the job before every on_gpu_lost**
+(`app_prepare_wait()`, at the top of `deliver_gpu_lost()` and
+`device_recover()`), asking it to stop through the progress call's answer.
+That is what makes a library thread worth having over one of the
+caller's: a job of the caller's own, not waited for, would still be making
+objects on a device the caller had let go. It is also why the job may use
+the render thread's handles at all. The interop getters (`fnl_vulkan_gpu()`,
+the scene layouts) refuse another thread, because a swap frees what they
+read. The caller reads them before the call. Vulkan's render passes are
+made and destroyed with the device (`create_render_pass()`,
+`destroy_scene_objects()`), and every device's end passes through
+on_gpu_lost, so a layout read in on_gpu_created outlives the job.
+
+What a job may do of its own is what each API lets any thread do: create.
+Vulkan's pipeline cache is made without
+`VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT`, so the job's
+`vkCreateGraphicsPipelines()` on it is safe beside the render thread's own;
+Direct3D 12's device and Metal's are free-threaded. A queue is the render
+thread's, so the job uploads nothing.
+
+**A failure the job returns is taken up at the turn's top, before
+`scene_failed_owed()`** (`app_prepare_poll()`), so the frame after a job
+that failed is never drawn with the scene it said would not build: the
+window moves to the next renderer as a failure in on_gpu_created would
+move it. Where no thread starts, the job runs in place, before
+`fnl_scene_prepare()` returns (fault site `prepare-thread`): the work is
+the caller's either way, and only the panel is lost.
+
+Rejected: a panel drawn once and then the work done on the render thread
+-- a still picture is the hang it is meant to explain, and no progress can
+be shown; and the library compiling the caller's pipelines itself, which
+would put a pipeline description of every API in the seam.
+
 ### Another kernel driver, with the window open
 
 An NVIDIA GPU on Linux has two kernel drivers, nouveau (under Mesa's NVK)

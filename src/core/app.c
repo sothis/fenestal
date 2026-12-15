@@ -4266,6 +4266,8 @@ static void deliver_gpu_created(App *a)
 
 static void deliver_gpu_lost(App *a)
 {
+	/* The caller's job may be making objects on the device going. */
+	app_prepare_wait(a);
 	if (a->cb.on_gpu_lost) {
 		const bool was        = a->host->in_callback;
 		a->host->in_callback = true;

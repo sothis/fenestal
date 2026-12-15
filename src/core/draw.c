@@ -526,6 +526,9 @@ FnlResult draw_overlay(App *a, const FnlDrawState *ds, uint32_t img)
 	fnl_atomic_store_u32(&a->pub_claim_any, (uint32_t)a->claim_count);
 	fnl_mutex_unlock(&a->lock);
 
+	/* The preparation's panel over the caller's drawing, under the rest
+	 * (prepare.c). */
+	const FnlResult qrc = ds->preparing ? app_prepare_draw(a, w, h) : FNL_OK;
 	/* The metrics panel over the caller's drawing (src/core/metrics.c),
 	 * and under the library's own drop-down, which opens from the bar
 	 * over the same corner. */
@@ -539,6 +542,8 @@ FnlResult draw_overlay(App *a, const FnlDrawState *ds, uint32_t img)
 	overlay_flush_rects(a);     /* backgrounds  */
 	overlay_flush_shapes(a);    /* icon strokes */
 	FnlResult rc = text_end(a); /* every glyph not yet drawn, one draw */
+	if (rc == FNL_OK)
+		rc = qrc;
 	if (rc == FNL_OK)
 		rc = mrc;
 	if (rc == FNL_OK)

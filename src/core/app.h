@@ -700,6 +700,15 @@ bool app_rank_recalibrates(const App *a);                   /* rank.c */
 void app_rank_recalibrate(App *a);                          /* rank.c */
 FNL_MUST_USE FnlResult app_rank_draw(App *a, int w, int h); /* rank.c */
 
+/* fnl_scene_prepare()'s job, on the render thread: whether one is still to
+ * be taken up, after joining it where it has returned and handing what it
+ * said to fnl_scene_failed() (once a turn, before the draw state is made);
+ * its thread asked to stop and joined, before every on_gpu_lost; and its
+ * panel, from draw_overlay(). */
+bool app_prepare_poll(App *a);                                 /* prepare.c */
+void app_prepare_wait(App *a);                                 /* prepare.c */
+FNL_MUST_USE FnlResult app_prepare_draw(App *a, int w, int h); /* prepare.c */
+
 /* renderer.h's, which comes later, named for the prototypes below. */
 typedef struct FnlRendererVtbl FnlRendererVtbl;
 
@@ -948,6 +957,10 @@ typedef struct {
 	/* Bumped by fnl_invalidate(): everything on_record and on_overlay draw
 	 * from that the library cannot see. */
 	uint32_t user_gen;
+	/* A job of fnl_scene_prepare()'s still to be taken up (App::prep_up):
+	 * no scene, the panel in its place. Here so that the frame the job
+	 * ends before is re-recorded, with the scene, however still it is. */
+	bool preparing;
 } FnlDrawState;
 
 /* Compared field by field rather than with memcmp: the struct has padding
@@ -955,7 +968,7 @@ typedef struct {
  * overlay that stops refreshing when that field alone changes, so the size is
  * pinned and adding a field fails the build here. Update the comparison,
  * then the number. */
-_Static_assert(sizeof(FnlDrawState) == 412,
+_Static_assert(sizeof(FnlDrawState) == 416,
 			   "FnlDrawState changed -- keep "
 			   "fnl_draw_state_eq() in step, then update this size");
 
@@ -984,7 +997,7 @@ static inline bool fnl_draw_state_eq(const FnlDrawState *x,
 		   x->scene_time == y->scene_time && x->veil == y->veil &&
 		   x->jitter_x == y->jitter_x && x->jitter_y == y->jitter_y &&
 		   x->motion_x == y->motion_x && x->motion_y == y->motion_y &&
-		   x->user_gen == y->user_gen;
+		   x->user_gen == y->user_gen && x->preparing == y->preparing;
 }
 
 /* How much of the frame before a temporal accumulation (FNL_AA_TAAU) keeps:
@@ -1513,6 +1526,23 @@ struct FnlApp {
 	uint32_t scene_tried;
 	char scene_why[256];
 	FnlAtomicBool scene_dead;
+	/* fnl_scene_prepare() (prepare.c): the caller's job on a thread of the
+	 * library's. `prep_up` is the render thread's, the main thread's while
+	 * it delivers the first on_gpu_created: a thread there is to join.
+	 * `prep_live` is fnl_scene_preparing()'s, set before the thread starts
+	 * and cleared once it is joined; `prep_done` the job's, set as it
+	 * returns; `prep_stop` asks it to stop; `prep_permille` is its progress,
+	 * PREP_UNKNOWN until it says. The rest are written before the thread
+	 * starts, `prep_why` by the job, and read after the join. */
+	bool prep_up;
+	FnlThread prep_thread;
+	FnlAtomicBool prep_live, prep_done, prep_stop;
+	FnlAtomicU32 prep_permille;
+	FnlPrepareFn prep_job;
+	void *prep_ud;
+	const char *prep_why;
+	double prep_started;
+	char prep_what[96];
 	/* fnl_set_scene_budget_ms(), in microseconds, 0 for none: set from any
 	 * thread, the scene sized to it by the render thread
 	 * (scene_budget_step() in frame.c), whose own the rest are -- on, the

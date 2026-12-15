@@ -1934,7 +1934,7 @@ set(FNL_CORE_SOURCES
     src/core/events.c src/core/controls.c src/core/echo.c
     src/core/fault.c src/core/drivers.c src/core/rank.c
     src/core/parts.c src/core/metrics.c src/core/json.c src/core/binding.c
-    src/core/mcp.c src/core/pixels.c)
+    src/core/mcp.c src/core/pixels.c src/core/prepare.c)
 
 # The audio streams (fenestal.h *audio*): the system's own service, its
 # runtime opened at run time so nothing joins the link line, and a null

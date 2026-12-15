@@ -241,4 +241,7 @@ FENESTAL_1_2 {
 		fnl_mcp_arg_number;
 		fnl_mcp_arg_bool;
 		fnl_mcp_arg_string;
+		fnl_scene_prepare;
+		fnl_scene_prepare_progress;
+		fnl_scene_preparing;
 } FENESTAL_1_1;

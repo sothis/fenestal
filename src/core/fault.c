@@ -91,6 +91,7 @@ static const char *const SITES[] = {
 	"audio-service-quiet",  /* fnl_audio_open: 2 s of calls dropped */
 	"no-transfer-pass",     /* create_render_pass: draw the scene */
 	"pixels-refused",       /* pixels_gpu_created: no objects, black */
+	"prepare-thread",       /* fnl_scene_prepare: the job run in place */
 };
 #define SITE_COUNT (sizeof SITES / sizeof SITES[0])
 

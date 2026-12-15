@@ -873,6 +873,8 @@ static void gpu_move_over(App *a)
  * (App::cb_gpu_created). */
 static void device_recover(App *a)
 {
+	/* The caller's job may be making objects on the device going. */
+	app_prepare_wait(a);
 	if (a->cb_gpu_created) {
 		/* A window owed a renderer (a swap that failed both ways) has no
 		 * device to drain; its caller's objects go with the loss all the
@@ -2019,7 +2021,7 @@ uint64_t app_frame_seq(const App *a)
 bool app_taau_follows(const App *a, uint64_t last, bool written)
 {
 	const bool moved = fnl_atomic_load_bool(&a->scene_motion) ||
-					   fnl_atomic_load_bool(&a->calibrating);
+					   fnl_atomic_load_bool(&a->calibrating) || a->prep_up;
 	return written && (app_frame_seq(a) == last + 1 || !moved);
 }
 
@@ -2047,9 +2049,10 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 	 * scene's motion and the clock all hang off it. A calibration runs it
 	 * whatever the caller set (rank.c's begin()), read here and not stored
 	 * into App::scene_motion: a store put back at its end would undo a
-	 * fnl_set_scene_motion() or an F2 made meanwhile. */
+	 * fnl_set_scene_motion() or an F2 made meanwhile. A preparation runs it
+	 * too, for its panel's clock and bar. */
 	const bool moving = fnl_atomic_load_bool(&a->scene_motion) ||
-						fnl_atomic_load_bool(&a->calibrating);
+						fnl_atomic_load_bool(&a->calibrating) || a->prep_up;
 	if (moving) {
 		if (a->scene_motion_t0 == 0.0)
 			a->scene_motion_t0 = a->latch_time;
@@ -2113,6 +2116,8 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		.motion_x = moving && l->aa == FNL_AA_TAAU ? l->motion_x : 0.0f,
 		.motion_y = moving && l->aa == FNL_AA_TAAU ? l->motion_y : 0.0f,
 		.veil     = veil_step(a, a->latch_time),
+		/* Taken up at the turn's top (app_prepare_poll()). */
+		.preparing = a->prep_up,
 	};
 	ds.aa = l->aa;
 	memcpy(ds.output, l->outname, sizeof ds.output);
@@ -2451,6 +2456,10 @@ void *render_loop(void *arg)
 		app_gpu_driver_poll(a);
 		app_gpu_hotplug_poll(a);
 		app_rank_tick(a);
+		/* A job of fnl_scene_prepare()'s that has returned is taken up
+		 * here, ahead of the failure it may report, so no frame is drawn
+		 * with a scene it said would not build. */
+		(void)app_prepare_poll(a);
 		scene_failed_owed(a);
 		gpu_switch_owed(a);
 		/* No scene to draw, and the window's stop on its way from the pump:

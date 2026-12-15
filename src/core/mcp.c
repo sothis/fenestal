@@ -1441,6 +1441,8 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	sb_f(&s, "[%d,%d]", cw, ch);
 	sb_key(&s, "scene_px");
 	sb_f(&s, "[%d,%d]", sw, sh);
+	sb_key(&s, "preparing");
+	sb_bool(&s, fnl_scene_preparing(a));
 	sb_key(&s, "scale120");
 	sb_f(&s, "%d", fnl_scale120(a));
 	/* Where the window's corner is in a capture's pixels. */

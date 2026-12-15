@@ -129,6 +129,16 @@ so a program that calls one is refused by a 1.1 loader.
   slow GPU finds its size in a second or two; `fnl_set_scene_size_px()`
   turns it off, as does ticking the titlebar's scaling box, which the
   budget unticks.
+- **A scene's slow setup off the render thread: `fnl_scene_prepare()`.**
+  A job -- the driver compiling the scene's pipelines with no cache yet --
+  runs on a thread of the library's while the window goes on drawing: no
+  on_record meanwhile, and a panel in the scene's place with the caller's
+  line, the seconds and a bar that `fnl_scene_prepare_progress()` fills.
+  The library waits for the job before on_gpu_lost, and a reason it
+  returns is a `fnl_scene_failed()`. `fnl_scene_preparing()` says whether
+  one runs; the MCP port's `state` has it as `preparing`
+  (`examples/prepare.c`; DESIGN *The scene prepared off the render
+  thread*).
 - **What to build pipelines for, and whether to encode.**
   `fnl_scene_targets()` is the mask of targets the window may ask the
   scene for on its GPU, so `on_gpu_created` builds those and no frame

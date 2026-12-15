@@ -926,7 +926,10 @@ void pixels_slot_free(PixSoftSlot *s)
 
 bool app_has_scene(const App *a)
 {
-	return a->cb.on_record != NULL || PIX(a) != NULL;
+	/* None while a job of fnl_scene_prepare()'s runs: the renderers then
+	 * clear the scene's area and record nothing of the caller's, and
+	 * draw_overlay() puts the panel there. */
+	return (a->cb.on_record != NULL || PIX(a) != NULL) && !a->prep_up;
 }
 
 /* Under a pixel scene the caller's on_record, where it set one, runs first:

@@ -47,6 +47,7 @@
 TYPEDEF(FnlLogFn, void (*)(void *, FnlLogLevel, const char *));
 TYPEDEF(FnlMcpToolFn,
 	bool (*)(void *, FnlApp *, const char *, FnlMcpReply *));
+TYPEDEF(FnlPrepareFn, const char *(*)(void *, FnlApp *));
 FIELD(FnlOutputColor, space, FnlColorSpace);
 FIELD(FnlOutputColor, sdr_scale, float);
 FIELD(FnlOutputColor, peak, float);
@@ -333,6 +334,10 @@ FUNC(fnl_set_scene_motion_vp, void,
 FUNC(fnl_set_scene_time_frozen, void, (FnlApp *app, double seconds));
 FUNC(fnl_set_scene_budget_ms, void, (FnlApp *app, double ms));
 FUNC(fnl_scene_failed, void, (FnlApp *app, const char *why));
+FUNC(fnl_scene_prepare, bool,
+	 (FnlApp *app, FnlPrepareFn job, void *ud, const char *what));
+FUNC(fnl_scene_prepare_progress, bool, (FnlApp *app, float done));
+FUNC(fnl_scene_preparing, bool, (const FnlApp *app));
 FUNC(fnl_set_metrics_panel, void, (FnlApp *app, bool shown));
 FUNC(fnl_metrics_panel, bool, (const FnlApp *app));
 FUNC(fnl_set_metrics_key, void, (FnlApp *app, FnlKey key));

@@ -1334,6 +1334,47 @@ typedef struct {
  * anywhere else it does nothing. Since 1.2. */
 FNL_API void fnl_scene_failed(FnlApp *app, const char *why); /* [render] */
 
+/* A job of fnl_scene_prepare(), run on a thread of the library's: NULL
+ * where the scene is ready, or why it is not, one line, which the library
+ * hands to fnl_scene_failed() on the render thread before the next frame
+ * -- a string that lives at least until then. Since 1.2. */
+typedef const char *(*FnlPrepareFn)(void *ud, FnlApp *app);
+
+/* Work that would hold the frame for seconds -- the driver compiling the
+ * scene's pipelines the first time, with no cache yet, a table baked --
+ * run on a thread of the library's while the window goes on drawing, so a
+ * window that would have stood still, or not shown at all, says what it is
+ * doing. From on_gpu_created, or from on_record for what a frame found
+ * missing. Until `job` returns on_record is not called and the scene's
+ * area is cleared, with the library's panel over it: `what` (one line,
+ * copied; NULL for the library's own words), the seconds since it began
+ * and a bar, filled by fnl_scene_prepare_progress() or sweeping where the
+ * job does not say. on_overlay is called as ever, so input is drained and
+ * the caller's own drawing goes over the panel's black.
+ *
+ * The job may create objects on the device -- shader modules, pipelines,
+ * pipeline states, buffers: what Vulkan, Direct3D 12 and Metal let any
+ * thread make -- but not record or submit to a queue, and may call the
+ * [any] functions. What it needs of the render thread's (fnl_vulkan_gpu(),
+ * the targets' layouts) it reads before the call and takes through `ud`:
+ * the library waits for the job before every on_gpu_lost, so the device
+ * and the layouts it was handed outlive it, and the frame after it
+ * returned sees everything it wrote -- on_record sharing nothing with it
+ * meanwhile. One at a time: false, starting nothing, where one runs
+ * already. Where no thread can be started the job runs here, before the
+ * return, as a call of the caller's own would. Since 1.2. */
+FNL_API bool fnl_scene_prepare(FnlApp *app, FnlPrepareFn job, void *ud,
+							   const char *what); /* [render] */
+/* From the job: how far it has come, 0 to 1, for the panel's bar. False
+ * where the library asks the job to stop -- the window closing, or its
+ * device going, which the library is waiting on the job for -- and a job
+ * of many pieces then returns at once; what it returns is not used. Since
+ * 1.2. */
+FNL_API bool fnl_scene_prepare_progress(FnlApp *app, float done); /* [any] */
+/* Whether a job of fnl_scene_prepare() is running, or has returned and
+ * the frame that takes it up is still to come. Since 1.2. */
+FNL_API bool fnl_scene_preparing(const FnlApp *app); /* [any] */
+
 /* The host and its first window. The connection, the pump, the signal
  * handlers and the GPU ranking are the host's and are made once; the window
  * is the app fnl_init() hands back. A second window on the same host is
