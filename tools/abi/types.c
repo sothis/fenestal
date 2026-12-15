@@ -354,6 +354,7 @@ FUNC(fnl_time, double, (const FnlApp *app));
 FUNC(fnl_set_transition_ms, void, (FnlApp *app, int ms));
 FUNC(fnl_scene_size_px, void, (const FnlApp *app, int *w_px, int *h_px));
 FUNC(fnl_content_size_px, void, (const FnlApp *app, int *w_px, int *h_px));
+FUNC(fnl_content_origin_px, void, (const FnlApp *app, int *x_px, int *y_px));
 FUNC(fnl_content_rect_pt, void, (const FnlApp *app, int *x, int *y, int *w, int *h));
 FUNC(fnl_min_content_size_pt, void, (const FnlApp *app, int *w_pt, int *h_pt));
 FUNC(fnl_set_fullscreen, void, (FnlApp *app, bool on));

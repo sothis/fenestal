@@ -228,6 +228,10 @@ void app_publish_window(App *a, const FnlDrawState *ds)
 
 	int px, py, pw, ph;
 	content_px(a, ds, &px, &py, &pw, &ph);
+	/* The ring's own width, converted as the drawing converts it: the area's
+	 * corner is rounded after the ring has moved it, so the difference is
+	 * the area's offset as the window shows it. */
+	const int ring = surf_pt(a, 0, scale120(a));
 
 	fnl_mutex_lock(&a->lock);
 	a->pub_win_w     = w;
@@ -238,6 +242,8 @@ void app_publish_window(App *a, const FnlDrawState *ds)
 	a->pub_ch        = ch;
 	a->pub_area_w_px = pw;
 	a->pub_area_h_px = ph;
+	a->pub_area_x_px = px - ring;
+	a->pub_area_y_px = py - ring;
 	a->pub_scene_w   = (int)a->scene_extent.w;
 	a->pub_scene_h   = (int)a->scene_extent.h;
 	a->pub_scale120  = scale120(a);

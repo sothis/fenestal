@@ -2565,6 +2565,17 @@ FNL_API void fnl_content_size_px(const FnlApp *app, int *w_px,
 FNL_API void fnl_content_rect_pt(const FnlApp *app, int *x, int *y, int *w,
 								 int *h); /* [any] */
 
+/* Where the presentable area starts in pixels: its corner's offset from the
+ * window's own, the grab ring some backends put round a window excluded, as
+ * the last frame built drew it. With fnl_content_size_px(), the area's
+ * rectangle in the window's pixels -- what a capture of the window is
+ * measured in. Not fnl_content_rect_pt()'s origin times the scale: at a
+ * fractional scale the titlebar's edge falls between two pixels, and which
+ * one it is drawn on depends on the ring the window has, as a window
+ * server's own measure would. Since 1.2. */
+FNL_API void fnl_content_origin_px(const FnlApp *app, int *x_px,
+								   int *y_px); /* [any] */
+
 /* The smallest presentable area worth *offering*, in logical points: what to
  * filter a resolution menu or a list of presets against. It does not change
  * over a window's life.

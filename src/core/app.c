@@ -1007,22 +1007,25 @@ void app_surface_remake(App *a)
  * NULL.
  *
  * The size is content_px_for()'s, the one the frame draws: both edges are
- * rounded after the titlebar and the ring have moved them. deco_bar_h() and
+ * rounded after the titlebar and the ring have moved them, and so is the
+ * corner, less the ring's own rounded width: at a fractional scale
+ * scale_pt(cy) alone lands a row from where the frame draws the edge
+ * whenever the ring is there. deco_bar_h() and
  * never deco_client(): the calls take the band's *height*, and a flag
  * converts to 1 with nothing to warn of it. */
 void app_content_px_rect(const App *a, int *x, int *y, int *w, int *h)
 {
 	const int s120 = want_s120(a);
 	const int bar  = deco_bar_h(a, a->is_fullscreen);
+	const int m    = deco_margin(a, a->is_fullscreen);
 	int cx, cy, cw, ch, pw, ph;
 
 	content_rect(a->cur_w, a->cur_h, bar, &cx, &cy, &cw, &ch);
-	content_px_for(a->cur_w, a->cur_h, s120, deco_margin(a, a->is_fullscreen),
-				   bar, &pw, &ph);
+	content_px_for(a->cur_w, a->cur_h, s120, m, bar, &pw, &ph);
 	if (x)
-		*x = scale_pt(cx, s120);
+		*x = scale_pt(cx + m, s120) - scale_pt(m, s120);
 	if (y)
-		*y = scale_pt(cy, s120);
+		*y = scale_pt(cy + m, s120) - scale_pt(m, s120);
 	if (w)
 		*w = pw;
 	if (h)

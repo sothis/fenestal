@@ -2665,7 +2665,7 @@ struct FnlApp {
 	 * describes the frame that was last *built*, and is consistent with
 	 * itself.
 	 *
-	 * Points, except the two named _px. */
+	 * Points, except the four named _px. */
 	int pub_win_w, pub_win_h;
 	/* Whether the window is on screen -- shown, and neither covered nor
 	 * minimized -- as of the frame the rest of these describe. The render
@@ -2674,6 +2674,9 @@ struct FnlApp {
 	FnlAtomicBool pub_shown;
 	int pub_cx, pub_cy, pub_cw, pub_ch;
 	int pub_area_w_px, pub_area_h_px;
+	/* The area's corner from the window's, the ring excluded, in pixels as
+	 * the frame drew it (fnl_content_origin_px()). */
+	int pub_area_x_px, pub_area_y_px;
 	int pub_scene_w, pub_scene_h;
 	int pub_scale120;
 	/* The output the window is on, in logical points. Published because the

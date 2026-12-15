@@ -11,7 +11,8 @@
  * and the window draws the newest.
  *
  * Shows: fnl_pixels_present fnl_pixels_set_filter fnl_pixels_set_fit
- *        fnl_pixels_at fnl_poll_event fnl_overlay_text fnl_quit
+ *        fnl_pixels_at fnl_content_origin_px fnl_content_size_px
+ *        fnl_poll_event fnl_overlay_text fnl_quit
  */
 
 #include <fenestal/fenestal.h>
@@ -127,6 +128,15 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 			 filters[s->filter], fits[s->fit]);
 	const FnlColor ink = { 1.0f, 1.0f, 1.0f, 1.0f };
 	fnl_overlay_text(app, 12, 12, FNL_TEXT_UI, ink, line);
+
+	/* The area the picture is fitted into, in the window's pixels: what a
+	 * capture of the window is measured in, the titlebar's edge where the
+	 * frame drew it. */
+	int ox, oy, ow, oh;
+	fnl_content_origin_px(app, &ox, &oy);
+	fnl_content_size_px(app, &ow, &oh);
+	snprintf(line, sizeof line, "area %dx%d px at %d,%d", ow, oh, ox, oy);
+	fnl_overlay_text(app, 12, 32, FNL_TEXT_UI, ink, line);
 }
 
 int main(void)

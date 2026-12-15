@@ -209,6 +209,22 @@ void fnl_content_size_px(const FnlApp *app, int *w, int *h)
 		*h = ch;
 }
 
+void fnl_content_origin_px(const FnlApp *app, int *x, int *y)
+{
+	App *a = (App *)app;
+	int cx = 0, cy = 0;
+	if (a) {
+		fnl_mutex_lock(&a->lock);
+		cx = a->pub_area_x_px;
+		cy = a->pub_area_y_px;
+		fnl_mutex_unlock(&a->lock);
+	}
+	if (x)
+		*x = cx;
+	if (y)
+		*y = cy;
+}
+
 /* A call rather than a macro, so a caller cannot filter against a stale copy
  * of the library's figure. */
 void fnl_min_content_size_pt(const FnlApp *app, int *w, int *h)

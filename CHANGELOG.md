@@ -27,7 +27,16 @@ so a program that calls one is refused by a 1.1 loader.
   cursor on Windows falls back to the system shape. A program built by
   clang with AddressSanitizer and linking `fenestal::static` no longer
   crashes before `main` (seen on FreeBSD): the archive's object keeps
-  ASan's `___asan_globals_registered` global.
+  ASan's `___asan_globals_registered` global. A captured pointer's
+  reticle is placed against the area's edge as the frame draws it: at a
+  fractional scale, with a grab ring round the window, it was a pixel off.
+- **Where the area starts in pixels: `fnl_content_origin_px()`.** The
+  presentable area's corner in the window's pixels, as the last frame drew
+  it; with `fnl_content_size_px()` the area's rectangle in what a capture
+  of the window measures. At a fractional scale the titlebar's edge falls
+  between two pixels, and which one depends on the window's grab ring, so
+  `fnl_content_rect_pt()`'s origin times the scale is a row out on some
+  backends. The MCP port's `state` says it too (`content_origin_px`).
 - **The scene as pixels on a software device: `FNL_TARGET_TRANSFER`.** A
   program that makes its picture on the CPU sets `scene_transfer`
   (`FnlInitDesc`, `FnlWindowDesc`). Where the window is drawn by Vulkan on

@@ -208,6 +208,7 @@ FENESTAL_1_2 {
 		fnl_pixels_set_filter;
 		fnl_pixels_set_fit;
 		fnl_pixels_at;
+		fnl_content_origin_px;
 		fnl_audio_open;
 		fnl_audio_close;
 		fnl_audio_info;

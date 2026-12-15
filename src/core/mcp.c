@@ -1407,10 +1407,11 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	}
 
 	int ww = 0, wh = 0, cw = 0, ch = 0, sw = 0, sh = 0, ow = 0, oh = 0;
-	int rx = 0, ry = 0, rw = 0, rh = 0;
+	int rx = 0, ry = 0, rw = 0, rh = 0, ox = 0, oy = 0;
 	fnl_window_size_pt(a, &ww, &wh);
 	fnl_content_rect_pt(a, &rx, &ry, &rw, &rh);
 	fnl_content_size_px(a, &cw, &ch);
+	fnl_content_origin_px(a, &ox, &oy);
 	fnl_scene_size_px(a, &sw, &sh);
 	fnl_output_size_pt(a, &ow, &oh);
 	const FnlAntialias aa = fnl_antialias(a);
@@ -1439,6 +1440,10 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	sb_f(&s, "%d", fnl_titlebar_height(a));
 	sb_key(&s, "content_px");
 	sb_f(&s, "[%d,%d]", cw, ch);
+	/* The area's corner in the window's pixels, ring excluded: with
+	 * grab_margin_px, where the area is in a capture. */
+	sb_key(&s, "content_origin_px");
+	sb_f(&s, "[%d,%d]", ox, oy);
 	sb_key(&s, "scene_px");
 	sb_f(&s, "[%d,%d]", sw, sh);
 	sb_key(&s, "preparing");
