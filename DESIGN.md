@@ -7489,19 +7489,35 @@ draws over the panel's black.
 That is what makes a library thread worth having over one of the
 caller's: a job of the caller's own, not waited for, would still be making
 objects on a device the caller had let go. It is also why the job may use
-the render thread's handles at all. The interop getters (`fnl_vulkan_gpu()`,
-the scene layouts) refuse another thread, because a swap frees what they
-read. The caller reads them before the call. Vulkan's render passes are
-made and destroyed with the device (`create_render_pass()`,
-`destroy_scene_objects()`), and every device's end passes through
-on_gpu_lost, so a layout read in on_gpu_created outlives the job.
+the device's interop at all. The getters refuse other threads because a
+loss or a swap frees what they read, and both wait for the job; so the
+device's own -- `fnl_*_gpu()` and Vulkan's queue submit -- answer on the
+job's thread too (`app_device_ours()`), every field they read being made
+and freed with the device. The targets' layouts do not: a surface rebuild
+rewrites the colour format on the render thread before it finds that the
+format moved and declares the device lost, and a job reading it meanwhile
+would race that write. The caller reads the layout in on_gpu_created and
+hands it over. Vulkan's render passes are made and destroyed with the
+device (`create_render_pass()`, `destroy_scene_objects()`), so that read
+is good for the job's life. The frame's calls (`fnl_vulkan_scene_cmd()`
+and the rest) are the render thread's alone.
 
-What a job may do of its own is what each API lets any thread do: create.
-Vulkan's pipeline cache is made without
-`VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT`, so the job's
-`vkCreateGraphicsPipelines()` on it is safe beside the render thread's own;
-Direct3D 12's device and Metal's are free-threaded. A queue is the render
-thread's, so the job uploads nothing.
+What a job does on the device is what each API lets any thread do: create,
+and submit where the submit is serialised. Vulkan's pipeline cache is made
+without `VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT`, so the
+job's `vkCreateGraphicsPipelines()` on it is safe beside the render
+thread's own; its queue is shared and externally synchronised, and
+`fnl_vulkan_queue_submit()` takes the lock the frame's submits and
+presents take. `fnl_vulkan_queue_wait_idle()` holds that lock until the
+queue drains, which from a job would stop the panel for as long, so a job
+waits on a fence of its submit's own. Direct3D 12's device and queue and
+Metal's are free-threaded.
+
+So the whole of a scene's setup can be the job's, not its pipelines
+alone: nachhall's on_gpu_created takes the device and starts the job,
+which builds the place's geometry, uploads it, bakes the distance volume
+on the GPU and builds the pipelines, and the window is on screen with the
+panel from the first frame the device presents.
 
 **A failure the job returns is taken up at the turn's top, before
 `scene_failed_owed()`** (`app_prepare_poll()`), so the frame after a job

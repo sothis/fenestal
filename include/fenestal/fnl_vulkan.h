@@ -115,9 +115,11 @@ typedef struct {
  * the examples do. The thread that called fnl_init() counts as that thread
  * while there is no other: before fnl_run() starts it, where the first
  * on_gpu_created runs, and once fnl_run() has joined it, where the last
- * on_gpu_lost runs. Anywhere else a loss or a move to another renderer may
- * free what it reads, so anywhere else it returns false and writes
- * nothing. False too where Vulkan does not draw this window. */
+ * on_gpu_lost runs. So does the thread of the window's fnl_scene_prepare()
+ * job, which every loss and move waits for (Since 1.2). Anywhere else a
+ * loss or a move to another renderer may free what it reads, so anywhere
+ * else it returns false and writes nothing. False too where Vulkan does
+ * not draw this window. */
 FNL_API bool fnl_vulkan_gpu(FnlApp *app, FnlVulkanGpu *out);
 
 /* These two return Vulkan's own VkResult, not an FnlResult: they stand where
@@ -129,8 +131,11 @@ FNL_API bool fnl_vulkan_gpu(FnlApp *app, FnlVulkanGpu *out);
  * window on the host, so with two windows open another window's render thread
  * may be submitting while a scene's own does: a submit on the raw queue then
  * races it, and these do not. Called as fnl_vulkan_gpu() is -- on_gpu_created,
- * on_record or on_overlay of the window whose queue it is -- and VK_ERROR_
- * INITIALIZATION_FAILED where the window is not drawn by Vulkan now. */
+ * on_record or on_overlay of the window whose queue it is, or its
+ * fnl_scene_prepare() job -- and VK_ERROR_INITIALIZATION_FAILED where the
+ * window is not drawn by Vulkan now. The wait holds the lock until the queue
+ * drains, so from a job, whose window goes on presenting meanwhile, wait on
+ * a fence of the submit's own instead (vkWaitForFences takes no lock). */
 FNL_API VkResult fnl_vulkan_queue_submit(FnlApp *app, uint32_t count,
 										 const VkSubmitInfo *submits,
 										 VkFence fence);
@@ -167,9 +172,9 @@ typedef struct {
 	VkFormat              depth_format;
 } FnlVulkanSceneLayout;
 
-/* On the render thread alone, as fnl_vulkan_gpu(): from on_gpu_created,
- * on_record or on_overlay. False, writing nothing, on any thread
- * fnl_vulkan_gpu() refuses. */
+/* On the render thread alone: from on_gpu_created, on_record or
+ * on_overlay, and not from a fnl_scene_prepare() job, which is handed the
+ * layout it builds for. False, writing nothing, on any other thread. */
 FNL_API bool fnl_vulkan_scene_layout(FnlApp *app, FnlSceneTarget target,
 									 FnlVulkanSceneLayout *out);
 

@@ -878,12 +878,13 @@ const FnlRendererVtbl fnl_renderer_d3d12 = {
  *
  * Each refuses an App that another renderer draws: a build may have several,
  * and every one's interop is exported. Both are the render thread's, since
- * both read App::renderer_state, which a move may free under any other thread
- * (app_renderer_state_ours()). */
+ * both read App::renderer_state, which a move may free under any other
+ * thread; the device's is a preparation job's too, which every move waits
+ * for (app_device_ours()). */
 
 bool fnl_d3d12_gpu(App *a, FnlD3D12Gpu *out)
 {
-	if (!a || !out || !app_renderer_state_ours(a) ||
+	if (!a || !out || !app_device_ours(a) ||
 		renderer_any(a) != &fnl_renderer_d3d12 || !a->renderer_state ||
 		!D3D(a)->device)
 		return false;

@@ -2717,12 +2717,14 @@ const FnlRendererVtbl fnl_renderer_vulkan = {
  * Each refuses an App that another renderer draws: a build may have several,
  * and every one's interop is exported. Each reads the renderer's state,
  * which a loss or a move frees on the render thread, so each is that
- * thread's alone, says so in the header, and refuses any other thread
- * (app_renderer_state_ours()). */
+ * thread's, says so in the header, and refuses any other thread -- but for
+ * the device's own, which a preparation job may ask too (app_device_ours()):
+ * a layout's format is rewritten on the render thread by a surface rebuild
+ * before it declares the device lost (app_renderer_state_ours()). */
 
 bool fnl_vulkan_gpu(App *a, FnlVulkanGpu *out)
 {
-	if (!a || !out || !app_renderer_state_ours(a) ||
+	if (!a || !out || !app_device_ours(a) ||
 		renderer_any(a) != &fnl_renderer_vulkan || !a->renderer_state ||
 		!VK(a)->device)
 		return false;
@@ -2740,14 +2742,15 @@ bool fnl_vulkan_gpu(App *a, FnlVulkanGpu *out)
 	return true;
 }
 
-/* The guard is fnl_vulkan_gpu()'s: the window's own render thread, with its
- * renderer state, so that the device behind the queue is this window's. The
- * queue is then taken under the host's lock, as every submit of the library
- * is, which is what another window's thread on the same queue needs. */
+/* The guard is fnl_vulkan_gpu()'s: the window's own render thread or its
+ * preparation job, with its renderer state, so that the device behind the
+ * queue is this window's. The queue is then taken under the host's lock, as
+ * every submit of the library is, which is what another window's thread on
+ * the same queue needs. */
 VkResult fnl_vulkan_queue_submit(App *a, uint32_t count,
 								 const VkSubmitInfo *submits, VkFence fence)
 {
-	if (!a || !app_renderer_state_ours(a) ||
+	if (!a || !app_device_ours(a) ||
 		renderer_any(a) != &fnl_renderer_vulkan || !a->renderer_state ||
 		!VK(a)->device)
 		return VK_ERROR_INITIALIZATION_FAILED;
@@ -2756,7 +2759,7 @@ VkResult fnl_vulkan_queue_submit(App *a, uint32_t count,
 
 VkResult fnl_vulkan_queue_wait_idle(App *a)
 {
-	if (!a || !app_renderer_state_ours(a) ||
+	if (!a || !app_device_ours(a) ||
 		renderer_any(a) != &fnl_renderer_vulkan || !a->renderer_state ||
 		!VK(a)->device)
 		return VK_ERROR_INITIALIZATION_FAILED;

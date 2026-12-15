@@ -26,9 +26,18 @@
 #define PREP_BAR_H 8
 #define PREP_SWEEP_S 1.6 /* one pass of the sweep, there and back */
 
+/* The window whose job runs on this thread (app_device_ours()). */
+static FNL_THREAD_LOCAL const App *prep_window;
+
+bool app_device_ours(const App *a)
+{
+	return a && (app_renderer_state_ours(a) || prep_window == a);
+}
+
 static void *prep_main(void *p)
 {
 	App *a      = p;
+	prep_window = a;
 	a->prep_why = a->prep_job(a->prep_ud, a);
 	fnl_atomic_store_bool(&a->prep_done, true);
 	return NULL;

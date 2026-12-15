@@ -126,6 +126,15 @@ void app_render_window_set(App *a); /* app.c, by render_loop() */
  * on_gpu_lost's. Asked by the interop getters a caller may call from
  * anywhere; the library's own paths assert the thread instead. */
 bool app_renderer_state_ours(const App *a); /* app.c */
+/* Whether this thread may use the window's device: where
+ * app_renderer_state_ours() says so, and on the thread of the window's
+ * fnl_scene_prepare() job, which every end of the device waits for. Asked
+ * by the getters whose every answer lives from on_gpu_created to
+ * on_gpu_lost -- the device and the queue's submits -- and by none that reads
+ * what the render thread may rewrite meanwhile: a target's layout, whose
+ * format a surface rebuild rewrites before it declares the device lost, or
+ * the frame's. */
+bool app_device_ours(const App *a); /* prepare.c */
 /* Whether a descriptor's header_version is one this library takes: the same
  * major, and a minor not above its own. Every descriptor with the field asks
  * it -- FnlInitDesc, FnlWindowDesc, FnlAudioDesc. */

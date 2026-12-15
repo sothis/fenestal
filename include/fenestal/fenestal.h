@@ -1354,12 +1354,17 @@ typedef const char *(*FnlPrepareFn)(void *ud, FnlApp *app);
  *
  * The job may create objects on the device -- shader modules, pipelines,
  * pipeline states, buffers: what Vulkan, Direct3D 12 and Metal let any
- * thread make -- but not record or submit to a queue, and may call the
- * [any] functions. What it needs of the render thread's (fnl_vulkan_gpu(),
- * the targets' layouts) it reads before the call and takes through `ud`:
- * the library waits for the job before every on_gpu_lost, so the device
- * and the layouts it was handed outlive it, and the frame after it
- * returned sees everything it wrote -- on_record sharing nothing with it
+ * thread make -- and upload through the renderer's queue, and may call the
+ * [any] functions and the device's interop: fnl_vulkan_gpu(),
+ * fnl_d3d12_gpu(), fnl_metal_gpu() and fnl_vulkan_queue_submit(), which
+ * answer on the job's thread as on the render thread (Since 1.2); it waits
+ * on a submit by a fence of its own, since fnl_vulkan_queue_wait_idle()
+ * holds the queue the window presents on. A target's layout is read before
+ * the call and taken through `ud`, and the frame's calls
+ * (fnl_vulkan_scene_cmd() and the rest) and fnl_scene_failed() are not the
+ * job's. The library waits for the job before every
+ * on_gpu_lost, so the device it builds on outlives it, and the frame after
+ * it returned sees everything it wrote -- on_record sharing nothing with it
  * meanwhile. One at a time: false, starting nothing, where one runs
  * already. Where no thread can be started the job runs here, before the
  * return, as a call of the caller's own would. Since 1.2. */

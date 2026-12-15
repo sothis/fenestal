@@ -138,7 +138,10 @@ so a program that calls one is refused by a 1.1 loader.
   returns is a `fnl_scene_failed()`. `fnl_scene_preparing()` says whether
   one runs; the MCP port's `state` has it as `preparing`
   (`examples/prepare.c`; DESIGN *The scene prepared off the render
-  thread*).
+  thread*). The job may be the whole of the setup, uploads included:
+  `fnl_vulkan_gpu()`, `fnl_d3d12_gpu()`, `fnl_metal_gpu()` and
+  `fnl_vulkan_queue_submit()` answer on its thread as on the render
+  thread, which it waits on by a fence of its own.
 - **What to build pipelines for, and whether to encode.**
   `fnl_scene_targets()` is the mask of targets the window may ask the
   scene for on its GPU, so `on_gpu_created` builds those and no frame

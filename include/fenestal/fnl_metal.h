@@ -78,9 +78,11 @@ typedef struct {
  * the examples do. The thread that called fnl_init() counts as that thread
  * while there is no other: before fnl_run() starts it, where the first
  * on_gpu_created runs, and once fnl_run() has joined it, where the last
- * on_gpu_lost runs. Anywhere else a loss or a move to another renderer may
- * free what it reads, so anywhere else it returns false and writes
- * nothing. False too where Metal does not draw this window. */
+ * on_gpu_lost runs. So does the thread of the window's fnl_scene_prepare()
+ * job, which every loss and move waits for (Since 1.2). Anywhere else a
+ * loss or a move to another renderer may free what it reads, so anywhere
+ * else it returns false and writes nothing. False too where Metal does
+ * not draw this window. */
 FNL_API bool fnl_metal_gpu(FnlApp *app, FnlMetalGpu *out);
 
 /* What a render pipeline state for each target must be built with: the
