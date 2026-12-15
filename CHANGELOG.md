@@ -30,6 +30,14 @@ so a program that calls one is refused by a 1.1 loader.
   ASan's `___asan_globals_registered` global. A captured pointer's
   reticle is placed against the area's edge as the frame draws it: at a
   fractional scale, with a grab ring round the window, it was a pixel off.
+- **Wayland: a touchscreen is the pointer.** No `wl_touch` was bound and a
+  compositor makes no pointer of a touch, so a finger reached no window,
+  its titlebar included. The first contact is now a left press, the
+  pointer's motion and the release, as X11, Win32 and KMS already give it:
+  the bar drags and double-taps, its controls press, and a caller's clicks
+  work under a finger. A second finger while the first is down is not
+  delivered, and a finger never captures the pointer. Touch events of
+  their own are planned (`docs/input-devices-plan.md`).
 - **Where the area starts in pixels: `fnl_content_origin_px()`.** The
   presentable area's corner in the window's pixels, as the last frame drew
   it; with `fnl_content_size_px()` the area's rectangle in what a capture

@@ -142,6 +142,16 @@ struct BackendHostState {
 	uint32_t pointer_serial;
 	/* The shape last set under this enter; 0 is none. */
 	uint32_t current_shape;
+	/* The touchscreen, read as the pointer until touch has events of its
+	 * own (DESIGN *Wayland*, *A touch is the pointer*): `touch_window` is
+	 * the window the first contact went down on, NULL while none is down
+	 * or once it has been handed to the compositor, and `touch_id` that
+	 * contact's id. `touch_pressing` is set across the contact's press
+	 * alone, which capture_pointer() then refuses. Pump thread. */
+	struct wl_touch *touch;
+	App *touch_window;
+	int32_t touch_id;
+	bool touch_pressing;
 	struct wp_cursor_shape_manager_v1 *cursor_shape_manager;
 	struct wp_cursor_shape_device_v1 *cursor_device;
 	/* fnl_set_cursor_image()'s picture: a surface of the client's that

@@ -11146,6 +11146,42 @@ the new size), the ack first from maximized into fullscreen and the
 geometry first back again (fullscreen only bounds the size). The flush
 comes after both. Eight runs of that round on the thinkpad, none failed.
 
+**A touch is the pointer.** A compositor makes no pointer out of a touch:
+`wl_touch` is a device of the seat's beside `wl_pointer`, and a client that
+binds only the pointer hears nothing from a touchscreen. Until the backend
+bound it, a finger reached no fenestal window on Wayland, its bar included,
+where the X server emulates a pointer for a core client, Windows makes mouse
+messages for a window that handles no `WM_POINTER`, and KMS reads a
+touchscreen as one (*KMS*, *Input is evdev, read by the backend*). So the
+first contact is made the pointer in the backend, as those make it, until
+touch has events of its own (`docs/input-devices-plan.md` I1): its down a
+left press where it lands, its motion the pointer's, its up the release, all
+through `app_pointer_*()`, so the bar's drag, its double tap and its
+controls are `deco_press()`'s and `deco_drag()`'s as for the mouse. The
+rules, each for a reason:
+
+- The down's serial is the press's for `xdg_toplevel.move` and `.resize`
+  (`grab_serial()`): the protocol takes an input serial of the seat's, not
+  a button's alone. Which compositors take a touch's is not measured here.
+- A contact that has been handed a move or a resize is ended at once, its
+  release posted (`touch_handed_over()`): the compositor owns it from
+  there, and the protocol promises it no up and no cancel. A caller that
+  saw the press would otherwise hold a button until the next contact.
+- A finger never captures the pointer (`capture_pointer()` refuses during
+  the contact's press): the lock is the `wl_pointer`'s, so it would take
+  the mouse, which nobody pressed, and a touch has no relative motion to
+  give. A window whose pointer is captured takes no contact, as
+  `deco_press()` takes no captured press.
+- The window is told the pointer entered and left with the contact only
+  where the mouse is not inside it: inside, the mouse's own enter and leave
+  are in force, and its next motion puts its position back.
+- A second finger while the first is down is nobody's, and a cancel
+  releases the first; a seat that loses the capability releases it too,
+  since no cancel need come for a device taken away.
+
+Never run: no machine here has a touchscreen. A uinput one under weston
+and sway on the bare machines is the check (`TODO.md`).
+
 ### X11: xcb, not Xlib
 
 The render thread is the reason. Mesa's WSI blocks in a connection once a frame

@@ -1063,9 +1063,12 @@ static void capture_pointer(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	/* Both protocols or neither: a lock without zwp_relative_pointer_v1 is a
-	 * hidden cursor and a reticle nothing can move. */
+	 * hidden cursor and a reticle nothing can move. And not from a finger's
+	 * press (touch_down()): a touch has no relative motion to give, and the
+	 * lock would take the mouse, which nobody pressed. */
 	if (a->pointer_captured || !p->host->pointer_constraints ||
-		!p->host->relative_manager || !p->host->pointer)
+		!p->host->relative_manager || !p->host->pointer ||
+		p->host->touch_pressing)
 		return;
 
 	/* No region: it says where the pointer must be for the lock to *engage*,
@@ -1431,6 +1434,136 @@ static void release_pointer(struct wl_pointer *p)
 		wl_pointer_release(p);
 	else
 		wl_pointer_destroy(p);
+}
+
+/* ---- the touchscreen, as the pointer --------------------------------------
+ *
+ * A compositor makes no pointer of a touch, so the first contact is made one
+ * here, as the X server and Windows make it for their clients and KMS reads
+ * it: a left press where it lands, the pointer's motion while it moves, the
+ * release where it lifts. The bar, its controls and the caller's clicks then
+ * work under a finger as under the mouse. A second finger while the first is
+ * down is nobody's. DESIGN *Wayland*, *A touch is the pointer*. */
+
+/* Whether the mouse is inside this window: its enter and leave are then the
+ * mouse's, and the contact says neither. */
+static bool touch_mouse_inside(const struct BackendHostState *hs, const App *a)
+{
+	return hs->pointer_inside && hs->ptr_window == a;
+}
+
+/* The contact's end, however it ended -- lifted, cancelled, handed to the
+ * compositor, or the capability gone. The release goes out for every one,
+ * so a caller that saw the press never holds a button nothing releases. */
+static void touch_end(struct BackendHostState *hs)
+{
+	App *a           = hs->touch_window;
+	hs->touch_window = NULL;
+	if (!a)
+		return;
+	a->backend_state->left_held = false;
+	const double x = win_pt(a, a->ptr_x), y = win_pt(a, a->ptr_y);
+	app_pointer_button(a, FNL_BUTTON_LEFT, false, x, y, 0);
+	if (!touch_mouse_inside(hs, a))
+		app_pointer_presence(a, false, x, y);
+}
+
+static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
+					   uint32_t time, struct wl_surface *s, int32_t id,
+					   wl_fixed_t sx, wl_fixed_t sy)
+{
+	(void)t;
+	struct BackendHostState *hs = hs_of(data);
+	if (!hs)
+		return;
+	App *a = win_for_surface(hs, s);
+	/* A captured pointer takes no press, as deco_press() says; the way out
+	 * of a capture is the keyboard's, for a finger as for the mouse. */
+	if (!a || hs->touch_window || a->pointer_captured)
+		return;
+	struct BackendState *p = a->backend_state;
+	hs->touch_window       = a;
+	hs->touch_id           = id;
+	hs->input_serial       = serial;
+	/* A move or a resize this press starts is handed over with the down's
+	 * serial, which xdg_toplevel.move takes as it takes a button's. */
+	p->button_serial = serial;
+	p->left_serial   = serial;
+	p->left_held     = true;
+	/* Where the pointer is, as far as the window knows: the mouse's next
+	 * motion puts its own back. */
+	a->ptr_x = wl_fixed_to_double(sx);
+	a->ptr_y = wl_fixed_to_double(sy);
+	loop_input_ms(a, time);
+	const double x = win_pt(a, a->ptr_x), y = win_pt(a, a->ptr_y);
+	if (!touch_mouse_inside(hs, a))
+		app_pointer_presence(a, true, x, y);
+	post_motion(a);
+	hs->touch_pressing = true;
+	app_pointer_button(a, FNL_BUTTON_LEFT, true, x, y, time);
+	hs->touch_pressing = false;
+}
+static void touch_up(void *data, struct wl_touch *t, uint32_t serial,
+					 uint32_t time, int32_t id)
+{
+	(void)t;
+	struct BackendHostState *hs = hs_of(data);
+	App *a                      = hs ? hs->touch_window : NULL;
+	if (!a || id != hs->touch_id)
+		return;
+	hs->input_serial = serial;
+	loop_input_ms(a, time);
+	touch_end(hs);
+}
+static void touch_motion(void *data, struct wl_touch *t, uint32_t time,
+						 int32_t id, wl_fixed_t sx, wl_fixed_t sy)
+{
+	(void)t;
+	struct BackendHostState *hs = hs_of(data);
+	App *a                      = hs ? hs->touch_window : NULL;
+	if (!a || id != hs->touch_id)
+		return;
+	a->ptr_x = wl_fixed_to_double(sx);
+	a->ptr_y = wl_fixed_to_double(sy);
+	loop_input_ms(a, time);
+	post_motion(a);
+	/* Past the slop on the bar this hands the contact to the compositor
+	 * (touch_handed_over()), which ends it here. */
+	deco_drag(a, win_pt(a, a->ptr_x), win_pt(a, a->ptr_y));
+}
+static void touch_frame(void *data, struct wl_touch *t)
+{
+	(void)data;
+	(void)t;
+}
+/* Every contact is the compositor's from here -- a gesture of its own, a
+ * grab -- and the first one's press is released as a lift releases it. */
+static void touch_cancel(void *data, struct wl_touch *t)
+{
+	(void)t;
+	struct BackendHostState *hs = hs_of(data);
+	if (!hs || !hs->touch_window)
+		return;
+	/* A cancel carries no time: the release counts from now. */
+	app_input_age(hs->touch_window, -1.0);
+	touch_end(hs);
+}
+/* The seat is bound at version 5, so shape and orientation, version 6's,
+ * are never sent. */
+static const struct wl_touch_listener touch_listener = {
+	.down   = touch_down,
+	.up     = touch_up,
+	.motion = touch_motion,
+	.frame  = touch_frame,
+	.cancel = touch_cancel,
+};
+
+static void release_touch(struct wl_touch *t)
+{
+	if (wl_touch_get_version(t) >= WL_TOUCH_RELEASE_SINCE_VERSION)
+		wl_touch_release(t);
+	else
+		wl_touch_destroy(t);
 }
 static void release_output(struct wl_output *o)
 {
@@ -2103,6 +2236,21 @@ static void seat_caps(void *data, struct wl_seat *seat, uint32_t caps)
 		hs->pointer        = NULL;
 		hs->pointer_inside = false;
 		hs->ptr_window     = NULL;
+	}
+	bool has_touch = caps & WL_SEAT_CAPABILITY_TOUCH;
+	if (has_touch && !hs->touch) {
+		hs->touch = wl_seat_get_touch(seat);
+		if (hs->touch)
+			wl_touch_add_listener(hs->touch, &touch_listener, data);
+	} else if (!has_touch && hs->touch) {
+		/* No cancel need come for a device taken away: a contact down
+		 * on it is released here, as a cancel would release it. */
+		if (hs->touch_window) {
+			app_input_age(hs->touch_window, -1.0);
+			touch_end(hs);
+		}
+		release_touch(hs->touch);
+		hs->touch = NULL;
 	}
 }
 static void seat_name(void *d, struct wl_seat *s, const char *n)
@@ -3836,6 +3984,10 @@ static void wl_window_close(App *a)
 		hs->ptr_window     = NULL;
 		hs->pointer_inside = false; /* no enter is in force for a gone window */
 	}
+	/* A contact on a window going away: nothing is posted to it, and the
+	 * rest of the contact is nobody's. */
+	if (hs->touch_window == a)
+		hs->touch_window = NULL;
 	if (hs->cursor_image_of == a)
 		hs->cursor_image_of = NULL;
 	/* The selection is this program's, but the string is this window's: the
@@ -3980,6 +4132,8 @@ static void wl_host_close(App *a)
 		wp_cursor_shape_manager_v1_destroy(hs->cursor_shape_manager);
 	if (hs->pointer)
 		release_pointer(hs->pointer);
+	if (hs->touch)
+		release_touch(hs->touch);
 	if (hs->keyboard)
 		release_keyboard(hs->keyboard);
 	if (hs->seat)
@@ -4047,12 +4201,27 @@ static uint32_t grab_serial(const struct BackendState *p)
 	return p->left_held ? p->left_serial : p->button_serial;
 }
 
+/* A contact down on the window that has just been handed a move or a resize
+ * is the compositor's from here, and it need send no more of it -- no up,
+ * no cancel -- so it is ended now, and what comes of it later is ignored.
+ * Reached from inside the contact's own press (a resize edge, deco_press())
+ * and motion (the bar's drag, deco_drag()), after the press is posted and
+ * with nothing of the decoration's left to do, and from the pump's request
+ * for fnl_begin_move() or fnl_begin_resize(), outside App::lock. */
+static void touch_handed_over(App *a)
+{
+	struct BackendHostState *hs = a->backend_state->host;
+	if (hs->touch_window == a)
+		touch_end(hs);
+}
+
 static void wl_begin_move(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	if (!p->xdg_toplevel || !p->host->seat)
 		return;
 	xdg_toplevel_move(p->xdg_toplevel, p->host->seat, grab_serial(p));
+	touch_handed_over(a);
 }
 
 static void wl_begin_resize(App *a, Edge edge)
@@ -4063,6 +4232,7 @@ static void wl_begin_resize(App *a, Edge edge)
 		return;
 	xdg_toplevel_resize(p->xdg_toplevel, p->host->seat, grab_serial(p),
 						WL_EDGE[edge]);
+	touch_handed_over(a);
 }
 
 /* Double-buffered: the render thread's next commit applies it, so there is

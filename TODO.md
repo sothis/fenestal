@@ -138,6 +138,16 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### The bare machines
 
+- **Touch on Wayland** (DESIGN *Wayland*, *A touch is the pointer*),
+  written 2026-12-15 and never run: no machine here has a touchscreen, and
+  `uinput_hands.c` makes none yet. A multi-touch uinput device
+  (`INPUT_PROP_DIRECT`, protocol B; `docs/input-devices-plan.md` section
+  6), on weston and on sway: a tap on each of the bar's controls, a drag
+  of the bar past the slop moving the window with its press released, a
+  double tap maximizing, a resize edge, a second finger delivering
+  nothing, a tap in the content capturing nothing, and each echoed as one
+  press and one release. Whether weston and sway take a touch's serial for
+  `xdg_toplevel.move` is the first thing it says.
 - **The ARM packages on the Pi** through FUSE, and its Flatpak: pi4 has
   neither `fusermount3` nor flatpak, so the AppImage and the AppBundle ran
   there extracted alone; fuse3 and flatpak are packages for the Pi's image
@@ -332,7 +342,7 @@ Android and iOS, which need touch and a text entry with no keyboard, are planned
 in `docs/mobile-plan.md`: Android first, iOS after, both additive.
 
 Touch, pen, gamepads and joysticks are planned in `docs/input-devices-plan.md`,
-the API first, since the phones' touch is its touch. Its first backend item is
-Wayland's: no `wl_touch` is bound, so a touchscreen there reaches no window,
-the bar included, where X11, Win32 and KMS read one contact as the pointer.
+the API first, since the phones' touch is its touch. Wayland's first contact
+is the pointer now (DESIGN *Wayland*, *A touch is the pointer*), as X11, Win32
+and KMS read one; its own touch events wait for that API.
 

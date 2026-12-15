@@ -417,6 +417,10 @@ not profile (a flight stick) are IOKit HID's and wait.
   existing tree and round is unchanged and the new events echo through MCP.
 - **P2.** I8's `wl_touch` and the bar under a finger; the uinput
   touchscreen; a round on weston and sway. Fixes the defect in section 1.
+  Its first half came ahead of P1 (2026-12-15): the backend binds
+  `wl_touch` and makes the first contact the pointer (DESIGN *Wayland*, *A
+  touch is the pointer*), which is I2 without the API; what P2 owes is the
+  touch events, the flag and the round.
 - **P3.** I9 and the shared evdev scan; KMS multi-touch and pen under
   uinput.
 - **P4.** G1, G2, G3: the pad subsystem on Linux and FreeBSD, the uinput
