@@ -24,7 +24,10 @@ so a program that calls one is refused by a 1.1 loader.
   pictures visible and reuse filtered rows across full copies. PipeWire
   latency includes queued frames, and closing a null stream wakes its
   thread. The metrics panel shows its actual shortcut. A refused custom
-  cursor on Windows falls back to the system shape.
+  cursor on Windows falls back to the system shape. A program built by
+  clang with AddressSanitizer and linking `fenestal::static` no longer
+  crashes before `main` (seen on FreeBSD): the archive's object keeps
+  ASan's `___asan_globals_registered` global.
 - **The scene as pixels on a software device: `FNL_TARGET_TRANSFER`.** A
   program that makes its picture on the CPU sets `scene_transfer`
   (`FnlInitDesc`, `FnlWindowDesc`). Where the window is drawn by Vulkan on

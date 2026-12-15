@@ -2281,6 +2281,14 @@ elseif(MINGW AND CMAKE_C_COMPILER_ID MATCHES "Clang")
         COMMENT "Linking the archive's one object, the API its only globals"
         COMMAND_EXPAND_LISTS VERBATIM)
 else()
+# clang's AddressSanitizer gives every ELF object a hidden common symbol,
+# ___asan_globals_registered, the flag each module constructor tests before
+# registering __start_asan_globals..__stop_asan_globals. Made local it is a
+# common symbol with no storage, which the program's link places at its
+# alignment, 0x8, and every constructor reads that address before main.
+# Kept global, it merges with the program's own as in a link of the
+# objects, so the range is registered once. A name the object lacks (gcc's
+# sanitizer, or none) is ignored.
 add_custom_command(
     OUTPUT ${FNL_PARTIAL}
     COMMAND ${CMAKE_C_COMPILER} -r -nostdlib ${_fnl_r_lto}
@@ -2288,6 +2296,7 @@ add_custom_command(
     COMMAND ${CMAKE_OBJCOPY} --wildcard -R .gnu.lto_*
             -R .gnu.debuglto_* -R .llvm.lto
             --keep-global-symbols=${FNL_GEN_DIR}/fenestal.syms
+            --keep-global-symbol=___asan_globals_registered
             ${FNL_PARTIAL}.r ${FNL_PARTIAL}
     COMMAND ${CMAKE_COMMAND} -E remove ${FNL_PARTIAL}.r
     DEPENDS fenestal_objects $<TARGET_OBJECTS:fenestal_objects>
