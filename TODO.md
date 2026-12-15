@@ -139,15 +139,18 @@ ledger, `tools/drive/status.c`); none of these is among them.
 ### The bare machines
 
 - **Touch on Wayland** (DESIGN *Wayland*, *A touch is the pointer*),
-  written 2026-12-15 and never run: no machine here has a touchscreen, and
-  `uinput_hands.c` makes none yet. A multi-touch uinput device
-  (`INPUT_PROP_DIRECT`, protocol B; `docs/input-devices-plan.md` section
-  6), on weston and on sway: a tap on each of the bar's controls, a drag
-  of the bar past the slop moving the window with its press released, a
+  written 2026-12-15 and never run: no machine here has a touchscreen.
+  `uinput-hands` makes one at its first `touch` command (multi-touch,
+  protocol B, `INPUT_PROP_DIRECT`), never run either; nothing in the
+  harness sends one yet -- `hands.c` has no touch, and the round no check.
+  On weston and on sway: a tap on each of the bar's controls, a drag of
+  the bar past the slop moving the window with its press released, a
   double tap maximizing, a resize edge, a second finger delivering
-  nothing, a tap in the content capturing nothing, and each echoed as one
-  press and one release. Whether weston and sway take a touch's serial for
-  `xdg_toplevel.move` is the first thing it says.
+  nothing, a tap in the content capturing nothing, a `palm` releasing the
+  press (libinput's cancel), and each echoed as one press and one release.
+  Whether weston and sway take a touch's serial for `xdg_toplevel.move`,
+  and which output each maps the device onto, are the first things it
+  says. The same device on KMS is that backend's first-contact path.
 - **The ARM packages on the Pi** through FUSE, and its Flatpak: pi4 has
   neither `fusermount3` nor flatpak, so the AppImage and the AppBundle ran
   there extracted alone; fuse3 and flatpak are packages for the Pi's image

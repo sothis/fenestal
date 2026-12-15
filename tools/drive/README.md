@@ -847,8 +847,10 @@ Both, and the bare Xorg, are driven by uinput: `uinput-hands`, staged there and
 run by root, makes a keyboard and a mouse the kernel offers like any others, so
 weston reads them through libinput and the KMS backend through evdev itself.
 They are made before the program starts, since a bare display reads its
-keyboard at open. weston and KMS have nobody to say where a window is, so the
-pointer is aimed by the port's `state`, as the native Wayland window's is.
+keyboard at open; a touchscreen, at its first `touch` command (the commands
+are `uinput_hands.c`'s header). weston and KMS have nobody to say where a
+window is, so the pointer is aimed by the port's `state`, as the native
+Wayland window's is.
 
 The weston round's picture is `weston-screenshooter`'s, which weston allows
 under `--debug`, and the library's line at open says which optional globals

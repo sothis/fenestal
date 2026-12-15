@@ -2772,8 +2772,9 @@ tools/drive/x11q.c      what an X server can be asked about a window;
                                it drives nothing
 tools/drive/bare.c      the bare machines, and agent.c the laptops and the Mac
                         (windows_agent.c, mac_agent.m)
-tools/drive/uinput_hands.c  the bare machines' keyboard and mouse; kms_grab.c
-                        what a display there scans out, input_hold.c a
+tools/drive/uinput_hands.c  the bare machines' keyboard, mouse and
+                        touchscreen; kms_grab.c what a display there scans
+                        out, input_hold.c a
                         machine's own input held through a round, buildids.c
                         its drivers' debug info
 tools/drive/power.c     which system a laptop boots, and waking it
@@ -15378,8 +15379,11 @@ reached by `round --connect`, whose command is the same ssh bridge: there is
 no local socket to connect. A hand is `uinput-hands`, a keyboard and a mouse
 made of uinput and run there as root -- made *before* the program, because a
 bare display reads its keyboard at open and one made after it is the warning
-and no input (the Pi's KMS backend found that). The X server is reached by its
-socket forwarded to a loopback port (`x11_forward()` in `env.c`),
+and no input (the Pi's KMS backend found that). Its touchscreen is made at
+the first touch command instead, which the backends' hotplug finds, so a
+round that touches nothing has none mapped onto an output. The X server is
+reached by its socket forwarded to a loopback port (`x11_forward()` in
+`env.c`),
 the remote cookie rewritten for that port, because the cookie's display
 number and the address family are both part of the lookup. On the Pi that
 is 31 checks for KMS, 54 for X11 with no manager and 41 for weston. Two
