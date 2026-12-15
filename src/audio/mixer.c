@@ -69,6 +69,14 @@
 /* How many plays a voice's control side may hold a reference for: the one
  * the audio thread reads, the one in the slot, and one being posted. */
 #define HELD_MAX 4u
+/* The stream's pauses a late fnl_audio_play_at() is told of: a few, since a
+ * join names a frame a period or two back, not minutes. */
+#define PAUSES_KEPT 8u
+/* fnl_audio_voice_position()'s reader on a writer mid-publish: spins, then
+ * naps, 10 ms in all, before it says it has no place. */
+#define SEQ_SPINS 1000u
+#define SEQ_NAPS 100u
+#define SEQ_NAP_S 0.0001
 /* A voice heard quieter than this, -80 dB, is not mixed. */
 #define HEARD_LEAST 1e-4f
 /* The filters: the cutoff a voice starts from, the least air absorption
@@ -140,9 +148,10 @@ typedef struct {
 	uint32_t play;
 	FnlAudioSound *sound;
 	FnlAudioVoiceParams params;
-	/* The stream frame the play begins at (fnl_audio_play_at()), 0 for at
-	 * once. */
+	/* The stream frame the play begins at, where `timed`
+	 * (fnl_audio_play_at()); a play not timed begins at once. */
 	uint64_t start;
+	bool timed;
 	/* The audio thread's answers: the play it took last, the play whose
 	 * sound it may still read (0 for none), how loud it was last aimed (a
 	 * float's bits) and whether it was mixed. */
@@ -281,6 +290,9 @@ struct AudioMixer {
 	/* FnlAudioDesc::reserved: the voices FNL_AUDIO_VOICE_ANY passes over. */
 	uint32_t reserved;
 	float rate;
+	/* The frames of the last period mixed, which the position's reader
+	 * runs on no further than two of. */
+	FnlAtomicU32 period_frames;
 	/* The program asked for one channel, which the device plays on two:
 	 * the voices are mixed the same into both. */
 	bool mono;
@@ -298,6 +310,12 @@ struct AudioMixer {
 	FnlAudioReverb reverb; /* under rev_busy */
 
 	/* The audio thread's. */
+	/* The stream's last pauses, as stream frames [from, to): a voice joining
+	 * from a frame already past skips the frames since less those, in which
+	 * the voices playing stood still. Older pauses than these are
+	 * forgotten, and a join from before them runs that much ahead. */
+	uint64_t pause_from[PAUSES_KEPT], pause_to[PAUSES_KEPT];
+	uint32_t pauses;
 	Voice *voice;
 	/* The voices ranked this period; and every voice in the last
 	 * period's ranking, the ones not ranked after, from which the next
@@ -972,9 +990,18 @@ static void mixer_take(AudioMixer *m)
 				v->stopping = false;
 				v->fresh = true;
 				v->start = slot->start;
-				v->waiting = slot->start != 0;
+				v->waiting = slot->timed;
 				v->lead = 0;
-				v->begun_known = false;
+				/* A play at once is placed by the period that takes it;
+				 * a timed one is on its frame already. */
+				v->begun = slot->start;
+				v->begun_known = slot->timed;
+				/* A timed play is silent until its frame: the sound it cut
+				 * is not heard from here, so it enters afresh. */
+				if (slot->timed && v->heard) {
+					v->heard = false;
+					fnl_atomic_store_bool(&slot->heard, false);
+				}
 				fnl_atomic_store_u32(&slot->reading, v->play);
 			} else if (v->sound) {
 				v->stopping = true;
@@ -1411,6 +1438,40 @@ static void publish(AudioMixer *m, uint32_t i, uint32_t play, double base,
 	fnl_atomic_store_u32(&slot->pub_seq, seq + 2);
 }
 
+/* A paused period of the stream's, `frames` from stream frame `from`: one
+ * run on from the last is the same pause. */
+static void pause_note(AudioMixer *m, uint64_t from, uint64_t frames)
+{
+	if (frames == 0)
+		return;
+	if (m->pauses > 0) {
+		const uint32_t last = (m->pauses - 1) % PAUSES_KEPT;
+		if (m->pause_to[last] == from) {
+			m->pause_to[last] = from + frames;
+			return;
+		}
+	}
+	const uint32_t k = m->pauses % PAUSES_KEPT;
+	m->pause_from[k] = from;
+	m->pause_to[k] = from + frames;
+	m->pauses++;
+}
+
+/* The stream frames in [from, to) the stream spent paused, of the pauses
+ * kept. */
+static uint64_t paused_since(const AudioMixer *m, uint64_t from, uint64_t to)
+{
+	uint64_t sum = 0;
+	const uint32_t n = m->pauses < PAUSES_KEPT ? m->pauses : PAUSES_KEPT;
+	for (uint32_t k = 0; k < n; k++) {
+		const uint64_t a = m->pause_from[k] > from ? m->pause_from[k] : from;
+		const uint64_t b = m->pause_to[k] < to ? m->pause_to[k] : to;
+		if (b > a)
+			sum += b - a;
+	}
+	return sum < to - from ? sum : to - from;
+}
+
 /* The low-pass filter over `n` frames of `nch` channels, in place. */
 static void voice_filter(AudioMixer *m, Voice *v, uint32_t nch, uint32_t n)
 {
@@ -1717,8 +1778,12 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 {
 	AudioMixer *m = s->mixer;
 	mixer_take(m);
-	if (paused)
+	if (paused) {
+		pause_note(m, fnl_atomic_load_u64(&s->frames),
+				   (uint64_t)frames + skipped);
 		return;
+	}
+	fnl_atomic_store_u32(&m->period_frames, frames);
 	buses_aim(m, frames);
 	/* The stream frame this period's first is, past the frames skipped
 	 * before it (audio_run() counts both after this), and when it was
@@ -1768,15 +1833,18 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 				v->lead = (uint32_t)(v->start - first);
 				pass    = 0;
 			} else {
-				pass = first - v->start;
+				pass = first - v->start - paused_since(m, v->start, first);
 			}
 		}
-		/* A play at once begins on this period's first frame; one given a
-		 * frame, on that frame, past or not. */
+		/* A play at once begins on this period's first frame. */
 		if (!v->begun_known) {
-			v->begun       = v->start != 0 ? v->start : first;
+			v->begun       = first;
 			v->begun_known = true;
 		}
+		/* Joined mid-sound: from silence, as a voice entering the mix,
+		 * not at its aim, which only a first frame may start at. */
+		if (pass > 0)
+			v->fresh = false;
 		if (pass > 0 && !voice_skip(v, pass)) {
 			voice_end(m, i);
 			continue;
@@ -1929,7 +1997,7 @@ static bool voice_busy(AudioMixer *m, uint32_t i) FNL_REQUIRES(m->lock)
  * plays as it can, which reap() keeps from happening, or the sound is a
  * streamed one another voice holds. */
 static bool post(AudioMixer *m, uint32_t i, bool play, FnlAudioSound *sound,
-				 const FnlAudioVoiceParams *p, uint64_t start)
+				 const FnlAudioVoiceParams *p, bool timed, uint64_t start)
 	FNL_REQUIRES(m->lock)
 {
 	Slot *slot = &m->slot[i];
@@ -1959,6 +2027,7 @@ static bool post(AudioMixer *m, uint32_t i, bool play, FnlAudioSound *sound,
 		slot->play = n;
 		slot->sound = sound;
 		slot->start = start;
+		slot->timed = timed;
 	}
 	if (p)
 		slot->params = *p;
@@ -2050,15 +2119,28 @@ static uint32_t voice_any(AudioMixer *m, int32_t priority)
 	return fading < m->count ? fading : best;
 }
 
+/* fnl_audio_play() and fnl_audio_play_at() alike: `timed` for a play on
+ * the stream frame `start`, else at once. */
+static bool play_on(FnlAudio *audio, uint32_t voice, FnlAudioSound *sound,
+					const FnlAudioVoiceParams *params, bool timed,
+					uint64_t start, uint32_t *voice_out);
+
 bool fnl_audio_play(FnlAudio *audio, uint32_t voice, FnlAudioSound *sound,
 					const FnlAudioVoiceParams *params, uint32_t *voice_out)
 {
-	return fnl_audio_play_at(audio, voice, sound, params, 0, voice_out);
+	return play_on(audio, voice, sound, params, false, 0, voice_out);
 }
 
 bool fnl_audio_play_at(FnlAudio *audio, uint32_t voice, FnlAudioSound *sound,
 					   const FnlAudioVoiceParams *params, uint64_t start,
 					   uint32_t *voice_out)
+{
+	return play_on(audio, voice, sound, params, true, start, voice_out);
+}
+
+static bool play_on(FnlAudio *audio, uint32_t voice, FnlAudioSound *sound,
+					const FnlAudioVoiceParams *params, bool timed,
+					uint64_t start, uint32_t *voice_out)
 {
 	FnlAudioVoiceParams p;
 	if (!audio || !audio->mixer || !sound || !params_read(params, &p))
@@ -2071,7 +2153,8 @@ bool fnl_audio_play_at(FnlAudio *audio, uint32_t voice, FnlAudioSound *sound,
 	reap_all(m);
 	if (voice == FNL_AUDIO_VOICE_ANY)
 		voice = voice_any(m, p.priority);
-	const bool ok = voice < m->count && post(m, voice, true, sound, &p, start);
+	const bool ok =
+		voice < m->count && post(m, voice, true, sound, &p, timed, start);
 	fnl_mutex_unlock(&m->lock);
 	if (ok && voice_out)
 		*voice_out = voice;
@@ -2087,7 +2170,7 @@ bool fnl_audio_voice_set(FnlAudio *audio, uint32_t voice,
 		return false;
 	AudioMixer *m = audio->mixer;
 	fnl_mutex_lock(&m->lock);
-	const bool ok = post(m, voice, false, NULL, &p, 0);
+	const bool ok = post(m, voice, false, NULL, &p, false, 0);
 	fnl_mutex_unlock(&m->lock);
 	return ok;
 }
@@ -2100,7 +2183,7 @@ void fnl_audio_voice_stop(FnlAudio *audio, uint32_t voice)
 	fnl_mutex_lock(&m->lock);
 	reap(m, voice);
 	if (voice_busy(m, voice))
-		(void)post(m, voice, true, NULL, NULL, 0);
+		(void)post(m, voice, true, NULL, NULL, false, 0);
 	fnl_mutex_unlock(&m->lock);
 }
 
@@ -2145,12 +2228,17 @@ bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice, double *frames)
 	uint64_t len = 0, ns = 0;
 	double since_first = 0.0;
 	for (unsigned tries = 0;; tries++) {
-		const uint32_t seq = fnl_atomic_load_u32(&slot->pub_seq);
-		if (seq & 1u) {
-			if (tries > 1000)
+		/* A writer caught mid-publish is a few stores from done, unless
+		 * it was preempted -- the null stream's and the watch's threads
+		 * are not real-time -- when spinning on would not see it finish. */
+		if (tries >= SEQ_SPINS) {
+			if (tries >= SEQ_SPINS + SEQ_NAPS)
 				return false;
-			continue;
+			fnl_sleep_seconds(SEQ_NAP_S);
 		}
+		const uint32_t seq = fnl_atomic_load_u32(&slot->pub_seq);
+		if (seq & 1u)
+			continue;
 		play = fnl_atomic_load_u32(&slot->pub_play);
 		uint64_t u = fnl_atomic_load_u64(&slot->pub_base);
 		memcpy(&base, &u, sizeof base);
@@ -2162,8 +2250,6 @@ bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice, double *frames)
 		ns  = fnl_atomic_load_u64(&slot->pub_ns);
 		if (fnl_atomic_load_u32(&slot->pub_seq) == seq)
 			break;
-		if (tries > 1000)
-			return false;
 	}
 	/* Not yet taken by the audio thread, or paused. */
 	if (play != want || play == 0)
@@ -2172,7 +2258,10 @@ bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice, double *frames)
 	const double since = now_seconds() * 1e9 - (double)ns -
 						 (double)fnl_atomic_load_u64(&audio->latency_ns);
 	double run = since * rate * 1e-9;
-	const double most = 2.0 * (double)audio->info.period;
+	uint32_t period = fnl_atomic_load_u32(&m->period_frames);
+	if (period < audio->info.period)
+		period = audio->info.period;
+	const double most = 2.0 * (double)period;
 	if (run > most)
 		run = most;
 	double at = base + run * step;

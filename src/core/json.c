@@ -191,7 +191,13 @@ bool json_str(const char *v, char *dst, size_t cap)
 
 bool json_num(const char *v, double *out)
 {
-	double x = 0.0;
+	/* The digits as one integer and the power of ten they are scaled by,
+	 * applied once: 0.3 is 3 / 10, rounded once, not 0.1 summed. Exact to
+	 * 2^53 and 1e22; past those, digits beyond the 17th are counted and
+	 * not kept, and the scale is applied a power at a time. Not strtod(),
+	 * whose decimal point is the locale's. */
+	double mant = 0.0;
+	int scale = 0, digits = 0;
 	bool neg = false, any = false;
 	if (!v || !out)
 		return false;
@@ -200,14 +206,21 @@ bool json_num(const char *v, double *out)
 		v++;
 	}
 	for (; *v >= '0' && *v <= '9'; v++) {
-		x = x * 10.0 + (double)(*v - '0');
+		if (digits < 17 || mant == 0.0) {
+			mant = mant * 10.0 + (double)(*v - '0');
+			digits += mant != 0.0;
+		} else {
+			scale++;
+		}
 		any = true;
 	}
 	if (*v == '.') {
-		double f = 0.1;
 		for (v++; *v >= '0' && *v <= '9'; v++) {
-			x += (double)(*v - '0') * f;
-			f *= 0.1;
+			if (digits < 17) {
+				mant = mant * 10.0 + (double)(*v - '0');
+				digits += mant != 0.0;
+				scale--;
+			}
 			any = true;
 		}
 	}
@@ -221,12 +234,32 @@ bool json_num(const char *v, double *out)
 			down = *v == '-';
 			v++;
 		}
+		if (*v < '0' || *v > '9')
+			return false;
 		/* Past 400 every double is an infinity or a zero already. */
 		for (; *v >= '0' && *v <= '9'; v++)
 			if (e < 400)
 				e = e * 10 + (*v - '0');
-		while (e-- > 0)
-			x = down ? x / 10.0 : x * 10.0;
+		scale += down ? -e : e;
+	}
+	/* "12abc", "1.2.3", "0x10": a number and something more is none. */
+	if (scalar_char(*v))
+		return false;
+	static const double POW10[] = { 1e0,  1e1,  1e2,  1e3,  1e4,  1e5,
+									1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+									1e12, 1e13, 1e14, 1e15, 1e16, 1e17,
+									1e18, 1e19, 1e20, 1e21, 1e22 };
+	double x = mant;
+	if (x != 0.0) {
+		while (scale > 22) {
+			x *= 1e22;
+			scale -= 22;
+		}
+		while (scale < -22) {
+			x /= 1e22;
+			scale += 22;
+		}
+		x = scale >= 0 ? x * POW10[scale] : x / POW10[-scale];
 	}
 	x = neg ? -x : x;
 	if (!isfinite(x))

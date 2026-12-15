@@ -293,7 +293,9 @@ static void sock_nodelay(Sock s)
 
 /* A port in TIME_WAIT from the program's last run is bound again, as the
  * stale socket file is taken over; a port another program listens on is
- * still refused. */
+ * still refused -- on Linux. The BSDs and macOS let a loopback bind share
+ * a port with another program's wildcard listener, which this port then
+ * takes the loopback's connections from. */
 static void sock_listen_opts(Sock s)
 {
 	const int one = 1;
@@ -2936,6 +2938,15 @@ static bool handle(Mcp *m, Sock fd, char *line)
 	Sb o = { 0 };
 	const char *end = json_skip(p);
 	bool owed;
+	if ((!end || *end) && m->tcp) {
+		/* On a TCP port a line that is no JSON ends the client: any web
+		 * page can post to 127.0.0.1, and its request line and headers,
+		 * answered and passed over, would leave its body's lines to be
+		 * run. A socket file has no such caller. */
+		fnl_log(FNL_LOG_INFO, "mcp: client ends: a line that is no JSON "
+							  "on a TCP port");
+		return false;
+	}
 	if (!end || *end) {
 		/* Not one JSON text: the whole line is the fault. */
 		head(&o, NULL, 0);

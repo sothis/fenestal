@@ -57,9 +57,12 @@ struct FnlAudio {
 	FnlAtomicU64 latency_ns;
 	FnlAtomicU64 frames;
 	FnlAtomicBool paused;
-	/* fnl_audio_close()'s fade: 0 none, 1 asked for, 2 the period that
-	 * faded made (audio_run()), every one after it silence. */
+	/* fnl_audio_close()'s fade: 0 none, 1 asked for, 2 the fade made
+	 * (audio_run()), every frame after it silence. The fade is
+	 * `fade_frames` long, of which `fade_done` are made: the stream's
+	 * thread's alone. */
 	FnlAtomicU32 closing;
+	uint32_t fade_frames, fade_done;
 	/* The watch (audio.c), for a service that stops calling while it has no
 	 * device: the fill under way, the service's or the watch's -- one at a
 	 * time, taken by whoever finds it 0 -- when the service last called, in

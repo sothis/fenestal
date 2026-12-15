@@ -1469,6 +1469,8 @@ void fnl_set_scene_budget_ms(FnlApp *app, double ms)
 		us = ms >= 1e6 ? 1000000000u
 			 : ms < 1e-3 ? 1u : (uint32_t)(ms * 1000.0);
 	const uint32_t was = fnl_atomic_load_u32(&a->budget_us);
+	if (us != 0 && was == 0)
+		fnl_atomic_add_u32(&a->budget_gen, 1);
 	fnl_atomic_store_u32(&a->budget_us, us);
 	if (us == 0 && was != 0)
 		fnl_set_scene_size_px(app, 0, 0);
@@ -1488,7 +1490,10 @@ uint32_t fnl_scene_targets(const FnlApp *app)
 		if (fnl_max_samples(app) > 1)
 			m |= 1u << FNL_TARGET_OFFSCREEN_MS;
 	}
-	if (a->scene_transfer)
+	/* The copied scene is Vulkan's alone: Direct3D 12's and Metal's layout
+	 * calls refuse it. */
+	const FnlRendererVtbl *r = renderer_any(a);
+	if (a->scene_transfer && r && r->api == FNL_RENDERER_VULKAN)
 		m |= 1u << FNL_TARGET_TRANSFER;
 	return m;
 }

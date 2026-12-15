@@ -1517,13 +1517,19 @@ struct FnlApp {
 	 * thread, the scene sized to it by the render thread
 	 * (scene_budget_step() in frame.c), whose own the rest are -- on, the
 	 * scale, the area it was taken for, the readings over and under the
-	 * budget in a row, the last reading taken and when the next may be. */
+	 * budget in a row, the last reading taken -- by app_cost_publish()'s
+	 * count of the GPU figures it published (`cost_gpu_pubs`), since one
+	 * reading may repeat the last -- and when the next may be. */
 	FnlAtomicU32 budget_us;
+	/* Counted up each time the budget is turned on, so a step that never
+	 * saw it off starts again from the native size all the same. */
+	FnlAtomicU32 budget_gen;
+	uint32_t bud_gen;
 	bool bud_on;
 	float bud_scale;
 	int bud_w, bud_h;
 	int bud_over, bud_under;
-	uint32_t bud_last_us;
+	uint32_t bud_last_pub, cost_gpu_pubs;
 	double bud_settle_at;
 	/* Whether start_output is still owed, for the publish (any thread) to
 	 * wake the pump by: the name itself is the pump's alone. */
@@ -3274,8 +3280,9 @@ void app_keys_clear(App *a);
  * for every repeat it sees without asking first. */
 void app_key_repeat(App *a, FnlKey k);
 /* The window was asked to close -- by the window server or by the library's
- * own close button. The run ends, and the caller is told and cannot veto.
- * Pump thread; the pump re-reads the flag, so there is no wakeup. */
+ * own close button. The caller is told (FNL_EVENT_CLOSE); the run ends,
+ * unless FnlInitDesc::confirm_close leaves the answer to fnl_quit(). Pump
+ * thread; the pump re-reads the flag, so there is no wakeup. */
 void app_close_requested(App *a);
 /* As app_close_requested(), whatever confirm_close says: for a session
  * that is ending, which waits on nothing. */

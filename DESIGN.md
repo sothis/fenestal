@@ -10464,33 +10464,48 @@ over -- in place for a float stream, through the mixer's own block for a
 scale. A float stream is not held: each service converts and limits it
 as it does any float client.
 
-**Voices started on a frame, and where a voice is as heard.** Two layers of
-one piece started by two `fnl_audio_play()` calls start in whatever periods
-the calls land in, up to a period apart; nachhall paused the stream and
-slept three periods to line them up. `fnl_audio_play_at()` carries a stream
-frame to the slot instead, and the mixer starts the voice at that frame of
-the period that holds it (`Voice::start`, `lead`: silence for the frames
-before it), or, for a frame already past, joins the sound where it would
-have been (`voice_skip()` by the difference). `fnl_audio_voice_position()`
-is the other half: each period publishes each voice's place, step and
-length through a seqlock in its slot (`publish()`), stamped with when it was
-mixed, and the reader runs it on by the time since, at the voice's step,
-less the device's latency -- clamped to two periods, so a stalled stream
-does not run on for ever. A place behind 0 is either a play not yet heard
-or a loop's last frames heard behind its seam, which the place alone
-cannot tell apart; each period also publishes how far the stream is past
-the play's first frame (`Voice::begun`), and only a play the ear has
-reached is wrapped. That is the clock a picture keeps time with, with no
-drift of the program's own to correct.
+**Voices started on a frame, and where a voice is as heard.** Two layers of one
+piece started by two `fnl_audio_play()` calls start in whatever periods the
+calls land in, up to a period apart; nachhall paused the stream and slept three
+periods to line them up. `fnl_audio_play_at()` carries a stream frame to the
+slot instead, and the mixer starts the voice at that frame of the period that
+holds it (`Voice::start`, `lead`: silence for the frames before it), or, for a
+frame already past, joins the sound where it would have been (`voice_skip()` by
+the difference), fading in from silence as a voice entering the mix does, since
+it begins mid-waveform. The difference leaves out the frames the stream spent
+paused, when the voices playing stood still: the last eight pauses are kept, as
+stream frames (`pause_note()`, `paused_since()`), which a join a period or two
+late never reaches past. A play is timed by a flag beside its frame, not by
+frame 0 meaning "at once", so 0 is the stream's first frame like any other. A
+timed play that cuts a voice heard ends its sound at the call: the voice is
+unheard until its frame (`Voice::heard` cleared in `mixer_take()`), which a stop
+or a pause then ends at once instead of fading a sound already cut, and the new
+sound enters afresh. `fnl_audio_voice_position()` is the other half: each period
+publishes each voice's place, step and length through a seqlock in its slot
+(`publish()`), stamped with when it was mixed, and the reader runs it on by the
+time since, at the voice's step, less the device's latency -- clamped to two of
+the periods mixed (`AudioMixer::period_frames`, the call's own length, which a
+service may make longer than the period it opened with), so a stalled stream
+does not run on for ever. A reader that finds the writer mid-publish spins, then
+naps a tenth of a millisecond at a time for 10 ms: the null stream's and the
+watch's threads are not real-time, and one preempted mid-publish would otherwise
+make the voice read as playing nothing. A place behind 0 is either a play not
+yet heard or a loop's last frames heard behind its seam, which the place alone
+cannot tell apart; each period also publishes how far the stream is past the
+play's first frame (`Voice::begun`), and only a play the ear has reached is
+wrapped. That is the clock a picture keeps time with, with no drift of the
+program's own to correct.
 
 **A close fades.** `fnl_audio_close()` on a playing stream cut it off
-mid-sample, which is a click on every device; nachhall turned its master
-down and slept before closing. The close now asks the audio thread for a
-fade over its next period (`FnlAudio::closing`, `fade_out()`, a ramp to
-silence in the device's format and channels, then silence) and waits for
-it, for at most two periods and a tenth of a second, then for the
-device's latency, at most a tenth, so the faded samples are heard before
-the stream stops. A paused stream is silent already and closes at once.
+mid-sample, which is a click on every device; nachhall turned its master down
+and slept before closing. The close now asks the audio thread for a fade
+(`FnlAudio::closing`, `fade_out()`, a ramp to silence in the device's format and
+channels, then silence), counted in frames across calls -- a period long and no
+shorter than 5 ms, since WASAPI's calls are what the buffer lacks and may be a
+handful of frames -- and waits for it, for at most two of those and a tenth of a
+second, then for the device's latency, at most a tenth, so the faded samples are
+heard before the stream stops. A paused stream is silent already and closes at
+once, and so does the null backend's, which nobody hears.
 
 Not yet measured: the mixer's cost at 256 voices and at `mixed` 64 on the
 lab's slowest machine, the head model against a measured set, and the
@@ -15440,8 +15455,19 @@ is the program's own, as a path is, and a second window says it is taken;
 say (`tcp:127.0.0.1:<n>`). Replies are lines waited on, so the socket is
 `TCP_NODELAY`; a port in `TIME_WAIT` from the last run is bound again
 (`SO_REUSEADDR`), and on Windows, where that flag would let two programs
-bind one port, `SO_EXCLUSIVEADDRUSE` is set instead. `fenestal-mcp
-tcp:<port>` bridges it.
+bind one port, `SO_EXCLUSIVEADDRUSE` is set instead -- which may in turn
+refuse a port whose last run's connections are still in `TIME_WAIT`, not
+yet measured on the laptops. The BSDs and macOS let a loopback bind share a
+port with another program's wildcard listener, which Linux refuses.
+`fenestal-mcp tcp:<port>` bridges it, and takes the name the port reports
+as it is.
+
+A web page can post to 127.0.0.1 too, blind to the answer: its request
+line and headers would each be answered as a fault and passed over, and the
+lines of its body then run as calls -- keys, text, the program's own
+tools. So on a TCP port the first line that is no JSON text ends the
+client, as Redis ends one that sends `POST` or `Host:`; a socket file has
+no such caller and keeps answering such a line with a fault.
 
 **A tool's arguments, read by the library.** A handler is handed its
 arguments as JSON text; every program that added a tool carried a reader
@@ -15450,7 +15476,11 @@ of its own (`examples/mcp_tools.c` had `strstr` and `strtol`, nachhall a
 `fnl_mcp_arg_string()` are the port's own reader (`src/core/json.c`, which
 the fuzz harness holds to its terminator) on one key of the top level,
 decoding into the caller's buffer only once the value is known to fit, so
-a refusal leaves the default there.
+a refusal leaves the default there. A number is the whole token or none --
+`12abc`, `1.2.3` and `0x10` are refused -- and its digits are scaled once,
+by an exact power of ten where the value allows, so `0.3` reads as the
+double nearest it rather than a sum of tenths. Not `strtod()`, whose
+decimal point is the locale's.
 
 ## Invariants
 

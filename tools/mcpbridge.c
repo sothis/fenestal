@@ -59,9 +59,28 @@ static void sock_drop(Sock s)
 #endif
 }
 
-/* `tcp:` and a port in decimal, as the port reads it. */
+/* `prefix` at the head of `s`, in any case: the length matched, or 0. */
+static size_t head_is(const char *s, const char *prefix)
+{
+	size_t n = 0;
+	for (; prefix[n]; n++) {
+		char c = s[n];
+		if (c >= 'A' && c <= 'Z')
+			c = (char)(c - 'A' + 'a');
+		if (c != prefix[n])
+			return 0;
+	}
+	return n;
+}
+
+/* A port in decimal, after `tcp:` -- and the loopback's name, which the
+ * port reports itself by (`tcp:127.0.0.1:N`), taken too. */
 static Sock dial_tcp(const char *w)
 {
+	size_t host = head_is(w, "127.0.0.1:");
+	if (!host)
+		host = head_is(w, "localhost:");
+	w += host;
 	long port = 0;
 	for (const char *p = w; *p; p++) {
 		if (*p < '0' || *p > '9')
@@ -76,7 +95,9 @@ static Sock dial_tcp(const char *w)
 	memset(&in, 0, sizeof in);
 	in.sin_family      = AF_INET;
 	in.sin_port        = htons((unsigned short)port);
-	in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	/* 127.0.0.1 as a number: INADDR_LOOPBACK is a BSD name that strict
+	 * POSIX hides on FreeBSD and macOS. */
+	in.sin_addr.s_addr = htonl(0x7f000001u);
 	const Sock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	if (s == SOCK_NONE)
 		return SOCK_NONE;
@@ -93,7 +114,7 @@ static Sock dial_tcp(const char *w)
 
 static Sock dial(const char *path)
 {
-	if (!strncmp(path, "tcp:", 4))
+	if (head_is(path, "tcp:"))
 		return dial_tcp(path + 4);
 	struct sockaddr_un a;
 	memset(&a, 0, sizeof a);

@@ -943,6 +943,11 @@ static void device_recover(App *a)
 		/* The antialiasing asked for, as this device can take it: a GPU
 		 * without FSAA drops it, and the next with it puts it back. */
 		app_aa_settle(a);
+		/* A failure the scene reported was the device's that went: one
+		 * that holds on this one is reported again, from the callback
+		 * below or the first record. Kept, it would move a scene that now
+		 * builds, or close its window. */
+		a->scene_failed = false;
 		a->cb_gpu_created = true;
 		pixels_gpu_created(a);
 		if (a->cb.on_gpu_created)
@@ -1031,16 +1036,28 @@ static void scene_budget_step(App *a, double now)
 	if (w <= 0 || h <= 0)
 		return;
 	const double budget = (double)budget_us * 1e-3;
+	const uint32_t gen = fnl_atomic_load_u32(&a->budget_gen);
+	if (gen != a->bud_gen) {
+		a->bud_gen = gen;
+		a->bud_on  = false;
+	}
+	/* Not begun until the GPU times its frames: without a figure the
+	 * scene stays as it is, a caller's pin with it. */
+	if (!a->bud_on && fnl_atomic_load_u32(&a->cost_gpu_us) == COST_UNKNOWN)
+		return;
 	if (!a->bud_on) {
 		a->bud_scale = 1.0f;
 		a->bud_over = a->bud_under = 0;
-		a->bud_last_us = COST_UNKNOWN;
+		a->bud_last_pub = a->cost_gpu_pubs;
 	} else if (w == a->bud_w && h == a->bud_h) {
 		const uint32_t us = fnl_atomic_load_u32(&a->cost_gpu_us);
-		if (us == COST_UNKNOWN || us == a->bud_last_us ||
-			now < a->bud_settle_at)
+		if (us == COST_UNKNOWN || a->cost_gpu_pubs == a->bud_last_pub)
 			return;
-		a->bud_last_us = us;
+		/* Each publish read once: one made while the last size settles is
+		 * the size before's, passed over, not counted at the settle. */
+		a->bud_last_pub = a->cost_gpu_pubs;
+		if (now < a->bud_settle_at)
+			return;
 		const double ms = (double)us * 1e-3;
 		a->bud_over  = ms > budget * BUDGET_OVER ? a->bud_over + 1 : 0;
 		a->bud_under = ms < budget * BUDGET_UNDER ? a->bud_under + 1 : 0;
@@ -1249,6 +1266,10 @@ static void gpu_switch_owed(App *a)
 		return;
 	}
 	fnl_log(FNL_LOG_INFO, "moving to GPU %d: %s", want + 1, name);
+	/* A choice of the program's or the user's: the renderers the scene
+	 * failed on before are tried again from it, so a scene that fails on
+	 * the one chosen falls back to one it built on, not to nothing. */
+	a->scene_tried = 0;
 	a->gpu_back_index = a->gpu_index;
 	memcpy(a->gpu_back_want, a->gpu_want, sizeof a->gpu_back_want);
 	/* gpu_index counts the list of the renderer that will pick, which is

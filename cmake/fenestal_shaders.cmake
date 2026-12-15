@@ -58,6 +58,13 @@ function(fnl_add_shaders name)
     if(A_RENDERERS)
         set(_renderers)
         foreach(_r IN LISTS A_RENDERERS)
+            # A name that is no renderer's is a mistake, not a renderer
+            # this build lacks: said, before it is an empty target and a
+            # header not found.
+            if(NOT _r MATCHES "^(vulkan|d3d12|metal)$")
+                message(FATAL_ERROR "fnl_add_shaders(${name}): RENDERERS "
+                                    "'${_r}' is none of vulkan, d3d12, metal")
+            endif()
             if(_r IN_LIST FNL_RENDERERS)
                 list(APPEND _renderers ${_r})
             endif()

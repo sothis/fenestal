@@ -282,20 +282,37 @@ set(FNL_FONT_DIR "" CACHE PATH
     "Another tree's generated directory, to take the baked font from")
 # A consumer that adds this tree for a cross build need name none where this
 # checkout has baked: the shared bake (`./build.sh bake`), else the baseline
-# tree's, each taken only whole. The cache keeps the one taken, as if named.
+# tree's, each taken as build.sh's font_ready() takes it -- whole, verified
+# since it was baked, and baked since its sources last changed. Found again
+# at every configure and not cached, so a bake made later is taken.
 if(CMAKE_CROSSCOMPILING AND NOT FNL_GENERATED_DIR)
     set(_b ${CMAKE_CURRENT_SOURCE_DIR}/build)
+    set(_s ${CMAKE_CURRENT_SOURCE_DIR})
     foreach(_g ${_b}/bake/generated
             ${_b}/linux/linux-x86_64-v2/release/generated)
         set(_whole TRUE)
-        foreach(_f font_data.h font_metrics.h font_atlas.bin font_cells.bin)
+        foreach(_f font_data.h font_metrics.h font_atlas.bin font_cells.bin
+                font_verified.stamp)
             if(NOT EXISTS ${_g}/${_f})
                 set(_whole FALSE)
             endif()
         endforeach()
         if(_whole)
-            set(FNL_GENERATED_DIR ${_g} CACHE PATH
-                "A host build's generated directory, for a cross build" FORCE)
+            foreach(_f ${_g}/font_atlas.bin ${_s}/tools/verifyfont.c)
+                if(NOT ${_g}/font_verified.stamp IS_NEWER_THAN ${_f})
+                    set(_whole FALSE)
+                endif()
+            endforeach()
+            foreach(_f tools/mkfont.c tools/font_charset.h tools/font_codec.h
+                    tools/font_raster.h fonts/ubuntu/UbuntuSans-Regular.ttf
+                    fonts/ubuntu/UbuntuSansMono-Regular.ttf)
+                if(NOT ${_g}/font_atlas.bin IS_NEWER_THAN ${_s}/${_f})
+                    set(_whole FALSE)
+                endif()
+            endforeach()
+        endif()
+        if(_whole)
+            set(FNL_GENERATED_DIR ${_g})
             message(STATUS "the font: baked in ${_g}")
             break()
         endif()
@@ -810,6 +827,12 @@ if(d3d12 IN_LIST FNL_RENDERERS)
     # Unnamed, the one tools/dxc.c fetched on this host, found where it puts
     # it by the version it pins -- read from it, so there is one pin -- as a
     # consumer adding this tree would otherwise have to ask it.
+    # Cached, since fnl_add_shaders() reads it in the consumer's scope; but
+    # a value this search chose (`_FNL_DXC_FOUND`) is searched for again, so
+    # the next pin is found, where one the user named is kept.
+    if(FNL_DXC AND FNL_DXC STREQUAL "${_FNL_DXC_FOUND}")
+        set(FNL_DXC "" CACHE FILEPATH "Microsoft's dxc: dxc --path" FORCE)
+    endif()
     if(NOT FNL_DXC AND NOT CMAKE_HOST_WIN32)
         file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/tools/dxc.c _dxc_v
              REGEX "^#define VERSION \"")
@@ -820,9 +843,14 @@ if(d3d12 IN_LIST FNL_RENDERERS)
         else()
             set(_st "$ENV{HOME}/.local/state/fenestal")
         endif()
-        if(_dxc_v AND EXISTS "${_st}/dxc/${_dxc_v}/x/bin/dxc")
-            set(FNL_DXC "${_st}/dxc/${_dxc_v}/x/bin/dxc" CACHE FILEPATH
+        # As tools/dxc.c's ready(): dxc and the validator that signs what
+        # it makes, without which Direct3D 12 refuses the shaders.
+        set(_dx "${_st}/dxc/${_dxc_v}/x")
+        if(_dxc_v AND EXISTS "${_dx}/bin/dxc" AND
+           EXISTS "${_dx}/lib/libdxil.so")
+            set(FNL_DXC "${_dx}/bin/dxc" CACHE FILEPATH
                 "Microsoft's dxc: dxc --path" FORCE)
+            set(_FNL_DXC_FOUND "${FNL_DXC}" CACHE INTERNAL "")
             message(STATUS "dxc: ${FNL_DXC}, tools/dxc.c's")
         endif()
     endif()
@@ -2421,9 +2449,11 @@ add_library(fenestal ALIAS fenestal_shared)
 add_library(fenestal::fenestal ALIAS fenestal_shared)
 add_library(fenestal::static ALIAS fenestal_static)
 # The headers alone, for a program that reads the API's types and constants
-# and calls nothing -- a tool the build runs, say, which then links no
-# window system: the include directories fenestal_usage hands on (Vulkan's
-# for fnl_vulkan.h, the SDK's under clang-cl), and none of its libraries.
+# and calls nothing -- a planner or a packer that links no window system,
+# built for the target as the library is (in a cross tree a tool the build
+# runs on its host is a project of its own): the include directories
+# fenestal_usage hands on (Vulkan's for fnl_vulkan.h, the SDK's under
+# clang-cl), and none of its libraries.
 add_library(fenestal_headers INTERFACE)
 target_include_directories(fenestal_headers INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)

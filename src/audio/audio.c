@@ -29,6 +29,8 @@
 /* The most fnl_audio_close() waits past the fade's two periods for the
  * device to say it played it, and then for the fade to be heard. */
 #define CLOSE_FADE_WAIT_S 0.1
+/* The fade no shorter than this, whatever the device asks for at a time. */
+#define CLOSE_FADE_LEAST_S 0.005
 
 static const char *const BACKEND_NAMES[FNL_AUDIO_BACKEND_COUNT] = {
 	"auto", "PipeWire", "WASAPI", "Core Audio", "null",
@@ -74,19 +76,26 @@ static void spread_mono(void *out, uint32_t frames, size_t bytes)
 	}
 }
 
-/* `out` faded from as it is to silence over its frames, or made silence
- * where `silent`: a stream cut where it stands clicks. */
-static void fade_out(FnlAudio *s, void *out, uint32_t frames, bool silent)
+/* `out` faded on from where the fade stands to silence, or made silence
+ * where the fade is done: a stream cut where it stands clicks. The fade is
+ * frames counted across calls, as long as a period and no shorter than
+ * CLOSE_FADE_LEAST_S, since a device may ask for a handful at a time. True
+ * once it is done. */
+static bool fade_out(FnlAudio *s, void *out, uint32_t frames)
 {
-	const size_t n = (size_t)frames * s->device_channels;
-	if (silent || frames == 0) {
-		memset(out, 0, n * audio_sample_bytes(s));
-		return;
+	if (s->fade_frames == 0) {
+		const uint32_t least =
+			(uint32_t)((double)s->info.rate * CLOSE_FADE_LEAST_S);
+		s->fade_frames = s->info.period > least ? s->info.period : least;
+		if (s->fade_frames == 0)
+			s->fade_frames = 1;
 	}
 	const uint32_t ch = s->device_channels;
-	const float inv = 1.0f / (float)frames;
-	for (uint32_t i = 0; i < frames; i++) {
-		const float g = 1.0f - (float)(i + 1) * inv;
+	const float inv = 1.0f / (float)s->fade_frames;
+	for (uint32_t i = 0; i < frames && out; i++) {
+		const uint32_t at = s->fade_done + i;
+		const float g =
+			at < s->fade_frames ? 1.0f - (float)(at + 1) * inv : 0.0f;
 		for (uint32_t c = 0; c < ch; c++) {
 			const size_t k = (size_t)i * ch + c;
 			if (s->info.sample == FNL_AUDIO_F32)
@@ -95,6 +104,9 @@ static void fade_out(FnlAudio *s, void *out, uint32_t frames, bool silent)
 				((int16_t *)out)[k] = (int16_t)((float)((int16_t *)out)[k] * g);
 		}
 	}
+	const uint32_t left = s->fade_frames - s->fade_done;
+	s->fade_done += frames < left ? frames : left;
+	return s->fade_done >= s->fade_frames;
 }
 
 void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
@@ -118,12 +130,11 @@ void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 	/* fnl_audio_close()'s fade, over everything: the period after the ask
 	 * ramps to silence, and the ones after are silence. */
 	const uint32_t closing = fnl_atomic_load_u32(&s->closing);
-	if (closing != 0) {
-		if (out)
-			fade_out(s, out, frames, closing == 2);
-		if (closing == 1)
-			fnl_atomic_store_u32(&s->closing, 2);
-	}
+	if (closing == 2 && out)
+		memset(out, 0,
+			   (size_t)frames * s->device_channels * audio_sample_bytes(s));
+	else if (closing == 1 && fade_out(s, out, frames))
+		fnl_atomic_store_u32(&s->closing, 2);
 	/* One writer at a time -- the stream's thread, or the service's and the
 	 * watch's taking turns by `filling` -- so a load and a store make the
 	 * sum. */
@@ -546,9 +557,11 @@ void fnl_audio_close(FnlAudio *audio)
 	 * and closed once that period has had the device's latency to be
 	 * heard, so what the device drops at its close is silence. Bounded,
 	 * since a device that has stopped calling would never answer. */
-	if (!fnl_atomic_load_bool(&audio->paused)) {
-		const double period =
-			(double)audio->info.period / (double)audio->info.rate;
+	if (!fnl_atomic_load_bool(&audio->paused) &&
+		audio->info.backend != FNL_AUDIO_NULL) {
+		double period = (double)audio->info.period / (double)audio->info.rate;
+		if (period < CLOSE_FADE_LEAST_S)
+			period = CLOSE_FADE_LEAST_S;
 		const double until = now_seconds() + 2.0 * period + CLOSE_FADE_WAIT_S;
 		fnl_atomic_store_u32(&audio->closing, 1);
 		while (fnl_atomic_load_u32(&audio->closing) != 2 &&

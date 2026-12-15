@@ -106,13 +106,14 @@ so a program that calls one is refused by a 1.1 loader.
   does not click.** `fnl_audio_play_at()` starts a sound on a stream frame
   of `fnl_audio_frames()`'s clock, to the frame, whatever period the call
   lands in, so two layers of one piece start in step; a frame already past
-  joins the sound where it would be. `fnl_audio_voice_position()` is where
+  joins the sound where it would be, the stream's pauses left out, fading
+  in. `fnl_audio_voice_position()` is where
   a voice is in its sound as the ear has it now -- the last period run on
   by the time since, less the device's latency -- for a picture that keeps
   time with the sound. `FnlAudioDesc::reserved` keeps the first voices out
   of `FNL_AUDIO_VOICE_ANY`'s reach, for the program to name. And
-  `fnl_audio_close()` fades the stream out over its next period before it
-  stops, where it cut it off mid-sample.
+  `fnl_audio_close()` fades the stream out over a period, 5 ms at the
+  least, before it stops, where it cut it off mid-sample.
 - **A scene that will not build moves the window on.**
   `fnl_scene_failed()`, from `on_gpu_created` or `on_record`, ends the
   device pair and moves the window to the next renderer the program has a
@@ -153,14 +154,15 @@ so a program that calls one is refused by a 1.1 loader.
   tree.** It writes the alpha, which is a hole in the window; the wash is
   `fnl_overlay_rect_blend()`.
 - **The MCP port: on a loopback port, and with readers for a tool's
-  arguments.** `FNL_MCP=tcp:<port>` (or `mcp_socket`) listens on
-  127.0.0.1, 0 for any free port, for a client that cannot reach a socket
-  file; the log says it is every local user's to connect to, and
-  `fenestal-mcp tcp:<port>` bridges it. `fnl_mcp_arg_number()`,
-  `fnl_mcp_arg_bool()` and `fnl_mcp_arg_string()` read a handler's `args`
-  with the library's JSON reader, so a tool needs no parser of its own.
-  The port's `window` tool takes `scene_time`, the scene's clock held for a
-  capture, and `state` says whether it is held (`scene_time_held`).
+  arguments.** `FNL_MCP=tcp:<port>` (or `mcp_socket`) listens on 127.0.0.1, 0
+  for any free port, for a client that cannot reach a socket file; the log says
+  it is every local user's to connect to, a line that is no JSON ends the client
+  (a web page's post), and `fenestal-mcp tcp:<port>` bridges it, or the
+  `tcp:127.0.0.1:<port>` the port reports. `fnl_mcp_arg_number()`,
+  `fnl_mcp_arg_bool()` and `fnl_mcp_arg_string()` read a handler's `args` with
+  the library's JSON reader, so a tool needs no parser of its own. The port's
+  `window` tool takes `scene_time`, the scene's clock held for a capture, and
+  `state` says whether it is held (`scene_time_held`).
 - **Building against Fenestal.** `fnl_add_shaders()`, defined for a
   program that adds this tree (`cmake/fenestal_shaders.cmake`), compiles
   its GLSL for each renderer it has a scene for, by the library's tools

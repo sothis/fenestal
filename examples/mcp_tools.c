@@ -84,7 +84,8 @@ static bool tool_swatch(void *user, FnlApp *app, const char *args,
 	/* Both optional: each reader leaves its default where the argument is
 	 * absent, and so where it is of another type. */
 	bool framed = true;
-	char label[41] = "";
+	/* maxLength counts characters: forty of UTF-8 are up to 160 bytes. */
+	char label[40 * 4 + 1] = "";
 	(void)fnl_mcp_arg_bool(args, "framed", &framed);
 	(void)fnl_mcp_arg_string(args, "label", label, sizeof label);
 	enum { W = 48, H = 24 };
@@ -102,7 +103,7 @@ static bool tool_swatch(void *user, FnlApp *app, const char *args,
 			px[y][x][2] = edge ? 0 : (unsigned char)rgb;
 			px[y][x][3] = 255;
 		}
-	char t[64];
+	char t[sizeof label + 16];
 	snprintf(t, sizeof t, "%s%s#%06x", label, label[0] ? ": " : "", rgb);
 	fnl_mcp_reply_text(reply, t);
 	if (!fnl_mcp_reply_image(reply, px, W, H, sizeof px[0])) {

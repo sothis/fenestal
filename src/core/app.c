@@ -436,6 +436,17 @@ static void start_output_spend(App *a)
 	const double now = now_seconds();
 	if (a->start_output_at == 0.0)
 		a->start_output_at = now;
+	/* Given up at its time, before the list is read: a monitor of that
+	 * name that comes later is no reason to move a window settled since. */
+	if (now - a->start_output_at > START_OUTPUT_S) {
+		fnl_log(FNL_LOG_WARN,
+				"output_name: no output is called \"%s\"; the window "
+				"stays where it opened",
+				a->start_output);
+		a->start_output[0] = '\0';
+		fnl_atomic_store_bool(&a->start_output_owed, false);
+		return;
+	}
 	char names[OUTPUTS_MAX][OUTPUT_NAME_MAX];
 	int cur = -1;
 	const int n = BACKEND(a)->outputs(a, names, OUTPUTS_MAX, &cur);
@@ -447,14 +458,6 @@ static void start_output_spend(App *a)
 		a->start_output[0] = '\0';
 		fnl_atomic_store_bool(&a->start_output_owed, false);
 		return;
-	}
-	if (now - a->start_output_at > START_OUTPUT_S) {
-		fnl_log(FNL_LOG_WARN,
-				"output_name: no output is called \"%s\"; the window "
-				"stays where it opened",
-				a->start_output);
-		a->start_output[0] = '\0';
-		fnl_atomic_store_bool(&a->start_output_owed, false);
 	}
 }
 
@@ -500,10 +503,14 @@ void app_drain_requests(App *a)
 		BACKEND(a)->nudge_size(a);
 	/* The output before the mode: a mode is the output's, so one asked for
 	 * beside a move is looked for on the output moved to. */
-	if (r.output)
+	if (r.output) {
 		BACKEND(a)->set_output(a, r.output_name);
-	else
+		/* The program's own choice outranks the one it opened with. */
+		a->start_output[0] = '\0';
+		fnl_atomic_store_bool(&a->start_output_owed, false);
+	} else {
 		start_output_spend(a);
+	}
 	if (r.mode)
 		BACKEND(a)->set_mode(a, &r.mode_val);
 	/* After the mode: the knobs say how a mode is shown, so the one just
@@ -1849,6 +1856,10 @@ void fnl_scene_failed(FnlApp *app, const char *why)
 	App *a = (App *)app;
 	if (!a || !app_renderer_state_ours(a))
 		return;
+	/* Said once a failure: a scene that reports from on_record reports
+	 * every frame the move waits out (scene_failed_owed()). */
+	if (a->scene_failed)
+		return;
 	a->scene_failed = true;
 	snprintf(a->scene_why, sizeof a->scene_why, "%s",
 			 why && why[0] ? why : "no reason given");
@@ -3162,9 +3173,11 @@ void app_cost_publish(App *a, double now, bool window)
 		fnl_atomic_load_u32(&a->cost_turn_us) == COST_UNKNOWN;
 	if (!gpu_new && !cpu_new && !turn_new && !(a->cost_owed && due))
 		return;
-	if (a->gpu_cost > 0.0)
+	if (a->gpu_cost > 0.0) {
 		fnl_atomic_store_u32(&a->cost_gpu_us,
 							 (uint32_t)(a->gpu_cost * 1e6 + 0.5));
+		a->cost_gpu_pubs++;
+	}
 	if (cpu > 0.0)
 		fnl_atomic_store_u32(&a->cost_cpu_us, (uint32_t)(cpu * 1e6 + 0.5));
 	if (a->turn_cost > 0.0)
@@ -3584,18 +3597,28 @@ static void window_defaults(App *a, const FnlBinding *bindings, size_t count,
 	const char *freeze = getenv("FNL_FREEZE_TIME");
 	double held;
 	if (freeze && *freeze) {
-		if (json_num(freeze, &held) && held >= 0.0)
-			fnl_set_scene_time_frozen(a, held);
-		else
+		/* Stored as fnl_set_scene_time_frozen() stores it, without the
+		 * invalidate it adds, which takes App::lock: not yet made here. */
+		uint64_t bits;
+		if (json_num(freeze, &held) && held >= 0.0) {
+			memcpy(&bits, &held, sizeof bits);
+			fnl_atomic_store_u64(&a->scene_frozen, bits);
+		} else {
 			fnl_log(FNL_LOG_WARN, "FNL_FREEZE_TIME=%s: not seconds; the "
 								  "scene's clock runs", freeze);
+		}
 	}
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
 	binding_defaults(a);
 	if (no_diag) {
-		fnl_set_binding(a, FNL_ACTION_METRICS, FNL_KEY_UNKNOWN, 0);
-		fnl_set_binding(a, FNL_ACTION_SCENE_CLOCK, FNL_KEY_UNKNOWN, 0);
+		/* Stored, as the caller's are: fnl_set_binding() may invalidate,
+		 * which takes App::lock, not yet made here. */
+		const FnlBinding off[] = {
+			{ .action = FNL_ACTION_METRICS, .key = FNL_KEY_UNKNOWN },
+			{ .action = FNL_ACTION_SCENE_CLOCK, .key = FNL_KEY_UNKNOWN },
+		};
+		binding_apply(a, off, sizeof off / sizeof off[0]);
 	}
 	binding_apply(a, bindings, count);
 	a->confirm_close = confirm_close;

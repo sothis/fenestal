@@ -574,7 +574,10 @@ typedef struct {
 	 * calls fnl_quit(), so a game can ask "leave?" or save first. Off, the
 	 * default, the request closes the window as it always has, the event
 	 * beside it. fnl_quit() always closes, and so does a signal the library
-	 * handles (install_signal_handlers). Since 1.2. */
+	 * handles (install_signal_handlers). FNL_ACTION_CLOSE is Escape until
+	 * bound otherwise, so a program that reads Escape itself gets the
+	 * question as well as the key: fnl_set_binding() it to nothing.
+	 * Since 1.2. */
 	bool confirm_close;
 
 	/* The library's diagnostic keys bound to nothing: F5's metrics panel
@@ -760,9 +763,10 @@ typedef struct {
 	 * after it, so a scene that composites in linear light encodes sRGB on
 	 * output itself: an SDR window whose format has no _SRGB view. False
 	 * where the target encodes on write or keeps linear light (an _SRGB
-	 * format, or HDR's float one) -- every target of a window shares it.
-	 * What the scene's colour space says, FnlFrame::color, it reads either
-	 * way. Since 1.2. */
+	 * format, or HDR's float one) -- every target of a window shares it but
+	 * FNL_TARGET_TRANSFER, whose bytes are copied as they are stored
+	 * (fnl_vulkan.h). What the scene's colour space says, FnlFrame::color,
+	 * it reads either way. Since 1.2. */
 	bool encode_srgb;
 } FnlFrame;
 
@@ -1324,8 +1328,10 @@ typedef struct {
  * named, by FnlInitDesc::renderer or FNL_RENDERER, which draws with that
  * one or fails, or a second window open on the same device, whose scene
  * a move would take with it -- the window closes and fnl_run() (fnl_pump())
- * returns FNL_ERR_NO_DEVICE, fnl_last_error() saying why. On the render
- * thread, in a callback; anywhere else it does nothing. Since 1.2. */
+ * returns FNL_ERR_NO_DEVICE, fnl_last_error() saying why; fnl_run() then
+ * ends the run, every window with it. On the render thread, in a callback,
+ * or on the main thread in on_gpu_created before the render thread starts;
+ * anywhere else it does nothing. Since 1.2. */
 FNL_API void fnl_scene_failed(FnlApp *app, const char *why); /* [render] */
 
 /* The host and its first window. The connection, the pump, the signal
@@ -2240,7 +2246,9 @@ FNL_API void fnl_set_scene_motion_px(FnlApp *app, float dx_px,
  * for a scene that shares one matrix through a y flip. Zero, as a still
  * scene, for a NULL argument, a matrix with no inverse, a projection
  * without perspective, or a turn that puts that middle behind the camera.
- * On a still camera, call it with one matrix twice. Since 1.2. */
+ * On a still camera, call it with one matrix twice. Both without the
+ * jitter (FnlFrame::jitter_x): a jitter that differs from frame to frame
+ * would be read as motion. Since 1.2. */
 FNL_API void fnl_set_scene_motion_vp(FnlApp *app, const FnlFrame *frame,
 									 const float prev_vp[16],
 									 const float vp[16],
@@ -3173,9 +3181,10 @@ FNL_API size_t fnl_clipboard_text(const FnlApp *app, char *buf,
  * name or the schema is not one it takes or the name is already a tool's,
  * where the window has 32 of the program's tools, and where memory runs
  * out. Tools are a window's, as its port is; they go with the window.
- * fnl_mcp_socket() is the socket's path, as the log says it, and NULL
- * where the window has no port: the string is the window's until it is
- * destroyed. */
+ * fnl_mcp_socket() is the socket's path, as the log says it --
+ * `tcp:127.0.0.1:<port>` for a TCP port, which fenestal-mcp takes as it
+ * is -- and NULL where the window has no port: the string is the window's
+ * until it is destroyed. */
 typedef struct FnlMcpReply FnlMcpReply;
 typedef bool (*FnlMcpToolFn)(void *user, FnlApp *app, const char *args,
 							 FnlMcpReply *reply);
@@ -3188,7 +3197,8 @@ FNL_API bool fnl_mcp_add_tool(FnlApp *app, const char *name,
 							  const char *input_schema, FnlMcpToolFn fn,
 							  void *user); /* [any] */
 
-/* The socket the window's port listens on, NULL for none. Since 1.1. */
+/* The socket the window's port listens on -- a path, or
+ * `tcp:127.0.0.1:<port>` -- NULL for none. Since 1.1. */
 FNL_API const char *fnl_mcp_socket(const FnlApp *app); /* [any] */
 
 /* A text item, UTF-8, at the end of the reply; NULL is an empty one. From
@@ -3461,10 +3471,11 @@ FNL_API FnlResult fnl_audio_open(const FnlAudioDesc *desc,
 								 FnlAudio **out); /* [any] */
 /* Stops the stream, waiting for a call under way, and frees it. NULL does
  * nothing. Never from the stream's own callback. A stream that is playing
- * is faded to silence over its next period first, and closed once that
- * fade has had the device's latency to be heard -- a few tens of
+ * is faded to silence over a period (5 ms at the least) first, and closed
+ * once that fade has had the device's latency to be heard -- a few tens of
  * milliseconds, a tenth of a second at most past two periods -- so the
- * close does not click; a paused one closes at once. */
+ * close does not click; a paused one, or the null backend's, closes at
+ * once. */
 FNL_API void fnl_audio_close(FnlAudio *audio); /* [any] */
 /* False, writing nothing, for NULL. */
 FNL_API bool fnl_audio_info(const FnlAudio *audio,
@@ -3795,9 +3806,11 @@ FNL_API bool fnl_audio_play(FnlAudio *audio, uint32_t voice,
  * silent and unheard until then, and playing (fnl_audio_voice_playing())
  * from the call on. Voices given one frame start together, whatever
  * period each call lands in, which is how two layers of one piece stay in
- * step. A frame already past -- 0, or a frame the stream has played --
- * joins the sound where it would be had it started on that frame, so a
- * second voice started late still lines up with the first; a frame from
+ * step. A frame already past joins the sound where it would be had it
+ * started on that frame, less the frames the stream was paused since,
+ * fading in, so a second voice started late still lines up with the
+ * first; 0 is the stream's first frame like any other. A voice heard
+ * before is cut at the call and silent until the frame. A frame from
  * fnl_audio_frames() and a period or two on gives the call time to land.
  * False on fnl_audio_play()'s terms. Since 1.2. */
 FNL_API bool fnl_audio_play_at(FnlAudio *audio, uint32_t voice,
