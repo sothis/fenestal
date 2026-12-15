@@ -103,17 +103,18 @@ so a program that calls one is refused by a 1.1 loader.
   program's side waits for the audio thread, nor that thread for one
   (`examples/voices.c`; DESIGN *Audio voices*).
 - **Audio: voices started together, placed as heard, and a close that
-  does not click.** `fnl_audio_play_at()` starts a sound on a stream frame
-  of `fnl_audio_frames()`'s clock, to the frame, whatever period the call
-  lands in, so two layers of one piece start in step; a frame already past
-  joins the sound where it would be, the stream's pauses left out, fading
-  in. `fnl_audio_voice_position()` is where
-  a voice is in its sound as the ear has it now -- the last period run on
-  by the time since, less the device's latency -- for a picture that keeps
-  time with the sound. `FnlAudioDesc::reserved` keeps the first voices out
-  of `FNL_AUDIO_VOICE_ANY`'s reach, for the program to name. And
-  `fnl_audio_close()` fades the stream out over a period, 5 ms at the
-  least, before it stops, where it cut it off mid-sample.
+  does not click.** `fnl_audio_play_at()` starts a sound on a stream frame of
+  `fnl_audio_frames()`'s clock, to the frame, whatever period the call lands in,
+  so two layers of one piece start in step; a frame already past joins the sound
+  where it would be, the stream's pauses left out, fading in.
+  `fnl_audio_voice_position()` is where a voice is in its sound as the ear has
+  it now -- the last period run on by the time since, less the device's latency
+  -- for a picture that keeps time with the sound: a streamed sound's counted
+  from where the play took its queue up and standing where the queue runs dry,
+  one that does not loop held at its end. `FnlAudioDesc::reserved` keeps the
+  first voices out of `FNL_AUDIO_VOICE_ANY`'s reach, for the program to name.
+  And `fnl_audio_close()` fades the stream out over a period, 5 ms at the least,
+  before it stops, where it cut it off mid-sample.
 - **A scene that will not build moves the window on.**
   `fnl_scene_failed()`, from `on_gpu_created` or `on_record`, ends the
   device pair and moves the window to the next renderer the program has a
@@ -123,7 +124,11 @@ so a program that calls one is refused by a 1.1 loader.
 - **The scene sized to a GPU time: `fnl_set_scene_budget_ms()`.** The
   library shrinks the scene where frames cost more than the budget and
   grows it back where they cost well under it, reluctantly, since a new
-  size restarts TAAU's history; `fnl_set_scene_size_px()` turns it off.
+  size restarts TAAU's history -- but in one step to as little as 0.35 each
+  way where a frame costs over twice the budget, so a large window on a
+  slow GPU finds its size in a second or two; `fnl_set_scene_size_px()`
+  turns it off, as does ticking the titlebar's scaling box, which the
+  budget unticks.
 - **What to build pipelines for, and whether to encode.**
   `fnl_scene_targets()` is the mask of targets the window may ask the
   scene for on its GPU, so `on_gpu_created` builds those and no frame

@@ -9203,8 +9203,8 @@ the GPU's time a frame (`fnl_frame_gpu_ms()`, the cost figure's mean over a
 third of a second) comes under the budget -- for a GPU too slow for the
 window it draws, which a fixed scale either wastes or overloads. The policy
 is nachhall's, which ran it by hand first, moved here so a program does not
-carry sixty lines of it (`scene_budget_step()` in `frame.c`, run as the
-cost figures are published):
+carry sixty lines of it (`scene_budget_step()` in `frame.c`, which counts
+each published figure once, by the publish's count and not its value):
 
 - each way the same fraction of the presentable area, from 0.17 up; above
   0.92 the whole area, since a stretch that small blurs and saves little;
@@ -9213,7 +9213,15 @@ cost figures are published):
 - up only after six readings under 0.75 times it, two seconds, which a
   burst of cost comes and goes inside, by at most 1.25 a step;
 - each step by the square root of the ratio, the cost following the area,
-  no more than a quarter down; then 0.75 s before the next reading counts;
+  no more than a quarter down -- or, a reading over twice the budget, to
+  0.35 at once: the estimate errs large, never small, since some of a
+  frame's cost is not the scene's, and a 4K window opened native on a slow
+  GPU otherwise took six steps, four or five seconds of frames too long,
+  to find its size; then 0.75 s before the next reading counts, the
+  readings published in it passed over;
+- begun once the GPU gives a figure, from the native size, and begun again
+  each time it is turned on; where no figure comes the scene, and a
+  caller's pin, stay as they are;
 - even sizes, so the jitter's half pixel stays where it was.
 
 A new size restarts what TAAU has gathered and shows as a moment's blur,
@@ -10495,6 +10503,23 @@ cannot tell apart; each period also publishes how far the stream is past the
 play's first frame (`Voice::begun`), and only a play the ear has reached is
 wrapped. That is the clock a picture keeps time with, with no drift of the
 program's own to correct.
+
+A streamed sound's place is its queue's frames played since the play took
+it up (`Voice::stream_from`), not since the sound was made: a queue played
+before, by this voice or another, would otherwise jump from counting up to
+0 to its whole history at the first frame. Its published rate is what the
+queue holds for the period, so a queue that runs dry stands where it ran
+out rather than running on two periods and snapping back. A buffered sound
+that does not loop is held at its length (`pub_len` carries the length
+with a loop bit, `PUB_LOOP`). The place ends with the voice, from the
+period its sound ends in, its last frames' latency unreported.
+
+The publish is a period's hundreds of stores -- nine a voice, 256 voices --
+and a sequentially consistent store is a locked exchange on x86, MSVC's
+load a locked OR. The seqlock takes Boehm's form instead: relaxed loads and
+stores between release fences on the writer's side and acquire fences on
+the reader's (`compiler.h`'s `_relaxed` and `fnl_atomic_fence_*`), plain
+moves on x86 and a compiler barrier for each fence.
 
 **A close fades.** `fnl_audio_close()` on a playing stream cut it off
 mid-sample, which is a click on every device; nachhall turned its master down
@@ -15455,9 +15480,14 @@ is the program's own, as a path is, and a second window says it is taken;
 say (`tcp:127.0.0.1:<n>`). Replies are lines waited on, so the socket is
 `TCP_NODELAY`; a port in `TIME_WAIT` from the last run is bound again
 (`SO_REUSEADDR`), and on Windows, where that flag would let two programs
-bind one port, `SO_EXCLUSIVEADDRUSE` is set instead -- which may in turn
-refuse a port whose last run's connections are still in `TIME_WAIT`, not
-yet measured on the laptops. The BSDs and macOS let a loopback bind share a
+bind one port, `SO_EXCLUSIVEADDRUSE` is set instead. Measured on schenker
+(Windows 26H2, build 26300, 2026-12-15): a port bound exclusive is bound
+again, exclusive, at once after a connection whose server side closed
+first, with two of its connections still in `TIME_WAIT` on it -- the
+restart that `SO_REUSEADDR` is for on POSIX is not refused there. A second
+socket asking `SO_REUSEADDR` for a port a listener holds was refused
+(`WSAEACCES`) with the flag and without it, so the flag is a second guard,
+not the only one. The BSDs and macOS let a loopback bind share a
 port with another program's wildcard listener, which Linux refuses.
 `fenestal-mcp tcp:<port>` bridges it, and takes the name the port reports
 as it is.

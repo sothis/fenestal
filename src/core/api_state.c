@@ -1469,8 +1469,13 @@ void fnl_set_scene_budget_ms(FnlApp *app, double ms)
 		us = ms >= 1e6 ? 1000000000u
 			 : ms < 1e-3 ? 1u : (uint32_t)(ms * 1000.0);
 	const uint32_t was = fnl_atomic_load_u32(&a->budget_us);
-	if (us != 0 && was == 0)
+	if (us != 0 && was == 0) {
 		fnl_atomic_add_u32(&a->budget_gen, 1);
+		/* The titlebar's scaling box says a size is pinned: with the
+		 * library sizing the scene none is, and ticking it again pins one
+		 * and turns the budget off (fnl_set_scene_size_px()). */
+		fnl_atomic_store_bool(&a->ctl_check[CTL_CHECK_SCALE], false);
+	}
 	fnl_atomic_store_u32(&a->budget_us, us);
 	if (us == 0 && was != 0)
 		fnl_set_scene_size_px(app, 0, 0);

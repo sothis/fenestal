@@ -1022,6 +1022,8 @@ static int gpu_req_find(const App *a) FNL_REQUIRES(a->lock)
 #define BUDGET_SNAP 0.92f     /* above this, the whole area */
 #define BUDGET_CLIMB 1.25f    /* the most a step up grows the fraction */
 #define BUDGET_DROP 0.75f     /* the most a step down shrinks it */
+#define BUDGET_FAR 2.0        /* this far over, the step takes the estimate */
+#define BUDGET_DROP_FAR 0.35f /* down to this much at once, then */
 #define BUDGET_SETTLE_S 0.75  /* after a change, the readings it waits out */
 static void scene_budget_step(App *a, double now)
 {
@@ -1063,7 +1065,13 @@ static void scene_budget_step(App *a, double now)
 		a->bud_under = ms < budget * BUDGET_UNDER ? a->bud_under + 1 : 0;
 		const float f = (float)sqrt(budget / (ms > 1e-3 ? ms : 1e-3));
 		if (ms > budget * BUDGET_LATE || a->bud_over >= 2) {
-			const float s = a->bud_scale * (f > BUDGET_DROP ? f : BUDGET_DROP);
+			/* The estimate is cost by area, where some of a frame's cost
+			 * is not the scene's: it errs large, never small. Far over --
+			 * a 4K window opened native -- it is taken nearly whole, so
+			 * the size is found in a step or two, not six. */
+			const float most = ms > budget * BUDGET_FAR ? BUDGET_DROP_FAR
+														: BUDGET_DROP;
+			const float s = a->bud_scale * (f > most ? f : most);
 			/* Never down to above the snap, which would snap it up. */
 			a->bud_scale = s < BUDGET_SNAP ? s : BUDGET_SNAP;
 		} else if (a->bud_under >= 6 && a->bud_scale < 1.0f) {

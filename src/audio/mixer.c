@@ -69,6 +69,8 @@
 /* How many plays a voice's control side may hold a reference for: the one
  * the audio thread reads, the one in the slot, and one being posted. */
 #define HELD_MAX 4u
+/* Set in a published length where the sound loops (Slot::pub_len). */
+#define PUB_LOOP (UINT64_C(1) << 63)
 /* The stream's pauses a late fnl_audio_play_at() is told of: a few, since a
  * join names a frame a period or two back, not minutes. */
 #define PAUSES_KEPT 8u
@@ -164,7 +166,8 @@ typedef struct {
 	 * behind `pub_seq`, odd while written. `pub_play` the play it is of,
 	 * 0 for none or a paused voice; `pub_base` its place in the sound and
 	 * `pub_step` its frames of sound a frame of the stream, as doubles'
-	 * bits; `pub_len` a looping sound's length, 0 otherwise; `pub_since`
+	 * bits; `pub_len` a buffered sound's length, PUB_LOOP set where it
+	 * loops, 0 for a streamed one; `pub_since`
 	 * the stream frames from the play's first frame to the period's, a
 	 * double's bits, negative before it -- what tells a place behind a
 	 * loop's seam from one not yet begun; `pub_ns` when the period was
@@ -195,8 +198,10 @@ typedef struct {
 	FnlAudioVoiceParams p;
 	FnlAudioSound *sound; /* NULL: playing nothing */
 	/* The place in a buffered sound, frames in 32.32; a streamed sound's
-	 * fraction alone, its frames being the sound's `played`. */
+	 * fraction alone, its frames being the sound's `played`, counted for
+	 * the place from `stream_from`, where this play took the queue up. */
 	uint64_t at;
+	uint64_t stream_from;
 	bool stopping; /* fading out over this period */
 	bool fresh;    /* started, and not yet mixed */
 	/* fnl_audio_play_at()'s: the stream frame the play begins at, and
@@ -987,6 +992,12 @@ static void mixer_take(AudioMixer *m)
 				 * voice heard goes on being heard, from its new aim. */
 				v->sound = slot->sound;
 				v->at = 0;
+				/* A streamed sound may have been played before, by this
+				 * voice or another: its place is this play's, from 0. */
+				v->stream_from =
+					v->sound->stream
+						? fnl_atomic_load_u64(&v->sound->played)
+						: 0;
 				v->stopping = false;
 				v->fresh = true;
 				v->start = slot->start;
@@ -1412,7 +1423,9 @@ static double voice_frames(const Voice *v)
 {
 	const double frac = (double)(uint32_t)v->at * (1.0 / 4294967296.0);
 	if (v->sound->stream)
-		return (double)fnl_atomic_load_u64(&v->sound->played) + frac;
+		return (double)(fnl_atomic_load_u64(&v->sound->played) -
+						v->stream_from) +
+			   frac;
 	return (double)(v->at >> 32) + frac;
 }
 
@@ -1423,19 +1436,25 @@ static void publish(AudioMixer *m, uint32_t i, uint32_t play, double base,
 					double step, uint64_t len, double since, uint64_t ns)
 {
 	Slot *slot = &m->slot[i];
-	const uint32_t seq = fnl_atomic_load_u32(&slot->pub_seq);
-	fnl_atomic_store_u32(&slot->pub_seq, seq + 1);
+	/* Boehm's seqlock: the odd sequence, then a release fence, so a reader
+	 * that sees a figure sees the odd one after it; the figures; a release
+	 * fence again, so the even sequence comes after them. The one writer
+	 * reads its own sequence. */
+	const uint32_t seq = fnl_atomic_load_u32_relaxed(&slot->pub_seq);
+	fnl_atomic_store_u32_relaxed(&slot->pub_seq, seq + 1);
+	fnl_atomic_fence_release();
 	uint64_t u;
-	fnl_atomic_store_u32(&slot->pub_play, play);
+	fnl_atomic_store_u32_relaxed(&slot->pub_play, play);
 	memcpy(&u, &base, sizeof u);
-	fnl_atomic_store_u64(&slot->pub_base, u);
+	fnl_atomic_store_u64_relaxed(&slot->pub_base, u);
 	memcpy(&u, &step, sizeof u);
-	fnl_atomic_store_u64(&slot->pub_step, u);
-	fnl_atomic_store_u64(&slot->pub_len, len);
+	fnl_atomic_store_u64_relaxed(&slot->pub_step, u);
+	fnl_atomic_store_u64_relaxed(&slot->pub_len, len);
 	memcpy(&u, &since, sizeof u);
-	fnl_atomic_store_u64(&slot->pub_since, u);
-	fnl_atomic_store_u64(&slot->pub_ns, ns);
-	fnl_atomic_store_u32(&slot->pub_seq, seq + 2);
+	fnl_atomic_store_u64_relaxed(&slot->pub_since, u);
+	fnl_atomic_store_u64_relaxed(&slot->pub_ns, ns);
+	fnl_atomic_fence_release();
+	fnl_atomic_store_u32_relaxed(&slot->pub_seq, seq + 2);
 }
 
 /* A paused period of the stream's, `frames` from stream frame `from`: one
@@ -1850,9 +1869,22 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 			continue;
 		}
 		const double step = (double)v->step * (1.0 / 4294967296.0);
-		publish(m, i, v->play, voice_frames(v) - (double)v->lead * step, step,
-				v->p.loop && !v->sound->stream ? v->sound->frames : 0,
-				(double)first - (double)v->begun, mixed_ns);
+		/* A streamed sound runs on no faster than its queue holds: one
+		 * that runs dry this period stands where it ran out, not two
+		 * periods on, snapping back. */
+		double run_step = step;
+		uint64_t len = 0;
+		if (v->sound->stream) {
+			const uint64_t queued =
+				fnl_atomic_load_u64(&v->sound->written) -
+				fnl_atomic_load_u64(&v->sound->played);
+			if (frames > 0 && run_step > (double)queued / (double)frames)
+				run_step = (double)queued / (double)frames;
+		} else {
+			len = (uint64_t)v->sound->frames | (v->p.loop ? PUB_LOOP : 0);
+		}
+		publish(m, i, v->play, voice_frames(v) - (double)v->lead * step,
+				run_step, len, (double)first - (double)v->begun, mixed_ns);
 		v->cand = true;
 	}
 	const uint32_t ncand = voices_rank(m);
@@ -2236,19 +2268,25 @@ bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice, double *frames)
 				return false;
 			fnl_sleep_seconds(SEQ_NAP_S);
 		}
-		const uint32_t seq = fnl_atomic_load_u32(&slot->pub_seq);
+		/* publish()'s mirror: an acquire fence after the first read of
+		 * the sequence, so the figures are the even one's or later, and
+		 * another before the second, so a figure of a later publish shows
+		 * as a sequence that moved. */
+		const uint32_t seq = fnl_atomic_load_u32_relaxed(&slot->pub_seq);
+		fnl_atomic_fence_acquire();
 		if (seq & 1u)
 			continue;
-		play = fnl_atomic_load_u32(&slot->pub_play);
-		uint64_t u = fnl_atomic_load_u64(&slot->pub_base);
+		play = fnl_atomic_load_u32_relaxed(&slot->pub_play);
+		uint64_t u = fnl_atomic_load_u64_relaxed(&slot->pub_base);
 		memcpy(&base, &u, sizeof base);
-		u = fnl_atomic_load_u64(&slot->pub_step);
+		u = fnl_atomic_load_u64_relaxed(&slot->pub_step);
 		memcpy(&step, &u, sizeof step);
-		len = fnl_atomic_load_u64(&slot->pub_len);
-		u = fnl_atomic_load_u64(&slot->pub_since);
+		len = fnl_atomic_load_u64_relaxed(&slot->pub_len);
+		u = fnl_atomic_load_u64_relaxed(&slot->pub_since);
 		memcpy(&since_first, &u, sizeof since_first);
-		ns  = fnl_atomic_load_u64(&slot->pub_ns);
-		if (fnl_atomic_load_u32(&slot->pub_seq) == seq)
+		ns = fnl_atomic_load_u64_relaxed(&slot->pub_ns);
+		fnl_atomic_fence_acquire();
+		if (fnl_atomic_load_u32_relaxed(&slot->pub_seq) == seq)
 			break;
 	}
 	/* Not yet taken by the audio thread, or paused. */
@@ -2269,12 +2307,16 @@ bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice, double *frames)
 	 * frames before its seam, or, for a sound that does not loop, the
 	 * first frame still on its way. Not begun, it is how far is left. */
 	if (since_first + run >= 0.0) {
-		if (len > 0) {
-			at = fmod(at, (double)len);
+		const double n = (double)(len & ~PUB_LOOP);
+		if ((len & PUB_LOOP) && n > 0.0) {
+			at = fmod(at, n);
 			if (at < 0.0)
-				at += (double)len;
+				at += n;
 		} else if (at < 0.0) {
 			at = 0.0;
+		} else if (n > 0.0 && at > n) {
+			/* A buffered sound that does not loop ends at its length. */
+			at = n;
 		}
 	}
 	*frames = at;

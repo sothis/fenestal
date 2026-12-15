@@ -142,14 +142,18 @@ static inline void fnl_aligned_free(void *p)
 
 /* ---- atomics -------------------------------------------------------------
  *
- * Everything this library shares between threads without a lock is a plain
- * load or store of a 32-bit scalar, a 64-bit one or a pointer, and
- * fetch-and-add for two counters: the signal handlers in flight (app.c),
- * which teardown has to wait out and which no lock can guard, and the
- * Debug trees' fault sites (fault.c). No compare-and-swap. Every operation
- * is sequentially consistent. The 64-bit pair is lock-free on every target,
- * each a 64-bit processor, so it inlines and links nothing (no libatomic);
- * the C11 branch refuses a compiler that says otherwise.
+ * Everything this library shares between threads without a lock is a plain load
+ * or store of a 32-bit scalar, a 64-bit one or a pointer, and fetch-and-add for
+ * two counters: the signal handlers in flight (app.c), which teardown has to
+ * wait out and which no lock can guard, and the Debug trees' fault sites
+ * (fault.c). No compare-and-swap. Every operation is sequentially consistent,
+ * but for one seqlock's (the audio voices' places, mixer.c), which a period
+ * stores hundreds of times: relaxed loads and stores between a release and an
+ * acquire fence, as Boehm's seqlock has them, each a plain move on x86 where a
+ * sequentially consistent store is a locked exchange -- and on MSVC a load too.
+ * The 64-bit pair is lock-free on every target, each a 64-bit processor, so it
+ * inlines and links nothing (no libatomic); the C11 branch refuses a compiler
+ * that says otherwise.
  *
  * Not _Atomic, because MSVC supports C11 atomics only behind
  * /experimental:c11atomics.
@@ -200,6 +204,41 @@ static inline uint32_t fnl_atomic_add_u32(FnlAtomicU32 *a, uint32_t d)
 {
 	return (uint32_t)_InterlockedExchangeAdd(&a->v, (long)d);
 }
+/* An aligned volatile access is one access on x64 and ARM64; the fences
+ * are the compiler's alone on x64, whose stores are not reordered with
+ * one another nor its loads, and a barrier instruction on ARM64. */
+static inline uint32_t fnl_atomic_load_u32_relaxed(const FnlAtomicU32 *a)
+{
+	return (uint32_t)a->v;
+}
+static inline void fnl_atomic_store_u32_relaxed(FnlAtomicU32 *a, uint32_t v)
+{
+	a->v = (long)v;
+}
+static inline uint64_t fnl_atomic_load_u64_relaxed(const FnlAtomicU64 *a)
+{
+	return (uint64_t)a->v;
+}
+static inline void fnl_atomic_store_u64_relaxed(FnlAtomicU64 *a, uint64_t v)
+{
+	a->v = (__int64)v;
+}
+static inline void fnl_atomic_fence_acquire(void)
+{
+#  if defined(_M_ARM64)
+	__dmb(_ARM64_BARRIER_ISH);
+#  else
+	_ReadWriteBarrier();
+#  endif
+}
+static inline void fnl_atomic_fence_release(void)
+{
+#  if defined(_M_ARM64)
+	__dmb(_ARM64_BARRIER_ISH);
+#  else
+	_ReadWriteBarrier();
+#  endif
+}
 
 #else
 #  include <stdatomic.h>
@@ -239,6 +278,30 @@ static inline void fnl_atomic_store_ptr(FnlAtomicPtr *a, void *v)
 static inline uint32_t fnl_atomic_add_u32(FnlAtomicU32 *a, uint32_t d)
 {
 	return atomic_fetch_add(&a->v, d);
+}
+static inline uint32_t fnl_atomic_load_u32_relaxed(const FnlAtomicU32 *a)
+{
+	return atomic_load_explicit(&a->v, memory_order_relaxed);
+}
+static inline void fnl_atomic_store_u32_relaxed(FnlAtomicU32 *a, uint32_t v)
+{
+	atomic_store_explicit(&a->v, v, memory_order_relaxed);
+}
+static inline uint64_t fnl_atomic_load_u64_relaxed(const FnlAtomicU64 *a)
+{
+	return atomic_load_explicit(&a->v, memory_order_relaxed);
+}
+static inline void fnl_atomic_store_u64_relaxed(FnlAtomicU64 *a, uint64_t v)
+{
+	atomic_store_explicit(&a->v, v, memory_order_relaxed);
+}
+static inline void fnl_atomic_fence_acquire(void)
+{
+	atomic_thread_fence(memory_order_acquire);
+}
+static inline void fnl_atomic_fence_release(void)
+{
+	atomic_thread_fence(memory_order_release);
 }
 #endif
 

@@ -2724,7 +2724,8 @@ FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
  *
  * 0, a negative or a NaN turns it off, and the scene is native again.
  * fnl_set_scene_size_px() turns it off too, its size the caller's, as
- * does the titlebar's own size control. Off by default. A budget is the
+ * does the titlebar's scaling checkbox, which a budget unticks and a tick
+ * pins the size again by. Off by default. A budget is the
  * GPU's time and not the display's: under a 60 Hz display's 16.7 ms, 9 to
  * 10 leaves room for the frames that cost more than the mean. Needs the
  * offscreen target, as a scene size does, and a GPU that times its frames:
@@ -3839,14 +3840,17 @@ FNL_API bool fnl_audio_voice_heard(FnlAudio *audio,
 								   uint32_t voice); /* [any] */
 /* Where `voice` is in its sound as the ear has it now: the sound's frame
  * reaching the listener at this moment, fractional and in the sound's own
- * frames -- its rate, not the stream's -- a looping sound's within its
- * length, into `frames`. The stream's last period run on by the time since
- * it was mixed, at the voice's pitch, less fnl_audio_latency_ns(): what a
- * picture keeps time with, a beat or a lip, with no clock of the
- * program's own. Negative where the sound has yet to be heard -- a
- * fnl_audio_play_at() still to come, or the latency still to pass -- by as
- * much as it has yet to go. False, writing nothing, where the voice plays
- * nothing, is paused, or has not had a period since the play. Since 1.2. */
+ * frames -- its rate, not the stream's -- a looping sound's within its length,
+ * one that does not loop held at its end, a streamed sound's counted from where
+ * this play took its queue up, into `frames`. The stream's last period run on
+ * by the time since it was mixed, at the voice's pitch, less
+ * fnl_audio_latency_ns(): what a picture keeps time with, a beat or a lip, with
+ * no clock of the program's own. Negative where the sound has yet to be heard
+ * -- a fnl_audio_play_at() still to come, or the latency still to pass -- by as
+ * much as it has yet to go. A streamed sound whose queue runs dry stands where
+ * it ran out. False, writing nothing, where the voice plays nothing -- from the
+ * period its sound ends in, though its last frames may still be on their way to
+ * the ear -- is paused, or has not had a period since the play. Since 1.2. */
 FNL_API bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice,
 									  double *frames); /* [any] */
 
