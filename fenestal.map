@@ -234,6 +234,13 @@ FENESTAL_1_2 {
 		fnl_audio_set_reverb;
 		fnl_audio_play_at;
 		fnl_audio_voice_position;
+		fnl_audio_set_room;
+		fnl_audio_voices_set;
+		fnl_audio_voice_seek;
+		fnl_audio_voice_fade_out;
+		fnl_audio_voices_playing;
+		fnl_audio_devices;
+		fnl_audio_device;
 		fnl_scene_failed;
 		fnl_scene_targets;
 		fnl_set_scene_budget_ms;

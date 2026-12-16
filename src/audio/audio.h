@@ -57,6 +57,11 @@ struct FnlAudio {
 	FnlAtomicU64 latency_ns;
 	FnlAtomicU64 frames;
 	FnlAtomicBool paused;
+	/* fnl_audio_set_paused()'s fade (audio_run()): the gain the stream's
+	 * thread has reached, 1 playing and 0 paused, and `silent` once it is
+	 * 0 and the stream is held, which fnl_audio_close() reads. */
+	float pause_gain;
+	FnlAtomicBool silent;
 	/* fnl_audio_close()'s fade: 0 none, 1 asked for, 2 the fade made
 	 * (audio_run()), every frame after it silence. The fade is
 	 * `fade_frames` long, of which `fade_done` are made: the stream's
@@ -75,6 +80,15 @@ struct FnlAudio {
 	FnlAtomicBool covered;
 	FnlAtomicU64 quiet_until_ns;
 	struct AudioWatch *watch;
+	/* FnlAudioDesc::device, copied, empty for the default; and its
+	 * no_fallback, which a backend that cannot find the device reads. */
+	char want_device[FNL_AUDIO_DEVICE_TEXT];
+	bool strict;
+	/* What fnl_audio_device() answers, under dev_lock, which a backend
+	 * writes through audio_device_now(); and the moves it has counted. */
+	FnlMutex dev_lock;
+	FnlAudioDevice dev;
+	FnlAtomicU32 dev_moves;
 	/* The voices (mixer.c), NULL for a stream without them. */
 	struct AudioMixer *mixer;
 	/* Stops the backend's thread, waits for a call under way, and frees
@@ -107,7 +121,8 @@ void audio_serve(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped);
  * before the backend opens, since it calls from then on; mixer_destroy()
  * once it has closed, giving up every sound a voice holds. */
 bool mixer_create(FnlAudio *s, uint32_t voices, uint32_t mixed,
-				  uint32_t buses, uint32_t reserved);
+				  uint32_t buses, uint32_t reserved, uint32_t rooms,
+				  bool limit);
 void mixer_destroy(FnlAudio *s);
 
 /* A period of the stream's voices on its audio thread, from audio_run():
@@ -128,5 +143,33 @@ bool audio_open_pipewire(FnlAudio *s);
 bool audio_open_wasapi(FnlAudio *s);
 bool audio_open_coreaudio(FnlAudio *s);
 bool audio_open_null(FnlAudio *s);
+
+/* The devices a backend lists (fnl_audio_devices()), gathered as each
+ * backend finds them, in any order, into an array audio.c owns. */
+typedef struct {
+	FnlAudioDevice *item;
+	uint32_t n, cap;
+} AudioDeviceList;
+
+/* One more device; false, adding nothing, where there is no memory for it.
+ * `id` and `name` UTF-8, cut on a character's boundary to fit. */
+bool audio_device_add(AudioDeviceList *list, const char *id, const char *name,
+					  bool is_default, uint32_t channels, uint32_t rate);
+
+/* `src` into `dst`, at most `cap` - 1 bytes, cut before a UTF-8
+ * continuation byte so no character is split; NULL is empty. */
+void audio_text_copy(char *dst, size_t cap, const char *src);
+
+/* The device the stream plays on now, as its backend learns it: counted a
+ * move where it differs from one the stream played on before. Any thread
+ * but the stream's real-time one, which must not take dev_lock. */
+void audio_device_now(FnlAudio *s, const char *id, const char *name,
+					  bool is_default, uint32_t channels, uint32_t rate);
+
+/* Each backend's devices into `list`: false where it cannot say -- no
+ * runtime, no service -- leaving the list as it was. */
+bool audio_devices_pipewire(AudioDeviceList *list);
+bool audio_devices_wasapi(AudioDeviceList *list);
+bool audio_devices_coreaudio(AudioDeviceList *list);
 
 #endif /* FNL_AUDIO_H */

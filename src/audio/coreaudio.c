@@ -3,18 +3,21 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The audio stream on macOS: the default output unit, fed the program's
- * sample format, rate and layout -- stereo for mono -- each channel labelled
- * with its speaker, which the unit converts and maps for the device
- * and moves to whatever device the user makes the default. Core Audio calls
- * the render callback on its own real-time I/O thread, through
- * audio_serve(): with no output left it calls nothing, and audio.c's watch
- * keeps the stream's clock meanwhile.
+ * The audio stream on macOS: the default output unit, fed the program's sample
+ * format, rate and layout -- stereo for mono -- each channel labelled with
+ * its speaker, which the unit converts and maps for the device and moves to
+ * whatever device the user makes the default. A device the program named is
+ * played by the HAL's output unit set to it instead, which this file moves
+ * to the default while the device is gone, and back. Core Audio calls the
+ * render callback on its own real-time I/O thread, through audio_serve():
+ * with no output left it calls nothing, and audio.c's watch keeps the
+ * stream's clock meanwhile.
  *
- * AudioToolbox and CoreAudio are opened at run time (core/dynlib.h) rather
- * than linked, as WASAPI's ole32 is: the frameworks a consumer links are
- * the window's (README *Consuming*), and a program that opens no stream
- * loads neither. Their headers give each entry's type.
+ * AudioToolbox, CoreAudio and CoreFoundation, for the devices' names, are
+ * opened at run time (core/dynlib.h) rather than linked, as WASAPI's ole32
+ * is: the frameworks a consumer links are the window's (README *Consuming*),
+ * and a program that opens no stream loads none of them. Their headers give
+ * each entry's type.
  */
 
 #include "core/app.h"
@@ -30,6 +33,8 @@
 #define CA_TOOLBOX                                                             \
 	"/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox"
 #define CA_CORE "/System/Library/Frameworks/CoreAudio.framework/CoreAudio"
+#define CA_CF                                                                  \
+	"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 
 static struct {
 	__typeof__(&AudioComponentFindNext) find_next;
@@ -42,8 +47,13 @@ static struct {
 	__typeof__(&AudioOutputUnitStart) start;
 	__typeof__(&AudioOutputUnitStop) stop;
 	__typeof__(&AudioObjectGetPropertyData) object_get;
+	__typeof__(&AudioObjectGetPropertyDataSize) object_size;
 	__typeof__(&AudioObjectAddPropertyListener) listen;
 	__typeof__(&AudioObjectRemovePropertyListener) unlisten;
+	/* A device's name and UID, which come as CFStrings: NULL where
+	 * CoreFoundation will not open, and the devices then have neither. */
+	__typeof__(&CFStringGetCString) cf_string;
+	__typeof__(&CFRelease) cf_release;
 } ca;
 
 static FnlMutex ca_once = FNL_MUTEX_STATIC;
@@ -75,9 +85,20 @@ static bool ca_load(void)
 		CA_SYM(tb, start, "AudioOutputUnitStart")
 		CA_SYM(tb, stop, "AudioOutputUnitStop")
 		CA_SYM(core, object_get, "AudioObjectGetPropertyData")
+		CA_SYM(core, object_size, "AudioObjectGetPropertyDataSize")
 		CA_SYM(core, listen, "AudioObjectAddPropertyListener")
 		CA_SYM(core, unlisten, "AudioObjectRemovePropertyListener")
 #undef CA_SYM
+		static const char *const CF[] = { CA_CF, NULL };
+		void *cf = ok ? fnl_lib_open(CF, NULL, 0) : NULL;
+		if (cf) {
+			ca.cf_string = (__typeof__(ca.cf_string))fnl_lib_sym(
+				cf, "CFStringGetCString");
+			ca.cf_release =
+				(__typeof__(ca.cf_release))fnl_lib_sym(cf, "CFRelease");
+			if (!ca.cf_release)
+				ca.cf_string = NULL;
+		}
 		if (ok)
 			loaded = 1;
 		else
@@ -143,6 +164,12 @@ typedef struct {
 	FnlAudio *s;
 	AudioComponentInstance unit;
 	bool initialized, started, listening;
+	/* A device named: the unit is the HAL's, set to it, and to the
+	 * default while it is gone (`fallen`), following that as the
+	 * default unit would, until it is back. Both listeners' own, under
+	 * `move`, since Core Audio calls them on threads of its choosing. */
+	bool named, fallen, watching;
+	FnlMutex move;
 	/* The I/O thread's own, between one render and the next. */
 	bool timed;       /* next_time holds */
 	bool in_step;     /* the last call started where the one before ended */
@@ -161,6 +188,22 @@ static UInt32 device_u32(AudioDeviceID dev, AudioObjectPropertySelector sel)
 	return v;
 }
 
+/* A device's frames a second, 0 where it will not read. */
+static Float64 device_rate(AudioDeviceID dev)
+{
+	Float64 rate = 0;
+	const AudioObjectPropertyAddress addr = {
+		kAudioDevicePropertyNominalSampleRate,
+		kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+	};
+	UInt32 size = sizeof rate;
+	if (dev == kAudioObjectUnknown ||
+		ca.object_get(dev, &addr, 0, NULL, &size, &rate) != noErr ||
+		!(rate > 0))
+		return 0;
+	return rate;
+}
+
 /* A device's latency, safety offset and I/O buffer in ns, and the I/O
  * buffer -- the frames each render is asked for -- in the stream's frames,
  * at the stream's rate rather than the device's. 0 for each where it will
@@ -170,16 +213,8 @@ static void device_figures(AudioDeviceID dev, uint32_t stream_rate,
 {
 	*ns = 0;
 	*period = 0;
-	if (dev == kAudioObjectUnknown)
-		return;
-	Float64 rate = 0;
-	const AudioObjectPropertyAddress addr = {
-		kAudioDevicePropertyNominalSampleRate,
-		kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
-	};
-	UInt32 size = sizeof rate;
-	if (ca.object_get(dev, &addr, 0, NULL, &size, &rate) != noErr ||
-		!(rate > 0))
+	const Float64 rate = device_rate(dev);
+	if (!(rate > 0))
 		return;
 	const UInt32 io = device_u32(dev, kAudioDevicePropertyBufferFrameSize);
 	const UInt32 frames = device_u32(dev, kAudioDevicePropertyLatency) +
@@ -194,21 +229,16 @@ static void device_figures(AudioDeviceID dev, uint32_t stream_rate,
 static UInt32 device_frames(AudioDeviceID dev, uint32_t frames,
 							uint32_t stream_rate)
 {
-	if (dev == kAudioObjectUnknown)
-		return 0;
-	Float64 rate = 0;
-	AudioObjectPropertyAddress addr = { kAudioDevicePropertyNominalSampleRate,
-										kAudioObjectPropertyScopeGlobal,
-										kAudioObjectPropertyElementMain };
-	UInt32 size = sizeof rate;
-	if (ca.object_get(dev, &addr, 0, NULL, &size, &rate) != noErr ||
-		!(rate > 0))
+	const Float64 rate = device_rate(dev);
+	if (!(rate > 0))
 		return 0;
 	double want = (double)frames * rate / stream_rate;
 	AudioValueRange range = { 0, 0 };
-	addr.mSelector = kAudioDevicePropertyBufferFrameSizeRange;
-	addr.mScope = kAudioObjectPropertyScopeOutput;
-	size = sizeof range;
+	const AudioObjectPropertyAddress addr = {
+		kAudioDevicePropertyBufferFrameSizeRange,
+		kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain
+	};
+	UInt32 size = sizeof range;
 	if (ca.object_get(dev, &addr, 0, NULL, &size, &range) == noErr &&
 		range.mMaximum >= range.mMinimum && range.mMinimum > 0) {
 		want = want < range.mMinimum ? range.mMinimum : want;
@@ -247,26 +277,207 @@ static AudioDeviceID unit_device(AudioComponentInstance unit)
 	return dev;
 }
 
+/* A device's CFString property as UTF-8 into `out`, cut on a character's
+ * boundary to fit; empty where it will not read. */
+static void device_text(AudioDeviceID dev, AudioObjectPropertySelector sel,
+						char *out, size_t cap)
+{
+	out[0] = '\0';
+	if (!ca.cf_string)
+		return;
+	const AudioObjectPropertyAddress addr = {
+		sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+	};
+	CFStringRef str = NULL;
+	UInt32 size = sizeof str;
+	if (ca.object_get(dev, &addr, 0, NULL, &size, &str) != noErr || !str)
+		return;
+	char buf[4 * FNL_AUDIO_DEVICE_TEXT];
+	if (!ca.cf_string(str, buf, sizeof buf, kCFStringEncodingUTF8))
+		buf[0] = '\0';
+	ca.cf_release(str);
+	audio_text_copy(out, cap, buf);
+}
+
+/* A device's output channels, every stream's together: 0 for one that is
+ * input alone, which is no output. */
+static uint32_t device_outputs(AudioDeviceID dev)
+{
+	const AudioObjectPropertyAddress addr = {
+		kAudioDevicePropertyStreamConfiguration,
+		kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain
+	};
+	UInt32 size = 0;
+	if (ca.object_size(dev, &addr, 0, NULL, &size) != noErr ||
+		size < sizeof(AudioBufferList))
+		return 0;
+	AudioBufferList *list = malloc(size);
+	uint32_t n = 0;
+	if (list && ca.object_get(dev, &addr, 0, NULL, &size, list) == noErr &&
+		size >= offsetof(AudioBufferList, mBuffers)) {
+		/* No more buffers than the bytes it wrote hold. */
+		const size_t room = (size - offsetof(AudioBufferList, mBuffers)) /
+							sizeof(AudioBuffer);
+		for (UInt32 i = 0; i < list->mNumberBuffers && i < room; i++)
+			n += list->mBuffers[i].mNumberChannels;
+	}
+	free(list);
+	return n;
+}
+
+/* Every device the system has, in a malloc'd array of `*n`; NULL where it
+ * has none or will not say. */
+static AudioDeviceID *all_devices(UInt32 *n)
+{
+	*n = 0;
+	const AudioObjectPropertyAddress addr = {
+		kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+		kAudioObjectPropertyElementMain
+	};
+	UInt32 size = 0;
+	if (ca.object_size(kAudioObjectSystemObject, &addr, 0, NULL, &size) !=
+			noErr ||
+		size < sizeof(AudioDeviceID))
+		return NULL;
+	AudioDeviceID *dev = malloc(size);
+	if (dev && ca.object_get(kAudioObjectSystemObject, &addr, 0, NULL, &size,
+							 dev) == noErr) {
+		*n = size / (UInt32)sizeof *dev;
+		return dev;
+	}
+	free(dev);
+	return NULL;
+}
+
+/* The output device whose UID is `uid`, or kAudioObjectUnknown: by UID,
+ * which outlives the device's number, renumbered as it comes and goes. */
+static AudioDeviceID find_output(const char *uid)
+{
+	UInt32 n = 0;
+	AudioDeviceID *dev = all_devices(&n);
+	AudioDeviceID found = kAudioObjectUnknown;
+	for (UInt32 i = 0; i < n && found == kAudioObjectUnknown; i++) {
+		char id[FNL_AUDIO_DEVICE_TEXT];
+		device_text(dev[i], kAudioDevicePropertyDeviceUID, id, sizeof id);
+		if (id[0] && !strcmp(id, uid) && device_outputs(dev[i]))
+			found = dev[i];
+	}
+	free(dev);
+	return found;
+}
+
+/* What fnl_audio_device() says, from the device the stream plays on. */
+static void device_report(CaStream *c, AudioDeviceID dev)
+{
+	char id[FNL_AUDIO_DEVICE_TEXT], name[FNL_AUDIO_DEVICE_TEXT];
+	device_text(dev, kAudioDevicePropertyDeviceUID, id, sizeof id);
+	device_text(dev, kAudioObjectPropertyName, name, sizeof name);
+	if (id[0])
+		audio_device_now(c->s, id, name, dev == default_output(),
+						 device_outputs(dev), (uint32_t)device_rate(dev));
+}
+
+/* The stream's latency from `dev`. The period stays the one the stream
+ * opened with, which fnl_audio_info() reads with no lock. */
+static void device_latency(CaStream *c, AudioDeviceID dev)
+{
+	uint64_t ns = 0;
+	uint32_t period = 0;
+	device_figures(dev, c->s->info.rate, &ns, &period);
+	if (ns)
+		fnl_atomic_store_u64(&c->s->latency_ns, ns);
+}
+
+/* The HAL unit moved to `dev`, `move` held: stopped, which waits for the
+ * render under way, set and started again. The render's timing begins
+ * again with it, the new device's sample times being no continuation of
+ * the old one's; the frames between are the watch's to count. */
+static void unit_move(CaStream *c, AudioDeviceID dev) FNL_REQUIRES(c->move)
+{
+	if (dev == kAudioObjectUnknown || dev == unit_device(c->unit))
+		return;
+	if (c->started)
+		ca.stop(c->unit);
+	if (c->initialized)
+		ca.uninitialize(c->unit);
+	c->started = c->initialized = false;
+	c->timed = c->in_step = false;
+	OSStatus st =
+		ca.set_property(c->unit, kAudioOutputUnitProperty_CurrentDevice,
+						kAudioUnitScope_Global, 0, &dev, sizeof dev);
+	if (st == noErr && (st = ca.initialize(c->unit)) == noErr)
+		c->initialized = true;
+	if (st == noErr && (st = ca.start(c->unit)) == noErr)
+		c->started = true;
+	if (st != noErr) {
+		fnl_log(FNL_LOG_WARN, "audio: Core Audio: the move to another device "
+							  "failed (%d)",
+				(int)st);
+		return;
+	}
+	device_latency(c, dev);
+	device_report(c, dev);
+}
+
 static const AudioObjectPropertyAddress DEFAULT_OUTPUT = {
 	kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
 	kAudioObjectPropertyElementMain
 };
 
+static const AudioObjectPropertyAddress DEVICES = {
+	kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+	kAudioObjectPropertyElementMain
+};
+
 /* The default output changed -- headphones in, a display's speakers
- * chosen -- and the unit with it: the latency is the new device's. On a
- * thread of Core Audio's, never the I/O thread. The period stays the one
- * the stream opened with, which fnl_audio_info() reads with no lock. */
+ * chosen. The default unit moves with it on its own, and a HAL unit fallen
+ * to the default is moved here; one on the device it was named stays.
+ * On a thread of Core Audio's, never the I/O thread. */
 static OSStatus default_changed(AudioObjectID obj, UInt32 n,
 								const AudioObjectPropertyAddress *addrs,
 								void *user)
 {
 	(void)obj, (void)n, (void)addrs;
 	CaStream *c = user;
-	uint64_t ns = 0;
-	uint32_t period = 0;
-	device_figures(default_output(), c->s->info.rate, &ns, &period);
-	if (ns)
-		fnl_atomic_store_u64(&c->s->latency_ns, ns);
+	fnl_mutex_lock(&c->move);
+	if (!c->named) {
+		const AudioDeviceID dev = default_output();
+		device_latency(c, dev);
+		device_report(c, dev);
+	} else if (c->fallen) {
+		unit_move(c, default_output());
+	} else {
+		/* Whether it is the default now. */
+		device_report(c, unit_device(c->unit));
+	}
+	fnl_mutex_unlock(&c->move);
+	return noErr;
+}
+
+/* A device came or went: the one named, gone, leaves the stream on the
+ * default, and back, has it again. A HAL unit whose device is gone is
+ * never called again, so this is what keeps a named stream heard. */
+static OSStatus devices_changed(AudioObjectID obj, UInt32 n,
+								const AudioObjectPropertyAddress *addrs,
+								void *user)
+{
+	(void)obj, (void)n, (void)addrs;
+	CaStream *c = user;
+	fnl_mutex_lock(&c->move);
+	const AudioDeviceID dev = find_output(c->s->want_device);
+	if (!c->fallen && dev == kAudioObjectUnknown) {
+		fnl_log(FNL_LOG_WARN, "audio: Core Audio: %s went away; the default "
+							  "plays",
+				c->s->want_device);
+		c->fallen = true;
+		unit_move(c, default_output());
+	} else if (c->fallen && dev != kAudioObjectUnknown) {
+		fnl_log(FNL_LOG_INFO, "audio: Core Audio: %s is back",
+				c->s->want_device);
+		c->fallen = false;
+		unit_move(c, dev);
+	}
+	fnl_mutex_unlock(&c->move);
 	return noErr;
 }
 
@@ -298,16 +509,20 @@ static OSStatus render(void *user, AudioUnitRenderActionFlags *flags,
 static void ca_close(FnlAudio *s)
 {
 	CaStream *c = s->impl;
-	/* First: the listener reads the stream, which is freed below. */
+	/* First: the listeners read the stream, which is freed below. */
 	if (c->listening)
 		(void)ca.unlisten(kAudioObjectSystemObject, &DEFAULT_OUTPUT,
 						  default_changed, c);
+	if (c->watching)
+		(void)ca.unlisten(kAudioObjectSystemObject, &DEVICES, devices_changed,
+						  c);
 	if (c->started)
 		ca.stop(c->unit);
 	if (c->initialized)
 		ca.uninitialize(c->unit);
 	if (c->unit)
 		ca.instance_dispose(c->unit);
+	fnl_mutex_destroy(&c->move);
 	free(c);
 	s->impl = NULL;
 }
@@ -316,7 +531,24 @@ bool audio_open_coreaudio(FnlAudio *s)
 {
 	if (!ca_load())
 		return false;
-	if (default_output() == kAudioObjectUnknown) {
+	/* A device named is played on by the HAL's unit, set to it; one not
+	 * there is the default unit's, or no stream where the program said
+	 * no_fallback. */
+	AudioDeviceID named = kAudioObjectUnknown;
+	if (s->want_device[0]) {
+		named = find_output(s->want_device);
+		if (named == kAudioObjectUnknown && s->strict) {
+			fnl_log(FNL_LOG_WARN, "audio: Core Audio has no output %s",
+					s->want_device);
+			return false;
+		}
+		if (named == kAudioObjectUnknown)
+			fnl_log(FNL_LOG_WARN, "audio: Core Audio has no output %s; the "
+								  "default plays",
+					s->want_device);
+	}
+	if (named == kAudioObjectUnknown &&
+		default_output() == kAudioObjectUnknown) {
 		fnl_log(FNL_LOG_WARN, "audio: Core Audio: no output device");
 		return false;
 	}
@@ -324,14 +556,23 @@ bool audio_open_coreaudio(FnlAudio *s)
 	if (!c)
 		return false;
 	c->s = s;
+	c->named = named != kAudioObjectUnknown;
+	fnl_mutex_init(&c->move);
 	s->impl = c;
 	s->close = ca_close;
 	s->info.backend = FNL_AUDIO_COREAUDIO;
-	AudioComponentDescription desc = { kAudioUnitType_Output,
-									   kAudioUnitSubType_DefaultOutput,
-									   kAudioUnitManufacturer_Apple, 0, 0 };
+	AudioComponentDescription desc = {
+		kAudioUnitType_Output,
+		c->named ? kAudioUnitSubType_HALOutput
+				 : kAudioUnitSubType_DefaultOutput,
+		kAudioUnitManufacturer_Apple, 0, 0
+	};
 	AudioComponent comp = ca.find_next(NULL, &desc);
 	OSStatus st = comp ? ca.instance_new(comp, &c->unit) : -1;
+	if (st == noErr && c->named)
+		st = ca.set_property(c->unit, kAudioOutputUnitProperty_CurrentDevice,
+							 kAudioUnitScope_Global, 0, &named, sizeof named);
+	const AudioDeviceID target = c->named ? named : default_output();
 	const bool f32 = s->info.sample == FNL_AUDIO_F32;
 	const UInt32 frame_bytes =
 		(UInt32)(s->device_channels * audio_sample_bytes(s));
@@ -361,7 +602,7 @@ bool audio_open_coreaudio(FnlAudio *s)
 	 * counts the device's frames, the period the stream's. */
 	UInt32 want = 0;
 	if (st == noErr && s->want_period) {
-		want = device_frames(default_output(), s->want_period, s->info.rate);
+		want = device_frames(target, s->want_period, s->info.rate);
 		if (want)
 			(void)ca.set_property(c->unit, kAudioDevicePropertyBufferFrameSize,
 								  kAudioUnitScope_Global, 0, &want,
@@ -405,14 +646,44 @@ bool audio_open_coreaudio(FnlAudio *s)
 	if (st == noErr && (st = ca.start(c->unit)) == noErr)
 		c->started = true;
 	if (st == noErr)
+		device_report(c, c->named ? named : unit_device(c->unit));
+	if (st == noErr)
 		c->listening = ca.listen(kAudioObjectSystemObject, &DEFAULT_OUTPUT,
 								 default_changed, c) == noErr;
+	if (st == noErr && c->named)
+		c->watching = ca.listen(kAudioObjectSystemObject, &DEVICES,
+								devices_changed, c) == noErr;
 	if (st != noErr) {
 		fnl_log(FNL_LOG_WARN, "audio: Core Audio: error %d", (int)st);
 		ca_close(s);
 		return false;
 	}
 	return true;
+}
+
+/* The output devices, each with its UID, name, channels and rate: one
+ * question to the HAL for each, no unit made. */
+bool audio_devices_coreaudio(AudioDeviceList *list)
+{
+	if (!ca_load() || !ca.cf_string)
+		return false;
+	UInt32 n = 0;
+	AudioDeviceID *dev = all_devices(&n);
+	const AudioDeviceID def = default_output();
+	bool ok = true;
+	for (UInt32 i = 0; i < n && ok; i++) {
+		const uint32_t channels = device_outputs(dev[i]);
+		if (!channels)
+			continue;
+		char id[FNL_AUDIO_DEVICE_TEXT], name[FNL_AUDIO_DEVICE_TEXT];
+		device_text(dev[i], kAudioDevicePropertyDeviceUID, id, sizeof id);
+		device_text(dev[i], kAudioObjectPropertyName, name, sizeof name);
+		if (id[0])
+			ok = audio_device_add(list, id, name, dev[i] == def, channels,
+								  (uint32_t)device_rate(dev[i]));
+	}
+	free(dev);
+	return ok;
 }
 
 #endif /* __APPLE__ */

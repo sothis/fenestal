@@ -490,6 +490,17 @@ FIELD(FnlAudioDesc, voices, uint32_t);
 FIELD(FnlAudioDesc, mixed, uint32_t);
 FIELD(FnlAudioDesc, buses, uint32_t);
 FIELD(FnlAudioDesc, reserved, uint32_t);
+FIELD(FnlAudioDesc, no_limiter, bool);
+FIELD(FnlAudioDesc, rooms, uint32_t);
+FIELD(FnlAudioDesc, device, const char *);
+/* A char array field decays to its pointer in _Generic's controlling
+ * expression. */
+FIELD(FnlAudioDevice, size, size_t);
+FIELD(FnlAudioDevice, id, char *);
+FIELD(FnlAudioDevice, name, char *);
+FIELD(FnlAudioDevice, is_default, bool);
+FIELD(FnlAudioDevice, channels, uint32_t);
+FIELD(FnlAudioDevice, rate, uint32_t);
 FIELD(FnlAudioInfo, backend, FnlAudioBackend);
 FIELD(FnlAudioInfo, sample, FnlAudioSample);
 FIELD(FnlAudioInfo, rate, uint32_t);
@@ -501,6 +512,9 @@ FUNC(fnl_audio_info, bool, (const FnlAudio *audio, FnlAudioInfo *out));
 FUNC(fnl_audio_latency_ns, uint64_t, (const FnlAudio *audio));
 FUNC(fnl_audio_set_paused, void, (FnlAudio *audio, bool paused));
 FUNC(fnl_audio_frames, uint64_t, (const FnlAudio *audio));
+FUNC(fnl_audio_devices, uint32_t,
+	 (FnlAudioBackend backend, FnlAudioDevice *out, uint32_t count));
+FUNC(fnl_audio_device, uint32_t, (FnlAudio *audio, FnlAudioDevice *out));
 FIELD(FnlAudioSoundDesc, size, size_t);
 FIELD(FnlAudioSoundDesc, header_version, uint32_t);
 FIELD(FnlAudioSoundDesc, sample, FnlAudioSample);
@@ -509,6 +523,7 @@ FIELD(FnlAudioSoundDesc, channels, uint32_t);
 FIELD(FnlAudioSoundDesc, data, const void *);
 FIELD(FnlAudioSoundDesc, frames, uint32_t);
 FIELD(FnlAudioSoundDesc, stream, bool);
+FIELD(FnlAudioSoundDesc, max_voices, uint32_t);
 FIELD(FnlVec3, x, float);
 FIELD(FnlVec3, y, float);
 FIELD(FnlVec3, z, float);
@@ -532,6 +547,19 @@ FIELD(FnlAudioVoiceParams, lowpass, float);
 FIELD(FnlAudioVoiceParams, air_absorption, float);
 FIELD(FnlAudioVoiceParams, reverb, float);
 FIELD(FnlAudioVoiceParams, lfe, float);
+FIELD(FnlAudioVoiceParams, loop_start, uint32_t);
+FIELD(FnlAudioVoiceParams, loop_end, uint32_t);
+FIELD(FnlAudioVoiceParams, offset, uint32_t);
+FIELD(FnlAudioVoiceParams, glide, float);
+FIELD(FnlAudioVoiceParams, fade_in, float);
+FIELD(FnlAudioVoiceParams, direction, FnlVec3);
+FIELD(FnlAudioVoiceParams, cone_inner, float);
+FIELD(FnlAudioVoiceParams, cone_outer, float);
+FIELD(FnlAudioVoiceParams, cone_outer_gain, float);
+FIELD(FnlAudioVoiceParams, spread, float);
+FIELD(FnlAudioVoiceParams, direct_gain, float);
+FIELD(FnlAudioVoiceParams, direct_lowpass, float);
+FIELD(FnlAudioVoiceParams, room, uint32_t);
 FIELD(FnlAudioListener, size, size_t);
 FIELD(FnlAudioListener, position, FnlVec3);
 FIELD(FnlAudioListener, velocity, FnlVec3);
@@ -551,6 +579,8 @@ FIELD(FnlAudioBusParams, duck_gain, float);
 FIELD(FnlAudioBusParams, duck_threshold, float);
 FIELD(FnlAudioBusParams, duck_attack, float);
 FIELD(FnlAudioBusParams, duck_release, float);
+FIELD(FnlAudioBusParams, reverb, float);
+FIELD(FnlAudioBusParams, room, uint32_t);
 FIELD(FnlAudioReverb, size, size_t);
 FIELD(FnlAudioReverb, gain, float);
 FIELD(FnlAudioReverb, room, float);
@@ -587,6 +617,17 @@ FUNC(fnl_audio_play_at, bool,
 	  uint32_t *voice_out));
 FUNC(fnl_audio_voice_position, bool,
 	 (FnlAudio *audio, uint32_t voice, double *frames));
+FUNC(fnl_audio_set_room, bool,
+	 (FnlAudio *audio, uint32_t room, const FnlAudioReverb *reverb));
+FUNC(fnl_audio_voices_set, uint32_t,
+	 (FnlAudio *audio, uint32_t count, const uint32_t *voices,
+	  const FnlAudioVoiceParams *params));
+FUNC(fnl_audio_voice_seek, bool,
+	 (FnlAudio *audio, uint32_t voice, double frame));
+FUNC(fnl_audio_voice_fade_out, void,
+	 (FnlAudio *audio, uint32_t voice, float seconds));
+FUNC(fnl_audio_voices_playing, uint32_t,
+	 (FnlAudio *audio, uint64_t *playing, uint64_t *heard, uint32_t words));
 
 /* fnl_vulkan.h */
 #ifdef FNL_CHECK_VULKAN

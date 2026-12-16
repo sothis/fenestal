@@ -76,6 +76,16 @@ static void spread_mono(void *out, uint32_t frames, size_t bytes)
 	}
 }
 
+/* The frames fnl_audio_set_paused()'s fade and fnl_audio_close()'s take:
+ * a period, and no fewer than CLOSE_FADE_LEAST_S. */
+static uint32_t fade_length(const FnlAudio *s)
+{
+	const uint32_t least =
+		(uint32_t)((double)s->info.rate * CLOSE_FADE_LEAST_S);
+	const uint32_t n = s->info.period > least ? s->info.period : least;
+	return n ? n : 1;
+}
+
 /* `out` faded on from where the fade stands to silence, or made silence
  * where the fade is done: a stream cut where it stands clicks. The fade is
  * frames counted across calls, as long as a period and no shorter than
@@ -83,13 +93,8 @@ static void spread_mono(void *out, uint32_t frames, size_t bytes)
  * once it is done. */
 static bool fade_out(FnlAudio *s, void *out, uint32_t frames)
 {
-	if (s->fade_frames == 0) {
-		const uint32_t least =
-			(uint32_t)((double)s->info.rate * CLOSE_FADE_LEAST_S);
-		s->fade_frames = s->info.period > least ? s->info.period : least;
-		if (s->fade_frames == 0)
-			s->fade_frames = 1;
-	}
+	if (s->fade_frames == 0)
+		s->fade_frames = fade_length(s);
 	const uint32_t ch = s->device_channels;
 	const float inv = 1.0f / (float)s->fade_frames;
 	for (uint32_t i = 0; i < frames && out; i++) {
@@ -109,9 +114,37 @@ static bool fade_out(FnlAudio *s, void *out, uint32_t frames)
 	return s->fade_done >= s->fade_frames;
 }
 
+/* `out` faded from the pause's gain towards `to`, 0 or 1, a step a frame:
+ * the stream paused or unpaused where it stands clicks. */
+static void pause_ramp(FnlAudio *s, void *out, uint32_t frames, float to)
+{
+	const float step = 1.0f / (float)fade_length(s);
+	const uint32_t ch = s->device_channels;
+	float g = s->pause_gain;
+	for (uint32_t i = 0; i < frames; i++) {
+		g = to > g ? fminf(g + step, to) : fmaxf(g - step, to);
+		for (uint32_t c = 0; c < ch; c++) {
+			const size_t k = (size_t)i * ch + c;
+			if (s->info.sample == FNL_AUDIO_F32)
+				((float *)out)[k] *= g;
+			else
+				((int16_t *)out)[k] = (int16_t)((float)((int16_t *)out)[k] * g);
+		}
+	}
+	s->pause_gain = g;
+}
+
 void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 {
-	const bool paused = fnl_atomic_load_bool(&s->paused);
+	/* Paused, the stream fades out first, and is held -- no fill, the
+	 * voices standing still -- once it is silent; unpaused, it fades in
+	 * from there. Nobody hears the null stream, and nothing has been heard
+	 * before the first period: those go to where they are told at once. */
+	const float to = fnl_atomic_load_bool(&s->paused) ? 0.0f : 1.0f;
+	if (!out || fnl_atomic_load_u64(&s->frames) == 0)
+		s->pause_gain = to;
+	const bool paused = to == 0.0f && s->pause_gain == 0.0f;
+	fnl_atomic_store_bool(&s->silent, paused);
 	if (out) {
 		const size_t bytes = audio_sample_bytes(s);
 		if (paused || !s->fill) {
@@ -127,6 +160,8 @@ void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 	/* The voices over what the program made, in the device's channels. */
 	if (s->mixer)
 		mixer_run(s, out, frames, skipped, paused);
+	if (out && s->pause_gain != to)
+		pause_ramp(s, out, frames, to);
 	/* fnl_audio_close()'s fade, over everything: the period after the ask
 	 * ramps to silence, and the ones after are silence. */
 	const uint32_t closing = fnl_atomic_load_u32(&s->closing);
@@ -413,12 +448,10 @@ static bool open_backend(FnlAudio *s, FnlAudioBackend b)
 	}
 }
 
-/* `src` into `dst`, at most `cap` - 1 bytes, cut before a UTF-8
- * continuation byte so no character is split. */
-static void name_copy(char *dst, size_t cap, const char *src)
+void audio_text_copy(char *dst, size_t cap, const char *src)
 {
-	if (!src || !src[0])
-		src = "Fenestal";
+	if (!src)
+		src = "";
 	size_t n = strlen(src);
 	if (n >= cap) {
 		n = cap - 1;
@@ -466,6 +499,14 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 						d.voices, d.mixed, d.buses,
 						(unsigned)FNL_AUDIO_VOICES_MAX,
 						(unsigned)FNL_AUDIO_BUSES_MAX);
+	if (d.rooms > FNL_AUDIO_ROOMS_MAX)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"FnlAudioDesc: %u rooms; a stream has up to %u",
+						d.rooms, (unsigned)FNL_AUDIO_ROOMS_MAX);
+	if (d.device && strlen(d.device) >= FNL_AUDIO_DEVICE_TEXT)
+		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
+						"FnlAudioDesc::device is longer than any device's "
+						"id");
 	if (d.reserved > d.voices)
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioDesc: %u voices reserved of %u",
@@ -499,11 +540,18 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 	/* A period of more than a second is no device's, and the backends'
 	 * arithmetic is in 32 bits of frames. */
 	s->want_period = d.period < rate ? d.period : rate;
-	name_copy(s->name, sizeof s->name, d.name);
+	audio_text_copy(s->name, sizeof s->name,
+					d.name && d.name[0] ? d.name : "Fenestal");
+	audio_text_copy(s->want_device, sizeof s->want_device, d.device);
+	s->strict = d.no_fallback;
+	s->pause_gain = 1.0f;
+	fnl_mutex_init(&s->dev_lock);
 	/* Before the backend, which calls from its open on. */
 	if (d.voices > 0 &&
 		!mixer_create(s, d.voices, d.mixed ? d.mixed : d.voices,
-					  d.buses ? d.buses : 1u, d.reserved)) {
+					  d.buses ? d.buses : 1u, d.reserved,
+					  d.rooms ? d.rooms : 1u, !d.no_limiter)) {
+		fnl_mutex_destroy(&s->dev_lock);
 		free(s);
 		return fnl_fail(FNL_ERR_OUT_OF_MEMORY, "out of memory for audio");
 	}
@@ -517,6 +565,7 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 	if (!ok && want != FNL_AUDIO_NULL) {
 		if (d.no_fallback) {
 			mixer_destroy(s);
+			fnl_mutex_destroy(&s->dev_lock);
 			free(s);
 			return fnl_fail(FNL_ERR_UNSUPPORTED,
 							"audio: %s would not open", BACKEND_NAMES[want]);
@@ -528,6 +577,7 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 	}
 	if (!ok) {
 		mixer_destroy(s);
+		fnl_mutex_destroy(&s->dev_lock);
 		free(s);
 		return fnl_fail(FNL_ERR_SYSTEM, "audio: no thread for the stream");
 	}
@@ -553,11 +603,12 @@ void fnl_audio_close(FnlAudio *audio)
 {
 	if (!audio)
 		return;
-	/* Out without a click: a stream playing is faded over its next period,
-	 * and closed once that period has had the device's latency to be
-	 * heard, so what the device drops at its close is silence. Bounded,
-	 * since a device that has stopped calling would never answer. */
-	if (!fnl_atomic_load_bool(&audio->paused) &&
+	/* Out without a click: a stream heard is faded over its next period --
+	 * one paused and still fading out as well -- and closed once that
+	 * period has had the device's latency to be heard, so what the device
+	 * drops at its close is silence. Bounded, since a device that has
+	 * stopped calling would never answer. */
+	if (!fnl_atomic_load_bool(&audio->silent) &&
 		audio->info.backend != FNL_AUDIO_NULL) {
 		double period = (double)audio->info.period / (double)audio->info.rate;
 		if (period < CLOSE_FADE_LEAST_S)
@@ -581,6 +632,7 @@ void fnl_audio_close(FnlAudio *audio)
 	audio->close(audio);
 	/* Nothing calls now: what the voices hold can be given up. */
 	mixer_destroy(audio);
+	fnl_mutex_destroy(&audio->dev_lock);
 	free(audio);
 }
 
@@ -606,4 +658,133 @@ void fnl_audio_set_paused(FnlAudio *audio, bool paused)
 uint64_t fnl_audio_frames(const FnlAudio *audio)
 {
 	return audio ? fnl_atomic_load_u64(&audio->frames) : 0;
+}
+
+/* ---- devices ----------------------------------------------------------- */
+
+bool audio_device_add(AudioDeviceList *list, const char *id, const char *name,
+					  bool is_default, uint32_t channels, uint32_t rate)
+{
+	if (list->n == list->cap) {
+		const uint32_t cap = list->cap ? list->cap * 2 : 8;
+		FnlAudioDevice *grown = realloc(list->item, cap * sizeof *grown);
+		if (!grown)
+			return false;
+		list->item = grown;
+		list->cap = cap;
+	}
+	FnlAudioDevice *d = &list->item[list->n++];
+	memset(d, 0, sizeof *d);
+	d->size = sizeof *d;
+	audio_text_copy(d->id, sizeof d->id, id);
+	audio_text_copy(d->name, sizeof d->name, name);
+	d->is_default = is_default;
+	d->channels = channels;
+	d->rate = rate;
+	return true;
+}
+
+void audio_device_now(FnlAudio *s, const char *id, const char *name,
+					  bool is_default, uint32_t channels, uint32_t rate)
+{
+	char was[FNL_AUDIO_DEVICE_TEXT];
+	fnl_mutex_lock(&s->dev_lock);
+	memcpy(was, s->dev.id, sizeof was);
+	memset(&s->dev, 0, sizeof s->dev);
+	s->dev.size = sizeof s->dev;
+	audio_text_copy(s->dev.id, sizeof s->dev.id, id);
+	audio_text_copy(s->dev.name, sizeof s->dev.name, name);
+	s->dev.is_default = is_default;
+	s->dev.channels = channels;
+	s->dev.rate = rate;
+	/* A first device, or the same one learnt again, is no move. */
+	const bool moved = was[0] && strcmp(was, s->dev.id) != 0;
+	fnl_mutex_unlock(&s->dev_lock);
+	if (moved) {
+		fnl_atomic_add_u32(&s->dev_moves, 1);
+		fnl_log(FNL_LOG_INFO, "audio: on %s", name && name[0] ? name : id);
+	}
+}
+
+/* `d` into the program's `out`, whose entries are `stride` bytes: its own
+ * header's, the fields it knows. */
+static void device_out(FnlAudioDevice *out, size_t stride,
+					   const FnlAudioDevice *d)
+{
+	const size_t n = stride < sizeof *d ? stride : sizeof *d;
+	memset(out, 0, stride);
+	memcpy(out, d, n);
+	out->size = stride;
+}
+
+/* The least FnlAudioDevice a program's header may have: 1.2's, whose every
+ * field is the least, the struct having come with it. */
+static bool device_stride_ok(size_t size)
+{
+	return size >= offsetof(FnlAudioDevice, rate) + sizeof(uint32_t) &&
+		   size % FNL_ALIGNOF(FnlAudioDevice) == 0;
+}
+
+uint32_t fnl_audio_devices(FnlAudioBackend backend, FnlAudioDevice *out,
+						   uint32_t count)
+{
+	if (count > 0 && (!out || !device_stride_ok(out->size)))
+		return 0;
+	const FnlAudioBackend b =
+		backend == FNL_AUDIO_AUTO ? AUDIO_SYSTEM : backend;
+	AudioDeviceList list = { NULL, 0, 0 };
+	bool ok = false;
+	switch (b) {
+#if defined(AUDIO_HAVE_PIPEWIRE)
+	case FNL_AUDIO_PIPEWIRE:
+		ok = audio_devices_pipewire(&list);
+		break;
+#elif defined(AUDIO_HAVE_WASAPI)
+	case FNL_AUDIO_WASAPI:
+		ok = audio_devices_wasapi(&list);
+		break;
+#else
+	case FNL_AUDIO_COREAUDIO:
+		ok = audio_devices_coreaudio(&list);
+		break;
+#endif
+	default:
+		break;
+	}
+	if (!ok) {
+		free(list.item);
+		return 0;
+	}
+	/* The default first, the rest in the system's order. */
+	for (uint32_t k = 1; k < list.n; k++)
+		if (list.item[k].is_default) {
+			const FnlAudioDevice d = list.item[k];
+			memmove(list.item + 1, list.item, k * sizeof d);
+			list.item[0] = d;
+			break;
+		}
+	const size_t stride = count > 0 ? out->size : 0;
+	unsigned char *at = (unsigned char *)out;
+	for (uint32_t k = 0; k < list.n && k < count; k++, at += stride)
+		device_out((FnlAudioDevice *)(void *)at, stride, &list.item[k]);
+	const uint32_t n = list.n;
+	free(list.item);
+	return n;
+}
+
+uint32_t fnl_audio_device(FnlAudio *audio, FnlAudioDevice *out)
+{
+	if (!audio)
+		return 0;
+	if (out && device_stride_ok(out->size)) {
+		const size_t stride = out->size;
+		fnl_mutex_lock(&audio->dev_lock);
+		const FnlAudioDevice d = audio->dev;
+		fnl_mutex_unlock(&audio->dev_lock);
+		device_out(out, stride, &d);
+		/* An empty one where the stream has learnt none. */
+		if (!d.size)
+			out->size = stride;
+	}
+	return fnl_atomic_load_u32(&audio->dev_moves);
 }

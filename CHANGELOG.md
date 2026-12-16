@@ -126,9 +126,9 @@ so a program that calls one is refused by a 1.1 loader.
   `fnl_audio_set_paused()`, `fnl_audio_latency_ns()` and
   `fnl_audio_frames()` are the clock a game keeps its sound in step by;
   `fnl_audio_close()` ends it. It needs no window.
-- **Audio voices: up to 256 sounds on a stream, placed in space.** A
+- **Audio voices: up to 4096 sounds on a stream, placed in space.** A
   stream opened with `voices` (`FnlAudioDesc`, up to
-  `FNL_AUDIO_VOICES_MAX`, 256) mixes them on its own thread, over what
+  `FNL_AUDIO_VOICES_MAX`, 4096) mixes them on its own thread, over what
   `fill` makes or over silence with no `fill` at all. A sound is samples
   copied once (`fnl_audio_sound_create()`, 16-bit or float, one or two
   channels, at a rate of its own, resampled as it plays), or a queue the
@@ -143,7 +143,9 @@ so a program that calls one is refused by a 1.1 loader.
   whether it plays and whether it was mixed. Only `mixed` voices are
   mixed at once: the rest, ranked by priority and then by how loud they
   would be, play on unheard as virtual voices and come back from where
-  they have got to. Voices play into buses (`buses`,
+  they have got to. A voice playing nothing costs nothing in a period,
+  so a world may keep a voice on every source and let the ranking choose
+  what is heard. Voices play into buses (`buses`,
   `fnl_audio_set_bus()`), a tree under the master with gains, mutes and
   ducking by another bus's level. A positional voice is heard by its
   direction from the listener (`fnl_audio_set_listener()`) -- panned in
@@ -167,6 +169,31 @@ so a program that calls one is refused by a 1.1 loader.
   first voices out of `FNL_AUDIO_VOICE_ANY`'s reach, for the program to name.
   And `fnl_audio_close()` fades the stream out over a period, 5 ms at the least,
   before it stops, where it cut it off mid-sample.
+- **Audio voices for a game's world.** `voice_out` is a handle: the voice's
+  index (`FNL_AUDIO_VOICE_INDEX()`) and the play's own number, so a call on a
+  voice since taken for another sound does nothing; a bare index still acts on
+  whatever the voice plays. `fnl_audio_voices_set()` sets many voices under one
+  lock and `fnl_audio_voices_playing()` reads every voice's state as bit
+  words. A voice may loop over part of its sound (`loop_start`, `loop_end`),
+  start part way in (`offset`), be moved within it
+  (`fnl_audio_voice_seek()`), glide its gain and pitch over seconds
+  (`glide`), fade in (`fade_in`) and fade out and stop
+  (`fnl_audio_voice_fade_out()`). A source may point (`direction`, OpenAL's
+  cones), be wide (`spread`) and be behind a wall, which dulls and quietens
+  what reaches the ear straight and not what the room gives back
+  (`direct_gain`, `direct_lowpass`). A stream has up to four rooms
+  (`rooms`, `fnl_audio_set_room()`), each a reverb a voice sends to by
+  `room`, and a bus sends its voices to a room of its own (`reverb`,
+  `room`). A sound may cap the voices `FNL_AUDIO_VOICE_ANY` gives it
+  (`max_voices`), and a 16-bit sound is kept as 16-bit. The ranking keeps a
+  voice heard 2 dB in hand, so two sources at the edge of the mix no longer
+  swap each period; a limiter holds the mix under full scale (`no_limiter`
+  turns it off); and `fnl_audio_set_paused()` fades rather than cuts.
+- **Audio devices.** `fnl_audio_devices()` lists the outputs, the default
+  first, each by the id its service keeps across runs; `FnlAudioDesc::device`
+  plays on one, the default where it is not there; and `fnl_audio_device()`
+  says which the stream plays on and how many times it has moved, as the
+  default changes or a named device goes and comes back.
 - **A scene that will not build moves the window on.**
   `fnl_scene_failed()`, from `on_gpu_created` or `on_record`, ends the
   device pair and moves the window to the next renderer the program has a

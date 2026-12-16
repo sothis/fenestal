@@ -145,6 +145,111 @@ struct pw_stream_events {
 #define SPA_AUDIO_CHANNEL_RL   12u
 #define SPA_AUDIO_CHANNEL_RR   13u
 
+/* The registry and the "default" metadata, for the devices: the objects'
+ * interfaces, each a table of methods behind a struct spa_interface at the
+ * start of the proxy, as spa/utils/hook.h's spa_interface_call() reads
+ * them, and the hooks a listener is kept by. */
+struct pw_context;
+struct pw_core;
+struct pw_registry;
+struct pw_proxy;
+
+struct spa_list {
+	struct spa_list *next, *prev;
+};
+
+struct spa_callbacks {
+	const void *funcs;
+	void *data;
+};
+
+struct spa_interface {
+	const char *type;
+	uint32_t version;
+	struct spa_callbacks cb;
+};
+
+struct spa_hook {
+	struct spa_list link;
+	struct spa_callbacks cb;
+	void (*removed)(struct spa_hook *hook);
+	void *priv;
+};
+
+struct spa_dict_item {
+	const char *key;
+	const char *value;
+};
+
+struct spa_dict {
+	uint32_t flags;
+	uint32_t n_items;
+	const struct spa_dict_item *items;
+};
+
+/* Version 0 of the core's events: the entries to remove_mem, of which done
+ * is set. */
+struct pw_core_events {
+	uint32_t version;
+	void (*info)(void *data, const void *info);
+	void (*done)(void *data, uint32_t id, int seq);
+	void (*ping)(void *data, uint32_t id, int seq);
+	void (*error)(void *data, uint32_t id, int seq, int res,
+				  const char *message);
+	void (*remove_id)(void *data, uint32_t id);
+	void (*bound_id)(void *data, uint32_t id, uint32_t global_id);
+	void (*add_mem)(void *data, uint32_t id, uint32_t type, int fd,
+					uint32_t flags);
+	void (*remove_mem)(void *data, uint32_t id);
+};
+
+struct pw_core_methods {
+	uint32_t version;
+	int (*add_listener)(void *object, struct spa_hook *listener,
+						const struct pw_core_events *events, void *data);
+	int (*hello)(void *object, uint32_t version);
+	int (*sync)(void *object, uint32_t id, int seq);
+	int (*pong)(void *object, uint32_t id, int seq);
+	int (*error)(void *object, uint32_t id, int seq, int res,
+				 const char *message);
+	struct pw_registry *(*get_registry)(void *object, uint32_t version,
+										size_t user_data_size);
+};
+
+struct pw_registry_events {
+	uint32_t version;
+	void (*global)(void *data, uint32_t id, uint32_t permissions,
+				   const char *type, uint32_t version,
+				   const struct spa_dict *props);
+	void (*global_remove)(void *data, uint32_t id);
+};
+
+struct pw_registry_methods {
+	uint32_t version;
+	int (*add_listener)(void *object, struct spa_hook *listener,
+						const struct pw_registry_events *events, void *data);
+	void *(*bind)(void *object, uint32_t id, const char *type,
+				  uint32_t version, size_t user_data_size);
+};
+
+struct pw_metadata_events {
+	uint32_t version;
+	int (*property)(void *data, uint32_t subject, const char *key,
+					const char *type, const char *value);
+};
+
+struct pw_metadata_methods {
+	uint32_t version;
+	int (*add_listener)(void *object, struct spa_hook *listener,
+						const struct pw_metadata_events *events, void *data);
+};
+
+#define PW_ID_CORE 0u
+#define PW_VERSION_REGISTRY 3u
+#define PW_VERSION_METADATA 3u
+#define PW_TYPE_NODE "PipeWire:Interface:Node"
+#define PW_TYPE_METADATA "PipeWire:Interface:Metadata"
+
 /* audio.h's speakers as SPA's channels: its back pair is SPA's rear. */
 static const uint32_t SPA_POSITION[AUDIO_CHANNELS_MAX] = {
 	[AUDIO_FL] = SPA_AUDIO_CHANNEL_FL, [AUDIO_FR] = SPA_AUDIO_CHANNEL_FR,
@@ -181,6 +286,19 @@ static struct {
 	int (*queue)(struct pw_stream *stream, struct pw_buffer *buffer);
 	int (*get_time_n)(struct pw_stream *stream, struct pw_time *time,
 					  size_t size);
+	/* The devices', which a PipeWire without one of them lists none of
+	 * and plays on its default: `devices` where it has them all. */
+	struct pw_context *(*context_new)(struct pw_loop *loop,
+									  struct pw_properties *props,
+									  size_t user_data_size);
+	void (*context_destroy)(struct pw_context *context);
+	struct pw_core *(*context_connect)(struct pw_context *context,
+									   struct pw_properties *props,
+									   size_t user_data_size);
+	int (*core_disconnect)(struct pw_core *core);
+	void (*proxy_destroy)(struct pw_proxy *proxy);
+	struct pw_core *(*stream_get_core)(struct pw_stream *stream);
+	bool devices;
 } pw;
 
 static FnlMutex pw_once = FNL_MUTEX_STATIC;
@@ -235,6 +353,17 @@ static bool pw_load(void)
 	PW_SYM(queue, "pw_stream_queue_buffer")
 	PW_SYM(get_time_n, "pw_stream_get_time_n")
 #undef PW_SYM
+#define PW_OPT(field, sym)                                                     \
+	pw.field = (__typeof__(pw.field))fnl_lib_sym(lib, sym);
+	PW_OPT(context_new, "pw_context_new")
+	PW_OPT(context_destroy, "pw_context_destroy")
+	PW_OPT(context_connect, "pw_context_connect")
+	PW_OPT(core_disconnect, "pw_core_disconnect")
+	PW_OPT(proxy_destroy, "pw_proxy_destroy")
+	PW_OPT(stream_get_core, "pw_stream_get_core")
+#undef PW_OPT
+	pw.devices = pw.context_new && pw.context_destroy && pw.context_connect &&
+				 pw.core_disconnect && pw.proxy_destroy && pw.stream_get_core;
 	if (!pw.init) {
 		fnl_log(FNL_LOG_WARN, "audio: PipeWire has no pw_init");
 		fnl_mutex_unlock(&pw_once);
@@ -246,6 +375,292 @@ static bool pw_load(void)
 	return true;
 }
 
+/* ---- the devices ------------------------------------------------------- */
+
+/* An output: an Audio/Sink node, by its global id, its node.name -- the
+ * id a program names it by, kept across runs -- and its description. */
+typedef struct {
+	uint32_t id;
+	char name[FNL_AUDIO_DEVICE_TEXT];
+	char desc[FNL_AUDIO_DEVICE_TEXT];
+} PwSink;
+
+/* The outputs and the default one, as a core's registry and its "default"
+ * metadata tell them, on that core's loop: for a list, a core of its own,
+ * and for a stream, the stream's, reporting each change to it. */
+typedef struct {
+	struct pw_thread_loop *loop;
+	struct pw_core *core;
+	struct pw_registry *registry;
+	struct pw_proxy *metadata;
+	uint32_t metadata_id;
+	struct spa_hook core_hook, registry_hook, metadata_hook;
+	struct pw_core_events core_events;
+	struct pw_registry_events registry_events;
+	struct pw_metadata_events metadata_events;
+	PwSink *sink;
+	uint32_t nsink, cap;
+	/* default.audio.sink's node.name. */
+	char deflt[FNL_AUDIO_DEVICE_TEXT];
+	int pending;
+	bool done;
+	FnlAudio *s; /* NULL for a list */
+} PwWatch;
+
+/* An interface's methods, `T` its table's type: spa_interface_call()'s
+ * lookup. */
+#define PW_METHODS(T, obj)                                                     \
+	((const struct T *)((const struct spa_interface *)(const void *)(obj))   \
+		 ->cb.funcs)
+#define PW_OBJECT(obj)                                                         \
+	(((const struct spa_interface *)(const void *)(obj))->cb.data)
+
+static const char *dict_get(const struct spa_dict *d, const char *key)
+{
+	for (uint32_t i = 0; d && i < d->n_items; i++)
+		if (d->items[i].key && !strcmp(d->items[i].key, key))
+			return d->items[i].value;
+	return NULL;
+}
+
+/* spa_hook_remove(): out of the list it is in, where it is in one. */
+static void hook_remove(struct spa_hook *h)
+{
+	if (h->link.prev) {
+		h->link.prev->next = h->link.next;
+		h->link.next->prev = h->link.prev;
+		h->link.next = h->link.prev = NULL;
+	}
+	if (h->removed)
+		h->removed(h);
+}
+
+/* The node.name in default.audio.sink's value, `{"name":"..."}`: a node
+ * name holds no quote, so the first one after the key's ends it. */
+static void json_name(const char *v, char *out, size_t cap)
+{
+	out[0] = '\0';
+	const char *k = v ? strstr(v, "\"name\"") : NULL;
+	k = k ? strchr(k + 6, ':') : NULL;
+	k = k ? strchr(k, '"') : NULL;
+	const char *e = k ? strchr(k + 1, '"') : NULL;
+	if (!e)
+		return;
+	char name[FNL_AUDIO_DEVICE_TEXT];
+	size_t n = (size_t)(e - k - 1);
+	if (n >= sizeof name)
+		return; /* longer than any id this reports */
+	memcpy(name, k + 1, n);
+	name[n] = '\0';
+	audio_text_copy(out, cap, name);
+}
+
+static const PwSink *watch_find(const PwWatch *w, const char *name)
+{
+	for (uint32_t i = 0; name[0] && i < w->nsink; i++)
+		if (!strcmp(w->sink[i].name, name))
+			return &w->sink[i];
+	return NULL;
+}
+
+/* The stream's device as the watch has it now: the one it named while
+ * that is there, else the default, which the session manager moves a
+ * stream to. Nothing until the default is known. */
+static void watch_report(PwWatch *w)
+{
+	if (!w->s)
+		return;
+	const PwSink *k = watch_find(w, w->s->want_device);
+	if (!k)
+		k = watch_find(w, w->deflt);
+	if (k)
+		audio_device_now(w->s, k->name, k->desc,
+						 !strcmp(k->name, w->deflt), 0, 0);
+}
+
+static int on_metadata_property(void *data, uint32_t subject, const char *key,
+								const char *type, const char *value)
+{
+	(void)type;
+	PwWatch *w = data;
+	if (subject != PW_ID_CORE)
+		return 0;
+	/* A NULL key clears every property. */
+	if (!key || !strcmp(key, "default.audio.sink")) {
+		json_name(key ? value : NULL, w->deflt, sizeof w->deflt);
+		watch_report(w);
+	}
+	return 0;
+}
+
+static void on_global(void *data, uint32_t id, uint32_t permissions,
+					  const char *type, uint32_t version,
+					  const struct spa_dict *props)
+{
+	(void)permissions, (void)version;
+	PwWatch *w = data;
+	if (!type)
+		return;
+	if (!strcmp(type, PW_TYPE_NODE)) {
+		const char *cls = dict_get(props, "media.class");
+		const char *name = dict_get(props, "node.name");
+		if (!cls || strcmp(cls, "Audio/Sink") != 0 || !name)
+			return;
+		if (w->nsink == w->cap) {
+			const uint32_t cap = w->cap ? w->cap * 2 : 8;
+			PwSink *grown = realloc(w->sink, cap * sizeof *grown);
+			if (!grown)
+				return;
+			w->sink = grown;
+			w->cap = cap;
+		}
+		PwSink *k = &w->sink[w->nsink++];
+		const char *desc = dict_get(props, "node.description");
+		if (!desc)
+			desc = dict_get(props, "node.nick");
+		k->id = id;
+		audio_text_copy(k->name, sizeof k->name, name);
+		audio_text_copy(k->desc, sizeof k->desc, desc ? desc : name);
+		watch_report(w);
+		return;
+	}
+	const char *mname = dict_get(props, "metadata.name");
+	if (!strcmp(type, PW_TYPE_METADATA) && !w->metadata && mname &&
+		!strcmp(mname, "default")) {
+		w->metadata = PW_METHODS(pw_registry_methods, w->registry)
+						  ->bind(PW_OBJECT(w->registry), id, type,
+								 PW_VERSION_METADATA, 0);
+		if (!w->metadata)
+			return;
+		w->metadata_id = id;
+		w->metadata_events.version = 0;
+		w->metadata_events.property = on_metadata_property;
+		PW_METHODS(pw_metadata_methods, w->metadata)
+			->add_listener(PW_OBJECT(w->metadata), &w->metadata_hook,
+						   &w->metadata_events, w);
+	}
+}
+
+static void on_global_remove(void *data, uint32_t id)
+{
+	PwWatch *w = data;
+	for (uint32_t i = 0; i < w->nsink; i++)
+		if (w->sink[i].id == id) {
+			w->sink[i] = w->sink[--w->nsink];
+			watch_report(w);
+			return;
+		}
+}
+
+static void on_core_done(void *data, uint32_t id, int seq)
+{
+	PwWatch *w = data;
+	if (id == PW_ID_CORE && seq == w->pending) {
+		w->done = true;
+		pw.loop_signal(w->loop, false);
+	}
+}
+
+/* A round trip to the server, the loop's lock held: every event of what
+ * was asked before it has then come. False where 2 s pass first. */
+static bool watch_sync(PwWatch *w)
+{
+	w->done = false;
+	w->pending = PW_METHODS(pw_core_methods, w->core)
+					 ->sync(PW_OBJECT(w->core), PW_ID_CORE, 0);
+	while (!w->done)
+		if (pw.loop_timed_wait(w->loop, 2) != 0)
+			return false;
+	return true;
+}
+
+/* The watch begun on `core`, the loop's lock held, and brought up to date:
+ * one round trip for the globals -- the metadata bound as it comes -- and
+ * one for the metadata's properties. False, with nothing left listening,
+ * where the server does not answer. */
+static bool watch_begin(PwWatch *w, struct pw_thread_loop *loop,
+						struct pw_core *core, FnlAudio *s)
+{
+	memset(w, 0, sizeof *w);
+	w->loop = loop;
+	w->core = core;
+	w->s = s;
+	w->core_events.version = 0;
+	w->core_events.done = on_core_done;
+	PW_METHODS(pw_core_methods, core)
+		->add_listener(PW_OBJECT(core), &w->core_hook, &w->core_events, w);
+	w->registry = PW_METHODS(pw_core_methods, core)
+					  ->get_registry(PW_OBJECT(core), PW_VERSION_REGISTRY, 0);
+	if (!w->registry) {
+		hook_remove(&w->core_hook);
+		return false;
+	}
+	w->registry_events.version = 0;
+	w->registry_events.global = on_global;
+	w->registry_events.global_remove = on_global_remove;
+	PW_METHODS(pw_registry_methods, w->registry)
+		->add_listener(PW_OBJECT(w->registry), &w->registry_hook,
+					   &w->registry_events, w);
+	if (!watch_sync(w))
+		return false;
+	return watch_sync(w);
+}
+
+/* Every listener off and every proxy of the watch's destroyed, the loop
+ * stopped or its lock held. */
+static void watch_end(PwWatch *w)
+{
+	if (w->metadata) {
+		hook_remove(&w->metadata_hook);
+		pw.proxy_destroy(w->metadata);
+	}
+	if (w->registry) {
+		hook_remove(&w->registry_hook);
+		pw.proxy_destroy((struct pw_proxy *)(void *)w->registry);
+	}
+	if (w->core)
+		hook_remove(&w->core_hook);
+	free(w->sink);
+	memset(w, 0, sizeof *w);
+}
+
+/* The outputs, on a connection of their own: a few milliseconds, two
+ * round trips to the server. */
+bool audio_devices_pipewire(AudioDeviceList *list)
+{
+	if (!pw_load() || !pw.devices)
+		return false;
+	struct pw_thread_loop *loop = pw.loop_new("fenestal-devices", NULL);
+	if (!loop)
+		return false;
+	bool ok = false;
+	if (pw.loop_start(loop) >= 0) {
+		pw.loop_lock(loop);
+		struct pw_context *ctx =
+			pw.context_new(pw.loop_get_loop(loop), NULL, 0);
+		struct pw_core *core = ctx ? pw.context_connect(ctx, NULL, 0) : NULL;
+		PwWatch *w = core ? calloc(1, sizeof *w) : NULL;
+		if (w && watch_begin(w, loop, core, NULL)) {
+			ok = true;
+			for (uint32_t i = 0; i < w->nsink && ok; i++)
+				ok = audio_device_add(list, w->sink[i].name, w->sink[i].desc,
+									  !strcmp(w->sink[i].name, w->deflt), 0,
+									  0);
+		}
+		if (w)
+			watch_end(w);
+		free(w);
+		if (core)
+			pw.core_disconnect(core);
+		if (ctx)
+			pw.context_destroy(ctx);
+		pw.loop_unlock(loop);
+		pw.loop_stop(loop);
+	}
+	pw.loop_destroy(loop);
+	return ok;
+}
+
 /* ---- the stream -------------------------------------------------------- */
 
 typedef struct {
@@ -255,6 +670,9 @@ typedef struct {
 	struct pw_stream_events events;
 	FnlAtomicU32 state; /* the stream's, as on_state publishes it, + 1 */
 	bool loop_running;
+	/* The stream's device, watched on its core: the loop's. */
+	PwWatch watch;
+	bool watching;
 	/* The data thread's own, between one process call and the next. */
 	bool timed;
 	uint64_t last_ticks;
@@ -344,6 +762,10 @@ static void pw_close(FnlAudio *s)
 	PwStream *p = s->impl;
 	if (p->loop_running)
 		pw.loop_stop(p->loop);
+	/* The loop stopped, nothing calls the watch: off the stream's core
+	 * before the stream takes the core with it. */
+	if (p->watching)
+		watch_end(&p->watch);
 	if (p->stream)
 		pw.stream_destroy(p->stream);
 	if (p->loop)
@@ -388,10 +810,40 @@ bool audio_open_pipewire(FnlAudio *s)
 	char latency[32], rate[16];
 	snprintf(latency, sizeof latency, "%u/%u", s->info.period, s->info.rate);
 	snprintf(rate, sizeof rate, "1/%u", s->info.rate);
+	/* A device named goes by target.object, its node.name, which the
+	 * session manager links the stream to, and moves it from to the
+	 * default where it goes away. One not there now is the default from
+	 * the start, or no stream where the program said no_fallback; where
+	 * the list cannot be had, the name is passed on as it is. */
+	const char *target = s->want_device[0] ? s->want_device : NULL;
+	if (target) {
+		AudioDeviceList list = { NULL, 0, 0 };
+		bool there = true;
+		if (audio_devices_pipewire(&list)) {
+			there = false;
+			for (uint32_t i = 0; i < list.n && !there; i++)
+				there = !strcmp(list.item[i].id, target);
+		}
+		free(list.item);
+		if (!there && s->strict) {
+			fnl_log(FNL_LOG_WARN, "audio: PipeWire has no output %s", target);
+			pw_close(s);
+			return false;
+		}
+		if (!there) {
+			fnl_log(FNL_LOG_WARN, "audio: PipeWire has no output %s; the "
+								  "default plays",
+					target);
+			target = NULL;
+		}
+	}
+	/* The target last: a NULL key ends the list without it. */
 	struct pw_properties *props = pw.properties_new(
 		"media.type", "Audio", "media.category", "Playback", "media.role",
 		"Game", "application.name", s->name, "node.name", s->name,
-		"node.latency", latency, "node.rate", rate, (const char *)NULL);
+		"node.latency", latency, "node.rate", rate,
+		target ? "target.object" : (const char *)NULL, target,
+		(const char *)NULL);
 	p->stream = pw.stream_new_simple(pw.loop_get_loop(p->loop), s->name,
 									 props, &p->events, p);
 	if (!p->stream) {
@@ -444,6 +896,16 @@ bool audio_open_pipewire(FnlAudio *s)
 	state = pw_state(p);
 	const bool ok = rc >= 0 && (state == PW_STATE_PAUSED ||
 								state == PW_STATE_STREAMING);
+	/* Which output it plays on, and each move after: the stream's own
+	 * core's registry and metadata, on its loop. Without them the stream
+	 * plays as well and says no device. */
+	struct pw_core *core =
+		ok && pw.devices ? pw.stream_get_core(p->stream) : NULL;
+	if (core) {
+		p->watching = watch_begin(&p->watch, p->loop, core, s);
+		if (!p->watching)
+			watch_end(&p->watch);
+	}
 	pw.loop_unlock(p->loop);
 	if (!ok) {
 		fnl_log(FNL_LOG_WARN, "audio: PipeWire: the stream did not connect");

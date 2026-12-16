@@ -3,17 +3,17 @@
  *
  * Copyright (c) 2026 Janos Sonntag
  *
- * The audio stream on Windows: WASAPI in shared mode on the default render
- * device, in the program's sample format, rate and layout -- stereo for
- * mono -- described by WAVEFORMATEXTENSIBLE's channel mask, which the
- * engine converts and remaps for the device (AUTOCONVERTPCM),
- * event-driven. The stream runs on a thread of the library's, registered
- * with the Multimedia Class Scheduler as "Pro Audio", which needs no
- * rights; each event fills the buffer to two periods, not to its end,
- * every frame queued being one more frame of latency. A program that asks
- * for a period below the engine's default of about 10 ms gets one where
- * Windows 10's IAudioClient3 and the device's driver offer it, at the
- * engine's own rate and channels, and the default otherwise.
+ * The audio stream on Windows: WASAPI in shared mode on the render device
+ * the program named, or the default for the console, in the program's
+ * sample format, rate and layout -- stereo for mono -- described by
+ * WAVEFORMATEXTENSIBLE's channel mask, which the engine converts and remaps
+ * for the device (AUTOCONVERTPCM), event-driven. The stream runs on a thread
+ * of the library's, registered with the Multimedia Class Scheduler as "Pro
+ * Audio", which needs no rights; each event fills the buffer to two periods,
+ * not to its end, every frame queued being one more frame of latency. A
+ * program that asks for a period below the engine's default of about 10 ms
+ * gets one where Windows 10's IAudioClient3 and the device's driver offer
+ * it, at the engine's own rate and channels, and the default otherwise.
  *
  * ole32 and avrt are opened at run time (core/dynlib.h) rather than linked:
  * the link line a consumer inherits is the window's (README *Consuming*),
@@ -21,10 +21,12 @@
  * identifiers are defined here rather than through initguid.h, which the
  * SDKs handle differently.
  *
- * The default device going away -- headphones pulled, a USB card unplugged
- * -- invalidates the client. The thread then counts the stream's frames on
- * the clock as the null stream does, and opens the new default device every
- * half second until one opens.
+ * A stream on the default moves with it: the endpoint notifications
+ * (IMMNotificationClient) wake its thread, which opens the new default.
+ * The device going away -- headphones pulled, a USB card unplugged --
+ * invalidates the client. The thread then counts the stream's frames on
+ * the clock as the null stream does, and opens a device every half second
+ * until one opens: the one named while it is there, else the default.
  */
 
 #define COBJMACROS
@@ -87,12 +89,33 @@ static const GUID IID_CLIENT3 = {
 	0x7ed4ee07, 0x8e67, 0x4cd4, { 0x8c, 0x1a, 0x2b, 0x7a, 0x59, 0x87, 0xad,
 								  0x42 }
 };
+static const GUID IID_UNKNOWN = {
+	0x00000000, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+								  0x46 }
+};
+static const GUID IID_NOTIFY = {
+	0x7991eec9, 0x7e89, 0x4d85, { 0x83, 0x90, 0x6c, 0x70, 0x3c, 0xec, 0x60,
+								  0xc0 }
+};
+/* functiondiscoverykeys_devpkey.h's and mmdeviceapi.h's keys: a device's
+ * name for a person, and the engine's format for it. */
+static const PROPERTYKEY KEY_FRIENDLY_NAME = {
+	{ 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50,
+									0xe0 } },
+	14
+};
+static const PROPERTYKEY KEY_DEVICE_FORMAT = {
+	{ 0xf19f064d, 0x082c, 0x4e27, { 0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e,
+									0x4c } },
+	0
+};
 
 typedef HRESULT(WINAPI *CoInitializeExFn)(LPVOID, DWORD);
 typedef void(WINAPI *CoUninitializeFn)(void);
 typedef HRESULT(WINAPI *CoCreateInstanceFn)(REFCLSID, LPUNKNOWN, DWORD,
 											REFIID, LPVOID *);
 typedef void(WINAPI *CoTaskMemFreeFn)(LPVOID);
+typedef HRESULT(WINAPI *PropVariantClearFn)(PROPVARIANT *);
 typedef HANDLE(WINAPI *AvSetFn)(LPCWSTR, LPDWORD);
 typedef BOOL(WINAPI *AvRevertFn)(HANDLE);
 
@@ -101,6 +124,8 @@ static struct {
 	CoUninitializeFn co_uninit;
 	CoCreateInstanceFn co_create;
 	CoTaskMemFreeFn co_free; /* NULL: no short period, which needs it */
+	/* NULL: no device's name or format, which need it. */
+	PropVariantClearFn prop_clear;
 	AvSetFn av_set;     /* NULL where avrt will not load: no priority */
 	AvRevertFn av_revert;
 } wa;
@@ -124,6 +149,8 @@ static bool wa_load(void)
 			wa.co_create =
 				(CoCreateInstanceFn)fnl_lib_sym(ole, "CoCreateInstance");
 			wa.co_free = (CoTaskMemFreeFn)fnl_lib_sym(ole, "CoTaskMemFree");
+			wa.prop_clear =
+				(PropVariantClearFn)fnl_lib_sym(ole, "PropVariantClear");
 		}
 		void *avrt = fnl_lib_open(AVRT, NULL, 0);
 		if (avrt) {
@@ -160,14 +187,174 @@ typedef struct {
 	double dry_at; /* when what the buffer held runs out; 0 before */
 } WaDevice;
 
+typedef struct WaStream WaStream;
+
+/* Told of the default device's changes (IMMNotificationClient): an object
+ * of the library's, inside the stream and as long-lived, so it counts no
+ * references. */
 typedef struct {
+	IMMNotificationClient iface;
+	WaStream *w;
+} WaNotify;
+
+struct WaStream {
 	FnlAudio *s;
 	FnlThread thread;
 	HANDLE wake;   /* the device's event, and close's */
 	HANDLE opened; /* set once the first open has an answer */
 	FnlAtomicBool stop;
 	bool ok;       /* the first open's answer */
-} WaStream;
+	/* The stream thread's: on the default rather than a device named,
+	 * which a change of the default moves; the first open done; and the
+	 * named device's absence said once. */
+	bool on_default;
+	bool opened_once;
+	bool warned;
+	/* The default changed, from a thread of the system's. */
+	FnlAtomicBool moved;
+	/* What the notifications are registered with, for the stream's life. */
+	IMMDeviceEnumerator *watcher;
+	WaNotify notify;
+	bool registered;
+};
+
+static HRESULT STDMETHODCALLTYPE notify_query(IMMNotificationClient *self,
+											  REFIID riid, void **out)
+{
+	if (!memcmp(riid, &IID_UNKNOWN, sizeof(GUID)) ||
+		!memcmp(riid, &IID_NOTIFY, sizeof(GUID))) {
+		*out = self;
+		return S_OK;
+	}
+	*out = NULL;
+	return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE notify_ref(IMMNotificationClient *self)
+{
+	(void)self;
+	return 1;
+}
+
+/* A device turned on: perhaps the one named, back, which a stream fallen
+ * to the default is woken to move to. A stream with none named has
+ * nothing to look for. */
+static HRESULT STDMETHODCALLTYPE notify_state(IMMNotificationClient *self,
+											  LPCWSTR id, DWORD state)
+{
+	(void)id;
+	WaStream *w = ((WaNotify *)(void *)self)->w;
+	if (state == DEVICE_STATE_ACTIVE && w->s->want_device[0]) {
+		fnl_atomic_store_bool(&w->moved, true);
+		SetEvent(w->wake);
+	}
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE notify_device(IMMNotificationClient *self,
+											   LPCWSTR id)
+{
+	(void)self, (void)id;
+	return S_OK;
+}
+
+/* The default render device for the console changed: the stream thread
+ * is woken to move, where it is on the default. Called on a thread of the
+ * system's, which must not wait. */
+static HRESULT STDMETHODCALLTYPE notify_default(IMMNotificationClient *self,
+												EDataFlow flow, ERole role,
+												LPCWSTR id)
+{
+	(void)id;
+	WaStream *w = ((WaNotify *)(void *)self)->w;
+	if (flow == eRender && role == eConsole) {
+		fnl_atomic_store_bool(&w->moved, true);
+		SetEvent(w->wake);
+	}
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE notify_property(IMMNotificationClient *self,
+												 LPCWSTR id,
+												 const PROPERTYKEY key)
+{
+	(void)self, (void)id, (void)key;
+	return S_OK;
+}
+
+static const IMMNotificationClientVtbl NOTIFY_VTBL = {
+	.QueryInterface = notify_query,
+	.AddRef = notify_ref,
+	.Release = notify_ref,
+	.OnDeviceStateChanged = notify_state,
+	.OnDeviceAdded = notify_device,
+	.OnDeviceRemoved = notify_device,
+	.OnDefaultDeviceChanged = notify_default,
+	.OnPropertyValueChanged = notify_property,
+};
+
+/* A wide string as UTF-8 into `out`, cut on a character's boundary to
+ * fit; empty where it will not convert. */
+static void wide_utf8(LPCWSTR in, char *out, size_t cap)
+{
+	char buf[4 * FNL_AUDIO_DEVICE_TEXT];
+	if (!in ||
+		WideCharToMultiByte(CP_UTF8, 0, in, -1, buf, (int)sizeof buf, NULL,
+							NULL) <= 0)
+		buf[0] = '\0';
+	audio_text_copy(out, cap, buf);
+}
+
+/* A device's id, its name for a person and the engine's format for it, as
+ * FnlAudioDevice has them: empty, or 0, for what will not read. */
+static void device_describe(IMMDevice *dev, char *id, char *name,
+							uint32_t *channels, uint32_t *rate)
+{
+	id[0] = name[0] = '\0';
+	*channels = *rate = 0;
+	LPWSTR wid = NULL;
+	if (SUCCEEDED(IMMDevice_GetId(dev, &wid)) && wid) {
+		wide_utf8(wid, id, FNL_AUDIO_DEVICE_TEXT);
+		if (wa.co_free)
+			wa.co_free(wid);
+	}
+	IPropertyStore *store = NULL;
+	if (!wa.prop_clear ||
+		FAILED(IMMDevice_OpenPropertyStore(dev, STGM_READ, &store)) || !store)
+		return;
+	PROPVARIANT v;
+	memset(&v, 0, sizeof v);
+	if (SUCCEEDED(IPropertyStore_GetValue(store, &KEY_FRIENDLY_NAME, &v)) &&
+		v.vt == VT_LPWSTR)
+		wide_utf8(v.pwszVal, name, FNL_AUDIO_DEVICE_TEXT);
+	wa.prop_clear(&v);
+	memset(&v, 0, sizeof v);
+	WAVEFORMATEX fmt;
+	if (SUCCEEDED(IPropertyStore_GetValue(store, &KEY_DEVICE_FORMAT, &v)) &&
+		v.vt == VT_BLOB && v.blob.pBlobData && v.blob.cbSize >= sizeof fmt) {
+		memcpy(&fmt, v.blob.pBlobData, sizeof fmt);
+		*channels = fmt.nChannels;
+		*rate = fmt.nSamplesPerSec;
+	}
+	wa.prop_clear(&v);
+	IPropertyStore_Release(store);
+}
+
+/* Whether the device `id` names is the default render device for the
+ * console. */
+static bool device_is_default(IMMDeviceEnumerator *e, const char *id)
+{
+	IMMDevice *def = NULL;
+	if (FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(e, eRender,
+														   eConsole, &def)) ||
+		!def)
+		return false;
+	char did[FNL_AUDIO_DEVICE_TEXT], name[FNL_AUDIO_DEVICE_TEXT];
+	uint32_t ch, rate;
+	device_describe(def, did, name, &ch, &rate);
+	IMMDevice_Release(def);
+	return did[0] && !strcmp(did, id);
+}
 
 static void device_release(WaDevice *d)
 {
@@ -239,6 +426,55 @@ static int init_short(const FnlAudio *s, IAudioClient *client,
 	return rc;
 }
 
+/* The device to open into d->device: the one named, while it is there and
+ * active, else the default -- or, on the first open, no device where the
+ * program said no_fallback. */
+static HRESULT device_pick(WaStream *w, WaDevice *d)
+{
+	const FnlAudio *s = w->s;
+	w->on_default = true;
+	if (s->want_device[0]) {
+		WCHAR id[FNL_AUDIO_DEVICE_TEXT];
+		DWORD state = 0;
+		if (MultiByteToWideChar(CP_UTF8, 0, s->want_device, -1, id,
+								FNL_AUDIO_DEVICE_TEXT) > 0 &&
+			SUCCEEDED(IMMDeviceEnumerator_GetDevice(d->enumerator, id,
+													&d->device))) {
+			if (SUCCEEDED(IMMDevice_GetState(d->device, &state)) &&
+				state == DEVICE_STATE_ACTIVE) {
+				w->on_default = false;
+				return S_OK;
+			}
+			IMMDevice_Release(d->device);
+			d->device = NULL;
+		}
+		if (s->strict && !w->opened_once) {
+			fnl_log(FNL_LOG_WARN, "audio: WASAPI has no output %s",
+					s->want_device);
+			return E_FAIL;
+		}
+		if (!w->warned)
+			fnl_log(FNL_LOG_WARN, "audio: WASAPI has no output %s; the "
+								  "default plays",
+					s->want_device);
+		w->warned = true;
+	}
+	return IMMDeviceEnumerator_GetDefaultAudioEndpoint(d->enumerator, eRender,
+														eConsole, &d->device);
+}
+
+/* What fnl_audio_device() says, from the device just opened. */
+static void device_report(WaStream *w, WaDevice *d)
+{
+	char id[FNL_AUDIO_DEVICE_TEXT], name[FNL_AUDIO_DEVICE_TEXT];
+	uint32_t channels, rate;
+	device_describe(d->device, id, name, &channels, &rate);
+	if (id[0])
+		audio_device_now(w->s, id, name,
+						 device_is_default(d->enumerator, id), channels,
+						 rate);
+}
+
 static bool device_open(WaStream *w, WaDevice *d)
 {
 	FnlAudio *s = w->s;
@@ -270,8 +506,7 @@ static bool device_open(WaStream *w, WaDevice *d)
 	HRESULT hr = wa.co_create(&CLSID_ENUMERATOR, NULL, CLSCTX_ALL,
 							  &IID_ENUMERATOR, (void **)&d->enumerator);
 	if (SUCCEEDED(hr))
-		hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(d->enumerator, eRender,
-														 eConsole, &d->device);
+		hr = device_pick(w, d);
 	if (SUCCEEDED(hr))
 		hr = IMMDevice_Activate(d->device, &IID_CLIENT, CLSCTX_ALL, NULL,
 								(void **)&d->client);
@@ -335,6 +570,8 @@ static bool device_open(WaStream *w, WaDevice *d)
 	if (short_rc > 0)
 		fnl_log(FNL_LOG_INFO, "audio: WASAPI: a %u-frame engine period",
 				(unsigned)period);
+	w->opened_once = true;
+	device_report(w, d);
 	return true;
 }
 
@@ -392,6 +629,17 @@ static void *wa_run(void *arg)
 	DWORD task = 0;
 	HANDLE mmcss = wa.av_set ? wa.av_set(L"Pro Audio", &task) : NULL;
 	const bool com = SUCCEEDED(wa.co_init(NULL, COINIT_MULTITHREADED));
+	/* Told when the default changes, on an enumerator of the stream's
+	 * own: without it the stream stays where it is until its device
+	 * goes. */
+	w->notify.iface.lpVtbl = (IMMNotificationClientVtbl *)&NOTIFY_VTBL;
+	w->notify.w = w;
+	if (com && SUCCEEDED(wa.co_create(&CLSID_ENUMERATOR, NULL, CLSCTX_ALL,
+									  &IID_ENUMERATOR,
+									  (void **)&w->watcher)))
+		w->registered =
+			SUCCEEDED(IMMDeviceEnumerator_RegisterEndpointNotificationCallback(
+				w->watcher, &w->notify.iface));
 	WaDevice d = { 0 };
 	w->ok = com && device_open(w, &d);
 	SetEvent(w->opened);
@@ -400,8 +648,7 @@ static void *wa_run(void *arg)
 		if (!live) {
 			count_without(w);
 			if (!fnl_atomic_load_bool(&w->stop) && device_open(w, &d)) {
-				fnl_log(FNL_LOG_INFO, "audio: WASAPI: on the default "
-									  "device again");
+				fnl_log(FNL_LOG_INFO, "audio: WASAPI: on a device again");
 				live = true;
 			}
 			continue;
@@ -411,6 +658,22 @@ static void *wa_run(void *arg)
 		WaitForSingleObject(w->wake, WA_WAIT_MS);
 		if (fnl_atomic_load_bool(&w->stop))
 			break;
+		/* The default moved, or a device came on, and the stream with it
+		 * where it plays on the default: the device named, where that is
+		 * what came back, else the new default, opened at once, and the
+		 * clock kept, as a device gone keeps it, where it will not open. */
+		if (fnl_atomic_load_bool(&w->moved)) {
+			fnl_atomic_store_bool(&w->moved, false);
+			if (w->on_default) {
+				IAudioClient_Stop(d.client);
+				device_release(&d);
+				live = device_open(w, &d);
+				if (!live)
+					fnl_log(FNL_LOG_WARN, "audio: WASAPI: the new default "
+										  "would not open");
+				continue;
+			}
+		}
 		if (!top_up(w, &d)) {
 			fnl_log(FNL_LOG_WARN, "audio: WASAPI: the device went away");
 			device_release(&d);
@@ -420,6 +683,13 @@ static void *wa_run(void *arg)
 	if (d.client)
 		IAudioClient_Stop(d.client);
 	device_release(&d);
+	/* Unregistered before the stream that holds the object is freed: the
+	 * call returns once no notification is under way. */
+	if (w->registered)
+		IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(
+			w->watcher, &w->notify.iface);
+	if (w->watcher)
+		IMMDeviceEnumerator_Release(w->watcher);
 	if (com)
 		wa.co_uninit();
 	if (mmcss)
@@ -470,6 +740,70 @@ bool audio_open_wasapi(FnlAudio *s)
 		return false;
 	}
 	return true;
+}
+
+/* fnl_audio_devices()'s list, made on a thread of its own: COM is then
+ * the library's to start in the apartment it wants, whatever the
+ * caller's thread has started already. */
+typedef struct {
+	AudioDeviceList *list;
+	bool ok;
+} WaList;
+
+static void *wa_list_run(void *arg)
+{
+	WaList *l = arg;
+	if (FAILED(wa.co_init(NULL, COINIT_MULTITHREADED)))
+		return NULL;
+	IMMDeviceEnumerator *e = NULL;
+	IMMDeviceCollection *all = NULL;
+	UINT n = 0;
+	if (SUCCEEDED(wa.co_create(&CLSID_ENUMERATOR, NULL, CLSCTX_ALL,
+							   &IID_ENUMERATOR, (void **)&e)) &&
+		SUCCEEDED(IMMDeviceEnumerator_EnumAudioEndpoints(
+			e, eRender, DEVICE_STATE_ACTIVE, &all)) &&
+		SUCCEEDED(IMMDeviceCollection_GetCount(all, &n))) {
+		char def[FNL_AUDIO_DEVICE_TEXT] = "";
+		IMMDevice *dd = NULL;
+		uint32_t ch, rate;
+		if (SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(
+				e, eRender, eConsole, &dd)) &&
+			dd) {
+			char name[FNL_AUDIO_DEVICE_TEXT];
+			device_describe(dd, def, name, &ch, &rate);
+			IMMDevice_Release(dd);
+		}
+		l->ok = true;
+		for (UINT i = 0; i < n && l->ok; i++) {
+			IMMDevice *dev = NULL;
+			if (FAILED(IMMDeviceCollection_Item(all, i, &dev)) || !dev)
+				continue;
+			char id[FNL_AUDIO_DEVICE_TEXT], name[FNL_AUDIO_DEVICE_TEXT];
+			device_describe(dev, id, name, &ch, &rate);
+			IMMDevice_Release(dev);
+			if (id[0])
+				l->ok = audio_device_add(l->list, id, name,
+										 def[0] && !strcmp(id, def), ch, rate);
+		}
+	}
+	if (all)
+		IMMDeviceCollection_Release(all);
+	if (e)
+		IMMDeviceEnumerator_Release(e);
+	wa.co_uninit();
+	return NULL;
+}
+
+bool audio_devices_wasapi(AudioDeviceList *list)
+{
+	if (!wa_load())
+		return false;
+	WaList l = { list, false };
+	FnlThread t;
+	if (!fnl_thread_start(&t, wa_list_run, &l))
+		return false;
+	fnl_thread_join(t);
+	return l.ok;
 }
 
 #endif /* _WIN32 */
