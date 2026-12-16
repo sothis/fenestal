@@ -79,8 +79,9 @@ static void worker_run(State *s)
 	close(s->fds[1]);
 #endif
 	/* The join is the main thread's, as the thread is: posted, and posted
-	 * again where sixteen calls are already queued. */
-	while (!fnl_post_main(s->app, finished, s)) {
+	 * again where sixteen calls are already queued -- unless the window has
+	 * closed, after which nothing takes the queue and main() joins. */
+	while (!s->stop && !fnl_post_main(s->app, finished, s)) {
 #ifdef _WIN32
 		Sleep(10);
 #else

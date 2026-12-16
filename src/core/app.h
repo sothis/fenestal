@@ -2142,6 +2142,10 @@ struct FnlApp {
 	/* The buttons whose press was posted, by FnlButton bit: a release
 	 * during a calibration goes for those alone. The input thread's. */
 	uint32_t buttons_down;
+	/* The FnlPenFlags of the last pen reading posted: one during a
+	 * calibration goes where it clears one of them -- the tip lifted, the
+	 * pen out of range. The input thread's. */
+	uint32_t pen_told;
 	/* A pick's inventory lines, held until its list is merged, which is
 	 * what numbers them (inventory_say()). The thread picking. */
 	char inv_name[GPU_LIST_MAX][GPU_NAME_MAX];

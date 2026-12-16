@@ -476,6 +476,11 @@ static OSStatus devices_changed(AudioObjectID obj, UInt32 n,
 				c->s->want_device);
 		c->fallen = false;
 		unit_move(c, dev);
+	} else if (dev != kAudioObjectUnknown) {
+		/* Gone and back between two of these: the same device under the
+		 * new number Core Audio gives one that returns. Nothing where the
+		 * number is the unit's (unit_move()). */
+		unit_move(c, dev);
 	}
 	fnl_mutex_unlock(&c->move);
 	return noErr;
@@ -520,6 +525,12 @@ static void ca_close(FnlAudio *s)
 	if (c->watching)
 		(void)ca.unlisten(kAudioObjectSystemObject, &DEVICES, devices_changed,
 						  c);
+	/* Apple does not say the removal waits for a call under way, and a
+	 * listener does all it does under `move`: taken once here, it is let go
+	 * by any that holds it before the unit goes. One dispatched and not yet
+	 * at the lock is not waited for (TODO.md). */
+	fnl_mutex_lock(&c->move);
+	fnl_mutex_unlock(&c->move);
 	if (c->started)
 		ca.stop(c->unit);
 	if (c->initialized)

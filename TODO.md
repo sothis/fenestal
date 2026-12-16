@@ -41,7 +41,34 @@ run again on 2026-12-02 and still show what their drafts say.
 
 ## Defects found by reading, not yet fixed
 
-A defect a read finds goes here, checked against the code. None is open.
+A defect a read finds goes here, checked against the code. These five were
+found in the 1.2.0 review (2026-12-16) and are what 1.2.0 ships with; each
+is a narrow case, and the header or DESIGN says what a program sees.
+
+- **Core Audio: a device listener already dispatched when the stream
+  closes** (`coreaudio.c`, `ca_close()`). The listeners are removed and the
+  `move` lock taken and given back, so one that holds the lock is waited
+  for; one Core Audio has dispatched but that has not reached the lock yet
+  runs after the stream is freed. Core Audio's removal does not wait for a
+  dispatched block, so the fix is a count the listener holds and the close
+  waits down, or the listener's queue drained after the removal.
+- **WASAPI: a named device that is there but cannot be opened** (another
+  program holds it exclusively) is retried and never left for the default.
+  The header promises the default only for a device that is not there, so
+  this is a gap, not a broken promise: a stream asked for one device gives
+  silence while it is held.
+- **PipeWire: no reconnection after the sound service restarts.** The
+  stream reaches its error state and stays silent, its clock running, until
+  the program opens it again (the header says so).
+- **WASAPI: the stream's clock loses the time a device change takes.** The
+  frames between the old device's going and the new one's first period are
+  not counted, so `fnl_audio_frames()` falls behind the wall clock by that
+  much, where PipeWire's and Core Audio's do not.
+- **Pads with several windows: a slot remembers one window.** Focus that
+  moves back tells that window of the pads again, and a pad's going reaches
+  the window told last; the others are not told it went (the header and
+  DESIGN *Gamepads and joysticks* say so). The fix is a set of windows a
+  slot, its connection told to each window as it first has the focus.
 
 ## Checks that can be run here and have not been
 

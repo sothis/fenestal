@@ -154,6 +154,16 @@ void mt_pixels_record(App *a, const FnlFrame *fr)
 											  (NSUInteger)spans[i].len)];
 	const PixPush push = pixels_push(a, fr, f, p->target_linear[fr->target]);
 	id<MTLRenderCommandEncoder> enc = sc.encoder;
+	/* The scene's rectangle again: the program's on_record, run first,
+	 * may have left a viewport or scissor of its own (a minimap), and the
+	 * shader reads the scene's pixels off the viewport. */
+	const struct RendererState *g = MT(a);
+	[enc setViewport:(MTLViewport){ g->scene_x_now, g->scene_y_now,
+									g->scene_w_now, g->scene_h_now, 0.0, 1.0 }];
+	[enc setScissorRect:(MTLScissorRect){ (NSUInteger)g->scene_x_now,
+										  (NSUInteger)g->scene_y_now,
+										  (NSUInteger)g->scene_w_now,
+										  (NSUInteger)g->scene_h_now }];
 	[enc setDepthStencilState:p->no_depth];
 	[enc setCullMode:MTLCullModeNone];
 	[enc setFragmentBytes:&push length:sizeof push atIndex:0];

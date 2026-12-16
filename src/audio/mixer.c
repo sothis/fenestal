@@ -2385,6 +2385,19 @@ static void mix_block(AudioMixer *m, uint32_t ncand, float *dst, uint32_t n,
 	buses_fold(m, dst, n);
 }
 
+/* What the mix made of `n` samples that is not a number, or infinite,
+ * made silence: gains each finite may have a product that is not, and a
+ * float stream would hand it to the sound service, which mixes it into
+ * every other program's sound; the limiter, too, reads an infinite peak
+ * as a gain of 0 and makes it NaN. One test a sample, over a block still
+ * in the cache. */
+static void silence_nonfinite(float *buf, size_t n)
+{
+	for (size_t j = 0; j < n; j++)
+		if (!(fabsf(buf[j]) <= FLT_MAX))
+			buf[j] = 0.0f;
+}
+
 /* The limiter over `n` frames of the device's channels: each frame's peak
  * held to the ceiling by a gain that falls to it at once and comes back
  * over LIMIT_RELEASE_S. No look-ahead, so no latency: the frame that
@@ -2480,6 +2493,8 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 			publish(m, i, v->play,
 					voice_frames(v) - (double)(v->start - first) * step, step,
 					0, -(double)(v->start - first), mixed_ns);
+			/* A play the program timed is not the quietest to take. */
+			fnl_atomic_store_u32_relaxed(&m->level[i], float_bits(FLT_MAX));
 			continue;
 		}
 		voice_measure(m, s, v, frames + skipped);
@@ -2592,8 +2607,10 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 			const size_t base = (size_t)off * ch;
 			if (f32) {
 				float *o = (float *)out + base;
-				if (mixing)
+				if (mixing) {
 					mix_block(m, ncand, o, n, off, inv);
+					silence_nonfinite(o, samples);
+				}
 				if (limit)
 					limit_block(m, o, n);
 				continue;
@@ -2603,8 +2620,10 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 			int16_t *o = (int16_t *)out + base;
 			for (size_t j = 0; j < samples; j++)
 				m->block[j] = (float)o[j] * (1.0f / 32768.0f);
-			if (mixing)
+			if (mixing) {
 				mix_block(m, ncand, m->block, n, off, inv);
+				silence_nonfinite(m->block, samples);
+			}
 			if (limit)
 				limit_block(m, m->block, n);
 			for (size_t j = 0; j < samples; j++) {
@@ -2840,7 +2859,15 @@ static bool post(AudioMixer *m, uint32_t i, bool play, FnlAudioSound *sound,
 		slot->timed = timed;
 	}
 	if (p) {
-		slot->params = *p;
+		const uint32_t offset = slot->params.offset;
+		const float fade_in   = slot->params.fade_in;
+		slot->params          = *p;
+		/* The two that are fnl_audio_play()'s alone: a set that comes
+		 * before the audio thread has taken the play keeps the play's. */
+		if (!play && fnl_atomic_load_u32(&slot->taken) != slot->play) {
+			slot->params.offset  = offset;
+			slot->params.fade_in = fade_in;
+		}
 		m->priority[i] = p->priority;
 	}
 	slot_close(m, i);
@@ -2911,6 +2938,18 @@ bool fnl_audio_set_reverb(FnlAudio *audio, const FnlAudioReverb *reverb)
 	return fnl_audio_set_room(audio, 0, reverb);
 }
 
+/* The level a voice is taken by: as the audio thread last measured it, or
+ * the loudest where a play posted to it is not taken yet, whose level is
+ * still the sound it cuts -- several plays in one period would each take
+ * the same voice, and only the last be heard. */
+static float level_to_take(AudioMixer *m, uint32_t i)
+	FNL_REQUIRES(m->lock)
+{
+	if (fnl_atomic_load_u32(&m->slot[i].taken) != m->slot[i].play)
+		return FLT_MAX;
+	return bits_float(fnl_atomic_load_u32_relaxed(&m->level[i]));
+}
+
 /* FNL_AUDIO_VOICE_ANY's voice, past the reserved ones: the first silent
  * one; else the first playing nothing that is still fading out, whose fade
  * the play cuts; else the one of lowest priority no higher than
@@ -2937,8 +2976,7 @@ static uint32_t voice_any(AudioMixer *m, int32_t priority)
 		const int32_t pr = m->priority[i];
 		if (pr > priority)
 			continue;
-		const float level =
-			bits_float(fnl_atomic_load_u32_relaxed(&m->level[i]));
+		const float level = level_to_take(m, i);
 		if (best == m->count || pr < best_priority ||
 			(pr == best_priority && level < best_level)) {
 			best = i;
@@ -2964,8 +3002,7 @@ static uint32_t sound_any(AudioMixer *m, const FnlAudioSound *sound,
 		playing++;
 		if (m->priority[i] > priority)
 			continue;
-		const float level =
-			bits_float(fnl_atomic_load_u32_relaxed(&m->level[i]));
+		const float level = level_to_take(m, i);
 		if (best == m->count || level < best_level) {
 			best = i;
 			best_level = level;
@@ -3005,8 +3042,10 @@ static bool play_on(FnlAudio *audio, uint32_t voice, FnlAudioSound *sound,
 	const bool any = voice == FNL_AUDIO_VOICE_ANY;
 	uint32_t i = m->count, n = 0;
 	fnl_mutex_lock(&m->lock);
+	/* Every play, numbered or not, lets go of the released sounds the
+	 * voices have finished with, as the header has it. */
+	reap_all(m);
 	if (any) {
-		reap_all(m);
 		i = sound->max_voices ? sound_any(m, sound, p.priority)
 							  : voice_any(m, p.priority);
 	} else if (!voice_named(m, voice, &i)) {
@@ -3053,9 +3092,12 @@ uint32_t fnl_audio_voices_set(FnlAudio *audio, uint32_t count,
 	if (!audio || !audio->mixer || count == 0 || !voices || !params)
 		return 0;
 	/* The program's own header's stride, which each entry must also say
-	 * it is: params_read() judges what the size allows. */
+	 * it is: params_read() judges what the size allows. No program's is
+	 * longer than this library's, whose header fnl_init() would refuse,
+	 * and a size past it -- one never set -- would walk off the array. */
 	const size_t stride = params->size;
-	if (stride == 0 || stride % FNL_ALIGNOF(FnlAudioVoiceParams) != 0)
+	if (stride == 0 || stride > sizeof(FnlAudioVoiceParams) ||
+		stride % FNL_ALIGNOF(FnlAudioVoiceParams) != 0)
 		return 0;
 	AudioMixer *m = audio->mixer;
 	const unsigned char *at = (const unsigned char *)params;

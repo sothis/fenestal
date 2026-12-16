@@ -10640,12 +10640,14 @@ asking on a timer:
   or the person moved elsewhere (WirePlumber's restore, a mixer's
   move): which sink the stream is linked to is in the registry's links,
   which the watch does not follow, and the header says so.
-- *WASAPI* opens a named endpoint by `GetDevice()`, and a stream on the
-  default registers an `IMMNotificationClient` -- a C vtable, the object
-  inside the stream and counting no references -- whose
-  `OnDefaultDeviceChanged` wakes the stream's thread, which reopens on
-  the new default. A named device gone is the device-gone path: the
-  clock counts while the named one, then the default, is tried every half
+- *WASAPI* opens a named endpoint by `GetDevice()`, and every stream
+  registers an `IMMNotificationClient` -- a C vtable, the object inside
+  the stream and counting no references. On the default its
+  `OnDefaultDeviceChanged` wakes the stream's thread, which reopens on the
+  new default; a named stream's `OnDeviceStateChanged` wakes it when its
+  own device turns on again, so it goes back at once rather than at the
+  next retry. A named device gone is the device-gone path: the clock
+  counts while the named one, then the default, is tried every half
   second. Listing runs on a thread of its own, whose COM apartment is the
   library's choice whatever the caller's thread has.
 - *Core Audio's* default output unit follows the default itself; a named
@@ -10762,7 +10764,11 @@ one still fading out from a stop, whose fade the new play would cut;
 with every voice busy it takes the voice of lowest priority no higher
 than the new play's, the quietest among equals by the level the audio
 thread last published, which is how a game's important sounds keep
-their voices when a hundred unimportant ones are asked for.
+their voices when a hundred unimportant ones are asked for. A voice
+whose play the audio thread has not taken yet, or which waits for its
+frame, counts as the loudest: its level is the sound it cut, or none
+yet, and three plays in one period would otherwise each take the same
+quiet voice and only the last be heard.
 
 **The program never waits for the audio thread, and it never for the
 program.** Each voice has a slot holding the latest play and parameters,
@@ -11109,9 +11115,11 @@ one place every backend reports it, so it retargets there), and while no
 window has the focus, none -- a game in the background should not be played
 by the pad on the desk -- unless `pads_in_background` says to give them to
 the first window. A window the events start going to is told of every pad
-there already that it has not been (`FNL_EVENT_PAD_ADDED`), so a pad plugged
-in before the first focus is not lost, and a pad that goes is told to the
-window told it came. The snapshot answers from any window.
+there already (`FNL_EVENT_PAD_ADDED`), so a pad plugged in before the first
+focus is not lost, and a pad that goes is told to the window told last that
+it came. A slot remembers that one window alone: with several, the focus
+moving back to a window tells it of the pad again, and the others are not
+told it went (`TODO.md`). The snapshot answers from any window.
 
 **A reader runs on a thread of its own.** A pad must not reach the caller
 when the window server next has something to say: Wayland's and X11's loops

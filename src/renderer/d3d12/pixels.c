@@ -308,6 +308,18 @@ void d3d_pixels_record(App *a, const FnlFrame *fr)
 		s->read_in = D3D(a)->lists;
 		read = s->local;
 	}
+	/* The scene's rectangle again: the program's on_record, run first,
+	 * may have left a viewport or scissor of its own (a minimap), and the
+	 * shader reads the scene's pixels off the viewport. */
+	const D3D12_RECT sr = D3D(a)->scene_rect_now;
+	const D3D12_VIEWPORT vp = { (float)sr.left,
+								(float)sr.top,
+								(float)(sr.right - sr.left),
+								(float)(sr.bottom - sr.top),
+								0.0f,
+								1.0f };
+	ID3D12GraphicsCommandList_RSSetViewports(list, 1, &vp);
+	ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &sr);
 	const PixPush push = pixels_push(a, fr, f, p->target_linear[fr->target]);
 	ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, p->root);
 	ID3D12GraphicsCommandList_SetPipelineState(list, p->pipeline[fr->target]);

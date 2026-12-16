@@ -496,6 +496,10 @@ static void *pad_thread(void *arg)
 {
 	Evdev *e = arg;
 	rescan(e);
+	/* With no notification, a deadline: a timeout of the poll alone would
+	 * rescan only after two seconds in which no pad said anything, which
+	 * in play is never. */
+	double next_scan = now_seconds() + RESCAN_MS / 1000.0;
 	for (;;) {
 		struct pollfd pf[2 + EVDEV_DEVS];
 		Dev *of[2 + EVDEV_DEVS];
@@ -514,7 +518,12 @@ static void *pad_thread(void *arg)
 				pf[n].events = POLLIN;
 				of[n++]      = &e->dev[i];
 			}
-		const int r = poll(pf, n, e->notify >= 0 ? -1 : RESCAN_MS);
+		int wait_ms = -1;
+		if (e->notify < 0) {
+			const double left = next_scan - now_seconds();
+			wait_ms = left <= 0.0 ? 0 : (int)(left * 1000.0) + 1;
+		}
+		const int r = poll(pf, n, wait_ms);
 		/* A failed poll() writes no revents, and pf's are left from before
 		 * or never set: an interrupted one is only asked again. */
 		if (r < 0) {
@@ -524,16 +533,9 @@ static void *pad_thread(void *arg)
 		}
 		if (pf[0].revents)
 			break;
-		if (r == 0) {
-			rescan(e);
-			continue;
-		}
-		if (e->notify >= 0 && pf[1].revents) {
-			char buf[4096];
-			while (read(e->notify, buf, sizeof buf) > 0) {
-			}
-			rescan(e);
-		}
+		/* The devices first: one that hung up is closed before a rescan,
+		 * which would otherwise take its node, given again to the pad that
+		 * came back, for the dead entry and pass the new one over. */
 		for (nfds_t i = 0; i < n; i++)
 			if (of[i] && pf[i].revents) {
 				const bool gone = (pf[i].revents & (POLLERR | POLLHUP |
@@ -541,6 +543,16 @@ static void *pad_thread(void *arg)
 				if (gone || !dev_read(e, of[i]))
 					dev_close(e, of[i]);
 			}
+		if (e->notify >= 0 && pf[1].revents) {
+			char buf[4096];
+			while (read(e->notify, buf, sizeof buf) > 0) {
+			}
+			rescan(e);
+		}
+		if (e->notify < 0 && now_seconds() >= next_scan) {
+			rescan(e);
+			next_scan = now_seconds() + RESCAN_MS / 1000.0;
+		}
 	}
 	for (int i = 0; i < EVDEV_DEVS; i++)
 		if (e->dev[i].fd >= 0)

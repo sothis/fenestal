@@ -1080,10 +1080,12 @@ typedef enum {
 	 * beside the pointer events the same pen makes: a pen is a pointer
 	 * too, its tip a left press, its first barrel button a right press and
 	 * its second a middle one, so a program that reads the mouse works with
-	 * it as it stands. On X11 the server makes those presses, and its pen
-	 * drivers make the first barrel button a middle press and the second a
-	 * right one; the flags name the buttons alike everywhere. Coalesces as
-	 * motion does. Since 1.2. */
+	 * it as it stands. The system makes those presses where it has its own:
+	 * on X11 the pen drivers make the first barrel button a middle press and
+	 * the second a right one, on Windows the barrel is a right press with
+	 * the tip down and names no second, and on macOS the tablet's driver
+	 * says. The flags name the buttons alike everywhere. Coalesces as motion
+	 * does. Since 1.2. */
 	FNL_EVENT_PEN = 29, /* ev.pen */
 
 	/* Input: a gamepad or joystick joined or left the program, in the slot
@@ -1284,7 +1286,9 @@ typedef enum {
 /* A pen: where it is in window points, the tip's pressure 0 to 1 (0 off
  * the surface), its tilt from upright in degrees, -90 to 90 each way (0 where
  * the device does not say), and FnlPenFlags. A pen leaving range is one
- * event without FNL_PEN_IN_RANGE. */
+ * event without FNL_PEN_IN_RANGE -- on X11, which has no proximity event,
+ * at the pointer's next motion that is not the pen's, its leaving the
+ * window or the device going. */
 typedef struct {
 	double x, y;
 	float pressure;
@@ -1642,8 +1646,9 @@ FNL_API bool fnl_is_closing(const FnlApp *app); /* [any] */
  *
  * False when the queue is full (sixteen at a time): nothing is dropped
  * silently, and the caller posts again later. A call still queued when the
- * host's last window is shut down is not run. Safe from [any] thread; `fn`
- * may post again. Since 1.2. */
+ * host's last window is shut down is not run, and the queue goes with the
+ * host: every thread that posts has stopped before that fnl_shutdown().
+ * Safe from [any] thread; `fn` may post again. Since 1.2. */
 FNL_API bool fnl_post_main(FnlApp *app, void (*fn)(void *ud),
 						   void *ud); /* [any] */
 
@@ -1765,8 +1770,11 @@ FNL_API bool fnl_poll_event(FnlApp *app, FnlEvent *out); /* [any] */
  * goes; FNL_EVENT_PAD_ADDED and _REMOVED say when. Pads are the program's,
  * not a window's: their events go to the queue of the window that has the
  * focus, and to none while no window of the program has it unless
- * FnlInitDesc::pads_in_background says so (then to the first window's). The
- * snapshot below answers from any window, focused or not.
+ * FnlInitDesc::pads_in_background says so (then to the first window's). A
+ * window the events move to hears of the pads there already; with several
+ * windows, one the focus comes back to hears of them again, and a pad's
+ * going reaches the window told last. The snapshot below answers from any
+ * window, focused or not.
  *
  * A *gamepad* is a pad the library maps onto one layout, FnlPadButton and
  * FnlPadAxis: the kernel's own layout on Linux and FreeBSD (the drivers for
@@ -3725,7 +3733,8 @@ FNL_API bool fnl_pixels_present(FnlApp *app,
 								const FnlPicture *picture); /* [any] */
 
 /* How the picture is filtered, and how it is placed: see above. A value
- * out of range, or a shape below 0, does nothing. From the next frame. */
+ * out of range, or a shape below 0, a million or more or not a number,
+ * does nothing. From the next frame. */
 FNL_API void fnl_pixels_set_filter(FnlApp *app,
 								   FnlPictureFilter filter); /* [any] */
 FNL_API void fnl_pixels_set_fit(FnlApp *app, FnlPictureFit fit,
@@ -3768,15 +3777,20 @@ FNL_API bool fnl_pixels_at(const FnlApp *app, double x_pt, double y_pt,
  * in the stream's sample format, and must not block: no lock another
  * thread holds for long, no allocation, no file. `out` is NULL on the null
  * stream, whose frames nobody hears: they are passed over and not made. So
- * it is where PipeWire or Core Audio has no output left at all and calls
- * nothing: the library then calls from a thread of its own at the same
- * pace, so the stream's clock goes on, until the system calls again. Two
- * calls never overlap. `skipped` is how many frames the device played
- * since the call before without a call having filled them -- a cycle the
- * system woke too late for -- where the system says so, else 0: a program
- * that keeps its own clock by the frames it made adds them. It runs from
- * fnl_audio_open() on until fnl_audio_close() returns, which waits for a
- * call under way; never close the stream from inside it. Since 1.2. */
+ * it is on any system while the stream has no device to play on -- PipeWire
+ * or Core Audio with no output left at all, WASAPI between a device gone
+ * and the next -- and the system calls nothing: the library then calls
+ * from a thread of its own at the same pace, so the stream's clock goes
+ * on, until the system calls again. A sound service that ends altogether
+ * -- PipeWire restarted -- is not reconnected to: the stream goes on
+ * silent, its clock running, until the program opens it again. A callback
+ * that writes tests `out` first, on every system. Two calls never
+ * overlap. `skipped` is how many frames the device played since the call
+ * before without a call having filled them -- a cycle the system woke too
+ * late for -- where the system says so, else 0: a program that keeps its
+ * own clock by the frames it made adds them. It runs from fnl_audio_open()
+ * on until fnl_audio_close() returns, which waits for a call under way;
+ * never close the stream from inside it. Since 1.2. */
 typedef struct FnlAudio FnlAudio;
 
 typedef enum {
@@ -4140,9 +4154,9 @@ typedef enum {
 
 /* How a voice plays. fnl_audio_voice_defaults() fills it: gain and pitch 1,
  * centred, not positional, INVERSE from 1 with rolloff 1 and no maximum,
- * priority 0 on the master bus, no filter, no reverb, no LFE, the whole
- * sound looped, no glide, no fade, no cone (both 360), no spread, the
- * direct sound at 1 and unfiltered, room 0. */
+ * priority 0 on the master bus, no filter, no reverb, no LFE, not looped
+ * (a loop asked for is the whole sound), no glide, no fade, no cone (both
+ * 360), no spread, the direct sound at 1 and unfiltered, room 0. */
 typedef struct {
 	size_t size; /* sizeof(FnlAudioVoiceParams) */
 	/* A factor on the samples, 0 or more: 1 is as made. */

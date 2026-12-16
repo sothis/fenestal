@@ -609,6 +609,16 @@ void vk_pixels_record(App *a, const FnlFrame *fr)
 	 * cover. */
 	PixSpan spans[2];
 	(void)pixels_region_update(s->map, &s->held, f, spans);
+	/* The scene's rectangle again: the program's on_record, run first,
+	 * may have left a viewport or scissor of its own (a minimap), and the
+	 * shader reads the scene's pixels off the viewport. */
+	const VkRect2D sr = VK(a)->scene_rect;
+	const VkViewport vp = {
+		(float)sr.offset.x, (float)sr.offset.y, (float)sr.extent.width,
+		(float)sr.extent.height, 0.0f, 1.0f
+	};
+	vkCmdSetViewport(cb, 0, 1, &vp);
+	vkCmdSetScissor(cb, 0, 1, &sr);
 	const PixPush push = pixels_push(a, fr, f, p->target_linear[fr->target]);
 	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
 					  p->pipeline[fr->target]);

@@ -2352,12 +2352,17 @@ void app_touch(App *a, FnlEventType type, int id, double x_pt, double y_pt,
 void app_pen(App *a, double x_pt, double y_pt, float pressure, float tilt_x,
 			 float tilt_y, uint32_t flags)
 {
-	if (app_rank_holds_input(a))
+	if (app_rank_holds_input(a) && !(a->pen_told & ~flags))
 		return;
+	a->pen_told = flags;
 	FnlEvent ev     = { .type = FNL_EVENT_PEN };
 	ev.pen.x        = x_pt;
 	ev.pen.y        = y_pt;
-	ev.pen.pressure = pressure >= 0.0f && pressure <= 1.0f ? pressure : 0.0f;
+	/* 0 off the surface, as the header has it, whatever the backend kept:
+	 * X11 posts the last reading's pressure with the tip's release. */
+	const bool down = (flags & FNL_PEN_TIP) != 0;
+	const bool sane = pressure >= 0.0f && pressure <= 1.0f;
+	ev.pen.pressure = down && sane ? pressure : 0.0f;
 	ev.pen.tilt_x   = tilt_x >= -90.0f && tilt_x <= 90.0f ? tilt_x : 0.0f;
 	ev.pen.tilt_y   = tilt_y >= -90.0f && tilt_y <= 90.0f ? tilt_y : 0.0f;
 	ev.pen.flags    = flags;
@@ -4425,6 +4430,9 @@ static FnlResult window_start(App *a)
 	if (!fnl_thread_start(&a->render_thread, render_loop, a)) {
 		if (a->renderer && a->renderer_ready)
 			RENDERER(a)->thread_enter(a);
+		/* A job on_gpu_created started is joined first, whatever the
+		 * program delivers below: the device goes with the window. */
+		app_prepare_wait(a);
 		/* Where on_gpu_created ran the pair is balanced here:
 		 * fnl_shutdown() destroys the device objects and never calls back.
 		 * A device lost before the run was never handed over, so there is
@@ -4462,6 +4470,12 @@ static void window_stop(App *a)
 	if (a->renderer && a->renderer_ready)
 		RENDERER(a)->thread_enter(a);
 
+	/* A job of fnl_scene_prepare()'s before the drain, whatever path
+	 * follows: one still submitting would put work on the queue after it,
+	 * and its objects are the device's, torn down next. Nothing where none
+	 * runs. */
+	app_prepare_wait(a);
+
 	/* After the join *and* after the device has drained: the join says
 	 * nothing about the queue, and a caller destroying its pipelines here
 	 * would destroy objects a submitted command buffer is still executing
@@ -4472,10 +4486,6 @@ static void window_stop(App *a)
 		a->cb_gpu_created = false;
 		deliver_gpu_lost(a);
 	}
-	/* Whatever the path above took: a job of fnl_scene_prepare()'s never
-	 * outlives the run it was started in, the render thread's state it
-	 * writes being torn down next. Nothing where none runs. */
-	app_prepare_wait(a);
 
 	a->in_run = false;
 }

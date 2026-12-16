@@ -319,6 +319,9 @@ so a program that calls one is refused by a 1.1 loader.
   The figure is exact on every system, in place of the Windows snapshot of
   the whole process, Linux's reading of `/proc`'s thread names and macOS's
   task's thread count.
+- **The metrics panel's CPU is a share of the whole machine**, not of one
+  core: four threads each at 20 % of a core on four cores read 20 %, where
+  they read 80 %. The panel is drawn as a card, its readouts framed.
 - **The program's own descriptors in the pump's wait: `fnl_watch()`,
   `fnl_watch_set()` and `fnl_unwatch()`.** A socket, a pipe or a child's
   output is waited on with the window server, and its function is called on

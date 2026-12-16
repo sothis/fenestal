@@ -865,8 +865,11 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 	VK(a)->scene_dmg_set = false;
 	VK(a)->scene_dmg_n   = 0;
 	/* How the scene is made: a copy and a shader, or two filters, may round
-	 * a pixel apart, so a recording made another way changes all of it. */
-	VK(a)->rec_mode = (uint32_t)ds->aa << 4 |
+	 * a pixel apart, so a recording made another way changes all of it. So
+	 * does one with no scene -- a preparation's panel in its place -- and
+	 * the first after it: the program's damage is against its own last
+	 * recording, which is not what the window showed in between. */
+	VK(a)->rec_mode = (uint32_t)ds->aa << 4 | (ds->preparing ? 4u : 0u) |
 					  (transfer ? 3u
 					   : scene_offscreen(a, ds) ? (scene_msaa(a, ds) ? 2u : 1u)
 												: 0u);

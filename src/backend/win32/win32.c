@@ -3535,10 +3535,14 @@ static void win32_pump(App *a, int timeout_ms)
 	if (timeout_ms >= 0 || n) {
 		/* A bound of the caller's own, for a loop that is not fnl_run()'s
 		 * (fnl_pump()), or a handle of the caller's: wait for the queue,
-		 * the handles or the time, then take what there is. */
-		const DWORD r = MsgWaitForMultipleObjects(
-			n, n ? hs : NULL, FALSE,
-			timeout_ms >= 0 ? (DWORD)timeout_ms : INFINITE, QS_ALLINPUT);
+		 * the handles or the time, then take what there is. Input
+		 * already in the queue ends the wait too (MWMO_INPUTAVAILABLE): a
+		 * peek between turns -- pump_sent(), size_await() -- may have
+		 * marked it seen, and without the flag only input newer than that
+		 * would. */
+		const DWORD r = MsgWaitForMultipleObjectsEx(
+			n, n ? hs : NULL, timeout_ms >= 0 ? (DWORD)timeout_ms : INFINITE,
+			QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 		if (n)
 			watch_answer(a->host, hs, n, r);
 		if (!PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
