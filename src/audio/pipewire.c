@@ -404,6 +404,10 @@ typedef struct {
 	char deflt[FNL_AUDIO_DEVICE_TEXT];
 	int pending;
 	bool done;
+	/* Whether the stream asked for its named sink (target.object): a sink
+	 * that was not there at the open was left to the default, and a node
+	 * of that name appearing later is not where the stream plays. */
+	bool follow_named;
 	FnlAudio *s; /* NULL for a list */
 } PwWatch;
 
@@ -470,7 +474,9 @@ static void watch_report(PwWatch *w)
 {
 	if (!w->s)
 		return;
-	const PwSink *k = watch_find(w, w->s->want_device);
+	const PwSink *k = w->follow_named
+						  ? watch_find(w, w->s->want_device)
+						  : NULL;
 	if (!k)
 		k = watch_find(w, w->deflt);
 	if (k)
@@ -550,6 +556,16 @@ static void on_global_remove(void *data, uint32_t id)
 			watch_report(w);
 			return;
 		}
+	/* The default metadata went (the session manager restarted): bind the
+	 * one that replaces it as it appears. */
+	if (w->metadata && id == w->metadata_id) {
+		hook_remove(&w->metadata_hook);
+		pw.proxy_destroy(w->metadata);
+		w->metadata = NULL;
+		w->metadata_id = 0;
+		w->deflt[0] = '\0';
+		watch_report(w);
+	}
 }
 
 static void on_core_done(void *data, uint32_t id, int seq)
@@ -579,12 +595,13 @@ static bool watch_sync(PwWatch *w)
  * one for the metadata's properties. False, with nothing left listening,
  * where the server does not answer. */
 static bool watch_begin(PwWatch *w, struct pw_thread_loop *loop,
-						struct pw_core *core, FnlAudio *s)
+						struct pw_core *core, FnlAudio *s, bool follow_named)
 {
 	memset(w, 0, sizeof *w);
 	w->loop = loop;
 	w->core = core;
 	w->s = s;
+	w->follow_named = follow_named;
 	w->core_events.version = 0;
 	w->core_events.done = on_core_done;
 	PW_METHODS(pw_core_methods, core)
@@ -640,7 +657,7 @@ bool audio_devices_pipewire(AudioDeviceList *list)
 			pw.context_new(pw.loop_get_loop(loop), NULL, 0);
 		struct pw_core *core = ctx ? pw.context_connect(ctx, NULL, 0) : NULL;
 		PwWatch *w = core ? calloc(1, sizeof *w) : NULL;
-		if (w && watch_begin(w, loop, core, NULL)) {
+		if (w && watch_begin(w, loop, core, NULL, false)) {
 			ok = true;
 			for (uint32_t i = 0; i < w->nsink && ok; i++)
 				ok = audio_device_add(list, w->sink[i].name, w->sink[i].desc,
@@ -706,8 +723,12 @@ static void on_process(void *data)
 	struct pw_buffer *b = pw.dequeue(p->stream);
 	if (!b)
 		return;
+	if (!b->buffer || b->buffer->n_datas == 0 || !b->buffer->datas) {
+		pw.queue(p->stream, b);
+		return;
+	}
 	struct spa_data *d = &b->buffer->datas[0];
-	if (!d->data) {
+	if (!d->data || !d->chunk) {
 		pw.queue(p->stream, b);
 		return;
 	}
@@ -902,7 +923,7 @@ bool audio_open_pipewire(FnlAudio *s)
 	struct pw_core *core =
 		ok && pw.devices ? pw.stream_get_core(p->stream) : NULL;
 	if (core) {
-		p->watching = watch_begin(&p->watch, p->loop, core, s);
+		p->watching = watch_begin(&p->watch, p->loop, core, s, target != NULL);
 		if (!p->watching)
 			watch_end(&p->watch);
 	}

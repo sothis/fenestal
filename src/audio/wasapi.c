@@ -475,6 +475,8 @@ static void device_report(WaStream *w, WaDevice *d)
 						 rate);
 }
 
+static bool top_up(WaStream *w, WaDevice *d);
+
 static bool device_open(WaStream *w, WaDevice *d)
 {
 	FnlAudio *s = w->s;
@@ -545,8 +547,8 @@ static bool device_open(WaStream *w, WaDevice *d)
 		return false;
 	}
 	if (!period) {
-		REFERENCE_TIME t = 0;
-		IAudioClient_GetDevicePeriod(d->client, &t, NULL);
+		REFERENCE_TIME t = 0, least = 0;
+		IAudioClient_GetDevicePeriod(d->client, &t, &least);
 		period = (UINT32)((uint64_t)t * s->info.rate / 10000000u);
 	}
 	if (!period)
@@ -560,6 +562,14 @@ static bool device_open(WaStream *w, WaDevice *d)
 	if (!s->info.period)
 		s->info.period = period;
 	fnl_atomic_store_u64(&s->latency_ns, device_latency_ns(s, d));
+	/* Filled before it starts, as the engine wants: started empty, it
+	 * plays its first period as silence, and the first fill is a period
+	 * late. A buffer that will not fill is a device already gone. */
+	if (!top_up(w, d)) {
+		fnl_log(FNL_LOG_WARN, "audio: WASAPI: the device would not fill");
+		device_release(d);
+		return false;
+	}
 	hr = IAudioClient_Start(d->client);
 	if (FAILED(hr)) {
 		fnl_log(FNL_LOG_WARN, "audio: WASAPI: error 0x%08lx",
@@ -582,16 +592,19 @@ static bool top_up(WaStream *w, WaDevice *d)
 {
 	FnlAudio *s = w->s;
 	UINT32 padding = 0;
+	/* Any failure leaves the device unusable -- gone, or the engine shut
+	 * down -- so the caller releases it and looks for one again, rather
+	 * than standing with a stream that never fills. */
 	HRESULT hr = IAudioClient_GetCurrentPadding(d->client, &padding);
 	if (FAILED(hr))
-		return hr != AUDCLNT_E_DEVICE_INVALIDATED;
+		return false;
 	const UINT32 n = d->target > padding ? d->target - padding : 0;
 	BYTE *data = NULL;
 	if (n == 0)
 		return true;
 	hr = IAudioRenderClient_GetBuffer(d->render, n, &data);
 	if (FAILED(hr))
-		return hr != AUDCLNT_E_DEVICE_INVALIDATED;
+		return false;
 	const double now = now_seconds();
 	uint32_t skipped = 0;
 	if (padding == 0 && d->dry_at > 0.0 && now > d->dry_at &&
@@ -615,11 +628,18 @@ static void count_without(WaStream *w)
 	const double until = now_seconds() + WA_REOPEN_S;
 	double at = now_seconds();
 	while (!fnl_atomic_load_bool(&w->stop) && at < until) {
+		const double now = now_seconds();
+		if (at > now) {
+			/* A wake that is not the stop -- a device notification --
+			 * only looks at the clock again; it must not add a period
+			 * before its time. */
+			const double left = at - now;
+			const DWORD ms = left < 3600.0 ? (DWORD)(left * 1e3) + 1u : 1u;
+			WaitForSingleObject(w->wake, ms);
+			continue;
+		}
 		audio_run(s, NULL, period, 0);
 		at += step;
-		const double now = now_seconds();
-		if (at > now)
-			WaitForSingleObject(w->wake, (DWORD)((at - now) * 1e3) + 1u);
 	}
 }
 
@@ -673,6 +693,9 @@ static void *wa_run(void *arg)
 										  "would not open");
 				continue;
 			}
+			/* On the device named, which stays: what fnl_audio_device()
+			 * says of it, whether it is the default now among them. */
+			device_report(w, &d);
 		}
 		if (!top_up(w, &d)) {
 			fnl_log(FNL_LOG_WARN, "audio: WASAPI: the device went away");

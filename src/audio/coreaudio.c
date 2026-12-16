@@ -500,8 +500,12 @@ static OSStatus render(void *user, AudioUnitRenderActionFlags *flags,
 		c->in_step = c->timed && d > -0.5 && d < 0.5;
 		c->next_time = stamp->mSampleTime + frames;
 		c->timed = true;
+	} else {
+		/* No sample time to compare: the next one that has it starts the
+		 * count over rather than reading this call's frames as skipped. */
+		c->timed = c->in_step = false;
 	}
-	if (data->mNumberBuffers > 0 && data->mBuffers[0].mData)
+	if (data && data->mNumberBuffers > 0 && data->mBuffers[0].mData)
 		audio_serve(s, data->mBuffers[0].mData, frames, skipped);
 	return noErr;
 }
@@ -533,22 +537,28 @@ bool audio_open_coreaudio(FnlAudio *s)
 		return false;
 	/* A device named is played on by the HAL's unit, set to it; one not
 	 * there is the default unit's, or no stream where the program said
-	 * no_fallback. */
+	 * no_fallback. A named stream whose device is away plays on the default
+	 * and watches the list for it to come back. */
+	const bool wanted = s->want_device[0] != '\0';
 	AudioDeviceID named = kAudioObjectUnknown;
-	if (s->want_device[0]) {
+	bool missing = false;
+	if (wanted) {
 		named = find_output(s->want_device);
 		if (named == kAudioObjectUnknown && s->strict) {
 			fnl_log(FNL_LOG_WARN, "audio: Core Audio has no output %s",
 					s->want_device);
 			return false;
 		}
-		if (named == kAudioObjectUnknown)
+		if (named == kAudioObjectUnknown) {
 			fnl_log(FNL_LOG_WARN, "audio: Core Audio has no output %s; the "
 								  "default plays",
 					s->want_device);
+			missing = true;
+		}
 	}
-	if (named == kAudioObjectUnknown &&
-		default_output() == kAudioObjectUnknown) {
+	const AudioDeviceID target =
+		named != kAudioObjectUnknown ? named : default_output();
+	if (target == kAudioObjectUnknown) {
 		fnl_log(FNL_LOG_WARN, "audio: Core Audio: no output device");
 		return false;
 	}
@@ -556,7 +566,8 @@ bool audio_open_coreaudio(FnlAudio *s)
 	if (!c)
 		return false;
 	c->s = s;
-	c->named = named != kAudioObjectUnknown;
+	c->named = wanted;
+	c->fallen = missing;
 	fnl_mutex_init(&c->move);
 	s->impl = c;
 	s->close = ca_close;
@@ -571,8 +582,7 @@ bool audio_open_coreaudio(FnlAudio *s)
 	OSStatus st = comp ? ca.instance_new(comp, &c->unit) : -1;
 	if (st == noErr && c->named)
 		st = ca.set_property(c->unit, kAudioOutputUnitProperty_CurrentDevice,
-							 kAudioUnitScope_Global, 0, &named, sizeof named);
-	const AudioDeviceID target = c->named ? named : default_output();
+							 kAudioUnitScope_Global, 0, &target, sizeof target);
 	const bool f32 = s->info.sample == FNL_AUDIO_F32;
 	const UInt32 frame_bytes =
 		(UInt32)(s->device_channels * audio_sample_bytes(s));
@@ -634,7 +644,7 @@ bool audio_open_coreaudio(FnlAudio *s)
 	uint64_t ns = 0;
 	uint32_t period = 0;
 	if (st == noErr)
-		device_figures(unit_device(c->unit), s->info.rate, &ns, &period);
+		device_figures(target, s->info.rate, &ns, &period);
 	if (st == noErr && !period) {
 		UInt32 most = 0, size = sizeof most;
 		(void)ca.get_property(c->unit, kAudioUnitProperty_MaximumFramesPerSlice,
@@ -645,14 +655,32 @@ bool audio_open_coreaudio(FnlAudio *s)
 	fnl_atomic_store_u64(&s->latency_ns, ns);
 	if (st == noErr && (st = ca.start(c->unit)) == noErr)
 		c->started = true;
-	if (st == noErr)
-		device_report(c, c->named ? named : unit_device(c->unit));
+	if (st == noErr) {
+		const AudioDeviceID playing = unit_device(c->unit);
+		device_report(c, playing != kAudioObjectUnknown ? playing : target);
+	}
 	if (st == noErr)
 		c->listening = ca.listen(kAudioObjectSystemObject, &DEFAULT_OUTPUT,
 								 default_changed, c) == noErr;
 	if (st == noErr && c->named)
 		c->watching = ca.listen(kAudioObjectSystemObject, &DEVICES,
 								devices_changed, c) == noErr;
+	/* It may have come while the unit was opening, before the list was
+	 * watched: find it again rather than play the default until the next
+	 * change. */
+	if (st == noErr && c->fallen) {
+		fnl_mutex_lock(&c->move);
+		if (c->fallen) {
+			const AudioDeviceID back = find_output(s->want_device);
+			if (back != kAudioObjectUnknown) {
+				fnl_log(FNL_LOG_INFO, "audio: Core Audio: %s is back",
+						s->want_device);
+				c->fallen = false;
+				unit_move(c, back);
+			}
+		}
+		fnl_mutex_unlock(&c->move);
+	}
 	if (st != noErr) {
 		fnl_log(FNL_LOG_WARN, "audio: Core Audio: error %d", (int)st);
 		ca_close(s);

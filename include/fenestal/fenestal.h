@@ -4384,12 +4384,12 @@ FNL_API bool fnl_audio_voice_seek(FnlAudio *audio, uint32_t voice,
  * range, a handle that names nothing, or a voice playing nothing, does
  * nothing. */
 FNL_API void fnl_audio_voice_stop(FnlAudio *audio, uint32_t voice); /* [any] */
-/* Stops `voice` once it has faded to silence over `seconds` -- the
- * stream's next period where that is shorter -- playing on as it fades,
- * moved and changed as any voice, and still playing until it ends; a
- * later fnl_audio_play() on it cuts the fade. What fnl_audio_voice_stop()
- * does nothing for, this does nothing for, and for `seconds` below 0 or
- * not finite. Since 1.2. */
+/* Stops `voice` once it has faded to silence over `seconds`, or over the
+ * stream's next period where `seconds` is shorter than it, playing on as
+ * it fades, moved and changed as any voice, and still playing until it
+ * ends; a later fnl_audio_play() on it cuts the fade. What
+ * fnl_audio_voice_stop() does nothing for, this does nothing for, and for
+ * `seconds` below 0 or not finite. Since 1.2. */
 FNL_API void fnl_audio_voice_fade_out(FnlAudio *audio, uint32_t voice,
 									  float seconds); /* [any] */
 /* Whether `voice` plays a sound, paused, virtual or not, as last told or
@@ -4425,7 +4425,8 @@ FNL_API uint32_t fnl_audio_voices_playing(FnlAudio *audio, uint64_t *playing,
  * much as it has yet to go. A streamed sound whose queue runs dry stands where
  * it ran out. False, writing nothing, where the voice plays nothing -- from the
  * period its sound ends in, though its last frames may still be on their way to
- * the ear -- is paused, or has not had a period since the play. Since 1.2. */
+ * the ear -- is paused, or its stream is, or has not had a period since the
+ * play. Since 1.2. */
 FNL_API bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice,
 									  double *frames); /* [any] */
 

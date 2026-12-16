@@ -62,13 +62,19 @@
  * of up to RATIO_MAX frames a frame must not carry past 64 bits. */
 #define SOUND_FRAMES_MAX (1u << 30)
 /* The frames a sound may move on in one frame of the stream: 16x pitch on a
- * 24x rate ratio, with the Doppler shift, held below this. */
-#define RATIO_MAX 1024.0
+ * 24x rate ratio, with the Doppler shift -- at most 4x along with it -- held
+ * below this. */
+#define RATIO_MAX 2048.0
 /* What one stride of moving on unheard may add to a place: with RATIO_MAX,
- * 2^10 * 2^32 * 2^20 = 2^62, on a place below 2^62. */
+ * 2^11 * 2^32 * 2^20 = 2^63, which a place below 2^62 keeps within 64
+ * bits. */
 #define SKIP_STRIDE (1u << 20)
 #define PITCH_MAX 16.0f
 #define DOPPLER_MAX 10.0f
+/* The largest coordinate the distance arithmetic sees: squared and summed
+ * in float, 1e18 leaves room below FLT_MAX, where a finite position passed
+ * would otherwise overflow to an infinity or a NaN. */
+#define COORD_MAX 1.0e18f
 /* The Doppler factor is held within two octaves either way, and each
  * velocity below the speed of sound, so a source passing through the
  * listener or faster than sound is a sweep and not a pole. */
@@ -393,6 +399,7 @@ typedef struct {
 typedef struct {
 	uint32_t channel;
 	float az; /* radians, 0 ahead, positive right */
+	float sx, sy; /* its bearing's sine and cosine, fixed for the layout */
 } Speaker;
 
 struct AudioMixer {
@@ -439,6 +446,9 @@ struct AudioMixer {
 	FnlAudioReverb reverb[FNL_AUDIO_ROOMS_MAX]; /* under rev_busy */
 
 	/* The audio thread's. */
+	/* Whether this stream pause's voices have been marked unheard and
+	 * paused, once per pause. */
+	bool pause_cleared;
 	/* The stream's last pauses, as stream frames [from, to): a voice joining
 	 * from a frame already past skips the frames since less those, in which
 	 * the voices playing stood still. Older pauses than these are
@@ -563,7 +573,7 @@ FnlResult fnl_audio_sound_create(const FnlAudioSoundDesc *desc,
 						"FnlAudioSoundDesc is %zu bytes; this build knows "
 						"%zu",
 						desc->size, sizeof *desc);
-	if (desc->size < offsetof(FnlAudioSoundDesc, stream) + sizeof(bool) ||
+	if (desc->size < sizeof *desc ||
 		desc->size % FNL_ALIGNOF(FnlAudioSoundDesc) != 0)
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioSoundDesc::size is %zu; pass sizeof "
@@ -738,8 +748,7 @@ static bool params_read(const FnlAudioVoiceParams *in, FnlAudioVoiceParams *out)
 	if (!in)
 		return true;
 	/* The struct came with 1.2, so 1.2's every field is the least. */
-	if (in->size > sizeof *in ||
-		in->size < offsetof(FnlAudioVoiceParams, lfe) + sizeof(float))
+	if (in->size != sizeof *in)
 		return false;
 	memcpy(out, in, in->size);
 	out->size = sizeof *out;
@@ -766,8 +775,7 @@ static bool params_read(const FnlAudioVoiceParams *in, FnlAudioVoiceParams *out)
 static bool listener_read(const FnlAudioListener *in, FnlAudioListener *out)
 {
 	fnl_audio_listener_defaults(out);
-	if (!in || in->size > sizeof *in ||
-		in->size < offsetof(FnlAudioListener, head_radius) + sizeof(float))
+	if (!in || in->size != sizeof *in)
 		return false;
 	memcpy(out, in, in->size);
 	out->size = sizeof *out;
@@ -782,8 +790,7 @@ static bool bus_read(const FnlAudioBusParams *in, uint32_t bus, uint32_t nbus,
 					 uint32_t nrooms, FnlAudioBusParams *out)
 {
 	fnl_audio_bus_defaults(out);
-	if (!in || in->size > sizeof *in ||
-		in->size < offsetof(FnlAudioBusParams, duck_release) + sizeof(float))
+	if (!in || in->size != sizeof *in)
 		return false;
 	memcpy(out, in, in->size);
 	out->size = sizeof *out;
@@ -802,8 +809,7 @@ static bool bus_read(const FnlAudioBusParams *in, uint32_t bus, uint32_t nbus,
 static bool reverb_read(const FnlAudioReverb *in, FnlAudioReverb *out)
 {
 	fnl_audio_reverb_defaults(out);
-	if (!in || in->size > sizeof *in ||
-		in->size < offsetof(FnlAudioReverb, width) + sizeof(float))
+	if (!in || in->size != sizeof *in)
 		return false;
 	memcpy(out, in, in->size);
 	out->size = sizeof *out;
@@ -856,13 +862,24 @@ static void ear_from(Ear *e, const FnlAudioListener *l, float rate)
 {
 	vec_in(e->pos, l->position);
 	vec_in(e->vel, l->velocity);
+	for (uint32_t k = 0; k < 3; k++)
+		e->vel[k] = clampf(e->vel[k], -COORD_MAX, COORD_MAX);
 	e->gain = l->gain;
 	e->doppler = l->doppler;
 	e->speed = l->speed_of_sound > 0.0f ? l->speed_of_sound : SPEED_OF_SOUND;
 	e->hrtf = l->hrtf;
 	const float radius = l->head_radius > 0.0f ? l->head_radius : HEAD_RADIUS;
-	e->head_s = radius / e->speed;
-	e->ktau = rate * radius / e->speed;
+	/* Brown and Duda's shelf has tau = a / 2c, and the bilinear transform's
+	 * K is 2 rate tau: the rate by the radius over the speed of sound. Both
+	 * held finite for a radius or a speed at the ends of float. */
+	double hs = (double)radius / (double)e->speed;
+	if (hs > 1.0e6)
+		hs = 1.0e6;
+	double kt = (double)rate * hs;
+	if (kt > 1.0e6)
+		kt = 1.0e6;
+	e->head_s = (float)hs;
+	e->ktau = (float)kt;
 	/* Right is ahead across up; up is made square to the two again. */
 	float up_in[3];
 	vec_in(e->ahead, l->forward);
@@ -926,9 +943,9 @@ static void layout_from(AudioMixer *m)
 			m->lfe = (int)c;
 			continue;
 		}
-		const Speaker sp = {
-			c, speaker_degrees(layout[c], m->channels) * (PI_F / 180.0f)
-		};
+		const float az =
+			speaker_degrees(layout[c], m->channels) * (PI_F / 180.0f);
+		const Speaker sp = { c, az, sinf(az), cosf(az) };
 		/* By bearing, from behind on the left round to behind on the
 		 * right. */
 		uint32_t k = m->nring++;
@@ -1170,8 +1187,7 @@ static bool voice_take(AudioMixer *m, uint32_t i)
 	if (slot->play != v->play) {
 		v->play = slot->play;
 		if (slot->sound) {
-			/* A cut: the sound before is not read again from here. A
-			 * voice heard goes on being heard, from its new aim. */
+			/* A cut: the sound before is not read again from here. */
 			play = true;
 			v->sound = slot->sound;
 			/* A streamed sound may have been played before, by this
@@ -1195,12 +1211,13 @@ static bool voice_take(AudioMixer *m, uint32_t i)
 			 * a timed one is on its frame already. */
 			v->begun = slot->start;
 			v->begun_known = slot->timed;
-			/* A timed play is silent until its frame: the sound it cut
-			 * is not heard from here, so it enters afresh. */
-			if (slot->timed && v->heard) {
-				v->heard = false;
-				fnl_atomic_store_bool(&slot->heard, false);
-			}
+			/* A new sound enters afresh: the mix gives it its first aim
+			 * (a cut not faded) or fades it in from silence (an offset or
+			 * a fade), and its filters and head history start empty. A
+			 * timed play likewise is unheard until its frame, so a stop or
+			 * pause in the wait ends it at once. */
+			v->heard = false;
+			fnl_atomic_store_bool(&slot->heard, false);
 			fnl_atomic_store_u32(&slot->reading, v->play);
 			if (!v->listed) {
 				v->listed = true;
@@ -1357,8 +1374,8 @@ static void pan_ring(const AudioMixer *m, float az, float spread, float gain,
 			break;
 		}
 	const float px = sinf(az), py = cosf(az);
-	const float ax = sinf(m->ring[a].az), ay = cosf(m->ring[a].az);
-	const float bx = sinf(m->ring[b].az), by = cosf(m->ring[b].az);
+	const float ax = m->ring[a].sx, ay = m->ring[a].sy;
+	const float bx = m->ring[b].sx, by = m->ring[b].sy;
 	const float det = ax * by - ay * bx;
 	float ga = 1.0f, gb = 0.0f;
 	if (fabsf(det) > 1e-6f) {
@@ -1392,6 +1409,9 @@ static void head_aim(const AudioMixer *m, Voice *v, float lat, float gain)
 	for (uint32_t ear = 0; ear < 2; ear++) {
 		const float c = ear == 0 ? -lat : lat;
 		const float angle = acosf(clampf(c, -1.0f, 1.0f));
+		/* Brown and Duda's alpha, its least at 150 degrees from the ear and
+		 * rising again towards 180: the bright spot behind a sphere, where
+		 * the waves round both sides meet, which the model keeps. */
 		v->alpha_to[ear] = (1.0f + SHADOW_ALPHA_MIN / 2.0f) +
 						   (1.0f - SHADOW_ALPHA_MIN / 2.0f) *
 							   cosf(angle / SHADOW_THETA_MIN * PI_F);
@@ -1429,7 +1449,8 @@ static float cone_gain(const FnlAudioVoiceParams *p, float off)
 /* How loud a voice will be heard this period -- its gain, its envelope, its
  * distance, its cone and its buses' chain in it -- and its step through its
  * sound, the Doppler shift in it: all that ranks it, and all a voice moved
- * on unheard needs. Its glides move on by the period's `frames` first. A
+ * on unheard needs. Its glides move on by the period's `frames` -- the
+ * frames mixed and those skipped before them -- first. A
  * positional voice's place from the listener is kept for voice_aim(). A
  * square root and a few multiplies -- an arc cosine more for a cone -- so
  * every voice playing can have it, however few are mixed. */
@@ -1455,13 +1476,19 @@ static void voice_measure(AudioMixer *m, const FnlAudio *s, Voice *v,
 		float rel[3], vel[3], x, ahead;
 		vec_in(rel, p->position);
 		vec_in(vel, p->velocity);
+		if (!p->relative) {
+			rel[0] -= e->pos[0];
+			rel[1] -= e->pos[1];
+			rel[2] -= e->pos[2];
+		}
+		for (uint32_t k = 0; k < 3; k++) {
+			rel[k] = clampf(rel[k], -COORD_MAX, COORD_MAX);
+			vel[k] = clampf(vel[k], -COORD_MAX, COORD_MAX);
+		}
 		if (p->relative) {
 			x = rel[0];
 			ahead = -rel[2];
 		} else {
-			rel[0] -= e->pos[0];
-			rel[1] -= e->pos[1];
-			rel[2] -= e->pos[2];
 			x = dot3(rel, e->right);
 			ahead = dot3(rel, e->ahead);
 		}
@@ -1491,8 +1518,9 @@ static void voice_measure(AudioMixer *m, const FnlAudio *s, Voice *v,
 			const float vs = clampf(dot3(vel, dir), -lim, lim);
 			const float shift = (e->speed + e->doppler * vl) /
 								(e->speed + e->doppler * vs);
-			ratio *= (double)clampf(shift, 1.0f / DOPPLER_SHIFT_MAX,
-									DOPPLER_SHIFT_MAX);
+			if (isfinite(shift))
+				ratio *= (double)clampf(shift, 1.0f / DOPPLER_SHIFT_MAX,
+										DOPPLER_SHIFT_MAX);
 		}
 	}
 	if (ratio > RATIO_MAX)
@@ -1546,7 +1574,8 @@ static void voice_aim(AudioMixer *m, Voice *v)
 	const Bus *bus = &m->bus[p->bus < m->nbus ? p->bus : 0];
 	/* The direct sound's: the sends go by the voice's gain alone. */
 	const float gain = v->gain * p->direct_gain;
-	float cutoff = p->lowpass > 0.0f ? p->lowpass : CUTOFF_TOP;
+	/* No filter asked for yet; a cutoff is laid on top only where one is. */
+	float cutoff = p->lowpass > 0.0f ? p->lowpass : FLT_MAX;
 	const bool two = v->sound->channels == 2 && !p->positional;
 	memset(v->t, 0, sizeof v->t);
 	v->head = false;
@@ -1568,8 +1597,11 @@ static void voice_aim(AudioMixer *m, Voice *v)
 		const float inside = fmaxf(
 			dist < p->ref_distance ? 1.0f - dist / p->ref_distance : 0.0f,
 			p->spread);
-		if (p->air_absorption > 0.0f) {
-			const float over = fmaxf(dist / p->ref_distance - 1.0f, 0.0f);
+		/* The air's dulling past ref_distance alone: within it the cutoff
+		 * would be CUTOFF_TOP, under the rate's most at 48 kHz, a filter
+		 * run on every near voice for nothing heard. */
+		const float over = dist / p->ref_distance - 1.0f;
+		if (p->air_absorption > 0.0f && over > 0.0f) {
 			const float air =
 				CUTOFF_TOP / (1.0f + p->air_absorption * over / 10.0f);
 			cutoff = fminf(cutoff, fmaxf(air, CUTOFF_AIR_LEAST));
@@ -1581,9 +1613,10 @@ static void voice_aim(AudioMixer *m, Voice *v)
 			 * ears alone do not give. */
 			if (ahead < 0.0f && dist > 1e-6f) {
 				const float behind = (-ahead / dist) * (1.0f - inside);
-				cutoff = fminf(cutoff, CUTOFF_TOP + (CUTOFF_BEHIND -
-													 CUTOFF_TOP) *
-														behind);
+				if (behind > 0.0f)
+					cutoff = fminf(cutoff, CUTOFF_TOP + (CUTOFF_BEHIND -
+														 CUTOFF_TOP) *
+															behind);
 			}
 		} else if (m->channels == 2) {
 			/* Left to right by the sine of its bearing, at equal power. */
@@ -1734,6 +1767,9 @@ static uint32_t render_stream(AudioMixer *m, Voice *v, uint32_t from,
 	uint64_t r = fnl_atomic_load_u64(&snd->played);
 	uint32_t frac = (uint32_t)v->at;
 	const uint32_t cap = snd->frames;
+	/* The ring index follows `r` by addition, a division only where it
+	 * wraps or the step leaps a queue shorter than itself. */
+	uint32_t k = (uint32_t)(r % cap);
 	const float *f = snd->sample == FNL_AUDIO_F32 ? snd->data : NULL;
 	const int16_t *h = snd->data;
 	uint32_t i = from;
@@ -1746,8 +1782,8 @@ static uint32_t render_stream(AudioMixer *m, Voice *v, uint32_t from,
 				m->src[0][i] = m->src[1][i] = 0.0f;
 			break;
 		}
-		const uint32_t k = (uint32_t)(r % cap);
-		const uint32_t k1 = avail > 1 ? (uint32_t)((r + 1) % cap) : k;
+		const uint32_t k1 =
+			avail > 1 ? (k + 1 == cap ? 0 : k + 1) : k;
 		const float t = (float)frac * (1.0f / 4294967296.0f);
 		if (snd->channels == 1) {
 			const float a = sample_at(f, h, k), b = sample_at(f, h, k1);
@@ -1767,8 +1803,12 @@ static uint32_t render_stream(AudioMixer *m, Voice *v, uint32_t from,
 			}
 		}
 		const uint64_t adv = (uint64_t)frac + v->step;
+		const uint32_t q = (uint32_t)(adv >> 32);
 		frac = (uint32_t)adv;
-		r += adv >> 32;
+		r += q;
+		k += q;
+		if (k >= cap)
+			k = q < cap ? k - cap : (uint32_t)((uint64_t)k % cap);
 		if (r > w)
 			r = w;
 	}
@@ -2061,17 +2101,21 @@ static void buses_fold(AudioMixer *m, float *out, uint32_t n)
 			continue;
 		}
 		const float *x = bus->buf;
+		/* The peak goes up with the fold, before its own gain: one read
+		 * of the block for both. */
 		float peak = bus->level;
-		for (size_t j = 0; j < samples; j++)
-			peak = fmaxf(peak, fabsf(x[j]));
-		bus->level = peak;
 		const float d = (want - bus->gain) / (float)n;
 		float *dst = b == 0 ? out : bus_buf(m, bus->p.parent, samples);
 		for (uint32_t i = 0; i < n; i++) {
 			const float g = bus->gain + d * (float)i;
-			for (uint32_t c = 0; c < ch; c++)
-				dst[(size_t)i * ch + c] += x[(size_t)i * ch + c] * g;
+			for (uint32_t c = 0; c < ch; c++) {
+				const size_t j = (size_t)i * ch + c;
+				const float v = x[j];
+				peak = fmaxf(peak, fabsf(v));
+				dst[j] += v * g;
+			}
 		}
+		bus->level = peak;
 		bus->gain = want;
 	}
 }
@@ -2291,10 +2335,28 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 	AudioMixer *m = s->mixer;
 	mixer_take(m);
 	if (paused) {
+		/* Voices stand still and are heard by nothing: a voice last mixed
+		 * is no longer heard, and its place is read as paused, beside
+		 * the stream's own pause's frames. Once per pause, since nothing
+		 * mixes while it lasts. */
+		if (!m->pause_cleared) {
+			m->pause_cleared = true;
+			for (uint32_t l = 0; l < m->nlive; l++) {
+				const uint32_t i = m->live[l];
+				Voice *v = &m->voice[i];
+				if (v->heard) {
+					v->heard = false;
+					fnl_atomic_store_bool(&m->slot[i].heard, false);
+				}
+				if (fnl_atomic_load_u32_relaxed(&m->slot[i].pub_play) != 0)
+					publish(m, i, 0, 0.0, 0.0, 0, 0.0, 0);
+			}
+		}
 		pause_note(m, fnl_atomic_load_u64(&s->frames),
 				   (uint64_t)frames + skipped);
 		return;
 	}
+	m->pause_cleared = false;
 	fnl_atomic_store_u32(&m->period_frames, frames);
 	buses_aim(m, frames);
 	/* The stream frame this period's first is, past the frames skipped
@@ -2319,9 +2381,12 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 			continue;
 		}
 		if (v->p.paused && !(v->heard && out)) {
-			v->heard = false;
-			fnl_atomic_store_bool(&m->slot[i].heard, false);
-			publish(m, i, 0, 0.0, 0.0, 0, 0.0, mixed_ns);
+			if (v->heard) {
+				v->heard = false;
+				fnl_atomic_store_bool(&m->slot[i].heard, false);
+			}
+			if (fnl_atomic_load_u32_relaxed(&m->slot[i].pub_play) != 0)
+				publish(m, i, 0, 0.0, 0.0, 0, 0.0, 0);
 			continue;
 		}
 		/* fnl_audio_play_at()'s, to begin past this period: it waits, and
@@ -2334,13 +2399,13 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 					0, -(double)(v->start - first), mixed_ns);
 			continue;
 		}
-		voice_measure(m, s, v, frames);
+		voice_measure(m, s, v, frames + skipped);
 		/* Its fade out done unheard: nothing left to fade. */
 		if (v->stopping && !(v->heard && out)) {
 			voice_end(m, i);
 			continue;
 		}
-		fnl_atomic_store_u32(&m->level[i], float_bits(v->level));
+		fnl_atomic_store_u32_relaxed(&m->level[i], float_bits(v->level));
 		/* One begun in this period is silent for its lead; one whose frame
 		 * has gone -- the program named a frame already past, or frames
 		 * were skipped over it -- joins its sound where it would be had it
@@ -2403,8 +2468,10 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 			(v->stopping || (k < m->mixed && v->level >= HEARD_LEAST));
 		if (!want && !(v->heard && out)) {
 			v->fresh = false;
-			v->heard = false;
-			fnl_atomic_store_bool(&m->slot[i].heard, false);
+			if (v->heard) {
+				v->heard = false;
+				fnl_atomic_store_bool(&m->slot[i].heard, false);
+			}
 			const uint32_t lead = v->lead < frames ? v->lead : frames;
 			v->lead = 0;
 			if (!voice_skip(v, frames - lead))
@@ -2482,8 +2549,10 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 			voice_end(m, i);
 			continue;
 		}
+		const bool was_heard = v->heard;
 		v->heard = !v->leaving;
-		fnl_atomic_store_bool(&m->slot[i].heard, v->heard);
+		if (was_heard != v->heard)
+			fnl_atomic_store_bool(&m->slot[i].heard, v->heard);
 	}
 
 	/* The voices whose sound ended this period leave the list, the rest
@@ -2618,6 +2687,15 @@ static uint32_t play_next(Control *c)
 	return n;
 }
 
+/* Whether voice `c`'s control side still holds `sound`. */
+static bool held_has(const Control *c, const FnlAudioSound *sound)
+{
+	for (uint32_t k = 0; k < c->nheld; k++)
+		if (c->held[k].sound == sound)
+			return true;
+	return false;
+}
+
 /* A change into a voice's slot: a play of `sound` (NULL to stop) where
  * `play`, and the parameters where `p`; the play's number into `*number`
  * where it is not NULL. False where the voice holds as many plays as it
@@ -2633,10 +2711,33 @@ static bool post(AudioMixer *m, uint32_t i, bool play, FnlAudioSound *sound,
 	if (play) {
 		if (sound && c->nheld >= HELD_MAX)
 			return false;
-		if (sound && sound->stream &&
-			fnl_atomic_add_u32(&sound->claimed, 1) != 0) {
-			fnl_atomic_add_u32(&sound->claimed, UINT32_MAX);
-			return false;
+		if (sound && sound->stream) {
+			/* The same voice may start its streamed sound again; another
+			 * one still reading it is looked for after a pass over the
+			 * voices the audio thread has answered for since, so a claim
+			 * whose play ended is let go rather than refused. */
+			bool own = held_has(c, sound);
+			bool got = false;
+			if (own) {
+				fnl_atomic_add_u32(&sound->claimed, 1);
+				got = true;
+			} else if (fnl_atomic_add_u32(&sound->claimed, 1) == 0) {
+				got = true;
+			} else {
+				fnl_atomic_add_u32(&sound->claimed, UINT32_MAX);
+				reap_all(m);
+				own = held_has(c, sound);
+				if (own) {
+					fnl_atomic_add_u32(&sound->claimed, 1);
+					got = true;
+				} else if (fnl_atomic_add_u32(&sound->claimed, 1) == 0) {
+					got = true;
+				} else {
+					fnl_atomic_add_u32(&sound->claimed, UINT32_MAX);
+				}
+			}
+			if (!got)
+				return false;
 		}
 		n = play_next(c);
 		if (sound) {
@@ -2751,7 +2852,8 @@ static uint32_t voice_any(AudioMixer *m, int32_t priority)
 		const int32_t pr = m->priority[i];
 		if (pr > priority)
 			continue;
-		const float level = bits_float(fnl_atomic_load_u32(&m->level[i]));
+		const float level =
+			bits_float(fnl_atomic_load_u32_relaxed(&m->level[i]));
 		if (best == m->count || pr < best_priority ||
 			(pr == best_priority && level < best_level)) {
 			best = i;
@@ -2777,7 +2879,8 @@ static uint32_t sound_any(AudioMixer *m, const FnlAudioSound *sound,
 		playing++;
 		if (m->priority[i] > priority)
 			continue;
-		const float level = bits_float(fnl_atomic_load_u32(&m->level[i]));
+		const float level =
+			bits_float(fnl_atomic_load_u32_relaxed(&m->level[i]));
 		if (best == m->count || level < best_level) {
 			best = i;
 			best_level = level;
@@ -2831,8 +2934,10 @@ static bool play_on(FnlAudio *audio, uint32_t voice, FnlAudioSound *sound,
 		const bool was = c->by_any;
 		c->by_any = any;
 		ok = post(m, i, true, sound, &p, timed, start, &n);
-		if (!ok)
+		if (!ok) {
 			c->by_any = was;
+			reap(m, i);
+		}
 	}
 	fnl_mutex_unlock(&m->lock);
 	if (ok && voice_out)
@@ -2992,7 +3097,7 @@ uint32_t fnl_audio_voices_playing(FnlAudio *audio, uint64_t *playing,
 	}
 	if (heard)
 		for (uint32_t i = 0; i < shown; i++)
-			if (fnl_atomic_load_bool(&m->slot[i].heard))
+			if (fnl_atomic_load_u32_relaxed(&m->slot[i].heard) != 0)
 				heard[i / 64] |= UINT64_C(1) << (i % 64);
 	fnl_mutex_unlock(&m->lock);
 	return count;
@@ -3007,10 +3112,13 @@ bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice, double *frames)
 	if (!audio || !audio->mixer || !frames)
 		return false;
 	AudioMixer *m = audio->mixer;
-	uint32_t i = 0;
+	uint32_t i = 0, want = 0;
+	bool busy = false;
 	fnl_mutex_lock(&m->lock);
-	const bool busy = voice_named(m, voice, &i) && voice_busy(m, i);
-	const uint32_t want = m->slot[i].play;
+	if (voice_named(m, voice, &i) && voice_busy(m, i)) {
+		busy = true;
+		want = m->slot[i].play;
+	}
 	fnl_mutex_unlock(&m->lock);
 	if (!busy)
 		return false;

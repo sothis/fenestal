@@ -293,6 +293,9 @@ void audio_serve(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 	 * back at once, so the other side never finds it held for a memset. */
 	const bool mine = fnl_atomic_add_u32(&s->filling, 1) == 0;
 	if (mine) {
+		/* Under the turn, so the watch can tell a fill it lost to this
+		 * one from a period this call gave up to silence. */
+		fnl_atomic_add_u32(&s->served_fills, 1);
 		if (fnl_atomic_load_bool(&s->covered)) {
 			fnl_atomic_store_bool(&s->covered, false);
 			skipped = 0;
@@ -325,6 +328,7 @@ static void *watch_run(void *arg)
 	fnl_mutex_lock(&w->lock);
 	while (!w->stop) {
 		const double now = now_seconds();
+		const uint32_t fills = fnl_atomic_load_u32(&s->served_fills);
 		const uint64_t ns = fnl_atomic_load_u64(&s->served_ns);
 		const double last = ns ? (double)ns * 1e-9 : opened;
 		const double due = ns ? last + quiet : opened + WATCH_FIRST_S;
@@ -351,11 +355,17 @@ static void *watch_run(void *arg)
 			deadline = now;
 		}
 		fnl_mutex_unlock(&w->lock);
-		/* A service fill may have come and gone since the gap was read. */
-		if (fnl_atomic_add_u32(&s->filling, 1) == 0 &&
-			ns == fnl_atomic_load_u64(&s->served_ns)) {
-			audio_run(s, NULL, frames, skipped);
-			fnl_atomic_store_bool(&s->covered, true);
+		/* A service fill may have come between the count read above and the
+		 * turn taken here: the service's frames stand for the period, and this
+		 * one is passed over. A service call that found this turn held
+		 * made silence and advanced no frame, so this fill is the period's
+		 * one -- and the service's next call, finding `served_ns` fresh,
+		 * ends the covering. */
+		if (fnl_atomic_add_u32(&s->filling, 1) == 0) {
+			if (fnl_atomic_load_u32(&s->served_fills) == fills) {
+				audio_run(s, NULL, frames, skipped);
+				fnl_atomic_store_bool(&s->covered, true);
+			}
 		}
 		fnl_atomic_add_u32(&s->filling, UINT32_MAX);
 		fnl_mutex_lock(&w->lock);
@@ -477,7 +487,7 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 						"FnlAudioDesc is %zu bytes; this build knows %zu",
 						desc->size, sizeof *desc);
 	/* The descriptor came with 1.2, so 1.2's every field is the least. */
-	if (desc->size < offsetof(FnlAudioDesc, buses) + sizeof(uint32_t) ||
+	if (desc->size < sizeof *desc ||
 		desc->size % FNL_ALIGNOF(FnlAudioDesc) != 0)
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioDesc::size is %zu; pass sizeof "
@@ -721,7 +731,7 @@ static void device_out(FnlAudioDevice *out, size_t stride,
  * field is the least, the struct having come with it. */
 static bool device_stride_ok(size_t size)
 {
-	return size >= offsetof(FnlAudioDevice, rate) + sizeof(uint32_t) &&
+	return size >= sizeof(FnlAudioDevice) &&
 		   size % FNL_ALIGNOF(FnlAudioDevice) == 0;
 }
 
@@ -774,9 +784,9 @@ uint32_t fnl_audio_devices(FnlAudioBackend backend, FnlAudioDevice *out,
 
 uint32_t fnl_audio_device(FnlAudio *audio, FnlAudioDevice *out)
 {
-	if (!audio)
+	if (!audio || (out && !device_stride_ok(out->size)))
 		return 0;
-	if (out && device_stride_ok(out->size)) {
+	if (out) {
 		const size_t stride = out->size;
 		fnl_mutex_lock(&audio->dev_lock);
 		const FnlAudioDevice d = audio->dev;

@@ -10903,8 +10903,9 @@ occlusion, as above.
 
 **Kept in its own format.** A sound made of 16-bit samples is kept as
 them, at half the memory of floats, and read through one inline
-`sample_at()` that widens as it interpolates; the branch is per sound,
-not per sample. A game's library of effects is mostly 16-bit, and
+`sample_at()` that widens as it interpolates: a branch per sample that
+every sample of a sound takes the same way, cheaper than a loop kept for
+each format. A game's library of effects is mostly 16-bit, and
 doubling it in memory to save a multiply a sample is the wrong trade on
 the machines this library runs on.
 
@@ -10915,8 +10916,8 @@ long loop nor loses the step's fraction. Linear interpolation is the
 cheapest that does not alias as badly as a held sample, and the sounds a
 game plays are mostly made at the rate they are heard at; a sound of a
 sharper rate wants its own resampling before it is made one. Buffered
-sounds are held to 2^30 frames, so a step of a thousand frames a frame
-cannot carry a place past 64 bits.
+sounds are held to 2^30 frames, so a step of a couple thousand frames a
+frame cannot carry a place past 64 bits.
 
 **Loops, offsets and seeking.** A buffered sound loops over its whole
 length or over `loop_start` to `loop_end` -- an engine's idle after its

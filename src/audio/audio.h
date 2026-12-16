@@ -77,6 +77,9 @@ struct FnlAudio {
 	FnlAtomicU32 filling;
 	FnlAtomicU64 served_ns;
 	FnlAtomicU32 served_frames;
+	/* Raised with a service fill, so the watch tells a turn it lost to
+	 * one the service took from one the service gave up to silence. */
+	FnlAtomicU32 served_fills;
 	FnlAtomicBool covered;
 	FnlAtomicU64 quiet_until_ns;
 	struct AudioWatch *watch;
