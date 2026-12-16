@@ -216,6 +216,16 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### The bare machines
 
+- **The KMS copy path written through an image, on every GPU but
+  aspire's Intel** (DESIGN *Writing the scanout through an image*): run
+  there (2026-12-16) and nowhere else. Owed a KMS round with vsync off on
+  schenker's HD 630, its GTX 1050 Ti on NVIDIA 580 and nouveau, aspire's
+  GTX 960M (another card's buffer), the Pi's V3D (which asks 256 bytes
+  past a buffer to import it) and the elitebook's RADV, each saying
+  whether its device took the image (no `will not take the scanout buffer
+  as an image` line) and the scanout watched for stray pixels -- a
+  `kms_grab` is the CPU's view and cannot show them -- and a gc round
+  under the validation layer on one of them for the image's barriers.
 - **Touch on schenker; pen and real pads never run** (DESIGN *Touch
   and pen*, *Gamepads and joysticks*): no machine here has a touchscreen,
   a tablet or, as far as is known, a pad. The round's touch section

@@ -1450,6 +1450,26 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		exts[n_exts++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
 		exts[n_exts++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
 	}
+	/* And each buffer imported as an image, where the device can: a
+	 * buffer's copy reaches the driver as an address alone, which ANV
+	 * (Mesa 26.3) writes with its own memory's caching, the LLC's, so
+	 * Intel's display engine scanned out what the cache had not yet
+	 * written back; an image's copy keeps the memory it is bound to, and
+	 * the caching the kernel gave the scanout. Its format list is 1.2's
+	 * core and an extension before. DESIGN *Writing the scanout through an
+	 * image*. */
+	const bool list_core = VK(a)->api_version >= VK_API_VERSION_1_2;
+	VK(a)->scan_mod =
+		VK(a)->dmabuf && n_exts + 2 <= 20 &&
+		device_has_extension(a,
+							 VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) &&
+		(list_core ||
+		 device_has_extension(a, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME));
+	if (VK(a)->scan_mod) {
+		exts[n_exts++] = VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME;
+		if (!list_core)
+			exts[n_exts++] = VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME;
+	}
 	/* A software rasteriser writes them too, through a mapping of each
 	 * that the bridge makes as the backend makes its own, which the CPU's
 	 * copy of the readback writes through: imported as host memory, it
@@ -1537,6 +1557,7 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VK(a)->present_timing = VK(a)->present_timing && VKH(a)->present_timing;
 		VK(a)->google_timing  = VK(a)->google_timing && VKH(a)->google_timing;
 		VK(a)->dmabuf         = VK(a)->dmabuf && VKH(a)->dmabuf;
+		VK(a)->scan_mod       = VK(a)->scan_mod && VKH(a)->scan_mod;
 		VK(a)->host_scan      = VK(a)->host_scan && VKH(a)->host_scan;
 		VK(a)->incremental    = VK(a)->incremental && VKH(a)->incremental;
 	} else {
@@ -1555,6 +1576,7 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VKH(a)->present_timing = VK(a)->present_timing;
 		VKH(a)->google_timing  = VK(a)->google_timing;
 		VKH(a)->dmabuf         = VK(a)->dmabuf;
+		VKH(a)->scan_mod       = VK(a)->scan_mod;
 		VKH(a)->host_scan      = VK(a)->host_scan;
 		VKH(a)->incremental    = VK(a)->incremental;
 	}
@@ -1568,6 +1590,7 @@ static FnlResult create_device(App *a, VkDevice borrow)
 		VK(a)->get_fd_props = (PFN_vkGetMemoryFdPropertiesKHR)
 			vkGetDeviceProcAddr(VK(a)->device, "vkGetMemoryFdPropertiesKHR");
 	VK(a)->dmabuf = VK(a)->get_fd_props != NULL;
+	VK(a)->scan_mod = VK(a)->scan_mod && VK(a)->dmabuf;
 	VK(a)->get_host_props = NULL;
 	if (VK(a)->host_scan)
 		VK(a)->get_host_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)

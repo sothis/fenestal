@@ -164,23 +164,25 @@ typedef struct VkBridge {
 	bool (*path_stale)(const App *a, bool vsync);
 	/* The copy path's frame written by the device straight into the buffer
 	 * the backend scans it out from (RendererState::scan_direct), where the
-	 * device imports it and the frame's bytes are the scanout's:
-	 * the buffer the next frame goes into, imported, with the copy's row
-	 * length in texels and its extent, and its slot -- 1, the frame copied
-	 * there; 0, the frame dropped, as present_pixels() drops one; -1, the
-	 * import refused, and the frames are read back again for the device's
-	 * life; -2, not this pair (not XRGB8888, as for a moment while HDR comes
-	 * or goes), read back until the next swapchain decides again.
-	 * scan_show() flips the slot
-	 * once the device has finished. NULL where the frames are not the
-	 * backend's to scan out, which is every window server. */
-	int (*scan_target)(App *a, VkBuffer *buf, uint32_t *row,
+	 * device imports it and the frame's bytes are the scanout's: the buffer
+	 * the next frame goes into, imported -- as an image where the device
+	 * could (`image`, and `buf` VK_NULL_HANDLE), else as a buffer -- with
+	 * the copy's row length in texels and its extent, and its slot -- 1, the
+	 * frame copied there; 0, the frame dropped, as present_pixels() drops
+	 * one; -1, the import refused, and the frames are read back again for
+	 * the device's life; -2, not this pair (not XRGB8888, as for a moment
+	 * while HDR comes or goes), read back until the next swapchain decides
+	 * again. scan_show() flips the slot once the device has finished. NULL
+	 * where the frames are not the backend's to scan out, which is every
+	 * window server. */
+	int (*scan_target)(App *a, VkBuffer *buf, VkImage *image, uint32_t *row,
 					   VkExtent2D *extent, int *slot);
 	void (*scan_show)(App *a, int slot);
-	/* One imported scanout buffer let go (RendererState::scan_buf), with
-	 * what it was imported from: only once no frame in flight copies into
-	 * it, which the copy path's wait for each frame's fence makes every
-	 * time but within a frame's recording. NULL where scan_target is. */
+	/* One imported scanout buffer let go (RendererState::scan_buf and
+	 * scan_img), with what it was imported from: only once no frame in
+	 * flight copies into it, which the copy path's wait for each frame's
+	 * fence makes every time but within a frame's recording. NULL where
+	 * scan_target is. */
 	void (*scan_free)(App *a, int slot);
 	/* Whether the window server has said the window is covered, where it
 	 * says so and a present there is one to skip

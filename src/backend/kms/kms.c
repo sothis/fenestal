@@ -6014,6 +6014,7 @@ int kms_scan_direct(App *a, KmsScanTarget *t)
 	t->frame = (size_t)p->scan.pitch * (size_t)p->scan.h;
 	t->w     = p->scan.w;
 	t->h     = p->scan.h;
+	t->modifier = DRM_FORMAT_MOD_LINEAR;
 	return back;
 }
 

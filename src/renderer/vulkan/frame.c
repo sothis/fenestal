@@ -597,11 +597,16 @@ static void record_encode_pass(App *a, VkCommandBuffer cb, uint32_t img)
  * is released to the external queue family instead: the display engine
  * reads it, which no host access names, and the release is what has the
  * driver make the writes visible outside the device. `row` is the buffer's
- * pitch in texels, 0 for rows of the extent's width. */
+ * pitch in texels, 0 for rows of the extent's width. Where the scanout
+ * buffer was imported as an image (`dst_img`, RendererState::scan_img) the
+ * copy is an image's, into it in GENERAL -- `laid` once an earlier copy has
+ * left it there -- and `dst` and `row` are not read. */
 static void record_copy_out(App *a, VkCommandBuffer cb, uint32_t img,
-							VkBuffer dst, uint32_t row, VkExtent2D ext,
-							bool scanout, const VkRect2D *rects, uint32_t n)
+							VkBuffer dst, VkImage dst_img, bool laid,
+							uint32_t row, VkExtent2D ext, bool scanout,
+							const VkRect2D *rects, uint32_t n)
 {
+	const bool to_img = dst_img != VK_NULL_HANDLE;
 	VkImageMemoryBarrier out = {
 		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
 		.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -624,6 +629,22 @@ static void record_copy_out(App *a, VkCommandBuffer cb, uint32_t img,
 		.buffer = dst,
 		.size = VK_WHOLE_SIZE,
 	};
+	/* The image alike, the first time from nothing: that copy is the whole
+	 * frame (RendererState::scan_clean is false at the import), and an
+	 * imported image can be made in no other layout. */
+	VkImageMemoryBarrier pre[2] = { out };
+	pre[1] = (VkImageMemoryBarrier){
+		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+		.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+		.oldLayout = laid ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+		.newLayout = VK_IMAGE_LAYOUT_GENERAL,
+		.srcQueueFamilyIndex =
+			laid ? VK_QUEUE_FAMILY_EXTERNAL : VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex =
+			laid ? VK(a)->queue_family : VK_QUEUE_FAMILY_IGNORED,
+		.image = dst_img,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
 	/* TRANSFER as well: the window's pass orders its writes and its final
 	 * layout change before the transfer stage (make_render_pass()), and this
 	 * barrier chains onto that dependency only through that stage. */
@@ -631,13 +652,13 @@ static void record_copy_out(App *a, VkCommandBuffer cb, uint32_t img,
 						 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
 							 VK_PIPELINE_STAGE_TRANSFER_BIT,
 						 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL,
-						 scanout ? 1u : 0u, &take, 1, &out);
+						 scanout && !to_img ? 1u : 0u, &take,
+						 to_img ? 2u : 1u, pre);
 	/* The whole extent, or where `rects` is given, only its `n` rectangles,
-	 * each at its own place in the buffer's rows: none at all leaves the
-	 * barriers alone. */
-	VkBufferImageCopy region[SCAN_DMG_MAX];
+	 * each at its own place in the buffer's rows or the image: none at all
+	 * leaves the barriers alone. */
+	VkRect2D part[SCAN_DMG_MAX];
 	uint32_t k = 0;
-	const uint32_t pitch = row ? row : ext.width;
 	for (uint32_t i = 0; i < n && i < SCAN_DMG_MAX; i++) {
 		const VkRect2D *r = &rects[i];
 		const uint32_t x0 = (uint32_t)r->offset.x, y0 = (uint32_t)r->offset.y;
@@ -649,24 +670,41 @@ static void record_copy_out(App *a, VkCommandBuffer cb, uint32_t img,
 							   ? r->extent.height : ext.height - y0;
 		if (!w || !h)
 			continue;
-		region[k++] = (VkBufferImageCopy){
-			.bufferOffset = ((VkDeviceSize)y0 * pitch + x0) * 4u,
-			.bufferRowLength = row,
-			.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-			.imageOffset = { (int32_t)x0, (int32_t)y0, 0 },
-			.imageExtent = { w, h, 1 },
-		};
+		part[k++] = (VkRect2D){ r->offset, { w, h } };
 	}
 	if (!rects)
-		region[k++] = (VkBufferImageCopy){
-			.bufferRowLength = row,
-			.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-			.imageExtent = { ext.width, ext.height, 1 },
-		};
-	if (k)
+		part[k++] = (VkRect2D){ { 0, 0 }, ext };
+	if (k && to_img) {
+		VkImageCopy region[SCAN_DMG_MAX];
+		for (uint32_t i = 0; i < k; i++)
+			region[i] = (VkImageCopy){
+				.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+				.srcOffset = { part[i].offset.x, part[i].offset.y, 0 },
+				.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+				.dstOffset = { part[i].offset.x, part[i].offset.y, 0 },
+				.extent = { part[i].extent.width, part[i].extent.height, 1 },
+			};
+		vkCmdCopyImage(cb, VK(a)->sc_images[img],
+					   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_img,
+					   VK_IMAGE_LAYOUT_GENERAL, k, region);
+	} else if (k) {
+		VkBufferImageCopy region[SCAN_DMG_MAX];
+		const uint32_t pitch = row ? row : ext.width;
+		for (uint32_t i = 0; i < k; i++) {
+			const VkRect2D *r = &part[i];
+			region[i] = (VkBufferImageCopy){
+				.bufferOffset = ((VkDeviceSize)(uint32_t)r->offset.y * pitch +
+								 (uint32_t)r->offset.x) * 4u,
+				.bufferRowLength = row,
+				.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+				.imageOffset = { r->offset.x, r->offset.y, 0 },
+				.imageExtent = { r->extent.width, r->extent.height, 1 },
+			};
+		}
 		vkCmdCopyImageToBuffer(cb, VK(a)->sc_images[img],
 							   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, k,
 							   region);
+	}
 	VkImageMemoryBarrier back = out;
 	back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	back.dstAccessMask = 0;
@@ -686,10 +724,22 @@ static void record_copy_out(App *a, VkCommandBuffer cb, uint32_t img,
 		host.srcQueueFamilyIndex = VK(a)->queue_family;
 		host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
 	}
+	VkImageMemoryBarrier post[2] = { back };
+	post[1] = (VkImageMemoryBarrier){
+		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+		.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+		.oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+		.newLayout = VK_IMAGE_LAYOUT_GENERAL,
+		.srcQueueFamilyIndex = VK(a)->queue_family,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
+		.image = dst_img,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
 	vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
 						 VK_PIPELINE_STAGE_HOST_BIT |
 						 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-						 0, 0, NULL, 1, &host, 1, &back);
+						 0, 0, NULL, to_img ? 0u : 1u, &host,
+						 to_img ? 2u : 1u, post);
 }
 
 /* The window's whole image into a host buffer of its rows. */
@@ -697,7 +747,8 @@ static void record_readback(App *a, VkCommandBuffer cb, uint32_t img,
 							VkBuffer dst)
 {
 	const VkExtent2D ext = { (uint32_t)a->extent.w, (uint32_t)a->extent.h };
-	record_copy_out(a, cb, img, dst, 0, ext, false, NULL, 0);
+	record_copy_out(a, cb, img, dst, VK_NULL_HANDLE, false, 0, ext, false,
+					NULL, 0);
 }
 
 void vk_rect_add(VkRect2D *list, uint32_t *n, uint32_t max, VkRect2D r)
@@ -1090,10 +1141,12 @@ static VkCommandBuffer scan_record(App *a, uint32_t frame, uint32_t img)
 		VK(a)->scan_cmd[frame] = cb;
 	}
 	VkBuffer buf = VK_NULL_HANDLE;
+	VkImage image = VK_NULL_HANDLE;
 	uint32_t row = 0;
 	VkExtent2D ext = { 0, 0 };
 	int slot = -1;
-	const int got = VK(a)->bridge->scan_target(a, &buf, &row, &ext, &slot);
+	const int got =
+		VK(a)->bridge->scan_target(a, &buf, &image, &row, &ext, &slot);
 	if (got < 0) {
 		/* An import refused is the device's answer for good; a pair of
 		 * another format is this moment's, and the next swapchain asks
@@ -1120,11 +1173,14 @@ static VkCommandBuffer scan_record(App *a, uint32_t frame, uint32_t img)
 		/* What changed since the buffer was last written, where that is
 		 * known; nothing at all is still the copy's barriers, which hand
 		 * the buffer back to the display. */
-		const bool clean = slot >= 0 && slot < SCAN_SLOTS &&
-						   VK(a)->scan_clean[slot];
-		record_copy_out(a, cb, img, buf, row, ext, true,
+		const bool in    = slot >= 0 && slot < SCAN_SLOTS;
+		const bool clean = in && VK(a)->scan_clean[slot];
+		record_copy_out(a, cb, img, buf, image, in && VK(a)->scan_laid[slot],
+						row, ext, true,
 						clean ? VK(a)->scan_dmg[slot] : NULL,
 						clean ? VK(a)->scan_dmg_n[slot] : 0);
+		if (in && image != VK_NULL_HANDLE)
+			VK(a)->scan_laid[slot] = true;
 		VK(a)->scan_slot = slot;
 	}
 	/* Before the frame's fence is reset (ensure_readback()); a readback

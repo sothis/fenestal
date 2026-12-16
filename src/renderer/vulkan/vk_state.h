@@ -96,6 +96,7 @@ struct VkHost {
 	 * second takes the lesser of the two (create_device()). */
 	bool             dual_src_blend, present_fence, present_wait;
 	bool             present_timing, google_timing, dmabuf, host_scan;
+	bool             scan_mod;
 	bool             incremental;
 	/* The physical device's extension names, asked once for every window
 	 * (device_has_extension()). */
@@ -638,6 +639,10 @@ struct RendererState {
 	bool                  dmabuf;
 	PFN_vkGetMemoryFdPropertiesKHR get_fd_props;
 	uint64_t              card_node;
+	/* VK_EXT_image_drm_format_modifier beside them, where the device has it:
+	 * each buffer is then imported as a linear image of its own pitch and
+	 * written by an image's copy (surface_kms.c, scan_import()). */
+	bool                  scan_mod;
 	/* A software rasteriser's alike, by VK_EXT_external_memory_host: a
 	 * mapping of each buffer imported as host memory, its pointer and size
 	 * whole multiples of `host_align`, the device's
@@ -660,6 +665,10 @@ struct RendererState {
 	int                   scan_slot;
 	VkBuffer              scan_buf[SCAN_SLOTS];
 	VkDeviceMemory        scan_mem[SCAN_SLOTS];
+	/* Or the image each was imported as, where it was (scan_mod), in place
+	 * of its buffer; `scan_laid` once its first copy has left it GENERAL. */
+	VkImage               scan_img[SCAN_SLOTS];
+	bool                  scan_laid[SCAN_SLOTS];
 	/* The mapping each was imported from where it was by host_scan, the
 	 * bridge's own and `scan_map_size` long, unmapped after the import. */
 	void                 *scan_map[SCAN_SLOTS];

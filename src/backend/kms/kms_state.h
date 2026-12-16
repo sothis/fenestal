@@ -981,12 +981,14 @@ bool kms_display_hdr(const App *a, unsigned *max_lum);
 /* The copy path's frame written by the device into the scanout buffer it is
  * shown from, in place of a readback the CPU copies there
  * (FnlBackendVtbl::present_pixels): the buffer's pair and its layout --
- * `size` the buffer's bytes, which an import takes whole, and `frame` the
- * frame's rows of them, which a copy writes. */
+ * `size` the buffer's bytes, which an import takes whole, `frame` the
+ * frame's rows of them, which a copy writes, and `modifier` the format
+ * modifier of its one plane, a dumb buffer's linear. */
 typedef struct {
 	uint32_t gen, pitch;
 	size_t   size, frame;
 	int      w, h;
+	uint64_t modifier;
 } KmsScanTarget;
 
 /* [render] In kms.c. The buffer the next frame goes into, as

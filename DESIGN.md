@@ -13764,18 +13764,19 @@ a refresh missed going on at none of 78 switches, against 19 of 78, the
 first left out; going off at 8 of 80 against 6, which neither touches.
 
 
-**The copy path's frames are written where they are shown.** Where the
-device that draws is a GPU, the backend's dumb buffers are its scanout
-too: each is exported as a dma-buf (`kms_scan_dmabuf()`,
-`DRM_IOCTL_PRIME_HANDLE_TO_FD`) and imported as a buffer's memory
-(`VK_EXT_external_memory_dma_buf`), and the frame is copied by the device
-into the one the backend flips next. The CPU's copy of the readback into the
-dumb buffer is gone, 9 MB a frame at 1920x1200. The GPU may be the card's own
+**The copy path's frames are written where they are shown.** Where the device
+that draws is a GPU, the backend's dumb buffers are its scanout too: each is
+exported as a dma-buf (`kms_scan_dmabuf()`, `DRM_IOCTL_PRIME_HANDLE_TO_FD`)
+and imported (`VK_EXT_external_memory_dma_buf`) as the memory of an image
+of its layout where the device can, else of a buffer (*Writing the scanout
+through an image*, below), and the frame is copied by the device into the
+one the backend flips next. The CPU's copy of the readback into the dumb
+buffer is gone, 9 MB a frame at 1920x1200. The GPU may be the card's own
 or another card's: NVIDIA drawing for the panel on Intel's card writes the
 buffer across the bus, and the display reads what it wrote. NVIDIA's driver
-(580) takes another card's buffer only as a dedicated allocation, and
-refuses it otherwise with `VK_ERROR_OUT_OF_DEVICE_MEMORY`; every import is
-dedicated, which Vulkan 1.1, that the import rests on, has every driver take.
+(580) takes another card's buffer only as a dedicated allocation, and refuses
+it otherwise with `VK_ERROR_OUT_OF_DEVICE_MEMORY`; every import is dedicated,
+which Vulkan 1.1, that the import rests on, has every driver take.
 A device with no DRM node of its own by `VK_EXT_physical_device_drm` is a
 software rasteriser, whose import of a dma-buf would write through the
 dma-buf's own mapping, with the CPU's caches between it and the display. It
@@ -13801,7 +13802,9 @@ one on no plane, no flip's and holding no frame) and flips it after the fence
 (`kms_scan_direct_show()`), so nothing is written into a buffer on
 screen. The release to `VK_QUEUE_FAMILY_EXTERNAL` after the copy, and the
 take back before the next one, are what has the driver make the writes
-visible to the display engine. An import that fails gives the direct copy
+visible outside the device; that they reach the memory the display engine
+reads is the copy's caching, which is why it is an image's. An import that
+fails gives the direct copy
 up for the device, with one line, and the frames are read back again;
 `FNL_FAULT=kms-no-scan-import` forces that.
 Measured on elitebook (Radeon 760M, 1920x1200, release, the testbed's CPU
@@ -13814,9 +13817,11 @@ share by its port):
 | off, 144 | 144 fps, 12.2% | 144 fps, 4.1% |
 | off, none | 793 fps, 36.6% | 2341 fps, 21.9% |
 
-The scanout grabbed (`kms_grab`) is the frame. The validation layer said
-nothing in the gc tree, and the asan tree ran ten moves between the paths
-clean.
+The scanout grabbed (`kms_grab`) is the frame. A grab is the CPU's view of
+the buffer, which on a processor whose last-level cache the GPU shares is
+the cache's and not always the display engine's: it showed none of the stray
+pixels below. The validation layer said nothing in the gc tree, and the asan
+tree ran ten moves between the paths clean.
 
 And on the two Intel laptops (2026-12-04, release, eDP 1920x1080 on i915,
 NVIDIA 580, Mesa 26.3.1), the testbed by its port: the library before vsync
@@ -13874,6 +13879,52 @@ libc's `memcpy`, and the Pi read back and flipped as it came (*A flip taken
 for a tearing one*, below). The Pi's vsync is the display path, which V3D
 does not stamp: it has neither `VK_EXT_present_timing` nor
 `VK_GOOGLE_display_timing`.
+
+**Writing the scanout through an image.** On aspire (HD 530, i915, Mesa
+26.3.1, kernel 7.3.5) the copy path with vsync off left stray pixels of the
+testbed's sweeping bar where it had been a moment before, each gone a moment
+later. Narrowed there (2026-12-16, the testbed watched on the panel): the
+CPU's copy of the readback (`kms-no-scan-import`) and the display path showed
+none. The buffer read by the CPU while it was on screen held none either --
+88 reads of 100 rows where only the bar is yellow, and 32 more across a flip
+-- so the memory as the CPU sees it was right. Every buffer written back
+from the cache before its flip (`clflush` over it, 3 to 12 ms a frame, which
+made the bar stutter) showed none; an 8 ms wait before each flip in its place
+did not help, so it was the cache and not the timing. The buffers made
+uncached at their creation (`I915_GEM_SET_CACHING`, before any import) did
+not help either: the kernel has every scanout uncached already (debugfs's
+`i915_gem_framebuffer`: `UC`).
+
+The copy's own caching is the cause. Mesa's runtime turns
+`vkCmdCopyImageToBuffer` into `vkCmdCopyImageToMemoryKHR`, whose destination
+is a device address; ANV builds that address with no memory object
+(`anv_address_from_range_flags()`), and `anv_mocs()`, given none, takes the
+internal cache control -- on Skylake LLC write-back -- where an imported
+object would take the external one, which defers to the page table's
+uncached entry. The display engine reads the memory and not the LLC, so
+what the cache still held was scanned out as it was before. An image's copy
+keeps the image's memory object, and with it the external control: the image
+Mesa's own display path renders into is written that way, and showed nothing.
+
+So each buffer is imported as an image where the device has
+`VK_EXT_image_drm_format_modifier` (`scan_import_image()`): the format's
+layout the backend names (`KmsScanTarget::modifier`, a dumb buffer's linear),
+offered for transfer writes and importable from a dma-buf at the size, made
+with the buffer's own pitch (`VkImageDrmFormatModifierExplicitCreateInfoEXT`)
+on a dedicated allocation of the image's size, and written by
+`vkCmdCopyImage` in `GENERAL`, released to and taken from the external family
+as the buffer was. The first copy lays it out from `UNDEFINED`, the only
+layout an imported image can be made in; that copy is the whole frame.
+A device without the extension, or that refuses the image, writes the buffer
+as before, said in one line, for the device's life: every pair is made alike.
+`FNL_FAULT=kms-scan-image-refused` forces that. Measured on aspire (gc,
+`fenestal-dev pace 0 12 --draw --no-vsync`): through the image 326.7 presents
+a second, a new frame at every refresh (721 shown in 12 s at 60.02 Hz) and
+7.2 ms from latch to screen at the median; through the buffer 320.7, 722
+and 7.2 ms. The testbed watched through the
+image showed no stray pixel. The bar's occasional jump of a few pixels is
+the hold's, in both: the frame a refresh shows is the newest done before it,
+5 to 17 ms old, and the bar moves 480 pixels a second.
 
 **The copy path stays on the headless surface.** The renderer's own images
 end the window pass in the transfer layout, not the present layout, so they
@@ -15787,6 +15838,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | KMS's copy path with no headless surface | `FNL_FAULT=kms-no-display,kms-no-headless` | `KMS: no headless surface for the GPU that will draw; it draws into images of its own`, and the frames by the copy path from the renderer's own images, as NVIDIA's own driver has them without the fault. Run under the fault on both laptops (gc, nouveau): Intel's, NVK and llvmpipe, each move |
 | KMS's display path on a duplicate of the card's descriptor | `FNL_FAULT=kms-no-lease`, a Debug tree on KMS, vsync switched off and on | `KMS: … will not be leased (FNL_FAULT); the display path's driver is lent the card's descriptor`, once; the display released at each switch to vsync off and found again at each switch on, 83 to 100 ms as before the lease. Not yet run |
 | KMS's copy path read back | `FNL_FAULT=kms-no-scan-import` | No `KMS: the GPU copies each frame into the scanout buffer itself`: the device is made without the dma-buf import, and each frame is read back and copied into the scanout buffer by the CPU. Run with vsync off on elitebook (gc, 2026-12-04): 1161 presents/s against 1611 written in place |
+| KMS's scanout written as a buffer | `FNL_FAULT=kms-scan-image-refused`, a Debug tree on KMS with vsync off, where a GPU writes the scanout | `KMS: the device will not take the scanout buffer as an image; it writes it as a buffer`, once, then `KMS: the GPU copies each frame into the scanout buffer itself`, every frame copied into a buffer. Run on aspire's HD 530 (gc, 2026-12-16): the two lines, and the frames paced as through the image |
 | KMS's direct copy refused at a frame | `FNL_FAULT=kms-scan-refused`, a Debug tree on KMS with vsync off, where the device writes the scanout | `KMS: the scanout buffer's import was refused; each frame is read back and copied into the scanout buffer`, once, and every frame after it read back: the readback made by the first frame that needs it (`ensure_readback()`), before that frame's fence is reset. Run on the Pi and fpbox (gc, the validation layer, 2026-12-04): the one line, and nothing from the layer |
 | KMS with a mode or an output that will not show | `FNL_FAULT=kms-mode-refused`, and a mode or an output picked from the titlebar's lists | `KMS: … would not show WxH; back to … at WxH`, the lists' marks and the boxes back on what was, frames resume; on both paths |
 | KMS with an output whose monitor leaves as it is lit | `FNL_FAULT=kms-mode-refused,kms-output-dropped`, and an output picked from the titlebar's list | `KMS: … left as it was lit; the window waits for it on …` and the move made again, twice, then `would not show`; frames throughout |

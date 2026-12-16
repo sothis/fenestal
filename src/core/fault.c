@@ -68,6 +68,7 @@ static const char *const SITES[] = {
 	"kms-no-headless",      /* copy_surface: images of the renderer's own */
 	"kms-no-scan-import",   /* create_device: the copy path read back */
 	"kms-scan-refused",     /* scan_import: read back from the next frame */
+	"kms-scan-image-refused", /* scan_import_image: written as a buffer */
 	"kms-mode-refused",     /* a mode switched to will not show */
 	"kms-output-dropped",   /* output_dropped: the monitor left as it was lit */
 	"kms-swapchain-refused", /* create_swapchain: a display mode's refused */

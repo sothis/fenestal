@@ -32,7 +32,13 @@ so a program that calls one is refused by a 1.1 loader.
   through the gap came back as a release and a press. TAAU takes the
   neighbourhood's centre for a history that is not a number or is
   infinite, which an HDR scene can leave in the float target, rather than
-  keeping it frame after frame.
+  keeping it frame after frame. On KMS with vsync off, Intel's integrated
+  GPU on Mesa 26.3 left stray pixels of earlier frames on the screen
+  where something moved: the GPU's copy into the scanout buffer stayed in
+  the CPU's last-level cache, which the display engine does not read. The
+  buffer is now imported as an image and written by an image's copy, which
+  keeps the uncached memory the kernel gives a scanout; a device that will
+  not take it so writes it as a buffer, as before.
 - **Touch: `FNL_EVENT_TOUCH_DOWN`, `_MOVE`, `_UP` and `_CANCEL`.** Each
   contact on a touchscreen is its own stream, `ev.touch` (`FnlTouchEvent`:
   the contact's id, where it is in window points, its pressure), a move

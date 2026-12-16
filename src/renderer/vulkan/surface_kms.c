@@ -1124,11 +1124,15 @@ static void scan_free(App *a, int slot)
 {
 	if (VK(a)->scan_buf[slot] != VK_NULL_HANDLE)
 		vkDestroyBuffer(VK(a)->device, VK(a)->scan_buf[slot], NULL);
+	if (VK(a)->scan_img[slot] != VK_NULL_HANDLE)
+		vkDestroyImage(VK(a)->device, VK(a)->scan_img[slot], NULL);
 	if (VK(a)->scan_mem[slot] != VK_NULL_HANDLE)
 		vkFreeMemory(VK(a)->device, VK(a)->scan_mem[slot], NULL);
 	if (VK(a)->scan_map[slot])
 		munmap(VK(a)->scan_map[slot], VK(a)->scan_map_size[slot]);
 	VK(a)->scan_buf[slot]      = VK_NULL_HANDLE;
+	VK(a)->scan_img[slot]      = VK_NULL_HANDLE;
+	VK(a)->scan_laid[slot]     = false;
 	VK(a)->scan_mem[slot]      = VK_NULL_HANDLE;
 	VK(a)->scan_map[slot]      = NULL;
 	VK(a)->scan_map_size[slot] = 0;
@@ -1144,18 +1148,21 @@ static uint32_t scan_memory_type(uint32_t bits)
 	return index;
 }
 
-/* Slot `slot`'s buffer as a dma-buf, imported to back a buffer whose needs
- * are `mr`; VK_NULL_HANDLE, said, where it cannot be. Dedicated: NVIDIA's
- * driver (580) refuses another card's buffer otherwise,
- * VK_ERROR_OUT_OF_DEVICE_MEMORY, and Vulkan 1.1, which the import rests on,
- * has every driver take one. */
+/* Slot `slot`'s buffer as a dma-buf, imported to back the buffer `buf` or
+ * the image `image`, whose needs are `mr`; VK_NULL_HANDLE where it cannot
+ * be, said where `say`. Dedicated: NVIDIA's driver (580) refuses another
+ * card's buffer otherwise, VK_ERROR_OUT_OF_DEVICE_MEMORY, and Vulkan 1.1,
+ * which the import rests on, has every driver take one. */
 static VkDeviceMemory scan_dmabuf_memory(App *a, int slot,
 										 const KmsScanTarget *t, VkBuffer buf,
-										 const VkMemoryRequirements *mr)
+										 VkImage image,
+										 const VkMemoryRequirements *mr,
+										 bool say)
 {
 	const int fd = kms_scan_dmabuf(a, slot);
 	if (fd < 0) {
-		scan_say("the scanout buffer cannot be had as a dma-buf");
+		if (say)
+			scan_say("the scanout buffer cannot be had as a dma-buf");
 		return VK_NULL_HANDLE;
 	}
 	const VkExternalMemoryHandleTypeFlagBits type =
@@ -1167,6 +1174,7 @@ static VkDeviceMemory scan_dmabuf_memory(App *a, int slot,
 		const uint32_t bits = mr->memoryTypeBits & fp.memoryTypeBits;
 		const VkMemoryDedicatedAllocateInfo ded = {
 			.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+			.image = image,
 			.buffer = buf,
 		};
 		const VkImportMemoryFdInfoKHR imp = {
@@ -1178,7 +1186,10 @@ static VkDeviceMemory scan_dmabuf_memory(App *a, int slot,
 		const VkMemoryAllocateInfo mai = {
 			.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
 			.pNext = &imp,
-			.allocationSize = (VkDeviceSize)t->size,
+			/* An image's dedicated memory is its own size, which the
+			 * specification asks; a buffer's is the backend's whole. */
+			.allocationSize = image != VK_NULL_HANDLE ? mr->size
+													  : (VkDeviceSize)t->size,
 			.memoryTypeIndex = scan_memory_type(bits),
 		};
 		/* `fd` is the device's from an allocation that succeeds. */
@@ -1188,7 +1199,8 @@ static VkDeviceMemory scan_dmabuf_memory(App *a, int slot,
 			return mem;
 	}
 	close(fd);
-	scan_say("the device will not import the scanout buffer");
+	if (say)
+		scan_say("the device will not import the scanout buffer");
 	return VK_NULL_HANDLE;
 }
 
@@ -1241,43 +1253,148 @@ static VkDeviceMemory scan_host_memory(App *a, int slot,
 	return VK_NULL_HANDLE;
 }
 
-/* Slot `slot`'s buffer of the backend's pair `t` as the memory of a buffer
- * of the device's, in that slot's place: a dma-buf of it, or for a software
- * rasteriser a mapping (RendererState::host_scan). The buffer is the frame's
- * rows, the memory the whole of the backend's buffer, which has room past
- * them for a device that asks more than a buffer's bytes (scan_make()). The
- * import of the pair before is let go first, once the device has finished
- * every frame: one whose present failed was never waited for, and may still
- * be copying into it. */
-static bool scan_import(App *a, int slot, const KmsScanTarget *t)
+/* Slot `slot`'s buffer as an image of its own layout and pitch, bound to
+ * a dma-buf of it (RendererState::scan_mod), which the copy into it then
+ * goes through: a buffer's copy reaches the driver as an address alone, and
+ * ANV (Mesa 26.3) writes that with its own memory's caching, the LLC's, past
+ * the kernel's uncached scanout -- on i915 the display engine, which reads
+ * the memory and not the LLC, then showed pieces of frames gone by where the
+ * cache had not yet written them back. An image's copy names the memory it
+ * is bound to. False, said by the caller, where the device will not have
+ * the buffer so; the import as a buffer is then the device's. */
+static bool scan_import_image(App *a, int slot, const KmsScanTarget *t)
 {
-	if (FNL_FAULT("kms-scan-refused")) {
-		scan_say("the scanout buffer's import was refused");
+	if (FNL_FAULT("kms-scan-image-refused"))
+		return false;
+	const VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+	const VkExternalMemoryHandleTypeFlagBits type =
+		VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+	const VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	/* By name: optional instance entries, which VK_KHR_get_physical_device_
+	 * properties2 has where the dma-buf import is (device.c). */
+	const PFN_vkGetPhysicalDeviceFormatProperties2KHR fmt2 =
+		(PFN_vkGetPhysicalDeviceFormatProperties2KHR)vkGetInstanceProcAddr(
+			VK(a)->instance, "vkGetPhysicalDeviceFormatProperties2KHR");
+	const PFN_vkGetPhysicalDeviceImageFormatProperties2KHR img2 =
+		(PFN_vkGetPhysicalDeviceImageFormatProperties2KHR)vkGetInstanceProcAddr(
+			VK(a)->instance, "vkGetPhysicalDeviceImageFormatProperties2KHR");
+	if (!fmt2 || !img2)
+		return false;
+	/* The buffer's layout among the format's, one plane and copied into. */
+	VkDrmFormatModifierPropertiesEXT mods[16];
+	VkDrmFormatModifierPropertiesListEXT list = {
+		.sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+	};
+	VkFormatProperties2 fp = {
+		.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+		.pNext = &list,
+	};
+	fmt2(VK(a)->phys, format, &fp);
+	if (list.drmFormatModifierCount > 16)
+		list.drmFormatModifierCount = 16;
+	list.pDrmFormatModifierProperties = mods;
+	fmt2(VK(a)->phys, format, &fp);
+	bool offered = false;
+	for (uint32_t i = 0; i < list.drmFormatModifierCount; i++)
+		offered = offered ||
+				  (mods[i].drmFormatModifier == t->modifier &&
+				   mods[i].drmFormatModifierPlaneCount == 1 &&
+				   (mods[i].drmFormatModifierTilingFeatures &
+					VK_FORMAT_FEATURE_TRANSFER_DST_BIT));
+	if (!offered)
+		return false;
+	/* And an image of it imported from a dma-buf, at this size. */
+	const VkPhysicalDeviceImageDrmFormatModifierInfoEXT mod_info = {
+		.sType =
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+		.drmFormatModifier = t->modifier,
+		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+	};
+	const VkPhysicalDeviceExternalImageFormatInfo ext_info = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+		.pNext = &mod_info,
+		.handleType = type,
+	};
+	const VkPhysicalDeviceImageFormatInfo2 info = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+		.pNext = &ext_info,
+		.format = format,
+		.type = VK_IMAGE_TYPE_2D,
+		.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+		.usage = usage,
+	};
+	VkExternalImageFormatProperties ext_props = {
+		.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+	};
+	VkImageFormatProperties2 props = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+		.pNext = &ext_props,
+	};
+	if (img2(VK(a)->phys, &info, &props) != VK_SUCCESS ||
+		!(ext_props.externalMemoryProperties.externalMemoryFeatures &
+		  VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ||
+		props.imageFormatProperties.maxExtent.width < (uint32_t)t->w ||
+		props.imageFormatProperties.maxExtent.height < (uint32_t)t->h)
+		return false;
+	/* The frame's rows at the buffer's pitch; a driver whose images of
+	 * that layout want another refuses it. */
+	const VkSubresourceLayout plane = { .rowPitch = t->pitch };
+	const VkImageDrmFormatModifierExplicitCreateInfoEXT explicit_layout = {
+		.sType =
+		VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+		.drmFormatModifier = t->modifier,
+		.drmFormatModifierPlaneCount = 1,
+		.pPlaneLayouts = &plane,
+	};
+	const VkExternalMemoryImageCreateInfo ext_ci = {
+		.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+		.pNext = &explicit_layout,
+		.handleTypes = type,
+	};
+	const VkImageCreateInfo ci = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.pNext = &ext_ci,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = format,
+		.extent = { (uint32_t)t->w, (uint32_t)t->h, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+		.usage = usage,
+		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+	};
+	VkImage image = VK_NULL_HANDLE;
+	if (vkCreateImage(VK(a)->device, &ci, NULL, &image) != VK_SUCCESS)
+		return false;
+	VkMemoryRequirements mr;
+	vkGetImageMemoryRequirements(VK(a)->device, image, &mr);
+	const VkDeviceMemory mem =
+		scan_dmabuf_memory(a, slot, t, VK_NULL_HANDLE, image, &mr, false);
+	if (mem == VK_NULL_HANDLE) {
+		vkDestroyImage(VK(a)->device, image, NULL);
 		return false;
 	}
-	if (t->pitch % 4u != 0) {
-		scan_say("the scanout's pitch is no whole number of pixels");
+	VK(a)->scan_img[slot]  = image;
+	VK(a)->scan_mem[slot]  = mem;
+	VK(a)->scan_laid[slot] = false;
+	if (vkBindImageMemory(VK(a)->device, image, mem, 0) != VK_SUCCESS) {
+		scan_free(a, slot);
 		return false;
 	}
-	/* The slot's own import, and every other of a pair before this one:
-	 * one the new pair has no third buffer for is never imported again,
-	 * and would hold the backend's buffer it was made from until the
-	 * device goes. */
-	bool first = true, stale = false;
-	for (int i = 0; i < SCAN_SLOTS; i++) {
-		const bool held = VK(a)->scan_buf[i] != VK_NULL_HANDLE;
-		first = first && !held;
-		stale = stale || (held && (i == slot || VK(a)->scan_gen[i] != t->gen));
-	}
-	if (stale) {
-		if (vk_frames_idle(a) != VK_SUCCESS)
-			return false;
-		for (int i = 0; i < SCAN_SLOTS; i++)
-			if (VK(a)->scan_buf[i] != VK_NULL_HANDLE &&
-				(i == slot || VK(a)->scan_gen[i] != t->gen))
-				scan_free(a, i);
-	}
-	const bool host  = VK(a)->host_scan;
+	return true;
+}
+
+/* Slot `slot`'s buffer as a buffer of the device's, bound to a dma-buf of
+ * it, or for a software rasteriser to a mapping of it (`host`,
+ * RendererState::host_scan). The buffer is the frame's rows, the memory the
+ * whole of the backend's buffer, which has room past them for a device that
+ * asks more than a buffer's bytes (scan_make()). False, said, where it
+ * cannot be. */
+static bool scan_import_buffer(App *a, int slot, const KmsScanTarget *t,
+							   bool host)
+{
 	const VkExternalMemoryBufferCreateInfo eb = {
 		.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
 		.handleTypes =
@@ -1298,8 +1415,9 @@ static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 	}
 	VkMemoryRequirements mr;
 	vkGetBufferMemoryRequirements(VK(a)->device, buf, &mr);
-	const VkDeviceMemory mem = host ? scan_host_memory(a, slot, t, &mr)
-									: scan_dmabuf_memory(a, slot, t, buf, &mr);
+	const VkDeviceMemory mem =
+		host ? scan_host_memory(a, slot, t, &mr)
+			 : scan_dmabuf_memory(a, slot, t, buf, VK_NULL_HANDLE, &mr, true);
 	if (mem == VK_NULL_HANDLE) {
 		vkDestroyBuffer(VK(a)->device, buf, NULL);
 		return false;
@@ -1311,6 +1429,56 @@ static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 		scan_say("the device will not bind the scanout buffer");
 		return false;
 	}
+	return true;
+}
+
+/* Slot `slot`'s buffer of the backend's pair `t` imported in that slot's
+ * place: as an image where the device can (scan_import_image()), else as a
+ * buffer. The import of the pair before is let go first, once the device
+ * has finished every frame: one whose present failed was never waited for,
+ * and may still be copying into it. */
+static bool scan_import(App *a, int slot, const KmsScanTarget *t)
+{
+	if (FNL_FAULT("kms-scan-refused")) {
+		scan_say("the scanout buffer's import was refused");
+		return false;
+	}
+	if (t->pitch % 4u != 0) {
+		scan_say("the scanout's pitch is no whole number of pixels");
+		return false;
+	}
+	/* The slot's own import, and every other of a pair before this one:
+	 * one the new pair has no third buffer for is never imported again,
+	 * and would hold the backend's buffer it was made from until the
+	 * device goes. */
+	bool first = true, stale = false;
+	for (int i = 0; i < SCAN_SLOTS; i++) {
+		const bool held = VK(a)->scan_mem[i] != VK_NULL_HANDLE;
+		first = first && !held;
+		stale = stale || (held && (i == slot || VK(a)->scan_gen[i] != t->gen));
+	}
+	if (stale) {
+		if (vk_frames_idle(a) != VK_SUCCESS)
+			return false;
+		for (int i = 0; i < SCAN_SLOTS; i++)
+			if (VK(a)->scan_mem[i] != VK_NULL_HANDLE &&
+				(i == slot || VK(a)->scan_gen[i] != t->gen))
+				scan_free(a, i);
+	}
+	const bool host = VK(a)->host_scan;
+	bool image      = false;
+	if (!host && VK(a)->scan_mod) {
+		image = scan_import_image(a, slot, t);
+		/* Given up for the device at the first refusal, as the import
+		 * itself is: every pair is made alike, a linear XRGB8888 buffer. */
+		if (!image) {
+			VK(a)->scan_mod = false;
+			fnl_log(FNL_LOG_INFO, "KMS: the device will not take the "
+					"scanout buffer as an image; it writes it as a buffer");
+		}
+	}
+	if (!image && !scan_import_buffer(a, slot, t, host))
+		return false;
 	VK(a)->scan_gen[slot] = t->gen;
 	/* Written by the device only from now: its first copy is whole. */
 	VK(a)->scan_clean[slot] = false;
@@ -1323,7 +1491,7 @@ static bool scan_import(App *a, int slot, const KmsScanTarget *t)
 	return true;
 }
 
-static int scan_target(App *a, VkBuffer *buf, uint32_t *row,
+static int scan_target(App *a, VkBuffer *buf, VkImage *image, uint32_t *row,
 					   VkExtent2D *extent, int *slot)
 {
 	KmsScanTarget t;
@@ -1337,6 +1505,7 @@ static int scan_target(App *a, VkBuffer *buf, uint32_t *row,
 	if (VK(a)->scan_gen[got] != t.gen && !scan_import(a, got, &t))
 		return -1;
 	*buf    = VK(a)->scan_buf[got];
+	*image  = VK(a)->scan_img[got];
 	*row    = t.pitch / 4u;
 	*extent = (VkExtent2D){ (uint32_t)t.w, (uint32_t)t.h };
 	*slot   = got;
