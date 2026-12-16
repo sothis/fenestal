@@ -81,8 +81,11 @@ Win32's wake posted afresh when its window closes.
 ## Checks that can be run here and have not been
 
 Each is code built in every tree whose behaviour has not been seen. The
-checks `round` and `stress` make ran on every machine on 2026-12-02 (the
-ledger, `tools/drive/status.c`); none of these is among them.
+checks `round` and `stress` make ran on every machine on 2026-12-02, and at
+1.2.0's last commits on aspire's three bare environments and schenker's
+Windows (both GPUs, both renderers) and macOS (both renderers) on
+2026-12-16 (the ledger, `tools/drive/status.c`); none of these is among
+them.
 
 ### This desk
 
@@ -197,16 +200,16 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### The bare machines
 
-- **The KMS copy path written through an image, on every GPU but
-  aspire's Intel** (DESIGN *Writing the scanout through an image*): run
-  there (2026-12-16) and nowhere else. Owed a KMS round with vsync off on
-  schenker's HD 630, its GTX 1050 Ti on NVIDIA 580 and nouveau, aspire's
-  GTX 960M (another card's buffer), the Pi's V3D (which asks 256 bytes
-  past a buffer to import it) and the elitebook's RADV, each saying
+- **The KMS copy path written through an image, on the GPUs not yet run**
+  (DESIGN *Writing the scanout through an image*): run on aspire's Intel,
+  in a gc round under the validation layer too, and on its GTX 960M
+  (another card's buffer, taken; 2026-12-16), whose panel is owed a look
+  for stray pixels. Owed a KMS round with vsync off on schenker's HD 630,
+  its GTX 1050 Ti on NVIDIA 580 and nouveau, the Pi's V3D (which asks 256
+  bytes past a buffer to import it) and the elitebook's RADV, each saying
   whether its device took the image (no `will not take the scanout buffer
   as an image` line) and the scanout watched for stray pixels -- a
-  `kms_grab` is the CPU's view and cannot show them -- and a gc round
-  under the validation layer on one of them for the image's barriers.
+  `kms_grab` is the CPU's view and cannot show them.
 - **Touch on schenker; pen and real pads never run** (DESIGN *Touch
   and pen*, *Gamepads and joysticks*): no machine here has a touchscreen,
   a tablet or, as far as is known, a pad. The round's touch section
@@ -300,10 +303,12 @@ ledger, `tools/drive/status.c`); none of these is among them.
   and damaged as the header has it -- with the `pixels-refused` and
   `no-transfer-pass` fault rows, each "not yet run".
 - **The sound** (DESIGN *Audio*, *Audio voices*): no round opens a stream.
-  `examples/audio.c` and `examples/voices.c` on PipeWire here, WASAPI on
-  the laptops and Core Audio on the Mac: the latency each service reports,
-  a device named, listed and followed as one is unplugged, the
-  `audio-service-quiet` and `wasapi-no-short-period` fault rows, and the
+  `examples/audio.c` and `examples/voices.c` have played on PipeWire on
+  the elitebook, WASAPI on schenker and Core Audio on its macOS, by hand
+  with their defaults (2026-12-16). Owed: WASAPI's latency (a picture of
+  the window there), a device named, followed as one is unplugged and as
+  the default moves, the voices' keys, the `audio-service-quiet`,
+  `audio-pipewire-lost` and `wasapi-no-short-period` fault rows, and the
   mixer's cost at 4096 voices and at `mixed` 64 on the slowest machine.
 
 ### The Windows laptops
@@ -348,6 +353,13 @@ Tools optional feature), so the checks that name it wait on that.
   refresh with no empty read.
 - **The agents**: a question given up on, then another, taking its own
   answer.
+- **The library's round not reaching a bare machine's port**: `round: the
+  command did not answer initialize` in a gc round on aspire's X11 and KMS,
+  and `the round could not run` in a release one on its X11 (2026-12-16),
+  each passing when run again. The program's log said the stress round's
+  client had gone, but it is fetched as the round starts, so whether the
+  round's `fenestal-mcp` bridge reached the socket at all is unknown: its
+  stderr, and the log fetched again after, would say.
 - **Another machine's monitor**: `FNL_DRIVE_BARE_OUTPUT` (`aspire=...`),
   `FNL_DRIVE_NATIVE_OUTPUT` and `FNL_DRIVE_MAC_OUTPUT`, a wrong name a skipped
   environment, and what weston does with it; `MESA_*` and `LP_*` reaching a

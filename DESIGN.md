@@ -10715,9 +10715,25 @@ it has moved -- a counter rather than an event, since the audio layer is
 the program's and not a window's and has no queue of its own to post to.
 A program reads it when it wants, and a change of the count is the move.
 
-Not yet measured: no round opens a stream, and the latencies each service
-reports are untried on the lab's machines. Nor has a device been named,
-listed or followed on any of them, on any of the three services.
+Each service has played the examples, by hand and not in a round
+(2026-12-16, `75869697`, release trees, the defaults, the window's figures
+read from a capture 6 s in): `examples/audio.c` on PipeWire 1.6.12
+(elitebook, the Ryzen's analog output) at 48 kHz, 1024 frames a call and
+42.7 ms behind -- two of the graph's quanta -- with 6.0 s played; on WASAPI
+(schenker, Windows 26H2, the Realtek's speakers) at 48 kHz and the engine's
+480 frames, its figures not read, since the agent there brings back no
+picture; on Core Audio (schenker's macOS, the ALC892's external speaker) at
+48 kHz, 512 frames a call and 12.7 ms behind, with 5.6 s played.
+`examples/voices.c` on all three, and read on PipeWire and Core Audio: the
+hum and the music playing and heard, 2 of 2, on the default output it
+named, moved 0 times; the listing printed at the start is PipeWire's one
+output and WASAPI's two, the default marked.
+Each stream opened and closed with its program; whether a speaker sounded
+is no capture's to say.
+
+Not yet measured: a device named, followed as it goes or as the default
+moves, on any of the three services; WASAPI's latency; and the fault rows
+(*Forcing the paths that never run*).
 
 ## Audio voices
 
@@ -13992,6 +14008,16 @@ the image showed no stray pixel. The bar's occasional jump of a few pixels is
 the hold's, in both: the frame a refresh shows is the newest done before it, 5
 to 17 ms old, and the bar moves 480 pixels a second.
 
+Beyond Intel (2026-12-16, `75869697`): aspire's GTX 960M on NVIDIA 580,
+which has no output and writes i915's buffer -- another card's -- has both
+extensions and took the image, with no refusal line, through a KMS round
+with vsync off and no cap (`FNL_GPU=nvidia`, 76 checks clean); its panel
+was not watched for stray pixels, which a grab, the CPU's view, cannot
+show. Under the validation layer, a `gc` round on aspire's HD 530 whose
+vsync was switched off took the image and drew with no error, the
+best-practice warnings alone. Not yet run on schenker's HD 630 and GTX 1050
+Ti, the Pi's V3D or elitebook's RADV.
+
 **The copy path stays on the headless surface.** The renderer's own images
 end the window pass in the transfer layout, not the present layout, so they
 skip ANV's resolve, and need no acquire and no present. Tried in the headless
@@ -15887,6 +15913,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | no multisampling | `FNL_FAULT=no-msaa` | FSAA inert, no multisampled pass built |
 | no present stamps from the driver (Vulkan) | `FNL_FAULT=no-present-timing`, a Debug tree on KMS's display path or the Mac's MoltenVK | neither `VK_EXT_present_timing` nor `VK_GOOGLE_display_timing` enabled: the frames drawn as before and none stamped as shown, so no latch-to-screen figure there |
 | no present fences from the driver (Vulkan) | `FNL_FAULT=no-present-fence`, a Debug tree on X11 with Mesa's SHM present | neither VK_EXT nor VK_KHR_swapchain_maintenance1 enabled, and a retired swapchain waited out by the countdown and the queue's drain alone: `ShmAttach` and `DRI3 FenceFromFD` errors from Xorg at a rapid resize, the path the fences remove |
+| a failed present's fence that does not signal (Vulkan) | `FNL_FAULT=vk-present-fence-unsignalled`, a Debug tree on X11 whose driver refuses a present at a fullscreen switch (NVIDIA 580; F11 in the testbed) | `Vulkan: a failed present's fence did not signal; it is let go and another made`, once a refused present; the frames go on, no `VUID-vkDestroyFence-fence-01120`, and at exit the layer names the fences let go as never destroyed. Not yet run |
 | UNORM surface | `FNL_FAULT=unorm-surface` | the palette *not* linearised |
 | no `wp_viewporter` | `FNL_FAULT=no-viewporter` | integer `set_buffer_scale`; `--scale=1.25` rounds **up** to 2.00 |
 | no unaccelerated relative motion (Wayland) | `FNL_FAULT=wl-accelerated-relative`, a Debug tree on Wayland, the pointer captured | `relative motion: the compositor gives no unaccelerated delta; accelerated instead`, once; the reticle moved by the desktop's curve. Run 2026-11-03: `wayland-vulkan` on the `gc` tree, the line once and the round's 75 checks otherwise clean |
@@ -15913,7 +15940,6 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | KMS with the console not given back to an output the window leaves | `FNL_FAULT=kms-console-back`, a Debug tree on KMS, an output picked from the titlebar's list | `KMS: … dark` in place of `KMS: … back to the console`: the output left with no signal, as before the console came back |
 | KMS with a driver that will not squeeze a frame into a mode | `FNL_FAULT=kms-fit-refused`, a Debug tree on KMS, a mode of another shape than the panel's picked | `KMS: … would not squeeze WxH into WxH (the atomic commit); stretched to the panel instead`, once a mode; the window the mode's size from the next frame, `fnl_pixel_aspect()` the stretch's |
 | KMS with a driver that will not take a computer's timing | `FNL_FAULT=kms-pc-timing-refused`, a Debug tree on KMS, a TV-timed mode picked on an HDMI monitor that overscans | `KMS: … would not take WxH at a computer's timing (…); at the TV timing, which it may overscan`, once a mode, and the mode shown at its TV timing |
-| a failed present's fence that does not signal (Vulkan) | `FNL_FAULT=vk-present-fence-unsignalled`, a Debug tree on X11 whose driver refuses a present at a fullscreen switch (NVIDIA 580; F11 in the testbed) | `Vulkan: a failed present's fence did not signal; it is let go and another made`, once a refused present; the frames go on, no `VUID-vkDestroyFence-fence-01120`, and at exit the layer names the fences let go as never destroyed. Not yet run |
 | X11's sync value released at the flush, not when Present shows the frame | `FNL_FAULT=x11-sync-at-swap`, `x11-vulkan` in a Debug tree, the border dragged | the drag as before the hold: `pace_sweep.c --border` falls, frames with tens of ms of `other` |
 | no refresh rate known on X11 | `FNL_FAULT=x11-refresh`, a Debug tree, `FNL_BACKEND=x11` | every monitor's rate 0, read as unknown: the frames paced by the measured period alone |
 | no `FNL_STAMP` to take the clipboard's server time from (X11) | `FNL_FAULT=x11-clip-unstamped`, a Debug tree, `FNL_BACKEND=x11`, a copy and a paste | `the clipboard has no server time to stamp with; copy and paste at CurrentTime`, once; the selection taken and asked for at once, and every paste answered as before, none left to the deadline. Run 2026-11-03: `x11-vulkan`, `gc`, the line once and the round's clipboard checks and 107 others clean |
