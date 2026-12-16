@@ -2918,6 +2918,241 @@ static void section_touch(Env *e)
 	}
 }
 
+/* ---- the gamepad ------------------------------------------------------- */
+
+/* The hands' gamepad's buttons, by evdev code (linux/input.h, which this
+ * file does not include: it builds where the window server is), and the
+ * name the echo gives each. */
+static const struct {
+	int         code;
+	const char *name;
+} PAD_PRESSES[] = {
+	{ 304, "south" },         { 305, "east" },
+	{ 307, "north" },         { 308, "west" },
+	{ 310, "left-shoulder" }, { 311, "right-shoulder" },
+	{ 314, "back" },          { 315, "start" },
+	{ 316, "guide" },         { 317, "left-stick" },
+	{ 318, "right-stick" },
+};
+
+/* An axis set and put back, and the button the library makes of it. */
+static const struct {
+	int         code;
+	double      v;
+	const char *name;
+} PAD_PULLS[] = {
+	{ 16, -1.0, "dpad-left" },   { 16, 1.0, "dpad-right" }, /* ABS_HAT0X */
+	{ 17, -1.0, "dpad-up" },     { 17, 1.0, "dpad-down" },  /* ABS_HAT0Y */
+	{ 2, 1.0, "left-trigger" },  /* ABS_Z */
+	{ 5, 1.0, "right-trigger" }, /* ABS_RZ */
+};
+
+/* The sticks as the testbed prints them at a button: its stderr's
+ * "pad N: left X Y right X Y triggers L R" after byte `from`, the last such
+ * line, waited for. */
+static bool pad_sticks(Env *e, int slot, long from, double v[6])
+{
+	char want[32];
+	snprintf(want, sizeof want, "pad %d: left ", slot);
+	const double end = mono() + 3.0 * patience();
+	for (;;) {
+		Str  log = { 0 };
+		bool got = false;
+		if (env_log(e, &log) && log.p && (long)log.n > from) {
+			const char *last = NULL;
+			for (const char *p = log.p + from; (p = strstr(p, want));
+				 p += strlen(want))
+				last = p;
+			got = last &&
+				  sscanf(last + strlen(want),
+						 "%lf %lf right %lf %lf triggers %lf %lf", &v[0],
+						 &v[1], &v[2], &v[3], &v[4], &v[5]) == 6;
+		}
+		str_free(&log);
+		if (got)
+			return true;
+		if (mono() >= end)
+			return false;
+		nap(0.2);
+	}
+}
+
+/* A button's press and release in the echo `t`: how many of the two came,
+ * each that did not named in `missed`. */
+static int pad_edges(const char *t, int slot, const char *name, char *missed,
+					 size_t n)
+{
+	int got = 0;
+	for (int down = 1; down >= 0; down--) {
+		char want[96];
+		snprintf(want, sizeof want, "EV pad button %d %s %s", slot, name,
+				 down ? "press" : "release");
+		const size_t at = strlen(missed);
+		if (strstr(t, want))
+			got++;
+		else if (at + strlen(want) + 12 < n)
+			snprintf(missed + at, n - at, "%s%s %s",
+					 at ? ", " : "missing: ", name,
+					 down ? "press" : "release");
+	}
+	return got;
+}
+
+/* The program's log as long as it is now: where pad_sticks() reads from. */
+static long log_length(Env *e)
+{
+	Str        log = { 0 };
+	const long n   = env_log(e, &log) ? (long)log.n : 0;
+	str_free(&log);
+	return n;
+}
+
+/* uinput-hands' gamepad, read by the library's own evdev reader
+ * (src/pad/evdev.c) whatever the window server, which is the path no other
+ * environment drives: found and announced, every mapped button's edges, the
+ * hat as the d-pad and a trigger's axis as its button, the sticks where the
+ * program reads them, the testbed's rumble at south as the device was
+ * asked it, and the pad's going. A pad's events go to the window with the
+ * focus (DESIGN *Gamepads and joysticks*), so the window is given it
+ * first. */
+static void section_pad(Env *e)
+{
+	if (!env_has(e, CAP_PAD))
+		return;
+	section("the gamepad");
+	env_focus(e);
+	(void)st_of(e);
+	if (!json_bool_at(state_json(), "active", false)) {
+		na("the gamepad", "the window has no focus, and a pad's events go "
+						  "to the window with it");
+		return;
+	}
+	char info[200];
+	char want[96];
+
+	long m = env_mark(e);
+	if (!env_pad(e, true)) {
+		check("the hands make a gamepad", false, "uinput-hands refused it");
+		return;
+	}
+	const char *t    = said_since(e, m, "EV pad added");
+	int         slot = -1;
+	const char *at   = strstr(t, "EV pad added ");
+	if (!at || sscanf(at, "EV pad added %d", &slot) != 1)
+		slot = -1;
+	check("the gamepad is found and announced",
+		  slot >= 0 && strstr(at, "fenestal-drive gamepad"),
+		  slot >= 0 ? "" : "no pad added: was the program given --pads?");
+	if (slot < 0) {
+		(void)env_pad(e, false);
+		return;
+	}
+
+	/* Every mapped button, and none of them a key or a click: the window
+	 * server and KMS leave the device to the pads. */
+	m = env_mark(e);
+	for (size_t i = 0; i < sizeof PAD_PRESSES / sizeof PAD_PRESSES[0]; i++) {
+		env_pad_button(e, PAD_PRESSES[i].code, true);
+		nap(0.03);
+		env_pad_button(e, PAD_PRESSES[i].code, false);
+		nap(0.03);
+	}
+	snprintf(want, sizeof want, "EV pad button %d right-stick release", slot);
+	t                = said_since(e, m, want);
+	int  edges       = 0;
+	char missed[200] = "";
+	for (size_t i = 0; i < sizeof PAD_PRESSES / sizeof PAD_PRESSES[0]; i++)
+		edges += pad_edges(t, slot, PAD_PRESSES[i].name, missed,
+						   sizeof missed);
+	check("every mapped button's press and release arrive",
+		  edges == 2 * (int)(sizeof PAD_PRESSES / sizeof PAD_PRESSES[0]),
+		  missed);
+	snprintf(info, sizeof info, "%d keys, %d clicks", count_of(t, "EV key "),
+			 count_of(t, "EV button "));
+	check("and none is a key or a click",
+		  !strstr(t, "EV key ") && !strstr(t, "EV button "), info);
+
+	/* The hat and the triggers: an axis is a button too. */
+	m = env_mark(e);
+	for (size_t i = 0; i < sizeof PAD_PULLS / sizeof PAD_PULLS[0]; i++) {
+		env_pad_axis(e, PAD_PULLS[i].code, PAD_PULLS[i].v);
+		nap(0.03);
+		env_pad_axis(e, PAD_PULLS[i].code, 0.0);
+		nap(0.03);
+	}
+	snprintf(want, sizeof want, "EV pad button %d right-trigger release",
+			 slot);
+	t         = said_since(e, m, want);
+	edges     = 0;
+	missed[0] = '\0';
+	for (size_t i = 0; i < sizeof PAD_PULLS / sizeof PAD_PULLS[0]; i++)
+		edges += pad_edges(t, slot, PAD_PULLS[i].name, missed, sizeof missed);
+	check("the hat is the d-pad and a trigger pulled its button",
+		  edges == 2 * (int)(sizeof PAD_PULLS / sizeof PAD_PULLS[0]),
+		  missed);
+
+	/* The sticks and a trigger held, read where the testbed prints them:
+	 * at a button, which the left shoulder is. */
+	static const struct {
+		int    code;
+		double v;
+	} HELD[] = {
+		{ 0, 0.5 }, { 1, -0.25 }, { 3, -1.0 }, { 4, 1.0 }, { 2, 0.0 },
+		{ 5, 0.75 },
+	};
+	for (size_t i = 0; i < sizeof HELD / sizeof HELD[0]; i++)
+		env_pad_axis(e, HELD[i].code, HELD[i].v);
+	nap(0.1);
+	const long from = log_length(e);
+	env_pad_button(e, 310, true);
+	nap(0.05);
+	env_pad_button(e, 310, false);
+	double     v[6] = { 0 };
+	const bool seen = pad_sticks(e, slot, from, v);
+	snprintf(info, sizeof info,
+			 "left %.2f %.2f right %.2f %.2f triggers %.2f %.2f", v[0], v[1],
+			 v[2], v[3], v[4], v[5]);
+	check("the sticks and the triggers read as the device set them",
+		  seen && fabs(v[0] - 0.5) < 0.02 && fabs(v[1] + 0.25) < 0.02 &&
+			  fabs(v[2] + 1.0) < 0.02 && fabs(v[3] - 1.0) < 0.02 &&
+			  fabs(v[4]) < 0.02 && fabs(v[5] - 0.75) < 0.02,
+		  seen ? info : "the testbed printed no pad line");
+	for (size_t i = 0; i < sizeof HELD / sizeof HELD[0]; i++)
+		env_pad_axis(e, HELD[i].code, 0.0);
+	(void)said_since(e, env_mark(e), "EV pad button");
+
+	/* Rumble: the testbed shakes the pad at south, 0.6 and 0.3 for 150 ms
+	 * (testbed/main.c pad_report()), and the hands keep what the device was
+	 * asked. */
+	HandsRumble r0, r1;
+	if (!env_rumble(e, &r0)) {
+		na("south rumbles the pad", "the hands' gamepad has no rumble here");
+	} else {
+		env_pad_button(e, 304, true);
+		nap(0.05);
+		env_pad_button(e, 304, false);
+		bool         played = false;
+		const double end    = mono() + 3.0 * patience();
+		while (!played && mono() < end) {
+			nap(0.1);
+			played = env_rumble(e, &r1) && r1.plays > r0.plays;
+		}
+		snprintf(info, sizeof info, "%lu played, strong %u weak %u, %u ms",
+				 played ? r1.plays - r0.plays : 0ul, played ? r1.strong : 0u,
+				 played ? r1.weak : 0u, played ? r1.ms : 0u);
+		check("south rumbles the pad as the program asked",
+			  played && r1.strong >= 39320 && r1.strong <= 39322 &&
+				  r1.weak >= 19660 && r1.weak <= 19662 && r1.ms == 150,
+			  info);
+	}
+
+	m = env_mark(e);
+	env_pad(e, false);
+	snprintf(want, sizeof want, "EV pad removed %d", slot);
+	t = said_since(e, m, want);
+	check("and its going is said", strstr(t, want) != NULL, "");
+}
+
 /* ---- a picture in the overlay ------------------------------------------- */
 
 static void section_picture(Env *e)
@@ -3390,6 +3625,10 @@ static int one(Env *e)
 						  e->kind == EK_MACOS_VULKAN
 					  ? 15
 					  : 5;
+	/* The gamepad's section wants the program reading pads, which it does
+	 * only where asked. */
+	if (env_has(e, CAP_PAD) && !e->pargs)
+		e->pargs = "--frame-times --pads";
 	if (!env_start(e, g_variant)) {
 		/* A program that was launched and did not come up -- it ended in
 		 * fnl_init(), or its window never appeared -- is a failed round,
@@ -3445,7 +3684,7 @@ static int one(Env *e)
 		section_minimize, section_monitors, section_wheel,
 		section_text,     section_modes,    section_clipboard,
 		section_picture,  section_drawn,    section_second,
-		section_touch,
+		section_touch,    section_pad,
 	};
 	for (size_t i = 0; i < sizeof SECTIONS / sizeof SECTIONS[0] && !g_sig; i++)
 		SECTIONS[i](e);

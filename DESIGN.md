@@ -10929,8 +10929,9 @@ Never run with a pad: whether the lab has one is the plan's open question
 gamepad for it -- an Xbox 360 pad's layout under xpad, which the reader maps,
 the triggers axes and the d-pad a hat, made at the first pad command -- with
 `FF_RUMBLE` answered by the helper itself, which keeps what the program
-played for the harness to ask (`hands_rumble()`); a round's check on it, by
-`CAP_PAD`, is owed (`TODO.md`).
+played for the harness to ask (`hands_rumble()`); the stress round's
+`section_pad()` drives it on the bare machines, by `CAP_PAD`, and is owed its
+first run (`TODO.md`).
 
 ## Text
 
