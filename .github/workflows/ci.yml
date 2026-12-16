@@ -885,8 +885,13 @@ jobs:
     # of their own: TSan's shadow cannot share the runner's ASLR layout, and
     # it disables ASLR itself with personality(), which the default seccomp
     # profile refuses -- so this job's container is the one unconfined, and
-    # no push's. The bake and the fetched toolchains come from the jobs
-    # above.
+    # no push's. It is privileged too, with the runner's temporary disk at
+    # /mnt, to add swap there: gcc's analyser tree is an LTO tree, and
+    # -fanalyzer runs over the whole library in the shared object's one
+    # lto1, 13.9 GB at its peak (gcc 16, 1.2.0), past the runner's 16 GB.
+    # Per file it would fit, but it is another check: no analysis across
+    # files, and findings of its own. The bake and the fetched toolchains
+    # come from the jobs above.
     checkers:
         name: checkers
         needs: [fetch, bake]
@@ -899,10 +904,21 @@ jobs:
         timeout-minutes: 150
         container:
             image: ubuntu:26.04
-            options: --security-opt seccomp=unconfined
+            options: >-
+                --security-opt seccomp=unconfined --privileged -v /mnt:/mnt
         env:
             DEBIAN_FRONTEND: noninteractive
         steps:
+            # Swap is the kernel's, so a swapfile the container turns on is
+            # the runner's. On /mnt, the runner's temporary disk, where its
+            # own swapfile is: the workspace's disk has the trees to hold.
+            - name: Swap for the analyser's link
+              run: |
+                  fallocate -l 16G /mnt/fenestal.swap
+                  chmod 600 /mnt/fenestal.swap
+                  mkswap /mnt/fenestal.swap
+                  swapon /mnt/fenestal.swap
+                  free -m
             - name: Install packages
               run: |
                   set -- \
