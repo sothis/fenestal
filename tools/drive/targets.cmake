@@ -269,10 +269,11 @@ else()
                                    ${FNL_PREFIX_MAP})
         endforeach()
     endif()
-    # uinput-hands: the keyboard and the mouse a bare machine is driven
-    # with, made there as root (tools/drive/uinput_hands.c). Staged by
-    # `round --stage` and the stress round. FreeBSD's /dev/uinput takes the
-    # same structs, its own header and ioctl encodings.
+    # uinput-hands: the keyboard, the mouse, the touchscreen and the
+    # gamepad a bare machine is driven with, made there as root
+    # (tools/drive/uinput_hands.c). Staged by `round --stage` and the
+    # stress round. FreeBSD's /dev/uinput takes the same structs, its own
+    # header and ioctl encodings.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL
        "FreeBSD")
         add_executable(uinput_hands tools/drive/uinput_hands.c)

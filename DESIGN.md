@@ -2784,9 +2784,9 @@ tools/drive/x11q.c      what an X server can be asked about a window;
                                it drives nothing
 tools/drive/bare.c      the bare machines, and agent.c the laptops and the Mac
                         (windows_agent.c, mac_agent.m)
-tools/drive/uinput_hands.c  the bare machines' keyboard, mouse and
-                        touchscreen; kms_grab.c what a display there scans
-                        out, input_hold.c a
+tools/drive/uinput_hands.c  the bare machines' keyboard, mouse,
+                        touchscreen and gamepad; kms_grab.c what a display
+                        there scans out, input_hold.c a
                         machine's own input held through a round, buildids.c
                         its drivers' debug info
 tools/drive/power.c     which system a laptop boots, and waking it
@@ -10925,8 +10925,12 @@ program's pad handling is driven on a machine with none; it goes when the
 client does.
 
 Never run with a pad: whether the lab has one is the plan's open question
-(Q8). The evdev reader's path is driven by nothing yet; a uinput pad beside
-`uinput-hands`' touchscreen is the check owed (`TODO.md`).
+(Q8). The evdev reader's path is driven by nothing yet. `uinput-hands` has a
+gamepad for it -- an Xbox 360 pad's layout under xpad, which the reader maps,
+the triggers axes and the d-pad a hat, made at the first pad command -- with
+`FF_RUMBLE` answered by the helper itself, which keeps what the program
+played for the harness to ask (`hands_rumble()`); a round's check on it, by
+`CAP_PAD`, is owed (`TODO.md`).
 
 ## Text
 

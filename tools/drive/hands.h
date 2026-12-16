@@ -45,6 +45,24 @@ bool hands_tap_key(Hands *h, int evdev, double hold);
 bool hands_touch(Hands *h, int slot, double fx, double fy);
 bool hands_lift(Hands *h, int slot);
 bool hands_palm(Hands *h, int slot);
+/* uinput-hands' gamepad, the kernel's gamepad codes as xpad reports them;
+ * the portal has none (false). Made by `hands_pad(h, true)` or by the first
+ * button or axis, a second after which the reader has found it; removed,
+ * with whatever it held, by `hands_pad(h, false)`. A button is its evdev
+ * code (BTN_SOUTH 304 ...); an axis is set to the value the library
+ * reports for it, a stick or the hat -1 to 1 and a trigger 0 to 1. */
+bool hands_pad(Hands *h, bool on);
+bool hands_pad_button(Hands *h, int code, bool down);
+bool hands_pad_axis(Hands *h, int code, double v);
+/* What the program asked the gamepad to rumble: effects started and
+ * stopped so far, and the last started one's magnitudes (0 to 65535) and
+ * length in milliseconds. False where there is no gamepad or its system's
+ * uinput takes no rumble. */
+typedef struct {
+	unsigned long plays, stops;
+	unsigned strong, weak, ms;
+} HandsRumble;
+bool hands_rumble(Hands *h, HandsRumble *r);
 /* A key by the echo's name (Escape, A, LShift, IntlBackslash, ...): its
  * evdev code, or -1 where the name is not one a keyboard has. */
 int hands_evdev(const char *name);

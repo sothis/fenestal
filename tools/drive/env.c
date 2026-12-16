@@ -42,13 +42,14 @@
 #define C_BARE_X11                                                            \
 	(CAP_SERVER_RECT | CAP_EDGE_RESIZE | CAP_READ_PIXELS | CAP_WM_PROPS |     \
 	 CAP_REMAP_KEY | CAP_MULTI_OUTPUT | CAP_RESIZABLE | CAP_KNOWN_LAYOUT |    \
-	 CAP_CLIPBOARD | CAP_MAXIMIZE | CAP_TOUCH)
+	 CAP_CLIPBOARD | CAP_MAXIMIZE | CAP_TOUCH | CAP_PAD)
 #define C_BARE_WAYLAND                                                        \
 	(CAP_GRAB_RING | CAP_MULTI_OUTPUT | CAP_RESIZABLE | CAP_KNOWN_LAYOUT |    \
-	 CAP_MAXIMIZE | CAP_TOUCH)
+	 CAP_MAXIMIZE | CAP_TOUCH | CAP_PAD)
 #define C_BARE_KMS                                                            \
 	(CAP_DRAWN_POINTER | CAP_KNOWN_LAYOUT | CAP_DISPLAY_MODES |               \
-	 CAP_FORCED_HOTPLUG | CAP_LAYOUT_GROUPS | CAP_SECOND_WINDOW | CAP_TOUCH)
+	 CAP_FORCED_HOTPLUG | CAP_LAYOUT_GROUPS | CAP_SECOND_WINDOW | CAP_TOUCH | \
+	 CAP_PAD)
 #define C_WINDOWS                                                             \
 	(CAP_SERVER_RECT | CAP_EDGE_RESIZE | CAP_UNMINIMIZE | CAP_MULTI_OUTPUT |  \
 	 CAP_OUTPUT_PICK | CAP_DEAD_LAYOUT | CAP_RESIZABLE | CAP_SECOND_WINDOW |  \
@@ -4248,6 +4249,26 @@ bool env_lift(Env *e, int slot)
 bool env_palm(Env *e, int slot)
 {
 	return e->hands && hands_palm(e->hands, slot);
+}
+
+bool env_pad(Env *e, bool on)
+{
+	return e->hands && hands_pad(e->hands, on);
+}
+
+bool env_pad_button(Env *e, int code, bool down)
+{
+	return e->hands && hands_pad_button(e->hands, code, down);
+}
+
+bool env_pad_axis(Env *e, int code, double v)
+{
+	return e->hands && hands_pad_axis(e->hands, code, v);
+}
+
+bool env_rumble(Env *e, HandsRumble *r)
+{
+	return e->hands && hands_rumble(e->hands, r);
 }
 
 /* Until the echo has said nothing for `pause`, or `timeout` has passed. The

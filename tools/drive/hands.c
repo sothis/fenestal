@@ -112,14 +112,20 @@ static bool reply(Hands *h, char *buf, size_t n, int ms)
 	return read_line(h, buf, n, ms) && !strncmp(buf, "ok", 2);
 }
 
-static bool command(Hands *h, const char *line)
+/* One command and its reply, kept in `buf` for what follows the `ok`. */
+static bool command_reply(Hands *h, const char *line, char *buf, size_t n)
 {
-	const size_t n = strlen(line);
-	if (write(h->in, line, n) != (ssize_t)n ||
+	const size_t len = strlen(line);
+	if (write(h->in, line, len) != (ssize_t)len ||
 		write(h->in, "\n", 1) != 1)
 		return false;
+	return reply(h, buf, n, 8000);
+}
+
+static bool command(Hands *h, const char *line)
+{
 	char buf[256];
-	return reply(h, buf, sizeof buf, 8000);
+	return command_reply(h, line, buf, sizeof buf);
 }
 
 Hands *hands_command(char *const argv[])
@@ -272,4 +278,32 @@ bool hands_palm(Hands *h, int slot)
 	char line[32];
 	snprintf(line, sizeof line, "palm %d", slot);
 	return command(h, line);
+}
+
+bool hands_pad(Hands *h, bool on)
+{
+	return command(h, on ? "pad 1" : "pad 0");
+}
+
+bool hands_pad_button(Hands *h, int code, bool down)
+{
+	char line[64];
+	snprintf(line, sizeof line, "padbtn %d %d", code, down ? 1 : 0);
+	return command(h, line);
+}
+
+bool hands_pad_axis(Hands *h, int code, double v)
+{
+	char line[64];
+	snprintf(line, sizeof line, "padaxis %d %.5f", code, v);
+	return command(h, line);
+}
+
+bool hands_rumble(Hands *h, HandsRumble *r)
+{
+	char buf[256];
+	memset(r, 0, sizeof *r);
+	return command_reply(h, "rumble", buf, sizeof buf) &&
+		   sscanf(buf, "ok %lu %lu %u %u %u", &r->plays, &r->stops,
+				  &r->strong, &r->weak, &r->ms) == 5;
 }

@@ -49,6 +49,9 @@ enum {
 	CAP_MAXIMIZE    = 1u << 21,
 	/* A touchscreen of the hands', uinput's: the bare machines. */
 	CAP_TOUCH       = 1u << 22,
+	/* A gamepad of the hands', uinput's, read by the library's evdev
+	 * reader whatever the server: the bare machines. */
+	CAP_PAD         = 1u << 23,
 };
 
 typedef enum {
@@ -310,6 +313,11 @@ bool env_touch_fit(Env *e, char *why, size_t n);
 bool env_touch(Env *e, int slot, double wx, double wy);
 bool env_lift(Env *e, int slot);
 bool env_palm(Env *e, int slot);
+/* The hands' gamepad (CAP_PAD): hands.h's, false where there are no hands. */
+bool env_pad(Env *e, bool on);
+bool env_pad_button(Env *e, int code, bool down);
+bool env_pad_axis(Env *e, int code, double v);
+bool env_rumble(Env *e, HandsRumble *r);
 bool env_quiet(Env *e, double pause, double timeout);
 
 /* The echo: every line read is kept, and a mark is an offset into that log.

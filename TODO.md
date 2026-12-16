@@ -151,8 +151,11 @@ ledger, `tools/drive/status.c`); none of these is among them.
   is. Then `mcp_check.c`'s `touch` and `pad` cases, written and not run
   (the testbed with `--pads`, the window focused for the pad's events),
   the testbed's `--pads` with a real pad -- Q8 of the plan --
-  or a uinput gamepad beside the touchscreen in `uinput-hands` (the
-  kernel's gamepad codes and `FF_RUMBLE`, which uinput takes). The Windows
+  or `uinput-hands`' gamepad, written and not run: a `stress.c` section
+  under `CAP_PAD` (`env_pad_button()`, `env_pad_axis()`, `env_rumble()`)
+  that presses, moves and rumbles it against the testbed's `--pads` echo,
+  and whether FreeBSD's uinput takes `FF_RUMBLE` (the helper makes the pad
+  without where it does not, and says so). The Windows
   laptops' touch and pen want `InjectSyntheticPointerInput` in the agent,
   and XInput a real pad; the Mac's pen a tablet.
 - **The elitebook's KMS round finds the panel held**: it boots to KDE, and
