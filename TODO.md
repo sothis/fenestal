@@ -82,10 +82,10 @@ Win32's wake posted afresh when its window closes.
 
 Each is code built in every tree whose behaviour has not been seen. The
 checks `round` and `stress` make ran on every machine on 2026-12-02, and at
-1.2.0's last commits on aspire's three bare environments and schenker's
-Windows (both GPUs, both renderers) and macOS (both renderers) on
-2026-12-16 (the ledger, `tools/drive/status.c`); none of these is among
-them.
+1.2.0's last commits on aspire's three bare environments, schenker's
+Windows (both GPUs, both renderers) and macOS (both renderers) and this
+desk's GNOME, Wayland and X11, on 2026-12-16 (the ledger,
+`tools/drive/status.c`); none of these is among them.
 
 ### This desk
 
@@ -353,6 +353,10 @@ Tools optional feature), so the checks that name it wait on that.
   refresh with no empty read.
 - **The agents**: a question given up on, then another, taking its own
   answer.
+- **The fullscreen check beside XWayland's list** (`section_fullscreen()`,
+  DESIGN *Scale*): written 2026-12-16 after the desk's Wayland round failed
+  it at 125 %, its window right, and not yet run; the next desk round at
+  that scale, and one at 100 %.
 - **The library's round not reaching a bare machine's port**: `round: the
   command did not answer initialize` in a gc round on aspire's X11 and KMS,
   and `the round could not run` in a release one on its X11 (2026-12-16),

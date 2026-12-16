@@ -344,13 +344,26 @@ static void section_fullscreen(Env *e)
 	State s = st_of(e);
 	check("F11 goes fullscreen", s.fullscreen, "fs");
 	/* The monitor's size where a monitor list is there to ask -- the only
-	 * answer on this desk -- and otherwise the output the library names. */
+	 * answer on this desk -- and otherwise the output the library names.
+	 * The list is the X server's, in its units: the window's pixels where
+	 * the window is that server's, and beside a Wayland window XWayland's,
+	 * which are the monitor's points times the whole scale XWayland is run
+	 * at (6144x3456 for a 4K panel at 125 % beside one at 100 %, GNOME
+	 * running it at 2).
+	 * So a window the list is not the server of is compared by its points
+	 * at each whole multiple, and not by its pixels. */
 	Mon m;
-	if (env_monitor(e, &m) && m.w > 100)
-		check("fullscreen is the monitor's size",
-			  near1(s.width, (double)m.w) && near1(s.height, (double)m.h),
-			  "size");
-	else if (before.out_w > 100)
+	if (env_monitor(e, &m) && m.w > 100) {
+		const bool xwayland = !env_has(e, CAP_SERVER_RECT);
+		bool same = near1(s.width, (double)m.w) && near1(s.height, (double)m.h);
+		for (int k = 1; xwayland && !same && k <= 4; k++)
+			same = near1(s.content_w * k, (double)m.w) &&
+				   near1(s.content_h * k, (double)m.h);
+		char info[96];
+		snprintf(info, sizeof info, "%.0fx%.0f px, %.0fx%.0f pt, list %ux%u",
+				 s.width, s.height, s.content_w, s.content_h, m.w, m.h);
+		check("fullscreen is the monitor's size", same, info);
+	} else if (before.out_w > 100)
 		check("fullscreen is the output's size",
 			  near1(s.content_w, before.out_w) &&
 				  near1(s.content_h, before.out_h),

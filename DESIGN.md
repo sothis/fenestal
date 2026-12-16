@@ -4136,6 +4136,16 @@ old scale before the new one came. X11 has one scale for every output, the
 desktop's: Xwayland reported the 100% monitor at the panel's density, 1920x1200
 points at 240, and no scale event came.
 
+At a fractional scale the X server's monitor list is in neither of the
+Wayland window's units. With the panel at 125% and the other monitor at 100%
+(2026-12-16, the stress round): fullscreen on the panel was 3840x2160 pixels,
+3072x1728 points at `scale 150`, while XWayland listed the panel as
+6144x3456 and the other monitor as 3840x2400 -- each its points times two,
+the whole scale GNOME ran XWayland at there. The round's fullscreen check
+therefore compares a window the list is not the server of by its points at a
+whole multiple (`section_fullscreen()` in `stress.c`), and an X window by its
+pixels.
+
 The testbed's `--scale=<n>`, from 1 to 8, overrides it, by the `FNL_SCALE120`
 any program reads from its environment. On Wayland the **window keeps the size
 it would have had** and only the buffer grows: `--scale=8` is a 1280x754-point
