@@ -58,7 +58,11 @@ so a program that calls one is refused by a 1.1 loader.
   told to the program as no touch at all. A finger never captures the
   pointer. On Wayland (`wl_touch`, which no window had: a finger reached
   none), X11 (XInput 2.2), Win32 (`WM_POINTER`) and KMS (the kernel's
-  multi-touch protocol); a Mac has no touchscreen.
+  multi-touch protocol); a Mac has no touchscreen. On Wayland a palm the
+  compositor turns away is `FNL_EVENT_TOUCH_CANCEL` for every contact down,
+  weston's too: it forwards no cancel and sends an empty frame in its
+  place, which is read as the cancel rather than leaving the palm and the
+  pointer's press down until the next finger.
 - **Pens: `FNL_EVENT_PEN`.** A pen is the pointer as it was -- the tip a
   left press, the barrel buttons right and middle -- and beside each of its
   pointer events `ev.pen` (`FnlPenEvent`) carries its pressure, its tilt
