@@ -307,9 +307,11 @@ desk's GNOME, Wayland and X11, on 2026-12-16 (the ledger,
   the elitebook, WASAPI on schenker and Core Audio on its macOS, by hand
   with their defaults (2026-12-16). Owed: WASAPI's latency (a picture of
   the window there), a device named, followed as one is unplugged and as
-  the default moves, the voices' keys, the `audio-service-quiet`,
-  `audio-pipewire-lost` and `wasapi-no-short-period` fault rows, and the
-  mixer's cost at 4096 voices and at `mixed` 64 on the slowest machine.
+  the default moves, the stream's gain (`fnl_audio_set_gain()`, on no
+  service yet, by `examples/audio.c`'s Up and Down), the voices' keys,
+  the `audio-service-quiet`, `audio-pipewire-lost` and
+  `wasapi-no-short-period` fault rows, and the mixer's cost at 4096
+  voices and at `mixed` 64 on the slowest machine.
 
 ### The Windows laptops
 

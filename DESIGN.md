@@ -10742,8 +10742,10 @@ Each stream opened and closed with its program; whether a speaker sounded
 is no capture's to say.
 
 Not yet measured: a device named, followed as it goes or as the default
-moves, on any of the three services; WASAPI's latency; and the fault rows
-(*Forcing the paths that never run*).
+moves, on any of the three services; WASAPI's latency; the stream's gain
+(`fnl_audio_set_gain()`, `examples/audio.c`'s Up and Down), on none of
+them, and whether a step of it clicks; and the fault rows (*Forcing the
+paths that never run*).
 
 ## Audio voices
 

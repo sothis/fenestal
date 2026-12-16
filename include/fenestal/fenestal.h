@@ -3947,9 +3947,10 @@ FNL_API void fnl_audio_set_paused(FnlAudio *audio, bool paused); /* [any] */
 /* The stream's volume: a factor, 0 to 1, on everything it plays -- what
  * `fill` made and the voices together, after the limiter -- where a bus's
  * gain (fnl_audio_set_bus()) reaches the voices alone. 1, the default,
- * leaves the stream as made. A new gain is reached over the next period,
- * 5 ms at the least, as a pause fades, so a volume key does not click; the
- * null stream, which nobody hears, takes it at once. False, changing
+ * leaves the stream as made. A new gain is reached at the pace a pause
+ * fades, a whole swing from 0 to 1 over a period and 5 ms at the least, so
+ * a volume key does not click; the null stream, which nobody hears, takes
+ * it at once. False, changing
  * nothing, for NULL or a gain out of range (not a number among them). The
  * program's own volume, not the system's mixer's, which the person sets
  * apart from it. Since 1.2. */
