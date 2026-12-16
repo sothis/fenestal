@@ -1152,15 +1152,19 @@ bool x11_xi_event(struct BackendState *p, const xcb_generic_event_t *ev,
 		memcpy(&num, b + 20, sizeof num);
 		if (num > words / (XI_HIERINFO / 4))
 			num = 0;
-		for (uint16_t i = 0; i < num && out->gone_n < X11_GONE_MAX; i++) {
+		for (uint16_t i = 0; i < num; i++) {
 			const uint8_t *info = body + (size_t)i * XI_HIERINFO;
 			uint16_t id;
 			uint32_t flags;
 			memcpy(&id, info, sizeof id);
 			memcpy(&flags, info + 8, sizeof flags);
-			if (flags &
-				(XI_SLAVE_REMOVED | XI_SLAVE_DETACHED | XI_DEVICE_DISABLED))
+			if (!(flags &
+				  (XI_SLAVE_REMOVED | XI_SLAVE_DETACHED | XI_DEVICE_DISABLED)))
+				continue;
+			if (out->gone_n < X11_GONE_MAX)
 				out->gone[out->gone_n++] = id;
+			else
+				out->gone_more = true;
 		}
 		out->evtype = X11_XI_HIERARCHY;
 		return true;

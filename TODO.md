@@ -42,34 +42,10 @@ run again on 2026-12-02 and still show what their drafts say.
 ## Defects found by reading, not yet fixed
 
 A defect a read finds goes here, checked against the code. These were found
-in the 1.2.0 reviews (2026-12-16) and are what 1.2.0 ships with; each is a
-narrow case, and the header or DESIGN says what a program sees where it
-reaches one.
+in the 1.2.0 reviews (2026-12-16) and are what 1.2.0 ships with; each wants
+something the lab has to see or measure before its fix, and the header or
+DESIGN says what a program sees where it reaches one.
 
-- **Core Audio: a device listener already dispatched when the stream
-  closes** (`coreaudio.c`, `ca_close()`). The listeners are removed and the
-  `move` lock taken and given back, so one that holds the lock is waited
-  for; one Core Audio has dispatched but that has not reached the lock yet
-  runs after the stream is freed. Core Audio's removal does not wait for a
-  dispatched block, so the fix is a count the listener holds and the close
-  waits down, or the listener's queue drained after the removal.
-- **WASAPI: a named device that is there but cannot be opened** (another
-  program holds it exclusively) is retried and never left for the default.
-  The header promises the default only for a device that is not there, so
-  this is a gap, not a broken promise: a stream asked for one device gives
-  silence while it is held.
-- **PipeWire: no reconnection after the sound service restarts.** The
-  stream reaches its error state and stays silent, its clock running, until
-  the program opens it again (the header says so).
-- **WASAPI: the stream's clock loses the time a device change takes.** The
-  frames between the old device's going and the new one's first period are
-  not counted, so `fnl_audio_frames()` falls behind the wall clock by that
-  much, where PipeWire's and Core Audio's do not.
-- **Pads with several windows: a slot remembers one window.** Focus that
-  moves back tells that window of the pads again, and a pad's going reaches
-  the window told last; the others are not told it went (the header and
-  DESIGN *Gamepads and joysticks* say so). The fix is a set of windows a
-  slot, its connection told to each window as it first has the focus.
 - **Wayland: a move or a resize started by a pen.** `xdg_toplevel.move`
   takes the tool's down serial (`tool_post()`), but nothing is ended when
   the window is handed over, as `touch_handed_over()` ends a contact: if
@@ -84,22 +60,22 @@ reaches one.
   memory the CPU reads uncached. The fix is the hash folded in as each
   instance is appended, or the arenas asked for cached memory; either
   wants measuring on a discrete GPU first.
-- **TAAU: a history kept across a toggle.** `taau_hist_ok` survives
-  antialiasing turned off and on, and `fnl_invalidate()` on a scene that
-  has not moved, so the first frame after either may blend a history from
-  before. The weight is nought only after a rest; a reset on the toggle
-  would make it so.
-- **X11: the hierarchy walk stops at eight removed devices**
-  (`x11_ext.c`, `X11_GONE_MAX`): a ninth's pen is ended at the turn's
-  rescan, but its contacts are not cancelled at all -- they wait for an end
-  the server will not send.
-- **KMS: a touchscreen that also reports relative motion** skips the
-  pointer's motion at its report (`input_read()`, `touch_sync()` taking
-  the report): no such device is in the lab.
-- **X11: `_NET_ACTIVE_WINDOW` is sent with timestamp 0**, which a window
-  manager's focus-stealing prevention may weigh as a request with no
-  user action behind it; Wayland's activation asks for a token without a
-  serial for the same reason. Neither has been seen refused here.
+
+Fixed by reading on 2026-12-16 and not yet run, each owed a check: Core
+Audio's listeners handed a serial (a device unplugged as a stream closes,
+on the Mac); WASAPI's named device held exclusively by another program
+(the default plays, said once) and its clock across a move of the default
+(`fnl_audio_frames()` against the wall clock, on a laptop); PipeWire
+connected again after `systemctl --user restart pipewire` (DESIGN's fault
+row, `audio-pipewire-lost`); a pad's going told to every window told it
+came (two testbeds' windows of one program, focus moved between them, on a
+bare machine with `uinput-hands`' pad); X11's first window activated with
+the launcher's `DESKTOP_STARTUP_ID` time (a launch from KDE's menu on
+schenker, whose KWin keeps focus-stealing prevention); X11's contacts all
+cancelled where more than eight devices go at once; KMS's touchscreen that
+reports relative motion too (no such device in the lab); and TAAU's history
+voided at a mode change or a still `fnl_invalidate()` (the testbed's
+antialiasing switched with the scene still, watched for a ghost).
 
 ## Checks that can be run here and have not been
 

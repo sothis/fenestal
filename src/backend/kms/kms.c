@@ -3795,6 +3795,13 @@ static bool input_read(App *a, KmsInput *d)
 				return true; /* the rest of the batch is as stale */
 			} else if (e->code == SYN_REPORT && (d->kind & KMS_TOUCH)) {
 				touch_sync(a, d, ms, us);
+				/* A touchscreen that reports relative motion as well
+				 * moves the pointer by it at the same report: it is
+				 * gathered as a mouse's is (REL_X, REL_Y below). */
+				if (d->dx != 0.0 || d->dy != 0.0) {
+					pointer_by(a, d->dx, d->dy);
+					d->dx = d->dy = 0.0;
+				}
 			} else if (e->code == SYN_REPORT) {
 				if (d->tool_out) {
 					/* And no last point: the tool comes back where it

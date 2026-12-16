@@ -2025,7 +2025,8 @@ bool app_taau_follows(const App *a, uint64_t last, bool written)
 {
 	const bool moved = fnl_atomic_load_bool(&a->scene_motion) ||
 					   fnl_atomic_load_bool(&a->calibrating) || a->prep_up;
-	return written && (app_frame_seq(a) == last + 1 || !moved);
+	return written && last >= a->taau_void &&
+		   (app_frame_seq(a) == last + 1 || !moved);
 }
 
 static bool draw_state_update(App *a, const Latch *l, bool *stale)
@@ -2075,6 +2076,15 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 	} else {
 		a->scene_motion_t0 = 0.0;
 	}
+	/* A history from before a change of mode is another picture's -- the
+	 * mode left and come back to, or never drawn under: the accumulation
+	 * starts again from this frame. Not at fnl_invalidate(), which cannot
+	 * tell an overlay's change from the scene's: a still scene keeps the
+	 * image it converged on while its panels redraw, and a scene that
+	 * changes says so by its motion (fnl_set_scene_motion()). */
+	if (l->aa != a->taau_aa)
+		a->taau_void = app_frame_seq(a);
+	a->taau_aa = l->aa;
 
 	FnlDrawState ds = {
 		.is_fullscreen    = l->fs,

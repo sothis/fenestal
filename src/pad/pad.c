@@ -49,14 +49,45 @@ static void post(Pads *p, FnlEventType type, int slot, int control,
 	post_to(p->target, type, slot, control, value, flags, age);
 }
 
+/* `a`'s entry among the windows told, made where `make` and it has none;
+ * NULL where it has none, or no memory for one -- that window then hears
+ * the pad's arrival each time the events come back to it, and not its
+ * going. */
+static PadTold *pad_told(Pads *p, App *a, bool make) FNL_REQUIRES(p->lock)
+{
+	for (int i = 0; i < p->told_n; i++)
+		if (p->told[i].window == a)
+			return &p->told[i];
+	if (!make)
+		return NULL;
+	if (p->told_n == p->told_cap) {
+		const int cap = p->told_cap ? p->told_cap * 2 : 4;
+		PadTold *grown = realloc(p->told, (size_t)cap * sizeof *grown);
+		if (!grown)
+			return NULL;
+		p->told     = grown;
+		p->told_cap = cap;
+	}
+	PadTold *t = &p->told[p->told_n++];
+	t->window  = a;
+	t->slots   = 0;
+	return t;
+}
+
 /* The pad's arrival, to the target where it has not been told: a window
  * that gains the focus hears of the pads there already, a pad found before
  * the first focus included. */
 static void tell(Pads *p, PadSlot *s, int slot) FNL_REQUIRES(p->lock)
 {
-	if (!p->target || s->told == p->target)
+	(void)s;
+	if (!p->target)
 		return;
-	s->told = p->target;
+	const uint32_t bit = 1u << (unsigned)slot;
+	PadTold *t         = pad_told(p, p->target, true);
+	if (t && (t->slots & bit))
+		return;
+	if (t)
+		t->slots |= bit;
 	post(p, FNL_EVENT_PAD_ADDED, slot, 0, 0.0f, 0, -1.0);
 }
 
@@ -117,11 +148,16 @@ void pad_detach(Pads *p, int slot)
 	fnl_mutex_lock(&p->lock);
 	PadSlot *s = live(p, slot);
 	if (s) {
-		/* To the window told it came, focused or not: it is the one that
-		 * holds the pad as there. */
-		App *told = s->told;
+		/* To every window told it came, focused or not: each holds the pad
+		 * as there. */
 		memset(s, 0, sizeof *s);
-		post_to(told, FNL_EVENT_PAD_REMOVED, slot, 0, 0.0f, 0, -1.0);
+		const uint32_t bit = 1u << (unsigned)slot;
+		for (int i = 0; i < p->told_n; i++)
+			if (p->told[i].slots & bit) {
+				p->told[i].slots &= ~bit;
+				post_to(p->told[i].window, FNL_EVENT_PAD_REMOVED, slot, 0,
+						0.0f, 0, -1.0);
+			}
 	}
 	fnl_mutex_unlock(&p->lock);
 	if (s)
@@ -279,10 +315,11 @@ void pad_window_gone(Host *h, App *a)
 	fnl_mutex_lock(&p->lock);
 	App *was  = p->target;
 	p->target = t;
+	PadTold *gone = pad_told(p, a, false);
+	if (gone)
+		*gone = p->told[--p->told_n];
 	for (int i = 0; i < FNL_PAD_MAX; i++) {
 		PadSlot *s = &p->slot[i];
-		if (s->told == a)
-			s->told = NULL;
 		/* Nothing more to the window going: what it was told is down goes
 		 * with its queue. */
 		if (was == a) {
@@ -330,6 +367,7 @@ void pad_close(Host *h)
 	pad_sys_close(p);
 	h->pads = NULL;
 	fnl_mutex_destroy(&p->lock);
+	free(p->told);
 	free(p);
 }
 

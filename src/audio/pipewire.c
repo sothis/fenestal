@@ -694,28 +694,78 @@ typedef struct {
 	bool timed;
 	uint64_t last_ticks;
 	uint32_t last_frames;
+	/* What each connection is made from (pw_connect()): the open's, kept
+	 * for the next. `target` is the stream's want_device, or NULL. */
+	char latency[32], rate[16];
+	const char *target;
+	uint32_t pod[40 + AUDIO_CHANNELS_MAX];
+	/* The connection made again after the service went (again_run()):
+	 * `live` while one stands, `lost` once it has gone, `stop` at the
+	 * close; under again_lock, which no PipeWire call is made under. */
+	FnlThread again;
+	bool again_started;
+	FnlMutex again_lock;
+	FnlCond again_cond;
+	bool live, lost, stop;
+	/* now_seconds() when a connection last stood, again_lock's: a stream
+	 * that fails at once is not made again sooner than PW_AGAIN_S after. */
+	double stood_at;
 } PwStream;
+
+/* How long the stream waits between tries to connect again: a restarted
+ * service is up in well under a second, and a try is two round trips. */
+#define PW_AGAIN_S 1.0
 
 static int pw_state(const PwStream *p)
 {
 	return (int)fnl_atomic_load_u32(&p->state) - 1;
 }
 
+/* The connection has gone -- the service restarted, or ended -- and the
+ * stream is made again, on again_run()'s thread: nothing of the stream may
+ * be destroyed on the loop's own. */
+static void pw_lost(PwStream *p)
+{
+	fnl_mutex_lock(&p->again_lock);
+	if (p->live) {
+		p->lost = true;
+		fnl_cond_signal(&p->again_cond);
+	}
+	fnl_mutex_unlock(&p->again_lock);
+}
+
+/* A connection made stands from here: `live`, under the lock, and a loss
+ * that came while it was not yet -- during the watch's round trips, which
+ * run the loop's callbacks, or since -- is read off the state and not
+ * missed. */
+static void pw_stands(PwStream *p) FNL_REQUIRES(p->again_lock)
+{
+	p->live     = true;
+	p->stood_at = now_seconds();
+	const int state = pw_state(p);
+	if (state == PW_STATE_ERROR || state == PW_STATE_UNCONNECTED)
+		p->lost = true;
+}
+
 static void on_state(void *data, int old, int state, const char *error)
 {
-	(void)old;
 	PwStream *p = data;
 	fnl_atomic_store_u32(&p->state, (uint32_t)(state + 1));
 	if (state == PW_STATE_ERROR)
 		fnl_log(FNL_LOG_WARN, "audio: PipeWire: %s",
 				error ? error : "the stream failed");
 	pw.loop_signal(p->loop, false);
+	if (state != old &&
+		(state == PW_STATE_ERROR || state == PW_STATE_UNCONNECTED))
+		pw_lost(p);
 }
 
 static void on_process(void *data)
 {
 	PwStream *p = data;
 	FnlAudio *s = p->s;
+	if (FNL_FAULT("audio-pipewire-lost"))
+		pw_lost(p);
 	struct pw_time t;
 	memset(&t, 0, sizeof t);
 	const bool timed = pw.get_time_n(p->stream, &t, sizeof t) == 0 &&
@@ -778,127 +828,49 @@ static void on_process(void *data)
 	pw.queue(p->stream, b);
 }
 
-static void pw_close(FnlAudio *s)
+/* What a connection made, let go: the loop stopped first, so no callback
+ * of its is under way, then the watch, before the stream takes the core it
+ * is on with it. */
+static void pw_teardown(PwStream *p)
 {
-	PwStream *p = s->impl;
 	if (p->loop_running)
 		pw.loop_stop(p->loop);
-	/* The loop stopped, nothing calls the watch: off the stream's core
-	 * before the stream takes the core with it. */
+	p->loop_running = false;
 	if (p->watching)
 		watch_end(&p->watch);
+	p->watching = false;
 	if (p->stream)
 		pw.stream_destroy(p->stream);
+	p->stream = NULL;
 	if (p->loop)
 		pw.loop_destroy(p->loop);
-	free(p);
-	s->impl = NULL;
+	p->loop = NULL;
 }
 
-bool audio_open_pipewire(FnlAudio *s)
+/* A connection to the service, the stream on it, and the watch of its
+ * device: true once the stream is paused or streaming, within 2 s. What it
+ * made where it fails is pw_teardown()'s. */
+static bool pw_connect(PwStream *p)
 {
-	if (!pw_load())
-		return false;
-	PwStream *p = calloc(1, sizeof *p);
-	if (!p)
-		return false;
-	p->s = s;
-	s->impl = p;
-	s->close = pw_close;
-	s->info.backend = FNL_AUDIO_PIPEWIRE;
-	/* PipeWire's default quantum, scaled to the stream's rate, where the
-	 * program names none: the graph runs at it unless a client asks for
-	 * less, so it is the period the stream sees. */
-	s->info.period = s->want_period
-						 ? s->want_period
-						 : (uint32_t)(1024ull * s->info.rate / 48000u);
+	FnlAudio *s = p->s;
 	fnl_atomic_store_u32(&p->state, (uint32_t)(PW_STATE_UNCONNECTED + 1));
-	p->events.version = PW_VERSION_STREAM_EVENTS;
-	p->events.state_changed = on_state;
-	p->events.process = on_process;
-
+	p->timed = false;
 	p->loop = pw.loop_new("fenestal-audio", NULL);
-	if (!p->loop) {
-		pw_close(s);
+	if (!p->loop)
 		return false;
-	}
-	/* node.latency asks the graph for the period, in the stream's frames.
-	 * node.rate offers the stream's rate to the graph, which switches to it
-	 * only where the user's allowed rates name it and no other stream holds
-	 * the graph at its own:
-	 * then the stream is not resampled, which saves the resampler's delay;
-	 * otherwise it is resampled as any client's. */
-	char latency[32], rate[16];
-	snprintf(latency, sizeof latency, "%u/%u", s->info.period, s->info.rate);
-	snprintf(rate, sizeof rate, "1/%u", s->info.rate);
-	/* A device named goes by target.object, its node.name, which the
-	 * session manager links the stream to, and moves it from to the
-	 * default where it goes away. One not there now is the default from
-	 * the start, or no stream where the program said no_fallback; where
-	 * the list cannot be had, the name is passed on as it is. */
-	const char *target = s->want_device[0] ? s->want_device : NULL;
-	if (target) {
-		AudioDeviceList list = { NULL, 0, 0 };
-		bool there = true;
-		if (audio_devices_pipewire(&list)) {
-			there = false;
-			for (uint32_t i = 0; i < list.n && !there; i++)
-				there = !strcmp(list.item[i].id, target);
-		}
-		free(list.item);
-		if (!there && s->strict) {
-			fnl_log(FNL_LOG_WARN, "audio: PipeWire has no output %s", target);
-			pw_close(s);
-			return false;
-		}
-		if (!there) {
-			fnl_log(FNL_LOG_WARN, "audio: PipeWire has no output %s; the "
-								  "default plays",
-					target);
-			target = NULL;
-		}
-	}
 	/* The target last: a NULL key ends the list without it. */
 	struct pw_properties *props = pw.properties_new(
 		"media.type", "Audio", "media.category", "Playback", "media.role",
 		"Game", "application.name", s->name, "node.name", s->name,
-		"node.latency", latency, "node.rate", rate,
-		target ? "target.object" : (const char *)NULL, target,
+		"node.latency", p->latency, "node.rate", p->rate,
+		p->target ? "target.object" : (const char *)NULL, p->target,
 		(const char *)NULL);
 	p->stream = pw.stream_new_simple(pw.loop_get_loop(p->loop), s->name,
 									 props, &p->events, p);
-	if (!p->stream) {
-		pw_close(s);
+	if (!p->stream)
 		return false;
-	}
-	const uint32_t format = s->info.sample == FNL_AUDIO_F32
-								? SPA_AUDIO_FORMAT_F32_LE
-								: SPA_AUDIO_FORMAT_S16_LE;
-	/* The object's header, then six properties: key, flags, and a pod of
-	 * size and type whose value is padded to 8 bytes. The last is an array
-	 * of the channels' positions -- its child pod's header, then an id
-	 * each -- whose length, an even number of words, needs no padding. */
-	const uint32_t n = s->device_channels;
-	const AudioSpeaker *layout = audio_layout(n);
-	uint32_t pod[40 + AUDIO_CHANNELS_MAX] = {
-		152 + 4 * n, SPA_TYPE_OBJECT, SPA_TYPE_OBJECT_FORMAT,
-		SPA_PARAM_ENUM_FORMAT,
-		SPA_FORMAT_MEDIA_TYPE, 0, 4, SPA_TYPE_ID, SPA_MEDIA_TYPE_AUDIO, 0,
-		SPA_FORMAT_MEDIA_SUBTYPE, 0, 4, SPA_TYPE_ID, SPA_MEDIA_SUBTYPE_RAW, 0,
-		SPA_FORMAT_AUDIO_FORMAT, 0, 4, SPA_TYPE_ID, format, 0,
-		SPA_FORMAT_AUDIO_RATE, 0, 4, SPA_TYPE_INT, s->info.rate, 0,
-		SPA_FORMAT_AUDIO_CHANNELS, 0, 4, SPA_TYPE_INT, n, 0,
-		SPA_FORMAT_AUDIO_POSITION, 0, 8 + 4 * n, SPA_TYPE_ARRAY, 4,
-		SPA_TYPE_ID,
-	};
-	_Static_assert(sizeof pod == 4 * (40 + AUDIO_CHANNELS_MAX),
-				   "the format pod's size, at its most channels");
-	for (uint32_t i = 0; i < n; i++)
-		pod[40 + i] = SPA_POSITION[layout[i]];
 	const struct spa_pod *params[1] = { (const struct spa_pod *)(const void *)
-											pod };
-	fnl_atomic_store_u64(&s->latency_ns, (uint64_t)s->info.period *
-											 1000000000u / s->info.rate);
+											p->pod };
 	pw.loop_lock(p->loop);
 	int rc = pw.stream_connect(p->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
 							   PW_STREAM_FLAGS, params, 1);
@@ -923,16 +895,185 @@ bool audio_open_pipewire(FnlAudio *s)
 	struct pw_core *core =
 		ok && pw.devices ? pw.stream_get_core(p->stream) : NULL;
 	if (core) {
-		p->watching = watch_begin(&p->watch, p->loop, core, s, target != NULL);
+		p->watching =
+			watch_begin(&p->watch, p->loop, core, s, p->target != NULL);
 		if (!p->watching)
 			watch_end(&p->watch);
 	}
 	pw.loop_unlock(p->loop);
-	if (!ok) {
+	return ok;
+}
+
+/* The connection made again once it has gone, a try every PW_AGAIN_S until
+ * one stands or the stream closes. Meanwhile the service calls nothing, and
+ * the watch keeps the stream's clock (audio.c); the device the new
+ * connection plays on is reported as at the open. */
+static void *again_run(void *arg)
+{
+	PwStream *p = arg;
+	fnl_mutex_lock(&p->again_lock);
+	while (!p->stop) {
+		if (!p->lost) {
+			(void)fnl_cond_wait_for(&p->again_cond, &p->again_lock, 3600.0);
+			continue;
+		}
+		p->live = false;
+		p->lost = false;
+		/* A connection that failed as soon as it stood -- refused at the
+		 * link, say -- is not made again at once, and again, for ever. */
+		const double since = now_seconds() - p->stood_at;
+		if (since < PW_AGAIN_S)
+			(void)fnl_cond_wait_for(&p->again_cond, &p->again_lock,
+									PW_AGAIN_S - since);
+		if (p->stop)
+			break;
+		fnl_mutex_unlock(&p->again_lock);
+		fnl_log(FNL_LOG_WARN, "audio: PipeWire: the connection went; "
+							  "connecting again");
+		pw_teardown(p);
+		bool ok = pw_connect(p);
+		fnl_mutex_lock(&p->again_lock);
+		while (!ok && !p->stop) {
+			(void)fnl_cond_wait_for(&p->again_cond, &p->again_lock,
+									PW_AGAIN_S);
+			if (p->stop)
+				break;
+			fnl_mutex_unlock(&p->again_lock);
+			pw_teardown(p);
+			ok = pw_connect(p);
+			fnl_mutex_lock(&p->again_lock);
+		}
+		if (ok) {
+			pw_stands(p);
+			fnl_mutex_unlock(&p->again_lock);
+			fnl_log(FNL_LOG_INFO, "audio: PipeWire: connected again");
+			fnl_mutex_lock(&p->again_lock);
+		}
+	}
+	fnl_mutex_unlock(&p->again_lock);
+	return NULL;
+}
+
+static void pw_close(FnlAudio *s)
+{
+	PwStream *p = s->impl;
+	/* The reconnection first: it makes and lets go of what follows. */
+	if (p->again_started) {
+		fnl_mutex_lock(&p->again_lock);
+		p->stop = true;
+		fnl_cond_signal(&p->again_cond);
+		fnl_mutex_unlock(&p->again_lock);
+		fnl_thread_join(p->again);
+	}
+	pw_teardown(p);
+	fnl_cond_destroy(&p->again_cond);
+	fnl_mutex_destroy(&p->again_lock);
+	free(p);
+	s->impl = NULL;
+}
+
+bool audio_open_pipewire(FnlAudio *s)
+{
+	if (!pw_load())
+		return false;
+	PwStream *p = calloc(1, sizeof *p);
+	if (!p)
+		return false;
+	p->s = s;
+	fnl_mutex_init(&p->again_lock);
+	fnl_cond_init(&p->again_cond);
+	s->impl = p;
+	s->close = pw_close;
+	s->info.backend = FNL_AUDIO_PIPEWIRE;
+	/* PipeWire's default quantum, scaled to the stream's rate, where the
+	 * program names none: the graph runs at it unless a client asks for
+	 * less, so it is the period the stream sees. */
+	s->info.period = s->want_period
+						 ? s->want_period
+						 : (uint32_t)(1024ull * s->info.rate / 48000u);
+	p->events.version = PW_VERSION_STREAM_EVENTS;
+	p->events.state_changed = on_state;
+	p->events.process = on_process;
+
+	/* node.latency asks the graph for the period, in the stream's frames.
+	 * node.rate offers the stream's rate to the graph, which switches to it
+	 * only where the user's allowed rates name it and no other stream holds
+	 * the graph at its own:
+	 * then the stream is not resampled, which saves the resampler's delay;
+	 * otherwise it is resampled as any client's. */
+	snprintf(p->latency, sizeof p->latency, "%u/%u", s->info.period,
+			 s->info.rate);
+	snprintf(p->rate, sizeof p->rate, "1/%u", s->info.rate);
+	/* A device named goes by target.object, its node.name, which the
+	 * session manager links the stream to, and moves it from to the
+	 * default where it goes away. One not there now is the default from
+	 * the start, or no stream where the program said no_fallback; where
+	 * the list cannot be had, the name is passed on as it is. */
+	p->target = s->want_device[0] ? s->want_device : NULL;
+	if (p->target) {
+		AudioDeviceList list = { NULL, 0, 0 };
+		bool there = true;
+		if (audio_devices_pipewire(&list)) {
+			there = false;
+			for (uint32_t i = 0; i < list.n && !there; i++)
+				there = !strcmp(list.item[i].id, p->target);
+		}
+		free(list.item);
+		if (!there && s->strict) {
+			fnl_log(FNL_LOG_WARN, "audio: PipeWire has no output %s",
+					p->target);
+			pw_close(s);
+			return false;
+		}
+		if (!there) {
+			fnl_log(FNL_LOG_WARN, "audio: PipeWire has no output %s; the "
+								  "default plays",
+					p->target);
+			p->target = NULL;
+		}
+	}
+	const uint32_t format = s->info.sample == FNL_AUDIO_F32
+								? SPA_AUDIO_FORMAT_F32_LE
+								: SPA_AUDIO_FORMAT_S16_LE;
+	/* The object's header, then six properties: key, flags, and a pod of
+	 * size and type whose value is padded to 8 bytes. The last is an array
+	 * of the channels' positions -- its child pod's header, then an id
+	 * each -- whose length, an even number of words, needs no padding. */
+	const uint32_t n = s->device_channels;
+	const AudioSpeaker *layout = audio_layout(n);
+	const uint32_t head[40] = {
+		152 + 4 * n, SPA_TYPE_OBJECT, SPA_TYPE_OBJECT_FORMAT,
+		SPA_PARAM_ENUM_FORMAT,
+		SPA_FORMAT_MEDIA_TYPE, 0, 4, SPA_TYPE_ID, SPA_MEDIA_TYPE_AUDIO, 0,
+		SPA_FORMAT_MEDIA_SUBTYPE, 0, 4, SPA_TYPE_ID, SPA_MEDIA_SUBTYPE_RAW, 0,
+		SPA_FORMAT_AUDIO_FORMAT, 0, 4, SPA_TYPE_ID, format, 0,
+		SPA_FORMAT_AUDIO_RATE, 0, 4, SPA_TYPE_INT, s->info.rate, 0,
+		SPA_FORMAT_AUDIO_CHANNELS, 0, 4, SPA_TYPE_INT, n, 0,
+		SPA_FORMAT_AUDIO_POSITION, 0, 8 + 4 * n, SPA_TYPE_ARRAY, 4,
+		SPA_TYPE_ID,
+	};
+	_Static_assert(sizeof p->pod == 4 * (40 + AUDIO_CHANNELS_MAX),
+				   "the format pod's size, at its most channels");
+	memcpy(p->pod, head, sizeof head);
+	for (uint32_t i = 0; i < n; i++)
+		p->pod[40 + i] = SPA_POSITION[layout[i]];
+	fnl_atomic_store_u64(&s->latency_ns, (uint64_t)s->info.period *
+											 1000000000u / s->info.rate);
+	if (!pw_connect(p)) {
 		fnl_log(FNL_LOG_WARN, "audio: PipeWire: the stream did not connect");
 		pw_close(s);
 		return false;
 	}
+	/* Without the thread the stream is as it was: silent from the service's
+	 * end until the program opens it again. */
+	fnl_mutex_lock(&p->again_lock);
+	pw_stands(p);
+	fnl_mutex_unlock(&p->again_lock);
+	p->again_started = fnl_thread_start(&p->again, again_run, p);
+	if (!p->again_started)
+		fnl_log(FNL_LOG_WARN, "audio: PipeWire: no thread to connect again "
+							  "with; a restart of the service ends the "
+							  "stream's sound");
 	return true;
 }
 

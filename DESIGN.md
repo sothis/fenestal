@@ -9795,7 +9795,12 @@ is presented, so the turns a window is not seen in -- minimized, covered, left
 uninvited -- are counted beside it (`app_frame_seq()`) and end the run as well;
 a window at rest that is seen is not one of them, and goes on with the history
 it had. A still scene's is mixed in whatever the count, since a window redrawn
-for its figures would otherwise throw away the image it had converged on.
+for its figures would otherwise throw away the image it had converged on --
+but not past a change of antialiasing mode, which starts the accumulation
+again (`App::taau_void`). `fnl_invalidate()` does not: it cannot tell an
+overlay's change from the scene's, and voided, a still image would lose its
+convergence each time a panel redrew; a scene that changes says so by its
+motion.
 
 The resolve is two images, one a frame slot, and the pass writes its slot's
 and mixes in the other's -- the frame before's result, which is what "follows"
@@ -10603,6 +10608,17 @@ and the service's real-time thread never waits for it -- a period it finds
 the watch in is played as silence. The watch sleeps on its condition
 between looks, four a second while the service calls.
 
+A PipeWire service that goes altogether -- restarted, or ended -- leaves
+the stream unconnected, or in its error state, and nothing of PipeWire's
+brings it back. A
+thread per stream (`again_run()` in `pipewire.c`) is told by the state's
+change and makes the connection again, a try a second, each the open's
+own (`pw_connect()`), with the format and the target it was made with, and
+none sooner than a second after the last stood, for a stream refused as soon
+as it connects. A loss while one is being made is read off its state once it
+stands. The stream is destroyed on that thread and never on the loop's, which
+PipeWire does not allow; the watch keeps the clock meanwhile.
+
 **Mono to 7.1, at the rate asked.** Each service converts rate and format
 for a shared-mode client, and maps a layout onto the device's speakers --
 folding 5.1 or 7.1 down to stereo where that is what the device has -- so
@@ -10655,7 +10671,14 @@ asking on a timer:
   own device turns on again, which is the one way back to it from the
   default it fell to. A named device gone is the device-gone path: the
   clock counts while the named one, then the default, is tried every half
-  second, a notification in that time waiting out the half second. Listing
+  second, a notification in that time waiting out the half second. One
+  there that will not open -- another program holding it exclusively --
+  plays on the default, as one gone does, until a notification moves
+  the stream again. A move to another device counts the time it took, up
+  to a second, as skipped at the new one's first fill, from when the old
+  one's buffer ran dry, as an underrun is counted; a longer one, or a
+  device that will not open at the first try, loses the rest, as an
+  underrun past a second does. Listing
   runs on a thread of its own, whose COM apartment is the library's choice
   whatever the caller's thread has.
 - *Core Audio's* default output unit follows the default itself; a named
@@ -10663,7 +10686,11 @@ asking on a timer:
   plays nothing once its device is gone. So a named stream listens to
   the device list and moves the unit to the default while its device is
   away, and back when it returns, found by UID; the moves stop and start
-  the unit, and the render's timing starts again with it.
+  the unit, and the render's timing starts again with it. The listeners
+  are handed a stream's serial, not the stream, and find it in a list of
+  the live ones under a lock they hold throughout: Core Audio's removal
+  does not wait for a call it has already dispatched, which then finds
+  nothing rather than a stream freed.
 
 `fnl_audio_device()` reports what the stream plays on and how many times
 it has moved -- a counter rather than an event, since the audio layer is
@@ -11126,15 +11153,14 @@ window has the focus, none -- a game in the background should not be played
 by the pad on the desk -- unless `pads_in_background` says to give them to
 the first window. A window the events start going to is told of every pad
 there already (`FNL_EVENT_PAD_ADDED`), so a pad plugged in before the first
-focus is not lost, and a pad that goes is told to the window told last that
-it came. A slot remembers that one window alone: with several, the focus
-moving back to a window tells it of the pad again, and the others are not
-told it went (`TODO.md`). The buttons a window was told are down are let
-go to it when the events move off it (`release_told()`), as a window losing
-the focus has its keys let go: a game that saw a button pressed and then
-lost the pads would otherwise hold it for ever. A press made while no window
-has the events is not posted, nor its release, so no window sees a release
-without its press. The snapshot answers from any window.
+focus is not lost, and a pad that goes is told to every window told it came
+(`PadTold`: the windows and, a bit a slot, the pads each was told of), so the
+focus moving back to a window tells it nothing again. The buttons a window was
+told are down are let go to it when the events move off it (`release_told()`),
+as a window losing the focus has its keys let go: a game that saw a button
+pressed and then lost the pads would otherwise hold it for ever. A press
+made while no window has the events is not posted, nor its release, so no
+window sees a release without its press. The snapshot answers from any window.
 
 **A reader runs on a thread of its own.** A pad must not reach the caller
 when the window server next has something to say: Wayland's and X11's loops
@@ -15877,6 +15903,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | no sound service (audio) | `FNL_FAULT=no-audio-service`, a Debug tree, after `fnl_init()` has read the variable, and `fnl_audio_open()` with `FNL_AUDIO_AUTO` | `audio: <service> would not open; the sound is dropped` and the null stream: the callback called with no buffer at the period's pace, and `fnl_audio_frames()` counting; with `no_fallback`, `FNL_ERR_UNSUPPORTED` |
 | no short engine period (WASAPI) | `FNL_FAULT=wasapi-no-short-period`, a Debug Windows tree, and `fnl_audio_open()` asking a period below 10 ms (`period` 128 at 48 kHz) | `audio: WASAPI, 48000 Hz, ...` with the engine's default period, about 480 frames, where it was the short one, and no `a N-frame engine period` line; the tone plays as before. Not yet run |
 | the sound service stops calling (PipeWire, Core Audio) | `FNL_FAULT=audio-service-quiet`, a Debug Linux or macOS tree, `examples/audio.c` on a working output | `audio: <service> has called nothing for <n> ms; the stream's clock goes on without it`, then `audio: <service> calls again` two seconds after the open; the example's seconds played keep counting through it, at the same pace, and the tone is silent for those two seconds. Not yet run |
+| PipeWire's connection made again (Linux, FreeBSD) | `FNL_FAULT=audio-pipewire-lost@200`, a Debug Linux tree, `examples/audio.c` on a working output; or `systemctl --user restart pipewire` under a release tree | `audio: PipeWire: the connection went; connecting again`, the watch's line that the service has called nothing, then `audio: PipeWire: connected again` and the watch's `calls again`; the example's seconds played keep counting through it and the tone comes back. Not yet run |
 | the loading pass refused | `FNL_FAULT=no-transfer-pass`, a Debug tree on software Vulkan in SDR with `scene_transfer` and no antialiasing or scaling | `FNL_TARGET_DIRECT` instead of `FNL_TARGET_TRANSFER`. Not yet run |
 | the pixel scene's objects not made | `FNL_FAULT=pixels-refused`, a Debug tree, a program with `pixel_scene` (`examples/pixels.c`), on each renderer, and on Vulkan the software device too (`FNL_TARGET_TRANSFER`) | `pixels: refused (FNL_FAULT); the picture is black` at each device made, and a black scene with the overlay drawn over it -- on the copy path the image cleared black, not left as the image held it. Not yet run |
 | any one of the out-of-memory unwinds | `LD_PRELOAD` a `malloc` that fails the *n*th allocation whose caller `dladdr` places inside `libfenestal`, and sweep *n* | a clean `FNL_ERR_OUT_OF_MEMORY` out of `fnl_init()`, or one of the documented tolerances — `vk_find_present_queue()`, at each of its four call sites, and the pipeline cache's read-back and write-out. Never a crash, and nothing left behind across repeated lifetimes |

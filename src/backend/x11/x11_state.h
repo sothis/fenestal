@@ -52,6 +52,7 @@
 	X(UTF8_STRING, "UTF8_STRING")                                              \
 	X(NET_WM_STATE, "_NET_WM_STATE")                                           \
 	X(NET_ACTIVE_WINDOW, "_NET_ACTIVE_WINDOW")                                 \
+	X(NET_STARTUP_ID, "_NET_STARTUP_ID")                                       \
 	X(NET_WM_STATE_FULLSCREEN, "_NET_WM_STATE_FULLSCREEN")                     \
 	X(NET_WM_STATE_MAXIMIZED_VERT, "_NET_WM_STATE_MAXIMIZED_VERT")             \
 	X(NET_WM_STATE_MAXIMIZED_HORZ, "_NET_WM_STATE_MAXIMIZED_HORZ")             \
@@ -174,9 +175,12 @@ typedef struct {
 	bool pen, eraser;
 	bool has_pressure, has_tilt_x, has_tilt_y;
 	float pressure, tilt_x, tilt_y;
-	/* XI_HierarchyChanged: the slaves removed, detached or disabled. */
+	/* XI_HierarchyChanged: the slaves removed, detached or disabled, and
+	 * whether there were more than X11_GONE_MAX of them (`gone_more`):
+	 * every contact is then cancelled, not only the ones named. */
 	int gone_n;
 	uint16_t gone[X11_GONE_MAX];
+	bool gone_more;
 } X11XiEvent;
 
 /* A finger down: its window, the device it came from, where it is (points
@@ -230,6 +234,9 @@ struct BackendHostState {
 	int touch_n;
 	App *touch_window;
 	uint32_t touch_id;
+	/* The launcher's DESKTOP_STARTUP_ID, spent on the first window
+	 * (launch_id()): a launch is one window's. */
+	bool launch_id_spent;
 };
 
 struct BackendState {

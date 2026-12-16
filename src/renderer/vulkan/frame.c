@@ -1179,8 +1179,6 @@ static VkCommandBuffer scan_record(App *a, uint32_t frame, uint32_t img)
 						row, ext, true,
 						clean ? VK(a)->scan_dmg[slot] : NULL,
 						clean ? VK(a)->scan_dmg_n[slot] : 0);
-		if (in && image != VK_NULL_HANDLE)
-			VK(a)->scan_laid[slot] = true;
 		VK(a)->scan_slot = slot;
 	}
 	/* Before the frame's fence is reset (ensure_readback()); a readback
@@ -2259,6 +2257,9 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	if (VK(a)->scan_slot >= 0 && VK(a)->scan_slot < SCAN_SLOTS) {
 		VK(a)->scan_clean[VK(a)->scan_slot] = true;
 		VK(a)->scan_dmg_n[VK(a)->scan_slot] = 0;
+		/* And an image there is out of UNDEFINED: a copy recorded and not
+		 * submitted left it as it was (record_copy_out()'s `laid`). */
+		VK(a)->scan_laid[VK(a)->scan_slot] = true;
 	}
 	/* Submitted, so what its copies leave is what the image will hold. */
 	VK(a)->xfer_kept[img] = VK(a)->xfer_pend[img];

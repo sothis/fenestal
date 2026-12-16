@@ -2263,6 +2263,11 @@ struct FnlApp {
 	/* Where FNL_AA_TAAU's subpixel sequence stands (draw_state_update() in
 	 * frame.c). Render thread's. */
 	uint32_t jitter_n;
+	/* The frame (app_frame_seq()) before which no temporal history is
+	 * mixed (app_taau_follows()): set where the antialiasing mode changes,
+	 * from the mode last latched. Render thread's. */
+	uint64_t     taau_void;
+	FnlAntialias taau_aa;
 	/* The veil (veil_step() in frame.c): its phase, when that phase
 	 * began, and App::presents when the frame at full veil was latched or
 	 * the lift armed, so the phase after each waits for a present of it.

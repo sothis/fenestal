@@ -666,7 +666,8 @@ struct RendererState {
 	VkBuffer              scan_buf[SCAN_SLOTS];
 	VkDeviceMemory        scan_mem[SCAN_SLOTS];
 	/* Or the image each was imported as, where it was (scan_mod), in place
-	 * of its buffer; `scan_laid` once its first copy has left it GENERAL. */
+	 * of its buffer; `scan_laid` once its first copy, submitted, has left it
+	 * GENERAL. */
 	VkImage               scan_img[SCAN_SLOTS];
 	bool                  scan_laid[SCAN_SLOTS];
 	/* The mapping each was imported from where it was by host_scan, the

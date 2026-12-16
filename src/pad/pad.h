@@ -34,10 +34,6 @@ typedef struct {
 	int raw_button_count, raw_axis_count;
 	/* When it last reported, now_seconds()'s clock; 0 before. */
 	double reported;
-	/* The window told it arrived, which is told it went: NULL until one is
-	 * (a pad found while no window has the focus), and again where that
-	 * window is torn down (pad_window_gone()). */
-	App *told;
 	/* The buttons the target was told are down, mapped and raw: let go to it
 	 * where the events move off it (pad_retarget()), as a window losing the
 	 * focus is told its keys go up, and a release that window was never told
@@ -46,6 +42,13 @@ typedef struct {
 	uint64_t told_raw_down;
 } PadSlot;
 
+/* A window told of pads, and which (a bit a slot): each is told a pad went
+ * as it was told it came, whichever has the events then. */
+typedef struct {
+	App *window;
+	uint32_t slots;
+} PadTold;
+
 struct Pads {
 	FnlMutex lock;
 	PadSlot slot[FNL_PAD_MAX];
@@ -53,6 +56,10 @@ struct Pads {
 	App *target;
 	/* FnlInitDesc::pads_in_background. */
 	bool background;
+	/* The windows told of a pad that is there (pad_told()), none twice; a
+	 * window leaves at its teardown (pad_window_gone()). */
+	PadTold *told;
+	int told_n, told_cap;
 	/* The reader's own state. */
 	void *sys;
 };

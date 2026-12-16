@@ -1775,10 +1775,9 @@ FNL_API bool fnl_poll_event(FnlApp *app, FnlEvent *out); /* [any] */
  * not a window's: their events go to the queue of the window that has the
  * focus, and to none while no window of the program has it unless
  * FnlInitDesc::pads_in_background says so (then to the first window's). A
- * window the events move to hears of the pads there already; with several
- * windows, one the focus comes back to hears of them again, and a pad's
- * going reaches the window told last. The snapshot below answers from any
- * window, focused or not.
+ * window the events move to hears of the pads there already, once, and
+ * every window that heard of a pad hears of its going. The snapshot below
+ * answers from any window, focused or not.
  *
  * A *gamepad* is a pad the library maps onto one layout, FnlPadButton and
  * FnlPadAxis: the kernel's own layout on Linux and FreeBSD (the drivers for
@@ -3796,15 +3795,15 @@ FNL_API bool fnl_pixels_at(const FnlApp *app, double x_pt, double y_pt,
  * and the next -- and the system calls nothing: the library then calls
  * from a thread of its own at the same pace, so the stream's clock goes
  * on, until the system calls again. A sound service that ends altogether
- * -- PipeWire restarted -- is not reconnected to: the stream goes on
- * silent, its clock running, until the program opens it again. A callback
- * that writes tests `out` first, on every system. Two calls never
- * overlap. `skipped` is how many frames the device played since the call
- * before without a call having filled them -- a cycle the system woke too
- * late for -- where the system says so, else 0: a program that keeps its
- * own clock by the frames it made adds them. It runs from fnl_audio_open()
- * on until fnl_audio_close() returns, which waits for a call under way;
- * never close the stream from inside it. Since 1.2. */
+ * -- PipeWire restarted -- is connected to again, a try a second, the
+ * clock running meanwhile, and the stream plays on where it comes back.
+ * A callback that writes tests `out` first, on every system. Two calls
+ * never overlap. `skipped` is how many frames the device played since the
+ * call before without a call having filled them -- a cycle the system woke
+ * too late for -- where the system says so, else 0: a program that keeps
+ * its own clock by the frames it made adds them. It runs from
+ * fnl_audio_open() on until fnl_audio_close() returns, which waits for a
+ * call under way; never close the stream from inside it. Since 1.2. */
 typedef struct FnlAudio FnlAudio;
 
 typedef enum {
@@ -3892,7 +3891,9 @@ typedef struct {
 	/* The device to play on, by its FnlAudioDevice::id, UTF-8 and copied;
 	 * NULL or empty is the system's default, followed as it changes. One
 	 * that is not there plays on the default, with a line through the log
-	 * sink, or fails the open where no_fallback is set. Since 1.2. */
+	 * sink, or fails the open where no_fallback is set -- and on WASAPI so
+	 * does one there that will not open, another program holding it
+	 * exclusively, until the default moves. Since 1.2. */
 	const char *device;
 } FnlAudioDesc;
 

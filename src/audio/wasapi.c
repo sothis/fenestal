@@ -210,6 +210,13 @@ struct WaStream {
 	bool on_default;
 	bool opened_once;
 	bool warned;
+	/* The device named is there but would not open (device_open()): the
+	 * pick passes it by for the one open that follows; and that said once. */
+	bool pass_named, refused_said;
+	/* When the device left for another ran dry (WaDevice::dry_at), handed
+	 * to the next one opened: its first fill then counts the time between
+	 * as skipped, so the clock keeps the wall's across the move. */
+	double dry_carry;
 	/* The default changed, from a thread of the system's. */
 	FnlAtomicBool moved;
 	/* What the notifications are registered with, for the stream's life. */
@@ -440,7 +447,7 @@ static HRESULT device_pick(WaStream *w, WaDevice *d)
 {
 	const FnlAudio *s = w->s;
 	w->on_default = true;
-	if (s->want_device[0]) {
+	if (s->want_device[0] && !w->pass_named) {
 		WCHAR id[FNL_AUDIO_DEVICE_TEXT];
 		DWORD state = 0;
 		if (MultiByteToWideChar(CP_UTF8, 0, s->want_device, -1, id,
@@ -484,7 +491,7 @@ static void device_report(WaStream *w, WaDevice *d)
 
 static bool top_up(WaStream *w, WaDevice *d);
 
-static bool device_open(WaStream *w, WaDevice *d)
+static bool device_open_one(WaStream *w, WaDevice *d)
 {
 	FnlAudio *s = w->s;
 	const bool f32 = s->info.sample == FNL_AUDIO_F32;
@@ -562,7 +569,8 @@ static bool device_open(WaStream *w, WaDevice *d)
 		period = d->frames / 2u;
 	const UINT32 most = period > s->want_period ? period : s->want_period;
 	d->target = most <= d->frames / 2u ? most * 2u : d->frames;
-	d->dry_at = 0.0;
+	d->dry_at = w->dry_carry;
+	w->dry_carry = 0.0;
 	/* The first device's period alone is what the stream opened with:
 	 * fnl_audio_info() reads it from any thread with no lock once the open
 	 * has returned, so a device opened later leaves it be. */
@@ -590,6 +598,32 @@ static bool device_open(WaStream *w, WaDevice *d)
 	w->opened_once = true;
 	device_report(w, d);
 	return true;
+}
+
+/* The device the pick gives, and where that is the one named and it will
+ * not open -- another program holds it exclusively, its driver refuses the
+ * format -- the default in its place, as for a device not there; the next
+ * move of the default tries the named one again: a device held is still
+ * active, so no change of its state says when it is let go. Not where the
+ * program said no_fallback and nothing has played. */
+static bool device_open(WaStream *w, WaDevice *d)
+{
+	/* As the pick leaves it, and true where the open failed before there
+	 * was one: then there is no named device to pass by. */
+	w->on_default = true;
+	if (device_open_one(w, d))
+		return true;
+	if (w->on_default || (w->s->strict && !w->opened_once))
+		return false;
+	if (!w->refused_said)
+		fnl_log(FNL_LOG_WARN, "audio: WASAPI: %s would not open; the "
+							  "default plays",
+				w->s->want_device);
+	w->refused_said = true;
+	w->pass_named = true;
+	const bool ok = device_open_one(w, d);
+	w->pass_named = false;
+	return ok;
 }
 
 /* The buffer filled to its target. An empty buffer found after it ran dry
@@ -697,8 +731,11 @@ static void *wa_run(void *arg)
 			fnl_atomic_store_bool(&w->moved, false);
 			if (w->on_default) {
 				IAudioClient_Stop(d.client);
+				w->dry_carry = d.dry_at;
 				device_release(&d);
 				live = device_open(w, &d);
+				/* Not opened: the time is count_without()'s. */
+				w->dry_carry = 0.0;
 				if (!live)
 					fnl_log(FNL_LOG_WARN, "audio: WASAPI: the new default "
 										  "would not open");

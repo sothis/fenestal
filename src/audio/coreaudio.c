@@ -160,7 +160,7 @@ static void set_layout(const FnlAudio *s, AudioComponentInstance unit)
 				n, (int)st);
 }
 
-typedef struct {
+typedef struct CaStreamTag {
 	FnlAudio *s;
 	AudioComponentInstance unit;
 	bool initialized, started, listening;
@@ -170,6 +170,10 @@ typedef struct {
 	 * `move`, since Core Audio calls them on threads of its choosing. */
 	bool named, fallen, watching;
 	FnlMutex move;
+	/* What the listeners are handed in its place, and the live list they
+	 * find it in by that (ca_listened()). */
+	uintptr_t serial;
+	struct CaStreamTag *next_live;
 	/* The I/O thread's own, between one render and the next. */
 	bool timed;       /* next_time holds */
 	bool in_step;     /* the last call started where the one before ended */
@@ -429,6 +433,27 @@ static const AudioObjectPropertyAddress DEVICES = {
 	kAudioObjectPropertyElementMain
 };
 
+/* The streams a listener may still be called for. A listener is handed a
+ * stream's serial, not the stream, and finds it here under `ca_live_lock`,
+ * held for all the listener does: Core Audio's removal does not wait for a
+ * call it has dispatched, so one may arrive after the stream is closed, and
+ * then finds nothing. Listeners run seldom -- a device came or went -- so
+ * one lock for every stream costs nothing. Taken before any stream's
+ * `move`, never after. */
+static FnlMutex ca_live_lock = FNL_MUTEX_STATIC;
+static CaStream *ca_live;
+static uintptr_t ca_serial;
+
+/* The stream a listener was registered for, NULL where it has closed;
+ * `ca_live_lock` held. */
+static CaStream *ca_listened(void *user) FNL_REQUIRES(ca_live_lock)
+{
+	for (CaStream *c = ca_live; c; c = c->next_live)
+		if (c->serial == (uintptr_t)user)
+			return c;
+	return NULL;
+}
+
 /* The default output changed -- headphones in, a display's speakers
  * chosen. The default unit moves with it on its own, and a HAL unit fallen
  * to the default is moved here; one on the device it was named stays.
@@ -438,7 +463,12 @@ static OSStatus default_changed(AudioObjectID obj, UInt32 n,
 								void *user)
 {
 	(void)obj, (void)n, (void)addrs;
-	CaStream *c = user;
+	fnl_mutex_lock(&ca_live_lock);
+	CaStream *c = ca_listened(user);
+	if (!c) {
+		fnl_mutex_unlock(&ca_live_lock);
+		return noErr;
+	}
 	fnl_mutex_lock(&c->move);
 	if (!c->named) {
 		const AudioDeviceID dev = default_output();
@@ -451,6 +481,7 @@ static OSStatus default_changed(AudioObjectID obj, UInt32 n,
 		device_report(c, unit_device(c->unit));
 	}
 	fnl_mutex_unlock(&c->move);
+	fnl_mutex_unlock(&ca_live_lock);
 	return noErr;
 }
 
@@ -462,7 +493,12 @@ static OSStatus devices_changed(AudioObjectID obj, UInt32 n,
 								void *user)
 {
 	(void)obj, (void)n, (void)addrs;
-	CaStream *c = user;
+	fnl_mutex_lock(&ca_live_lock);
+	CaStream *c = ca_listened(user);
+	if (!c) {
+		fnl_mutex_unlock(&ca_live_lock);
+		return noErr;
+	}
 	fnl_mutex_lock(&c->move);
 	const AudioDeviceID dev = find_output(c->s->want_device);
 	if (!c->fallen && dev == kAudioObjectUnknown) {
@@ -483,6 +519,7 @@ static OSStatus devices_changed(AudioObjectID obj, UInt32 n,
 		unit_move(c, dev);
 	}
 	fnl_mutex_unlock(&c->move);
+	fnl_mutex_unlock(&ca_live_lock);
 	return noErr;
 }
 
@@ -518,19 +555,22 @@ static OSStatus render(void *user, AudioUnitRenderActionFlags *flags,
 static void ca_close(FnlAudio *s)
 {
 	CaStream *c = s->impl;
-	/* First: the listeners read the stream, which is freed below. */
+	/* First: the listeners read the stream, which is freed below. Out of
+	 * the live list, under the lock a listener holds throughout, no call
+	 * under way or still to come reaches it (ca_listened()). */
 	if (c->listening)
 		(void)ca.unlisten(kAudioObjectSystemObject, &DEFAULT_OUTPUT,
-						  default_changed, c);
+						  default_changed, (void *)c->serial);
 	if (c->watching)
 		(void)ca.unlisten(kAudioObjectSystemObject, &DEVICES, devices_changed,
-						  c);
-	/* Apple does not say the removal waits for a call under way, and a
-	 * listener does all it does under `move`: taken once here, it is let go
-	 * by any that holds it before the unit goes. One dispatched and not yet
-	 * at the lock is not waited for (TODO.md). */
-	fnl_mutex_lock(&c->move);
-	fnl_mutex_unlock(&c->move);
+						  (void *)c->serial);
+	fnl_mutex_lock(&ca_live_lock);
+	for (CaStream **at = &ca_live; *at; at = &(*at)->next_live)
+		if (*at == c) {
+			*at = c->next_live;
+			break;
+		}
+	fnl_mutex_unlock(&ca_live_lock);
 	if (c->started)
 		ca.stop(c->unit);
 	if (c->initialized)
@@ -580,6 +620,11 @@ bool audio_open_coreaudio(FnlAudio *s)
 	c->named = wanted;
 	c->fallen = missing;
 	fnl_mutex_init(&c->move);
+	fnl_mutex_lock(&ca_live_lock);
+	c->serial    = ++ca_serial;
+	c->next_live = ca_live;
+	ca_live      = c;
+	fnl_mutex_unlock(&ca_live_lock);
 	s->impl = c;
 	s->close = ca_close;
 	s->info.backend = FNL_AUDIO_COREAUDIO;
@@ -672,10 +717,10 @@ bool audio_open_coreaudio(FnlAudio *s)
 	}
 	if (st == noErr)
 		c->listening = ca.listen(kAudioObjectSystemObject, &DEFAULT_OUTPUT,
-								 default_changed, c) == noErr;
+								 default_changed, (void *)c->serial) == noErr;
 	if (st == noErr && c->named)
 		c->watching = ca.listen(kAudioObjectSystemObject, &DEVICES,
-								devices_changed, c) == noErr;
+								devices_changed, (void *)c->serial) == noErr;
 	/* It may have come while the unit was opening, before the list was
 	 * watched: find it again rather than play the default until the next
 	 * change. */

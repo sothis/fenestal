@@ -1280,8 +1280,10 @@ static bool scan_import_image(App *a, int slot, const KmsScanTarget *t)
 			VK(a)->instance, "vkGetPhysicalDeviceImageFormatProperties2KHR");
 	if (!fmt2 || !img2)
 		return false;
-	/* The buffer's layout among the format's, one plane and copied into. */
-	VkDrmFormatModifierPropertiesEXT mods[16];
+	/* The buffer's layout among the format's, one plane and copied into.
+	 * Room for every list seen: RADV's runs to dozens, its compressed
+	 * layouts first, and one cut short could lose the linear one. */
+	VkDrmFormatModifierPropertiesEXT mods[64];
 	VkDrmFormatModifierPropertiesListEXT list = {
 		.sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
 	};
@@ -1290,8 +1292,8 @@ static bool scan_import_image(App *a, int slot, const KmsScanTarget *t)
 		.pNext = &list,
 	};
 	fmt2(VK(a)->phys, format, &fp);
-	if (list.drmFormatModifierCount > 16)
-		list.drmFormatModifierCount = 16;
+	if (list.drmFormatModifierCount > 64)
+		list.drmFormatModifierCount = 64;
 	list.pDrmFormatModifierProperties = mods;
 	fmt2(VK(a)->phys, format, &fp);
 	bool offered = false;

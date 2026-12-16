@@ -2543,6 +2543,11 @@ static void on_xi(App *a, const X11XiEvent *xe)
 				pen_out(a);
 			}
 		}
+		/* More gone than the event could name: every contact, since one
+		 * left down waits for an end the server will not send; the pen is
+		 * the rescan's. */
+		if (xe->gone_more)
+			touch_cancel(a, -1);
 		break;
 	default: break;
 	}
@@ -3656,6 +3661,42 @@ static FNL_MUST_USE FnlResult create_gfx_connection(struct BackendHostState *hs)
 	return FNL_OK;
 }
 
+/* The launcher's startup notification, for the first window: the id put on
+ * the window before it maps (_NET_STARTUP_ID), which ends the launch's
+ * feedback where the manager keeps one, and the time at its end ("_TIME"
+ * and the server's milliseconds, which launchers write), answered for the
+ * activation -- the click that launched the program, which a request of the
+ * window's own does not carry. XCB_CURRENT_TIME where there is none. Left
+ * in the environment, as Wayland's token is: another thread may read it. */
+static uint32_t launch_id(App *a)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	const char *id              = getenv("DESKTOP_STARTUP_ID");
+	if (hs->launch_id_spent || !id || !id[0])
+		return XCB_CURRENT_TIME;
+	hs->launch_id_spent = true;
+	const size_t len    = strlen(id);
+	if (len > 1024)
+		return XCB_CURRENT_TIME;
+	xcb_change_property(p->conn, XCB_PROP_MODE_REPLACE, p->window,
+						p->atom[FNL_ATOM_NET_STARTUP_ID],
+						p->atom[FNL_ATOM_UTF8_STRING], 8, (uint32_t)len, id);
+	const char *t = strstr(id, "_TIME");
+	if (!t)
+		return XCB_CURRENT_TIME;
+	uint32_t ms = 0;
+	t += 5;
+	if (*t < '0' || *t > '9')
+		return XCB_CURRENT_TIME;
+	for (; *t >= '0' && *t <= '9'; t++) {
+		if (ms > (UINT32_MAX - 9u) / 10u)
+			return XCB_CURRENT_TIME;
+		ms = ms * 10u + (uint32_t)(*t - '0');
+	}
+	return ms;
+}
+
 static FNL_MUST_USE FnlResult create_window_x11(App *a)
 {
 	struct BackendState *p = a->backend_state;
@@ -3819,15 +3860,17 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 	if (!p->ewmh)
 		fit_opening(a, s120);
 
+	const uint32_t launched = launch_id(a);
 	xcb_map_window(p->conn, p->window);
 	/* Ask the manager to focus the new window. Focus stealing prevention
-	 * may refuse a launch that carries no user action; there is no answer
-	 * to the message either way. With no EWMH manager nothing would answer
-	 * it, and the input focus is set once the window is mapped instead
-	 * (wait_for_map()). */
+	 * may refuse a launch that carries no user action -- the launcher's
+	 * time is that action where one was handed down -- and there is no
+	 * answer to the message either way. With no EWMH manager nothing would
+	 * answer it, and the input focus is set once the window is mapped
+	 * instead (wait_for_map()). */
 	if (p->ewmh)
-		root_message(p, p->atom[FNL_ATOM_NET_ACTIVE_WINDOW], 1u,
-					 XCB_CURRENT_TIME, 0u, 0u, 0u);
+		root_message(p, p->atom[FNL_ATOM_NET_ACTIVE_WINDOW], 1u, launched,
+					 0u, 0u, 0u);
 	xcb_flush(p->conn);
 
 	if (xcb_connection_has_error(p->conn))
