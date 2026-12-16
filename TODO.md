@@ -138,16 +138,15 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### The bare machines
 
-- **Touch again, pen and pads never run** (DESIGN *Touch and pen*,
-  *Gamepads and joysticks*): no machine here has a touchscreen, a tablet
-  or, as far as is known, a pad. The round's touch section
-  (`section_touch()`, through `uinput-hands`' touchscreen) ran on
-  2026-12-16 on pi4, fpbox and the elitebook -- Xorg, weston, sway and
-  KMS -- and passed but for weston's palm (DESIGN *Wayland*, *A touch is
-  the pointer*). A round again after that run's fixes -- a down for a held
-  id in `touch_down()`, the port's "no event" line no longer an event to
-  the harness, the fit's release read before the tap's check -- on aspire
-  and schenker as well. Whether weston and sway take a touch's serial for
+- **Touch on aspire and schenker; pen and pads never run** (DESIGN *Touch
+  and pen*, *Gamepads and joysticks*): no machine here has a touchscreen,
+  a tablet or, as far as is known, a pad. The round's touch section
+  (`section_touch()`, through `uinput-hands`' touchscreen) passes at
+  `e78360c8` on pi4, fpbox and the elitebook -- Xorg, sway and KMS whole,
+  weston but for its palm, which ends only at the next finger (DESIGN
+  *Wayland*, *A touch is the pointer*); the elitebook's KMS did not start
+  (below). aspire and schenker are owed the round, unreachable and in
+  Windows that day. Whether weston and sway take a touch's serial for
   `xdg_toplevel.move` is still unmeasured: neither says where the window
   is. Then the MCP port's `touch` and `pad` (`mcp_check.c` has no case for
   either yet), the testbed's `--pads` with a real pad -- Q8 of the plan --
@@ -156,7 +155,7 @@ ledger, `tools/drive/status.c`); none of these is among them.
   FreeBSD's `/dev/input` permissions for a pad on fpbox. The Windows
   laptops' touch and pen want `InjectSyntheticPointerInput` in the agent,
   and XInput a real pad; the Mac's pen a tablet.
-- **fpbox's KMS modes stretch** (2026-12-16, `e8c02556`; on 2026-12-02 the
+- **fpbox's KMS modes stretch** (2026-12-16, `e78360c8`; on 2026-12-02 the
   round passed there): HDMI-A-1's 2048x1152 monitor, asked 1920x1200,
   1280x800 and 640x480, "would not squeeze" the grown window into the mode
   (the atomic commit refused it) and stretched to the panel, which fails
