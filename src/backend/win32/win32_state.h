@@ -29,6 +29,10 @@
  * (rawin_forwarded()). */
 #define FNL_WM_RAW (WM_APP + 3)
 
+/* The touch contacts a window follows at once: ten fingers, and room for a
+ * screen that reports more. A contact past it is not the caller's. */
+#define WIN32_TOUCH_MAX 16
+
 struct RawIn;
 
 /* What the host owns, beside the windows: the process module, the window
@@ -182,6 +186,29 @@ struct BackendState {
 	 * Num Lock on, and which the caller still holds (win32.c,
 	 * shift_made_up()): bit 0 the left, bit 1 the right. Pump thread. */
 	uint8_t shift_hidden;
+
+	/* The touchscreen (win32.c, *the touchscreen and the pen*): each
+	 * contact that came down in the client area, where it was last in
+	 * window points for its cancel, and whether it is Windows' primary
+	 * one, whose mouse messages are the pointer's. Pump thread, all of
+	 * these. */
+	struct {
+		UINT32 id;
+		double x, y;
+		bool primary;
+	} touches[WIN32_TOUCH_MAX];
+	int touch_n;
+	/* The left button held is a finger's (the mouse message promoted from
+	 * a touch), so its release by on_capture_lost() is a touch's too. */
+	bool touch_left;
+	/* The pointer's enter was a finger's, which under no_touch_pointer the
+	 * caller was not told: the mouse's own next motion tells it, and the
+	 * leave goes as the enter went. */
+	bool touch_entered;
+	/* A pen is in range over the client area, and where it was last, for
+	 * the reading that says it has gone. */
+	bool pen_in_range;
+	double pen_x, pen_y;
 };
 
 /* The window the renderer presents into: the child a move made, or the

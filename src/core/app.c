@@ -300,6 +300,10 @@ static void app_teardown(App *a)
 	/* After the join, which is the last frame that could hand the port a
 	 * line or a picture; before the backend goes, which its wakeup reaches. */
 	mcp_close(a);
+	/* And the pads' thread, which posts into the queue whose lock goes
+	 * below. */
+	if (a->host)
+		pad_window_gone(a->host, a);
 	parts_close(a);
 
 	/* The frame kept for a move's cover, which nothing paints from now:
@@ -842,6 +846,8 @@ void app_post_focus(App *a, bool focused)
 	FnlEvent ev      = { .type = FNL_EVENT_FOCUS };
 	ev.focus.focused = focused;
 	app_event(a, &ev);
+	a->has_focus = focused;
+	pad_retarget(a->host);
 }
 
 /* Which output the window is on and how much room it has there, in logical
@@ -2296,6 +2302,68 @@ bool app_text_input(const App *a)
 	return fnl_atomic_load_bool(&a->text_input);
 }
 
+/* A touch's pointer calls under no_touch_pointer: the library's bar acts on
+ * them and the caller, who reads FNL_EVENT_TOUCH_*, is not told twice. */
+static bool pointer_quiet(const App *a)
+{
+	return a->touch_driving && a->no_touch_pointer;
+}
+
+void app_pointer_from_touch(App *a, bool touch)
+{
+	a->touch_driving = touch;
+}
+
+void app_touch(App *a, FnlEventType type, int id, double x_pt, double y_pt,
+			   float pressure)
+{
+	const bool down = type == FNL_EVENT_TOUCH_DOWN;
+	const bool ends = type == FNL_EVENT_TOUCH_UP ||
+					  type == FNL_EVENT_TOUCH_CANCEL;
+	if (!down && !ends && type != FNL_EVENT_TOUCH_MOVE)
+		return;
+	/* The pointer's contact on the bar, a control or an edge is the
+	 * library's: it moves the window or presses the button, and a caller
+	 * reading touch would see a finger its own interface never had. The
+	 * caller's claims and the presentable area are the caller's. Only the
+	 * contact the backend makes the pointer -- its down inside
+	 * app_pointer_from_touch() -- can be: another is no press of the bar's,
+	 * and hidden it would be nobody's. */
+	if (down && a->touch_driving && !a->pointer_captured) {
+		Edge edge;
+		const Zone z = deco_hit(a, x_pt, y_pt, &edge);
+		a->touch_bar = z != ZONE_CONTENT && z != ZONE_CLIENT_ITEM;
+		a->touch_bar_id = id;
+	}
+	if (a->touch_bar && id == a->touch_bar_id) {
+		if (ends)
+			a->touch_bar = false;
+		return;
+	}
+	FnlEvent ev       = { .type = type };
+	ev.touch.id       = id;
+	ev.touch.x        = x_pt;
+	ev.touch.y        = y_pt;
+	ev.touch.pressure = pressure >= 0.0f && pressure <= 1.0f ? pressure
+															 : 1.0f;
+	app_event(a, &ev);
+}
+
+void app_pen(App *a, double x_pt, double y_pt, float pressure, float tilt_x,
+			 float tilt_y, uint32_t flags)
+{
+	if (app_rank_holds_input(a))
+		return;
+	FnlEvent ev     = { .type = FNL_EVENT_PEN };
+	ev.pen.x        = x_pt;
+	ev.pen.y        = y_pt;
+	ev.pen.pressure = pressure >= 0.0f && pressure <= 1.0f ? pressure : 0.0f;
+	ev.pen.tilt_x   = tilt_x >= -90.0f && tilt_x <= 90.0f ? tilt_x : 0.0f;
+	ev.pen.tilt_y   = tilt_y >= -90.0f && tilt_y <= 90.0f ? tilt_y : 0.0f;
+	ev.pen.flags    = flags;
+	app_event(a, &ev);
+}
+
 void app_pointer_motion(App *a, double x_pt, double y_pt)
 {
 	if (a->pointer_captured || app_rank_holds_input(a))
@@ -2303,7 +2371,8 @@ void app_pointer_motion(App *a, double x_pt, double y_pt)
 	FnlEvent ev = { .type = FNL_EVENT_MOTION };
 	ev.motion.x = x_pt;
 	ev.motion.y = y_pt;
-	app_event(a, &ev);
+	if (!pointer_quiet(a))
+		app_event(a, &ev);
 }
 
 /* See fnl_post(). The queue is a fixed ring under App::lock: a caller's
@@ -2353,7 +2422,8 @@ void app_pointer_presence(App *a, bool entered, double x_pt, double y_pt)
 	FnlEvent ev   = { .type = entered ? FNL_EVENT_ENTER : FNL_EVENT_LEAVE };
 	ev.presence.x = x_pt;
 	ev.presence.y = y_pt;
-	app_event(a, &ev);
+	if (!pointer_quiet(a))
+		app_event(a, &ev);
 	if (!entered) {
 		deco_publish_hover(a, ZONE_CONTENT);
 		/* And an open list's lit row, which is the controls' own hover. */
@@ -2443,7 +2513,8 @@ void app_pointer_button(App *a, FnlButton b, bool pressed, double x_pt,
 	 * long the button is held. */
 	ev.button.clicks =
 		pressed ? event_button_clicks(a, b, x_pt, y_pt, time_ms) : 0;
-	app_event(a, &ev);
+	if (!pointer_quiet(a))
+		app_event(a, &ev);
 
 	if (b != FNL_BUTTON_LEFT) {
 		/* Any press puts an open drop-down away, not only a left one:
@@ -3749,6 +3820,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 
 	window_defaults(a, d.bindings, d.binding_count, d.no_diagnostic_keys,
 					d.confirm_close, d.output_name);
+	a->no_touch_pointer = d.no_touch_pointer;
 	a->late_latch = !d.no_late_latch;
 	a->late_fixed = env_late_latch_s();
 	gpu_choice(a, &d);
@@ -3876,6 +3948,10 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	 * rebuilds on its first turn if the answer moved. */
 	BACKEND(a)->update_scale(a);
 
+	/* The pads, whose thread posts to the window from now on; before the
+	 * port, whose `pad` tool reads Host::pads from a thread of its own. */
+	if (d.pads)
+		pad_open(h, d.pads_in_background);
 	/* Last, so that nothing it serves can find the window half built. */
 	mcp_open(a, h->mcp_socket_given ? h->mcp_socket : NULL);
 
@@ -3922,6 +3998,8 @@ static void app_window_unlink_and_free(App *a)
 	}
 
 	const bool last = h && fnl_atomic_load_u32(&h->window_count) == 0;
+	if (last)
+		pad_close(h);
 	if (last && h->backend)
 		h->backend->host_close(a);
 
@@ -4073,6 +4151,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 	/* Seeded as fnl_init() seeds the first window (window_defaults()). */
 	window_defaults(a, d.bindings, d.binding_count, d.no_diagnostic_keys,
 					d.confirm_close, d.output_name);
+	a->no_touch_pointer = d.no_touch_pointer;
 	/* The colour is the host's first window's: one device presents them all,
 	 * and FnlWindowDesc has no field for it. */
 	a->want_color  = h->windows ? h->windows->want_color : FNL_COLOR_SRGB;

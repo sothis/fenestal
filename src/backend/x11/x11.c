@@ -1480,7 +1480,8 @@ static int manual_width(int w)
 }
 
 /* The same for a desktop with no EWMH manager: this backend moves its own
- * window on every motion event. */
+ * window on every motion event. And for a finger under one, which
+ * _NET_WM_MOVERESIZE cannot follow (touch_drag_start()). */
 static void manual_moveresize(App *a, int root_x, int root_y, uint32_t edge)
 {
 	struct BackendState *p = a->backend_state;
@@ -1525,6 +1526,17 @@ static void manual_moveresize(App *a, int root_x, int root_y, uint32_t edge)
 				y -= min_h - h;
 			h = min_h;
 		}
+	}
+	if (p->ewmh) {
+		/* A finger's drag under a manager (touch_drag_start()), placed as
+		 * x11_set_output() places: StaticGravity, the window's own corner,
+		 * and the source a direct action of the user's, which it is. */
+		const uint32_t how =
+			(uint32_t)XCB_GRAVITY_STATIC | (1u << 8) | (1u << 9) |
+			(edge == EDGE_NONE ? 0u : (1u << 10) | (1u << 11)) | (2u << 12);
+		root_message(p, p->atom[FNL_ATOM_NET_MOVERESIZE_WINDOW], how,
+					 (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h);
+		return;
 	}
 	window_move_resize(p, x, y, w, h);
 }
@@ -2170,6 +2182,372 @@ static void x11_cursor_changed(App *a)
 	cursor_update(a, z, edge);
 }
 
+/* ---- the touchscreen -------------------------------------------------------
+ *
+ * XInput 2.2's touch (x11_ext.c). Every finger is the caller's
+ * FNL_EVENT_TOUCH_* (app_touch()), and the first is also the pointer: the
+ * window's touch selection ends the server's emulation of one for this
+ * window, so it is made here as the server made it -- a left press where it
+ * lands, the pointer's motion while it moves, the release where it lifts.
+ * The bar, its controls and the caller's clicks work under a finger as
+ * under the mouse; FnlInitDesc::no_touch_pointer keeps those pointer events
+ * from the caller and not from the bar. DESIGN *Touch and pen*. */
+
+static int touch_find(const struct BackendHostState *hs, const App *a,
+					  uint32_t id)
+{
+	for (int i = 0; i < hs->touch_n; i++)
+		if (hs->touches[i].win == a && hs->touches[i].id == id)
+			return i;
+	return -1;
+}
+
+static void touch_forget(struct BackendHostState *hs, int i)
+{
+	hs->touches[i] = hs->touches[--hs->touch_n];
+}
+
+/* The server's ids count up from 1 for the server's life: FnlTouchEvent's
+ * is an int, and a contact's id need only be its own while it is down. */
+static int touch_id_of(uint32_t id)
+{
+	return (int)(id & 0x7fffffffu);
+}
+
+/* The pointer contact's end, however it ended -- lifted, cancelled, or
+ * taken for a move. The release goes out for every one, so a caller that
+ * saw the press never holds a button nothing releases. Reached from inside
+ * the contact's own press as well (touch_drag_start() from deco_press()),
+ * so the pointer's touch mark is put back as found. */
+static void touch_end(App *a)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	if (hs->touch_window != a)
+		return;
+	hs->touch_window = NULL;
+	const bool was   = a->touch_driving;
+	app_pointer_from_touch(a, true);
+	app_pointer_button(a, FNL_BUTTON_LEFT, false, a->ptr_x, a->ptr_y, 0);
+	if (!p->ptr_inside)
+		app_pointer_presence(a, false, a->ptr_x, a->ptr_y);
+	app_pointer_from_touch(a, was);
+}
+
+/* A finger's drag ends with the finger, and not a mouse's begun since. */
+static void touch_drag_stop(struct BackendState *p)
+{
+	if (!p->drag_touch)
+		return;
+	p->manual_drag = 0;
+	p->drag_touch  = false;
+}
+
+/* The window's contacts, or those of one device (`source` >= 0), are no
+ * longer its: each is cancelled to the caller, a move a finger was running
+ * stops, and the pointer's is released. */
+static void touch_cancel(App *a, int source)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	for (int i = hs->touch_n - 1; i >= 0; i--) {
+		const X11Touch c = hs->touches[i];
+		if (c.win != a || (source >= 0 && c.source != source))
+			continue;
+		touch_forget(hs, i);
+		if (c.library) {
+			touch_drag_stop(p);
+			continue;
+		}
+		/* A cancel carries no time: it counts from now. */
+		app_input_age(a, -1.0);
+		app_touch(a, FNL_EVENT_TOUCH_CANCEL, touch_id_of(c.id), c.x, c.y,
+				  1.0f);
+	}
+	if (hs->touch_window == a && touch_find(hs, a, hs->touch_id) < 0) {
+		app_input_age(a, -1.0);
+		touch_end(a);
+	}
+}
+
+/* A move or a resize started from the finger that is the pointer -- the
+ * bar's drag (deco_drag()), an edge (deco_press()) or fnl_begin_move() --
+ * which this backend runs itself, manager or none, a step per update of
+ * the finger (manual_moveresize()); false where no finger is the pointer.
+ *
+ * _NET_WM_MOVERESIZE cannot follow a finger. The touch is this client's,
+ * delivered as touch events and not as the pointer events the manager's
+ * grab would read, and a grab made after a touch began takes none of it:
+ * the windows a touch goes to are fixed at its TouchBegin, "new grabs ...
+ * do not affect the window set" (XI2proto *Touch event delivery*). Handed
+ * over, the window would stay where it is under a manager waiting for a
+ * pointer that never moves. So the move is this backend's, as with no
+ * manager -- told to one by _NET_MOVERESIZE_WINDOW -- and the contact is
+ * the library's from here, cancelled to the caller as Wayland's is when the
+ * compositor takes it. */
+static bool touch_drag_start(App *a, Edge edge)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	if (hs->touch_window != a)
+		return false;
+	const int i = touch_find(hs, a, hs->touch_id);
+	if (i < 0)
+		return false;
+	X11Touch *c    = &hs->touches[i];
+	c->library     = true;
+	p->drag_off_x  = (int)lround(c->root_x) - p->win_x;
+	p->drag_off_y  = (int)lround(c->root_y) - p->win_y;
+	p->manual_drag = (int)edge + 1;
+	p->drag_touch  = true;
+	app_touch(a, FNL_EVENT_TOUCH_CANCEL, touch_id_of(c->id), c->x, c->y,
+			  1.0f);
+	touch_end(a);
+	return true;
+}
+
+static void touch_begin(App *a, const X11XiEvent *xe)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	/* A touchpad's fingers are where its pointer is, not on the window,
+	 * and are no contacts of the window's. */
+	if (xe->event != p->window || x11_xi_indirect(p, xe->sourceid) ||
+		touch_find(hs, a, xe->detail) >= 0 || hs->touch_n >= X11_TOUCH_MAX)
+		return;
+	const int s120 = want_s120(a);
+	const double x = px_to_ptf(xe->event_x, s120);
+	const double y = px_to_ptf(xe->event_y, s120);
+	/* The first contact down anywhere is the pointer, unless the pointer
+	 * is captured: a captured pointer takes no press, as deco_press()
+	 * says, and the way out of a capture is the keyboard's, for a finger
+	 * as for the mouse. */
+	const bool pointer = hs->touch_n == 0 && !hs->touch_window &&
+						 !a->pointer_captured;
+	hs->touches[hs->touch_n++] = (X11Touch){
+		.id = xe->detail, .source = xe->sourceid, .win = a,
+		.x = x, .y = y, .root_x = xe->root_x, .root_y = xe->root_y,
+		.library = false,
+	};
+	loop_input_ms(a, xe->time);
+	/* Before the pointer's press: whether the contact is the bar's is
+	 * asked of the bar as it was before the press changed it, and only of
+	 * the contact that is the pointer, which the mark says. */
+	app_pointer_from_touch(a, pointer);
+	app_touch(a, FNL_EVENT_TOUCH_DOWN, touch_id_of(xe->detail), x, y, 1.0f);
+	app_pointer_from_touch(a, false);
+	if (!pointer)
+		return;
+	hs->touch_window = a;
+	hs->touch_id     = xe->detail;
+	/* Where the pointer is, as far as the window knows: the mouse's next
+	 * motion puts its own back. The root's is what a move starts from. */
+	a->ptr_x      = x;
+	a->ptr_y      = y;
+	p->ptr_root_x = (int)lround(xe->root_x);
+	p->ptr_root_y = (int)lround(xe->root_y);
+	app_pointer_from_touch(a, true);
+	if (!p->ptr_inside)
+		app_pointer_presence(a, true, x, y);
+	app_pointer_motion(a, x, y);
+	app_pointer_button(a, FNL_BUTTON_LEFT, true, x, y, xe->time);
+	app_pointer_from_touch(a, false);
+}
+
+/* TouchPendingEnd is sent only to a client that selected TouchOwnership
+ * and does not own the touch, which this one never is (x11_ext.c); an
+ * update that carried it would say no more updates come, and is dropped,
+ * the end that follows it being the end. */
+static void touch_update(App *a, const X11XiEvent *xe)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	const int i                 = touch_find(hs, a, xe->detail);
+	if (i < 0 || (xe->flags & X11_XI_PENDING_END))
+		return;
+	X11Touch *c    = &hs->touches[i];
+	const int s120 = want_s120(a);
+	c->x           = px_to_ptf(xe->event_x, s120);
+	c->y           = px_to_ptf(xe->event_y, s120);
+	c->root_x      = xe->root_x;
+	c->root_y      = xe->root_y;
+	loop_input_ms(a, xe->time);
+	if (c->library) {
+		if (p->drag_touch && p->manual_drag)
+			manual_moveresize(a, (int)lround(c->root_x),
+							  (int)lround(c->root_y),
+							  (uint32_t)(p->manual_drag - 1));
+		return;
+	}
+	const double x = c->x, y = c->y;
+	app_touch(a, FNL_EVENT_TOUCH_MOVE, touch_id_of(xe->detail), x, y, 1.0f);
+	if (hs->touch_window != a || xe->detail != hs->touch_id)
+		return;
+	a->ptr_x      = x;
+	a->ptr_y      = y;
+	p->ptr_root_x = (int)lround(xe->root_x);
+	p->ptr_root_y = (int)lround(xe->root_y);
+	app_pointer_from_touch(a, true);
+	app_pointer_motion(a, x, y);
+	/* Past the slop on the bar this starts the move (touch_drag_start()),
+	 * which ends the pointer here. */
+	deco_drag(a, x, y);
+	app_pointer_from_touch(a, false);
+}
+
+/* The finger lifted. Nothing comes after a selection to take an owned
+ * touch away (x11_ext.c), so a TouchEnd is a lift and not a cancel. */
+static void touch_lift(App *a, const X11XiEvent *xe)
+{
+	struct BackendState *p      = a->backend_state;
+	struct BackendHostState *hs = p->host;
+	const int i                 = touch_find(hs, a, xe->detail);
+	if (i < 0)
+		return;
+	const X11Touch c = hs->touches[i];
+	touch_forget(hs, i);
+	loop_input_ms(a, xe->time);
+	if (c.library) {
+		touch_drag_stop(p);
+		return;
+	}
+	const int s120 = want_s120(a);
+	app_touch(a, FNL_EVENT_TOUCH_UP, touch_id_of(xe->detail),
+			  px_to_ptf(xe->event_x, s120), px_to_ptf(xe->event_y, s120),
+			  1.0f);
+	if (hs->touch_window == a && xe->detail == hs->touch_id)
+		touch_end(a);
+}
+
+/* ---- the pen ----------------------------------------------------------------
+ *
+ * A pen is the pointer already: its slave moves the master, whose core
+ * events this backend reads like a mouse's, with the buttons the driver
+ * gives -- the tip 1, the barrel's 2 and 3, a middle and a right press.
+ * What the core events lack is the pen's own reading, which its slave's
+ * XI_Motion carries (x11_ext.c) and app_pen() posts beside the pointer's.
+ *
+ * XInput 2 has no proximity event (XI 1's ProximityOut is not selected
+ * beside XI2's), so a pen leaves range here when the pointer is seen to be
+ * another's: a core motion with no motion of the pen's ahead of it, the
+ * pointer leaving the window, the pen's device gone. A pen lifted out of
+ * range and left there is in range until one of those. */
+
+static void pen_out(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	if (!p->pen_dev)
+		return;
+	const uint32_t flags = p->pen_flags & FNL_PEN_ERASER;
+	p->pen_dev           = 0;
+	p->pen_flags         = 0;
+	p->pen_moved         = false;
+	app_pen(a, p->pen_x, p->pen_y, 0.0f, p->pen_tilt_x, p->pen_tilt_y,
+			flags);
+}
+
+/* From every core motion that is not a capture's own warp: the slave's
+ * event comes before the master's, so a motion with none of the pen's
+ * since the last moved the pointer by some other device. */
+static void pen_core_motion(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	if (p->pen_dev && !p->pen_moved)
+		pen_out(a);
+	p->pen_moved = false;
+}
+
+static void on_pen(App *a, const X11XiEvent *xe)
+{
+	struct BackendState *p = a->backend_state;
+	if (xe->event != p->window)
+		return;
+	if (p->pen_dev && p->pen_dev != xe->deviceid)
+		pen_out(a);
+	if (!p->pen_dev) {
+		p->pen_pressure = 0.0f;
+		p->pen_tilt_x = p->pen_tilt_y = 0.0f;
+	}
+	p->pen_dev   = xe->deviceid;
+	p->pen_moved = true;
+	/* A valuator that did not change may be left out of the event. */
+	if (xe->has_pressure)
+		p->pen_pressure = xe->pressure;
+	if (xe->has_tilt_x)
+		p->pen_tilt_x = xe->tilt_x;
+	if (xe->has_tilt_y)
+		p->pen_tilt_y = xe->tilt_y;
+	uint32_t flags = FNL_PEN_IN_RANGE;
+	if (xe->eraser)
+		flags |= FNL_PEN_ERASER;
+	if (xe->buttons & (1u << 1))
+		flags |= FNL_PEN_TIP;
+	if (xe->buttons & (1u << 2))
+		flags |= FNL_PEN_BARREL_1;
+	if (xe->buttons & (1u << 3))
+		flags |= FNL_PEN_BARREL_2;
+	p->pen_flags   = flags;
+	const int s120 = want_s120(a);
+	p->pen_x       = px_to_ptf(xe->event_x, s120);
+	p->pen_y       = px_to_ptf(xe->event_y, s120);
+	loop_input_ms(a, xe->time);
+	app_pen(a, p->pen_x, p->pen_y, p->pen_pressure, p->pen_tilt_x,
+			p->pen_tilt_y, flags);
+}
+
+/* A core press or release while a pen is in range is the pen's: its
+ * reading goes ahead of the pointer's button, with the button's flag
+ * changed. Taken as the pen's on that word alone -- the press of a mouse
+ * not moved since the pen was is read as the pen's too; the pen's next
+ * motion, whose button state is its own, puts the flags right. */
+static void pen_core_button(App *a, const xcb_button_press_event_t *e,
+							bool pressed)
+{
+	struct BackendState *p = a->backend_state;
+	if (!p->pen_dev)
+		return;
+	uint32_t bit;
+	switch (e->detail) {
+	case XCB_BUTTON_INDEX_1: bit = FNL_PEN_TIP; break;
+	case XCB_BUTTON_INDEX_2: bit = FNL_PEN_BARREL_1; break;
+	case XCB_BUTTON_INDEX_3: bit = FNL_PEN_BARREL_2; break;
+	default: return;
+	}
+	p->pen_flags   = pressed ? p->pen_flags | bit : p->pen_flags & ~bit;
+	const int s120 = want_s120(a);
+	p->pen_x       = px_to_ptf(e->event_x, s120);
+	p->pen_y       = px_to_ptf(e->event_y, s120);
+	app_pen(a, p->pen_x, p->pen_y, p->pen_pressure, p->pen_tilt_x,
+			p->pen_tilt_y, p->pen_flags);
+}
+
+/* An XInput event, taken apart by x11_xi_event(). */
+static void on_xi(App *a, const X11XiEvent *xe)
+{
+	struct BackendState *p = a->backend_state;
+	switch (xe->evtype) {
+	case X11_XI_MOTION:
+		if (xe->pen)
+			on_pen(a, xe);
+		break;
+	case X11_XI_TOUCH_BEGIN: touch_begin(a, xe); break;
+	case X11_XI_TOUCH_UPDATE: touch_update(a, xe); break;
+	case X11_XI_TOUCH_END: touch_lift(a, xe); break;
+	case X11_XI_HIERARCHY:
+		/* What a device gone was doing is cancelled now; the pens are
+		 * read again at the turn's end (x11_xi_rescan()). */
+		for (int i = 0; i < xe->gone_n; i++) {
+			touch_cancel(a, xe->gone[i]);
+			if (p->pen_dev == xe->gone[i]) {
+				app_input_age(a, -1.0);
+				pen_out(a);
+			}
+		}
+		break;
+	default: break;
+	}
+}
+
 /* The pointer is at this pixel of the window, which a motion and an enter both
  * say. The event goes first, alongside whatever the library then does. */
 static void pointer_at(App *a, int ex, int ey)
@@ -2191,6 +2569,10 @@ static void on_motion(App *a, const xcb_motion_notify_event_t *e)
 {
 	struct BackendState *p = a->backend_state;
 
+	/* Not from a capture's own warps, which are motion with no pen's ahead of
+	 * it and say nothing of who moved the pointer. */
+	if (!p->captured || p->grab_suspended)
+		pen_core_motion(a);
 	if (p->captured && p->grab_suspended) {
 		/* Over the window unfocused, or focused with the grab refused: the
 		 * desktop's pointer, no movement of the reticle's. */
@@ -2246,8 +2628,8 @@ static void on_motion(App *a, const xcb_motion_notify_event_t *e)
 	deco_drag(a, a->ptr_x, a->ptr_y);
 
 	/* With no window manager the drag is run here, one step per motion
-	 * event. */
-	if (p->manual_drag)
+	 * event. A finger's is its own (touch_update()). */
+	if (p->manual_drag && !p->drag_touch)
 		manual_moveresize(a, e->root_x, e->root_y,
 						  (uint32_t)(p->manual_drag - 1));
 
@@ -2256,10 +2638,17 @@ static void on_motion(App *a, const xcb_motion_notify_event_t *e)
 
 static void on_enter(App *a, const xcb_enter_notify_event_t *e)
 {
-	if (a->backend_state->captured)
+	struct BackendState *p = a->backend_state;
+	p->ptr_inside          = true;
+	if (p->captured)
 		return;
 	/* The manager may have set its own. */
-	a->backend_state->cursor_applied = X11_CURSOR_UNKNOWN;
+	p->cursor_applied = X11_CURSOR_UNKNOWN;
+	/* A finger that is the pointer holds the presence it said
+	 * (touch_begin()), and this crossing may be its own: the server moves
+	 * the sprite with an emulating touch whoever it is delivered to. */
+	if (p->host->touch_window == a)
+		return;
 	/* A caller should hear where: a hover that waits for the pointer to move
 	 * again is stale for one that enters and stops. */
 	pointer_at(a, e->event_x, e->event_y);
@@ -2267,13 +2656,26 @@ static void on_enter(App *a, const xcb_enter_notify_event_t *e)
 	pointer_update(a, a->ptr_x, a->ptr_y);
 }
 
-static void on_leave(App *a)
+static void on_leave(App *a, const xcb_leave_notify_event_t *e)
 {
-	if (a->backend_state->captured)
+	struct BackendState *p = a->backend_state;
+	p->ptr_inside          = false;
+	/* Another client took the pointer -- a manager's drag or menu, a
+	 * locker -- and with it what a finger on the window was doing. The
+	 * touch would still come (the windows it goes to are fixed at its
+	 * begin), but to a window the user is no longer working in. */
+	if (e->mode == XCB_NOTIFY_MODE_GRAB)
+		touch_cancel(a, -1);
+	if (p->pen_dev) {
+		loop_input_ms(a, e->time);
+		pen_out(a);
+	}
+	if (p->captured || p->host->touch_window == a)
 		return;
 	deco_release(a); /* the press is someone else's now */
 	app_pointer_presence(a, false, a->ptr_x, a->ptr_y);
 }
+
 
 /* X11 has no scroll axis: it has four more buttons. */
 enum {
@@ -2324,10 +2726,12 @@ static void on_button(App *a, const xcb_button_press_event_t *e, bool pressed)
 	default: return;
 	}
 
+	pen_core_button(a, e, pressed);
 	app_pointer_button(a, button, pressed, px_to_ptf(e->event_x, s120),
 					   px_to_ptf(e->event_y, s120), e->time);
-	/* A drag this backend was running itself ends with the button. */
-	if (button == FNL_BUTTON_LEFT && !pressed)
+	/* A drag this backend was running itself ends with the button; a
+	 * finger's, with the finger. */
+	if (button == FNL_BUTTON_LEFT && !pressed && !p->drag_touch)
 		p->manual_drag = 0;
 }
 
@@ -2469,6 +2873,11 @@ static void dispatch(App *a, const xcb_generic_event_t *ev)
 
 	if (x11_present_event(a, ev) || x11_ext_event(p, ev))
 		return;
+	X11XiEvent xe;
+	if (x11_xi_event(p, ev, &xe)) {
+		on_xi(a, &xe);
+		return;
+	}
 
 	switch (type) {
 	case 0: on_error(a, (const xcb_generic_error_t *)ev, "window"); break;
@@ -2534,7 +2943,9 @@ static void dispatch(App *a, const xcb_generic_event_t *ev)
 		loop_input_ms(a, ((const xcb_enter_notify_event_t *)ev)->time);
 		on_enter(a, (const xcb_enter_notify_event_t *)ev);
 		break;
-	case XCB_LEAVE_NOTIFY: on_leave(a); break;
+	case XCB_LEAVE_NOTIFY:
+		on_leave(a, (const xcb_leave_notify_event_t *)ev);
+		break;
 
 	case XCB_FOCUS_IN:
 		on_focus(a, (const xcb_focus_in_event_t *)ev, true);
@@ -2747,6 +3158,15 @@ static void x11_pump(App *a, int timeout_ms)
 		size_release(p);
 		sync_await_expire(p);
 		x11_clip_expire(w);
+		/* The devices again after a hierarchy change, once for its burst;
+		 * a pen in range that is no pen now has left it. */
+		if (p->xi_stale) {
+			x11_xi_rescan(p);
+			if (p->pen_dev && !x11_xi_is_pen(p, p->pen_dev)) {
+				app_input_age(w, -1.0);
+				pen_out(w);
+			}
+		}
 		/* One answer per turn, however many events asked for it. */
 		outputs_flush(w);
 		publish_flush(w);
@@ -3569,6 +3989,17 @@ static void x11_window_close(App *a)
 	 * first). Only the borrow is dropped here. */
 	p->gfx = NULL;
 
+	/* A finger on a window going away: nothing is posted to it, as on
+	 * Wayland, and the rest of the contact is nobody's. */
+	struct BackendHostState *hs = p->host;
+	if (hs) {
+		if (hs->touch_window == a)
+			hs->touch_window = NULL;
+		for (int i = hs->touch_n - 1; i >= 0; i--)
+			if (hs->touches[i].win == a)
+				touch_forget(hs, i);
+	}
+
 	if (p->conn && !xcb_connection_has_error(p->conn)) {
 		if (p->captured)
 			xcb_ungrab_pointer(p->conn, XCB_CURRENT_TIME);
@@ -3612,6 +4043,9 @@ static void x11_window_close(App *a)
 static void x11_begin_move(App *a)
 {
 	struct BackendState *p = a->backend_state;
+	/* A finger's press is run here, manager or none (touch_drag_start()). */
+	if (touch_drag_start(a, EDGE_NONE))
+		return;
 	if (p->ewmh) {
 		wm_moveresize(a, p->ptr_root_x, p->ptr_root_y, MOVERESIZE_MOVE,
 					  XCB_BUTTON_INDEX_1);
@@ -3620,6 +4054,7 @@ static void x11_begin_move(App *a)
 		p->drag_off_x  = p->ptr_root_x - p->win_x;
 		p->drag_off_y  = p->ptr_root_y - p->win_y;
 		p->manual_drag = EDGE_NONE + 1;
+		p->drag_touch  = false;
 	}
 }
 
@@ -3628,11 +4063,15 @@ static void x11_begin_resize(App *a, Edge edge)
 	struct BackendState *p = a->backend_state;
 	if (edge <= EDGE_NONE || edge >= EDGE_COUNT)
 		return;
+	if (touch_drag_start(a, edge))
+		return;
 	if (p->ewmh)
 		wm_moveresize(a, p->ptr_root_x, p->ptr_root_y,
 					  EDGE_CODES[edge].moveresize, XCB_BUTTON_INDEX_1);
-	else
+	else {
 		p->manual_drag = (int)edge + 1;
+		p->drag_touch  = false;
+	}
 }
 
 /* The MCP port asks (FNL_MCP_WARP=1) for the real pointer to be put at a

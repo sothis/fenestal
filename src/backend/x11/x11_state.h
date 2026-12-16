@@ -72,7 +72,10 @@
 	X(FNL_PASTE2, "FNL_PASTE2")                                                \
 	X(FNL_PASTE3, "FNL_PASTE3")                                                \
 	X(FNL_PASTE4, "FNL_PASTE4")                                                \
-	X(FNL_STAMP, "FNL_STAMP")
+	X(FNL_STAMP, "FNL_STAMP")                                                  \
+	X(ABS_PRESSURE, "Abs Pressure")                                            \
+	X(ABS_TILT_X, "Abs Tilt X")                                                \
+	X(ABS_TILT_Y, "Abs Tilt Y")
 
 enum {
 #define X11_ATOM_ENUM(suffix, name) FNL_ATOM_##suffix,
@@ -122,6 +125,73 @@ typedef struct {
 	bool primary; /* RandR's primary, where one is set             */
 } X11Monitor;
 
+/* ---- XInput 2 (x11_ext.c) ---------------------------------------------------
+ *
+ * Touch and the pen, the one part of the input this backend reads from an
+ * extension; the mouse and the keyboard stay core events (DESIGN *Touch
+ * and pen*). */
+
+/* The XI2 event types and flags read here (XI2.h's numbers, which core xcb
+ * does not have). */
+#define X11_XI_MOTION       6
+#define X11_XI_HIERARCHY    11
+#define X11_XI_TOUCH_BEGIN  18
+#define X11_XI_TOUCH_UPDATE 19
+#define X11_XI_TOUCH_END    20
+#define X11_XI_PENDING_END  (1u << 16)
+
+/* Pens and touchpads remembered, at most; the contacts down at once, over
+ * every window; the devices one hierarchy event can say are gone. */
+#define X11_PEN_MAX      8
+#define X11_INDIRECT_MAX 8
+#define X11_TOUCH_MAX    16
+#define X11_GONE_MAX     8
+
+/* One of a pen's valuators: its number in the device's events, -1 where the
+ * pen has none, and its range. */
+typedef struct {
+	int number;
+	double min, max;
+} X11PenAxis;
+
+/* A slave pointer with an "Abs Pressure" valuator and no touch class. */
+typedef struct {
+	uint16_t id;
+	bool eraser; /* its name says so: the drivers make one device an end */
+	X11PenAxis pressure, tilt_x, tilt_y;
+} X11Pen;
+
+/* One XI2 event, taken apart by x11_xi_event(): positions in pixels, the
+ * window's and the root's; a pen's readings where the event is a pen's and
+ * carries them, normalised (pressure 0 to 1, tilt in degrees). */
+typedef struct {
+	uint16_t evtype; /* 0: nothing to act on */
+	uint16_t deviceid, sourceid;
+	uint32_t time, detail, flags;
+	xcb_window_t event;
+	double root_x, root_y, event_x, event_y;
+	uint32_t buttons; /* the device's buttons 0 to 31, as before the event */
+	bool pen, eraser;
+	bool has_pressure, has_tilt_x, has_tilt_y;
+	float pressure, tilt_x, tilt_y;
+	/* XI_HierarchyChanged: the slaves removed, detached or disabled. */
+	int gone_n;
+	uint16_t gone[X11_GONE_MAX];
+} X11XiEvent;
+
+/* A finger down: its window, the device it came from, where it is (points
+ * in the window, pixels on the root), and whether it is the library's --
+ * a move or a resize this backend runs (touch_drag_start()), cancelled to
+ * the caller. */
+typedef struct {
+	uint32_t id;
+	uint16_t source;
+	App *win;
+	double x, y;
+	double root_x, root_y;
+	bool library;
+} X11Touch;
+
 /* Frames presented and not yet answered by the Present extension, at most:
  * a server that answers none -- a driver that presents some other way --
  * lets the oldest go. */
@@ -152,6 +222,14 @@ struct BackendHostState {
 	 * resources (XFixes regions, and once a 38 GiB allocation). NULL until
 	 * the first window opens. */
 	xcb_connection_t *gfx;
+	/* Every finger down, on every window, and the one that is the pointer
+	 * (touch_window, touch_id; NULL for none): the first down when no other
+	 * was, the host's as on Wayland, so that a second window's finger is
+	 * not a second pointer. */
+	X11Touch touches[X11_TOUCH_MAX];
+	int touch_n;
+	App *touch_window;
+	uint32_t touch_id;
 };
 
 struct BackendState {
@@ -366,6 +444,37 @@ struct BackendState {
 	uint64_t present_ust, present_msc;
 	double present_period;
 
+	/* ---- XInput 2 --------------------------------------------------------
+	 * xi_opcode is the extension's major opcode, 0 without version 2;
+	 * xi_touch that the server took 2.2 and the window's touch is selected.
+	 * The pens, selected for one by one, and the touch devices that are
+	 * not on the screen (DependentTouch: a touchpad's fingers are not
+	 * where the window is), read by XIQueryDevice at open and again after
+	 * a hierarchy change (xi_stale). */
+	uint8_t xi_opcode;
+	bool xi_touch;
+	bool xi_stale;
+	X11Pen pens[X11_PEN_MAX];
+	int pen_n;
+	uint16_t indirect[X11_INDIRECT_MAX];
+	int indirect_n;
+	/* The pen in range, by device id (0 for none), and what it last said.
+	 * pen_moved: a motion of the pen's has come since the last core motion
+	 * -- the master's next core event follows the slave's own, so a core
+	 * motion with none before it moved the pointer by another device, and
+	 * the pen has gone (pen_core_motion()). */
+	uint16_t pen_dev;
+	bool pen_moved;
+	uint32_t pen_flags;
+	float pen_pressure, pen_tilt_x, pen_tilt_y;
+	double pen_x, pen_y;
+	/* The server's EnterNotify and LeaveNotify, whoever moved the pointer:
+	 * whether a finger's enter and leave are said by the touch. */
+	bool ptr_inside;
+	/* manual_drag is a finger's (touch_drag_start()): the mouse's motion
+	 * and release leave it alone. */
+	bool drag_touch;
+
 	/* ---- the window, in pixels on the root -----------------------------
 	 * The position is tracked rather than asked for. A reparenting manager
 	 * puts the client inside a frame, so a non-synthetic ConfigureNotify is
@@ -573,6 +682,7 @@ struct BackendState {
 typedef struct {
 	unsigned int xkb_use, xkb_flags, xkb_names;
 	unsigned int randr_version, monitors;
+	unsigned int xi_version, xi_devices;
 } X11ExtAsk;
 
 typedef struct {
@@ -588,7 +698,7 @@ typedef struct {
 /* x11.c */
 uint32_t x11_prop_words(const xcb_get_property_reply_t *r);
 
-/* x11_ext.c: RandR and XKB, the monitor list and the work area. */
+/* x11_ext.c: RandR, XKB and XInput, the monitor list and the work area. */
 void x11_ext_prefetch(struct BackendState *p);
 void x11_sync_open(struct BackendState *p);
 void x11_sync_set(struct BackendState *p, uint64_t value);
@@ -613,6 +723,14 @@ int x11_monitor_index_for(const struct BackendState *p, int x, int y, int w,
 						  int h);
 void x11_monitor_room(const struct BackendState *p, int idx, bool work, int *x,
 					  int *y, int *w, int *h);
+/* XInput 2: an event taken apart (true when `ev` was XInput's, whatever it
+ * said), the devices read again, and whether a touch's device is one whose
+ * fingers are not on the screen. */
+bool x11_xi_event(struct BackendState *p, const xcb_generic_event_t *ev,
+				  X11XiEvent *out);
+void x11_xi_rescan(struct BackendState *p);
+bool x11_xi_indirect(const struct BackendState *p, uint16_t source);
+bool x11_xi_is_pen(const struct BackendState *p, uint16_t id);
 
 /* x11_keys.c: which key an event names, and what it types. */
 X11KeymapAsk x11_keymap_ask(struct BackendState *p);

@@ -4,10 +4,10 @@
  * Copyright (c) 2026 Janos Sonntag
  *
  * The Wayland backend: registry, xdg-shell surface, outputs and scale,
- * keyboard, pointer, input method, clipboard. Main (pump) thread throughout,
- * except the seam entries the render thread calls: set_geometry,
- * ack_configure, the three frame_* ones, apply_scale, flush and
- * present_window_renew.
+ * keyboard, pointer, touchscreen, pen, input method, clipboard. Main (pump)
+ * thread throughout, except the seam entries the render thread calls:
+ * set_geometry, ack_configure, the three frame_* ones, apply_scale, flush
+ * and present_window_renew.
  */
 
 /* For pipe2() and memfd_create(), which glibc declares only under it. A
@@ -956,6 +956,31 @@ static void cursor_update(App *a, Zone z, Edge edge)
 													 : CALLER_SHAPES[c.shape]);
 }
 
+/* A tablet tool's cursor over a zone of its window, as cursor_update() sets
+ * the pointer's, under the tool's proximity serial. Only with its shape
+ * device: without one the compositor's cursor stays, since a hide could not
+ * be taken back. Never the caller's image, which is the shape instead: the
+ * image's surface has the pointer's cursor role, and a surface takes one
+ * role for life. */
+static void tool_cursor(WlTool *t, Zone z, Edge edge)
+{
+	if (!t->shape_device || !t->win)
+		return;
+	const DecoCursor c   = deco_cursor(t->win, z, edge);
+	const uint32_t shape = c.kind == DECO_CURSOR_HIDDEN ? WL_CURSOR_HIDDEN
+						   : c.kind == DECO_CURSOR_EDGE
+							   ? EDGE_SHAPES[c.edge]
+							   : CALLER_SHAPES[c.shape];
+	if (t->shape == shape)
+		return;
+	t->shape = shape;
+	if (shape == WL_CURSOR_HIDDEN)
+		zwp_tablet_tool_v2_set_cursor(t->tool, t->prox_serial, NULL, 0, 0);
+	else
+		wp_cursor_shape_device_v1_set_shape(t->shape_device, t->prox_serial,
+											shape);
+}
+
 /* No-ops, deliberately. The lock is PERSISTENT, so `unlocked` is a suspension
  * the compositor ends by itself; ending the capture there would make
  * alt-tabbing away release it. */
@@ -1064,11 +1089,12 @@ static void capture_pointer(App *a)
 	struct BackendState *p = a->backend_state;
 	/* Both protocols or neither: a lock without zwp_relative_pointer_v1 is a
 	 * hidden cursor and a reticle nothing can move. And not from a finger's
-	 * press (touch_down()): a touch has no relative motion to give, and the
-	 * lock would take the mouse, which nobody pressed. */
+	 * press (touch_down()) or a pen's (tool_post()): neither has relative
+	 * motion to give, and the lock would take the mouse, which nobody
+	 * pressed. */
 	if (a->pointer_captured || !p->host->pointer_constraints ||
 		!p->host->relative_manager || !p->host->pointer ||
-		p->host->touch_pressing)
+		p->host->touch_pressing || p->host->pen_pressing)
 		return;
 
 	/* No region: it says where the pointer must be for the lock to *engage*,
@@ -1167,9 +1193,17 @@ static void wl_pointer_warp(App *a, double x_pt, double y_pt)
 static void wl_cursor_changed(App *a)
 {
 	struct BackendHostState *hs = app_backend_host(a);
+	Edge edge;
+	/* The pen's, where it is over this window: its cursor is its own, and
+	 * a proximity serial is in force for it. */
+	WlTool *t = hs->pen;
+	if (t && t->win == a) {
+		const Zone tz =
+			deco_hit(a, win_pt(a, t->sx), win_pt(a, t->sy), &edge);
+		tool_cursor(t, tz, edge);
+	}
 	if (!hs->pointer || !hs->pointer_inside || hs->ptr_window != a)
 		return;
-	Edge edge;
 	const Zone z = deco_hit(a, win_pt(a, a->ptr_x), win_pt(a, a->ptr_y), &edge);
 	cursor_update(a, z, edge);
 }
@@ -1436,14 +1470,16 @@ static void release_pointer(struct wl_pointer *p)
 		wl_pointer_destroy(p);
 }
 
-/* ---- the touchscreen, as the pointer --------------------------------------
+/* ---- the touchscreen -------------------------------------------------------
  *
- * A compositor makes no pointer of a touch, so the first contact is made one
- * here, as the X server and Windows make it for their clients and KMS reads
- * it: a left press where it lands, the pointer's motion while it moves, the
- * release where it lifts. The bar, its controls and the caller's clicks then
- * work under a finger as under the mouse. A second finger while the first is
- * down is nobody's. DESIGN *Wayland*, *A touch is the pointer*. */
+ * Every contact is the caller's FNL_EVENT_TOUCH_* (app_touch()), and the
+ * first is also the pointer: a compositor makes no pointer of a touch, so it
+ * is made one here, as the X server and Windows make it for their clients
+ * and KMS reads it -- a left press where it lands, the pointer's motion while
+ * it moves, the release where it lifts. The bar, its controls and the
+ * caller's clicks then work under a finger as under the mouse;
+ * FnlInitDesc::no_touch_pointer keeps those pointer events from the caller
+ * and not from the bar. DESIGN *Wayland*, *A touch is the pointer*. */
 
 /* Whether the mouse is inside this window: its enter and leave are then the
  * mouse's, and the contact says neither. */
@@ -1452,20 +1488,58 @@ static bool touch_mouse_inside(const struct BackendHostState *hs, const App *a)
 	return hs->pointer_inside && hs->ptr_window == a;
 }
 
-/* The contact's end, however it ended -- lifted, cancelled, handed to the
- * compositor, or the capability gone. The release goes out for every one,
- * so a caller that saw the press never holds a button nothing releases. */
+static int touch_find(const struct BackendHostState *hs, int32_t id)
+{
+	for (int i = 0; i < hs->touch_n; i++)
+		if (hs->touches[i].id == id)
+			return i;
+	return -1;
+}
+
+static void touch_forget(struct BackendHostState *hs, int i)
+{
+	hs->touches[i] = hs->touches[--hs->touch_n];
+}
+
+/* The pointer contact's end, however it ended -- lifted, cancelled, handed
+ * to the compositor, or the capability gone. The release goes out for every
+ * one, so a caller that saw the press never holds a button nothing
+ * releases. Reached from inside the contact's own press as well
+ * (touch_handed_over()), so the pointer's touch mark is put back as found. */
 static void touch_end(struct BackendHostState *hs)
 {
 	App *a           = hs->touch_window;
 	hs->touch_window = NULL;
 	if (!a)
 		return;
+	const bool was = a->touch_driving;
+	app_pointer_from_touch(a, true);
 	a->backend_state->left_held = false;
 	const double x = win_pt(a, a->ptr_x), y = win_pt(a, a->ptr_y);
 	app_pointer_button(a, FNL_BUTTON_LEFT, false, x, y, 0);
 	if (!touch_mouse_inside(hs, a))
 		app_pointer_presence(a, false, x, y);
+	app_pointer_from_touch(a, was);
+}
+
+/* Every contact is the compositor's from here, or there is no device:
+ * each is cancelled to the caller and the pointer's is released. */
+static void touch_cancel_all(struct BackendHostState *hs)
+{
+	while (hs->touch_n > 0) {
+		const int i = hs->touch_n - 1;
+		App *w      = hs->touches[i].win;
+		const int32_t id = hs->touches[i].id;
+		const double x = hs->touches[i].x, y = hs->touches[i].y;
+		touch_forget(hs, i);
+		/* A cancel carries no time: it counts from now. */
+		app_input_age(w, -1.0);
+		app_touch(w, FNL_EVENT_TOUCH_CANCEL, id, x, y, 1.0f);
+	}
+	if (hs->touch_window) {
+		app_input_age(hs->touch_window, -1.0);
+		touch_end(hs);
+	}
 }
 
 static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
@@ -1477,14 +1551,34 @@ static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
 	if (!hs)
 		return;
 	App *a = win_for_surface(hs, s);
-	/* A captured pointer takes no press, as deco_press() says; the way out
-	 * of a capture is the keyboard's, for a finger as for the mouse. */
-	if (!a || hs->touch_window || a->pointer_captured)
+	if (!a || touch_find(hs, id) >= 0 || hs->touch_n >= WL_TOUCH_MAX)
+		return;
+	const double sxd = wl_fixed_to_double(sx), syd = wl_fixed_to_double(sy);
+	const double x = win_pt(a, sxd), y = win_pt(a, syd);
+	/* The first contact down anywhere is the pointer, unless the pointer
+	 * is captured: a captured pointer takes no press, as deco_press()
+	 * says, and the way out of a capture is the keyboard's, for a finger
+	 * as for the mouse. */
+	const bool pointer = hs->touch_n == 0 && !hs->touch_window &&
+						 !a->pointer_captured;
+	const int i       = hs->touch_n++;
+	hs->touches[i].id  = id;
+	hs->touches[i].win = a;
+	hs->touches[i].x   = x;
+	hs->touches[i].y   = y;
+	hs->input_serial   = serial;
+	loop_input_ms(a, time);
+	/* Before the pointer's press: whether the contact is the bar's is
+	 * asked of the bar as it was before the press changed it, and only of
+	 * the contact that is the pointer, which the mark says. */
+	app_pointer_from_touch(a, pointer);
+	app_touch(a, FNL_EVENT_TOUCH_DOWN, id, x, y, 1.0f);
+	app_pointer_from_touch(a, false);
+	if (!pointer)
 		return;
 	struct BackendState *p = a->backend_state;
 	hs->touch_window       = a;
 	hs->touch_id           = id;
-	hs->input_serial       = serial;
 	/* A move or a resize this press starts is handed over with the down's
 	 * serial, which xdg_toplevel.move takes as it takes a button's. */
 	p->button_serial = serial;
@@ -1492,61 +1586,75 @@ static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
 	p->left_held     = true;
 	/* Where the pointer is, as far as the window knows: the mouse's next
 	 * motion puts its own back. */
-	a->ptr_x = wl_fixed_to_double(sx);
-	a->ptr_y = wl_fixed_to_double(sy);
-	loop_input_ms(a, time);
-	const double x = win_pt(a, a->ptr_x), y = win_pt(a, a->ptr_y);
+	a->ptr_x = sxd;
+	a->ptr_y = syd;
+	app_pointer_from_touch(a, true);
 	if (!touch_mouse_inside(hs, a))
 		app_pointer_presence(a, true, x, y);
 	post_motion(a);
 	hs->touch_pressing = true;
 	app_pointer_button(a, FNL_BUTTON_LEFT, true, x, y, time);
 	hs->touch_pressing = false;
+	app_pointer_from_touch(a, false);
 }
 static void touch_up(void *data, struct wl_touch *t, uint32_t serial,
 					 uint32_t time, int32_t id)
 {
 	(void)t;
 	struct BackendHostState *hs = hs_of(data);
-	App *a                      = hs ? hs->touch_window : NULL;
-	if (!a || id != hs->touch_id)
+	const int i                 = hs ? touch_find(hs, id) : -1;
+	if (i < 0)
 		return;
+	App *a         = hs->touches[i].win;
+	const double x = hs->touches[i].x, y = hs->touches[i].y;
+	touch_forget(hs, i);
 	hs->input_serial = serial;
 	loop_input_ms(a, time);
-	touch_end(hs);
+	app_touch(a, FNL_EVENT_TOUCH_UP, id, x, y, 1.0f);
+	if (hs->touch_window == a && id == hs->touch_id)
+		touch_end(hs);
 }
 static void touch_motion(void *data, struct wl_touch *t, uint32_t time,
 						 int32_t id, wl_fixed_t sx, wl_fixed_t sy)
 {
 	(void)t;
 	struct BackendHostState *hs = hs_of(data);
-	App *a                      = hs ? hs->touch_window : NULL;
-	if (!a || id != hs->touch_id)
+	const int i                 = hs ? touch_find(hs, id) : -1;
+	if (i < 0)
 		return;
-	a->ptr_x = wl_fixed_to_double(sx);
-	a->ptr_y = wl_fixed_to_double(sy);
+	App *a           = hs->touches[i].win;
+	const double sxd = wl_fixed_to_double(sx), syd = wl_fixed_to_double(sy);
+	hs->touches[i].x = win_pt(a, sxd);
+	hs->touches[i].y = win_pt(a, syd);
 	loop_input_ms(a, time);
+	app_touch(a, FNL_EVENT_TOUCH_MOVE, id, hs->touches[i].x,
+			  hs->touches[i].y, 1.0f);
+	if (hs->touch_window != a || id != hs->touch_id)
+		return;
+	a->ptr_x = sxd;
+	a->ptr_y = syd;
+	app_pointer_from_touch(a, true);
 	post_motion(a);
 	/* Past the slop on the bar this hands the contact to the compositor
 	 * (touch_handed_over()), which ends it here. */
 	deco_drag(a, win_pt(a, a->ptr_x), win_pt(a, a->ptr_y));
+	app_pointer_from_touch(a, false);
 }
+/* The report's end. Each contact's event went as it came: a move coalesces
+ * per contact in the queue, so nothing is gained by holding them here. */
 static void touch_frame(void *data, struct wl_touch *t)
 {
 	(void)data;
 	(void)t;
 }
 /* Every contact is the compositor's from here -- a gesture of its own, a
- * grab -- and the first one's press is released as a lift releases it. */
+ * grab. */
 static void touch_cancel(void *data, struct wl_touch *t)
 {
 	(void)t;
 	struct BackendHostState *hs = hs_of(data);
-	if (!hs || !hs->touch_window)
-		return;
-	/* A cancel carries no time: the release counts from now. */
-	app_input_age(hs->touch_window, -1.0);
-	touch_end(hs);
+	if (hs)
+		touch_cancel_all(hs);
 }
 /* The seat is bound at version 5, so shape and orientation, version 6's,
  * are never sent. */
@@ -1571,6 +1679,700 @@ static void release_output(struct wl_output *o)
 		wl_output_release(o);
 	else
 		wl_output_destroy(o);
+}
+
+/* ---- the pen ---------------------------------------------------------------
+ *
+ * tablet-v2. A compositor sends a client that binds it no wl_pointer events
+ * for a tablet's tools, so the pen is made the pointer here, as the touch
+ * section makes the first contact one: an enter where the mouse is not
+ * inside, its moves the pointer's motion, the tip a left press, the barrel's
+ * first button a right and its second a middle, a leave when it goes out of
+ * proximity -- each with FNL_EVENT_PEN beside it (app_pen()). Not inside
+ * app_pointer_from_touch(): a pen is always the caller's pointer. A tool's
+ * events are one report up to its frame, which posts them. The tablets and
+ * the pads are followed only to be destroyed when they go; nothing of theirs
+ * is posted. DESIGN *Wayland*, *A pen is the pointer*. */
+
+/* The pointer's buttons a pen's FnlPenFlags are. */
+static const struct {
+	uint32_t flag;
+	FnlButton button;
+} PEN_BUTTONS[] = {
+	{ FNL_PEN_TIP, FNL_BUTTON_LEFT },
+	{ FNL_PEN_BARREL_1, FNL_BUTTON_RIGHT },
+	{ FNL_PEN_BARREL_2, FNL_BUTTON_MIDDLE },
+};
+#define PEN_BUTTON_N (sizeof PEN_BUTTONS / sizeof PEN_BUTTONS[0])
+
+static WlTool *tool_of(struct BackendHostState *hs,
+					   const struct zwp_tablet_tool_v2 *tool)
+{
+	for (int i = 0; hs && tool && i < WL_TABLET_TOOLS; i++)
+		if (hs->tools[i].tool == tool)
+			return &hs->tools[i];
+	return NULL;
+}
+
+/* The tip's pressure as FnlPenEvent has it: 0 off the surface, and 1 on it
+ * for a tool with no pressure axis. A pressure off the surface is a hover's
+ * and not the tip's: the protocol lets a compositor send one. */
+static float tool_pressure(const WlTool *t)
+{
+	if (!(t->posted & FNL_PEN_TIP))
+		return 0.0f;
+	return t->has_pressure ? t->pressure : 1.0f;
+}
+
+static uint32_t tool_flags(const WlTool *t)
+{
+	return t->posted | (t->eraser ? (uint32_t)FNL_PEN_ERASER : 0u);
+}
+
+/* The tool is over a window of ours from here, and is the pointer unless
+ * another tool already is. Its motion and cursor go out at the frame, where
+ * the report's position is known. */
+static void tool_in(struct BackendHostState *hs, WlTool *t, App *a)
+{
+	t->win   = a;
+	t->shape = 0; /* a cursor is set per proximity, hidden included */
+	if (!t->shape_device && hs->cursor_shape_manager)
+		t->shape_device = wp_cursor_shape_manager_v1_get_tablet_tool_v2(
+			hs->cursor_shape_manager, t->tool);
+	if (hs->pen)
+		return;
+	hs->pen  = t;
+	t->moved = true;
+	a->ptr_x = t->sx;
+	a->ptr_y = t->sy;
+	if (!touch_mouse_inside(hs, a))
+		app_pointer_presence(a, true, win_pt(a, t->sx), win_pt(a, t->sy));
+}
+
+/* The tool is over no window of ours from here -- out of proximity, over
+ * another surface, or gone. What its window was told is held is released,
+ * so a caller that saw a press never holds a button nothing releases; the
+ * reading out of range follows, and the pointer leaves where the mouse is
+ * not inside. */
+static void tool_out(struct BackendHostState *hs, WlTool *t)
+{
+	App *a   = t->win;
+	t->win   = NULL;
+	t->shape = 0;
+	if (!a || hs->pen != t)
+		return;
+	hs->pen        = NULL;
+	const double x = win_pt(a, t->sx), y = win_pt(a, t->sy);
+	for (size_t i = 0; i < PEN_BUTTON_N; i++) {
+		if (!(t->posted & PEN_BUTTONS[i].flag))
+			continue;
+		if (PEN_BUTTONS[i].flag == FNL_PEN_TIP)
+			a->backend_state->left_held = false;
+		app_pointer_button(a, PEN_BUTTONS[i].button, false, x, y, 0);
+	}
+	t->posted = 0;
+	app_pen(a, x, y, 0.0f, t->tilt_x, t->tilt_y, tool_flags(t));
+	if (!touch_mouse_inside(hs, a))
+		app_pointer_presence(a, false, x, y);
+}
+
+/* A frame's report, to the window the tool is the pointer over: its move,
+ * a press or a release for each button whose state changed, and the
+ * reading beside them, after them so that it says what is held. */
+static void tool_post(struct BackendHostState *hs, WlTool *t, uint32_t time)
+{
+	App *a = t->win;
+	if (!a || hs->pen != t)
+		return;
+	struct BackendState *p = a->backend_state;
+	const double x = win_pt(a, t->sx), y = win_pt(a, t->sy);
+	if (t->moved) {
+		/* Where the pointer is, as far as the window knows: the mouse's
+		 * next motion puts its own back. */
+		a->ptr_x = t->sx;
+		a->ptr_y = t->sy;
+		post_motion(a);
+		deco_drag(a, x, y);
+		Edge edge;
+		const Zone z = deco_pointer_at(a, x, y, &edge);
+		tool_cursor(t, z, edge);
+	}
+	for (size_t i = 0; i < PEN_BUTTON_N; i++) {
+		const uint32_t f = PEN_BUTTONS[i].flag;
+		if (!((t->held ^ t->posted) & f))
+			continue;
+		const bool pressed = (t->held & f) != 0;
+		t->posted ^= f;
+		/* The serials first, as ptr_button() sets them: a move or a resize
+		 * this press starts is handed over with the tool's own, which
+		 * xdg_toplevel.move takes as it takes a button's. */
+		if (pressed)
+			p->button_serial = f == FNL_PEN_TIP ? t->down_serial
+							   : t->barrel_serial[f == FNL_PEN_BARREL_2];
+		if (f == FNL_PEN_TIP) {
+			p->left_held = pressed;
+			if (pressed)
+				p->left_serial = t->down_serial;
+		}
+		hs->pen_pressing = pressed;
+		app_pointer_button(a, PEN_BUTTONS[i].button, pressed, x, y, time);
+		hs->pen_pressing = false;
+	}
+	app_pen(a, x, y, tool_pressure(t), t->tilt_x, t->tilt_y,
+			FNL_PEN_IN_RANGE | tool_flags(t));
+}
+
+/* The tool gone -- removed, or its tablet seat or manager -- ended as
+ * leaving proximity ends it, then destroyed and its slot freed. */
+static void tool_forget(struct BackendHostState *hs, WlTool *t)
+{
+	if (t->win) {
+		/* Nothing of the compositor's says when: it counts from now. */
+		app_input_age(t->win, -1.0);
+		tool_out(hs, t);
+	}
+	if (t->shape_device)
+		wp_cursor_shape_device_v1_destroy(t->shape_device);
+	zwp_tablet_tool_v2_destroy(t->tool);
+	*t = (WlTool){ .tool = NULL };
+}
+
+static void tool_type(void *data, struct zwp_tablet_tool_v2 *tool,
+					  uint32_t type)
+{
+	WlTool *t = tool_of(hs_of(data), tool);
+	if (t)
+		t->eraser = type == ZWP_TABLET_TOOL_V2_TYPE_ERASER;
+}
+static void tool_hardware_serial(void *data, struct zwp_tablet_tool_v2 *tool,
+								 uint32_t hi, uint32_t lo)
+{
+	(void)data;
+	(void)tool;
+	(void)hi;
+	(void)lo;
+}
+static void tool_hardware_id(void *data, struct zwp_tablet_tool_v2 *tool,
+							 uint32_t hi, uint32_t lo)
+{
+	(void)data;
+	(void)tool;
+	(void)hi;
+	(void)lo;
+}
+/* Tilt needs no note of its own: 0 is what FnlPenEvent says for a tool
+ * that never reports one. */
+static void tool_capability(void *data, struct zwp_tablet_tool_v2 *tool,
+							uint32_t cap)
+{
+	WlTool *t = tool_of(hs_of(data), tool);
+	if (t && cap == ZWP_TABLET_TOOL_V2_CAPABILITY_PRESSURE)
+		t->has_pressure = true;
+}
+static void tool_done(void *data, struct zwp_tablet_tool_v2 *tool)
+{
+	(void)data;
+	(void)tool;
+}
+static void tool_removed(void *data, struct zwp_tablet_tool_v2 *tool)
+{
+	struct BackendHostState *hs = hs_of(data);
+	WlTool *t                   = tool_of(hs, tool);
+	if (t)
+		tool_forget(hs, t);
+}
+static void tool_proximity_in(void *data, struct zwp_tablet_tool_v2 *tool,
+							  uint32_t serial, struct zwp_tablet_v2 *tablet,
+							  struct wl_surface *s)
+{
+	(void)tablet;
+	struct BackendHostState *hs = hs_of(data);
+	WlTool *t                   = tool_of(hs, tool);
+	if (!t)
+		return;
+	/* An out earlier in this report was the surface it left, which the
+	 * frame ends as it begins this one. */
+	t->entering    = win_for_surface(hs, s);
+	t->in_pending  = true;
+	t->out_pending = false;
+	t->prox_serial = serial;
+}
+/* Whatever was held is released before this in the same report, by the
+ * protocol's word; held is cleared all the same, so that a compositor that
+ * sends no release cannot leave a press for the next proximity. */
+static void tool_proximity_out(void *data, struct zwp_tablet_tool_v2 *tool)
+{
+	WlTool *t = tool_of(hs_of(data), tool);
+	if (t) {
+		t->out_pending = true;
+		t->held        = 0;
+	}
+}
+static void tool_down(void *data, struct zwp_tablet_tool_v2 *tool,
+					  uint32_t serial)
+{
+	struct BackendHostState *hs = hs_of(data);
+	WlTool *t                   = tool_of(hs, tool);
+	if (!t)
+		return;
+	t->held |= FNL_PEN_TIP;
+	t->down_serial   = serial;
+	hs->input_serial = serial;
+}
+static void tool_up(void *data, struct zwp_tablet_tool_v2 *tool)
+{
+	WlTool *t = tool_of(hs_of(data), tool);
+	if (t)
+		t->held &= ~(uint32_t)FNL_PEN_TIP;
+}
+static void tool_motion(void *data, struct zwp_tablet_tool_v2 *tool,
+						wl_fixed_t sx, wl_fixed_t sy)
+{
+	WlTool *t = tool_of(hs_of(data), tool);
+	if (!t)
+		return;
+	t->sx    = wl_fixed_to_double(sx);
+	t->sy    = wl_fixed_to_double(sy);
+	t->moved = true;
+}
+static void tool_pressure_ev(void *data, struct zwp_tablet_tool_v2 *tool,
+							 uint32_t pressure)
+{
+	WlTool *t = tool_of(hs_of(data), tool);
+	if (t)
+		t->pressure = (float)pressure / 65535.0f;
+}
+static void tool_distance(void *data, struct zwp_tablet_tool_v2 *tool,
+						  uint32_t distance)
+{
+	(void)data;
+	(void)tool;
+	(void)distance;
+}
+static void tool_tilt(void *data, struct zwp_tablet_tool_v2 *tool,
+					  wl_fixed_t tx, wl_fixed_t ty)
+{
+	WlTool *t = tool_of(hs_of(data), tool);
+	if (!t)
+		return;
+	t->tilt_x = (float)wl_fixed_to_double(tx);
+	t->tilt_y = (float)wl_fixed_to_double(ty);
+}
+static void tool_rotation(void *data, struct zwp_tablet_tool_v2 *tool,
+						  wl_fixed_t degrees)
+{
+	(void)data;
+	(void)tool;
+	(void)degrees;
+}
+static void tool_slider(void *data, struct zwp_tablet_tool_v2 *tool,
+						int32_t position)
+{
+	(void)data;
+	(void)tool;
+	(void)position;
+}
+static void tool_wheel(void *data, struct zwp_tablet_tool_v2 *tool,
+					   wl_fixed_t degrees, int32_t clicks)
+{
+	(void)data;
+	(void)tool;
+	(void)degrees;
+	(void)clicks;
+}
+/* The barrel's buttons by the kernel's codes. BTN_STYLUS3 and anything else
+ * have no FnlPenFlags and act on nothing, as a mouse's side button. */
+static void tool_button(void *data, struct zwp_tablet_tool_v2 *tool,
+						uint32_t serial, uint32_t button, uint32_t state)
+{
+	struct BackendHostState *hs = hs_of(data);
+	WlTool *t                   = tool_of(hs, tool);
+	const int i = button == BTN_STYLUS ? 0 : button == BTN_STYLUS2 ? 1 : -1;
+	if (!t || i < 0)
+		return;
+	const uint32_t f = i ? FNL_PEN_BARREL_2 : FNL_PEN_BARREL_1;
+	hs->input_serial = serial;
+	if (state == ZWP_TABLET_TOOL_V2_BUTTON_STATE_PRESSED) {
+		t->held |= f;
+		t->barrel_serial[i] = serial;
+	} else {
+		t->held &= ~f;
+	}
+}
+/* The report's end, posted in its order: a move to another surface ends
+ * the tool over the one it left before it begins over the next, and an
+ * out comes after the releases the protocol puts ahead of it. */
+static void tool_frame(void *data, struct zwp_tablet_tool_v2 *tool,
+					   uint32_t time)
+{
+	struct BackendHostState *hs = hs_of(data);
+	WlTool *t                   = tool_of(hs, tool);
+	if (!t)
+		return;
+	if (t->in_pending) {
+		App *to       = t->entering;
+		t->in_pending = false;
+		t->entering   = NULL;
+		if (t->win) {
+			loop_input_ms(t->win, time);
+			tool_out(hs, t);
+		}
+		if (to) {
+			loop_input_ms(to, time);
+			tool_in(hs, t, to);
+		}
+	}
+	if (t->win) {
+		loop_input_ms(t->win, time);
+		tool_post(hs, t, time);
+		if (t->out_pending)
+			tool_out(hs, t);
+	}
+	t->out_pending = false;
+	t->moved       = false;
+}
+static const struct zwp_tablet_tool_v2_listener tool_listener = {
+	.type              = tool_type,
+	.hardware_serial   = tool_hardware_serial,
+	.hardware_id_wacom = tool_hardware_id,
+	.capability        = tool_capability,
+	.done              = tool_done,
+	.removed           = tool_removed,
+	.proximity_in      = tool_proximity_in,
+	.proximity_out     = tool_proximity_out,
+	.down              = tool_down,
+	.up                = tool_up,
+	.motion            = tool_motion,
+	.pressure          = tool_pressure_ev,
+	.distance          = tool_distance,
+	.tilt              = tool_tilt,
+	.rotation          = tool_rotation,
+	.slider            = tool_slider,
+	.wheel             = tool_wheel,
+	.button            = tool_button,
+	.frame             = tool_frame,
+};
+
+/* A tablet says only what it is, which nothing here asks; it is kept to be
+ * destroyed when it goes. */
+static void tablet_name(void *data, struct zwp_tablet_v2 *tb, const char *n)
+{
+	(void)data;
+	(void)tb;
+	(void)n;
+}
+static void tablet_id(void *data, struct zwp_tablet_v2 *tb, uint32_t vid,
+					  uint32_t pid)
+{
+	(void)data;
+	(void)tb;
+	(void)vid;
+	(void)pid;
+}
+static void tablet_path(void *data, struct zwp_tablet_v2 *tb, const char *p)
+{
+	(void)data;
+	(void)tb;
+	(void)p;
+}
+static void tablet_done(void *data, struct zwp_tablet_v2 *tb)
+{
+	(void)data;
+	(void)tb;
+}
+static void tablet_removed(void *data, struct zwp_tablet_v2 *tb)
+{
+	struct BackendHostState *hs = hs_of(data);
+	for (int i = 0; hs && i < hs->tablet_n; i++)
+		if (hs->tablets[i] == tb) {
+			hs->tablets[i] = hs->tablets[--hs->tablet_n];
+			break;
+		}
+	zwp_tablet_v2_destroy(tb);
+}
+/* Version 2's, never sent to the version 1 bound. */
+static void tablet_bustype(void *data, struct zwp_tablet_v2 *tb, uint32_t bus)
+{
+	(void)data;
+	(void)tb;
+	(void)bus;
+}
+static const struct zwp_tablet_v2_listener tablet_listener = {
+	.name    = tablet_name,
+	.id      = tablet_id,
+	.path    = tablet_path,
+	.done    = tablet_done,
+	.removed = tablet_removed,
+	.bustype = tablet_bustype,
+};
+
+static void pad_part_destroy(struct wl_proxy *proxy, WlPadPartKind kind)
+{
+	switch (kind) {
+	case WL_PAD_GROUP:
+		zwp_tablet_pad_group_v2_destroy(
+			(struct zwp_tablet_pad_group_v2 *)proxy);
+		break;
+	case WL_PAD_RING:
+		zwp_tablet_pad_ring_v2_destroy((struct zwp_tablet_pad_ring_v2 *)proxy);
+		break;
+	case WL_PAD_STRIP:
+		zwp_tablet_pad_strip_v2_destroy(
+			(struct zwp_tablet_pad_strip_v2 *)proxy);
+		break;
+	}
+}
+
+/* Kept on the pad that offered it, to go with the pad; a pad that is not
+ * followed, or is full, has it destroyed at once. */
+static void pad_part_add(WlPad *pad, struct wl_proxy *proxy,
+						 WlPadPartKind kind)
+{
+	if (!pad || pad->part_n >= WL_PAD_PARTS) {
+		pad_part_destroy(proxy, kind);
+		return;
+	}
+	pad->parts[pad->part_n].proxy = proxy;
+	pad->parts[pad->part_n].kind  = kind;
+	pad->part_n++;
+}
+
+static WlPad *pad_of(struct BackendHostState *hs,
+					 const struct zwp_tablet_pad_v2 *pad)
+{
+	for (int i = 0; hs && i < hs->pad_n; i++)
+		if (hs->pads[i].pad == pad)
+			return &hs->pads[i];
+	return NULL;
+}
+
+static WlPad *pad_of_group(struct BackendHostState *hs,
+						   const struct zwp_tablet_pad_group_v2 *g)
+{
+	for (int i = 0; hs && i < hs->pad_n; i++)
+		for (int j = 0; j < hs->pads[i].part_n; j++)
+			if (hs->pads[i].parts[j].kind == WL_PAD_GROUP &&
+				hs->pads[i].parts[j].proxy == (const struct wl_proxy *)g)
+				return &hs->pads[i];
+	return NULL;
+}
+
+/* The pad gone: what it offered first, the rings and strips before the
+ * groups they came from, as the protocol asks, and then the pad. */
+static void pad_forget(struct BackendHostState *hs, int i)
+{
+	WlPad *pad = &hs->pads[i];
+	while (pad->part_n > 0) {
+		pad->part_n--;
+		pad_part_destroy(pad->parts[pad->part_n].proxy,
+						 pad->parts[pad->part_n].kind);
+	}
+	zwp_tablet_pad_v2_destroy(pad->pad);
+	hs->pads[i] = hs->pads[--hs->pad_n];
+}
+
+static void group_buttons(void *data, struct zwp_tablet_pad_group_v2 *g,
+						  struct wl_array *buttons)
+{
+	(void)data;
+	(void)g;
+	(void)buttons;
+}
+static void group_ring(void *data, struct zwp_tablet_pad_group_v2 *g,
+					   struct zwp_tablet_pad_ring_v2 *ring)
+{
+	pad_part_add(pad_of_group(hs_of(data), g), (struct wl_proxy *)ring,
+				 WL_PAD_RING);
+}
+static void group_strip(void *data, struct zwp_tablet_pad_group_v2 *g,
+						struct zwp_tablet_pad_strip_v2 *strip)
+{
+	pad_part_add(pad_of_group(hs_of(data), g), (struct wl_proxy *)strip,
+				 WL_PAD_STRIP);
+}
+static void group_modes(void *data, struct zwp_tablet_pad_group_v2 *g,
+						uint32_t modes)
+{
+	(void)data;
+	(void)g;
+	(void)modes;
+}
+static void group_done(void *data, struct zwp_tablet_pad_group_v2 *g)
+{
+	(void)data;
+	(void)g;
+}
+static void group_mode_switch(void *data, struct zwp_tablet_pad_group_v2 *g,
+							  uint32_t time, uint32_t serial, uint32_t mode)
+{
+	(void)data;
+	(void)g;
+	(void)time;
+	(void)serial;
+	(void)mode;
+}
+/* Version 2's, never sent to the version 1 bound; destroyed should one
+ * come, since it is the client's to destroy. */
+static void group_dial(void *data, struct zwp_tablet_pad_group_v2 *g,
+					   struct zwp_tablet_pad_dial_v2 *dial)
+{
+	(void)data;
+	(void)g;
+	zwp_tablet_pad_dial_v2_destroy(dial);
+}
+static const struct zwp_tablet_pad_group_v2_listener group_listener = {
+	.buttons     = group_buttons,
+	.ring        = group_ring,
+	.strip       = group_strip,
+	.modes       = group_modes,
+	.done        = group_done,
+	.mode_switch = group_mode_switch,
+	.dial        = group_dial,
+};
+
+static void pad_group(void *data, struct zwp_tablet_pad_v2 *pad,
+					  struct zwp_tablet_pad_group_v2 *g)
+{
+	WlPad *p = pad_of(hs_of(data), pad);
+	if (!p || p->part_n >= WL_PAD_PARTS) {
+		zwp_tablet_pad_group_v2_destroy(g);
+		return;
+	}
+	/* Its rings and strips are told through it, and kept on this pad. */
+	zwp_tablet_pad_group_v2_add_listener(g, &group_listener, data);
+	pad_part_add(p, (struct wl_proxy *)g, WL_PAD_GROUP);
+}
+static void pad_path(void *data, struct zwp_tablet_pad_v2 *pad, const char *p)
+{
+	(void)data;
+	(void)pad;
+	(void)p;
+}
+static void pad_buttons(void *data, struct zwp_tablet_pad_v2 *pad, uint32_t n)
+{
+	(void)data;
+	(void)pad;
+	(void)n;
+}
+static void pad_done(void *data, struct zwp_tablet_pad_v2 *pad)
+{
+	(void)data;
+	(void)pad;
+}
+static void pad_button(void *data, struct zwp_tablet_pad_v2 *pad,
+					   uint32_t time, uint32_t button, uint32_t state)
+{
+	(void)data;
+	(void)pad;
+	(void)time;
+	(void)button;
+	(void)state;
+}
+static void pad_enter(void *data, struct zwp_tablet_pad_v2 *pad,
+					  uint32_t serial, struct zwp_tablet_v2 *tablet,
+					  struct wl_surface *s)
+{
+	(void)data;
+	(void)pad;
+	(void)serial;
+	(void)tablet;
+	(void)s;
+}
+static void pad_leave(void *data, struct zwp_tablet_pad_v2 *pad,
+					  uint32_t serial, struct wl_surface *s)
+{
+	(void)data;
+	(void)pad;
+	(void)serial;
+	(void)s;
+}
+static void pad_removed(void *data, struct zwp_tablet_pad_v2 *pad)
+{
+	struct BackendHostState *hs = hs_of(data);
+	for (int i = 0; hs && i < hs->pad_n; i++)
+		if (hs->pads[i].pad == pad) {
+			pad_forget(hs, i);
+			return;
+		}
+	zwp_tablet_pad_v2_destroy(pad);
+}
+static const struct zwp_tablet_pad_v2_listener pad_listener = {
+	.group   = pad_group,
+	.path    = pad_path,
+	.buttons = pad_buttons,
+	.done    = pad_done,
+	.button  = pad_button,
+	.enter   = pad_enter,
+	.leave   = pad_leave,
+	.removed = pad_removed,
+};
+
+/* Each object the tablet seat offers is the client's to destroy, followed
+ * or not: one past its slots is destroyed as it arrives. */
+static void tseat_tablet_added(void *data, struct zwp_tablet_seat_v2 *seat,
+							   struct zwp_tablet_v2 *tb)
+{
+	(void)seat;
+	struct BackendHostState *hs = hs_of(data);
+	if (!hs || hs->tablet_n >= WL_TABLETS) {
+		zwp_tablet_v2_destroy(tb);
+		return;
+	}
+	hs->tablets[hs->tablet_n++] = tb;
+	zwp_tablet_v2_add_listener(tb, &tablet_listener, data);
+}
+static void tseat_tool_added(void *data, struct zwp_tablet_seat_v2 *seat,
+							 struct zwp_tablet_tool_v2 *tool)
+{
+	(void)seat;
+	struct BackendHostState *hs = hs_of(data);
+	WlTool *t                   = NULL;
+	for (int i = 0; hs && !t && i < WL_TABLET_TOOLS; i++)
+		if (!hs->tools[i].tool)
+			t = &hs->tools[i];
+	if (!t) {
+		zwp_tablet_tool_v2_destroy(tool);
+		return;
+	}
+	*t = (WlTool){ .tool = tool };
+	zwp_tablet_tool_v2_add_listener(tool, &tool_listener, data);
+}
+static void tseat_pad_added(void *data, struct zwp_tablet_seat_v2 *seat,
+							struct zwp_tablet_pad_v2 *pad)
+{
+	(void)seat;
+	struct BackendHostState *hs = hs_of(data);
+	if (!hs || hs->pad_n >= WL_TABLET_PADS) {
+		zwp_tablet_pad_v2_destroy(pad);
+		return;
+	}
+	hs->pads[hs->pad_n++] = (WlPad){ .pad = pad };
+	zwp_tablet_pad_v2_add_listener(pad, &pad_listener, data);
+}
+static const struct zwp_tablet_seat_v2_listener tablet_seat_listener = {
+	.tablet_added = tseat_tablet_added,
+	.tool_added   = tseat_tool_added,
+	.pad_added    = tseat_pad_added,
+};
+
+/* Everything tablet-v2 made, given back: the seat it was made for went, or
+ * its manager, or the host closes. A tool over a window is ended first, as
+ * leaving proximity ends it. What the tablet seat offered outlives it in
+ * the protocol, so each goes on its own. */
+static void tablets_drop(struct BackendHostState *hs)
+{
+	for (int i = 0; i < WL_TABLET_TOOLS; i++)
+		if (hs->tools[i].tool)
+			tool_forget(hs, &hs->tools[i]);
+	while (hs->pad_n > 0)
+		pad_forget(hs, hs->pad_n - 1);
+	for (int i = 0; i < hs->tablet_n; i++)
+		zwp_tablet_v2_destroy(hs->tablets[i]);
+	hs->tablet_n = 0;
+	if (hs->tablet_seat) {
+		zwp_tablet_seat_v2_destroy(hs->tablet_seat);
+		hs->tablet_seat = NULL;
+	}
 }
 
 /* ---- the input method ------------------------------------------------------
@@ -2165,6 +2967,13 @@ static void seat_extras(struct Host *h)
 		if (hs->ti)
 			zwp_text_input_v3_add_listener(hs->ti, &text_input_listener, h);
 	}
+	if (hs->tablet_manager && !hs->tablet_seat) {
+		hs->tablet_seat =
+			zwp_tablet_manager_v2_get_tablet_seat(hs->tablet_manager, hs->seat);
+		if (hs->tablet_seat)
+			zwp_tablet_seat_v2_add_listener(hs->tablet_seat,
+											&tablet_seat_listener, h);
+	}
 	/* The manager may arrive after the seat has reported its pointer, when
 	 * seat_caps()' branch has already been passed. */
 	if (hs->pointer && hs->cursor_shape_manager && !hs->cursor_device) {
@@ -2243,12 +3052,9 @@ static void seat_caps(void *data, struct wl_seat *seat, uint32_t caps)
 		if (hs->touch)
 			wl_touch_add_listener(hs->touch, &touch_listener, data);
 	} else if (!has_touch && hs->touch) {
-		/* No cancel need come for a device taken away: a contact down
-		 * on it is released here, as a cancel would release it. */
-		if (hs->touch_window) {
-			app_input_age(hs->touch_window, -1.0);
-			touch_end(hs);
-		}
+		/* No cancel need come for a device taken away: the contacts down
+		 * on it are cancelled here, as a cancel would cancel them. */
+		touch_cancel_all(hs);
 		release_touch(hs->touch);
 		hs->touch = NULL;
 	}
@@ -2445,6 +3251,12 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 		hs->cursor_shape_manager = BIND(wp_cursor_shape_manager_v1, 1);
 		if (hs->cursor_shape_manager)
 			hs->cursor_shape_global = name;
+	} else if (IS(zwp_tablet_manager_v2) && !hs->tablet_manager) {
+		/* One at a time too: the tablet seat is the bound one's. Version 1:
+		 * version 2 adds the bus type and the pad's dials, neither used. */
+		hs->tablet_manager = BIND(zwp_tablet_manager_v2, 1);
+		if (hs->tablet_manager)
+			hs->tablet_manager_global = name;
 	} else if (IS(zxdg_decoration_manager_v1)) {
 		hs->decoration_manager = BIND(zxdg_decoration_manager_v1, 1);
 	} else if (IS(zwp_relative_pointer_manager_v1)) {
@@ -2500,11 +3312,11 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 
 /* The seat taken away: its keyboard and pointer as when its capabilities
  * go (seat_caps()), then what else was made from it -- the input method's
- * object and the clipboard's device, whose offers are the seat's selection
- * -- and the seat itself, so the next one advertised is bound
- * (registry_global()) and seat_extras() makes them again from it. The
- * protocol keeps the old objects valid and ignores their requests: kept,
- * the window would have no input for its life. */
+ * object, the clipboard's device, whose offers are the seat's selection,
+ * and the tablet seat with its tools -- and the seat itself, so the next
+ * one advertised is bound (registry_global()) and seat_extras() makes them
+ * again from it. The protocol keeps the old objects valid and ignores their
+ * requests: kept, the window would have no input for its life. */
 static void seat_gone(struct Host *h)
 {
 	struct BackendHostState *hs = hs_of(h);
@@ -2528,6 +3340,7 @@ static void seat_gone(struct Host *h)
 		wl_data_device_destroy(hs->dd);
 		hs->dd = NULL;
 	}
+	tablets_drop(hs);
 	wl_seat_destroy(hs->seat);
 	hs->seat        = NULL;
 	hs->seat_global = 0;
@@ -2566,10 +3379,29 @@ static void registry_remove(void *d, struct wl_registry *r, uint32_t name)
 			wp_cursor_shape_device_v1_destroy(hs->cursor_device);
 			hs->cursor_device = NULL;
 		}
+		/* The tools' too, made again at their next proximity; until then
+		 * the compositor's cursor is theirs. */
+		for (int i = 0; i < WL_TABLET_TOOLS; i++) {
+			WlTool *t = &hs->tools[i];
+			if (t->shape_device)
+				wp_cursor_shape_device_v1_destroy(t->shape_device);
+			t->shape_device = NULL;
+			t->shape        = 0;
+		}
 		wp_cursor_shape_manager_v1_destroy(hs->cursor_shape_manager);
 		hs->cursor_shape_manager = NULL;
 		hs->cursor_shape_global  = 0;
 		hs->current_shape        = 0;
+		return;
+	}
+	if (hs->tablet_manager && name == hs->tablet_manager_global) {
+		/* What was made from it goes with it, the pen ended first, and the
+		 * next manager's tablet seat is made by seat_extras() as it
+		 * arrives. */
+		tablets_drop(hs);
+		zwp_tablet_manager_v2_destroy(hs->tablet_manager);
+		hs->tablet_manager        = NULL;
+		hs->tablet_manager_global = 0;
 		return;
 	}
 	for (int i = 0; i < hs->output_count; i++) {
@@ -3159,8 +3991,9 @@ static void log_unbound_globals(struct BackendHostState *hs)
 		{ hs->subcompositor != NULL, "subcompositor" },
 		{ hs->shm != NULL, "shm" },
 		{ hs->icon_manager != NULL, "xdg-toplevel-icon" },
+		{ hs->tablet_manager != NULL, "tablet-v2" },
 	};
-	char list[192] = "";
+	char list[256] = "";
 	size_t used    = 0;
 	for (size_t i = 0; i < sizeof globals / sizeof globals[0]; i++) {
 		if (globals[i].bound)
@@ -3988,6 +4821,22 @@ static void wl_window_close(App *a)
 	 * rest of the contact is nobody's. */
 	if (hs->touch_window == a)
 		hs->touch_window = NULL;
+	for (int i = hs->touch_n - 1; i >= 0; i--)
+		if (hs->touches[i].win == a)
+			touch_forget(hs, i);
+	/* A tool over it likewise, until its next proximity names a window. */
+	for (int i = 0; i < WL_TABLET_TOOLS; i++) {
+		WlTool *t = &hs->tools[i];
+		if (t->entering == a)
+			t->entering = NULL;
+		if (t->win != a)
+			continue;
+		t->win    = NULL;
+		t->posted = 0;
+		t->shape  = 0;
+		if (hs->pen == t)
+			hs->pen = NULL;
+	}
 	if (hs->cursor_image_of == a)
 		hs->cursor_image_of = NULL;
 	/* The selection is this program's, but the string is this window's: the
@@ -4090,6 +4939,11 @@ static void wl_host_close(App *a)
 		close(hs->clip_fd);
 	clip_in_free(&hs->clip);
 
+	/* Before the cursor-shape manager and the seat they were made with. No
+	 * window is left for a tool to be over, so it posts nothing. */
+	tablets_drop(hs);
+	if (hs->tablet_manager)
+		zwp_tablet_manager_v2_destroy(hs->tablet_manager);
 	if (hs->ti)
 		zwp_text_input_v3_destroy(hs->ti);
 	if (hs->ti_manager)
@@ -4211,8 +5065,18 @@ static uint32_t grab_serial(const struct BackendState *p)
 static void touch_handed_over(App *a)
 {
 	struct BackendHostState *hs = a->backend_state->host;
-	if (hs->touch_window == a)
+	if (hs->touch_window == a) {
+		/* The contact is cancelled to the caller -- a content press it
+		 * moved the window from with fnl_begin_move(); a contact on the
+		 * bar is the library's, and app_touch() posts nothing of it. */
+		const int i = touch_find(hs, hs->touch_id);
+		if (i >= 0) {
+			const double x = hs->touches[i].x, y = hs->touches[i].y;
+			touch_forget(hs, i);
+			app_touch(a, FNL_EVENT_TOUCH_CANCEL, hs->touch_id, x, y, 1.0f);
+		}
 		touch_end(hs);
+	}
 }
 
 static void wl_begin_move(App *a)

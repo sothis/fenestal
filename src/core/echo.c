@@ -197,6 +197,36 @@ static const char *button_name(FnlButton b)
 	}
 }
 
+/* A pad's mapped button by the layout's name, the word a harness pressing
+ * one through the MCP port's `pad` tool says. Indexed by FnlPadButton. */
+static const char *const PAD_BUTTON_NAMES[] = {
+	[FNL_PAD_SOUTH]          = "south",
+	[FNL_PAD_EAST]           = "east",
+	[FNL_PAD_WEST]           = "west",
+	[FNL_PAD_NORTH]          = "north",
+	[FNL_PAD_LEFT_SHOULDER]  = "left-shoulder",
+	[FNL_PAD_RIGHT_SHOULDER] = "right-shoulder",
+	[FNL_PAD_BACK]           = "back",
+	[FNL_PAD_START]          = "start",
+	[FNL_PAD_GUIDE]          = "guide",
+	[FNL_PAD_LEFT_STICK]     = "left-stick",
+	[FNL_PAD_RIGHT_STICK]    = "right-stick",
+	[FNL_PAD_DPAD_UP]        = "dpad-up",
+	[FNL_PAD_DPAD_DOWN]      = "dpad-down",
+	[FNL_PAD_DPAD_LEFT]      = "dpad-left",
+	[FNL_PAD_DPAD_RIGHT]     = "dpad-right",
+	[FNL_PAD_LEFT_TRIGGER]   = "left-trigger",
+	[FNL_PAD_RIGHT_TRIGGER]  = "right-trigger",
+};
+
+const char *echo_pad_button_name(int b)
+{
+	const size_t n = sizeof PAD_BUTTON_NAMES / sizeof PAD_BUTTON_NAMES[0];
+	return b >= 0 && (size_t)b < n && PAD_BUTTON_NAMES[b]
+			   ? PAD_BUTTON_NAMES[b]
+			   : "unknown";
+}
+
 /* The window's state is appended to every line: a harness that has just
  * pressed F11 would otherwise be asking at a different moment. */
 #define DEC_MAX 48
@@ -414,6 +444,51 @@ void echo_event(const App *app, const FnlEvent *ev)
 		 * space is otherwise a field that is not there. */
 		echo(app, "text U+%04X %s", (unsigned)ev->text.codepoint,
 			 ev->text.utf8);
+		break;
+	case FNL_EVENT_TOUCH_DOWN:
+	case FNL_EVENT_TOUCH_MOVE:
+	case FNL_EVENT_TOUCH_UP:
+	case FNL_EVENT_TOUCH_CANCEL:
+		echo(app, "touch %s %d %s %s pressure %s",
+			 ev->type == FNL_EVENT_TOUCH_DOWN   ? "down"
+			 : ev->type == FNL_EVENT_TOUCH_MOVE ? "move"
+			 : ev->type == FNL_EVENT_TOUCH_UP   ? "up"
+												: "cancel",
+			 ev->touch.id, DEC(ev->touch.x, 1), DEC(ev->touch.y, 1),
+			 DEC(ev->touch.pressure, 2));
+		break;
+	case FNL_EVENT_PEN: {
+		/* The flags as words, each present or not, so a harness reads the
+		 * tip going down without knowing the bits. */
+		const uint32_t f = ev->pen.flags;
+		echo(app, "pen %s %s pressure %s tilt %s %s%s%s%s%s%s",
+			 DEC(ev->pen.x, 1), DEC(ev->pen.y, 1), DEC(ev->pen.pressure, 2),
+			 DEC(ev->pen.tilt_x, 1), DEC(ev->pen.tilt_y, 1),
+			 f & FNL_PEN_IN_RANGE ? " range" : " away",
+			 f & FNL_PEN_TIP ? " tip" : "",
+			 f & FNL_PEN_BARREL_1 ? " barrel1" : "",
+			 f & FNL_PEN_BARREL_2 ? " barrel2" : "",
+			 f & FNL_PEN_ERASER ? " eraser" : "");
+		break;
+	}
+	case FNL_EVENT_PAD_ADDED: {
+		char name[64];
+		fnl_pad_name(app, ev->pad.pad, name, sizeof name);
+		one_line(name);
+		echo(app, "pad added %d %s", ev->pad.pad, name);
+		break;
+	}
+	case FNL_EVENT_PAD_REMOVED: echo(app, "pad removed %d", ev->pad.pad); break;
+	case FNL_EVENT_PAD_BUTTON:
+		/* A raw button by its number, a mapped one by its name: the two
+		 * are told apart by the word "raw". */
+		if (ev->pad.flags & FNL_PAD_RAW)
+			echo(app, "pad button %d raw %d %s", ev->pad.pad,
+				 ev->pad.control, ev->pad.value > 0.5f ? "press" : "release");
+		else
+			echo(app, "pad button %d %s %s", ev->pad.pad,
+				 echo_pad_button_name(ev->pad.control),
+				 ev->pad.value > 0.5f ? "press" : "release");
 		break;
 
 	default:

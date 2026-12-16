@@ -437,8 +437,9 @@ adds tools of its own with `fnl_mcp_add_tool()`: a name, a description, an
 input schema and a handler that answers with text or an image
 and reads its arguments with `fnl_mcp_arg_number()`, `fnl_mcp_arg_bool()`
 and `fnl_mcp_arg_string()` (`examples/mcp_tools.c`). The library's
-tools are `state`, `events`, `key`, `text`, `pointer`, `capture` (a PNG of
-the frame as drawn, not as composited), `controls` (where the library's
+tools are `state`, `events`, `key`, `text`, `pointer`, `touch`, `pad` (a
+gamepad of its own, where the program opened pads), `capture` (a PNG of the
+frame as drawn, not as composited), `controls` (where the library's
 titlebar controls are), `window` (the knobs the titlebar drives), `log` (the
 warnings and errors it has logged), `process` (the process's CPU, memory and
 frames) and, in a Debug tree, `fault`;

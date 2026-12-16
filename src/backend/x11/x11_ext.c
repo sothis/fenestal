@@ -6,8 +6,8 @@
  * The X11 backend's extensions, encoded by hand, and what they are for: the
  * monitor list and the room a window has on it (RandR), the keyboard
  * (XKB), the counter a manager waits on before it shows a new size (SYNC),
- * and when a frame reached the screen (Present, with the Generic Event
- * Extension its events need).
+ * when a frame reached the screen (Present, with the Generic Event
+ * Extension its events need), and the touchscreen and the pen (XInput 2).
  *
  * None of them has a binding in core libxcb, so their requests are encoded
  * against xcbext.h, the interface those bindings are generated against.
@@ -87,6 +87,7 @@ static xcb_extension_t sync_ext  = { "SYNC", 0 };
 static xcb_extension_t ge_ext    = { "Generic Event Extension", 0 };
 static xcb_extension_t present_ext = { "Present", 0 };
 static xcb_extension_t render_ext  = { "RENDER", 0 };
+static xcb_extension_t xi_ext      = { "XInputExtension", 0 };
 
 /* Asks whether the server has each without waiting for the answer, so it
  * arrives with whatever the caller collects next. */
@@ -98,6 +99,7 @@ void x11_ext_prefetch(struct BackendState *p)
 	xcb_prefetch_extension_data(p->conn, &ge_ext);
 	xcb_prefetch_extension_data(p->conn, &present_ext);
 	xcb_prefetch_extension_data(p->conn, &render_ext);
+	xcb_prefetch_extension_data(p->conn, &xi_ext);
 }
 
 static bool ext_present(struct BackendState *p, xcb_extension_t *ext)
@@ -764,15 +766,463 @@ static void randr_take(struct BackendState *p, const X11ExtAsk *ask)
 		xcb_get_extension_data(p->conn, &randr_ext)->first_event;
 }
 
+/* ---- XInput 2 -------------------------------------------------------------
+ *
+ * Touch and the pen. 2.2 is asked for, the version with touch: a server
+ * with less answers less, and the window then has no touch of its own --
+ * the server's pointer emulation of a finger, a left button, is what the
+ * core events already read -- and a server without 2.0 has no pen either.
+ *
+ * The window selects XI_TouchBegin, _Update and _End for every master
+ * device. That ends the server's pointer emulation of a touch on this
+ * window (XI2proto *Pointer emulation from multitouch events*: an emulating
+ * touch goes to a window as a touch where a client selected touch there,
+ * and as a pointer event only where none did), so the first finger's
+ * pointer is x11.c's to make. TouchOwnership is not selected: the window's
+ * touch events then come only once it owns the touch, after every grab
+ * above it has passed it on, and nothing comes after a selection to take
+ * it back -- so TouchPendingEnd, which only a non-owner that selected
+ * ownership is sent, never comes, and a TouchEnd is the finger lifting.
+ *
+ * A pen is a slave pointer with an "Abs Pressure" valuator and no touch
+ * class, and its readings come from its own events: XI_Motion selected for
+ * that slave's id alone. The mouse stays the core events' -- XI2 motion
+ * selected for a *master* would replace the core events this backend reads
+ * (an event delivered to a window as XI2 is not delivered there as core) --
+ * and a slave's event is delivered before the master's and does not stop
+ * it (XI2proto *Event processing for attached slave devices*), so the
+ * master's core events still come, each after the slave's. Button presses
+ * are not selected for the slave: one delivered would make an implicit grab
+ * of the slave, and the tip and buttons are in every motion's button state
+ * anyway (x11.c reads the core press beside it). */
+#define XI_SELECT_EVENTS 46
+#define XI_QUERY_VERSION 47
+#define XI_QUERY_DEVICE  48
+
+#define XI_ALL_DEVICES        0
+#define XI_ALL_MASTER_DEVICES 1
+#define XI_SLAVE_POINTER      3
+#define XI_VALUATOR_CLASS     2
+#define XI_TOUCH_CLASS        8
+#define XI_DEPENDENT_TOUCH    2
+
+#define XI_SLAVE_REMOVED   (1u << 3)
+#define XI_SLAVE_DETACHED  (1u << 5)
+#define XI_DEVICE_DISABLED (1u << 7)
+
+/* In bytes: DEVICEINFO's head, a class's head, VALUATORCLASS whole,
+ * HIERARCHYINFO, and a DeviceEvent's fixed part past the 32-byte header. */
+enum {
+	XI_DEVINFO   = 12,
+	XI_CLASS     = 8,
+	XI_VALUATOR  = 44,
+	XI_HIERINFO  = 12,
+	XI_DEV_FIXED = 48,
+};
+
+/* A generic event's body as libxcb lays it out: the wire's byte 32 is at
+ * 36, after the full_sequence libxcb puts there (x11_present_event()). */
+#define XI_BODY 36
+
+/* Device ids seen by one XIQueryDevice, as a set: the server's are below
+ * 256 (its MAXDEVICES is 40), and one that is not is never cleared. */
+#define XI_IDS_SEEN 256
+
+static double fp3232(const uint8_t *b)
+{
+	int32_t integral;
+	uint32_t frac;
+	memcpy(&integral, b, sizeof integral);
+	memcpy(&frac, b + 4, sizeof frac);
+	return (double)integral + (double)frac / 4294967296.0;
+}
+
+static double fp1616(const uint8_t *b)
+{
+	int32_t v;
+	memcpy(&v, b, sizeof v);
+	return (double)v / 65536.0;
+}
+
+/* The drivers make each end of a pen a device of its own and say which in
+ * the name -- "Pen eraser" (wacom), "Eraser" (libinput), "xwayland-tablet
+ * eraser:" -- and XIQueryDevice has no other word for it. */
+static bool name_says_eraser(const uint8_t *name, size_t len)
+{
+	static const char word[] = "eraser";
+	const size_t n = sizeof word - 1;
+	for (size_t i = 0; i + n <= len; i++) {
+		size_t k = 0;
+		while (k < n && (name[i + k] | 0x20) == word[k])
+			k++;
+		if (k == n)
+			return true;
+	}
+	return false;
+}
+
+static const X11Pen *pen_of(const struct BackendState *p, uint16_t id)
+{
+	for (int i = 0; i < p->pen_n; i++)
+		if (p->pens[i].id == id)
+			return &p->pens[i];
+	return NULL;
+}
+
+bool x11_xi_is_pen(const struct BackendState *p, uint16_t id)
+{
+	return pen_of(p, id) != NULL;
+}
+
+bool x11_xi_indirect(const struct BackendState *p, uint16_t source)
+{
+	for (int i = 0; i < p->indirect_n; i++)
+		if (p->indirect[i] == source)
+			return true;
+	return false;
+}
+
+/* One device's selection on the window, replacing what it had; no events
+ * clears it (mask_len 0). The mask is a list of bytes, event T at bit T. */
+static void xi_select(struct BackendState *p, uint16_t deviceid,
+					  uint32_t events)
+{
+	struct {
+		uint32_t window;
+		uint16_t num_masks, pad;
+		uint16_t deviceid, mask_len;
+		uint8_t mask[4];
+	} sel = {
+		.window = p->window, .num_masks = 1, .pad = 0,
+		.deviceid = deviceid, .mask_len = events ? 1u : 0u,
+		.mask = { (uint8_t)events, (uint8_t)(events >> 8),
+				  (uint8_t)(events >> 16), (uint8_t)(events >> 24) },
+	};
+	_Static_assert(sizeof sel == 16, "XISelectEvents: window, one mask");
+	(void)ext_send(p, &xi_ext, XI_SELECT_EVENTS, &sel,
+				   events ? sizeof sel : sizeof sel - 4, false);
+}
+
+/* The pens and the touchpads out of an XIQueryDevice reply, which this
+ * frees; `seen` collects every id listed, where given. The walk is held to
+ * the reply's own length -- every count against what is left, as division
+ * -- and a device whose classes run past it is not taken. */
+static void xi_devices_take(struct BackendState *p, uint8_t *r, uint8_t *seen)
+{
+	p->pen_n      = 0;
+	p->indirect_n = 0;
+	if (!r)
+		return;
+	uint32_t words;
+	uint16_t n;
+	memcpy(&words, r + 4, sizeof words);
+	memcpy(&n, r + 8, sizeof n);
+	const uint8_t *cur = r + 32;
+	/* The length libxcb read the reply by, so the bytes are there. */
+	size_t left = (size_t)words * 4;
+
+	for (uint16_t d = 0; d < n; d++) {
+		if (left < XI_DEVINFO)
+			break;
+		uint16_t id, use, num_classes, name_len;
+		memcpy(&id, cur, sizeof id);
+		memcpy(&use, cur + 2, sizeof use);
+		memcpy(&num_classes, cur + 6, sizeof num_classes);
+		memcpy(&name_len, cur + 8, sizeof name_len);
+		const size_t name_pad = ((size_t)name_len + 3u) & ~(size_t)3u;
+		if (name_pad > left - XI_DEVINFO)
+			break;
+		const uint8_t *name = cur + XI_DEVINFO;
+		cur += XI_DEVINFO + name_pad;
+		left -= XI_DEVINFO + name_pad;
+		if (seen && id < XI_IDS_SEEN)
+			seen[id / 8] |= (uint8_t)(1u << (id % 8));
+
+		X11Pen pen = {
+			.id = id, .eraser = name_says_eraser(name, name_len),
+			.pressure = { -1, 0.0, 0.0 },
+			.tilt_x = { -1, 0.0, 0.0 },
+			.tilt_y = { -1, 0.0, 0.0 },
+		};
+		bool touch = false, dependent = false, whole = true;
+		for (uint16_t c = 0; c < num_classes; c++) {
+			if (left < XI_CLASS) {
+				whole = false;
+				break;
+			}
+			uint16_t type, len;
+			memcpy(&type, cur, sizeof type);
+			memcpy(&len, cur + 2, sizeof len);
+			if (len < XI_CLASS / 4 || len > left / 4) {
+				whole = false;
+				break;
+			}
+			const size_t bytes = (size_t)len * 4;
+			if (type == XI_VALUATOR_CLASS && bytes >= XI_VALUATOR) {
+				uint16_t number;
+				uint32_t label;
+				memcpy(&number, cur + 6, sizeof number);
+				memcpy(&label, cur + 8, sizeof label);
+				const X11PenAxis axis = { number, fp3232(cur + 12),
+										  fp3232(cur + 20) };
+				/* An atom the interning did not get is None, as is an
+				 * unlabelled valuator's, and the two are no match. */
+				if (label != XCB_ATOM_NONE) {
+					if (label == p->atom[FNL_ATOM_ABS_PRESSURE])
+						pen.pressure = axis;
+					else if (label == p->atom[FNL_ATOM_ABS_TILT_X])
+						pen.tilt_x = axis;
+					else if (label == p->atom[FNL_ATOM_ABS_TILT_Y])
+						pen.tilt_y = axis;
+				}
+			} else if (type == XI_TOUCH_CLASS && bytes >= XI_CLASS) {
+				touch     = true;
+				dependent = cur[6] == XI_DEPENDENT_TOUCH;
+			}
+			cur += bytes;
+			left -= bytes;
+		}
+		if (!whole)
+			break;
+		if (touch && dependent && p->indirect_n < X11_INDIRECT_MAX)
+			p->indirect[p->indirect_n++] = id;
+		if (use == XI_SLAVE_POINTER && !touch && pen.pressure.number >= 0 &&
+			p->pen_n < X11_PEN_MAX)
+			p->pens[p->pen_n++] = pen;
+	}
+	free(r);
+}
+
+/* Each pen's motion selected, and a pen that has stopped being one, and
+ * is still there to say so of, cleared: a removed device's selection goes
+ * with it, and naming one gone is a BadDevice. */
+static void xi_pens_select(struct BackendState *p, const X11Pen *old,
+						   int old_n, const uint8_t *seen)
+{
+	for (int i = 0; i < old_n; i++)
+		if (!pen_of(p, old[i].id) && seen && old[i].id < XI_IDS_SEEN &&
+			(seen[old[i].id / 8] & (1u << (old[i].id % 8))))
+			xi_select(p, old[i].id, 0);
+	for (int i = 0; i < p->pen_n; i++)
+		xi_select(p, p->pens[i].id, 1u << X11_XI_MOTION);
+}
+
+/* The version, and the devices with it: XIQueryDevice is 2.0's, and goes
+ * behind the version on the wire as the extension asks. Both are taken in
+ * x11_ext_take(), with the opening's other answers. */
+static void xi_ask(struct BackendState *p, X11ExtAsk *ask)
+{
+	if (!ext_present(p, &xi_ext))
+		return;
+	const struct { uint16_t major, minor; } ver = { 2, 2 };
+	_Static_assert(sizeof ver == 4, "XIQueryVersion: two CARD16");
+	ask->xi_version = ext_send(p, &xi_ext, XI_QUERY_VERSION, &ver,
+							   sizeof ver, true);
+	const struct { uint16_t deviceid, pad; } q = { XI_ALL_DEVICES, 0 };
+	_Static_assert(sizeof q == 4, "XIQueryDevice: a device, pad");
+	ask->xi_devices = ext_send(p, &xi_ext, XI_QUERY_DEVICE, &q, sizeof q,
+							   true);
+}
+
+/* With the window made: the selections name it. */
+static void xi_take(struct BackendState *p, const X11ExtAsk *ask)
+{
+	uint8_t *v = ext_take(p, ask->xi_version);
+	uint8_t *d = ext_take(p, ask->xi_devices);
+	uint16_t major = 0, minor = 0;
+	if (v) {
+		memcpy(&major, v + 8, sizeof major);
+		memcpy(&minor, v + 10, sizeof minor);
+	}
+	free(v);
+	p->xi_touch = major > 2 || (major == 2 && minor >= 2);
+	if (major < 2)
+		fnl_log(FNL_LOG_INFO, "X11: no XInput 2: a finger is the server's "
+							  "left button and a pen a mouse");
+	else if (!p->xi_touch)
+		fnl_log(FNL_LOG_INFO,
+				"X11: XInput %u.%u, not 2.2: a finger is the server's left "
+				"button, and no touch",
+				(unsigned)major, (unsigned)minor);
+	if (major < 2) {
+		free(d);
+		return;
+	}
+	p->xi_opcode = xcb_get_extension_data(p->conn, &xi_ext)->major_opcode;
+	xi_devices_take(p, d, NULL);
+	/* Hierarchy events may only be selected for every device. */
+	xi_select(p, XI_ALL_DEVICES, 1u << X11_XI_HIERARCHY);
+	if (p->xi_touch)
+		xi_select(p, XI_ALL_MASTER_DEVICES,
+				  (1u << X11_XI_TOUCH_BEGIN) | (1u << X11_XI_TOUCH_UPDATE) |
+					  (1u << X11_XI_TOUCH_END));
+	xi_pens_select(p, NULL, 0, NULL);
+}
+
+/* After a hierarchy change: a device came, went or changed hands. A round
+ * trip, on the pump's turn after the event, once for a burst of them. */
+void x11_xi_rescan(struct BackendState *p)
+{
+	p->xi_stale = false;
+	if (!p->xi_opcode)
+		return;
+	X11Pen old[X11_PEN_MAX];
+	const int old_n = p->pen_n;
+	memcpy(old, p->pens, sizeof old);
+	uint8_t seen[XI_IDS_SEEN / 8] = { 0 };
+	const struct { uint16_t deviceid, pad; } q = { XI_ALL_DEVICES, 0 };
+	xi_devices_take(p,
+					ext_take(p, ext_send(p, &xi_ext, XI_QUERY_DEVICE, &q,
+										 sizeof q, true)),
+					seen);
+	xi_pens_select(p, old, old_n, seen);
+}
+
+/* A valuator's value as a pen's reading: pressure over its range, 0 to 1;
+ * tilt as it is, since every driver that labels it sends degrees (wacom's
+ * -64 to 63 at 57 a radian, libinput's and XWayland's as they come) and the
+ * resolution is not filled in alike enough to convert by. */
+static float pen_pressure(const X11PenAxis *ax, double v)
+{
+	double f = ax->max > ax->min ? (v - ax->min) / (ax->max - ax->min) : v;
+	if (!(f >= 0.0))
+		f = 0.0;
+	return (float)(f > 1.0 ? 1.0 : f);
+}
+
+static float pen_tilt(double v)
+{
+	if (!(v >= -90.0))
+		return v > 0.0 ? 90.0f : -90.0f;
+	return (float)(v > 90.0 ? 90.0 : v);
+}
+
+/* The event's valuators, walked for the pen's three. `rest` is what the
+ * event holds past the masks, in 4-byte units: each value is two, and one
+ * past it ends the walk. */
+static void pen_values(const X11Pen *pen, const uint8_t *mask,
+					   uint16_t mask_words, const uint8_t *vals, size_t rest,
+					   X11XiEvent *out)
+{
+	size_t k = 0;
+	for (size_t byte = 0; byte < (size_t)mask_words * 4; byte++) {
+		for (unsigned bit = 0; bit < 8; bit++) {
+			if (!(mask[byte] >> bit & 1u))
+				continue;
+			if (k >= rest / 2)
+				return;
+			const long axis = (long)(byte * 8 + bit);
+			const double v  = fp3232(vals + k * 8);
+			k++;
+			if (axis == pen->pressure.number) {
+				out->pressure     = pen_pressure(&pen->pressure, v);
+				out->has_pressure = true;
+			} else if (axis == pen->tilt_x.number) {
+				out->tilt_x     = pen_tilt(v);
+				out->has_tilt_x = true;
+			} else if (axis == pen->tilt_y.number) {
+				out->tilt_y     = pen_tilt(v);
+				out->has_tilt_y = true;
+			}
+		}
+	}
+}
+
+bool x11_xi_event(struct BackendState *p, const xcb_generic_event_t *ev,
+				  X11XiEvent *out)
+{
+	const uint8_t *b = (const uint8_t *)ev;
+	if (!p->xi_opcode ||
+		(ev->response_type & (uint8_t)X11_EVENT_TYPE_MASK) !=
+			X11_GENERIC_EVENT ||
+		b[1] != p->xi_opcode)
+		return false;
+	memset(out, 0, sizeof *out);
+	/* The event's length past its 32-byte header, in 4-byte units: what
+	 * libxcb read and laid down from XI_BODY on. */
+	uint32_t words;
+	uint16_t evtype;
+	memcpy(&words, b + 4, sizeof words);
+	memcpy(&evtype, b + 8, sizeof evtype);
+	const uint8_t *body = b + XI_BODY;
+
+	if (evtype == X11_XI_HIERARCHY) {
+		p->xi_stale = true;
+		uint16_t num;
+		memcpy(&num, b + 20, sizeof num);
+		if (num > words / (XI_HIERINFO / 4))
+			num = 0;
+		for (uint16_t i = 0; i < num && out->gone_n < X11_GONE_MAX; i++) {
+			const uint8_t *info = body + (size_t)i * XI_HIERINFO;
+			uint16_t id;
+			uint32_t flags;
+			memcpy(&id, info, sizeof id);
+			memcpy(&flags, info + 8, sizeof flags);
+			if (flags &
+				(XI_SLAVE_REMOVED | XI_SLAVE_DETACHED | XI_DEVICE_DISABLED))
+				out->gone[out->gone_n++] = id;
+		}
+		out->evtype = X11_XI_HIERARCHY;
+		return true;
+	}
+	if (evtype != X11_XI_MOTION &&
+		(evtype < X11_XI_TOUCH_BEGIN || evtype > X11_XI_TOUCH_END))
+		return true;
+	if (words < XI_DEV_FIXED / 4)
+		return true;
+
+	uint16_t buttons_len, valuators_len;
+	memcpy(&out->deviceid, b + 10, sizeof out->deviceid);
+	memcpy(&out->time, b + 12, sizeof out->time);
+	memcpy(&out->detail, b + 16, sizeof out->detail);
+	memcpy(&out->event, b + 24, sizeof out->event);
+	out->root_x  = fp1616(body);
+	out->root_y  = fp1616(body + 4);
+	out->event_x = fp1616(body + 8);
+	out->event_y = fp1616(body + 12);
+	memcpy(&buttons_len, body + 16, sizeof buttons_len);
+	memcpy(&valuators_len, body + 18, sizeof valuators_len);
+	memcpy(&out->sourceid, body + 20, sizeof out->sourceid);
+	memcpy(&out->flags, body + 24, sizeof out->flags);
+
+	/* Both masks held to what the event carries, before either is read. */
+	size_t rest = words - XI_DEV_FIXED / 4;
+	if (buttons_len > rest)
+		return true;
+	rest -= buttons_len;
+	if (valuators_len > rest)
+		return true;
+	rest -= valuators_len;
+	const uint8_t *btn = body + XI_DEV_FIXED;
+	/* A list of bytes, button N at bit N; the first four are all that is
+	 * read (the tip and two barrel buttons are 1 to 3). */
+	for (size_t i = 0; i < 4 && i < (size_t)buttons_len * 4; i++)
+		out->buttons |= (uint32_t)btn[i] << (8 * i);
+
+	if (evtype == X11_XI_MOTION) {
+		const X11Pen *pen = pen_of(p, out->deviceid);
+		if (!pen)
+			return true;
+		out->pen    = true;
+		out->eraser = pen->eraser;
+		const uint8_t *mask = btn + (size_t)buttons_len * 4;
+		pen_values(pen, mask, valuators_len,
+				   mask + (size_t)valuators_len * 4, rest, out);
+	}
+	out->evtype = evtype;
+	return true;
+}
+
 /* Everything of the extensions that opening a window wants, sent. Call
  * once the answer to x11_ext_prefetch() has arrived -- an extension's opcode
  * has to be known before a request to it can be encoded -- and take with
  * x11_ext_take(). */
 X11ExtAsk x11_ext_ask(struct BackendState *p)
 {
-	X11ExtAsk ask = { 0, 0, 0, 0, 0 };
+	X11ExtAsk ask = { 0, 0, 0, 0, 0, 0, 0 };
 	xkb_ask(p, &ask);
 	randr_ask(p, &ask);
+	xi_ask(p, &ask);
 	return ask;
 }
 
@@ -1055,7 +1505,8 @@ void x11_monitors_take(struct BackendState *p, unsigned int seq)
 }
 
 /* The answers to x11_ext_ask(): the keyboard's flag, whether RandR is new
- * enough, and the first monitor list. That list was asked for before the
+ * enough, the first monitor list, and XInput's version and devices, whose
+ * selections are made here. That list was asked for before the
  * version was known, so its reply is taken either way and used only where
  * the version allows. */
 void x11_ext_take(struct BackendState *p, const X11ExtAsk *ask)
@@ -1069,6 +1520,7 @@ void x11_ext_take(struct BackendState *p, const X11ExtAsk *ask)
 		monitors = NULL;
 	}
 	monitors_parse(p, monitors);
+	xi_take(p, ask);
 
 	/* The SYNC counter's confirmation, taken after the monitors' (its
 	 * request went out before their names were asked for, so it is

@@ -1616,6 +1616,12 @@ machines in the lab reach, and has never been seen on the real thing:
   `R32_TYPELESS` resource and the demos take 24 root constants. The debug
   layer and an input method are software the laptops can be given, and
   `TODO.md` holds their checks.
+- **Touchscreens, pens and pads** on any system (*Touch and pen*, *Gamepads
+  and joysticks*): the lab has no touchscreen and no tablet, and no pad
+  known of. uinput's touchscreen drives the Linux and FreeBSD backends'
+  reading of one (`TODO.md`); a real panel's mapping onto its output, a
+  Windows or Mac pen, XInput, GameController and a pad's rumble are not
+  reached by anything here.
 - **FreeBSD** past fpbox's three `release` rounds -- Xorg, sway and KMS
   under `vt(4)`, the cross tree copied over (*Driven from inside*): the
   sanitizers there, which only a native tree has, and the hotplug that is
@@ -2644,6 +2650,12 @@ src/audio/     the audio streams, no window's: audio.c (the descriptor,
                the voices mixed into a stream), and one file per sound
                service -- pipewire.c, wasapi.c, coreaudio.c -- each opened
                at run time
+
+src/pad/       the gamepads and joysticks, the program's: pad.c (the slots,
+               the events, the snapshot), pad.h (the seam a reader feeds)
+               and one reader per system, on a thread of its own --
+               evdev.c, xinput.c, gamecontroller.m -- each opened at run
+               time
 
 src/backend/evdev_keys.h   evdev code to FnlKey: the table Wayland, X11 and
                            KMS share
@@ -4366,12 +4378,20 @@ because `on_record` has already run. A program whose input moves its scene
 drains at the top of `on_record` and again in `on_overlay`; they are the same
 thread. A waiting event brings a frame if either callback is registered.
 
-**Motion coalesces; nothing else does.** Consecutive `FNL_EVENT_MOTION` collapse
-to the newest position and consecutive `FNL_EVENT_RELATIVE` sum their deltas, so
+**Positions coalesce; nothing else does.** `FNL_EVENT_MOTION` collapses to
+the newest position and consecutive `FNL_EVENT_RELATIVE` sum their deltas, so
 a 1000 Hz mouse against a 60 Hz drain cannot flood the ring — and neither loses
 anything, because the newest position and the total movement are what those two
-events *mean*. Merging a button press with anything would lose an edge, so
-nothing else is merged.
+events *mean*. A pen's `FNL_EVENT_PEN` and a touch contact's
+`FNL_EVENT_TOUCH_MOVE` are positions too, each a stream of its own: a pen's
+reading merges into the last one with the same flags, a contact's move into
+its own last (`queue_merge_slot()`). The search steps back past other streams'
+positions and nothing else, sixteen deep: a pen's reading is pushed beside a
+motion, ten fingers interleave their moves, and a merge into the newest event
+alone would never meet the reading behind the motion. Stepping past another
+stream's position reorders the two, which no reader can tell. Merging a press,
+a lift or a change of the pen's flags with anything would lose an edge, so
+those stop the search and nothing else is merged.
 
 **Overflow drops the newest and says so.** Dropping the oldest loses the start
 of a gesture and keeps its end, which is how a release arrives for a press
@@ -4400,6 +4420,149 @@ silently remap somebody's keybindings. Append, never insert, never renumber; a
 type an application does not recognise is one from a newer library than its
 header, and is ignored. `FnlButton` names left, middle and right; any other
 button posts no event on any backend.
+
+### Touch and pen
+
+A touchscreen's contacts are each a stream of the caller's,
+`FNL_EVENT_TOUCH_DOWN`, `_MOVE`, `_UP` and `_CANCEL` with `ev.touch`, posted
+by the backend through `app_touch()`. A pen is the pointer it always was,
+with `FNL_EVENT_PEN` beside each of its pointer events through `app_pen()`.
+`docs/input-devices-plan.md` has the plan; these are the rules it settled on.
+
+**The first contact is also the pointer, and the bar's always.** The
+library's titlebar, its controls and the hit test are the pointer path's
+(`deco_press()`, `deco_drag()`), and they must work under a finger whatever
+the caller chose, so the backend makes the first contact -- the first down
+while no other is, the pointer not captured -- a left press where it lands,
+the pointer's motion while it moves and the release where it lifts, as the X
+server, Windows and the kernel's own drivers make one for a program that
+reads no touch. A program written for a mouse then works on a touchscreen
+unchanged. `FnlInitDesc::no_touch_pointer` is for the program that reads
+touch: the backend makes those pointer calls inside
+`app_pointer_from_touch()`, and under the flag the core posts none of them
+(`pointer_quiet()`) while `deco_press()` still acts. A negative flag, because
+a caller from before it reads zero and must keep the pointer it had.
+
+**A contact the bar took is not the caller's.** `app_touch()` asks the hit
+test at the down of the contact that is the pointer -- which the backend says
+by calling it inside `app_pointer_from_touch()`, since only it knows whether
+another window has a finger down or the pointer is held -- before the
+pointer's press changes the bar, and a contact that lands on the bar, a
+control or an edge is posted as no touch at all. Any other contact is the
+caller's wherever it lands: hidden, it would be nobody's, the bar taking no
+press from it. The bar's is hidden because a caller that reads touch would
+see a finger its own interface never had, dragging the window. The caller's
+claims and the presentable area are the caller's.
+
+**A finger never captures the pointer.** `deco_press()` captures on a
+press into the presentable area, but not inside `app_pointer_from_touch()`:
+a captured pointer has no position a touchscreen could give it, its motion is
+relative and a touch has none, and the way out of a capture is a key the
+hand on the screen may not have.
+
+**A cancel is a contact the window lost, never a lift.** The window server
+took it for a gesture or a move (`touch_handed_over()` on Wayland), the
+device went, the window closed, or the hand was a palm. A caller acts on
+`_UP` and drops what it held on `_CANCEL`. The pointer's press made from the
+first contact is released on either.
+
+**A pen's tip is the left button, its barrels right and middle.** So a
+program that reads the mouse works with a pen, and one that wants the
+pressure reads `ev.pen` beside it; a pen is the pointer whatever
+`no_touch_pointer` says. Leaving range is one reading without
+`FNL_PEN_IN_RANGE`. Tilt is degrees from upright, -90 to 90 each way, 0
+where the device does not say; pressure 0 to 1, 0 off the surface.
+
+**Win32: Windows makes the first finger's mouse, and the backend reads
+`WM_POINTER*` beside it.** The window handles them without
+`EnableMouseInPointer`, so the mouse stays on the messages raw input and the
+`WM_NC*` titlebar handling were measured on, and every pointer message goes on
+to `DefWindowProc`, which makes the first finger and the pen into mouse
+messages -- `WM_NCLBUTTONDOWN` over the strip and the edges included. Making
+the pointer from the finger in the backend, as Wayland's does, was the
+alternative, and it fails at `win32_drag()`: Windows' own move loop, which
+`fnl_begin_move()` enters, follows the mouse alone, and a pointer of the
+library's would leave it following nothing. So the backend adds each
+contact's `app_touch()` and each pen reading's `app_pen()`, knows the finger's
+mouse messages by their extra-info signature (`0xFF515700` with bit `0x80`,
+`mouse_from_touch()`) and wraps them in `app_pointer_from_touch()`; a content
+press handed to the move loop cancels its contact. Press-and-hold, flicks and
+the feedback visuals are off per window (`MicrosoftTabletPenServiceProperty`,
+`SetWindowFeedbackSetting`). Windows leaves the cursor where a finger lifted,
+so the pointer's leave comes only when the mouse next goes; Windows has no
+flag for a second barrel button; a pen over the caption is `WM_NCPOINTER*`,
+which reaches no caller, as the mouse there does not.
+
+**Cocoa: the pen is the mouse's events.** A tablet's pen arrives on the
+mouse events the view handles, those whose subtype is a tablet point
+carrying pressure, tilt (-1 to 1 each way, the full 90 degrees) and a
+button mask. The pointer calls stay as they were and `app_pen()` goes
+beside each, its flags read from the mask -- the tip, then the lower and
+upper side switches as the first and second barrel buttons -- rather than
+from the button the driver made of them. A bare `NSEventTypeTabletPoint` is
+a reading alone. Proximity, its own event or a mouse event's subtype, is
+read in the pump before AppKit routes it (`pen_proximity()`), since one with
+no window reaches no view: it says eraser or puck (a puck is a mouse and no
+pen), and leaving is one reading without `FNL_PEN_IN_RANGE` on the window
+the pen last reported to. One pen is followed at a time. A Mac has no
+touchscreen.
+
+**X11: XInput 2.2, beside the core events.** The window selects XI2 touch on
+every master device (`x11_ext.c`, asked beside the other opening replies so
+the open waits no longer), which ends the server's pointer emulation of a
+touch there (XI2proto *Pointer emulation from multitouch events*), so the
+backend makes the first finger's pointer as Wayland's does. TouchOwnership is
+not selected: the window gets a touch only once every grab above it has
+passed it on, and nothing after that can take it back, so a `TouchEnd` is a
+lift; a `LeaveNotify` in grab mode, or the device removed, detached or
+disabled, cancels. A move from a finger is the backend's own, with a manager
+or without (`touch_drag_start()`, `_NET_MOVERESIZE_WINDOW` at each update),
+because `_NET_WM_MOVERESIZE` cannot follow one: the windows a touch goes to
+are fixed at its begin, and the manager's grab takes none of it. The contact
+is then the library's and cancelled to the caller. A pen's readings come from
+`XI_Motion` selected on its slave alone (a slave pointer with "Abs Pressure"
+and no touch class, rescanned on a hierarchy change); a slave's event comes
+first and does not stop the master's core one, so the mouse path is
+unchanged. Buttons are not selected on the slave, since a delivered press
+would grab it: the tip and barrels come from each motion's button state, and
+the pointer's buttons stay the driver's -- barrel 1 a middle press, barrel 2
+a right one. XInput 2 has no proximity event, so a pen leaves range when a
+core motion comes with no pen motion before it, when the pointer leaves the
+window, or when its device goes. Below 2.2 there is no touch, below 2.0 no
+pen, each said in one line.
+
+**KMS: protocol B, read by the backend.** A touchscreen is a node with
+`INPUT_PROP_DIRECT` and `BTN_TOUCH` and no pen (`kind_of()`); its slots are
+read (`ABS_MT_SLOT`, `_TRACKING_ID`, `_POSITION_X/Y`, `_PRESSURE`,
+`_TOOL_TYPE`) and the single-touch pair the kernel emulates beside them is
+not, since that follows the oldest finger and the pointer ends with the
+first. A report's changes are held to its `SYN_REPORT` and posted ends first
+(`touch_sync()`), so a finger that lands as the first lifts is the next first
+contact; each contact goes to the window it lands in, the screen mapped onto
+the desktop as a tablet is, and keeps that window until it ends. Ids are the
+slot past a base of the screen's, so the first screen's are 0 to 9.
+`MT_TOOL_PALM` cancels a contact, as libinput does. A screen with no slots is
+one contact, down while `BTN_TOUCH` is, through the same code -- so while the
+pointer is captured it turns nothing, where the tablet path it took before
+did. After `SYN_DROPPED` the slots are read again by `EVIOCGMTSLOTS` (Linux
+and FreeBSD alike), and where that fails every contact of the device is
+cancelled. A contact already down when the device opens is no one's. KMS has
+one pointer, so under `no_touch_pointer` the leave a finger would send the
+window it takes the pointer from is quiet too, and a mouse's next motion
+there comes with no enter. A pen (`BTN_TOOL_PEN`) is the tablet's pointer as
+before, `BTN_STYLUS` and `BTN_STYLUS2` the right and middle buttons, with
+`app_pen()` at each report's end; its pressure is 0 off the surface, and tilt
+whose range lies either side of 0 is read with its resolution as units per
+radian, as the kernel gives the rotational axes -- any other range is spread
+over -90 to 90 (libinput assumes 64 degrees each way there).
+
+**The MCP port's `touch` hands contacts in where a backend does**
+(`touch_apply()` in `mcp.c`): its own event, and the first contact as the
+pointer, so the core's half -- the bar's, the quiet pointer, no capture --
+is checked on any machine, and the backend's half is the round's
+(`section_touch()`, on the bare machines' uinput touchscreen).
+
+Never run on a touchscreen or a tablet: none is in the lab (*Compatibility*).
 
 ### Input latency
 
@@ -10619,6 +10782,121 @@ Not yet measured: the mixer's cost at 256 voices and at `mixed` 64 on the
 lab's slowest machine, the head model against a measured set, and the
 glide's length against the periods each service runs at.
 
+## Gamepads and joysticks
+
+`FnlInitDesc::pads` opens them (`src/pad/`): `pad.c` keeps the slots, posts
+the events and answers the snapshot, the same on every system, and a reader
+for each system feeds it through `pad.h` -- `evdev.c` on Linux and FreeBSD,
+`xinput.c` on Windows, `gamecontroller.m` on macOS. Off unless asked: a
+program with no use for a pad opens no device and starts no thread.
+
+**The program's, not a window's.** A pad is held by a person, not by a
+window, and a program with two windows has one set of pads, so the
+subsystem is the host's (`Host::pads`), opened with the first window and
+closed with the last, as the audio stream is the program's. Its events go to
+one queue: the window with the keyboard's focus (`app_post_focus()` is the
+one place every backend reports it, so it retargets there), and while no
+window has the focus, none -- a game in the background should not be played
+by the pad on the desk -- unless `pads_in_background` says to give them to
+the first window. A window the events start going to is told of every pad
+there already that it has not been (`FNL_EVENT_PAD_ADDED`), so a pad plugged
+in before the first focus is not lost, and a pad that goes is told to the
+window told it came. The snapshot answers from any window.
+
+**A reader runs on a thread of its own.** A pad must not reach the caller
+when the window server next has something to say: Wayland's and X11's loops
+block on their connection, and a quiet desktop would hold a button press
+until the mouse moved. So each reader has its own thread -- `poll()` over
+the event nodes, XInput's polling, GameController's handler queue -- and
+posts through `app_event_any()`, which stamps the device's own time and
+touches none of the pump's stamping state. The window it posts to is read
+under the subsystem's lock, which `pad_window_gone()` takes in the window's
+teardown before the queue's lock is destroyed; a torn-down window stays on
+the host's list until `fnl_shutdown()`, so it is marked (`App::pad_gone`) and
+never chosen again.
+
+**Edges are events, axes a snapshot.** `FNL_EVENT_PAD_BUTTON` is every
+button's edge, never coalesced: an edge lost is a press that never happened.
+An axis at a pad's 250 Hz to 1 kHz would fill the ring with positions nobody
+reads between two frames, so the sticks and triggers are read once a frame
+with `fnl_pad_state()`, under the subsystem's lock. `pad.c` posts an edge only
+where the state moved, so a reader may report a held button again -- a hat's
+repeated report, a resync after the kernel dropped events, a handler that
+reports every element -- and nothing is posted twice. A trigger is also its
+button past half way, with a tenth of hysteresis, so a program reads it
+either way and one held at half does not chatter.
+
+**Mapped where the system maps it, and no database.** A gamepad is mapped
+onto one layout, named by place (`FNL_PAD_SOUTH` is an Xbox pad's A, a
+PlayStation pad's cross, a Switch pad's B): on Linux and FreeBSD by the
+kernel's own gamepad codes (`Documentation/input/gamepad.rst`), which xpad,
+hid-playstation, hid-sony and hid-nintendo report; XInput's pads by
+construction; GameController's extended profile. Anything else is a joystick,
+its buttons and axes as the device numbers them, with `FNL_PAD_RAW`. SDL's
+mapping database would map more pads, and is a file of thousands of lines to
+carry, update and trust; the kernel's layout covers the pads people own.
+
+**evdev, on Linux and FreeBSD.** A node is a pad where it has a joystick's
+or a gamepad's buttons (`BTN_JOYSTICK` to `BTN_DIGI`), which a mouse, a
+touchscreen and a tablet have none of, and a stick or a hat; a pad's motion
+sensors are a node of their own with no buttons and are passed over, and a
+tablet's pad, whose ExpressKeys past ten are `BTN_A` and on, is told apart
+by the `BTN_STYLUS` it carries for old readers. It is mapped where it
+follows `gamepad.rst` -- `BTN_SOUTH` and `BTN_EAST`, no `BTN_C` or `BTN_Z`,
+and a right stick on `ABS_RX` and `ABS_RY` where it has Z and RZ:
+hid-generic numbers a HID gamepad's buttons from `BTN_GAMEPAD` whatever they
+are, and a DirectInput pad's right stick is Z and RZ, and either read as the
+layout would be wrong where a joystick is only unnamed. New
+nodes are heard of by inotify on Linux -- a node is made before its ACL is
+set, so an attribute change rescans too -- and by a rescan every two seconds
+on FreeBSD, whose devd socket is the KMS backend's to read. A joystick's raw
+buttons are numbered from `BTN_JOYSTICK` up and then from `BTN_MISC`, its
+axes in code order, the multi-touch codes of a pad's touchpad left out. A
+`SYN_DROPPED` resyncs every key and axis by ioctl at the next report, so a
+release among the dropped events is posted. Rumble is an `FF_RUMBLE` effect
+uploaded once and replayed, on a node opened for writing where the user may.
+The device entries are published whole under the reader's lock: rumble reads
+them from the caller's thread, and an entry being set up has a descriptor of
+0.
+
+**XInput, on Windows.** Opened at run time (`xinput1_4.dll`, else
+`xinput9_1_0.dll`) and read on the pads' own thread. XInput has no events, so
+a connected slot is asked every 4 ms -- a wired Xbox pad's rate -- and an empty
+one once a second, asking an empty slot being slow; an unchanged packet
+number is no report. The wait is the condition variable's on the
+high-resolution timer, since a plain timed wait would round 4 ms up to the
+15.6 ms tick, and the same wait is how close stops the thread. Every XInput
+pad is mapped, and has no name, ids or guide button through
+`XInputGetState`. XInput's rumble has no duration, so the thread ends it at a
+deadline; starting and ending one are under one lock, so the end of one
+cannot stop the next. The structures are declared in `xinput.c`, their sizes
+asserted: the SDK spells the header `Xinput.h`, which a case-sensitive cross
+build does not find.
+
+**GameController, on macOS.** The framework is opened by its system path and
+`GCController` reached by name, the notification names written as their
+values, so the object names no symbol of the framework's and the link line
+stays AppKit, QuartzCore and Metal. Each controller's extended profile reports
+through its value-changed handler on the reader's serial queue, not the main
+queue, which runs only when the pump does; connections are handled on the
+main thread. Each controller's link has a `live` flag owned by the handler
+queue, cleared there by `dispatch_sync` after the handler is removed and
+before the slot is let go, so nothing GameController had queued reaches
+`pad.c` after. GameController names no vendor, product or element index, its
+timestamps are on no clock it names (the age is unknown), the guide button
+may be the system's, and rumble -- Core Haptics, through `GCDeviceHaptics` --
+is left out: `fnl_pad_rumble()` says false. `shouldMonitorBackgroundEvents` is
+set only where the pads were asked for in the background, and put back at
+close.
+
+**The MCP port's `pad`** plugs a mapped pad of its own into a free slot, so a
+program's pad handling is driven on a machine with none; it goes when the
+client does.
+
+Never run with a pad: whether the lab has one is the plan's open question
+(Q8). The evdev reader's path is driven by nothing yet; a uinput pad beside
+`uinput-hands`' touchscreen is the check owed (`TODO.md`).
+
 ## Text
 
 The overlay is set in Ubuntu Sans Mono, with Ubuntu Sans baked alongside it for
@@ -11149,39 +11427,62 @@ comes after both. Eight runs of that round on the thinkpad, none failed.
 
 **A touch is the pointer.** A compositor makes no pointer out of a touch:
 `wl_touch` is a device of the seat's beside `wl_pointer`, and a client that
-binds only the pointer hears nothing from a touchscreen. Until the backend
-bound it, a finger reached no fenestal window on Wayland, its bar included,
-where the X server emulates a pointer for a core client, Windows makes mouse
-messages for a window that handles no `WM_POINTER`, and KMS reads a
-touchscreen as one (*KMS*, *Input is evdev, read by the backend*). So the
-first contact is made the pointer in the backend, as those make it, until
-touch has events of its own (`docs/input-devices-plan.md` I1): its down a
-left press where it lands, its motion the pointer's, its up the release, all
-through `app_pointer_*()`, so the bar's drag, its double tap and its
-controls are `deco_press()`'s and `deco_drag()`'s as for the mouse. The
-rules, each for a reason:
+binds only the pointer hears nothing from a touchscreen. Every contact is the
+caller's `FNL_EVENT_TOUCH_*` (*Touch and pen*), and the first is also made the
+pointer in the backend, as the X server makes it for a core client, Windows for
+a window that handles no `WM_POINTER`, and KMS for itself: its down a left
+press where it lands, its motion the pointer's, its up the release, all through
+`app_pointer_*()` inside `app_pointer_from_touch()`, so the bar's drag, its
+double tap and its controls are `deco_press()`'s and `deco_drag()`'s as for the
+mouse. The rules, each for a reason:
 
 - The down's serial is the press's for `xdg_toplevel.move` and `.resize`
   (`grab_serial()`): the protocol takes an input serial of the seat's, not
   a button's alone. Which compositors take a touch's is not measured here.
 - A contact that has been handed a move or a resize is ended at once, its
-  release posted (`touch_handed_over()`): the compositor owns it from
-  there, and the protocol promises it no up and no cancel. A caller that
-  saw the press would otherwise hold a button until the next contact.
-- A finger never captures the pointer (`capture_pointer()` refuses during
-  the contact's press): the lock is the `wl_pointer`'s, so it would take
-  the mouse, which nobody pressed, and a touch has no relative motion to
-  give. A window whose pointer is captured takes no contact, as
-  `deco_press()` takes no captured press.
+  release posted and the contact cancelled to the caller
+  (`touch_handed_over()`): the compositor owns it from there, and the
+  protocol promises it no up and no cancel. A caller that saw the press would
+  otherwise hold a button until the next contact.
 - The window is told the pointer entered and left with the contact only
   where the mouse is not inside it: inside, the mouse's own enter and leave
   are in force, and its next motion puts its position back.
-- A second finger while the first is down is nobody's, and a cancel
-  releases the first; a seat that loses the capability releases it too,
-  since no cancel need come for a device taken away.
+- The contacts are kept in a table of the host's, each with its window and
+  its last place, since `wl_touch.up` says neither; a cancel, and a seat that
+  loses the capability, cancel every one (`touch_cancel_all()`), since no
+  cancel need come for a device taken away. A window closing forgets its
+  own, posting nothing to it.
+- `touch_pressing` makes `capture_pointer()` refuse during the contact's
+  press, beside the core's own rule (*Touch and pen*): the lock is the
+  `wl_pointer`'s, so it would take the mouse, which nobody pressed.
 
 Never run: no machine here has a touchscreen. A uinput one under weston
-and sway on the bare machines is the check (`TODO.md`).
+and sway on the bare machines is the check (`section_touch()` in
+`tools/drive/stress.c`, `TODO.md`).
+
+**A pen is the pointer.** A compositor sends a client that binds tablet-v2
+no `wl_pointer` events for a tablet's tools, so the backend makes the pen the
+pointer as it makes a touch one -- but never inside `app_pointer_from_touch()`:
+a pen is the caller's pointer whatever `no_touch_pointer` says. A tool's
+events are one report up to its `frame`, which posts them in order, the
+pointer's calls first and `FNL_EVENT_PEN` after, so its flags say what is
+held. The tip is the left button and the barrel's `BTN_STYLUS` and
+`BTN_STYLUS2` the right and the middle; each press's serial is the one
+`grab_serial()` hands `xdg_toplevel.move` and `.resize`. A move to another
+surface ends the tool over the one it left before it begins over the next,
+and leaving proximity releases anything the window was told is held, the
+protocol's own releases ahead of it or not. The enter and the leave are
+posted only where the mouse is not inside, as a touch's are. The tool's
+cursor is its own: a shape through
+`wp_cursor_shape_manager_v1.get_tablet_tool_v2` under the proximity serial,
+or the compositor's where there is no shape manager -- never the caller's
+image, whose surface has the pointer's cursor role for life. (That request is
+why `protocols/cursor-shape-v1.xml` is upstream's whole file, tablet-v2 with
+it.) One tool is the pointer at a time; a second in proximity posts nothing.
+Tablets, pads and the pads' groups, rings and strips are followed only to be
+destroyed when they go, in fixed slots, since a heap pointer kept through a
+listener reads as a leak to `-fanalyzer`. Which compositors take a tool's
+serial for a move is not measured here.
 
 ### X11: xcb, not Xlib
 
@@ -12545,8 +12846,8 @@ console's own mode set at boot logs as well.
 **Input is evdev, read by the backend.** Every `/dev/input/event*` the user
 may open is classified by what it says it reports: a keyboard has the letters,
 a mouse relative X and Y and a left button, a touchpad absolute axes and
-a finger tool, and anything else absolute with a button is a tablet or a
-touchscreen, mapped onto the output, or onto every window's side by side
+a finger tool, and anything else absolute with a button is a pen, a
+touchscreen (direct) or a tablet, mapped onto the output, or onto every window's side by side
 where there are several. A node whose sysfs record names no key, relative
 or absolute axis is not opened (*Opening a window*). A touchpad is read
 as relative motion, a millimetre of finger to eight pixels, unaccelerated;

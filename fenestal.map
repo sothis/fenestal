@@ -245,4 +245,7 @@ FENESTAL_1_2 {
 		fnl_scene_prepare;
 		fnl_scene_prepare_progress;
 		fnl_scene_preparing;
+		fnl_pad_state;
+		fnl_pad_name;
+		fnl_pad_rumble;
 } FENESTAL_1_1;

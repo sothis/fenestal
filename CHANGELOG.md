@@ -30,14 +30,44 @@ so a program that calls one is refused by a 1.1 loader.
   ASan's `___asan_globals_registered` global. A captured pointer's
   reticle is placed against the area's edge as the frame draws it: at a
   fractional scale, with a grab ring round the window, it was a pixel off.
-- **Wayland: a touchscreen is the pointer.** No `wl_touch` was bound and a
-  compositor makes no pointer of a touch, so a finger reached no window,
-  its titlebar included. The first contact is now a left press, the
-  pointer's motion and the release, as X11, Win32 and KMS already give it:
-  the bar drags and double-taps, its controls press, and a caller's clicks
-  work under a finger. A second finger while the first is down is not
-  delivered, and a finger never captures the pointer. Touch events of
-  their own are planned (`docs/input-devices-plan.md`).
+- **Touch: `FNL_EVENT_TOUCH_DOWN`, `_MOVE`, `_UP` and `_CANCEL`.** Each
+  contact on a touchscreen is its own stream, `ev.touch` (`FnlTouchEvent`:
+  the contact's id, where it is in window points, its pressure), a move
+  coalescing per contact. The first contact is also the pointer -- a left
+  press where it lands, the pointer's motion, the release -- so a program
+  written for a mouse works under a finger unchanged;
+  `FnlInitDesc::no_touch_pointer` (and `FnlWindowDesc`'s) keeps those
+  pointer events from the program, which then reads the touches alone. The
+  library's titlebar follows the first contact either way: it drags,
+  double-taps and resizes, its controls press, and a contact it took is
+  told to the program as no touch at all. A finger never captures the
+  pointer. On Wayland (`wl_touch`, which no window had: a finger reached
+  none), X11 (XInput 2.2), Win32 (`WM_POINTER`) and KMS (the kernel's
+  multi-touch protocol); a Mac has no touchscreen.
+- **Pens: `FNL_EVENT_PEN`.** A pen is the pointer as it was -- the tip a
+  left press, the barrel buttons right and middle -- and beside each of its
+  pointer events `ev.pen` (`FnlPenEvent`) carries its pressure, its tilt
+  and `FnlPenFlags`: in range, the tip down, the barrel buttons, the
+  eraser. On Wayland (tablet-v2), Win32, Cocoa and KMS, and on X11
+  through XInput 2, where the barrels stay the driver's middle and right.
+- **Gamepads and joysticks.** `FnlInitDesc::pads` reads them: each takes
+  a slot (`FNL_PAD_MAX`), `FNL_EVENT_PAD_ADDED` and `_REMOVED` say when,
+  `FNL_EVENT_PAD_BUTTON` is every button's edge, and `fnl_pad_state()` is
+  the rest once a frame -- the sticks, the triggers, the buttons held, and
+  a joystick's own buttons and axes beside the mapped ones.
+  `fnl_pad_name()` names it and `fnl_pad_rumble()` shakes it. A pad is
+  *mapped* onto one layout (`FnlPadButton`, `FnlPadAxis`, named by
+  place: `FNL_PAD_SOUTH` is an Xbox pad's A) where the system maps it:
+  the kernel's gamepad layout on Linux and FreeBSD, XInput on Windows,
+  GameController on macOS; anything else is a joystick (`FNL_PAD_RAW`).
+  The pads are the program's: their events go to the window with the
+  focus, and with `pads_in_background` to the first while none has it.
+  No library joins the link line: the systems' runtimes are opened at run
+  time.
+- **The MCP port's `touch` and `pad`.** Contacts handed in where a
+  backend's are, and a pad of the port's own in a slot beside the real
+  ones, so a program's touch and pad handling can be driven on a machine
+  with neither.
 - **Where the area starts in pixels: `fnl_content_origin_px()`.** The
   presentable area's corner in the window's pixels, as the last frame drew
   it; with `fnl_content_size_px()` the area's rectangle in what a capture

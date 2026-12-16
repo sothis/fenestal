@@ -787,6 +787,61 @@ static void left_release(App *a, NSPoint pt)
 												.systemUptime * 1000.0));
 }
 
+/* ---- the pen ---------------------------------------------------------------
+ *
+ * A tablet's pen arrives on the mouse events the view already takes, its
+ * readings on those whose subtype is a tablet point, and AppKit has moved the
+ * pointer with it: the pointer calls stay as they are, the pen being the
+ * caller's pointer, and app_pen() goes beside each. The tip is the left
+ * button and the barrel's switches what the tablet's driver makes of them,
+ * so the flags are read from the event's own mask and not from the button
+ * it came as. A tablet that makes no mouse events for a reading sends a
+ * bare tablet point, which is the pen's reading alone (tabletPoint:).
+ *
+ * Proximity -- in range or out, and which end -- is an event of its own or
+ * a mouse event's subtype, and is read in the pump (pen_proximity()): one
+ * with no window goes to no view. The device, not a window, is in range,
+ * and FnlPenEvent names no pen, so one is followed at a time: the
+ * process's, on the main thread. */
+
+/* In range, as the last reading said, and on which window: compared with
+ * the host's windows, never read through, since that window may be gone by
+ * the time the pen leaves. */
+static bool pen_in;
+static App *pen_app;
+/* What came into range: the eraser end, or a puck, which is a mouse that
+ * happens to be on a tablet and no pen. */
+static bool pen_eraser;
+static bool pen_puck;
+
+/* A mouse event that carries a pen's reading. Only a mouse event's subtype
+ * may be read, which every caller's is. */
+static bool pen_point(NSEvent *e)
+{
+	return !pen_puck && e.subtype == NSEventSubtypeTabletPoint;
+}
+
+/* The reading beside the pointer's call for the same event: AppKit's tilt
+ * is -1 to 1 each way, which is the full 90 degrees. */
+static void pen_report(App *a, NSEvent *e, NSPoint pt)
+{
+	const NSUInteger m = e.buttonMask;
+	uint32_t f         = FNL_PEN_IN_RANGE;
+	if (m & NSEventButtonMaskPenTip)
+		f |= FNL_PEN_TIP;
+	if (m & NSEventButtonMaskPenLowerSide)
+		f |= FNL_PEN_BARREL_1;
+	if (m & NSEventButtonMaskPenUpperSide)
+		f |= FNL_PEN_BARREL_2;
+	if (pen_eraser)
+		f |= FNL_PEN_ERASER;
+	const NSPoint tilt = e.tilt;
+	pen_in             = true;
+	pen_app            = a;
+	app_pen(a, pt.x, pt.y, e.pressure, (float)(tilt.x * 90.0),
+			(float)(tilt.y * 90.0), f);
+}
+
 /* ---- the view --------------------------------------------------------------
  *
  * The window's whole content, hosting the CAMetalLayer the frame goes into,
@@ -879,6 +934,8 @@ static void left_release(App *a, NSPoint pt)
 {
 	if (!app)
 		return;
+	if (pen_point(e))
+		pen_report(app, e, event_pt(app, e));
 	if (app->pointer_captured)
 		pointer_relative(app, e);
 	else
@@ -944,7 +1001,25 @@ static void left_release(App *a, NSPoint pt)
 		app->ptr_x = pt.x;
 		app->ptr_y = pt.y;
 	}
+	if (pen_point(e))
+		pen_report(app, e, pt);
 	app_pointer_button(app, b, down, pt.x, pt.y, event_ms(e));
+}
+
+/* A pen's event that is no FnlButton -- a barrel switch the tablet's driver
+ * made a fourth button -- is still a reading, its flags the switch's. */
+- (void)pen:(NSEvent *)e
+{
+	if (app && pen_point(e))
+		pen_report(app, e, event_pt(app, e));
+}
+
+/* A reading the tablet sent with no mouse event: the pen's alone, the
+ * pointer having had no move to make of it. */
+- (void)tabletPoint:(NSEvent *)e
+{
+	if (app && !pen_puck)
+		pen_report(app, e, event_pt(app, e));
 }
 
 - (void)mouseDown:(NSEvent *)e
@@ -973,12 +1048,16 @@ static void left_release(App *a, NSPoint pt)
 {
 	if (e.buttonNumber == 2)
 		[self button:FNL_BUTTON_MIDDLE pressed:true event:e];
+	else
+		[self pen:e];
 }
 
 - (void)otherMouseUp:(NSEvent *)e
 {
 	if (e.buttonNumber == 2)
 		[self button:FNL_BUTTON_MIDDLE pressed:false event:e];
+	else
+		[self pen:e];
 }
 
 /* In notches, positive down and to the right (fenestal.h). A wheel's
@@ -2236,10 +2315,71 @@ static bool is_input_event(NSEventType t)
 	case NSEventTypeOtherMouseDragged:
 	case NSEventTypeMouseMoved:
 	case NSEventTypeScrollWheel:
+	case NSEventTypeTabletPoint:
+	case NSEventTypeTabletProximity:
 		return true;
 	default:
 		return false;
 	}
+}
+
+/* A mouse event: the types whose subtype may be read, a tablet's among
+ * them. Asked of another type, AppKit raises. */
+static bool is_mouse_event(NSEventType t)
+{
+	switch (t) {
+	case NSEventTypeLeftMouseDown:
+	case NSEventTypeLeftMouseUp:
+	case NSEventTypeLeftMouseDragged:
+	case NSEventTypeRightMouseDown:
+	case NSEventTypeRightMouseUp:
+	case NSEventTypeRightMouseDragged:
+	case NSEventTypeOtherMouseDown:
+	case NSEventTypeOtherMouseUp:
+	case NSEventTypeOtherMouseDragged:
+	case NSEventTypeMouseMoved:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* The pen came into range or left it: its own event, or a mouse event's
+ * subtype, read here before AppKit routes it, since one with no window
+ * reaches no view. Coming in says which end and which device, for the
+ * readings that follow; leaving is one app_pen() without FNL_PEN_IN_RANGE,
+ * on the window the pen last read on where that is still one of the host's,
+ * else on the event's. */
+static void pen_proximity(Host *h, App *t, NSEvent *e)
+{
+	if (e.type != NSEventTypeTabletProximity &&
+		!(is_mouse_event(e.type) &&
+		  e.subtype == NSEventSubtypeTabletProximity))
+		return;
+	if (e.isEnteringProximity) {
+		const NSPointingDeviceType d = e.pointingDeviceType;
+		pen_eraser = d == NSPointingDeviceTypeEraser;
+		pen_puck   = d == NSPointingDeviceTypeCursor;
+		return;
+	}
+	const bool was    = pen_in;
+	const bool eraser = pen_eraser;
+	const App *last   = pen_app;
+	pen_in            = false;
+	pen_app           = NULL;
+	pen_eraser        = false;
+	pen_puck          = false;
+	if (!was)
+		return;
+	App *to = NULL;
+	for (App *w = h ? h->windows : NULL; w; w = w->next)
+		if (w == last && w->backend_state)
+			to = w;
+	if (!to && t && t->backend_state)
+		to = t;
+	if (to)
+		app_pen(to, to->ptr_x, to->ptr_y, 0.0f, 0.0f, 0.0f,
+				eraser ? FNL_PEN_ERASER : 0u);
 }
 
 /* The keyboard's media keys: AppKit delivers these as a system-defined event
@@ -2319,7 +2459,8 @@ static void cocoa_pump(App *a, int timeout_ms)
 					app_input_age(t, NSProcessInfo.processInfo.systemUptime -
 										 e.timestamp);
 				/* A media key is answered here and reaches nobody else; the
-				 * rest is AppKit's. */
+				 * rest is AppKit's, a pen's proximity after it is read. */
+				pen_proximity(a->host, t, e);
 				if (!cocoa_media_key(t, e))
 					[NSApp sendEvent:e];
 			}

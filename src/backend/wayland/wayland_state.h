@@ -20,6 +20,7 @@
 #include "xdg-activation-v1-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "cursor-shape-v1-client-protocol.h"
+#include "tablet-v2-client-protocol.h"
 #include "pointer-warp-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "presentation-time-client-protocol.h"
@@ -71,6 +72,57 @@ typedef struct {
 /* Nor this: fnl_set_cursor_image()'s picture, on BackendHostState's
  * cursor surface. */
 #define WL_CURSOR_IMAGE 0xfffffffeu
+
+/* The touch contacts followed at once: ten fingers. One more is the
+ * caller's none of, and its up is ignored. */
+#define WL_TOUCH_MAX 10
+
+/* tablet-v2's objects followed at once: tools (a pen's tip and its eraser
+ * are two, and a compositor may keep a tool for its life), tablets, pads,
+ * and a pad's groups, rings and strips together -- the largest Wacom has
+ * eight of those. Fixed slots rather than the heap: a heap pointer kept
+ * through a listener's `void *` reads as a leak to -fanalyzer. One past a
+ * count is destroyed as it arrives, and is nobody's. */
+#define WL_TABLET_TOOLS 16
+#define WL_TABLETS      4
+#define WL_TABLET_PADS  4
+#define WL_PAD_PARTS    16
+
+/* A zwp_tablet_tool_v2 (wayland.c, *the pen*). The report is gathered
+ * between frames and posted at the frame; the proximity it names is
+ * `entering`, for the frame to act on. `held` is FnlPenFlags' TIP and
+ * BARREL bits as the tool says them, `posted` as the window was told,
+ * each pressed or released at the frame where the two differ. The
+ * serials are the ones a move, a resize or a cursor wants: the
+ * proximity's for set_cursor, a press's for xdg_toplevel.move. */
+typedef struct {
+	struct zwp_tablet_tool_v2 *tool;
+	/* From the cursor-shape manager, where there is one; `shape` the one
+	 * set under this proximity, 0 for none. */
+	struct wp_cursor_shape_device_v1 *shape_device;
+	uint32_t shape;
+	App *win;      /* the window it is in proximity of */
+	App *entering; /* a proximity_in's, until the frame */
+	bool in_pending, out_pending, moved;
+	bool eraser, has_pressure;
+	uint32_t prox_serial, down_serial, barrel_serial[2];
+	double sx, sy; /* surface-local */
+	float pressure, tilt_x, tilt_y;
+	uint32_t held, posted;
+} WlTool;
+
+/* A pad and what it offered, each a proxy the client must destroy when the
+ * pad goes: its groups and their rings and strips. Nothing of them is
+ * posted. */
+typedef enum { WL_PAD_GROUP, WL_PAD_RING, WL_PAD_STRIP } WlPadPartKind;
+typedef struct {
+	struct zwp_tablet_pad_v2 *pad;
+	struct {
+		struct wl_proxy *proxy;
+		WlPadPartKind kind;
+	} parts[WL_PAD_PARTS];
+	int part_n;
+} WlPad;
 
 typedef struct {
 	struct wl_output *handle;
@@ -142,16 +194,41 @@ struct BackendHostState {
 	uint32_t pointer_serial;
 	/* The shape last set under this enter; 0 is none. */
 	uint32_t current_shape;
-	/* The touchscreen, read as the pointer until touch has events of its
-	 * own (DESIGN *Wayland*, *A touch is the pointer*): `touch_window` is
-	 * the window the first contact went down on, NULL while none is down
-	 * or once it has been handed to the compositor, and `touch_id` that
+	/* The touchscreen (DESIGN *Wayland*, *A touch is the pointer*): the
+	 * contacts down, each with its window and where it last was in window
+	 * points, for the up, which says no place; `touch_window` the window
+	 * the first contact went down on as the pointer, NULL while none is or
+	 * once it has been handed to the compositor, and `touch_id` that
 	 * contact's id. `touch_pressing` is set across the contact's press
 	 * alone, which capture_pointer() then refuses. Pump thread. */
 	struct wl_touch *touch;
+	struct {
+		int32_t id;
+		App *win;
+		double x, y;
+	} touches[WL_TOUCH_MAX];
+	int touch_n;
 	App *touch_window;
 	int32_t touch_id;
 	bool touch_pressing;
+	/* The pen (DESIGN *Wayland*, *A pen is the pointer*): tablet-v2's
+	 * manager, bound once as the cursor-shape manager is and its registry
+	 * name kept for the same reason, and the seat's tablet seat made from
+	 * it (seat_extras()). A slot whose proxy is NULL is free; slots are
+	 * never moved, so `pen` -- the tool that is the pointer, NULL while
+	 * none is in proximity of a window of ours -- stays valid. Other tools
+	 * in proximity at once post nothing. `pen_pressing` is set across that
+	 * tool's presses, which capture_pointer() then refuses. Pump thread. */
+	struct zwp_tablet_manager_v2 *tablet_manager;
+	uint32_t tablet_manager_global;
+	struct zwp_tablet_seat_v2 *tablet_seat;
+	WlTool tools[WL_TABLET_TOOLS];
+	struct zwp_tablet_v2 *tablets[WL_TABLETS];
+	int tablet_n;
+	WlPad pads[WL_TABLET_PADS];
+	int pad_n;
+	WlTool *pen;
+	bool pen_pressing;
 	struct wp_cursor_shape_manager_v1 *cursor_shape_manager;
 	struct wp_cursor_shape_device_v1 *cursor_device;
 	/* fnl_set_cursor_image()'s picture: a surface of the client's that

@@ -14,9 +14,11 @@
  * the frame's whole latch, and an input burst blocking on it would put
  * pointer latency behind the render thread's turn.
  *
- * Motion and relative motion coalesce and nothing else does: the newest
+ * Positions and relative motion coalesce and nothing else does: the newest
  * position *is* the position and summed deltas *are* the movement, while
- * merging a press with anything would lose an edge.
+ * merging a press with anything would lose an edge. A position is the
+ * pointer's motion, a pen's reading or a touch contact's move, each its own
+ * stream (queue_merge_slot()).
  *
  * On overflow the newest is dropped, not the oldest -- that would leave a
  * release for a press nobody saw -- and the count comes back as one
@@ -83,6 +85,49 @@ static void queue_drop(App *a, const FnlEvent *ev) FNL_REQUIRES(a->ev_lock)
 	a->ev_image_owed |= ev->type == FNL_EVENT_IMAGE_LOST;
 }
 
+/* Whether an event is a position and nothing else -- what a newer reading of
+ * the same stream replaces, and what the search below may step past: the
+ * pointer's motion, a pen's reading and a contact's move. */
+static bool is_position(const FnlEvent *ev)
+{
+	return ev->type == FNL_EVENT_MOTION || ev->type == FNL_EVENT_PEN ||
+		   ev->type == FNL_EVENT_TOUCH_MOVE;
+}
+
+/* How far back the search goes: ten fingers, a pen and the pointer each
+ * with a reading queued is a dozen, and past that a stream that has not
+ * moved since is not worth the walk. */
+#define COALESCE_BACK 16
+
+/* The slot a position merges into: the newest event of its own stream --
+ * the pointer's, the pen's, the contact's -- found by stepping back past
+ * other streams' positions alone, so a press, a lift or a change of the
+ * pen's flags is never crossed and stops the search; -1 where there is none
+ * or the newest of the stream is not this kind. Stepping past another
+ * stream's position reorders the two, which no reader can tell: each is a
+ * position as of its own stamp. */
+static int queue_merge_slot(App *a, const FnlEvent *ev)
+	FNL_REQUIRES(a->ev_lock)
+{
+	const int n = queue_count(a) < COALESCE_BACK ? queue_count(a)
+												 : COALESCE_BACK;
+	for (int k = 1; k <= n; k++) {
+		const int i = (a->ev_head + EVENT_QUEUE_MAX - k) % EVENT_QUEUE_MAX;
+		const FnlEvent *q = &a->ev_ring[i];
+		if (!is_position(q))
+			return -1;
+		if (q->type != ev->type)
+			continue;
+		if (ev->type == FNL_EVENT_MOTION)
+			return i;
+		if (ev->type == FNL_EVENT_PEN)
+			return q->pen.flags == ev->pen.flags ? i : -1;
+		if (q->touch.id == ev->touch.id)
+			return i;
+	}
+	return -1;
+}
+
 /* `in` is the inputs in `ev`, none for a notification (app_event()). */
 static bool queue_push(App *a, const FnlEvent *ev, const EvBorn *in)
 	FNL_REQUIRES(a->ev_lock)
@@ -104,17 +149,22 @@ static bool queue_push(App *a, const FnlEvent *ev, const EvBorn *in)
 		return false;
 	}
 
+	if (is_position(ev)) {
+		const int i = queue_merge_slot(a, ev);
+		if (i >= 0) {
+			FnlEvent *into = &a->ev_ring[i];
+			EvBorn *b      = &a->ev_born[i];
+			*into          = *ev;
+			born_add(b, in);
+			into->input_age = input_age(into->time, b);
+			return true;
+		}
+	}
+
 	FnlEvent *back = queue_back(a);
 	if (back && back->type == ev->type) {
 		EvBorn *b = &a->ev_born[(a->ev_head + EVENT_QUEUE_MAX - 1) %
 								EVENT_QUEUE_MAX];
-		if (ev->type == FNL_EVENT_MOTION) {
-			back->motion = ev->motion;
-			back->time   = ev->time;
-			born_add(b, in);
-			back->input_age = input_age(back->time, b);
-			return true;
-		}
 		if (ev->type == FNL_EVENT_RELATIVE) {
 			back->relative.dx += ev->relative.dx;
 			back->relative.dy += ev->relative.dy;
@@ -184,6 +234,11 @@ static bool counts_as_input(const FnlEvent *ev)
 	case FNL_EVENT_MOTION:
 	case FNL_EVENT_RELATIVE:
 	case FNL_EVENT_SCROLL:
+	case FNL_EVENT_TOUCH_DOWN:
+	case FNL_EVENT_TOUCH_MOVE:
+	case FNL_EVENT_TOUCH_UP:
+	case FNL_EVENT_PEN:
+	case FNL_EVENT_PAD_BUTTON:
 		return true;
 	default:
 		return false;
@@ -264,6 +319,34 @@ void app_event_post(App *a, FnlEvent *ev)
 	ev->time = now_seconds() - a->started_at;
 	fnl_mutex_lock(&a->ev_lock);
 	queue_push(a, ev, &none);
+	fnl_mutex_unlock(&a->ev_lock);
+	events_wake(a);
+}
+
+/* An input read by a thread of its own rather than the pump -- the pads'
+ * (src/pad/) -- which must not wait for a window server that is quiet. The
+ * stamp is the caller's, `age` seconds before now (negative for none), and
+ * none of the pump's stamping state is touched: that is the main thread's.
+ * The caller keeps `a` alive across the call (pad.c's lock). */
+void app_event_any(App *a, FnlEvent *ev, double age)
+{
+	const double now = now_seconds();
+	ev->time         = now - a->started_at;
+	EvBorn in        = { 0 };
+	if (counts_as_input(ev)) {
+		double born = ev->time;
+		if (age > 0.0 && age <= INPUT_AGE_MAX)
+			born -= age;
+		if (born < 0.0)
+			born = 0.0;
+		const EvBorn one = { .sum      = born,
+							 .oldest   = born,
+							 .n        = 1,
+							 .stamped  = age >= 0.0 ? 1u : 0u };
+		in = one;
+	}
+	fnl_mutex_lock(&a->ev_lock);
+	queue_push(a, ev, &in);
 	fnl_mutex_unlock(&a->ev_lock);
 	events_wake(a);
 }

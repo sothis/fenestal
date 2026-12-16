@@ -138,19 +138,24 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### The bare machines
 
-- **Touch on Wayland** (DESIGN *Wayland*, *A touch is the pointer*),
-  written 2026-12-15 and never run: no machine here has a touchscreen.
-  `uinput-hands` makes one at its first `touch` command (multi-touch,
-  protocol B, `INPUT_PROP_DIRECT`), never run either; nothing in the
-  harness sends one yet -- `hands.c` has no touch, and the round no check.
-  On weston and on sway: a tap on each of the bar's controls, a drag of
-  the bar past the slop moving the window with its press released, a
-  double tap maximizing, a resize edge, a second finger delivering
-  nothing, a tap in the content capturing nothing, a `palm` releasing the
-  press (libinput's cancel), and each echoed as one press and one release.
-  Whether weston and sway take a touch's serial for `xdg_toplevel.move`,
-  and which output each maps the device onto, are the first things it
-  says. The same device on KMS is that backend's first-contact path.
+- **Touch, pen and pads, never run** (DESIGN *Touch and pen*, *Gamepads
+  and joysticks*), written 2026-12-16: no machine here has a touchscreen,
+  a tablet or, as far as is known, a pad. The round's touch section
+  (`section_touch()`, `CAP_TOUCH`: the bare machines, through
+  `uinput-hands`' touchscreen) is the first check, on weston, sway, the
+  bare Xorg and KMS: a touch landing in the window at all (the fit reads
+  where the server maps the device, and says which output if it lands
+  nowhere), a tap as one touch and one press, two fingers, a palm's
+  cancel, the bar the library's, its drag where the server says where the
+  window is, a double tap maximizing. Whether weston and sway take a
+  touch's serial for `xdg_toplevel.move` is the first thing the drag says.
+  Then the MCP port's `touch` and `pad` (`mcp_check.c` has no case for
+  either yet), the testbed's `--pads` with a real pad -- Q8 of the plan --
+  or a uinput gamepad beside the touchscreen in `uinput-hands` (the
+  kernel's gamepad codes and `FF_RUMBLE`, which uinput takes), and
+  FreeBSD's `/dev/input` permissions for a pad on fpbox. The Windows
+  laptops' touch and pen want `InjectSyntheticPointerInput` in the agent,
+  and XInput a real pad; the Mac's pen a tablet.
 - **The ARM packages on the Pi** through FUSE, and its Flatpak: pi4 has
   neither `fusermount3` nor flatpak, so the AppImage and the AppBundle ran
   there extracted alone; fuse3 and flatpak are packages for the Pi's image
@@ -344,8 +349,7 @@ header's *stability* block lists most of them as what 1.0 is not:
 Android and iOS, which need touch and a text entry with no keyboard, are planned
 in `docs/mobile-plan.md`: Android first, iOS after, both additive.
 
-Touch, pen, gamepads and joysticks are planned in `docs/input-devices-plan.md`,
-the API first, since the phones' touch is its touch. Wayland's first contact
-is the pointer now (DESIGN *Wayland*, *A touch is the pointer*), as X11, Win32
-and KMS read one; its own touch events wait for that API.
+Touch, pen, gamepads and joysticks are in 1.2 (DESIGN *Touch and pen*,
+*Gamepads and joysticks*; the plan was `docs/input-devices-plan.md`), and the
+phones' touch is that touch.
 

@@ -9,6 +9,21 @@ input half that `docs/mobile-plan.md` leans on: that plan's M3 (touch) and
 M8 (the MCP `touch` tool) are designed here, for the desktop and the phones
 alike.
 
+**Status, 2026-12-16: built into 1.2**, not after it, since 1.2 was untagged.
+DESIGN *Touch and pen* and *Gamepads and joysticks* are the record; what
+follows is the plan as it was, and where the result differs:
+
+- Q1 as proposed, the flag negative: `no_touch_pointer`, since an older
+  caller reads zero. Q2-Q6 as proposed. Q7: `pads_in_background` beside
+  `pads`. Q8 is still open.
+- The pads take fixed slots (`FNL_PAD_MAX`), so there is no
+  `fnl_pad_count()`, and `fnl_pad_info()`'s fields are `FnlPadState`'s.
+- The evdev scan is not shared with KMS (I9, G3): the pad reader scans,
+  hears and opens its own nodes, since KMS's scan is bound up with its grab
+  and its devd reading; a joystick is no node KMS reads.
+- Win32's and Cocoa's pads are XInput and GameController alone (G4, G5):
+  raw HID and Windows.Gaming.Input wait, and GameController's rumble too.
+
 **The verdict.** All of it is additive under the 1.x rules, and none of it
 needs a new library on any link line. Touch and pen are the window
 server's, a backend's work each, and on Wayland one of them is a defect

@@ -83,12 +83,12 @@
  * FNL_VK_VALIDATION, FNL_NO_INPUT_METHOD and every other are test and
  * tuning fixtures that may change meaning or go in any release.
  *
- * What 1.0 is not: touch, pen and gamepad input; always-on-top,
- * opacity and attention requests; a runtime move or a minimum and maximum
- * size of the window; clipboard images, rich text and drag and drop (plain
- * text is in); popups and dialogs; 32-bit targets; fonts other than the baked
- * faces; a log sink or a colour of a window's own (the sink is the
- * process's, the colour a host's);
+ * What 1.0 is not: touch, pen and gamepad input, which 1.2 adds;
+ * always-on-top, opacity and attention requests; a runtime move or a
+ * minimum and maximum size of the window; clipboard images, rich text and
+ * drag and drop (plain text is in); popups and dialogs; 32-bit targets;
+ * fonts other than the baked faces; a log sink or a colour of a window's
+ * own (the sink is the process's, the colour a host's);
  * a per-pixel motion input to FNL_AA_TAAU (the one vector is the contract);
  * and the Vulkan, Direct3D 12 and Metal capabilities beyond what each interop
  * header says. They are not promised and may be added in a 1.x. HDR
@@ -597,6 +597,22 @@ typedef struct {
 	 * within ten seconds is given up with a line through the log sink.
 	 * Copied. Since 1.2. */
 	const char *output_name;
+
+	/* A touchscreen's first contact is not also the pointer for the caller:
+	 * no FNL_EVENT_BUTTON, _MOTION, _ENTER or _LEAVE is made from it, and
+	 * the program reads FNL_EVENT_TOUCH_* alone. The library's titlebar
+	 * follows the finger either way. Off, the default, a program written for
+	 * a mouse works under a finger as it stands. A pen is the pointer
+	 * whatever this says. Since 1.2. */
+	bool no_touch_pointer;
+
+	/* Read gamepads and joysticks (*gamepads and joysticks*), for every
+	 * window of the program; and with pads_in_background, deliver their
+	 * events while no window of it has the focus, which a game played
+	 * beside another program's window wants and a game in the background
+	 * should not. Since 1.2. */
+	bool pads;
+	bool pads_in_background;
 } FnlInitDesc;
 
 /* Every descriptor's first field is its own sizeof, which is the ABI story
@@ -675,6 +691,11 @@ typedef struct {
 	bool confirm_close;
 	bool no_diagnostic_keys;
 	const char *output_name;
+
+	/* As FnlInitDesc::no_touch_pointer, for this window. Pads are the
+	 * program's, and the first window's descriptor says whether there are
+	 * any. Since 1.2. */
+	bool no_touch_pointer;
 } FnlWindowDesc;
 
 /* ---- the frame -----------------------------------------------------------
@@ -1031,6 +1052,39 @@ typedef enum {
 	 * entries now. Not posted when the window merely moves to another
 	 * output of the same list (FNL_EVENT_OUTPUT). Since 0.9. */
 	FNL_EVENT_OUTPUT_LIST = 24, /* ev.output_list */
+
+	/* Input: a finger on a touchscreen, one event a contact a change, in
+	 * window points as the pointer's are. A contact's DOWN is followed by
+	 * its MOVEs and then by exactly one UP or CANCEL, and its id is its own
+	 * until then (a lifted finger's id may come again). CANCEL is a contact
+	 * the window no longer has -- the window server took it for a gesture
+	 * or a move, the focus went, the device went -- and is never a lift:
+	 * act on UP alone. MOVE coalesces per contact, as motion does. The first
+	 * contact is also the pointer, a left press where it lands, unless
+	 * FnlInitDesc::no_touch_pointer says not; the library's own titlebar
+	 * follows it either way. Since 1.2. */
+	FNL_EVENT_TOUCH_DOWN   = 25, /* ev.touch */
+	FNL_EVENT_TOUCH_MOVE   = 26, /* ev.touch */
+	FNL_EVENT_TOUCH_UP     = 27, /* ev.touch */
+	FNL_EVENT_TOUCH_CANCEL = 28, /* ev.touch */
+
+	/* Input: a pen's readings -- pressure, tilt, its tip and buttons --
+	 * beside the pointer events the same pen makes: a pen is a pointer
+	 * too, its tip a left press, its first barrel button a right press and
+	 * its second a middle one, so a program that reads the mouse works with
+	 * it as it stands. Coalesces as motion does. Since 1.2. */
+	FNL_EVENT_PEN = 29, /* ev.pen */
+
+	/* Input: a gamepad or joystick joined or left the program, in the slot
+	 * `ev.pad.pad` names, which it keeps while it is connected (*gamepads
+	 * and joysticks*, below). Only with FnlInitDesc::pads. Since 1.2. */
+	FNL_EVENT_PAD_ADDED   = 30, /* ev.pad */
+	FNL_EVENT_PAD_REMOVED = 31, /* ev.pad */
+	/* Input: a pad's button went down or came up -- an FnlPadButton where
+	 * the pad is mapped, or the joystick's own button where FNL_PAD_RAW is
+	 * set. Every edge, never coalesced; the axes are read, not queued
+	 * (fnl_pad_state()). Since 1.2. */
+	FNL_EVENT_PAD_BUTTON = 32, /* ev.pad */
 } FnlEventType;
 
 /* Each event's own fields, one struct a kind, named so that FnlEvent's union
@@ -1198,6 +1252,52 @@ typedef struct {
 	FnlRenderer renderer;
 } FnlGpuEvent;
 
+/* A contact on a touchscreen: its id, where it is in window points, and how
+ * hard it presses, 0 to 1 -- 1 where the device does not say. On UP the
+ * place is where it lifted; on CANCEL, where it was last. */
+typedef struct {
+	int id;
+	double x, y;
+	float pressure;
+} FnlTouchEvent;
+
+/* FnlPenEvent::flags. */
+typedef enum {
+	FNL_PEN_IN_RANGE = 1u << 0, /* near enough to the surface to be read */
+	FNL_PEN_TIP      = 1u << 1, /* touching it */
+	FNL_PEN_BARREL_1 = 1u << 2, /* the first button on the barrel held */
+	FNL_PEN_BARREL_2 = 1u << 3, /* the second */
+	FNL_PEN_ERASER   = 1u << 4, /* the other end, where the pen has one */
+} FnlPenFlags;
+
+/* A pen: where it is in window points, the tip's pressure 0 to 1 (0 off
+ * the surface), its tilt from upright in degrees, -90 to 90 each way (0 where
+ * the device does not say), and FnlPenFlags. A pen leaving range is one
+ * event without FNL_PEN_IN_RANGE. */
+typedef struct {
+	double x, y;
+	float pressure;
+	float tilt_x, tilt_y;
+	uint32_t flags;
+} FnlPenEvent;
+
+/* FnlPadEvent::flags. */
+typedef enum {
+	/* `control` is the joystick's own button, numbered as the device has
+	 * them, not an FnlPadButton: a button the mapping does not name, or
+	 * any button of a pad that is not mapped. */
+	FNL_PAD_RAW = 1u << 0,
+} FnlPadFlags;
+
+/* A gamepad or joystick: the slot it is in (0 to FNL_PAD_MAX - 1), and for
+ * FNL_EVENT_PAD_BUTTON the button and 1 or 0 for down or up. */
+typedef struct {
+	int pad;
+	int control;
+	float value;
+	uint32_t flags;
+} FnlPadEvent;
+
 /* Pointer positions are in *logical points*, with the origin at the window's
  * top-left -- the same space the overlay draws in, so a hit test compares
  * against the rectangle it drew without converting anything.
@@ -1242,6 +1342,9 @@ typedef struct {
 		FnlClaimFocusEvent claim_focus;
 		FnlColorEvent color;
 		FnlOutputListEvent output_list;
+		FnlTouchEvent touch;
+		FnlPenEvent pen;
+		FnlPadEvent pad;
 	};
 } FnlEvent;
 
@@ -1533,13 +1636,133 @@ FNL_API bool fnl_is_closing(const FnlApp *app); /* [any] */
  * arrives before the FNL_EVENT_ANTIALIAS it caused, and may arrive a frame
  * before it.
  *
- * Motion is coalesced. Consecutive FNL_EVENT_MOTION collapse to the newest
- * position and consecutive FNL_EVENT_RELATIVE sum their deltas, so a 1000 Hz
- * mouse cannot flood a 60 Hz drain. Every other type is kept whole.
+ * Motion is coalesced. FNL_EVENT_MOTION collapses to the newest position and
+ * consecutive FNL_EVENT_RELATIVE sum their deltas, so a 1000 Hz mouse cannot
+ * flood a 60 Hz drain. A pen's FNL_EVENT_PEN collapses into the last one
+ * with the same flags, and a contact's FNL_EVENT_TOUCH_MOVE into its own
+ * last, each searched back past positions alone -- motion, pen readings and
+ * other contacts' moves -- so a press, a lift or a change of flags is never
+ * crossed. Every other type is kept whole.
  *
  * [any] thread, but drain from one: two threads draining it each get some of
  * the events. */
 FNL_API bool fnl_poll_event(FnlApp *app, FnlEvent *out); /* [any] */
+
+/* ---- gamepads and joysticks ------------------------------------------------
+ *
+ * Off unless FnlInitDesc::pads asks: a program that has no use for a pad
+ * opens no device. With it on, every gamepad and joystick the system lets the
+ * program read takes a slot, 0 to FNL_PAD_MAX - 1, which it keeps until it
+ * goes; FNL_EVENT_PAD_ADDED and _REMOVED say when. Pads are the program's,
+ * not a window's: their events go to the queue of the window that has the
+ * focus, and to none while no window of the program has it unless
+ * FnlInitDesc::pads_in_background says so (then to the first window's). The
+ * snapshot below answers from any window, focused or not.
+ *
+ * A *gamepad* is a pad the library maps onto one layout, FnlPadButton and
+ * FnlPadAxis: the kernel's own layout on Linux and FreeBSD (the drivers for
+ * Xbox, PlayStation and Switch pads report it), XInput on Windows,
+ * GameController on macOS. Anything else -- a flight stick, a wheel, a pad
+ * whose driver does not map it -- is a *joystick*: its buttons and axes as the
+ * device numbers them, in FnlPadState's raw fields and FNL_PAD_RAW events.
+ * There is no mapping database.
+ *
+ * Buttons are events, every edge; axes are read, once a frame, with
+ * fnl_pad_state(). A dead zone is the caller's: the values are the device's,
+ * scaled, and a stick at rest reads a little off zero.
+ *
+ * Where each system has it: evdev on Linux and FreeBSD (the program's user
+ * must be able to open /dev/input/event*: logind gives a desktop session's
+ * user its joysticks, and under KMS the account is in group `input`), XInput
+ * on Windows (four pads, all mapped: a joystick that is not XInput's is not
+ * seen there), GameController on macOS 11 and later (mapped pads alone). */
+
+/* The slots. */
+#define FNL_PAD_MAX 8
+
+/* The mapped layout's buttons. Pinned: appended to, never renumbered, for
+ * FnlKey's reason. Named by where they are, not what they are printed with:
+ * SOUTH is an Xbox pad's A, a PlayStation pad's cross and a Switch pad's B. */
+typedef enum {
+	FNL_PAD_SOUTH          = 0,
+	FNL_PAD_EAST           = 1,
+	FNL_PAD_WEST           = 2,
+	FNL_PAD_NORTH          = 3,
+	FNL_PAD_LEFT_SHOULDER  = 4,
+	FNL_PAD_RIGHT_SHOULDER = 5,
+	FNL_PAD_BACK           = 6, /* Select, Share, View, Minus */
+	FNL_PAD_START          = 7, /* Options, Menu, Plus */
+	FNL_PAD_GUIDE          = 8, /* the vendor's own: Xbox, PS, Home */
+	FNL_PAD_LEFT_STICK     = 9, /* the stick pressed in */
+	FNL_PAD_RIGHT_STICK    = 10,
+	FNL_PAD_DPAD_UP        = 11,
+	FNL_PAD_DPAD_DOWN      = 12,
+	FNL_PAD_DPAD_LEFT      = 13,
+	FNL_PAD_DPAD_RIGHT     = 14,
+	/* The triggers pressed past half way, as buttons, beside their axes. */
+	FNL_PAD_LEFT_TRIGGER   = 15,
+	FNL_PAD_RIGHT_TRIGGER  = 16,
+} FnlPadButton;
+
+/* The mapped layout's axes: the sticks -1 to 1, right and down positive;
+ * the triggers 0 to 1. Pinned as FnlPadButton is. */
+typedef enum {
+	FNL_PAD_LEFT_X             = 0,
+	FNL_PAD_LEFT_Y             = 1,
+	FNL_PAD_RIGHT_X            = 2,
+	FNL_PAD_RIGHT_Y            = 3,
+	FNL_PAD_LEFT_TRIGGER_AXIS  = 4,
+	FNL_PAD_RIGHT_TRIGGER_AXIS = 5,
+} FnlPadAxis;
+
+/* How many a pad's state holds of each. */
+#define FNL_PAD_AXES     16
+#define FNL_PAD_RAW_AXES 16
+
+/* One pad as it stands: fnl_pad_state() fills it. Set `size` to
+ * sizeof(FnlPadState) first; the struct grows at its end, as a descriptor
+ * does. */
+typedef struct {
+	size_t size;
+	bool connected;
+	/* Its buttons and axes are FnlPadButton's and FnlPadAxis's. */
+	bool mapped;
+	/* The USB or Bluetooth ids, 0 where the system does not say. */
+	uint16_t vendor, product;
+	/* FnlPadButton bits held, `1u << FNL_PAD_SOUTH` and on; and each
+	 * FnlPadAxis, 0 for a pad that is not mapped. */
+	uint32_t buttons;
+	float axes[FNL_PAD_AXES];
+	/* The device's own: its buttons held, by its numbering (bit n its
+	 * button n, the first 64), and its axes -1 to 1 (a hat is two of
+	 * them, -1, 0 or 1). */
+	uint64_t raw_buttons;
+	float raw_axes[FNL_PAD_RAW_AXES];
+	int raw_button_count, raw_axis_count;
+	/* When the device last reported, in fnl_time()'s seconds. */
+	double time;
+} FnlPadState;
+
+/* The pad in slot `pad`, into *out, whose `size` the caller has set: as
+ * much of the struct as that covers, and `size` set to what was written, as
+ * fnl_frame_stats() fills its own. False with every field after `size`
+ * cleared where no pad is in the slot or pads are off. Cheap: once a frame
+ * for each slot is what it is for. Since 1.2. */
+FNL_API bool fnl_pad_state(const FnlApp *app, int pad,
+						   FnlPadState *out); /* [any] */
+
+/* The pad's name, as the device gives it ("Xbox Wireless Controller"),
+ * copied into buf and cut on a character boundary; the full length is
+ * returned, 0 for an empty slot. Since 1.2. */
+FNL_API size_t fnl_pad_name(const FnlApp *app, int pad, char *buf,
+							size_t cap); /* [any] */
+
+/* Shake the pad: its two motors, the heavy low one and the light high one,
+ * 0 to 1, for `ms` milliseconds (0 stops them). A call replaces the last.
+ * False where the pad has no motors, the system will not let the program
+ * drive them, or the slot is empty. Since 1.2. */
+FNL_API bool fnl_pad_rumble(FnlApp *app, int pad, float low, float high,
+							uint32_t ms); /* [any] */
 
 /* The device's name. A per-thread snapshot, on the same terms as
  * fnl_output_name() below: valid until the next call on that thread. It is

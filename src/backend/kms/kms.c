@@ -2576,8 +2576,13 @@ static void on_button(App *a, KmsInput *d, unsigned code, int value,
 	case BTN_LEFT: b = FNL_BUTTON_LEFT; break;
 	case BTN_RIGHT: b = FNL_BUTTON_RIGHT; break;
 	case BTN_MIDDLE: b = FNL_BUTTON_MIDDLE; break;
+	/* A pen's barrel buttons, as a pen's are on every backend: the first
+	 * is the right button, the second the middle one. */
+	case BTN_STYLUS: b = FNL_BUTTON_RIGHT; break;
+	case BTN_STYLUS2: b = FNL_BUTTON_MIDDLE; break;
 	case BTN_TOUCH:
-		/* A pad's finger, or a touchscreen's, which is a left press. */
+		/* A pad's finger, or a tablet's tip, which is a left press; a
+		 * touchscreen's is a contact's (touch_event()). */
 		if (d->kind & KMS_PAD) {
 			d->touching  = value != 0;
 			d->have_last = false;
@@ -2652,7 +2657,11 @@ static bool test_bit(const unsigned long *bits, unsigned i)
 }
 
 /* What a device is, from what it says it can report. A keyboard has the
- * letters, so a lid switch or a power button is not one. The bit sets are
+ * letters, so a lid switch or a power button is not one. A pen is asked
+ * about first: a tablet's pen node can name BTN_TOOL_FINGER too, and is no
+ * touchpad. A touchscreen is told from a tablet by INPUT_PROP_DIRECT, as
+ * udev's input_id tells them; one with BTN_LEFT and no BTN_TOUCH, a
+ * virtual machine's absolute mouse, stays a tablet. The bit sets are
  * EVIOCGBIT's, from the device or from sysfs (input_sysfs_kind()). */
 static unsigned kind_of(const unsigned long *ev, const unsigned long *key,
 						const unsigned long *rel, const unsigned long *axes,
@@ -2667,9 +2676,13 @@ static unsigned kind_of(const unsigned long *ev, const unsigned long *key,
 		kind |= KMS_MOUSE;
 	if (test_bit(ev, EV_ABS) && test_bit(axes, ABS_X) &&
 		test_bit(axes, ABS_Y)) {
-		if (test_bit(key, BTN_TOOL_FINGER) &&
-			!test_bit(prop, INPUT_PROP_DIRECT))
+		const bool direct = test_bit(prop, INPUT_PROP_DIRECT);
+		if (test_bit(key, BTN_TOOL_PEN))
+			kind |= KMS_TABLET | KMS_PEN;
+		else if (test_bit(key, BTN_TOOL_FINGER) && !direct)
 			kind |= KMS_PAD;
+		else if (test_bit(key, BTN_TOUCH) && direct)
+			kind |= KMS_TOUCH;
 		else if (test_bit(key, BTN_LEFT) || test_bit(key, BTN_TOUCH))
 			kind |= KMS_TABLET;
 	}
@@ -2695,15 +2708,595 @@ static unsigned device_kind(int fd)
 	/* A tablet is placed by its range, which sysfs does not say: one with
 	 * none -- a device that names the axes and reports no extent, as some
 	 * virtual ones do -- would put the pointer in one corner at every
-	 * report, so it is no tablet. */
-	if (kind & KMS_TABLET) {
+	 * report, so it is no tablet, nor a touchscreen. */
+	if (kind & (KMS_TABLET | KMS_TOUCH)) {
 		struct input_absinfo x, y;
 		if (ioctl(fd, EVIOCGABS(ABS_X), &x) < 0 ||
 			ioctl(fd, EVIOCGABS(ABS_Y), &y) < 0 || x.maximum <= x.minimum ||
 			y.maximum <= y.minimum)
-			kind &= ~(unsigned)KMS_TABLET;
+			kind &= ~(unsigned)(KMS_TABLET | KMS_PEN | KMS_TOUCH);
 	}
 	return kind;
+}
+
+/* ---- touch and pen --------------------------------------------------------
+ *
+ * Every contact on a touchscreen is the caller's FNL_EVENT_TOUCH_*
+ * (app_touch()), in the window it lands in, the screen mapped onto the
+ * desktop as a tablet is (pointer_to()); and the first is also the pointer,
+ * a left press where it lands and the pointer's motion while it moves, as
+ * the X server and Windows make one for their clients. Protocol B's slots
+ * are read, and the single-touch pair the kernel emulates beside them is
+ * not: that follows the oldest finger, which is the next one down when the
+ * first lifts, where the pointer ends with the first. A screen without
+ * slots is one contact, slot 0, down while BTN_TOUCH is. A report's changes
+ * are held to its SYN_REPORT (touch_sync()), so that a contact lands where
+ * the report puts it, as touch_flush() holds a tablet's press.
+ *
+ * A pen is a tablet's pointer as it was, its tip a left press and its barrel
+ * buttons the right and the middle (on_button()), with app_pen() beside them
+ * at the report's end (pen_post()). */
+
+static bool key_bit(const uint8_t *bits, size_t size, unsigned code)
+{
+	return code < 8u * size && ((bits[code / 8] >> (code % 8)) & 1u) != 0;
+}
+
+/* An axis the device names, with its range and value; none where it names
+ * no extent. */
+static void axis_read(int fd, const unsigned long *axes, unsigned code,
+					  KmsAxis *ax)
+{
+	struct input_absinfo i;
+	memset(ax, 0, sizeof *ax);
+	if (!test_bit(axes, code) || ioctl(fd, EVIOCGABS(code), &i) < 0 ||
+		i.maximum <= i.minimum)
+		return;
+	ax->has   = true;
+	ax->min   = i.minimum;
+	ax->max   = i.maximum;
+	ax->res   = i.resolution;
+	ax->value = i.value;
+}
+
+/* `v` from 0 to 1 over the axis's range; `none` where there is no axis. */
+static float axis_unit(const KmsAxis *ax, int v, float none)
+{
+	if (!ax->has)
+		return none;
+	return (float)clampd(((double)v - ax->min) / ((double)ax->max - ax->min),
+						 0.0, 1.0);
+}
+
+/* A pen's tilt from upright, in degrees. The kernel gives ABS_TILT_X and
+ * _Y a resolution in units per radian, as it gives the rotational axes
+ * theirs (linux/input.h): hid-input converts a descriptor's degrees so.
+ * That is read only where the range runs either side of 0, which is then
+ * upright; any other range is taken to span -90 to 90, all the event can
+ * say, for want of anything that says what its ends are. */
+static float pen_tilt(const KmsAxis *ax)
+{
+	if (!ax->has)
+		return 0.0f;
+	double deg;
+	if (ax->res > 0 && ax->min < 0 && ax->max > 0)
+		deg = (double)ax->value / ax->res * (180.0 / 3.14159265358979323846);
+	else
+		deg = (((double)ax->value - ax->min) / ((double)ax->max - ax->min) *
+				   2.0 -
+			   1.0) *
+			  90.0;
+	return (float)clampd(deg, -90.0, 90.0);
+}
+
+static float touch_pressure(const KmsInput *d, const KmsTouch *t)
+{
+	return axis_unit(&d->pres, t->pressure, 1.0f);
+}
+
+/* Where a contact is on the desktop, in pixels, scaled as pointer_to()
+ * scales a tablet's report. */
+static void touch_at(const KmsInput *d, const KmsTouch *t, double tw,
+					 double th, double *gx, double *gy)
+{
+	const double sx = d->x_max > d->x_min ? (double)d->x_max - d->x_min : 1;
+	const double sy = d->y_max > d->y_min ? (double)d->y_max - d->y_min : 1;
+	*gx = clampd(((double)t->x - d->x_min) * (tw - 1.0) / sx, 0.0, tw - 1.0);
+	*gy = clampd(((double)t->y - d->y_min) * (th - 1.0) / sy, 0.0, th - 1.0);
+}
+
+/* The pointer calls a contact makes are a touch's (app_pointer_from_touch()),
+ * on its window and on the one that had the pointer before it: the leave
+ * that window is sent as the finger takes the pointer away is the touch's
+ * too. */
+static void touch_mark(App *w, App *f, bool on)
+{
+	app_pointer_from_touch(w, on);
+	if (f != w)
+		app_pointer_from_touch(f, on);
+}
+
+static bool touch_any_live(const struct BackendHostState *hs)
+{
+	for (int i = 0; i < hs->input_count; i++) {
+		const KmsInput *d = &hs->inputs[i];
+		if (d->kind & KMS_TOUCH)
+			for (int s = 0; s < d->slots; s++)
+				if (d->touch[s].state == KMS_TOUCH_LIVE)
+					return true;
+	}
+	return false;
+}
+
+/* A live contact's end, said to its window: UP where it `lifted` in a window
+ * still on the desktop, CANCEL otherwise; and the pointer's press released
+ * where it was the pointer, at every end, so that a caller that saw the press
+ * never holds a button nothing releases. The caller sets the state that
+ * follows. `us` is the report's stamp, 0 where the end has none. */
+static void touch_end(KmsInput *d, int s, bool lifted, uint32_t ms,
+					  uint64_t us)
+{
+	KmsTouch *t = &d->touch[s];
+	App *w      = t->win;
+	t->win      = NULL;
+	if (!w)
+		return;
+	double ox;
+	const FnlEventType type = lifted && desktop_origin(w, w, &ox)
+								  ? FNL_EVENT_TOUCH_UP
+								  : FNL_EVENT_TOUCH_CANCEL;
+	if (us)
+		loop_input_us(w, us);
+	else
+		app_input_age(w, -1.0);
+	app_touch(w, type, d->touch_base + s, t->x_pt, t->y_pt,
+			  touch_pressure(d, t));
+	if (!t->pointer)
+		return;
+	t->pointer = false;
+	App *f     = kms_focus(w);
+	touch_mark(w, f, true);
+	button_post(w, d, FNL_BUTTON_LEFT, false, ms);
+	touch_mark(w, f, false);
+}
+
+/* A new contact in slot `s`. A palm is none of the caller's from its start,
+ * and nor is one where no window is on the desktop. */
+static void touch_begin(App *a, KmsInput *d, int s, double tw, double th,
+						uint32_t ms, uint64_t us)
+{
+	struct BackendHostState *hs = app_backend_host(a);
+	KmsTouch *t                 = &d->touch[s];
+	t->said_id                  = t->id;
+	t->state                    = KMS_TOUCH_DEAD;
+	if (d->mt_tool && t->tool == MT_TOOL_PALM)
+		return;
+	double gx, gy, lx, ly;
+	touch_at(d, t, tw, th, &gx, &gy);
+	App *w = desktop_win(a, gx, gy, &lx, &ly);
+	if (!w)
+		return;
+	const struct BackendState *q = w->backend_state;
+	const int s120               = want_s120(w);
+	t->x_pt = px_to_ptf(clampd(lx, 0.0, q->mode_w - 1.0), s120);
+	t->y_pt = px_to_ptf(clampd(ly, 0.0, q->mode_h - 1.0), s120);
+	/* The first contact down anywhere is the pointer, unless the pointer
+	 * is captured -- a captured pointer takes no press, as deco_press()
+	 * says, and the way out of a capture is the keyboard's -- or another
+	 * device's button holds it on a window (pointer_route_sized()), where
+	 * the finger's press would land in that window and not its own. */
+	const bool pointer = !touch_any_live(hs) && !w->pointer_captured &&
+						 !q->captured &&
+						 !(hs->focus && hs->focus->buttons_down);
+	t->state = KMS_TOUCH_LIVE;
+	t->win   = w;
+	/* Before the pointer's press: whether the contact is the bar's is
+	 * asked of the bar as it was before the press changed it, and only of
+	 * the contact that is the pointer, which the mark says. */
+	loop_input_us(w, us);
+	const bool was = w->touch_driving;
+	app_pointer_from_touch(w, pointer);
+	app_touch(w, FNL_EVENT_TOUCH_DOWN, d->touch_base + s, t->x_pt, t->y_pt,
+			  touch_pressure(d, t));
+	app_pointer_from_touch(w, was);
+	if (!pointer)
+		return;
+	t->pointer = true;
+	App *f     = kms_focus(a);
+	touch_mark(w, f, true);
+	hs->gx = gx;
+	hs->gy = gy;
+	pointer_route_sized(a, tw, th);
+	button_post(w, d, FNL_BUTTON_LEFT, true, ms);
+	touch_mark(w, f, false);
+}
+
+/* A live contact moved, in the window it landed in -- the pointer's press
+ * holds the pointer there too (pointer_route_sized()) -- or cancelled
+ * where that window has left the desktop: closing, or its output gone. */
+static void touch_move(App *a, KmsInput *d, int s, double tw, double th,
+					   uint32_t ms, uint64_t us)
+{
+	KmsTouch *t = &d->touch[s];
+	App *w      = t->win;
+	double ox, gx, gy;
+	if (!w || !desktop_origin(a, w, &ox)) {
+		touch_end(d, s, false, ms, us);
+		t->state = KMS_TOUCH_DEAD;
+		return;
+	}
+	touch_at(d, t, tw, th, &gx, &gy);
+	const struct BackendState *q = w->backend_state;
+	const int s120               = want_s120(w);
+	t->x_pt = px_to_ptf(clampd(gx - ox, 0.0, q->mode_w - 1.0), s120);
+	t->y_pt = px_to_ptf(clampd(gy, 0.0, q->mode_h - 1.0), s120);
+	loop_input_us(w, us);
+	app_touch(w, FNL_EVENT_TOUCH_MOVE, d->touch_base + s, t->x_pt, t->y_pt,
+			  touch_pressure(d, t));
+	/* A capture the caller took since the press: the pointer is the
+	 * caller's view then, which a finger turns by nothing. */
+	if (!t->pointer || q->captured)
+		return;
+	struct BackendHostState *hs = app_backend_host(a);
+	App *f                      = kms_focus(a);
+	touch_mark(w, f, true);
+	hs->gx = gx;
+	hs->gy = gy;
+	pointer_route_sized(a, tw, th);
+	touch_mark(w, f, false);
+}
+
+/* A report's end on a touchscreen: the contacts that ended first -- lifted,
+ * a new tracking id in the slot, or made a palm (MT_TOOL_PALM, which is
+ * cancelled as libinput cancels it) -- so that a finger that lands as
+ * another lifts in the same report is the first contact down; then the
+ * moves and the new contacts, in slot order. */
+static void touch_sync(App *a, KmsInput *d, uint32_t ms, uint64_t us)
+{
+	double tw, th;
+	desktop_size(a, &tw, &th);
+	for (int s = 0; s < d->slots; s++) {
+		KmsTouch *t = &d->touch[s];
+		if (t->state != KMS_TOUCH_NONE && t->id != t->said_id) {
+			if (t->state == KMS_TOUCH_LIVE)
+				touch_end(d, s, true, ms, us);
+			t->state = KMS_TOUCH_NONE;
+		} else if (t->state == KMS_TOUCH_LIVE && d->mt_tool &&
+				   t->tool == MT_TOOL_PALM) {
+			touch_end(d, s, false, ms, us);
+			t->state = KMS_TOUCH_DEAD;
+		}
+	}
+	for (int s = 0; s < d->slots; s++) {
+		KmsTouch *t = &d->touch[s];
+		if (t->state == KMS_TOUCH_NONE && t->id >= 0)
+			touch_begin(a, d, s, tw, th, ms, us);
+		else if (t->state == KMS_TOUCH_LIVE && t->moved)
+			touch_move(a, d, s, tw, th, ms, us);
+		t->moved = false;
+	}
+}
+
+/* Every live contact of `d`, or of it in window `only`, cancelled: the
+ * device gone, or the window. A contact still down stays dead until its
+ * tracking id ends. */
+static void touches_cancel(KmsInput *d, const App *only)
+{
+	const uint32_t ms = (uint32_t)(now_seconds() * 1000.0);
+	for (int s = 0; s < d->slots; s++) {
+		KmsTouch *t = &d->touch[s];
+		if (t->state != KMS_TOUCH_LIVE || (only && t->win != only))
+			continue;
+		touch_end(d, s, false, ms, 0);
+		t->state = KMS_TOUCH_DEAD;
+	}
+}
+
+/* The slots as the kernel has them (EVIOCGMTSLOTS, which Linux's evdev and
+ * FreeBSD's both answer), and the slot its reports now address; nothing is
+ * kept unless every read succeeds. */
+static bool touch_slots_read(KmsInput *d)
+{
+	static const unsigned CODES[] = { ABS_MT_TRACKING_ID, ABS_MT_POSITION_X,
+									  ABS_MT_POSITION_Y, ABS_MT_PRESSURE,
+									  ABS_MT_TOOL_TYPE };
+	enum { NCODES = sizeof CODES / sizeof CODES[0] };
+	int32_t got[NCODES][1 + KMS_TOUCH_SLOTS];
+	memset(got, 0, sizeof got);
+	for (int c = 0; c < NCODES; c++) {
+		if ((CODES[c] == ABS_MT_PRESSURE && !d->pres.has) ||
+			(CODES[c] == ABS_MT_TOOL_TYPE && !d->mt_tool))
+			continue;
+		got[c][0] = (int32_t)CODES[c];
+		if (ioctl(d->fd, EVIOCGMTSLOTS(sizeof got[c]), got[c]) < 0)
+			return false;
+	}
+	struct input_absinfo sl;
+	if (ioctl(d->fd, EVIOCGABS(ABS_MT_SLOT), &sl) < 0)
+		return false;
+	d->slot = sl.value;
+	for (int s = 0; s < d->slots; s++) {
+		KmsTouch *t = &d->touch[s];
+		t->id       = got[0][1 + s] < 0 ? -1 : got[0][1 + s];
+		t->x        = got[1][1 + s];
+		t->y        = got[2][1 + s];
+		t->pressure = got[3][1 + s];
+		t->tool     = got[4][1 + s];
+	}
+	return true;
+}
+
+/* A touchscreen just opened: whether it has protocol B's slots, and its
+ * ranges -- the slots' in place of the single-touch pair's -- and the
+ * contacts already down, which are no one's: the caller never saw them
+ * land. `axes` is the device's EV_ABS set. */
+static void touch_open(struct BackendHostState *hs, KmsInput *d,
+					   const unsigned long *axes)
+{
+	/* The first id no other screen's contacts start at. */
+	for (int base = 0;; base += KMS_TOUCH_SLOTS) {
+		bool used = false;
+		for (int i = 0; i < hs->input_count && !used; i++)
+			used = (hs->inputs[i].kind & KMS_TOUCH) &&
+				   hs->inputs[i].touch_base == base;
+		if (!used) {
+			d->touch_base = base;
+			break;
+		}
+	}
+	for (int s = 0; s < KMS_TOUCH_SLOTS; s++)
+		d->touch[s].id = d->touch[s].said_id = -1;
+	KmsAxis mx, my;
+	axis_read(d->fd, axes, ABS_MT_POSITION_X, &mx);
+	axis_read(d->fd, axes, ABS_MT_POSITION_Y, &my);
+	/* Not axis_read(): an ABS_MT_SLOT of 0 to 0 is one slot, where an
+	 * axis would have no extent. */
+	struct input_absinfo sl;
+	memset(&sl, 0, sizeof sl);
+	const bool slotted = test_bit(axes, ABS_MT_SLOT) &&
+						 ioctl(d->fd, EVIOCGABS(ABS_MT_SLOT), &sl) == 0 &&
+						 sl.maximum >= 0;
+	d->mt = slotted && test_bit(axes, ABS_MT_TRACKING_ID) && mx.has && my.has;
+	if (!d->mt) {
+		d->slots = 1;
+		axis_read(d->fd, axes, ABS_PRESSURE, &d->pres);
+		d->touch[0].x        = d->ax;
+		d->touch[0].y        = d->ay;
+		d->touch[0].pressure = d->pres.value;
+		return;
+	}
+	d->slots =
+		sl.maximum < KMS_TOUCH_SLOTS ? sl.maximum + 1 : KMS_TOUCH_SLOTS;
+	d->slot    = sl.value;
+	d->mt_tool = test_bit(axes, ABS_MT_TOOL_TYPE);
+	d->x_min   = mx.min;
+	d->x_max   = mx.max;
+	d->x_res   = mx.res;
+	d->y_min   = my.min;
+	d->y_max   = my.max;
+	d->y_res   = my.res;
+	axis_read(d->fd, axes, ABS_MT_PRESSURE, &d->pres);
+	if (!touch_slots_read(d))
+		return;
+	for (int s = 0; s < d->slots; s++)
+		if (d->touch[s].id >= 0) {
+			d->touch[s].state   = KMS_TOUCH_DEAD;
+			d->touch[s].said_id = d->touch[s].id;
+		}
+}
+
+/* One event of a touchscreen's report, into its slots; false where it is
+ * none of the touch's -- a key, where the screen is a keyboard too. The
+ * finger counts (BTN_TOOL_*) say nothing the slots do not. */
+static bool touch_event(KmsInput *d, const struct input_event *e)
+{
+	if (e->type == EV_KEY) {
+		if (e->code < BTN_DIGI || e->code > BTN_TOOL_QUADTAP)
+			return false;
+		if (e->code == BTN_TOUCH && !d->mt && e->value != 2) {
+			d->touch[0].id    = e->value ? 0 : -1;
+			d->touch[0].moved = true;
+		}
+		return true;
+	}
+	if (e->type != EV_ABS)
+		return false;
+	if (!d->mt) {
+		KmsTouch *t = &d->touch[0];
+		if (e->code == ABS_X)
+			t->x = e->value;
+		else if (e->code == ABS_Y)
+			t->y = e->value;
+		else if (e->code == ABS_PRESSURE)
+			t->pressure = e->value;
+		else
+			return true;
+		t->moved = true;
+		return true;
+	}
+	if (e->code == ABS_MT_SLOT) {
+		d->slot = e->value;
+		return true;
+	}
+	if (d->slot < 0 || d->slot >= d->slots)
+		return true;
+	KmsTouch *t = &d->touch[d->slot];
+	switch (e->code) {
+	case ABS_MT_TRACKING_ID: t->id = e->value < 0 ? -1 : e->value; break;
+	case ABS_MT_POSITION_X:
+		t->x     = e->value;
+		t->moved = true;
+		break;
+	case ABS_MT_POSITION_Y:
+		t->y     = e->value;
+		t->moved = true;
+		break;
+	case ABS_MT_PRESSURE:
+		t->pressure = e->value;
+		t->moved    = true;
+		break;
+	case ABS_MT_TOOL_TYPE: t->tool = e->value; break;
+	default: break;
+	}
+	return true;
+}
+
+/* A report the kernel dropped, which can hold a contact's start or its
+ * end. A screen with slots has them read afresh (touch_slots_read()), and
+ * touch_sync() then ends, moves and begins what changed as at any report.
+ * Where that read fails, every contact of the device is cancelled and the
+ * slots are left as they were: what they hold is unknown, so a contact
+ * still down stays dead until its tracking id ends, and one that began in
+ * the drop is never seen -- lost, where a guess could press where no finger
+ * is. A screen without slots reads its BTN_TOUCH and its axes. */
+static void touch_resync(KmsInput *d)
+{
+	if (d->mt) {
+		if (!touch_slots_read(d))
+			touches_cancel(d, NULL);
+	} else {
+		KmsTouch *t = &d->touch[0];
+		uint8_t bits[(KEY_CNT + 7) / 8];
+		memset(bits, 0, sizeof bits);
+		if (ioctl(d->fd, EVIOCGKEY(sizeof bits), bits) < 0) {
+			touches_cancel(d, NULL);
+			return;
+		}
+		struct input_absinfo i;
+		if (ioctl(d->fd, EVIOCGABS(ABS_X), &i) == 0)
+			t->x = i.value;
+		if (ioctl(d->fd, EVIOCGABS(ABS_Y), &i) == 0)
+			t->y = i.value;
+		if (d->pres.has && ioctl(d->fd, EVIOCGABS(ABS_PRESSURE), &i) == 0)
+			t->pressure = i.value;
+		t->id = key_bit(bits, sizeof bits, BTN_TOUCH) ? 0 : -1;
+	}
+	for (int s = 0; s < d->slots; s++)
+		d->touch[s].moved = true;
+}
+
+/* A pen's flags as its keys leave them. In range while one of the pen's
+ * tools is -- not the puck's or the lens's, which are a mouse, nor a
+ * finger's -- and the tip and the barrels only then. */
+static uint32_t pen_flags(const KmsInput *d)
+{
+	const unsigned rubber = 1u << (BTN_TOOL_RUBBER - BTN_TOOL_PEN);
+	const unsigned others = 1u << (BTN_TOOL_FINGER - BTN_TOOL_PEN) |
+							1u << (BTN_TOOL_MOUSE - BTN_TOOL_PEN) |
+							1u << (BTN_TOOL_LENS - BTN_TOOL_PEN);
+	if (!(d->pen_tools & ~others))
+		return 0;
+	uint32_t f = FNL_PEN_IN_RANGE | d->pen_keys;
+	if (d->pen_tools & rubber)
+		f |= FNL_PEN_ERASER;
+	return f;
+}
+
+/* A pen's key, into its flags; its press, where it is one, goes through
+ * on_button() as a tablet's does. */
+static void pen_key(KmsInput *d, unsigned code, int value)
+{
+	if (value == 2)
+		return;
+	if (code >= BTN_TOOL_PEN && code <= BTN_TOOL_LENS) {
+		const uint8_t bit = (uint8_t)(1u << (code - BTN_TOOL_PEN));
+		d->pen_tools      = value ? (uint8_t)(d->pen_tools | bit)
+								  : (uint8_t)(d->pen_tools & ~bit);
+	} else {
+		const uint32_t bit = code == BTN_TOUCH     ? FNL_PEN_TIP
+							 : code == BTN_STYLUS  ? FNL_PEN_BARREL_1
+							 : code == BTN_STYLUS2 ? FNL_PEN_BARREL_2
+												   : 0u;
+		if (!bit)
+			return;
+		d->pen_keys = value ? d->pen_keys | bit : d->pen_keys & ~bit;
+	}
+	d->pen_new = true;
+}
+
+static void pen_abs(KmsInput *d, unsigned code, int value)
+{
+	KmsAxis *ax = code == ABS_PRESSURE ? &d->pres
+				  : code == ABS_TILT_X ? &d->tilt_x
+				  : code == ABS_TILT_Y ? &d->tilt_y
+									   : NULL;
+	if (!ax || !ax->has)
+		return;
+	ax->value  = value;
+	d->pen_new = true;
+}
+
+/* A pen's keys and readings as the kernel has them: at its open, where it
+ * may be in range already and say so no more, and after a dropped report. */
+static void pen_read(KmsInput *d)
+{
+	uint8_t bits[(KEY_CNT + 7) / 8];
+	memset(bits, 0, sizeof bits);
+	if (ioctl(d->fd, EVIOCGKEY(sizeof bits), bits) == 0) {
+		d->pen_tools = 0;
+		for (unsigned c = BTN_TOOL_PEN; c <= BTN_TOOL_LENS; c++)
+			if (key_bit(bits, sizeof bits, c))
+				d->pen_tools |= (uint8_t)(1u << (c - BTN_TOOL_PEN));
+		d->pen_keys = 0;
+		if (key_bit(bits, sizeof bits, BTN_TOUCH))
+			d->pen_keys |= FNL_PEN_TIP;
+		if (key_bit(bits, sizeof bits, BTN_STYLUS))
+			d->pen_keys |= FNL_PEN_BARREL_1;
+		if (key_bit(bits, sizeof bits, BTN_STYLUS2))
+			d->pen_keys |= FNL_PEN_BARREL_2;
+	}
+	static const unsigned CODES[] = { ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y };
+	for (size_t i = 0; i < sizeof CODES / sizeof CODES[0]; i++) {
+		struct input_absinfo v;
+		if (ioctl(d->fd, EVIOCGABS(CODES[i]), &v) == 0)
+			pen_abs(d, CODES[i], v.value);
+	}
+	d->pen_new = true;
+}
+
+static void pen_open(KmsInput *d, const unsigned long *axes)
+{
+	axis_read(d->fd, axes, ABS_PRESSURE, &d->pres);
+	axis_read(d->fd, axes, ABS_TILT_X, &d->tilt_x);
+	axis_read(d->fd, axes, ABS_TILT_Y, &d->tilt_y);
+	pen_read(d);
+	d->pen_new = false; /* nothing to say until its first report */
+}
+
+/* A report's end on a pen, after its motion and its presses: its readings,
+ * where the report changed one or moved it, at the pointer the report put
+ * in place -- once more as it leaves range, and not again until it comes
+ * back. The pressure is the tip's, 0 off the surface, whatever the axis
+ * reads short of the tip's threshold. */
+static void pen_post(App *a, KmsInput *d, bool moved, uint64_t us)
+{
+	const uint32_t f = pen_flags(d);
+	if (!d->pen_new && !moved)
+		return;
+	d->pen_new = false;
+	if (!(f & FNL_PEN_IN_RANGE) && !(d->pen_said & FNL_PEN_IN_RANGE))
+		return;
+	d->pen_said = f;
+	App *w      = kms_focus(a);
+	const float pressure =
+		(f & FNL_PEN_TIP) ? axis_unit(&d->pres, d->pres.value, 1.0f) : 0.0f;
+	if (us)
+		loop_input_us(w, us);
+	else
+		app_input_age(w, -1.0);
+	app_pen(w, w->ptr_x, w->ptr_y, pressure, pen_tilt(&d->tilt_x),
+			pen_tilt(&d->tilt_y), f);
+}
+
+/* A pen gone while in range leaves it, said once. */
+static void pen_gone(App *a, KmsInput *d)
+{
+	if (!(d->pen_said & FNL_PEN_IN_RANGE))
+		return;
+	d->pen_tools = 0;
+	d->pen_keys  = 0;
+	d->pen_new   = true;
+	pen_post(a, d, false, 0);
 }
 
 static KmsInput *input_by_fd(struct BackendHostState *hs, int fd)
@@ -2883,7 +3476,7 @@ static void input_add(App *a, const char *node)
 	d->fd   = fd;
 	d->kind = kind;
 	snprintf(d->node, sizeof d->node, "%s", node);
-	if (kind & (KMS_PAD | KMS_TABLET)) {
+	if (kind & (KMS_PAD | KMS_TABLET | KMS_TOUCH)) {
 		struct input_absinfo x, y;
 		memset(&x, 0, sizeof x);
 		memset(&y, 0, sizeof y);
@@ -2899,6 +3492,15 @@ static void input_add(App *a, const char *node)
 		d->ay    = y.value;
 		d->rep_ax = d->ax;
 		d->rep_ay = d->ay;
+	}
+	if (kind & (KMS_TOUCH | KMS_PEN)) {
+		unsigned long axes[LONGS(ABS_CNT)];
+		memset(axes, 0, sizeof axes);
+		ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes);
+		if (kind & KMS_TOUCH)
+			touch_open(hs, d, axes);
+		if (kind & KMS_PEN)
+			pen_open(d, axes);
 	}
 	if (!loop_add(&hs->loop, fd)) {
 		close(fd);
@@ -2987,11 +3589,6 @@ static void inputs_close_end(struct BackendHostState *hs, InputClosers *c)
 	hs->input_count = 0;
 }
 
-static bool key_bit(const uint8_t *bits, size_t size, unsigned code)
-{
-	return code < 8u * size && ((bits[code / 8] >> (code % 8)) & 1u) != 0;
-}
-
 /* The pointer's buttons as the kernel has them, at the end of a report it
  * dropped, which can take a release with it: a button nobody can release is
  * a caller's press that never ends. Read by EVIOCGKEY, the same read
@@ -3000,10 +3597,12 @@ static bool key_bit(const uint8_t *bits, size_t size, unsigned code)
  * presses are in too. The kernel's state is ahead of the batch read, so a
  * press met again later in it is already counted and goes no further.
  * BTN_TOUCH is a left press on every device but a pad, as on_button() takes
- * it: a touchscreen has it in BTN_LEFT's place. And a pad's finger and an
- * absolute device's axes are read afresh: the reports dropped moved them,
- * and one that moves a single axis next would pair it with the other's
- * place before the drop, or a pad's delta span the whole gap. */
+ * it: a tablet's pen has it in BTN_LEFT's place, and its barrels in the
+ * right's and the middle's. A touchscreen is none of this: touch_resync()
+ * reads its slots. And a pad's finger and an absolute device's axes are
+ * read afresh: the reports dropped moved them, and one that moves a single
+ * axis next would pair it with the other's place before the drop, or a
+ * pad's delta span the whole gap. */
 static bool buttons_resync(App *a, KmsInput *d)
 {
 	uint8_t bits[sizeof app_backend_host(a)->down];
@@ -3035,7 +3634,10 @@ static bool buttons_resync(App *a, KmsInput *d)
 		const bool pressed = key_bit(bits, sizeof bits, BTN_TOUCH) ||
 							 key_bit(bits, sizeof bits, BTN_LEFT) ||
 							 key_bit(bits, sizeof bits, BTN_RIGHT) ||
-							 key_bit(bits, sizeof bits, BTN_MIDDLE);
+							 key_bit(bits, sizeof bits, BTN_MIDDLE) ||
+							 ((d->kind & KMS_PEN) &&
+							  (key_bit(bits, sizeof bits, BTN_STYLUS) ||
+							   key_bit(bits, sizeof bits, BTN_STYLUS2)));
 		if ((d->kind & KMS_PAD) || pressed) {
 			d->ax_new = d->ay_new = true;
 			report_motion(a, d);
@@ -3048,6 +3650,10 @@ static bool buttons_resync(App *a, KmsInput *d)
 		bool down = key_bit(bits, sizeof bits, BTN[i].code);
 		if (BTN[i].b == FNL_BUTTON_LEFT && !(d->kind & KMS_PAD))
 			down = down || key_bit(bits, sizeof bits, BTN_TOUCH);
+		if (BTN[i].b == FNL_BUTTON_RIGHT && (d->kind & KMS_PEN))
+			down = down || key_bit(bits, sizeof bits, BTN_STYLUS);
+		if (BTN[i].b == FNL_BUTTON_MIDDLE && (d->kind & KMS_PEN))
+			down = down || key_bit(bits, sizeof bits, BTN_STYLUS2);
 		button_post(a, d, BTN[i].b, down, ms);
 	}
 	return true;
@@ -3071,6 +3677,12 @@ static void input_remove(App *a, KmsInput *d)
 {
 	struct BackendState *p = a->backend_state;
 	const bool keyboard = (d->kind & KMS_KEYBOARD) != 0;
+	/* Its contacts cancelled and its pen out of range before its buttons
+	 * go, so that the pointer's release is the contact's own. */
+	if (d->kind & KMS_TOUCH)
+		touches_cancel(d, NULL);
+	if (d->kind & KMS_PEN)
+		pen_gone(a, d);
 	buttons_release_all(a, d);
 	/* Out of the set before the close: epoll drops a closed descriptor by
 	 * itself, poll() would report it as invalid for ever. */
@@ -3129,8 +3741,9 @@ static bool input_read(App *a, KmsInput *d)
 
 	for (size_t i = 0; i < (size_t)n / sizeof ev[0]; i++) {
 		const struct input_event *e = &ev[i];
-		const uint32_t ms = (uint32_t)((uint64_t)e->input_event_sec * 1000u +
-									   (uint64_t)e->input_event_usec / 1000u);
+		const uint64_t us = (uint64_t)e->input_event_sec * 1000000u +
+							(uint64_t)e->input_event_usec;
+		const uint32_t ms = (uint32_t)(us / 1000u);
 		/* For fnl_input_latency_ms(), whatever this event turns out to
 		 * hand in: a report's motion goes at its SYN_REPORT, on that
 		 * stamp. Only an event that hands something in takes one -- a
@@ -3139,13 +3752,12 @@ static bool input_read(App *a, KmsInput *d)
 		/* The window the input is delivered to, which is the focused one
 		 * and not necessarily the pump's (kms_focus()): the age is the
 		 * focused window's, as every other backend stamps the window it
-		 * hands the event to. */
+		 * hands the event to. A contact's events, which go to the window
+		 * it landed in, are stamped there again (touch_sync()). */
 		if (e->type == EV_SYN || e->type == EV_KEY ||
 			(e->type == EV_REL &&
 			 (e->code == REL_WHEEL || e->code == REL_HWHEEL)))
-			loop_input_us(kms_focus(a),
-						  (uint64_t)e->input_event_sec * 1000000u +
-							  (uint64_t)e->input_event_usec);
+			loop_input_us(kms_focus(a), us);
 		if (e->type == EV_SYN) {
 			if (e->code == SYN_DROPPED) {
 				d->dropped = true;
@@ -3163,6 +3775,16 @@ static bool input_read(App *a, KmsInput *d)
 					keys_reseed(a);
 				if (d->kind & (KMS_MOUSE | KMS_PAD | KMS_TABLET))
 					(void)buttons_resync(a, d);
+				if (d->kind & KMS_PEN) {
+					pen_read(d);
+					pen_post(a, d, true, us);
+				}
+				if (d->kind & KMS_TOUCH) {
+					touch_resync(d);
+					touch_sync(a, d, ms, us);
+				}
+			} else if (e->code == SYN_REPORT && (d->kind & KMS_TOUCH)) {
+				touch_sync(a, d, ms, us);
 			} else if (e->code == SYN_REPORT) {
 				if (d->tool_out) {
 					/* And no last point: the tool comes back where it
@@ -3174,8 +3796,11 @@ static bool input_read(App *a, KmsInput *d)
 					d->ay        = d->rep_ay;
 					d->ax_new = d->ay_new = false;
 				}
+				const bool moved = d->ax_new || d->ay_new;
 				report_motion(a, d);
 				touch_flush(a, d);
+				if (d->kind & KMS_PEN)
+					pen_post(a, d, moved, us);
 				d->rep_ax = d->ax;
 				d->rep_ay = d->ay;
 			}
@@ -3183,11 +3808,18 @@ static bool input_read(App *a, KmsInput *d)
 		}
 		if (d->dropped)
 			continue;
+		if ((d->kind & KMS_TOUCH) && touch_event(d, e))
+			continue;
 		switch (e->type) {
 		case EV_KEY:
+			if (d->kind & KMS_PEN)
+				pen_key(d, e->code, e->value);
 			if (e->code >= BTN_MOUSE && e->code < BTN_JOYSTICK)
 				on_button(a, d, e->code, e->value, ms);
 			else if (e->code == BTN_TOUCH)
+				on_button(a, d, e->code, e->value, ms);
+			else if ((d->kind & KMS_PEN) &&
+					 (e->code == BTN_STYLUS || e->code == BTN_STYLUS2))
 				on_button(a, d, e->code, e->value, ms);
 			else if ((d->kind & KMS_PAD) &&
 					 (e->code == BTN_TOOL_FINGER ||
@@ -3203,8 +3835,7 @@ static bool input_read(App *a, KmsInput *d)
 			else if ((d->kind & KMS_TABLET) && e->value == 0 &&
 					 e->code >= BTN_TOOL_PEN && e->code <= BTN_TOOL_LENS)
 				/* A tool out of reach: that report's axes are not its
-				 * place (KmsInput::tool_out). A finger lifting from a
-				 * touchscreen moves none, so loses nothing by it. */
+				 * place (KmsInput::tool_out). */
 				d->tool_out = true;
 			else if ((d->kind & KMS_KEYBOARD) && e->code < BTN_MISC)
 				on_key(a, e->code, e->value);
@@ -3226,6 +3857,8 @@ static bool input_read(App *a, KmsInput *d)
 			} else if (e->code == ABS_Y) {
 				d->ay     = e->value;
 				d->ay_new = true;
+			} else if (d->kind & KMS_PEN) {
+				pen_abs(d, e->code, e->value);
 			}
 			break;
 		default: break;
@@ -8260,6 +8893,12 @@ static void kms_window_close(App *a)
 	const bool console = p->host->card_fd >= 0 && gives_console_back(a);
 	if (console)
 		console_back(a);
+	/* Its contacts cancelled, the pointer's press with them, while its
+	 * state is still there to say so: a contact keeps the window it landed
+	 * in, which must not outlive it. */
+	for (int i = 0; i < p->host->input_count; i++)
+		if (p->host->inputs[i].kind & KMS_TOUCH)
+			touches_cancel(&p->host->inputs[i], a);
 	/* The keyboard and pointer move to a window still open, before this
 	 * one's cursor and state go. */
 	if (p->host->focus == a)

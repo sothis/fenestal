@@ -397,8 +397,12 @@ void deco_press(App *a, double px, double py, uint32_t time_ms)
 		BACKEND(a)->begin_resize(a, edge);
 		break;
 	case ZONE_CONTENT:
-		/* A click into the presentable area takes the pointer. */
-		BACKEND(a)->capture_pointer(a);
+		/* A click into the presentable area takes the pointer; a finger's
+		 * does not (app_pointer_from_touch()), since a captured pointer
+		 * has no position a touchscreen could give it and the way out is
+		 * a key the hand may not have. */
+		if (!a->touch_driving)
+			BACKEND(a)->capture_pointer(a);
 		break;
 	}
 }

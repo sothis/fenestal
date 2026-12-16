@@ -623,6 +623,14 @@ static void usage(FILE *f, const char *prog)
 		"                     closes the window, which is what the mode is\n"
 		"                     for, so close it from the titlebar.\n"
 		"\n"
+		"  --pads             read gamepads and joysticks: each that\n"
+		"                     joins, its buttons and its sticks are lines\n"
+		"                     on stderr, and the south button (A, cross)\n"
+		"                     shakes it.\n"
+		"  --no-touch-pointer a touchscreen's first contact is not also\n"
+		"                     the pointer; the touch events alone reach\n"
+		"                     the scene.\n"
+		"\n"
 		"  --frame-times      report where each frame's wall clock went, a\n"
 		"                     line each half second on stderr: the pacing,\n"
 		"                     the wait on the device, the recording and the\n"
@@ -836,6 +844,14 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 		}
 		if (!strcmp(arg, "--text-input")) {
 			text_input = true;
+			continue;
+		}
+		if (!strcmp(arg, "--pads")) {
+			d->pads = true;
+			continue;
+		}
+		if (!strcmp(arg, "--no-touch-pointer")) {
+			d->no_touch_pointer = true;
 			continue;
 		}
 		if (!strcmp(arg, "--cursor-image")) {
@@ -1152,6 +1168,36 @@ void testbed_renderer_label(FnlApp *app, char *out, size_t size)
 			 via[0] ? " via " : "", via);
 }
 
+/* A pad that joined, by name, and on each of its buttons where its sticks
+ * and triggers stand -- the snapshot read as a program reads it, once a
+ * frame -- with the south button shaking it, which is how a hand at the pad
+ * learns that rumble reaches it. */
+static void pad_report(FnlApp *app, const FnlEvent *ev)
+{
+	if (ev->type == FNL_EVENT_PAD_ADDED) {
+		char name[128];
+		fnl_pad_name(app, ev->pad.pad, name, sizeof name);
+		fprintf(stderr, "pad %d: %s\n", ev->pad.pad, name);
+		return;
+	}
+	FnlPadState s = { .size = sizeof s };
+	if (!fnl_pad_state(app, ev->pad.pad, &s))
+		return;
+	fprintf(stderr,
+			"pad %d: left %.2f %.2f right %.2f %.2f triggers %.2f %.2f "
+			"buttons %08x raw %016llx\n",
+			ev->pad.pad, (double)s.axes[FNL_PAD_LEFT_X],
+			(double)s.axes[FNL_PAD_LEFT_Y], (double)s.axes[FNL_PAD_RIGHT_X],
+			(double)s.axes[FNL_PAD_RIGHT_Y],
+			(double)s.axes[FNL_PAD_LEFT_TRIGGER_AXIS],
+			(double)s.axes[FNL_PAD_RIGHT_TRIGGER_AXIS], (unsigned)s.buttons,
+			(unsigned long long)s.raw_buttons);
+	if (!(ev->pad.flags & FNL_PAD_RAW) && ev->pad.control == FNL_PAD_SOUTH &&
+		ev->pad.value > 0.5f &&
+		!fnl_pad_rumble(app, ev->pad.pad, 0.6f, 0.3f, 150))
+		fprintf(stderr, "pad %d: no rumble\n", ev->pad.pad);
+}
+
 /* Everything this program does with an event, whichever callback took it. */
 static void testbed_drain(FnlApp *app)
 {
@@ -1196,6 +1242,8 @@ static void testbed_drain(FnlApp *app)
 				atomic_fetch_add(&g_view_gen, 1u);
 			}
 		}
+		if (ev.type == FNL_EVENT_PAD_ADDED || ev.type == FNL_EVENT_PAD_BUTTON)
+			pad_report(app, &ev);
 		testbed_overlay_event(app, &ev);
 		testbed_titlebar_custom_event(app, &ev);
 	}

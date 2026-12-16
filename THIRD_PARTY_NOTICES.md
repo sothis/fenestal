@@ -65,6 +65,7 @@ generated file.
 | `pointer-warp-v1.xml` | 2024 Neal Gompa; 2024 Xaver Hugl; 2024 Matthias Klumpp; 2024 Vlad Zahorodnii | MIT |
 | `presentation-time.xml` | 2013-2014 Collabora, Ltd. | MIT |
 | `relative-pointer-unstable-v1.xml` | 2014 Jonas Ådahl; 2015 Red Hat Inc. | MIT |
+| `tablet-v2.xml` | 2014 Stephen "Lyude" Chandler Paul; 2015-2024 Red Hat, Inc. | MIT |
 | `text-input-unstable-v3.xml` | 2012, 2013 Intel Corporation; 2015, 2016 Jan Arne Petersen; 2017, 2018 Red Hat, Inc.; 2018 Purism SPC | HPND-sell-variant |
 | `viewporter.xml` | 2013-2016 Collabora, Ltd. | MIT |
 | `xdg-activation-v1.xml` | 2020 Aleix Pol Gonzalez; 2020 Carlos Garnacho | MIT |

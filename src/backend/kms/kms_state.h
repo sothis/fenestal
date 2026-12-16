@@ -159,15 +159,71 @@ enum {
 	KMS_MOUSE    = 1u << 1,     /* relative motion */
 	KMS_PAD      = 1u << 2,     /* a touchpad: absolute, read as relative */
 	KMS_TABLET   = 1u << 3,     /* absolute, mapped onto the output */
+	KMS_PEN      = 1u << 4,     /* a tablet with a pen (BTN_TOOL_PEN) */
+	KMS_TOUCH    = 1u << 5,     /* a touchscreen: direct, with BTN_TOUCH */
 };
+
+/* A touchscreen's contacts read at once, protocol B's slots by index: ten
+ * fingers. A slot past them is not read, and its contact is never seen. */
+#define KMS_TOUCH_SLOTS 10
+
+/* A contact as the caller has it (KmsTouch::state): none; posted down and
+ * not yet ended; or still down on the device and no longer the caller's --
+ * a palm, a window gone, a contact already down when the device was
+ * opened -- whose events are dropped until its tracking id ends. */
+enum { KMS_TOUCH_NONE, KMS_TOUCH_LIVE, KMS_TOUCH_DEAD };
+
+/* One slot of a touchscreen. The device's half is what its reports leave
+ * there, kept across contacts: the kernel sends only what changed, so a new
+ * contact where the last one lifted sends no position at all. */
+typedef struct {
+	int      id;                /* the tracking id, -1 for no contact */
+	int      x, y, pressure, tool;
+	bool     moved;             /* x, y or pressure since the last report */
+	/* The caller's half: KMS_TOUCH_*, the tracking id that state is for
+	 * (a new id in the slot is another contact), whether the contact is
+	 * also the pointer, and the window it landed in and its place there in
+	 * points, as last posted. */
+	uint8_t  state;
+	bool     pointer;
+	int      said_id;
+	App     *win;
+	double   x_pt, y_pt;
+} KmsTouch;
+
+/* An axis beside the two a device is placed by, from EVIOCGABS, and its
+ * value as the reports leave it. */
+typedef struct {
+	bool     has;
+	int      min, max, res, value;
+} KmsAxis;
 
 typedef struct {
 	int      fd;
 	unsigned kind;
 	char     node[16];          /* "event7", which is what inotify names */
-	/* The axes of an absolute device, from EVIOCGABS. */
+	/* The axes of an absolute device, from EVIOCGABS: a multi-touch
+	 * screen's are its slots' (ABS_MT_POSITION_X and _Y), not the
+	 * single-touch pair the kernel emulates beside them. */
 	int      x_min, x_max, y_min, y_max;
 	int      x_res, y_res;      /* units per millimetre, 0 for unknown */
+	/* Pressure: a pen's ABS_PRESSURE, a touchscreen's ABS_MT_PRESSURE or,
+	 * with no slots, its ABS_PRESSURE. A pen's tilt. */
+	KmsAxis  pres, tilt_x, tilt_y;
+	/* A touchscreen (KMS_TOUCH): whether it reports protocol B's slots
+	 * (`mt`) and their tool type, how many of them are read, the one its
+	 * reports now address, and the first FnlTouchEvent id of its own, so
+	 * that two screens' contacts in one window are never one id. Without
+	 * slots its one contact is slot 0, down while BTN_TOUCH is. */
+	bool     mt, mt_tool;
+	int      slots, slot, touch_base;
+	KmsTouch touch[KMS_TOUCH_SLOTS];
+	/* A pen (KMS_PEN): the tools in range, a bit each from BTN_TOOL_PEN
+	 * to BTN_TOOL_LENS; FNL_PEN_TIP and the barrels, held; the flags last
+	 * posted; and whether the report changed a reading. */
+	uint8_t  pen_tools;
+	uint32_t pen_keys, pen_said;
+	bool     pen_new;
 	/* Between two SYN_REPORTs: the motion that report carries, and for an
 	 * absolute device the axes it moved. */
 	double   dx, dy;

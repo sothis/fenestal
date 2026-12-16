@@ -35,8 +35,8 @@
  * output, or the whole layout, is the reader's own decision, and a round
  * places a finger by what the window reports back, as it aims the pointer.
  * A palm is libinput's cancel on a touchscreen (MT_TOOL_PALM), so it is how
- * a round reaches wl_touch.cancel; the KMS backend reads no tool type and
- * holds the press until the lift.
+ * a round reaches wl_touch.cancel, and the KMS backend reads the tool type
+ * and cancels the contact as libinput does.
  */
 #include <errno.h>
 #include <fcntl.h>

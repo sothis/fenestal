@@ -48,6 +48,7 @@
 #include "core/app.h"
 
 #include "core/mcp_path.h"
+#include "pad/pad.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -357,6 +358,8 @@ static bool socket_dir(char *out, size_t cap)
 #define MCP_EV_LINE 640
 /* One batch for the pump: a triple click with its modifiers is fifteen. */
 #define MCP_IN_MAX  24
+/* The contacts one client may hold down at once: ten fingers. */
+#define MCP_TOUCH_MAX 10
 /* What the mailbox carries of a `text` at a time, and what one call takes,
  * cut into those. */
 #define MCP_TEXT_MAX 512
@@ -396,16 +399,19 @@ typedef struct {
 } AppTool;
 
 typedef enum {
-	IN_KEY, IN_REPEAT, IN_MOTION, IN_RELATIVE, IN_BUTTON, IN_SCROLL, IN_TEXT
+	IN_KEY, IN_REPEAT, IN_MOTION, IN_RELATIVE, IN_BUTTON, IN_SCROLL, IN_TEXT,
+	IN_TOUCH
 } InKind;
 
 /* One input for the pump, in the units the backends hand in: window points
  * and notches. */
 typedef struct {
 	InKind kind;
-	int    code;    /* FnlKey or FnlButton */
+	int    code;    /* FnlKey or FnlButton, or a touch's FnlEventType */
 	bool   pressed;
 	double x, y, dx, dy;
+	int    id;      /* the touch contact */
+	float  pressure;
 } In;
 
 typedef enum {
@@ -444,6 +450,17 @@ struct Mcp {
 	unsigned button_held;   /* bit per FnlButton */
 	double   ptr_x, ptr_y;  /* where the port last put the pointer */
 	double   press_s;       /* when it last pressed, for a click's spacing */
+	/* The contacts it holds down, by id, which a client going lifts
+	 * (release_all()); and the pad it plugged in, -1 for none. */
+	int touch_held[MCP_TOUCH_MAX];
+	int touch_held_n;
+	int pad_slot;
+
+	/* The pump's alone (mcp_drain()): the contacts down as it applied
+	 * them, and the one that is the pointer, as a backend keeps them. */
+	int  touch_down;
+	bool touch_ptr;
+	int  touch_ptr_id;
 
 	/* Everything below is under `lock`. `cond` has one waiter, the port's
 	 * thread, which is all FnlCond promises on Windows. */
@@ -609,6 +626,51 @@ static void pointer_pt(const App *a, double *x, double *y)
 	*y             = a->ptr_y - ring;
 }
 
+/* A contact, as a backend hands one in: its own event, and the first contact
+ * down -- with the pointer not captured -- the pointer too, a left press
+ * where it lands, as Wayland's and KMS's touch make it. The pump's. */
+static void touch_apply(App *a, const In *in, uint32_t ms)
+{
+	Mcp *m                = a->mcp;
+	const FnlEventType t  = (FnlEventType)in->code;
+	const bool        ptr = m->touch_ptr && m->touch_ptr_id == in->id;
+	/* Whether a down is the pointer, told to app_touch() by the mark: only
+	 * that contact can be the bar's. */
+	const bool first = t == FNL_EVENT_TOUCH_DOWN && m->touch_down == 0 &&
+					   !m->touch_ptr && !a->pointer_captured;
+	app_pointer_from_touch(a, first);
+	app_touch(a, t, in->id, in->x, in->y, in->pressure);
+	app_pointer_from_touch(a, false);
+	if (t == FNL_EVENT_TOUCH_DOWN) {
+		m->touch_down++;
+		if (!first)
+			return;
+		m->touch_ptr    = true;
+		m->touch_ptr_id = in->id;
+		app_pointer_from_touch(a, true);
+		pointer_to(a, in->x, in->y);
+		app_pointer_button(a, FNL_BUTTON_LEFT, true, in->x, in->y, ms);
+		app_pointer_from_touch(a, false);
+		return;
+	}
+	if (t == FNL_EVENT_TOUCH_MOVE) {
+		if (ptr) {
+			app_pointer_from_touch(a, true);
+			pointer_to(a, in->x, in->y);
+			app_pointer_from_touch(a, false);
+		}
+		return;
+	}
+	if (m->touch_down > 0)
+		m->touch_down--;
+	if (ptr) {
+		m->touch_ptr = false;
+		app_pointer_from_touch(a, true);
+		app_pointer_button(a, FNL_BUTTON_LEFT, false, in->x, in->y, ms);
+		app_pointer_from_touch(a, false);
+	}
+}
+
 void mcp_drain(App *a)
 {
 	Mcp *m = a->mcp;
@@ -658,6 +720,7 @@ void mcp_drain(App *a)
 			app_pointer_scroll(a, in->x, in->y, in->dx, in->dy);
 			break;
 		case IN_TEXT: app_text_utf8(a, text); break;
+		case IN_TOUCH: touch_apply(a, in, ms); break;
 		}
 	}
 
@@ -1261,11 +1324,26 @@ static void release_all(Mcp *m)
 			in[n++] = (In){ .kind = IN_BUTTON, .code = b, .x = m->ptr_x,
 							.y = m->ptr_y };
 		}
+	/* A contact left down is cancelled: nobody lifted it. */
+	for (int i = 0; i < m->touch_held_n; i++) {
+		if (n == MCP_IN_MAX) {
+			(void)submit(m, in, n, NULL);
+			n = 0;
+		}
+		in[n++] = (In){ .kind = IN_TOUCH, .code = FNL_EVENT_TOUCH_CANCEL,
+						.id = m->touch_held[i], .x = m->ptr_x, .y = m->ptr_y,
+						.pressure = 1.0f };
+	}
+	m->touch_held_n = 0;
 	if (n)
 		(void)submit(m, in, n, NULL);
 	for (int i = 0; i < KEY_HELD_WORDS; i++)
 		m->key_held[i] = 0;
 	m->button_held = 0;
+	/* And a pad it plugged in is unplugged. */
+	if (m->pad_slot >= 0 && m->app->host->pads)
+		pad_detach(m->app->host->pads, m->pad_slot);
+	m->pad_slot = -1;
 }
 
 static void held_set(Mcp *m, FnlKey k, bool down)
@@ -1951,6 +2029,169 @@ static bool tool_pointer(Mcp *m, const char *args, Sb *c)
 	return note(c, "%s: done", act);
 }
 
+static int touch_held_at(const Mcp *m, int id)
+{
+	for (int i = 0; i < m->touch_held_n; i++)
+		if (m->touch_held[i] == id)
+			return i;
+	return -1;
+}
+
+/* A touchscreen's contacts, injected where a backend hands them in
+ * (app_touch()): what the library does with a contact, not what a window
+ * server does to one. */
+static bool tool_touch(Mcp *m, const char *args, Sb *c)
+{
+	char act[16];
+	double x = 0.0, y = 0.0, tx = 0.0, ty = 0.0, pressure = 1.0;
+	int id = 0, steps = 10;
+	if (!json_str(json_get(args, "action"), act, sizeof act))
+		return say(c, "action: down, move, up, cancel, tap or drag");
+	if (!json_num(json_get(args, "x"), &x) ||
+		!json_num(json_get(args, "y"), &y) || fabs(x) > 1e6 || fabs(y) > 1e6)
+		return say(c, "x and y: window points");
+	if (!opt_int(args, "id", 0, 1000000, &id))
+		return say(c, "id: the contact, a whole number from 0");
+	if (!opt_num(args, "pressure", &pressure) || !(pressure >= 0.0) ||
+		pressure > 1.0)
+		return say(c, "pressure: 0 to 1");
+	if (!opt_int(args, "steps", 1, 120, &steps))
+		return say(c, "steps: a whole number, 1 to 120");
+	const bool drag = !strcmp(act, "drag"), tap = !strcmp(act, "tap");
+	if (drag && (!json_num(json_get(args, "to_x"), &tx) ||
+				 !json_num(json_get(args, "to_y"), &ty) || fabs(tx) > 1e6 ||
+				 fabs(ty) > 1e6))
+		return say(c, "to_x and to_y: where the drag ends, window points");
+	FnlEventType t;
+	if (!strcmp(act, "down") || tap || drag)
+		t = FNL_EVENT_TOUCH_DOWN;
+	else if (!strcmp(act, "move"))
+		t = FNL_EVENT_TOUCH_MOVE;
+	else if (!strcmp(act, "up"))
+		t = FNL_EVENT_TOUCH_UP;
+	else if (!strcmp(act, "cancel"))
+		t = FNL_EVENT_TOUCH_CANCEL;
+	else
+		return say(c, "action '%s': down, move, up, cancel, tap or drag",
+				   act);
+	const int held = touch_held_at(m, id);
+	if (t == FNL_EVENT_TOUCH_DOWN && held >= 0)
+		return say(c, "contact %d is down already", id);
+	if (t != FNL_EVENT_TOUCH_DOWN && held < 0)
+		return say(c, "contact %d is not down", id);
+	if (t == FNL_EVENT_TOUCH_DOWN && m->touch_held_n >= MCP_TOUCH_MAX)
+		return say(c, "%d contacts are down: lift one first", MCP_TOUCH_MAX);
+
+	const float p = (float)pressure;
+	const In first = { .kind = IN_TOUCH, .code = (int)t, .id = id, .x = x,
+					   .y = y, .pressure = p };
+	const char *err = submit(m, &first, 1, NULL);
+	if (err)
+		return say(c, "%s", err);
+	if (t == FNL_EVENT_TOUCH_DOWN)
+		m->touch_held[m->touch_held_n++] = id;
+	else if (t != FNL_EVENT_TOUCH_MOVE)
+		m->touch_held[held] = m->touch_held[--m->touch_held_n];
+	m->ptr_x = x;
+	m->ptr_y = y;
+	if (!tap && !drag)
+		return note(c, "touch %s %d: done", act, id);
+
+	/* The rest of a tap or a drag: moves a frame apart, then the lift. */
+	double ex = x, ey = y;
+	if (drag) {
+		ex = tx;
+		ey = ty;
+		pause_s(m, 0.05);
+		for (int i = 1; i <= steps && !stopping(m); i++) {
+			const In mv = { .kind = IN_TOUCH, .code = FNL_EVENT_TOUCH_MOVE,
+							.id = id, .x = x + (tx - x) * i / steps,
+							.y = y + (ty - y) * i / steps, .pressure = p };
+			if ((err = submit(m, &mv, 1, NULL)))
+				break;
+			pause_s(m, 0.017);
+		}
+	}
+	const In up = { .kind = IN_TOUCH,
+					.code = err ? FNL_EVENT_TOUCH_CANCEL : FNL_EVENT_TOUCH_UP,
+					.id = id, .x = ex, .y = ey, .pressure = p };
+	const char *err_up = submit(m, &up, 1, NULL);
+	if (!err_up) {
+		const int at = touch_held_at(m, id);
+		if (at >= 0)
+			m->touch_held[at] = m->touch_held[--m->touch_held_n];
+		m->ptr_x = ex;
+		m->ptr_y = ey;
+	}
+	if (err || err_up)
+		return say(c, "%s", err ? err : err_up);
+	return note(c, "touch %s %d: done", act, id);
+}
+
+/* A pad the port plugs in itself, through the same slots and events a
+ * device's reader feeds (pad.c): what a program does with a pad, on a
+ * machine that has none. Only where FnlInitDesc::pads opened them. */
+static bool tool_pad(Mcp *m, const char *args, Sb *c)
+{
+	Pads *p = m->app->host->pads;
+	if (!p)
+		return say(c, "pads are off: the program did not ask for them "
+					  "(FnlInitDesc::pads)");
+	char act[16], what[24] = "";
+	if (!json_str(json_get(args, "action"), act, sizeof act))
+		return say(c, "action: connect, disconnect, press, release or axis");
+	if (!strcmp(act, "connect")) {
+		if (m->pad_slot >= 0)
+			return say(c, "pad %d is connected already", m->pad_slot);
+		m->pad_slot = pad_attach(p, "MCP pad", 0, 0, true, 0, 0);
+		if (m->pad_slot < 0)
+			return say(c, "every pad slot is taken");
+		return note(c, "pad %d: connected", m->pad_slot);
+	}
+	if (m->pad_slot < 0)
+		return say(c, "no pad: connect first");
+	if (!strcmp(act, "disconnect")) {
+		pad_detach(p, m->pad_slot);
+		m->pad_slot = -1;
+		return note(c, "pad: disconnected");
+	}
+	const char *wv = json_get(args, "control");
+	if (!wv || !json_str(wv, what, sizeof what))
+		return say(c, "control: a button's name (south, east, ...) or an "
+					  "axis's (left-x, left-y, right-x, right-y, "
+					  "left-trigger, right-trigger)");
+	if (!strcmp(act, "press") || !strcmp(act, "release")) {
+		int b = -1;
+		for (int i = 0; i <= FNL_PAD_RIGHT_TRIGGER; i++)
+			if (!strcmp(echo_pad_button_name(i), what))
+				b = i;
+		if (b < 0)
+			return say(c, "button '%s' is not one of the layout's", what);
+		pad_button(p, m->pad_slot, b, -1, act[0] == 'p', -1.0);
+		return note(c, "pad %s %s: done", act, what);
+	}
+	if (!strcmp(act, "axis")) {
+		static const char *const AXES[] = { "left-x",       "left-y",
+											"right-x",      "right-y",
+											"left-trigger", "right-trigger" };
+		int ax = -1;
+		for (int i = 0; i < (int)(sizeof AXES / sizeof AXES[0]); i++)
+			if (!strcmp(AXES[i], what))
+				ax = i;
+		double v = 0.0;
+		if (ax < 0)
+			return say(c, "axis '%s': left-x, left-y, right-x, right-y, "
+						  "left-trigger or right-trigger", what);
+		if (!json_num(json_get(args, "value"), &v) || !(v >= -1.0) ||
+			v > 1.0)
+			return say(c, "value: -1 to 1, a trigger 0 to 1");
+		pad_axis(p, m->pad_slot, ax, (float)v, -1, 0.0f, -1.0);
+		return note(c, "pad axis %s: done", what);
+	}
+	return say(c, "action '%s': connect, disconnect, press, release or axis",
+			   act);
+}
+
 /* ---- capture ------------------------------------------------------------- */
 
 /* The next frame presented, read back. A move under way is waited out. */
@@ -2507,6 +2748,36 @@ static const struct {
 	  "\"number\"},\"modifiers\":{\"type\":\"array\",\"maxItems\":4,"
 	  "\"items\":{\"type\":\"string\",\"enum\":[\"Shift\",\"Ctrl\",\"Alt\","
 	  "\"Super\"]}}},\"required\":[\"action\"]}" },
+	{ "touch", tool_touch,
+	  "A touchscreen's contacts, in window points, handed in where a "
+	  "backend's are: down, move, up, cancel, tap (down and up) or drag "
+	  "(to_x, to_y in steps). id names the contact, 0 unless asked; "
+	  "several may be down at once. The first contact down is also the "
+	  "pointer, a left press, as a touchscreen's is (unless the program "
+	  "set FnlInitDesc::no_touch_pointer); a contact on the titlebar is "
+	  "the library's and the program is told nothing of it. A contact a "
+	  "client leaves down is cancelled when it goes.",
+	  "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\","
+	  "\"enum\":[\"down\",\"move\",\"up\",\"cancel\",\"tap\",\"drag\"]},"
+	  "\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},"
+	  "\"to_x\":{\"type\":\"number\"},\"to_y\":{\"type\":\"number\"},"
+	  "\"id\":{\"type\":\"integer\",\"minimum\":0},"
+	  "\"pressure\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},"
+	  "\"steps\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":120}},"
+	  "\"required\":[\"action\",\"x\",\"y\"]}" },
+	{ "pad", tool_pad,
+	  "A gamepad the port plugs in, mapped, in a slot of its own beside any "
+	  "real ones: connect, then press or release a button (south, east, "
+	  "west, north, left-shoulder, right-shoulder, back, start, guide, "
+	  "left-stick, right-stick, dpad-up, dpad-down, dpad-left, dpad-right, "
+	  "left-trigger, right-trigger) or set an axis (left-x, left-y, "
+	  "right-x, right-y -1 to 1; left-trigger, right-trigger 0 to 1), and "
+	  "disconnect. Only where the program asked for pads; unplugged when "
+	  "the client goes.",
+	  "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\","
+	  "\"enum\":[\"connect\",\"disconnect\",\"press\",\"release\",\"axis\"]},"
+	  "\"control\":{\"type\":\"string\"},\"value\":{\"type\":\"number\","
+	  "\"minimum\":-1,\"maximum\":1}},\"required\":[\"action\"]}" },
 	{ "capture", tool_capture,
 	  "The next frame the window presents, read back from the GPU: a PNG of "
 	  "what the program and the library drew, titlebar included, before "
@@ -3326,6 +3597,7 @@ void mcp_open(App *a, const char *asked)
 	m->app       = a;
 	const char *warp = control_env("FNL_MCP_WARP");
 	m->warp          = want_of(warp ? warp : "0") == MCP_DEFAULT;
+	m->pad_slot      = -1;
 	m->listen_fd = SOCK_NONE;
 	m->cur       = SOCK_NONE;
 	if (how == MCP_TCP) {
@@ -3444,6 +3716,12 @@ void mcp_close(App *a)
 	fnl_cond_signal(&m->cond);
 	fnl_mutex_unlock(&m->lock);
 	fnl_thread_join(m->thread);
+	/* A pad the client plugged in is the process's, and outlives the
+	 * window: the session's release_all() is skipped when the window goes,
+	 * so it is unplugged here, the window's queue still standing. */
+	if (m->pad_slot >= 0 && a->host && a->host->pads)
+		pad_detach(a->host->pads, m->pad_slot);
+	m->pad_slot = -1;
 	a->mcp = NULL;
 	fnl_cond_destroy(&m->cond);
 	fnl_mutex_destroy(&m->lock);

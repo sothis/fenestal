@@ -1318,6 +1318,12 @@ struct Host {
 	 * backend that owns nothing process-wide. */
 	struct BackendHostState *backend_host;
 
+	/* The gamepads and joysticks (src/pad/), NULL unless
+	 * FnlInitDesc::pads asked for them: the program's, opened with the
+	 * first window and closed with the last. Written on the main thread
+	 * alone, before any window could hand a caller's thread the app. */
+	struct Pads *pads;
+
 	/* Whether the process's terminating signals are installed for this host.
 	 * Installed once, for the window that asked at its creation; the handler
 	 * closes that window. A second window does not install them again --
@@ -1613,6 +1619,21 @@ struct FnlApp {
 		int run;
 		double x, y;
 	} click[3];
+	/* Touch, the pump thread's as the pointer is. FnlInitDesc::no_touch_pointer
+	 * (FnlWindowDesc's); `touch_driving` while a backend's pointer calls are
+	 * a touch's (app_pointer_from_touch()), which under no_touch_pointer post
+	 * nothing, and at a down says the contact is the pointer's; and the
+	 * contact the library's bar took at its press, whose events are not the
+	 * caller's (touch_bar, touch_bar_id). */
+	bool no_touch_pointer;
+	bool touch_driving;
+	bool touch_bar;
+	int touch_bar_id;
+	/* The keyboard focus as app_post_focus() last said it, for the pads
+	 * (pad_retarget()), and whether the window has been torn down and is no
+	 * target any longer (pad_window_gone()). The main thread's. */
+	bool has_focus;
+	bool pad_gone;
 	/* The claim that has the keyboard focus, by the index of the last
 	 * published list (fnl_claim_focus()), or -1 for none. The pump thread's
 	 * alone: Tab and Shift+Tab move it against the published list
@@ -3363,6 +3384,40 @@ bool app_key_repeats(FnlKey k);
  * on, and dropped if it is not something a text field would insert; both
  * tests are here so that no two backends can disagree about either. */
 void app_text(App *a, uint32_t codepoint);
+
+/* ---- touch and pen, as every backend delivers them -----------------------
+ * Window points, as the pointer's are. A touchscreen's first contact is also
+ * the pointer, which the backend drives itself -- it keeps the serials a move
+ * wants -- around app_pointer_from_touch(); each contact's own events go
+ * through app_touch(). A pen is the pointer too, through the pointer calls,
+ * with app_pen() beside each for its readings. Pump thread, all three. */
+/* A contact's event: FNL_EVENT_TOUCH_DOWN, _MOVE, _UP or _CANCEL, the
+ * backend saying each contact's down once and its up or cancel once. A
+ * first contact that lands on the library's bar, a control or an edge is
+ * the library's, and none of its events is posted. */
+void app_touch(App *a, FnlEventType type, int id, double x_pt, double y_pt,
+			   float pressure);
+/* The pointer calls that follow, until this is called with false, are a
+ * touch's: under FnlInitDesc::no_touch_pointer they post nothing, and the
+ * library's bar still acts on them. */
+void app_pointer_from_touch(App *a, bool touch);
+/* A pen's reading, FnlPenEvent's fields and FnlPenFlags. */
+void app_pen(App *a, double x_pt, double y_pt, float pressure, float tilt_x,
+			 float tilt_y, uint32_t flags);
+
+/* ---- pad/pad.c: the gamepads and joysticks, as core sees them -------------
+ * The program's (Host::pads). Main thread, all four. */
+/* Open them for the host, FnlInitDesc::pads; a system with none, or one
+ * that will not open, is a line through the log sink and no pads. */
+void pad_open(Host *h, bool background);
+/* Close them, with the host's last window. */
+void pad_close(Host *h);
+/* Which window their events go to, after a focus changed: the focused one,
+ * or with `background` the first, or none. */
+void pad_retarget(Host *h);
+/* A window is going: its events go elsewhere from here, and none of the
+ * pads' threads holds it after this returns. */
+void pad_window_gone(Host *h, App *a);
 /* Whether text entry is on. What a backend asks before doing work that only
  * text entry wants: translating a key through the layout, arming a repeat. */
 bool app_text_input(const App *a);
@@ -3501,6 +3556,9 @@ void app_event(App *a, FnlEvent *ev);
 /* The library's own notification, queued from the render thread: the same
  * queue, with no input stamping (frame.c's device_recover()). */
 void app_event_post(App *a, FnlEvent *ev);
+/* An input from a thread of its own (the pads'), stamped `age` seconds
+ * before now, negative for none. Any thread; the caller keeps `a` alive. */
+void app_event_any(App *a, FnlEvent *ev, double age);
 /* How long ago the input the backend is about to hand in was made, by the
  * window server's or the device's own stamp on it: the start of what
  * fnl_input_latency_ms() measures, for the next counted event app_event()
@@ -3534,6 +3592,8 @@ bool echo_wanted_by_env(void);
  * range check for a key a caller hands in, which no list here has to
  * follow the enum for. Any thread. */
 bool echo_key_known(FnlKey k);
+/* An FnlPadButton's word in the echo, "unknown" past the table. */
+const char *echo_pad_button_name(int b);
 
 /* ---- binding.c ------------------------------------------------------------
  * The library's own keys as actions. binding_defaults() seeds a new window

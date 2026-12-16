@@ -555,7 +555,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   Model Context Protocol server in the program on
   `$XDG_RUNTIME_DIR/fenestal-<pid>.sock` (`socat - UNIX-CONNECT:<path>`
   bridges a stdio client) with `state`, `process`, `events`, `key`, `text`,
-  `pointer`, `capture`, `controls`, `window`, `log` and, Debug, `fault`.
+  `pointer`, `touch`, `pad`, `capture`, `controls`, `window`, `log` and,
+  Debug, `fault`.
   Input goes in where the backend's would -- KMS's cursor follows it -- so it is
   no check on the window server's side. One client at a time; what it left
   pressed is released when it goes. Windows too, on Winsock's `AF_UNIX`
@@ -963,6 +964,10 @@ src/core/              the lifetime, the two error tiers, the frame policy,
 src/audio/             the audio streams: the system's sound service, no
                        window's, naming no window server or graphics API;
                        mixer.c the voices mixed into a stream
+src/pad/               the gamepads and joysticks, the program's: pad.c the
+                       slots and the events, and a reader per system on a
+                       thread of its own (evdev, XInput, GameController),
+                       naming no window server or graphics API
 src/backend/           what the backends with no character delivery share
                        and none owns: the layout (keymap*.c), evdev's key
                        table and input ABI (evdev_keys.h, evdev_input.h),

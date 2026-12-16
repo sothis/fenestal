@@ -2066,33 +2066,65 @@ static void raw_forwarded(App *a)
 	}
 }
 
+/* Whether the mouse message being handled is one Windows made of a finger:
+ * the first contact's promotion (*the touchscreen and the pen*, below). Its
+ * extra information carries the pen-and-touch signature, MI_WP_SIGNATURE,
+ * with 0x80 set for touch; a pen's promotion has the signature without it,
+ * and a pen is the caller's pointer whatever is asked. Valid for a message
+ * GetMessage took off the queue, which every mouse message is. */
+#define PROMOTED_MASK        0xFFFFFF00u
+#define PROMOTED_SIGNATURE   0xFF515700u
+#define PROMOTED_TOUCH       0x00000080u
+
+static bool mouse_from_touch(void)
+{
+	const DWORD x = (DWORD)(ULONG_PTR)GetMessageExtraInfo();
+	return (x & PROMOTED_MASK) == PROMOTED_SIGNATURE &&
+		   (x & PROMOTED_TOUCH) != 0;
+}
+
 /* WM_MOUSEMOVE: the pointer's position in logical points, the space the
  * overlay draws in; Win32 reports client-area pixels. Suppressed while
  * captured, when WM_INPUT's deltas carry the movement. */
 static void on_motion(App *a, HWND hwnd, LPARAM lp)
 {
+	struct BackendState *p = a->backend_state;
 	if (a->pointer_captured)
 		return;
 
-	const int s120 = want_s120(a);
-	a->ptr_x       = px_to_ptf(GET_X_LPARAM(lp), s120);
-	a->ptr_y       = px_to_ptf(GET_Y_LPARAM(lp), s120);
+	const int s120   = want_s120(a);
+	a->ptr_x         = px_to_ptf(GET_X_LPARAM(lp), s120);
+	a->ptr_y         = px_to_ptf(GET_Y_LPARAM(lp), s120);
+	const bool touch = mouse_from_touch();
 
+	/* The mouse inside a window a finger entered: a caller that was not
+	 * told of the finger's enter is told now, before the motion. */
+	if (!touch && p->touch_entered) {
+		p->touch_entered = false;
+		if (a->no_touch_pointer && p->tracking_leave)
+			app_pointer_presence(a, true, a->ptr_x, a->ptr_y);
+	}
+	/* The mark put back as found: a finger's press can be inside the modal
+	 * loop win32_drag() runs, whose messages come through here. */
+	const bool was = a->touch_driving;
+	app_pointer_from_touch(a, touch);
 	/* Asked for once per entry, and re-armed by the leave itself. Win32 sends
 	 * nothing to say the pointer has gone unless asked, so a titlebar button
 	 * would stay lit and a caller would never hear the pointer arrive or
 	 * leave -- TME_LEAVE is what brings the WM_MOUSELEAVE that says both. */
-	if (!a->backend_state->tracking_leave) {
-		TRACKMOUSEEVENT tme              = { .cbSize    = sizeof tme,
-											 .dwFlags   = TME_LEAVE,
-											 .hwndTrack = hwnd };
-		a->backend_state->tracking_leave = TrackMouseEvent(&tme) != 0;
+	if (!p->tracking_leave) {
+		TRACKMOUSEEVENT tme = { .cbSize    = sizeof tme,
+								.dwFlags   = TME_LEAVE,
+								.hwndTrack = hwnd };
+		p->tracking_leave   = TrackMouseEvent(&tme) != 0;
+		p->touch_entered    = touch;
 		/* Nothing was tracked, so this is the pointer arriving. */
 		app_pointer_presence(a, true, a->ptr_x, a->ptr_y);
 	}
 	app_pointer_motion(a, a->ptr_x, a->ptr_y);
 	Edge edge;
 	deco_pointer_at(a, a->ptr_x, a->ptr_y, &edge);
+	app_pointer_from_touch(a, was);
 }
 
 /* WM_MOUSEWHEEL and WM_MOUSEHWHEEL: the step. */
@@ -2118,14 +2150,27 @@ static void on_button(App *a, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_MBUTTONUP: b = FNL_BUTTON_MIDDLE; break;
 	default: b = FNL_BUTTON_LEFT; break;
 	}
+	/* A finger's press while the pointer is captured is no press, as on
+	 * every backend: the way out of a capture is the keyboard's. Its
+	 * release goes only for a press that went. */
+	const bool touch = mouse_from_touch();
+	if (touch && a->pointer_captured &&
+		(down || !(a->buttons_down & (1u << (unsigned)b))))
+		return;
+	/* Before the press, which may hand the contact to win32_drag(). */
+	if (b == FNL_BUTTON_LEFT)
+		a->backend_state->touch_left = down && touch;
 	/* Taken before the press is acted on, as win32_drag() releases it. */
 	if (down)
 		SetCapture(hwnd);
 	/* A press on the bar's drag strip or on an edge never arrives here:
 	 * WM_NCHITTEST gave those to Windows, which runs the drag itself. */
+	const bool was = a->touch_driving;
+	app_pointer_from_touch(a, touch);
 	app_pointer_button(a, b, down, px_to_ptf(GET_X_LPARAM(lp), s120),
 					   px_to_ptf(GET_Y_LPARAM(lp), s120),
 					   (uint32_t)GetMessageTime());
+	app_pointer_from_touch(a, was);
 	/* An up message's key state is the one after this release. */
 	if (!down && !(wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) &&
 		GetCapture() == hwnd)
@@ -2139,10 +2184,265 @@ static void on_button(App *a, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
  * is next pressed and the titlebar stays armed. */
 static void on_capture_lost(App *a)
 {
+	/* A finger's press is released as a finger's. */
+	struct BackendState *p = a->backend_state;
+	const bool was         = a->touch_driving;
+	app_pointer_from_touch(a, p->touch_left);
+	p->touch_left = false;
 	for (int b = FNL_BUTTON_LEFT; b <= FNL_BUTTON_RIGHT; b++)
 		if (a->buttons_down & (1u << b))
 			app_pointer_button(a, (FnlButton)b, false, a->ptr_x, a->ptr_y,
 							   (uint32_t)GetMessageTime());
+	app_pointer_from_touch(a, was);
+}
+
+/* ---- the touchscreen and the pen ------------------------------------------
+ *
+ * Both arrive as WM_POINTER* (Windows 8 on; the tree wants 10), each
+ * pointer's messages to the window it came down in. The mouse is not moved
+ * onto them -- no EnableMouseInPointer -- since its own messages are where
+ * the raw input and the titlebar's WM_NC* handling were measured.
+ *
+ * A touch's pointer is Windows' own. Every WM_POINTER* goes on to
+ * DefWindowProc, which promotes the primary contact -- the first down when
+ * none is -- to mouse messages: WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP
+ * in the client area, and over the bar's strip and the edges, which the hit
+ * test gives Windows, WM_NCLBUTTONDOWN and the system's own move or resize
+ * under the finger. That is the first contact as every backend makes it,
+ * and the one way to the modal move loop win32_drag() enters for a caller's
+ * fnl_begin_move(), which follows the mouse: a pointer made here from the
+ * finger would leave that loop following nothing. So only each contact's
+ * app_touch() is added here, and the promoted messages are told apart by
+ * their signature (mouse_from_touch()) and wrapped in
+ * app_pointer_from_touch(), which is what no_touch_pointer acts on. A
+ * contact on the strip or an edge is WM_NCPOINTER*, left to Windows: the
+ * library's, as app_touch() would have it.
+ *
+ * A pen's pointer is Windows' promotion too -- the tip the left button, the
+ * barrel with the tip the right -- and is the caller's pointer whatever is
+ * asked; app_pen() goes beside each of its pointer messages. */
+
+/* POINTER_INFO's stamp, on now_seconds()'s clock where it has one: the
+ * performance counter's reading when the input arrived. The message time,
+ * in the tick's steps, where not. */
+static void pointer_stamp(App *a, const POINTER_INFO *pi)
+{
+	LARGE_INTEGER f;
+	double age = -1.0;
+	if (pi->PerformanceCount && QueryPerformanceFrequency(&f) && f.QuadPart)
+		age = now_seconds() -
+			  (double)pi->PerformanceCount / (double)f.QuadPart;
+	else if (pi->dwTime)
+		age = (double)(DWORD)(GetTickCount() - pi->dwTime) * 1e-3;
+	app_input_age(a, age);
+}
+
+/* A pointer's place in window points: Windows gives it in screen pixels. */
+static void pointer_place(App *a, HWND hwnd, POINT px, double *x, double *y)
+{
+	const int s120 = want_s120(a);
+	ScreenToClient(hwnd, &px);
+	*x = px_to_ptf(px.x, s120);
+	*y = px_to_ptf(px.y, s120);
+}
+
+static int touch_find(const struct BackendState *p, UINT32 id)
+{
+	for (int i = 0; i < p->touch_n; i++)
+		if (p->touches[i].id == id)
+			return i;
+	return -1;
+}
+
+static void touch_forget(struct BackendState *p, int i)
+{
+	p->touches[i] = p->touches[--p->touch_n];
+}
+
+/* A contact the window will hear no more of, or will no longer follow:
+ * cancelled where it was last. A cancel carries no stamp; it counts from
+ * now. */
+static void touch_cancel(App *a, int i)
+{
+	struct BackendState *p = a->backend_state;
+	const UINT32 id        = p->touches[i].id;
+	const double x = p->touches[i].x, y = p->touches[i].y;
+	touch_forget(p, i);
+	app_input_age(a, -1.0);
+	app_touch(a, FNL_EVENT_TOUCH_CANCEL, (int)id, x, y, 1.0f);
+}
+
+/* The primary contact's press has handed the window to the system's move or
+ * resize loop (win32_drag()): the contact is cancelled to the caller, as a
+ * move begun from a content press is on Wayland, and what Windows sends of
+ * it after -- its messages still promoted to the loop's mouse -- is no
+ * longer followed. */
+static void touch_handed_over(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	if (!p->touch_left)
+		return;
+	for (int i = 0; i < p->touch_n; i++)
+		if (p->touches[i].primary) {
+			touch_cancel(a, i);
+			return;
+		}
+}
+
+/* WM_POINTERDOWN, _UPDATE and _UP of a touch. Pressure is 0 to 1024 where
+ * the screen says, and 1 for the caller where it does not. */
+static void on_touch(App *a, HWND hwnd, UINT msg, UINT32 id)
+{
+	struct BackendState *p = a->backend_state;
+	POINTER_TOUCH_INFO ti;
+	if (!GetPointerTouchInfo(id, &ti))
+		return;
+	const POINTER_INFO *pi = &ti.pointerInfo;
+	double x, y;
+	pointer_place(a, hwnd, pi->ptPixelLocation, &x, &y);
+	const float pressure = (ti.touchMask & TOUCH_MASK_PRESSURE)
+							   ? (float)ti.pressure / 1024.0f
+							   : 1.0f;
+	int i = touch_find(p, id);
+	if (msg == WM_POINTERDOWN) {
+		if (i >= 0 || p->touch_n >= WIN32_TOUCH_MAX)
+			return;
+		i                     = p->touch_n++;
+		p->touches[i].id      = id;
+		p->touches[i].x       = x;
+		p->touches[i].y       = y;
+		p->touches[i].primary = (pi->pointerFlags & POINTER_FLAG_PRIMARY) != 0;
+		pointer_stamp(a, pi);
+		/* Before the promoted press, which comes after this message has
+		 * been to DefWindowProc: whether the contact is the bar's is asked
+		 * of the bar as it was before the press changed it, and only of
+		 * the contact that is the pointer -- Windows' primary one, whose
+		 * press is dropped while the pointer is captured (on_button()). */
+		const bool was = a->touch_driving;
+		app_pointer_from_touch(a, p->touches[i].primary &&
+									  !a->pointer_captured);
+		app_touch(a, FNL_EVENT_TOUCH_DOWN, (int)id, x, y, pressure);
+		app_pointer_from_touch(a, was);
+		return;
+	}
+	if (i < 0)
+		return;
+	if (msg == WM_POINTERUPDATE) {
+		p->touches[i].x = x;
+		p->touches[i].y = y;
+		pointer_stamp(a, pi);
+		app_touch(a, FNL_EVENT_TOUCH_MOVE, (int)id, x, y, pressure);
+		return;
+	}
+	/* An up flagged cancelled is a contact that went abnormally -- the
+	 * device gone with it down, input the system would not take. */
+	touch_forget(p, i);
+	pointer_stamp(a, pi);
+	app_touch(a,
+			  (pi->pointerFlags & POINTER_FLAG_CANCELED)
+				  ? FNL_EVENT_TOUCH_CANCEL
+				  : FNL_EVENT_TOUCH_UP,
+			  (int)id, x, y, pressure);
+}
+
+/* WM_POINTERCAPTURECHANGED: the window has lost the pointer -- another took
+ * it, or the system did. A contact it was following is cancelled. */
+static void on_pointer_lost(App *a, UINT32 id)
+{
+	const int i = touch_find(a->backend_state, id);
+	if (i >= 0)
+		touch_cancel(a, i);
+}
+
+/* WM_POINTERUPDATE, _DOWN, _UP and _LEAVE of a pen: its reading, beside the
+ * mouse messages Windows promotes it to. Leaving is the window's range as
+ * well as the tablet's: a pen hovering off the window, or over its strip,
+ * where Windows sends WM_NCPOINTER* instead, has gone as far as the caller
+ * can tell. */
+static void on_pen(App *a, HWND hwnd, UINT msg, UINT32 id)
+{
+	struct BackendState *p = a->backend_state;
+	POINTER_PEN_INFO pp;
+	const bool read = GetPointerPenInfo(id, &pp) != 0;
+	if (msg == WM_POINTERLEAVE || !read ||
+		!(pp.pointerInfo.pointerFlags & POINTER_FLAG_INRANGE)) {
+		if (!p->pen_in_range)
+			return;
+		p->pen_in_range = false;
+		if (read)
+			pointer_stamp(a, &pp.pointerInfo);
+		else
+			app_input_age(a, -1.0);
+		app_pen(a, p->pen_x, p->pen_y, 0.0f, 0.0f, 0.0f, 0);
+		return;
+	}
+	const POINTER_FLAGS f = pp.pointerInfo.pointerFlags;
+	double x, y;
+	pointer_place(a, hwnd, pp.pointerInfo.ptPixelLocation, &x, &y);
+	uint32_t flags = FNL_PEN_IN_RANGE;
+	if (f & POINTER_FLAG_INCONTACT)
+		flags |= FNL_PEN_TIP;
+	/* The barrel button is PEN_FLAG_BARREL, and the pointer's second
+	 * button as well; Windows names no second barrel button. */
+	if ((pp.penFlags & PEN_FLAG_BARREL) || (f & POINTER_FLAG_SECONDBUTTON))
+		flags |= FNL_PEN_BARREL_1;
+	/* INVERTED is the other end in range, ERASER that end pressed. */
+	if (pp.penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED))
+		flags |= FNL_PEN_ERASER;
+	/* 0 to 1024 where the pen says; a tip down on one that does not is
+	 * pressed as a finger with no pressure is. */
+	float pressure = 0.0f;
+	if (flags & FNL_PEN_TIP)
+		pressure = (pp.penMask & PEN_MASK_PRESSURE)
+					   ? (float)pp.pressure / 1024.0f
+					   : 1.0f;
+	const float tilt_x =
+		(pp.penMask & PEN_MASK_TILT_X) ? (float)pp.tiltX : 0.0f;
+	const float tilt_y =
+		(pp.penMask & PEN_MASK_TILT_Y) ? (float)pp.tiltY : 0.0f;
+	p->pen_in_range = true;
+	p->pen_x        = x;
+	p->pen_y        = y;
+	pointer_stamp(a, &pp.pointerInfo);
+	app_pen(a, x, y, pressure, tilt_x, tilt_y, flags);
+}
+
+/* Every WM_POINTER* the window answers, by the kind of pointer; a mouse's
+ * never comes, nor a touchpad's, which Windows keeps on the mouse. The
+ * message goes on to DefWindowProc whatever is done here, for the promotion
+ * above. */
+static void on_pointer(App *a, HWND hwnd, UINT msg, WPARAM wp)
+{
+	const UINT32 id = GET_POINTERID_WPARAM(wp);
+	POINTER_INPUT_TYPE type;
+	if (!GetPointerType(id, &type))
+		return;
+	if (type == PT_TOUCH && msg != WM_POINTERLEAVE)
+		on_touch(a, hwnd, msg, id);
+	else if (type == PT_PEN)
+		on_pen(a, hwnd, msg, id);
+}
+
+/* What Windows' own pen and touch service would add over the window:
+ * press-and-hold as a right click, flicks, and the rings and dots of its
+ * feedback. A caller that reads touch would see a hold as a held contact
+ * and the right click after it as the pointer's own. The property is read
+ * by the service as the window is first touched, so it is set as the window
+ * is made, and taken off before it goes. Each is a nicety: one refused is
+ * Windows' behaviour left in place, and not worth a line. */
+#define TABLET_PROPERTY            L"MicrosoftTabletPenServiceProperty"
+#define TABLET_NO_PRESS_AND_HOLD   0x00000001u
+#define TABLET_NO_FLICKS           0x00010000u
+
+static void touch_quiet(HWND hwnd)
+{
+	SetPropW(hwnd, TABLET_PROPERTY,
+			 (HANDLE)(ULONG_PTR)(TABLET_NO_PRESS_AND_HOLD |
+								 TABLET_NO_FLICKS));
+	const BOOL off = FALSE;
+	for (unsigned t = FEEDBACK_TOUCH_CONTACTVISUALIZATION;
+		 t <= FEEDBACK_GESTURE_PRESSANDTAP; t++)
+		SetWindowFeedbackSetting(hwnd, (FEEDBACK_TYPE)t, 0, sizeof off, &off);
 }
 
 /* ---- the window procedure ------------------------------------------------ */
@@ -2598,10 +2898,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		cursor_apply(a, hwnd);
 		return TRUE;
 
-	case WM_MOUSELEAVE:
-		a->backend_state->tracking_leave = false;
+	/* A leave is a finger's where the enter was. */
+	case WM_MOUSELEAVE: {
+		struct BackendState *p = a->backend_state;
+		const bool was         = a->touch_driving;
+		p->tracking_leave      = false;
+		app_pointer_from_touch(a, p->touch_entered);
+		p->touch_entered = false;
 		app_pointer_presence(a, false, a->ptr_x, a->ptr_y);
+		app_pointer_from_touch(a, was);
 		return 0;
+	}
 
 	case WM_TIMER:
 		if (wp == FLOOR_TIMER_ID) {
@@ -2728,6 +3035,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if ((HWND)lp != hwnd)
 			on_capture_lost(a);
 		return 0;
+
+	/* A touch's or a pen's, by way of DefWindowProc, which promotes it to
+	 * the mouse (*the touchscreen and the pen*). */
+	case WM_POINTERDOWN:
+	case WM_POINTERUPDATE:
+	case WM_POINTERUP:
+	case WM_POINTERLEAVE: on_pointer(a, hwnd, msg, wp); break;
+
+	case WM_POINTERCAPTURECHANGED:
+		on_pointer_lost(a, GET_POINTERID_WPARAM(wp));
+		break;
 
 	case WM_CLOSE: app_close_requested(a); return 0;
 
@@ -2956,6 +3274,8 @@ static FnlResult win32_open(App *a)
 
 	/* The input method as text entry stands at the open (imm_associate()). */
 	imm_associate(a, p->hwnd);
+	/* Before the window is shown, and so before its first touch. */
+	touch_quiet(p->hwnd);
 
 	p->dpi = GetDpiForWindow(p->hwnd);
 	if (!p->dpi)
@@ -3086,6 +3406,7 @@ static void win32_close(App *a)
 	 * its own handle on them. */
 	if (p->hwnd) {
 		p->closing = true;
+		RemovePropW(p->hwnd, TABLET_PROPERTY);
 		DestroyWindow(p->hwnd);
 	}
 	if (p->size_event)
@@ -3306,6 +3627,7 @@ static void win32_minimize(App *a)
  * itself. Without it the window follows nothing. */
 static void win32_drag(App *a, WPARAM ht)
 {
+	touch_handed_over(a);
 	ReleaseCapture();
 	/* lParam is the screen position, which the loop uses as the drag's
 	 * origin. GetMessagePos packs the pointer's, which is where the press it

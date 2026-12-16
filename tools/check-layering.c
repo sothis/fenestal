@@ -323,6 +323,9 @@ static const Layer ALLOWED[] = {
 	/* The audio streams: the system's sound service, which is no window
 	 * server and no graphics API. */
 	{ "src/audio", -1 },
+	/* The gamepads and joysticks: the kernel's input interface on Linux and
+	 * FreeBSD, which the kms column counts, and no window server. */
+	{ "src/pad", 5 },
 	{ "src/backend", -1 },
 	{ "src/backend/wayland", 0 },
 	{ "src/backend/x11", 1 },

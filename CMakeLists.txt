@@ -720,6 +720,7 @@ if(wayland IN_LIST FNL_BACKENDS)
     wayland_protocol(xdg-activation-v1)
     wayland_protocol(xdg-decoration-unstable-v1)
     wayland_protocol(cursor-shape-v1)
+    wayland_protocol(tablet-v2)
     wayland_protocol(viewporter)
     wayland_protocol(fractional-scale-v1)
     wayland_protocol(pointer-constraints-unstable-v1)
@@ -1949,8 +1950,22 @@ else()
     list(APPEND FNL_AUDIO_SOURCES src/audio/pipewire.c)
 endif()
 
+# The gamepads and joysticks (fenestal.h *gamepads and joysticks*): the
+# slots and the events, the same on every system, and the system's reader --
+# evdev on Linux and FreeBSD, XInput on Windows, GameController on macOS --
+# each opened at run time, so nothing joins the link line.
+set(FNL_PAD_SOURCES src/pad/pad.c)
+if(WIN32)
+    list(APPEND FNL_PAD_SOURCES src/pad/xinput.c)
+elseif(APPLE)
+    list(APPEND FNL_PAD_SOURCES src/pad/gamecontroller.m)
+else()
+    list(APPEND FNL_PAD_SOURCES src/pad/evdev.c)
+endif()
+
 set(FNL_SOURCES
-    ${FNL_CORE_SOURCES} ${FNL_AUDIO_SOURCES} ${FNL_BACKEND_SOURCES}
+    ${FNL_CORE_SOURCES} ${FNL_AUDIO_SOURCES} ${FNL_PAD_SOURCES}
+    ${FNL_BACKEND_SOURCES}
     ${FNL_RENDERER_SOURCES}
     ${FNL_FONT_STUB} ${FNL_LICENCE_STUB}
     ${FNL_PROTO_SRCS} ${FNL_GEN_FILES})
