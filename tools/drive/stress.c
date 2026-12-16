@@ -2714,6 +2714,210 @@ static void section_clipboard(Env *e)
 	long_paste(e);
 }
 
+/* ---- a finger on a touchscreen ------------------------------------------ */
+
+static int count_of(const char *s, const char *needle)
+{
+	int n = 0;
+	for (const char *p = s; p && (p = strstr(p, needle)); p += strlen(needle))
+		n++;
+	return n;
+}
+
+/* What the echo said since `m`, once `until` is in it and the window has
+ * gone quiet after, or the wait is over. */
+static const char *said_since(Env *e, long m, const char *until)
+{
+	const double end = mono() + 3.0 * patience();
+	while (mono() < end && !strstr(env_since(e, m), until))
+		env_events(e, 100, until);
+	env_quiet(e, PAUSE, 2.0);
+	return env_since(e, m);
+}
+
+/* The contact ids of every "EV touch down" in `s`, up to `max`. */
+static int touch_ids(const char *s, int *ids, int max)
+{
+	int n = 0;
+	for (const char *p = s; n < max && (p = strstr(p, "EV touch down "));) {
+		p += strlen("EV touch down ");
+		if (sscanf(p, "%d", &ids[n]) == 1)
+			n++;
+	}
+	return n;
+}
+
+/* A finger, through the hands' touchscreen: the touches a program reads,
+ * and the first contact as the pointer -- the bar's drag, its double tap,
+ * a press that takes no pointer. DESIGN *Wayland*, *A touch is the
+ * pointer*, and the plan's harness section (docs/input-devices-plan.md). */
+static void section_touch(Env *e)
+{
+	if (!env_has(e, CAP_TOUCH))
+		return;
+	section("touch");
+	char why[160];
+	if (!env_touch_fit(e, why, sizeof why)) {
+		check("a touch lands in the window", false, why);
+		return;
+	}
+	check("a touch lands in the window", true, "");
+	State        s  = st_of(e);
+	const double cx = s.content_x + s.content_w / 2;
+	const double cy = s.content_y + s.content_h / 2;
+	char         info[160];
+
+	long m = env_mark(e);
+	env_touch(e, 0, cx, cy);
+	nap(0.1);
+	env_lift(e, 0);
+	const char *t = said_since(e, m, "EV touch up");
+	snprintf(info, sizeof info, "%d down, %d up, %d press, %d release",
+			 count_of(t, "EV touch down "), count_of(t, "EV touch up "),
+			 count_of(t, "EV button left press"),
+			 count_of(t, "EV button left release"));
+	check("a tap is one touch down and one touch up",
+		  count_of(t, "EV touch down ") == 1 &&
+			  count_of(t, "EV touch up ") == 1,
+		  info);
+	check("and the pointer's one press and one release",
+		  count_of(t, "EV button left press") == 1 &&
+			  count_of(t, "EV button left release") == 1,
+		  info);
+	check("a tap on the content takes no pointer", !strstr(t, "EV capture 1"),
+		  "");
+	nap(0.6);
+
+	/* Two fingers: two contacts, and the second is not the pointer. */
+	m = env_mark(e);
+	env_touch(e, 0, cx - 80, cy);
+	nap(0.1);
+	env_touch(e, 1, cx + 80, cy);
+	nap(0.1);
+	env_touch(e, 1, cx + 120, cy + 20);
+	nap(0.1);
+	env_lift(e, 1);
+	nap(0.1);
+	env_lift(e, 0);
+	t = said_since(e, m, "EV touch up");
+	int ids[4];
+	const int nid = touch_ids(t, ids, 4);
+	snprintf(info, sizeof info, "%d down, %d move, %d up, %d press", nid,
+			 count_of(t, "EV touch move "), count_of(t, "EV touch up "),
+			 count_of(t, "EV button left press"));
+	check("two fingers are two contacts",
+		  nid == 2 && ids[0] != ids[1] && count_of(t, "EV touch up ") == 2,
+		  info);
+	check("the second finger moves as itself",
+		  count_of(t, "EV touch move ") >= 1, info);
+	check("and is not the pointer",
+		  count_of(t, "EV button left press") == 1, info);
+	nap(0.6);
+
+	/* A palm: the server's cancel, which releases the pointer's press. */
+	m = env_mark(e);
+	env_touch(e, 0, cx, cy);
+	nap(0.15);
+	env_palm(e, 0);
+	nap(0.3);
+	env_lift(e, 0);
+	t = said_since(e, m, "EV button left release");
+	snprintf(info, sizeof info, "%d cancel, %d up, %d release",
+			 count_of(t, "EV touch cancel "), count_of(t, "EV touch up "),
+			 count_of(t, "EV button left release"));
+	/* A cancel where the reader knows palms (libinput's compositors, KMS);
+	 * an end of either kind where it may not (Xorg's driver), said which. */
+	check("a palm ends the contact once",
+		  count_of(t, "EV touch cancel ") + count_of(t, "EV touch up ") == 1,
+		  info);
+	check("and releases the pointer's press",
+		  count_of(t, "EV button left release") == 1, info);
+	nap(0.6);
+
+	/* The bar is the library's: the pointer is told of the press, the
+	 * program of no touch. */
+	if (s.content_y < 20) {
+		na("a touch on the titlebar is the library's", "no titlebar");
+		return;
+	}
+	const double bx = caption_x(s.window_w), by = s.content_y / 2;
+	m = env_mark(e);
+	env_touch(e, 0, bx, by);
+	nap(0.1);
+	env_lift(e, 0);
+	t = said_since(e, m, "EV button left release");
+	snprintf(info, sizeof info, "%d touch down, %d press",
+			 count_of(t, "EV touch down "),
+			 count_of(t, "EV button left press"));
+	check("a touch on the titlebar is the library's",
+		  count_of(t, "EV touch down ") == 0 &&
+			  count_of(t, "EV button left press") == 1,
+		  info);
+	nap(0.6);
+
+	/* The bar dragged by a finger moves the window, and lets go: the
+	 * press is released however the server took the move. Aimed by the
+	 * fit, which is the screen's: the finger goes on 120,80 points from
+	 * where it began, wherever the window has got to. */
+	if (env_has(e, CAP_SERVER_RECT)) {
+		int      x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+		unsigned w0 = 0, h0 = 0, w1 = 0, h1 = 0;
+		const bool had = env_rect_still(e, &x0, &y0, &w0, &h0);
+		m = env_mark(e);
+		env_touch(e, 0, bx, by);
+		nap(0.08);
+		for (int i = 1; i <= 24; i++) {
+			env_touch(e, 0, bx + 120.0 * i / 24, by + 80.0 * i / 24);
+			nap(0.02);
+		}
+		env_lift(e, 0);
+		t = said_since(e, m, "EV button left release");
+		const int let_go = count_of(t, "EV button left release");
+		env_rect_still(e, &x1, &y1, &w1, &h1);
+		snprintf(info, sizeof info, "window %+d,%+d", x1 - x0, y1 - y0);
+		check("a finger on the titlebar drags the window",
+			  had && (x1 != x0 || y1 != y0), info);
+		check("and the press is let go", let_go == 1, "");
+		/* Back, the same way, so that the fit holds again. */
+		env_touch(e, 0, bx + 120.0, by + 80.0);
+		nap(0.08);
+		for (int i = 23; i >= 0; i--) {
+			env_touch(e, 0, bx + 120.0 * i / 24, by + 80.0 * i / 24);
+			nap(0.02);
+		}
+		env_lift(e, 0);
+		env_quiet(e, PAUSE, 2.0);
+		nap(0.6);
+	} else {
+		na("a finger on the titlebar drags the window",
+		   "the server does not say where the window is");
+	}
+
+	/* A double tap on the bar maximises, and another puts it back. Last:
+	 * the window moves, and the fit with it. */
+	if (!env_has(e, CAP_MAXIMIZE) || s.maximized || s.fullscreen) {
+		na("a double tap on the titlebar maximises",
+		   "no maximize here, or the window is already");
+		return;
+	}
+	m = env_mark(e);
+	for (int i = 0; i < 2; i++) {
+		env_touch(e, 0, bx, by);
+		nap(0.05);
+		env_lift(e, 0);
+		nap(0.1);
+	}
+	t = said_since(e, m, "max 1");
+	const bool maxed = strstr(t, "EV window fs 0 max 1") != NULL;
+	check("a double tap on the titlebar maximises", maxed, "");
+	if (maxed) {
+		/* Put back through the port's knob, which aims at nothing. */
+		m = env_mark(e);
+		(void)mcp_call(g_port, "window", "{\"maximized\":false}");
+		(void)said_since(e, m, "max 0");
+	}
+}
+
 /* ---- a picture in the overlay ------------------------------------------- */
 
 static void section_picture(Env *e)
@@ -3241,6 +3445,7 @@ static int one(Env *e)
 		section_minimize, section_monitors, section_wheel,
 		section_text,     section_modes,    section_clipboard,
 		section_picture,  section_drawn,    section_second,
+		section_touch,
 	};
 	for (size_t i = 0; i < sizeof SECTIONS / sizeof SECTIONS[0] && !g_sig; i++)
 		SECTIONS[i](e);

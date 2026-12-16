@@ -252,3 +252,24 @@ bool hands_tap_key(Hands *h, int evdev, double hold)
 	nap(hold);
 	return hands_key(h, evdev, false);
 }
+
+bool hands_touch(Hands *h, int slot, double fx, double fy)
+{
+	char line[96];
+	snprintf(line, sizeof line, "touch %d %.5f %.5f", slot, fx, fy);
+	return command(h, line);
+}
+
+bool hands_lift(Hands *h, int slot)
+{
+	char line[32];
+	snprintf(line, sizeof line, "lift %d", slot);
+	return command(h, line);
+}
+
+bool hands_palm(Hands *h, int slot)
+{
+	char line[32];
+	snprintf(line, sizeof line, "palm %d", slot);
+	return command(h, line);
+}

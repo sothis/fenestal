@@ -852,6 +852,13 @@ are `uinput_hands.c`'s header). weston and KMS have nobody to say where a
 window is, so the pointer is aimed by the port's `state`, as the native
 Wayland window's is.
 
+A finger is aimed otherwise: the touchscreen's fractions land where the server
+maps the device, which is the server's choice of output, so `env_touch_fit()`
+taps twice near the screen's middle and fits the window points the echo reports
+(`EV touch down`), and `env_touch()` aims by that. A round whose touches land
+outside the window says so in the touch section's first check
+(`section_touch()`, `CAP_TOUCH`) and runs none of the rest.
+
 The weston round's picture is `weston-screenshooter`'s, which weston allows
 under `--debug`, and the library's line at open says which optional globals
 weston left unbound. The round moves the window between no monitors there: a

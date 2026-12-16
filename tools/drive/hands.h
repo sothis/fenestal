@@ -37,6 +37,14 @@ bool hands_key(Hands *h, int evdev, bool down);
 bool hands_scroll(Hands *h, int axis, int steps);
 /* Down and up: `hold` seconds between, and the reply of each. */
 bool hands_tap_key(Hands *h, int evdev, double hold);
+/* A touchscreen's finger in `slot` (0 to 9), down or moved to (fx, fy) --
+ * fractions, 0 to 1 from the top left, of whatever the reader maps the
+ * device onto -- lifted, or made a palm, which a reader that knows one
+ * cancels. uinput-hands has a touchscreen and the portal none: false there,
+ * with the reply on stderr. */
+bool hands_touch(Hands *h, int slot, double fx, double fy);
+bool hands_lift(Hands *h, int slot);
+bool hands_palm(Hands *h, int slot);
 /* A key by the echo's name (Escape, A, LShift, IntlBackslash, ...): its
  * evdev code, or -1 where the name is not one a keyboard has. */
 int hands_evdev(const char *name);

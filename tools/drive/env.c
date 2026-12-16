@@ -42,13 +42,13 @@
 #define C_BARE_X11                                                            \
 	(CAP_SERVER_RECT | CAP_EDGE_RESIZE | CAP_READ_PIXELS | CAP_WM_PROPS |     \
 	 CAP_REMAP_KEY | CAP_MULTI_OUTPUT | CAP_RESIZABLE | CAP_KNOWN_LAYOUT |    \
-	 CAP_CLIPBOARD | CAP_MAXIMIZE)
+	 CAP_CLIPBOARD | CAP_MAXIMIZE | CAP_TOUCH)
 #define C_BARE_WAYLAND                                                        \
 	(CAP_GRAB_RING | CAP_MULTI_OUTPUT | CAP_RESIZABLE | CAP_KNOWN_LAYOUT |    \
-	 CAP_MAXIMIZE)
+	 CAP_MAXIMIZE | CAP_TOUCH)
 #define C_BARE_KMS                                                            \
 	(CAP_DRAWN_POINTER | CAP_KNOWN_LAYOUT | CAP_DISPLAY_MODES |               \
-	 CAP_FORCED_HOTPLUG | CAP_LAYOUT_GROUPS | CAP_SECOND_WINDOW)
+	 CAP_FORCED_HOTPLUG | CAP_LAYOUT_GROUPS | CAP_SECOND_WINDOW | CAP_TOUCH)
 #define C_WINDOWS                                                             \
 	(CAP_SERVER_RECT | CAP_EDGE_RESIZE | CAP_UNMINIMIZE | CAP_MULTI_OUTPUT |  \
 	 CAP_OUTPUT_PICK | CAP_DEAD_LAYOUT | CAP_RESIZABLE | CAP_SECOND_WINDOW |  \
@@ -4161,6 +4161,90 @@ bool env_scroll(Env *e, int axis, int steps)
 		return agent_wheel(e->agent, steps);
 	}
 	return e->hands && hands_scroll(e->hands, axis, steps);
+}
+
+/* The first "EV touch <what>" since `mark`, and where it was: the place a
+ * touch landed, as the program reports it. */
+static bool touch_seen(Env *e, long mark, const char *what, double *x,
+					   double *y)
+{
+	char want[32];
+	snprintf(want, sizeof want, "EV touch %s ", what);
+	const double end = mono() + 4.0;
+	for (;;) {
+		const char *s  = env_since(e, mark);
+		const char *at = s ? strstr(s, want) : NULL;
+		if (at && sscanf(at + strlen(want), "%*d %lf %lf", x, y) == 2)
+			return true;
+		if (mono() >= end)
+			return false;
+		env_events(e, 100, want);
+	}
+}
+
+bool env_touch_fit(Env *e, char *why, size_t n)
+{
+	e->touch_fit = false;
+	if (!e->hands) {
+		snprintf(why, n, "no hands");
+		return false;
+	}
+	/* Two points near the screen's middle, where a window a server placed
+	 * on its own is likeliest to be, far enough apart to measure and near
+	 * enough to land in a small one. Each is a tap on what lies there. */
+	static const double F[2] = { 0.45, 0.55 };
+	double x[2] = { 0.0, 0.0 }, y[2] = { 0.0, 0.0 };
+	for (int i = 0; i < 2; i++) {
+		const long m = env_mark(e);
+		if (!hands_touch(e->hands, 0, F[i], F[i])) {
+			snprintf(why, n, "the hands have no touchscreen");
+			return false;
+		}
+		const bool seen = touch_seen(e, m, "down", &x[i], &y[i]);
+		(void)hands_lift(e->hands, 0);
+		double ux, uy;
+		(void)touch_seen(e, m, "up", &ux, &uy);
+		if (!seen) {
+			snprintf(why, n,
+					 "a touch at %.2f of the screen did not reach the window",
+					 F[i]);
+			return false;
+		}
+		/* Not a double tap: the second is the click interval away. */
+		nap(0.6);
+	}
+	if (fabs(x[1] - x[0]) < 4.0 || fabs(y[1] - y[0]) < 4.0) {
+		snprintf(why, n, "two touches landed %.0f,%.0f apart", x[1] - x[0],
+				 y[1] - y[0]);
+		return false;
+	}
+	e->touch_ax  = (x[1] - x[0]) / (F[1] - F[0]);
+	e->touch_bx  = x[0] - e->touch_ax * F[0];
+	e->touch_ay  = (y[1] - y[0]) / (F[1] - F[0]);
+	e->touch_by  = y[0] - e->touch_ay * F[0];
+	e->touch_fit = true;
+	return true;
+}
+
+bool env_touch(Env *e, int slot, double wx, double wy)
+{
+	if (!e->hands || !e->touch_fit)
+		return false;
+	const double fx = (wx - e->touch_bx) / e->touch_ax;
+	const double fy = (wy - e->touch_by) / e->touch_ay;
+	if (!(fx >= 0.0 && fx <= 1.0 && fy >= 0.0 && fy <= 1.0))
+		return false;
+	return hands_touch(e->hands, slot, fx, fy);
+}
+
+bool env_lift(Env *e, int slot)
+{
+	return e->hands && hands_lift(e->hands, slot);
+}
+
+bool env_palm(Env *e, int slot)
+{
+	return e->hands && hands_palm(e->hands, slot);
 }
 
 /* Until the echo has said nothing for `pause`, or `timeout` has passed. The

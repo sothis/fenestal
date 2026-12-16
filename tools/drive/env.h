@@ -47,6 +47,8 @@ enum {
 	/* A maximize the window manager grants: sway's tiling has none, and
 	 * KMS's window is the output. */
 	CAP_MAXIMIZE    = 1u << 21,
+	/* A touchscreen of the hands', uinput's: the bare machines. */
+	CAP_TOUCH       = 1u << 22,
 };
 
 typedef enum {
@@ -136,6 +138,11 @@ typedef struct Env {
 	char   bridge[2300]; /* the command round reaches the port through */
 	bool   bridge_set;
 	bool   freebsd; /* the machine's system, where it is a bare one's */
+	/* Where a touch lands, in window points, for a fraction of the
+	 * touchscreen: x = touch_ax * f + touch_bx, and y alike, read off the
+	 * echo by env_touch_fit(); touch_fit once it has been. */
+	double touch_ax, touch_bx, touch_ay, touch_by;
+	bool   touch_fit;
 } Env;
 
 /* Every place this machine can drive, selected by `spec`: an environment's
@@ -294,6 +301,15 @@ bool env_drag(Env *e, double x0, double y0, double x1, double y1, int steps);
 int env_scrub(Env *e, double x0, double y0, double dx, double dy,
 			  double seconds, int steps, bool (*tick)(void *), void *ctx);
 bool env_scroll(Env *e, int axis, int steps);
+/* A finger, where the hands have a touchscreen (CAP_TOUCH). Where the
+ * screen's fractions land is the server's mapping, so env_touch_fit() learns
+ * it from two touches the echo reports, and env_touch() then aims in window
+ * points; false where the touches did not land in the window, with the
+ * reason in `why`. */
+bool env_touch_fit(Env *e, char *why, size_t n);
+bool env_touch(Env *e, int slot, double wx, double wy);
+bool env_lift(Env *e, int slot);
+bool env_palm(Env *e, int slot);
 bool env_quiet(Env *e, double pause, double timeout);
 
 /* The echo: every line read is kept, and a mark is an offset into that log.
