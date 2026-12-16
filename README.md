@@ -514,11 +514,15 @@ testbed's `--gpu-driver=`) offers a move of an NVIDIA GPU between nouveau and
 NVIDIA's own driver with the window open, an entry in the GPU box for each.
 
 On FreeBSD the same backends are there, but the devices want a devfs rule
-or the `video` and operator groups rather than Linux's `video`/`input`;
-the console's layout files are not there, so the layout is US unless
-`FNL_KMS_LAYOUT` names one. Monitors and keyboards are found by rescanning
-on a deadline, FreeBSD having no kernel uevent socket or inotify; the
-NVIDIA/nouveau move is Linux's alone.
+or the `video` and operator groups rather than Linux's `video`/`input`.
+Gamepads and joysticks (`FnlInitDesc::pads`) are read from
+`/dev/input/event*` there as KMS's keyboards are, which are root's until a
+rule in the system's ruleset gives them to a group of the user's, such as
+`add path 'input/*' mode 0660 group input` (`devfs.rules(5)`); on Linux
+the session's ACL gives a pad to its user. FreeBSD has no console layout
+files, so the layout is US unless `FNL_KMS_LAYOUT` names one. Monitors and
+keyboards are found by rescanning on a deadline, FreeBSD having no kernel
+uevent socket or inotify; the NVIDIA/nouveau move is Linux's alone.
 
 ## The testbed
 

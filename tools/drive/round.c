@@ -1174,6 +1174,12 @@ static bool warn_expected(const char *t)
 	if (!strncmp(t, "KMS: event", 10) &&
 		strstr(t, " is held by another program"))
 		return true;
+	/* A driver that scales no plane, asked by the modes section for a mode
+	 * of another shape than the panel's: said once a mode, and the mode
+	 * shown stretched, which that section checks (fit_is()). */
+	if (!strncmp(t, "KMS: ", 5) && strstr(t, " would not squeeze ") &&
+		strstr(t, "stretched to the panel instead"))
+		return true;
 	/* A fault the program's own environment armed (FNL_FAULT in a launcher's
 	 * environment, before the round began): the library saying it did as it
 	 * was asked, which is no warning of the round's. The section that forces
@@ -1703,11 +1709,50 @@ static int modes_walk_list(const Mode *m, int n, const Mode *home, Mode *out)
  * pixels. The panel's shape is the largest mode's, which is the preferred
  * one on every monitor here. Waited for, not read once: the mode in force
  * is published as it is set, and the window's size with the first frame
- * drawn in it, so a state read between the two has the last mode's size. */
+ * drawn in it, so a state read between the two has the last mode's size.
+ *
+ * Or the mode's own size stretched, where the driver would not squeeze the
+ * grown frame into the mode -- i915 before gen9 scales no plane (fpbox's
+ * Sandy Bridge, 2026-12-16) -- which the library says once a mode and then
+ * shows as FNL_ASPECT_STRETCH does, the pixels as wide as the stretch makes
+ * them (DESIGN *A mode the panel shows otherwise than it is drawn*,
+ * scan_fit_refused()). */
 typedef struct {
-	Mode mode, panel;
-	char seen[80];
+	Port *port;
+	Mode  mode, panel;
+	char  seen[160];
 } FitWant;
+
+/* The modes the library said it would not squeeze into: said once a mode,
+ * and the vsync pass sets each again, by when the line may have left the
+ * log's newest eight. */
+#define UNSQUEEZED_MAX 32
+static struct {
+	long gw, gh, mw, mh;
+} g_unsqueezed[UNSQUEEZED_MAX];
+static int g_unsqueezed_n;
+
+static bool unsqueezed(Port *p, long gw, long gh, long mw, long mh)
+{
+	for (int i = 0; i < g_unsqueezed_n; i++)
+		if (g_unsqueezed[i].gw == gw && g_unsqueezed[i].gh == gh &&
+			g_unsqueezed[i].mw == mw && g_unsqueezed[i].mh == mh)
+			return true;
+	char said[96];
+	snprintf(said, sizeof said, " would not squeeze %ldx%ld into %ldx%ld ", gw,
+			 gh, mw, mh);
+	const char *t = ask(p, "log", "{}");
+	if (!t || !strstr(t, said))
+		return false;
+	if (g_unsqueezed_n < UNSQUEEZED_MAX) {
+		g_unsqueezed[g_unsqueezed_n].gw = gw;
+		g_unsqueezed[g_unsqueezed_n].gh = gh;
+		g_unsqueezed[g_unsqueezed_n].mw = mw;
+		g_unsqueezed[g_unsqueezed_n].mh = mh;
+		g_unsqueezed_n++;
+	}
+	return true;
+}
 
 static bool fit_is(void *ud)
 {
@@ -1715,7 +1760,8 @@ static bool fit_is(void *ud)
 	State    s;
 	state_read(&s, state_json());
 	const double par = json_num_at(s.raw, "pixel_aspect", 1.0);
-	long w = f->mode.w, h = f->mode.h;
+	const long   mw = f->mode.w, mh = f->mode.h;
+	long w = mw, h = mh;
 	const long pw = f->panel.w, ph = f->panel.h;
 	if (pw > 0 && ph > 0) {
 		if (w * ph < h * pw)
@@ -1725,8 +1771,21 @@ static bool fit_is(void *ud)
 	}
 	snprintf(f->seen, sizeof f->seen, "%.0fx%.0f, %ldx%ld wanted, pixels "
 			 "%.3f wide", s.width, s.height, w, h, par);
-	return s.width == (double)w && s.height == (double)h && par > 0.999 &&
-		   par < 1.001;
+	if (s.width == (double)w && s.height == (double)h && par > 0.999 &&
+		par < 1.001)
+		return true;
+	if ((w == mw && h == mh) || s.width != (double)mw ||
+		s.height != (double)mh)
+		return false;
+	/* As wide as the panel's shape over the mode's. */
+	const double wide = (double)(pw * mh) / (double)(ph * mw);
+	if (par - wide > 0.002 || wide - par > 0.002 ||
+		!unsqueezed(f->port, w, h, mw, mh))
+		return false;
+	snprintf(f->seen, sizeof f->seen, "%dx%d stretched, pixels %.3f wide: the "
+			 "driver would not squeeze %dx%d into it, as said", (int)mw,
+			 (int)mh, par, (int)w, (int)h);
+	return true;
 }
 
 /* One mode set and what comes of it: the mode in force and its refresh
@@ -1754,6 +1813,7 @@ static void mode_set_one(Port *p, const Mode *m, const Mode *panel,
 	memset(&fit, 0, sizeof fit);
 	fit.mode  = *m;
 	fit.panel = *panel;
+	fit.port  = p;
 	const bool fits = until(fit_is, &fit, 10.0);
 	check("the window the mode's size, or grown to the panel's shape",
 		  fits, fit.seen);

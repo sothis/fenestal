@@ -75,10 +75,22 @@ typedef struct {
 	bool dropped;
 } Dev;
 
+/* A device by its USB ids, as SDL's lists name one. */
+typedef struct {
+	uint16_t vendor, product;
+} PadId;
+
+#define PAD_IDS_MAX 64
+
 typedef struct {
 	Pads *p;
 	FnlThread thread;
 	bool started;
+	/* SDL_GAMECONTROLLER_IGNORE_DEVICES, or with `except` the
+	 * _EXCEPT list: read once at the open (pad_ids_read()). */
+	PadId ids[PAD_IDS_MAX];
+	int ids_n;
+	bool except;
 	int stop[2];
 	int notify;
 	/* The devices' descriptors, for rumble from the caller's thread: the
@@ -255,6 +267,47 @@ static bool dev_read(Evdev *e, Dev *d)
 
 /* ---- the devices --------------------------------------------------------- */
 
+/* Steam Input opens a pad's HID device itself and offers a virtual Xbox
+ * pad in its place, and tells the games it starts which real ones to pass
+ * by SDL's two variables: a comma-separated list of hexadecimal
+ * `0xVVVV/0xPPPP` pairs, every device but the listed ones passed where
+ * the _EXCEPT list is set. Read as SDL reads them, since Steam writes
+ * them for SDL; SDL's `@file` form is not read, Steam not using it. A
+ * pair that does not parse ends the list. */
+static void pad_ids_read(Evdev *e)
+{
+	const char *only = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
+	const char *s    = only && *only
+						   ? only
+						   : getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
+	e->except = only && *only;
+	e->ids_n  = 0;
+	while (s && *s && e->ids_n < PAD_IDS_MAX) {
+		char *end;
+		const unsigned long v = strtoul(s, &end, 16);
+		if (end == s || *end != '/')
+			break;
+		s = end + 1;
+		const unsigned long pr = strtoul(s, &end, 16);
+		if (end == s || v > 0xffff || pr > 0xffff)
+			break;
+		e->ids[e->ids_n].vendor  = (uint16_t)v;
+		e->ids[e->ids_n].product = (uint16_t)pr;
+		e->ids_n++;
+		s = end;
+		while (*s == ',' || *s == ' ')
+			s++;
+	}
+}
+
+static bool pad_id_passed(const Evdev *e, uint16_t vendor, uint16_t product)
+{
+	bool listed = false;
+	for (int i = 0; i < e->ids_n && !listed; i++)
+		listed = e->ids[i].vendor == vendor && e->ids[i].product == product;
+	return e->except ? !listed : listed;
+}
+
 static Dev *dev_by_node(Evdev *e, const char *node)
 {
 	for (int i = 0; i < EVDEV_DEVS; i++)
@@ -326,7 +379,19 @@ static void dev_try(Evdev *e, const char *node)
 						bit_set(key_bits, BTN_TOOL_PEN) ||
 						bit_set(key_bits, BTN_TOOL_FINGER) ||
 						bit_set(key_bits, BTN_TOUCH);
-	if (!buttons || !stick || tablet) {
+	/* A node with a keyboard's letters is a keyboard first, as KMS's
+	 * kind_of() reads one -- the two rules must agree: KMS grabs such a
+	 * node (EVIOCGRAB), which would leave a pad here that never moves, and
+	 * a window server types with it. A pad with a few keys of its own (an
+	 * arcade stick's, xpad's KEY_RECORD) is a pad, its keys raw buttons. */
+	const bool letters = bit_set(key_bits, KEY_A) &&
+						 bit_set(key_bits, KEY_Z) &&
+						 bit_set(key_bits, KEY_SPACE);
+	struct input_id id;
+	memset(&id, 0, sizeof id);
+	ioctl(fd, EVIOCGID, &id);
+	if (!buttons || !stick || tablet || letters ||
+		pad_id_passed(e, id.vendor, id.product)) {
 		close(fd);
 		return;
 	}
@@ -362,6 +427,11 @@ static void dev_try(Evdev *e, const char *node)
 	for (unsigned c = BTN_MISC; c < BTN_JOYSTICK && nb < 64; c++)
 		if (bit_set(key_bits, c))
 			b->raw_key[c] = (uint8_t)nb++;
+	/* The keys a pad has of its own come last, so the buttons keep the
+	 * indices they had on a pad without any. */
+	for (unsigned c = KEY_ESC; c < BTN_MISC && nb < 64; c++)
+		if (bit_set(key_bits, c))
+			b->raw_key[c] = (uint8_t)nb++;
 	for (unsigned c = 0; c < ABS_CNT && na < FNL_PAD_RAW_AXES; c++) {
 		/* The multi-touch codes are a touchpad's on the pad, not axes. */
 		if (!bit_set(abs_bits, c) || (c >= ABS_MT_SLOT && c <= ABS_MT_TOOL_Y))
@@ -384,9 +454,6 @@ static void dev_try(Evdev *e, const char *node)
 	char name[128] = "";
 	ioctl(fd, EVIOCGNAME(sizeof name - 1), name);
 	name[sizeof name - 1] = '\0';
-	struct input_id id;
-	memset(&id, 0, sizeof id);
-	ioctl(fd, EVIOCGID, &id);
 
 	const int slot = pad_attach(e->p, name, id.vendor, id.product, b->mapped,
 								nb, na);
@@ -477,6 +544,7 @@ bool pad_sys_open(Pads *p)
 	}
 	e->p      = p;
 	e->notify = -1;
+	pad_ids_read(e);
 	for (int i = 0; i < EVDEV_DEVS; i++)
 		e->dev[i].fd = -1;
 	if (pipe(e->stop) != 0) {

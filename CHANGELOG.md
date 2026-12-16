@@ -63,7 +63,9 @@ so a program that calls one is refused by a 1.1 loader.
   The pads are the program's: their events go to the window with the
   focus, and with `pads_in_background` to the first while none has it.
   No library joins the link line: the systems' runtimes are opened at run
-  time.
+  time. On Linux and FreeBSD the pads Steam stands in for are passed over
+  by `SDL_GAMECONTROLLER_IGNORE_DEVICES` and its `_EXCEPT`, as SDL passes
+  them, and a node with a keyboard's letters is a keyboard, not a pad.
 - **The MCP port's `touch` and `pad`.** Contacts handed in where a
   backend's are, and a pad of the port's own in a slot beside the real
   ones, so a program's touch and pad handling can be driven on a machine

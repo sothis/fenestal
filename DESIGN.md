@@ -10841,7 +10841,35 @@ or a gamepad's buttons (`BTN_JOYSTICK` to `BTN_DIGI`), which a mouse, a
 touchscreen and a tablet have none of, and a stick or a hat; a pad's motion
 sensors are a node of their own with no buttons and are passed over, and a
 tablet's pad, whose ExpressKeys past ten are `BTN_A` and on, is told apart
-by the `BTN_STYLUS` it carries for old readers. It is mapped where it
+by the `BTN_STYLUS` it carries for old readers. A node with a keyboard's
+letters (`KEY_A`, `KEY_Z`, `KEY_SPACE`) is a keyboard and no pad, by the
+rule KMS's `kind_of()` reads a keyboard with -- the two must agree, since
+KMS grabs a keyboard (`EVIOCGRAB`) and a pad on that node would never
+move. A pad's few keys of its own make it no keyboard; under KMS on Linux
+they are not grabbed, so they reach the console's VT, which graphics mode
+hides and the close flushes, as it does an ungrabbed keyboard's (*The
+console stops drawing*).
+
+Steam Input opens a pad's HID device itself and offers a virtual Xbox pad
+in its place, and tells a game it starts which real devices to pass over by
+SDL's variables: `SDL_GAMECONTROLLER_IGNORE_DEVICES`, a comma-separated
+list of `0xVVVV/0xPPPP` pairs, and `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT`,
+every device but the listed ones. The reader honours both, read once at the
+open, by the node's `EVIOCGID` ids (`pad_ids_read()`); SDL's `@file` form
+is not read. Without them a game Steam starts sees the real pad and the
+virtual one as two players. XInput and GameController read no list:
+neither is evdev.
+
+A wireless receiver with nothing paired is no pad only where its driver
+says so, by their source and not run here: xpad makes a 360 receiver's
+node when a pad connects and removes it when the pad goes, and hid-steam
+its dongle's likewise -- and removes it while a client such as Steam
+holds the device. A receiver that presents itself as a wired pad whatever
+is paired -- several third-party dongles in their XInput mode -- reports
+the same bits connected or not, so nothing on the node tells them apart,
+and it is listed as a pad.
+
+It is mapped where it
 follows `gamepad.rst` -- `BTN_SOUTH` and `BTN_EAST`, no `BTN_C` or `BTN_Z`,
 and a right stick on `ABS_RX` and `ABS_RY` where it has Z and RZ:
 hid-generic numbers a HID gamepad's buttons from `BTN_GAMEPAD` whatever they
@@ -10850,8 +10878,11 @@ layout would be wrong where a joystick is only unnamed. New
 nodes are heard of by inotify on Linux -- a node is made before its ACL is
 set, so an attribute change rescans too -- and by a rescan every two seconds
 on FreeBSD, whose devd socket is the KMS backend's to read. A joystick's raw
-buttons are numbered from `BTN_JOYSTICK` up and then from `BTN_MISC`, its
-axes in code order, the multi-touch codes of a pad's touchpad left out. A
+buttons are numbered from `BTN_JOYSTICK` up, then from `BTN_MISC`, then the
+keys a pad has of its own below `BTN_MISC` (an arcade stick's, xpad's
+`KEY_RECORD` for a Series pad's share button), last so a pad without them
+numbers its buttons as before; its axes in code order, the multi-touch codes
+of a pad's touchpad left out. A
 `SYN_DROPPED` resyncs every key and axis by ioctl at the next report, so a
 release among the dropped events is posted. Rumble is an `FF_RUMBLE` effect
 uploaded once and replayed, on a node opened for writing where the user may.
@@ -12199,8 +12230,11 @@ that leave a picture whole and undistorted with nothing the caller must do:
   the copy path whatever vsync asks (`kms_sel_fit_copy()`, `copy_for_fit`),
   and goes back to the display path when it is shown as it is with vsync on
   (`path_stale()`). The legacy `SETCRTC` scales nothing, so a card without
-  atomic shows the mode stretched; a driver that refuses the scale --
-  amdgpu's planes take far more than the 1.42 of 5:4 on 16:9 -- is said once
+  atomic shows the mode stretched; a driver that refuses the scale -- i915
+  before gen9 scales no plane, so fpbox's Sandy Bridge refuses every
+  squeeze (2026-12-16; the round's modes section takes the stretch there,
+  `fit_is()`), where amdgpu's planes take far more than the 1.42 of 5:4 on
+  16:9 -- is said once
   (`scan_fit_refused()`, `FNL_FAULT=kms-fit-refused`), and that mode shows
   as `FNL_ASPECT_STRETCH` would for the window's life, the window resized to
   the mode as the pump hears of it. The pointer is kept in the frame's

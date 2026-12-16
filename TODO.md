@@ -151,16 +151,14 @@ ledger, `tools/drive/status.c`); none of these is among them.
   is. Then the MCP port's `touch` and `pad` (`mcp_check.c` has no case for
   either yet), the testbed's `--pads` with a real pad -- Q8 of the plan --
   or a uinput gamepad beside the touchscreen in `uinput-hands` (the
-  kernel's gamepad codes and `FF_RUMBLE`, which uinput takes), and
-  FreeBSD's `/dev/input` permissions for a pad on fpbox. The Windows
+  kernel's gamepad codes and `FF_RUMBLE`, which uinput takes). The Windows
   laptops' touch and pen want `InjectSyntheticPointerInput` in the agent,
   and XInput a real pad; the Mac's pen a tablet.
-- **fpbox's KMS modes stretch** (2026-12-16, `e78360c8`; on 2026-12-02 the
-  round passed there): HDMI-A-1's 2048x1152 monitor, asked 1920x1200,
-  1280x800 and 640x480, "would not squeeze" the grown window into the mode
-  (the atomic commit refused it) and stretched to the panel, which fails
-  "the window the mode's size, or grown to the panel's shape" six times.
-  Whether the monitor or the code changed is not known.
+- **fpbox's KMS round again**, for the modes section's stretch: i915 there
+  will not squeeze a mode of another shape than the panel's (DESIGN *A
+  mode the panel shows otherwise than it is drawn*), and the round now
+  takes the stretch the library said (`fit_is()`, `warn_expected()`), which
+  has not run.
 - **The elitebook's KMS round finds the panel held**: it boots to KDE, and
   stopping the round's servers leaves kwin with eDP-1 ("in another
   program's hands"). A switch to a free VT first, as schenker's KDE wants.
