@@ -72,6 +72,11 @@ concurrency:
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+    # Every container is Docker's official ubuntu:26.04, pulled from Amazon's
+    # copy of the official images (the same digest) rather than Docker Hub:
+    # the hosted runners' pulls from Docker Hub were refused by its login
+    # for every job on 2026-12-16, and that copy wants none.
+
     # The toolchains every cross tree draws on -- the MSVC CRT and SDK
     # (tools/msvc_sdk.c), the FreeBSD sysroot and its packages
     # (tools/freebsd_sysroot.c) and Microsoft's dxc (tools/dxc.c) --
@@ -84,7 +89,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 30
         container:
-            image: ubuntu:26.04
+            image: public.ecr.aws/docker/library/ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
         outputs:
@@ -183,7 +188,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 20
         container:
-            image: ubuntu:26.04
+            image: public.ecr.aws/docker/library/ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
         steps:
@@ -261,7 +266,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 90
         container:
-            image: ubuntu:26.04
+            image: public.ecr.aws/docker/library/ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
         steps:
@@ -359,7 +364,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: ubuntu:26.04
+            image: public.ecr.aws/docker/library/ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -454,7 +459,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: ubuntu:26.04
+            image: public.ecr.aws/docker/library/ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -567,7 +572,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: ubuntu:26.04
+            image: public.ecr.aws/docker/library/ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -683,7 +688,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: ubuntu:26.04
+            image: public.ecr.aws/docker/library/ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -782,7 +787,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: ubuntu:26.04
+            image: public.ecr.aws/docker/library/ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -903,7 +908,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 150
         container:
-            image: ubuntu:26.04
+            image: public.ecr.aws/docker/library/ubuntu:26.04
             options: >-
                 --security-opt seccomp=unconfined --privileged -v /mnt:/mnt
         env:
