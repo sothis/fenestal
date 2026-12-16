@@ -12232,9 +12232,10 @@ that leave a picture whole and undistorted with nothing the caller must do:
   (`path_stale()`). The legacy `SETCRTC` scales nothing, so a card without
   atomic shows the mode stretched; a driver that refuses the scale -- i915
   before gen9 scales no plane, so fpbox's Sandy Bridge refuses every
-  squeeze (2026-12-16; the round's modes section takes the stretch there,
-  `fit_is()`), where amdgpu's planes take far more than the 1.42 of 5:4 on
-  16:9 -- is said once
+  squeeze (2026-12-16: 1920x1200, 1280x800 and 640x480 on its 2048x1152
+  monitor, each stretched and said, which the round's modes section takes,
+  `fit_is()`: 87 checks, none failed, at `dbda224d`), where amdgpu's planes
+  take far more than the 1.42 of 5:4 on 16:9 -- is said once
   (`scan_fit_refused()`, `FNL_FAULT=kms-fit-refused`), and that mode shows
   as `FNL_ASPECT_STRETCH` would for the window's life, the window resized to
   the mode as the pump hears of it. The pointer is kept in the frame's

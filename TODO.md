@@ -154,11 +154,6 @@ ledger, `tools/drive/status.c`); none of these is among them.
   kernel's gamepad codes and `FF_RUMBLE`, which uinput takes). The Windows
   laptops' touch and pen want `InjectSyntheticPointerInput` in the agent,
   and XInput a real pad; the Mac's pen a tablet.
-- **fpbox's KMS round again**, for the modes section's stretch: i915 there
-  will not squeeze a mode of another shape than the panel's (DESIGN *A
-  mode the panel shows otherwise than it is drawn*), and the round now
-  takes the stretch the library said (`fit_is()`, `warn_expected()`), which
-  has not run.
 - **The elitebook's KMS round finds the panel held**: it boots to KDE, and
   stopping the round's servers leaves kwin with eDP-1 ("in another
   program's hands"). A switch to a free VT first, as schenker's KDE wants.
