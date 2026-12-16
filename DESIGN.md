@@ -11452,13 +11452,23 @@ mouse. The rules, each for a reason:
   loses the capability, cancel every one (`touch_cancel_all()`), since no
   cancel need come for a device taken away. A window closing forgets its
   own, posting nothing to it.
+- A down for an id still held cancels that contact first, the pointer's
+  release with it, and then takes the new one (`touch_down()`). The id is
+  unique among the contacts down, so its end was lost: weston 15 forwards
+  none of libinput's per-contact cancels -- a palm's comes to the client as
+  a bare `wl_touch.frame` -- and gives the id to the next finger, whose down
+  was dropped as a duplicate and whose up then ended the palm. sway sends
+  the palm as `wl_touch.cancel`.
 - `touch_pressing` makes `capture_pointer()` refuse during the contact's
   press, beside the core's own rule (*Touch and pen*): the lock is the
   `wl_pointer`'s, so it would take the mouse, which nobody pressed.
 
-Never run: no machine here has a touchscreen. A uinput one under weston
-and sway on the bare machines is the check (`section_touch()` in
-`tools/drive/stress.c`, `TODO.md`).
+No machine here has a touchscreen. A uinput one under weston (pi4, the
+elitebook) and sway (fpbox) is the check (`section_touch()` in
+`tools/drive/stress.c`), first run on 2026-12-16: taps, two fingers and the
+bar's double tap pass on both; sway's palm is a cancel, and weston's ends
+only at the next finger, a failure of weston's the round keeps. The bar's
+drag is not measured there: neither says where the window is.
 
 **A pen is the pointer.** A compositor sends a client that binds tablet-v2
 no `wl_pointer` events for a tablet's tools, so the backend makes the pen the

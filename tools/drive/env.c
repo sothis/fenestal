@@ -4204,6 +4204,9 @@ bool env_touch_fit(Env *e, char *why, size_t n)
 		(void)hands_lift(e->hands, 0);
 		double ux, uy;
 		(void)touch_seen(e, m, "up", &ux, &uy);
+		/* The pointer's release follows the up: read here, or it is the
+		 * next check's. */
+		env_quiet(e, 0.3, 2.0);
 		if (!seen) {
 			snprintf(why, n,
 					 "a touch at %.2f of the screen did not reach the window",
@@ -4288,7 +4291,19 @@ const char *env_events(Env *e, int wait_ms, const char *until)
 	const char *t = mcp_call(&e->port, "events", args);
 	if (!t || !*t || !strcmp(t, "no events"))
 		return "";
-	str_adds(&e->evlog, t);
+	/* The port's word that `until` did not come is no event, and it quotes
+	 * the text waited for: kept, it would end the next wait for that text
+	 * and be counted as the event. */
+	static const char NONE[] = "(no event with '";
+	for (const char *p = t; *p;) {
+		const char *nl  = strchr(p, '\n');
+		const size_t ln = nl ? (size_t)(nl - p) + 1 : strlen(p);
+		if (strncmp(p, NONE, sizeof NONE - 1) != 0)
+			str_add(&e->evlog, p, ln);
+		p += ln;
+	}
+	if (!e->evlog.p)
+		return "";
 	if (e->evlog.p && e->evlog.n && e->evlog.p[e->evlog.n - 1] != '\n')
 		str_addc(&e->evlog, '\n');
 	return e->evlog.p + at;

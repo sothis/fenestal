@@ -138,24 +138,33 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### The bare machines
 
-- **Touch, pen and pads, never run** (DESIGN *Touch and pen*, *Gamepads
-  and joysticks*), written 2026-12-16: no machine here has a touchscreen,
-  a tablet or, as far as is known, a pad. The round's touch section
-  (`section_touch()`, `CAP_TOUCH`: the bare machines, through
-  `uinput-hands`' touchscreen) is the first check, on weston, sway, the
-  bare Xorg and KMS: a touch landing in the window at all (the fit reads
-  where the server maps the device, and says which output if it lands
-  nowhere), a tap as one touch and one press, two fingers, a palm's
-  cancel, the bar the library's, its drag where the server says where the
-  window is, a double tap maximizing. Whether weston and sway take a
-  touch's serial for `xdg_toplevel.move` is the first thing the drag says.
-  Then the MCP port's `touch` and `pad` (`mcp_check.c` has no case for
+- **Touch again, pen and pads never run** (DESIGN *Touch and pen*,
+  *Gamepads and joysticks*): no machine here has a touchscreen, a tablet
+  or, as far as is known, a pad. The round's touch section
+  (`section_touch()`, through `uinput-hands`' touchscreen) ran on
+  2026-12-16 on pi4, fpbox and the elitebook -- Xorg, weston, sway and
+  KMS -- and passed but for weston's palm (DESIGN *Wayland*, *A touch is
+  the pointer*). A round again after that run's fixes -- a down for a held
+  id in `touch_down()`, the port's "no event" line no longer an event to
+  the harness, the fit's release read before the tap's check -- on aspire
+  and schenker as well. Whether weston and sway take a touch's serial for
+  `xdg_toplevel.move` is still unmeasured: neither says where the window
+  is. Then the MCP port's `touch` and `pad` (`mcp_check.c` has no case for
   either yet), the testbed's `--pads` with a real pad -- Q8 of the plan --
   or a uinput gamepad beside the touchscreen in `uinput-hands` (the
   kernel's gamepad codes and `FF_RUMBLE`, which uinput takes), and
   FreeBSD's `/dev/input` permissions for a pad on fpbox. The Windows
   laptops' touch and pen want `InjectSyntheticPointerInput` in the agent,
   and XInput a real pad; the Mac's pen a tablet.
+- **fpbox's KMS modes stretch** (2026-12-16, `e8c02556`; on 2026-12-02 the
+  round passed there): HDMI-A-1's 2048x1152 monitor, asked 1920x1200,
+  1280x800 and 640x480, "would not squeeze" the grown window into the mode
+  (the atomic commit refused it) and stretched to the panel, which fails
+  "the window the mode's size, or grown to the panel's shape" six times.
+  Whether the monitor or the code changed is not known.
+- **The elitebook's KMS round finds the panel held**: it boots to KDE, and
+  stopping the round's servers leaves kwin with eDP-1 ("in another
+  program's hands"). A switch to a free VT first, as schenker's KDE wants.
 - **The ARM packages on the Pi** through FUSE, and its Flatpak: pi4 has
   neither `fusermount3` nor flatpak, so the AppImage and the AppBundle ran
   there extracted alone; fuse3 and flatpak are packages for the Pi's image

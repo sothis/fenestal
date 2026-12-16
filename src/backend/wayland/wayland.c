@@ -1522,20 +1522,24 @@ static void touch_end(struct BackendHostState *hs)
 	app_pointer_from_touch(a, was);
 }
 
+/* Contact i, cancelled to the caller; its press is touch_end()'s. */
+static void touch_cancel_one(struct BackendHostState *hs, int i)
+{
+	App *w           = hs->touches[i].win;
+	const int32_t id = hs->touches[i].id;
+	const double x = hs->touches[i].x, y = hs->touches[i].y;
+	touch_forget(hs, i);
+	/* A cancel carries no time: it counts from now. */
+	app_input_age(w, -1.0);
+	app_touch(w, FNL_EVENT_TOUCH_CANCEL, id, x, y, 1.0f);
+}
+
 /* Every contact is the compositor's from here, or there is no device:
  * each is cancelled to the caller and the pointer's is released. */
 static void touch_cancel_all(struct BackendHostState *hs)
 {
-	while (hs->touch_n > 0) {
-		const int i = hs->touch_n - 1;
-		App *w      = hs->touches[i].win;
-		const int32_t id = hs->touches[i].id;
-		const double x = hs->touches[i].x, y = hs->touches[i].y;
-		touch_forget(hs, i);
-		/* A cancel carries no time: it counts from now. */
-		app_input_age(w, -1.0);
-		app_touch(w, FNL_EVENT_TOUCH_CANCEL, id, x, y, 1.0f);
-	}
+	while (hs->touch_n > 0)
+		touch_cancel_one(hs, hs->touch_n - 1);
 	if (hs->touch_window) {
 		app_input_age(hs->touch_window, -1.0);
 		touch_end(hs);
@@ -1551,7 +1555,21 @@ static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
 	if (!hs)
 		return;
 	App *a = win_for_surface(hs, s);
-	if (!a || touch_find(hs, id) >= 0 || hs->touch_n >= WL_TOUCH_MAX)
+	if (!a)
+		return;
+	/* An id is unique among the contacts down, so a down for one still
+	 * held says its end never came: weston forwards none of libinput's
+	 * per-contact cancels (a palm's) and gives the id to the next finger.
+	 * That contact is over, cancelled, and the new one is taken. */
+	const int old = touch_find(hs, id);
+	if (old >= 0) {
+		const bool was_pointer = hs->touch_window == hs->touches[old].win &&
+								 hs->touch_id == id;
+		touch_cancel_one(hs, old);
+		if (was_pointer)
+			touch_end(hs);
+	}
+	if (hs->touch_n >= WL_TOUCH_MAX)
 		return;
 	const double sxd = wl_fixed_to_double(sx), syd = wl_fixed_to_double(sy);
 	const double x = win_pt(a, sxd), y = win_pt(a, syd);
