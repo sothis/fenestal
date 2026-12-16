@@ -27,12 +27,12 @@ Participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 ## API changes and implementation changes
 
 Fenestal is a library with a public API (`include/fenestal/`) and a binary
-interface pinned against a baseline (`tools/abi/`). The API is 1.0: only
-additions are made until a major release, and `fnl_init()` accepts a header
-whose minor is not above the library's (`fenestal.h` *stability*, DESIGN.md
-*Compatibility*). It is held to that in two
-ways: enum values are appended, never inserted or renumbered, and descriptors
-grow only at their end.
+interface pinned against a baseline (`tools/abi/`). The API is 1.2, stable
+since 1.0: only additions are made until a major release, and `fnl_init()`
+accepts a header whose minor is not above the library's (`fenestal.h`
+*stability*, DESIGN.md *Compatibility*). It is held to that in two ways: enum
+values are appended, never inserted or renumbered, and descriptors grow only
+at their end.
 
 Changing what the library does behind the API is an ordinary code change.
 Changing the API -- a new function, a field, an enum value, a changed meaning

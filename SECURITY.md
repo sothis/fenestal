@@ -3,9 +3,11 @@
 Fenestal reads bytes other programs control: the keymap a Wayland compositor
 sends as text, the clipboard another program offers, the X server's replies
 and properties, the names a compositor or a driver gives an output or a GPU,
-and on the console the keyboard files the system holds. Anything a hostile
-peer can reach through those is handled as a security report rather than an
-ordinary bug.
+the sound service's messages and its devices' names, the reports and names
+of the touchscreens, pens and gamepads the kernel or the window server
+hands on, what a client sends the MCP port, and on the console the keyboard
+files the system holds. Anything a hostile peer can reach through those is
+handled as a security report rather than an ordinary bug.
 
 ## Reporting a Vulnerability
 
@@ -37,7 +39,8 @@ with the reporter credited in `CHANGELOG.md` unless they ask otherwise.
 
 | Version | Supported |
 |---|---|
-| 1.0.x | Yes |
+| 1.2.x | Yes |
+| 1.1.x, 1.0.x | No: upgrade within 1.x, which only adds |
 
 A fix lands on the newest release of the newest minor only; the API only
 grows within a major (DESIGN.md *Compatibility*).
