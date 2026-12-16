@@ -16,10 +16,15 @@
  *
  * The program is the testbed, started by whoever set up the machine, with
  * `FNL_MCP=1` or a path in its environment and `--text-input` (the testbed
- * leaves text entry off otherwise). The check drives it as an agent would
+ * leaves text entry off otherwise), and `--pads` for the pad's checks,
+ * which are skipped without it. The check drives it as an agent would
  * -- state, keys, text, the titlebar's controls found by `controls` and
- * clicked, a capture and its geometry, the pointer, the window's knobs, the
- * GPUs on offer -- and says PASS or FAIL for each. Everything it presses it
+ * clicked, a capture and its geometry, the pointer, a touchscreen's
+ * contacts, a pad of the port's, the window's knobs, the GPUs on offer --
+ * and says PASS or FAIL for each, or SKIP with the reason where the program
+ * cannot be asked: a pad's events go to the window with the focus. A
+ * touch check assumes the first contact is the pointer, as it is unless
+ * the testbed was given `--no-touch-pointer`. Everything it presses it
  * releases. --no-gpu and --no-fullscreen leave out what the machine has no
  * second of.
  *
@@ -419,8 +424,9 @@ static void middle(const Ctl *ctl, double *x, double *y)
 typedef struct {
 	bool   has_keys;
 	double window_w, window_h, scale, margin;
-	bool   vsync, fullscreen;
+	bool   vsync, fullscreen, active;
 	double pointer_x, pointer_y;
+	double content[4]; /* content_rect_pt: x, y, w, h */
 	char   antialias[24];
 	char   title[160];
 	char   gpu[200];
@@ -476,6 +482,12 @@ static bool state_now(Conn *c, State *s)
 		s->vsync = v->b;
 	if ((v = json_get(doc, "fullscreen")) && v->kind == JBOOL)
 		s->fullscreen = v->b;
+	if ((v = json_get(doc, "active")) && v->kind == JBOOL)
+		s->active = v->b;
+	if ((v = json_get(doc, "content_rect_pt")) && v->kind == JARR)
+		for (int k = 0; k < 4; k++)
+			if (json_at(v, k) && json_at(v, k)->kind == JNUM)
+				s->content[k] = json_at(v, k)->num;
 	if ((v = json_get(doc, "antialias")) && v->kind == JSTR)
 		snprintf(s->antialias, sizeof s->antialias, "%s", v->str);
 	if ((v = json_get(doc, "title")) && v->kind == JSTR)
@@ -534,6 +546,304 @@ static int count_lines(const char *text, const char *needle)
 		p = nl ? nl + 1 : p + l;
 	}
 	return n;
+}
+
+/* ---- touch and pads ------------------------------------------------------ */
+
+/* A check this program could not ask here, said with the reason and
+ * counted neither way. */
+static void skip(const char *what, const char *why)
+{
+	printf("SKIP %s  [%s]\n", what, why);
+	fflush(stdout);
+}
+
+/* The events up to the first line that holds `until`, and those the same
+ * frame posted with it. */
+static void events_until(Conn *c, const char *until, Str *t)
+{
+	char args[160];
+	snprintf(args, sizeof args, "{\"wait_ms\":1500,\"until\":\"%s\"}", until);
+	text_json(c, "events", args, t);
+}
+
+/* A point on the library's titlebar that no control covers: the middle of
+ * the widest stretch between them, the grab margin off either end. */
+static bool bar_spot(Conn *c, const State *s, double *x, double *y)
+{
+	const double bar_h = s->content[1];
+	if (bar_h < 10.0 || s->window_w < 100.0)
+		return false;
+	double l[64], r[64];
+	int    n = 0;
+	Str    t = { 0 };
+	text_json(c, "controls", "{}", &t);
+	JVal *doc = doc_of(&t);
+	str_free(&t);
+	const JVal *list = doc ? json_get(doc, "controls") : NULL;
+	for (int i = 0; list && list->kind == JARR && i < list->n && n < 64; i++) {
+		const JVal *rc = json_get(json_at(list, i), "rect_pt");
+		double      v[4] = { 0, 0, 0, 0 };
+		for (int k = 0; k < 4; k++)
+			if (json_at(rc, k) && json_at(rc, k)->kind == JNUM)
+				v[k] = json_at(rc, k)->num;
+		if (v[1] < bar_h && v[2] > 0.0) {
+			l[n]   = v[0];
+			r[n++] = v[0] + v[2];
+		}
+	}
+	json_free(doc);
+	/* Sorted by their left edges, a handful of them. */
+	for (int i = 1; i < n; i++)
+		for (int k = i; k > 0 && l[k - 1] > l[k]; k--) {
+			const double tl = l[k], tr = r[k];
+			l[k]     = l[k - 1];
+			r[k]     = r[k - 1];
+			l[k - 1] = tl;
+			r[k - 1] = tr;
+		}
+	double from = 10.0, best = 0.0;
+	for (int i = 0; i <= n; i++) {
+		const double to = i < n ? l[i] : s->window_w - 10.0;
+		if (to - from > best) {
+			best = to - from;
+			*x   = (from + to) / 2.0;
+		}
+		if (i < n && r[i] > from)
+			from = r[i];
+	}
+	*y = bar_h / 2.0;
+	return best >= 20.0;
+}
+
+/* The touchscreen as the library takes one from a backend: a tap is a
+ * contact and the pointer's click, a second contact is no pointer, a
+ * cancel releases the press, and a contact on the titlebar is the
+ * library's. Not what a window server does to a finger: that is the
+ * stress round's touch section, on the bare machines. */
+static void check_touch(Conn *c)
+{
+	State s;
+	Str   t = { 0 };
+	char  args[200];
+	text_json(c, "window", "{\"release_pointer\":true}", &t);
+	state_now(c, &s);
+	if (s.content[2] < 300.0 || s.content[3] < 100.0) {
+		skip("touch", "no content area to touch");
+		str_free(&t);
+		return;
+	}
+	const double cx = s.content[0] + s.content[2] / 2.0;
+	const double cy = s.content[1] + s.content[3] / 2.0;
+	/* Past the double-click interval from the pointer's last click. */
+	nap(0.6);
+	text_json(c, "events", "{}", &t);
+
+	snprintf(args, sizeof args, "{\"action\":\"tap\",\"x\":%g,\"y\":%g}", cx,
+			 cy);
+	text_json(c, "touch", args, &t);
+	const bool tapped = t.p && strstr(t.p, "done");
+	events_until(c, "button left release", &t);
+	const char *e = t.p ? t.p : "";
+	check("a tap is one touch down and one touch up",
+		  tapped && count_lines(e, "touch down 0 ") == 1 &&
+			  count_lines(e, "touch up 0 ") == 1,
+		  e);
+	check("and the pointer's one press and one release",
+		  count_lines(e, "button left press") == 1 &&
+			  count_lines(e, "button left release") == 1,
+		  e);
+	nap(0.6);
+
+	/* Two contacts: the second moves as itself and is no pointer. */
+	static const char *const TWO[] = { "down", "down", "move", "up", "up" };
+	static const int TWO_ID[]      = { 0, 1, 1, 1, 0 };
+	const double TWO_X[] = { -80, 80, 120, 120, -80 };
+	const double TWO_Y[] = { 0, 0, 20, 20, 0 };
+	for (int i = 0; i < 5; i++) {
+		snprintf(args, sizeof args,
+				 "{\"action\":\"%s\",\"id\":%d,\"x\":%g,\"y\":%g}",
+				 TWO[i], TWO_ID[i], cx + TWO_X[i], cy + TWO_Y[i]);
+		text_json(c, "touch", args, &t);
+		nap(0.05);
+	}
+	events_until(c, "button left release", &t);
+	e = t.p ? t.p : "";
+	check("two contacts are two, by their ids",
+		  count_lines(e, "touch down 0 ") == 1 &&
+			  count_lines(e, "touch down 1 ") == 1 &&
+			  count_lines(e, "touch up ") == 2,
+		  e);
+	check("the second moves as itself", count_lines(e, "touch move 1 ") >= 1,
+		  e);
+	check("and is not the pointer", count_lines(e, "button left press") == 1,
+		  e);
+	nap(0.6);
+
+	/* A cancel ends the contact and lets go of the pointer's press. */
+	snprintf(args, sizeof args, "{\"action\":\"down\",\"x\":%g,\"y\":%g}", cx,
+			 cy);
+	text_json(c, "touch", args, &t);
+	nap(0.1);
+	snprintf(args, sizeof args, "{\"action\":\"cancel\",\"x\":%g,\"y\":%g}",
+			 cx, cy);
+	text_json(c, "touch", args, &t);
+	events_until(c, "button left release", &t);
+	e = t.p ? t.p : "";
+	check("a cancel ends the contact, and no up",
+		  count_lines(e, "touch cancel 0 ") == 1 &&
+			  count_lines(e, "touch up ") == 0,
+		  e);
+	check("and releases the pointer's press",
+		  count_lines(e, "button left release") == 1, e);
+	nap(0.6);
+
+	/* A drag: its moves, then the lift. */
+	snprintf(args, sizeof args,
+			 "{\"action\":\"drag\",\"x\":%g,\"y\":%g,\"to_x\":%g,"
+			 "\"to_y\":%g,\"steps\":6}",
+			 cx - 100, cy, cx + 100, cy + 50);
+	text_json(c, "touch", args, &t);
+	events_until(c, "button left release", &t);
+	e = t.p ? t.p : "";
+	check("a drag's moves arrive, then its lift",
+		  count_lines(e, "touch move 0 ") >= 3 &&
+			  count_lines(e, "touch up 0 ") == 1,
+		  e);
+	nap(0.6);
+
+	/* What the tool refuses: a contact down twice, a lift of none. */
+	snprintf(args, sizeof args, "{\"action\":\"down\",\"x\":%g,\"y\":%g}", cx,
+			 cy);
+	text_json(c, "touch", args, &t);
+	text_json(c, "touch", args, &t);
+	check("a contact down twice is refused",
+		  t.p && strstr(t.p, "is down already"), t.p ? t.p : "");
+	snprintf(args, sizeof args, "{\"action\":\"up\",\"x\":%g,\"y\":%g}", cx,
+			 cy);
+	text_json(c, "touch", args, &t);
+	snprintf(args, sizeof args,
+			 "{\"action\":\"up\",\"id\":5,\"x\":%g,\"y\":%g}", cx, cy);
+	text_json(c, "touch", args, &t);
+	check("a lift of no contact is refused", t.p && strstr(t.p, "not down"),
+		  t.p ? t.p : "");
+	text_json(c, "events", "{\"wait_ms\":300}", &t);
+	nap(0.6);
+
+	/* The titlebar's: the pointer's press, and no contact for the
+	 * program. One tap, so nothing is maximised. */
+	double bx = 0.0, by = 0.0;
+	state_now(c, &s);
+	if (bar_spot(c, &s, &bx, &by)) {
+		text_json(c, "events", "{}", &t);
+		snprintf(args, sizeof args, "{\"action\":\"tap\",\"x\":%g,\"y\":%g}",
+				 bx, by);
+		text_json(c, "touch", args, &t);
+		events_until(c, "button left release", &t);
+		e = t.p ? t.p : "";
+		check("a tap on the titlebar is the library's",
+			  count_lines(e, "touch down ") == 0 &&
+				  count_lines(e, "button left press") == 1,
+			  e);
+		nap(0.6);
+	} else
+		skip("a tap on the titlebar", "no titlebar, or no room on it");
+	text_json(c, "window", "{\"release_pointer\":true}", &t);
+	str_free(&t);
+}
+
+/* The port's own pad, through the slots and events a device's reader
+ * feeds: plugged in and announced, a button's edges, a trigger's axis
+ * past its threshold a press, the tool's refusals, and unplugged. A pad's
+ * events go to the window with the focus, so those are asked only where
+ * the window has it. */
+static void check_pad(Conn *c)
+{
+	Str  t = { 0 };
+	char want[96];
+	text_json(c, "events", "{}", &t);
+	text_json(c, "pad", "{\"action\":\"connect\"}", &t);
+	if (t.p && strstr(t.p, "pads are off")) {
+		skip("the pad", "the program did not open pads (the testbed's "
+						"--pads)");
+		str_free(&t);
+		return;
+	}
+	int slot = -1;
+	if (!t.p || sscanf(t.p, "pad %d: connected", &slot) != 1)
+		slot = -1;
+	check("a pad connects in a slot", slot >= 0, t.p ? t.p : "");
+	if (slot < 0) {
+		str_free(&t);
+		return;
+	}
+	State s;
+	state_now(c, &s);
+	const bool told = s.active;
+	if (told) {
+		events_until(c, "pad added", &t);
+		snprintf(want, sizeof want, "pad added %d MCP pad", slot);
+		check("and is announced", t.p && strstr(t.p, want), t.p ? t.p : "");
+	} else
+		skip("the pad's events", "the window has no focus, and a pad's "
+								 "events go to the window with it");
+
+	text_json(c, "pad", "{\"action\":\"press\",\"control\":\"south\"}", &t);
+	text_json(c, "pad", "{\"action\":\"release\",\"control\":\"south\"}",
+			  &t);
+	if (told) {
+		events_until(c, "south release", &t);
+		snprintf(want, sizeof want, "pad button %d south press", slot);
+		const bool down = t.p && strstr(t.p, want);
+		snprintf(want, sizeof want, "pad button %d south release", slot);
+		check("a button's press and release arrive",
+			  down && strstr(t.p, want), t.p ? t.p : "");
+	}
+	text_json(c, "pad",
+			  "{\"action\":\"axis\",\"control\":\"left-trigger\","
+			  "\"value\":1}",
+			  &t);
+	text_json(c, "pad",
+			  "{\"action\":\"axis\",\"control\":\"left-trigger\","
+			  "\"value\":0}",
+			  &t);
+	if (told) {
+		events_until(c, "left-trigger release", &t);
+		snprintf(want, sizeof want, "pad button %d left-trigger press", slot);
+		check("a trigger's axis pulled is its button's press, let go its "
+			  "release",
+			  t.p && strstr(t.p, want) && strstr(t.p, "left-trigger release"),
+			  t.p ? t.p : "");
+	}
+	text_json(c, "pad",
+			  "{\"action\":\"axis\",\"control\":\"left-x\",\"value\":0.5}",
+			  &t);
+	check("a stick's axis is taken", t.p && strstr(t.p, "done"),
+		  t.p ? t.p : "");
+	text_json(c, "pad",
+			  "{\"action\":\"axis\",\"control\":\"left-x\",\"value\":0}", &t);
+	text_json(c, "pad",
+			  "{\"action\":\"axis\",\"control\":\"left-x\",\"value\":2}", &t);
+	check("an axis past its range is refused",
+		  t.p && strstr(t.p, "value: -1 to 1"), t.p ? t.p : "");
+	text_json(c, "pad", "{\"action\":\"press\",\"control\":\"turbo\"}", &t);
+	check("a button not of the layout is refused",
+		  t.p && strstr(t.p, "is not one of the layout's"), t.p ? t.p : "");
+	text_json(c, "pad", "{\"action\":\"connect\"}", &t);
+	check("a second connect is refused",
+		  t.p && strstr(t.p, "connected already"), t.p ? t.p : "");
+
+	text_json(c, "events", "{}", &t);
+	text_json(c, "pad", "{\"action\":\"disconnect\"}", &t);
+	check("and the pad disconnects", t.p && strstr(t.p, "disconnected"),
+		  t.p ? t.p : "");
+	if (told) {
+		events_until(c, "pad removed", &t);
+		snprintf(want, sizeof want, "pad removed %d", slot);
+		check("and its going is said", t.p && strstr(t.p, want),
+			  t.p ? t.p : "");
+	}
+	str_free(&t);
 }
 
 /* ---- what the port must do ---------------------------------------------- */
@@ -755,6 +1065,9 @@ static void run_checks(Conn *c, bool gpu, bool fullscreen)
 			  &t);
 	check("a drag runs", t.p && !strncmp(t.p, "drag", 4), t.p ? t.p : "");
 	text_json(c, "window", "{\"release_pointer\":true}", &t);
+
+	check_touch(c);
+	check_pad(c);
 
 	/* The window's knobs. */
 	text_json(c, "window", "{\"title\":\"mcp-check\"}", &t);

@@ -148,8 +148,9 @@ ledger, `tools/drive/status.c`); none of these is among them.
   (below). aspire and schenker are owed the round, unreachable and in
   Windows that day. Whether weston and sway take a touch's serial for
   `xdg_toplevel.move` is still unmeasured: neither says where the window
-  is. Then the MCP port's `touch` and `pad` (`mcp_check.c` has no case for
-  either yet), the testbed's `--pads` with a real pad -- Q8 of the plan --
+  is. Then `mcp_check.c`'s `touch` and `pad` cases, written and not run
+  (the testbed with `--pads`, the window focused for the pad's events),
+  the testbed's `--pads` with a real pad -- Q8 of the plan --
   or a uinput gamepad beside the touchscreen in `uinput-hands` (the
   kernel's gamepad codes and `FF_RUMBLE`, which uinput takes). The Windows
   laptops' touch and pen want `InjectSyntheticPointerInput` in the agent,
