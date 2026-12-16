@@ -213,6 +213,20 @@ typedef struct FnlBackendVtbl {
 	 * loop ends on it. */
 	FNL_MUST_USE FnlResult (*check_error)(App *a);
 
+	/* A caller's descriptor in the pump's wait (fnl_watch()), the host's.
+	 * watch_add() puts `w->handle` in for `w->events`, watch_set() changes
+	 * that from `was`, and watch_del() takes it out; a watch asking for no
+	 * events is out of the wait, since an error or a hangup would otherwise
+	 * end every wait for a watch that asked for nothing. A refusal records
+	 * why (fnl_fail) and changes nothing. The pump reports what it found
+	 * with app_watch_ready(), and only after the backend's own descriptors
+	 * have been matched: a number the caller closed under its watch may
+	 * since have become one of them. Pump thread; `a` is any window on the
+	 * host, perhaps one already closed. */
+	FNL_MUST_USE bool (*watch_add)(App *a, struct FnlWatch *w);
+	FNL_MUST_USE bool (*watch_set)(App *a, struct FnlWatch *w, uint32_t was);
+	void (*watch_del)(App *a, struct FnlWatch *w);
+
 	/* ---- what the render thread sends ----------------------------------
 	 * Immediately around the present, which is what carries them to the
 	 * server. */

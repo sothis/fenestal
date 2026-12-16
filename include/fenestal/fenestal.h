@@ -1604,6 +1604,99 @@ FNL_API void fnl_quit(FnlApp *app); /* [any]  */
  * window's render thread, which is the thread the close stops. */
 FNL_API bool fnl_is_closing(const FnlApp *app); /* [any] */
 
+/* ---- the main thread's own loop -------------------------------------------
+ *
+ * The pump is a wait, and two things besides the window server end it: a
+ * call another thread hands the main thread, and a descriptor of the
+ * caller's own coming ready. Both run on the main thread, after the window
+ * server's events and before fnl_pump() returns, so what they touch is the
+ * main thread's as everything between two turns is -- no lock of the
+ * caller's own. fnl_run() runs them as fnl_pump() does; neither runs while
+ * no turn is being taken, nor while a window is being dragged or resized on
+ * Windows or macOS, where the system's own loop is the one waiting.
+ *
+ * They are callbacks: fnl_start(), fnl_pump(), fnl_stop(),
+ * fnl_window_create() and fnl_shutdown() are refused from inside one, and
+ * everything else [main] or [any] may be called. */
+
+/* Run `fn(ud)` on the main thread -- the one that called fnl_init() -- at the
+ * end of the pump's next turn, waking the pump if it is waiting.
+ *
+ * fnl_post()'s twin for the other thread: a worker's reply reaches what
+ * the main thread owns -- a window to create, a watch to take away, a file
+ * descriptor to close -- where fnl_post() reaches what the callbacks draw.
+ * The calls run in the order they were posted.
+ *
+ * False when the queue is full (sixteen at a time): nothing is dropped
+ * silently, and the caller posts again later. A call still queued when the
+ * host's last window is shut down is not run. Safe from [any] thread; `fn`
+ * may post again. Since 1.2. */
+FNL_API bool fnl_post_main(FnlApp *app, void (*fn)(void *ud),
+						   void *ud); /* [any] */
+
+/* A descriptor in the pump's wait, made by fnl_watch(). */
+typedef struct FnlWatch FnlWatch;
+
+/* What fnl_watch() asks for, and what its `fn` is told. */
+typedef enum {
+	FNL_WATCH_READ   = 1u << 0, /* readable; on Windows, signalled        */
+	FNL_WATCH_WRITE  = 1u << 1, /* room to write; refused on Windows      */
+	FNL_WATCH_ERROR  = 1u << 2, /* reported, never asked for              */
+	FNL_WATCH_HANGUP = 1u << 3, /* reported, never asked for: the peer
+								 * closed, or the descriptor is not one   */
+} FnlWatchFlags;
+
+/* `watch` is the one fnl_watch() made, so `fn` may take itself away. */
+typedef void (*FnlWatchFn)(void *ud, FnlWatch *watch, uint32_t ready);
+
+/* A descriptor of the caller's own in the pump's wait: a socket, a pipe, a
+ * child's output, an inotify or a device, each of which would otherwise want
+ * a thread of its own to sit in a read, or a loop that pumps with a timeout
+ * and polls it. `fn` is called on the main thread at the end of a turn that
+ * found it ready, with what it found.
+ *
+ * `handle` is a file descriptor on Linux, FreeBSD and macOS, and on Windows
+ * a waitable HANDLE -- an event, a process, a thread, a semaphore, a waitable
+ * timer -- cast to intptr_t. A Windows socket is waited on through the event
+ * WSAEventSelect() ties to it, which is that handle, since MsgWait* waits on
+ * handles alone; there READ is its only event (it means "signalled"), and
+ * at most 63 handles are watched at once, the system's limit less the
+ * message queue.
+ *
+ * The readiness is level-triggered: a descriptor still readable after `fn`
+ * is reported again on the next turn, so `fn` need not drain it to EAGAIN,
+ * and one that is never read keeps the pump turning. ERROR and HANGUP come
+ * whatever was asked, as poll() reports them, and go on coming until the
+ * watch is taken away; asking for no events at all takes the descriptor out
+ * of the wait until events are asked for again (fnl_watch_set()). On
+ * Windows the wait is a wait: an auto-reset event or a semaphore reported
+ * ready has been taken by it, as WaitForSingleObject() would take it.
+ *
+ * One watch a descriptor; a second on the same one is refused. The watch is
+ * the host's, not the window's: it outlives the window it was asked through
+ * and is taken away with the host, after which its pointer is no longer
+ * valid. **Take it away before closing the descriptor**: a number closed
+ * under a watch is the next descriptor's, which may be the library's own.
+ *
+ * FNL_ERR_INVALID_ARGUMENT for a handle that cannot be one, no `fn`, a
+ * handle already watched or another thread; FNL_ERR_SYSTEM where the wait
+ * refused it, with why in fnl_last_error(). Since 1.2. */
+FNL_API FnlResult fnl_watch(FnlApp *app, intptr_t handle, uint32_t events,
+							FnlWatchFn fn, void *ud,
+							FnlWatch **out); /* [main] */
+
+/* What the watch asks for from now on: a socket that has queued output asks
+ * for WRITE until it has written it, since a socket with room is ready on
+ * every turn. False, with the watch as it was, where the wait refused it.
+ * Since 1.2. */
+FNL_API bool fnl_watch_set(FnlWatch *watch, uint32_t events); /* [main] */
+
+/* Take the watch away: `fn` is not called again, not even for a readiness
+ * this turn has already found, and the descriptor is the caller's to close.
+ * Safe from inside any watch's `fn`, its own included. NULL is nothing.
+ * Since 1.2. */
+FNL_API void fnl_unwatch(FnlWatch *watch); /* [main] */
+
 /* ---- the event queue ------------------------------------------------------
  *
  * Take the next event, or return false when there are none left. Drain it in a

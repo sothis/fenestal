@@ -1808,6 +1808,21 @@ static bool session_is_ending(NSAppleEventDescriptor *e)
  * wait. Main thread. */
 static bool pump_waiting;
 
+/* The event that ends the pump's wait, dispatched to nobody (cocoa_pump()). */
+static void wake_post(void)
+{
+	NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+									location:NSZeroPoint
+							   modifierFlags:0
+								   timestamp:0
+								windowNumber:0
+									 context:nil
+									 subtype:FNL_WAKE_SUBTYPE
+									   data1:0
+									   data2:0];
+	[NSApp postEvent:e atStart:YES];
+}
+
 /* The host the wakeup serves: one pipe a host, whichever window's write put
  * the byte in it. A wake is about the host -- a knob turned on some window,
  * a signal that closes one -- so the drain is every window's, and the posted
@@ -1822,16 +1837,7 @@ static void wake_cb(CFFileDescriptorRef f, CFOptionFlags flags, void *info)
 		;
 	CFFileDescriptorEnableCallBacks(f, kCFFileDescriptorReadCallBack);
 	if (pump_waiting) {
-		NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
-										location:NSZeroPoint
-								   modifierFlags:0
-									   timestamp:0
-									windowNumber:0
-										 context:nil
-										 subtype:FNL_WAKE_SUBTYPE
-										   data1:0
-										   data2:0];
-		[NSApp postEvent:e atStart:YES];
+		wake_post();
 	} else {
 		/* Nobody is waiting: a tracking loop, AppKit's menu or a drag, so
 		 * this drains, as Win32's FNL_WM_WAKEUP does inside its modal
@@ -1902,6 +1908,114 @@ static void wake_close(App *a)
 			if (hs->wake_fd[i] >= 0)
 				close(hs->wake_fd[i]);
 		hs->wake_fd[0] = hs->wake_fd[1] = -1;
+	}
+}
+
+/* ---- the caller's descriptors (fnl_watch()) --------------------------------
+ *
+ * A CFFileDescriptor each, its source in the default mode alone: a watch is
+ * the pump's, and the tracking loops of a drag or a resize are not the pump
+ * waiting. Its callback is one-shot: it marks the watch and, where the pump
+ * is the one waiting, posts the wake event that ends the wait; the next
+ * turn's top enables it again (watch_rearm()), so a descriptor still ready
+ * fires again at once and the readiness is level-triggered, as the other
+ * backends' sets are. CFFileDescriptor reports readable and writable alone:
+ * a peer's close is read as readable, as read() returning 0 says. */
+
+static void watch_cb(CFFileDescriptorRef f, CFOptionFlags flags, void *info)
+{
+	(void)f;
+	FnlWatch *w    = info;
+	uint32_t ready = 0;
+	if (flags & kCFFileDescriptorReadCallBack)
+		ready |= FNL_WATCH_READ;
+	if (flags & kCFFileDescriptorWriteCallBack)
+		ready |= FNL_WATCH_WRITE;
+	(void)app_watch_ready(w->host, w->handle, ready);
+	if (pump_waiting)
+		wake_post();
+}
+
+static CFOptionFlags watch_flags(uint32_t events)
+{
+	return ((events & FNL_WATCH_READ) ? kCFFileDescriptorReadCallBack : 0) |
+		   ((events & FNL_WATCH_WRITE) ? kCFFileDescriptorWriteCallBack : 0);
+}
+
+/* What the watch asks for armed, and nothing else. */
+static void watch_arm(FnlWatch *w)
+{
+	CFFileDescriptorRef f = (CFFileDescriptorRef)w->backend;
+	CFFileDescriptorDisableCallBacks(
+		f, kCFFileDescriptorReadCallBack | kCFFileDescriptorWriteCallBack);
+	if (w->events)
+		CFFileDescriptorEnableCallBacks(f, watch_flags(w->events));
+}
+
+static void watch_rearm(Host *h)
+{
+	for (FnlWatch *w = h->watches; w; w = w->next)
+		if (!w->dead && w->backend && w->events)
+			CFFileDescriptorEnableCallBacks((CFFileDescriptorRef)w->backend,
+											watch_flags(w->events));
+}
+
+static bool cocoa_watch_add(App *a, FnlWatch *w)
+{
+	(void)a;
+	CFFileDescriptorContext ctx = { .info = w };
+	CFFileDescriptorRef f = CFFileDescriptorCreate(
+		kCFAllocatorDefault, (int)w->handle, false, watch_cb, &ctx);
+	if (!f) {
+		const FnlResult rc = fnl_fail(
+			FNL_ERR_SYSTEM, "descriptor %d cannot be watched", (int)w->handle);
+		(void)rc;
+		return false;
+	}
+	CFRunLoopSourceRef src =
+		CFFileDescriptorCreateRunLoopSource(kCFAllocatorDefault, f, 0);
+	if (!src) {
+		CFFileDescriptorInvalidate(f);
+		CFRelease(f);
+		const FnlResult rc =
+			fnl_fail(FNL_ERR_SYSTEM, "descriptor %d has no run-loop source",
+					 (int)w->handle);
+		(void)rc;
+		return false;
+	}
+	CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopDefaultMode);
+	w->backend        = (void *)f;
+	w->backend_source = (void *)src;
+	watch_arm(w);
+	return true;
+}
+
+static bool cocoa_watch_set(App *a, FnlWatch *w, uint32_t was)
+{
+	(void)a;
+	(void)was;
+	watch_arm(w);
+	return true;
+}
+
+/* Invalidated before the caller closes the descriptor, which the header
+ * asks of it: the CFFileDescriptor does not own it (closeOnInvalidate
+ * false), and one left valid would watch whatever opens on the number
+ * next. */
+static void cocoa_watch_del(App *a, FnlWatch *w)
+{
+	(void)a;
+	if (w->backend_source) {
+		CFRunLoopRemoveSource(CFRunLoopGetMain(),
+							  (CFRunLoopSourceRef)w->backend_source,
+							  kCFRunLoopDefaultMode);
+		CFRelease((CFRunLoopSourceRef)w->backend_source);
+		w->backend_source = NULL;
+	}
+	if (w->backend) {
+		CFFileDescriptorInvalidate((CFFileDescriptorRef)w->backend);
+		CFRelease((CFFileDescriptorRef)w->backend);
+		w->backend = NULL;
 	}
 }
 
@@ -2435,6 +2549,9 @@ static App *win_for_event(Host *h, NSEvent *e)
 static void cocoa_pump(App *a, int timeout_ms)
 {
 	@autoreleasepool {
+		/* The caller's descriptors, whose one-shot callbacks the last turn
+		 * spent, armed again for this wait. */
+		watch_rearm(a->host);
 		/* The caller's own bound where it has one (fnl_pump()), and for ever
 		 * otherwise: a run loop waits. */
 		NSDate *until = timeout_ms >= 0
@@ -2897,6 +3014,9 @@ const FnlBackendVtbl fnl_backend_cocoa = {
 	.window_close       = cocoa_close,
 	.pump               = cocoa_pump,
 	.wakeup             = cocoa_wakeup,
+	.watch_add          = cocoa_watch_add,
+	.watch_set          = cocoa_watch_set,
+	.watch_del          = cocoa_watch_del,
 	.check_error        = backend_noop_check_error,
 	.flush              = backend_noop,
 	.present_pixels     = backend_noop_present_pixels,

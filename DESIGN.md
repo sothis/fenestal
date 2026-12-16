@@ -2636,6 +2636,8 @@ src/core/      every platform's. Names no window server and no graphics API,
                  (FNL_COST_PARTS=1)
   drivers.c      a GPU moved to another kernel driver with the window open
   fault.c        fault injection: the named sites a Debug tree forces
+  watch.c        the main thread's own loop: the caller's descriptors in
+                 the pump's wait, and the calls posted to the main thread
   mcp.c          the MCP port (*Driven from inside*), and json.c, the reader
                  of its requests
   mcp_path.h     the port's private directory, shared with the bridge
@@ -3428,6 +3430,85 @@ window-state bools read either a published copy under the lock or an atomic, and
 so do `fnl_fps()`, `fnl_present_mode()` and `fnl_max_samples()`. A single bool
 nothing else has to agree with looks like a safe exception and is not:
 "harmless" describes the consequence, not the mechanism.
+
+### The main thread's own loop
+
+The pump is a wait, and a program usually has other things to wait on: a
+socket, a child's output, a worker's reply. Without the library's help it
+either gives each a thread that sits in a read and then has to reach the
+main thread anyway, or it pumps with a timeout and polls them, which is
+latency at the timeout's grain and wakeups when nothing has happened.
+`fnl_watch()` and `fnl_post_main()` (`src/core/watch.c`) put both into the
+one wait. They are what a caller cannot build from outside, because the wait
+is the backend's. A general threading, process or IPC layer was considered
+and left out. pthreads covers every system here but Windows, and small
+libraries cover that. Message queues, socket pairs and shared memory have no
+common shape across the five systems (no POSIX `mq_*` on macOS, no
+`socketpair()` on Windows, three ways to name shared memory), and a layer
+over them would be frozen by the 1.x promise before its use was known.
+
+**Both are the host's and both run at the end of a turn**: `fnl_pump()` calls
+the backend's `pump()`, then the watches the turn found ready, then the
+queued calls, then the windows' requests, so a knob turned in either is spent
+on the same turn. They do not run where the backend finds them. A caller's
+function may take a watch away, make one or post again, and none of that may
+happen while a backend is walking its wait's answer. A call posted while
+another is running runs on the next turn, so a function that reposts itself
+cannot hold the pump inside one turn. Both are marked in `Host::in_callback`,
+so `fnl_start()`, `fnl_pump()`, `fnl_stop()`, `fnl_window_create()` and
+`fnl_shutdown()` refuse to be called from inside one.
+
+**The readiness is level-triggered on every backend**, as the backends' own
+sets are (*Threading*). A watch that is still ready is reported on the next
+turn, so a function need not drain its descriptor, and one that never reads
+keeps the pump turning:
+
+| Backend | The wait | How a watch is in it |
+|---|---|---|
+| Wayland, X11, KMS on Linux | epoll | `EPOLL_CTL_ADD` with what it asks |
+| Wayland, X11, KMS on FreeBSD | `poll()` | an entry with what it asks |
+| Win32 | `MsgWaitForMultipleObjects` | the handle, read off the list |
+| Cocoa | the run loop | a `CFFileDescriptor`, re-armed at each turn's top |
+
+A backend reports what it found with `app_watch_ready()`, and only for a
+descriptor it has matched against none of its own. A number the caller closed
+under its watch may since have become a library descriptor, and that
+readiness is the library's. The header asks for the watch to be taken away
+before the close, and `fnl_unwatch()` takes it out of the wait at once, even
+during a dispatch, where the watch is only marked dead and freed after the
+walk.
+
+A watch that asks for nothing is out of the wait altogether, not in it with
+an empty mask: epoll and `poll()` report an error and a hangup whatever is
+asked, and a paused watch on a hung-up socket would end every wait.
+
+**Windows waits on handles, not descriptors.** The watch is a waitable
+`HANDLE`, `FNL_WATCH_READ` means signalled, and `FNL_WATCH_WRITE` is refused.
+A socket comes in through the event `WSAEventSelect()` ties to it. The wait
+takes at most `MAXIMUM_WAIT_OBJECTS` handles, the message queue counting as
+one, so 63 watches can ask at once and the 64th is refused. The wait is a
+wait: the handle it names, and every later one found signalled by a
+zero-timeout `WaitForSingleObject()`, has been taken. That is what a
+semaphore's or an auto-reset event's caller expects of a wait on it. A wait
+that fails is a handle closed under its watch. Each handle is then asked
+alone, and the closed one is reported as a hangup until it is taken away.
+Without that the pump would spin on `WAIT_FAILED` without saying why. With no
+watch asking, the pump is the `GetMessageW()` it always was.
+
+**Cocoa's `CFFileDescriptor` is one-shot.** Its callback marks the watch and,
+where the pump is the one waiting, posts the wake event that ends the wait.
+The next turn's top enables it again. The source is in the default mode
+alone, so a drag's or a resize's tracking loop does not wake it. Those loops
+are not the pump waiting, and the header says watches and posts wait for the
+pump there, as they do inside Win32's modal loops. A peer's close is reported
+as readable, which is what `read()` returning 0 says; `CFFileDescriptor` has
+no hangup of its own.
+
+**`fnl_post_main()` is `fnl_post()`'s ring on the host**, under a lock of
+the host's own (`Host::post_lock`), since the host outlives every window but
+its last. The wake is the backend's `wakeup()`, the same one the knobs'
+requests use. A call still queued when the host goes is not run: the windows
+it would act on are going with it.
 
 ### The size field, and what it has to check
 

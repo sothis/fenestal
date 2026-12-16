@@ -9224,6 +9224,10 @@ static void kms_pump(App *a, int timeout_ms)
 			if (d && !input_read(a, d)) {
 				input_remove(a, d);
 				removed = true;
+			} else if (!d) {
+				/* No device of ours: a caller's watch, which fnl_pump()
+				 * dispatches. */
+				(void)loop_watch_hit(a->host, &evs[i]);
 			}
 		}
 	}
@@ -9240,6 +9244,22 @@ static void kms_wakeup(App *a)
 	struct BackendHostState *hs = app_backend_host(a);
 	if (hs && hs->wake.fd >= 0)
 		loop_wake(&hs->wake);
+}
+
+/* fnl_watch()'s three, over the host's set (backend/loop.h). */
+static bool kms_watch_add(App *a, FnlWatch *w)
+{
+	return loop_watch_add(&app_backend_host(a)->loop, w);
+}
+
+static bool kms_watch_set(App *a, FnlWatch *w, uint32_t was)
+{
+	return loop_watch_set(&app_backend_host(a)->loop, w, was);
+}
+
+static void kms_watch_del(App *a, FnlWatch *w)
+{
+	loop_watch_del(&app_backend_host(a)->loop, w);
 }
 
 /* The output is ours for as long as the program runs -- the keyboard is
@@ -9440,6 +9460,9 @@ const FnlBackendVtbl fnl_backend_kms = {
 	.window_close         = kms_window_close,
 	.pump                 = kms_pump,
 	.wakeup               = kms_wakeup,
+	.watch_add            = kms_watch_add,
+	.watch_set            = kms_watch_set,
+	.watch_del            = kms_watch_del,
 	.check_error          = backend_noop_check_error,
 	.flush                = backend_noop,
 	.present_pixels       = kms_present_pixels,

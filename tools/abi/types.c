@@ -48,6 +48,7 @@ TYPEDEF(FnlLogFn, void (*)(void *, FnlLogLevel, const char *));
 TYPEDEF(FnlMcpToolFn,
 	bool (*)(void *, FnlApp *, const char *, FnlMcpReply *));
 TYPEDEF(FnlPrepareFn, const char *(*)(void *, FnlApp *));
+TYPEDEF(FnlWatchFn, void (*)(void *, FnlWatch *, uint32_t));
 FIELD(FnlOutputColor, space, FnlColorSpace);
 FIELD(FnlOutputColor, sdr_scale, float);
 FIELD(FnlOutputColor, peak, float);
@@ -291,6 +292,12 @@ FUNC(fnl_pump, FnlResult, (FnlApp *app, int timeout_ms));
 FUNC(fnl_stop, FnlResult, (FnlApp *app));
 FUNC(fnl_quit, void, (FnlApp *app));
 FUNC(fnl_is_closing, bool, (const FnlApp *app));
+FUNC(fnl_post_main, bool, (FnlApp *app, void (*fn)(void *ud), void *ud));
+FUNC(fnl_watch, FnlResult,
+	 (FnlApp *app, intptr_t handle, uint32_t events, FnlWatchFn fn, void *ud,
+	  FnlWatch **out));
+FUNC(fnl_watch_set, bool, (FnlWatch *watch, uint32_t events));
+FUNC(fnl_unwatch, void, (FnlWatch *watch));
 FUNC(fnl_poll_event, bool, (FnlApp *app, FnlEvent *out));
 FUNC(fnl_pad_state, bool, (const FnlApp *app, int pad, FnlPadState *out));
 FUNC(fnl_pad_name, size_t, (const FnlApp *app, int pad, char *buf, size_t cap));

@@ -413,6 +413,28 @@ struct AppPost {
 };
 enum { APP_POST_MAX = 16 };
 
+/* A caller's descriptor in the pump's wait (fnl_watch()): the host's, on its
+ * list, and the main thread's alone -- made, changed, taken away and
+ * dispatched there. The backend puts `handle` in its wait (watch_add) and a
+ * turn that finds it ready ORs what it found into `ready`
+ * (app_watch_ready()); fnl_pump() then spends it (app_watch_dispatch()). */
+struct FnlWatch {
+	Host *host;
+	struct FnlWatch *next;
+	intptr_t handle;
+	uint32_t events; /* FnlWatchFlags asked; 0 is out of the wait  */
+	uint32_t ready;  /* found by the turn, not yet dispatched       */
+	FnlWatchFn fn;
+	void *ud;
+	/* Taken away inside a dispatch, which is walking the list: out of the
+	 * backend's wait at once, freed once the walk is over. */
+	bool dead;
+	/* The backend's own object for it, where it has one (Cocoa's
+	 * CFFileDescriptor and its run-loop source). */
+	void *backend;
+	void *backend_source;
+};
+
 /* fnl_set_cursor_image()'s picture as the window servers take it: each
  * pixel one native word, 0xAARRGGBB with the colour premultiplied, which is
  * wl_shm's ARGB8888 and RENDER's a8r8g8b8 alike. Made by the call, on the
@@ -1317,6 +1339,23 @@ struct Host {
 	 * host, and reaches the connection through Host::backend_host. NULL for a
 	 * backend that owns nothing process-wide. */
 	struct BackendHostState *backend_host;
+
+	/* The caller's descriptors in the pump's wait (fnl_watch()), newest
+	 * first. Main thread alone. `watch_walking` is a dispatch under way,
+	 * during which a watch taken away is marked dead rather than freed, and
+	 * `watch_dead` says one was. */
+	struct FnlWatch *watches;
+	bool watch_walking;
+	bool watch_dead;
+
+	/* The calls fnl_post_main() queued, for the main thread at the end of a
+	 * pump turn (app_post_main_drain()): any thread pushes under
+	 * `post_lock`, the main thread takes the lot and runs it outside it,
+	 * since a call may post again. The lock is the host's own, not a
+	 * window's App::lock: the host outlives every window but its last. */
+	FnlMutex post_lock;
+	struct AppPost main_post[APP_POST_MAX];
+	int main_post_n;
 
 	/* The gamepads and joysticks (src/pad/), NULL unless
 	 * FnlInitDesc::pads asked for them: the program's, opened with the
@@ -3367,6 +3406,16 @@ void app_pointer_presence(App *a, bool entered, double x_pt, double y_pt);
  * app.c, the second called once a turn from src/core/frame.c. */
 bool app_post(App *a, void (*fn)(void *ud), void *ud);
 void app_post_drain(App *a);
+/* The main thread's two (src/core/watch.c): the calls fnl_post_main()
+ * queued, and the watches a turn found ready, each run by fnl_pump() after
+ * the backend's turn. A backend's turn reports a ready handle with
+ * app_watch_ready(), false where the handle is no watch of the host's; and
+ * the host's teardown takes every watch out of the wait before host_close()
+ * (app_watches_close()). */
+void app_post_main_drain(Host *h);
+bool app_watch_ready(Host *h, intptr_t handle, uint32_t ready);
+void app_watch_dispatch(Host *h);
+void app_watches_close(App *a);
 /* How far a captured pointer moved, in window points. The event only: the
  * reticle is the backend's to move, in its own units (app_reticle_move()). */
 void app_pointer_relative(App *a, double dx_pt, double dy_pt);

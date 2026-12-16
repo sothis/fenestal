@@ -369,6 +369,10 @@ What a caller has to know beyond the API reference:
   take, since every window's thread submits on the one queue, and refuses any
   thread but the one the window's callbacks run on. A worker hands its upload
   to that thread with `fnl_post()`.
+- **The main thread has a loop of its own, and yours can join it.** A socket,
+  a pipe or a child's output waits in the pump with `fnl_watch()`, and
+  another thread reaches the main thread with `fnl_post_main()`; both run
+  there at the end of a turn (`examples/watch.c`).
 - **Every filled overlay rectangle is a background.** Anything that must sit
   over a stroke or an earlier rectangle calls `fnl_overlay_flush()` first;
   glyphs are one draw issued last, so nothing sits over text.

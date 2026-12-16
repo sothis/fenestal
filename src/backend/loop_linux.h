@@ -93,6 +93,20 @@ static inline void loop_del(Loop *l, int fd)
 	epoll_ctl(l->fd, EPOLL_CTL_DEL, fd, NULL);
 }
 
+/* A caller's descriptor (fnl_watch()), for what it asks, LOOP_IN and
+ * LOOP_OUT, either or both; added, or changed where it is in the set
+ * already. Error and hangup come whatever is asked, as epoll has them. */
+static inline bool loop_watch_mask(Loop *l, int fd, unsigned mask, bool add)
+{
+	struct epoll_event ev = {
+		.events  = ((mask & LOOP_IN) ? EPOLLIN : 0u) |
+				   ((mask & LOOP_OUT) ? EPOLLOUT : 0u),
+		.data.fd = fd,
+	};
+	return epoll_ctl(l->fd, add ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, fd, &ev) ==
+		   0;
+}
+
 /* The pump's block: at most LOOP_EVENTS of them, each as an fd and what is
  * ready on it. A negative answer is the wait's own (EINTR). */
 static inline int loop_wait(Loop *l, LoopEvent *out, int max, int timeout_ms)

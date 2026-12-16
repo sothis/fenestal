@@ -3429,10 +3429,97 @@ static void win32_close(App *a)
 	a->backend_state = NULL;
 }
 
+/* ---- the caller's handles (fnl_watch()) ----------------------------------
+ *
+ * Waitable handles, read off the host's list at every wait, so nothing is
+ * held here: READ alone, which is "signalled", since MsgWait* has no other
+ * question to ask of a handle, and at most MAXIMUM_WAIT_OBJECTS - 1 asking
+ * at once -- the wait takes the message queue as one more. */
+#define WATCH_MAX (MAXIMUM_WAIT_OBJECTS - 1)
+
+static int watch_asking(const Host *h)
+{
+	int n = 0;
+	for (const FnlWatch *w = h->watches; w; w = w->next)
+		if (!w->dead && w->events)
+			n++;
+	return n;
+}
+
+/* `w` asks for what it now holds, and `mine` is whether it is on the list
+ * and so counted already. */
+static bool watch_fits(App *a, const FnlWatch *w, bool mine)
+{
+	if (w->events & FNL_WATCH_WRITE) {
+		const FnlResult rc =
+			fnl_fail(FNL_ERR_SYSTEM,
+					 "a handle has no room to write to wait for on "
+					 "Windows; FNL_WATCH_READ is \"signalled\"");
+		(void)rc;
+		return false;
+	}
+	if (w->events && watch_asking(a->host) - (mine ? 1 : 0) >= WATCH_MAX) {
+		const FnlResult rc =
+			fnl_fail(FNL_ERR_SYSTEM,
+					 "%d handles are watched already, the most "
+					 "MsgWaitForMultipleObjects takes",
+					 WATCH_MAX);
+		(void)rc;
+		return false;
+	}
+	return true;
+}
+
+static bool win32_watch_add(App *a, FnlWatch *w)
+{
+	return watch_fits(a, w, false);
+}
+
+static bool win32_watch_set(App *a, FnlWatch *w, uint32_t was)
+{
+	(void)was;
+	return watch_fits(a, w, w->events != 0);
+}
+
+static void win32_watch_del(App *a, FnlWatch *w)
+{
+	(void)a;
+	(void)w;
+}
+
+/* The wait's answer, `r`, over the `n` handles it was given: the lowest
+ * signalled is the one it names, and taken by it; those after it are asked
+ * again without waiting, which takes them too, as the header says. A wait
+ * that failed is a handle closed under its watch, found by asking each:
+ * that one is a hangup, which goes on until it is taken away. */
+static void watch_answer(Host *h, const HANDLE *hs, DWORD n, DWORD r)
+{
+	if (r == WAIT_FAILED) {
+		for (DWORD i = 0; i < n; i++)
+			if (WaitForSingleObject(hs[i], 0) == WAIT_FAILED)
+				app_watch_ready(h, (intptr_t)hs[i], FNL_WATCH_HANGUP);
+		return;
+	}
+	/* WAIT_OBJECT_0 is 0: an object's index is the answer itself. */
+	DWORD first;
+	if (r < n)
+		first = r;
+	else if (r >= WAIT_ABANDONED_0 && r - WAIT_ABANDONED_0 < n)
+		first = r - WAIT_ABANDONED_0; /* a mutex its owner left: still its */
+	else
+		return; /* the queue, or the time */
+	app_watch_ready(h, (intptr_t)hs[first], FNL_WATCH_READ);
+	for (DWORD i = first + 1; i < n; i++) {
+		const DWORD s = WaitForSingleObject(hs[i], 0);
+		if (s == WAIT_OBJECT_0 || s == WAIT_ABANDONED)
+			app_watch_ready(h, (intptr_t)hs[i], FNL_WATCH_READ);
+	}
+}
+
 /* One turn: block for a message, then drain whatever else is queued rather
  * than going back to sleep between each -- a burst of raw input would
  * otherwise cost one blocking call apiece. The wakeup is a posted message, so
- * there is nothing else to wait on.
+ * the only handles waited on are the caller's (fnl_watch()).
  *
  * GetMessageW answers 0 for WM_QUIT and -1 for an error, and PeekMessageW
  * hands WM_QUIT over as a message; all three end the loop. */
@@ -3440,12 +3527,20 @@ static void win32_pump(App *a, int timeout_ms)
 {
 	MSG msg;
 	BOOL got;
-	if (timeout_ms >= 0) {
+	HANDLE hs[WATCH_MAX];
+	DWORD n = 0;
+	for (const FnlWatch *w = a->host->watches; w && n < WATCH_MAX; w = w->next)
+		if (!w->dead && w->events)
+			hs[n++] = (HANDLE)w->handle;
+	if (timeout_ms >= 0 || n) {
 		/* A bound of the caller's own, for a loop that is not fnl_run()'s
-		 * (fnl_pump()): wait for the queue or the time, then take what
-		 * there is. No handles, so the wait is on the queue alone. */
-		MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)timeout_ms,
-								  QS_ALLINPUT);
+		 * (fnl_pump()), or a handle of the caller's: wait for the queue,
+		 * the handles or the time, then take what there is. */
+		const DWORD r = MsgWaitForMultipleObjects(
+			n, n ? hs : NULL, FALSE,
+			timeout_ms >= 0 ? (DWORD)timeout_ms : INFINITE, QS_ALLINPUT);
+		if (n)
+			watch_answer(a->host, hs, n, r);
 		if (!PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
 			return; /* nothing within the bound */
 		got = TRUE;
@@ -3958,6 +4053,9 @@ const FnlBackendVtbl fnl_backend_win32 = {
 	.window_close         = win32_close,
 	.pump                 = win32_pump,
 	.wakeup               = win32_wakeup,
+	.watch_add            = win32_watch_add,
+	.watch_set            = win32_watch_set,
+	.watch_del            = win32_watch_del,
 	.check_error          = backend_noop_check_error,
 	.flush                = win32_flush,
 	.present_pixels       = backend_noop_present_pixels,

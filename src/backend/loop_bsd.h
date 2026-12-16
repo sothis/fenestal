@@ -25,11 +25,11 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The registered descriptors and whether each also wants room to write,
- * beside the array poll() fills. Grown by loop_add(). */
+/* The registered descriptors and what each wants -- LOOP_IN, LOOP_OUT or
+ * both -- beside the array poll() fills. Grown by loop_add(). */
 struct Loop {
 	struct pollfd *pfd;
-	bool          *out;
+	unsigned char *want;
 	int            n;
 	int            cap;
 };
@@ -44,6 +44,7 @@ void      loop_destroy(Loop *l);
 bool      loop_add(Loop *l, int fd);
 bool      loop_mod(Loop *l, int fd, bool want_write);
 void      loop_del(Loop *l, int fd);
+bool      loop_watch_mask(Loop *l, int fd, unsigned mask, bool add);
 int       loop_wait(Loop *l, LoopEvent *evs, int max, int timeout_ms);
 
 /* A pipe: the read end is watched, the write end is what a signal handler

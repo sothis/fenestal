@@ -248,4 +248,8 @@ FENESTAL_1_2 {
 		fnl_pad_state;
 		fnl_pad_name;
 		fnl_pad_rumble;
+		fnl_post_main;
+		fnl_watch;
+		fnl_watch_set;
+		fnl_unwatch;
 } FENESTAL_1_1;

@@ -26,10 +26,10 @@ static bool loop_grow(Loop *l)
 	/* pfd's old block is gone as soon as realloc returns; the set keeps
 	 * the larger one even if the second allocation fails. */
 	l->pfd = pfd;
-	bool *out = realloc(l->out, (size_t)cap * sizeof *out);
-	if (!out)
+	unsigned char *want = realloc(l->want, (size_t)cap * sizeof *want);
+	if (!want)
 		return false;
-	l->out = out;
+	l->want = want;
 	l->cap = cap;
 	return true;
 }
@@ -52,7 +52,7 @@ FnlResult loop_create(Loop *l, int server_fd, int wake_fd)
 void loop_destroy(Loop *l)
 {
 	free(l->pfd);
-	free(l->out);
+	free(l->want);
 	memset(l, 0, sizeof *l);
 }
 
@@ -63,7 +63,7 @@ bool loop_add(Loop *l, int fd)
 	l->pfd[l->n].fd      = fd;
 	l->pfd[l->n].events  = POLLIN;
 	l->pfd[l->n].revents = 0;
-	l->out[l->n]         = false;
+	l->want[l->n]        = LOOP_IN;
 	l->n++;
 	return true;
 }
@@ -72,7 +72,8 @@ bool loop_mod(Loop *l, int fd, bool want_write)
 {
 	for (int i = 0; i < l->n; i++) {
 		if (l->pfd[i].fd == fd) {
-			l->out[i] = want_write;
+			l->want[i] =
+				(unsigned char)(LOOP_IN | (want_write ? LOOP_OUT : 0u));
 			return true;
 		}
 	}
@@ -85,10 +86,27 @@ void loop_del(Loop *l, int fd)
 		if (l->pfd[i].fd != fd)
 			continue;
 		l->pfd[i] = l->pfd[l->n - 1];
-		l->out[i] = l->out[l->n - 1];
+		l->want[i] = l->want[l->n - 1];
 		l->n--;
 		return;
 	}
+}
+
+/* A caller's descriptor (fnl_watch()): added for what it asks, or changed
+ * where it is in the set already. poll() reports an error and a hangup
+ * whatever is asked, as the epoll set does. */
+bool loop_watch_mask(Loop *l, int fd, unsigned mask, bool add)
+{
+	if (add && !loop_add(l, fd))
+		return false;
+	for (int i = 0; i < l->n; i++) {
+		if (l->pfd[i].fd == fd) {
+			l->want[i] = (unsigned char)(mask & (LOOP_IN | LOOP_OUT));
+			return true;
+		}
+	}
+	errno = ENOENT;
+	return false;
 }
 
 /* poll() is level-triggered, as the epoll set is: a socket with data still
@@ -96,7 +114,8 @@ void loop_del(Loop *l, int fd)
 int loop_wait(Loop *l, LoopEvent *evs, int max, int timeout_ms)
 {
 	for (int i = 0; i < l->n; i++) {
-		l->pfd[i].events  = (short)(POLLIN | (l->out[i] ? POLLOUT : 0));
+		l->pfd[i].events  = (short)(((l->want[i] & LOOP_IN) ? POLLIN : 0) |
+									 ((l->want[i] & LOOP_OUT) ? POLLOUT : 0));
 		l->pfd[i].revents = 0;
 	}
 	const int n = poll(l->pfd, (nfds_t)l->n, timeout_ms);

@@ -3788,6 +3788,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	if (!h)
 		return fnl_fail(FNL_ERR_OUT_OF_MEMORY, "out of memory for the host");
 	memset(h, 0, sizeof(Host));
+	fnl_mutex_init(&h->post_lock);
 	/* The identity is a program's, so the host's; copied, as the title is,
 	 * since the caller's strings may be locals. Inside a Flatpak the
 	 * desktop file and the icons go by the application's ID, which
@@ -3809,6 +3810,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	 * only max_align_t. See compiler.h for the wrapper. */
 	App *a = fnl_aligned_alloc(FNL_ALIGNOF(App), sizeof(App));
 	if (!a) {
+		fnl_mutex_destroy(&h->post_lock);
 		fnl_aligned_free(h);
 		return fnl_fail(FNL_ERR_OUT_OF_MEMORY, "out of memory for the app");
 	}
@@ -3968,6 +3970,7 @@ fail:
 	if (h->backend)
 		h->backend->host_close(a);
 	fnl_aligned_free(a);
+	fnl_mutex_destroy(&h->post_lock);
 	fnl_aligned_free(h);
 	return rc;
 }
@@ -4000,12 +4003,19 @@ static void app_window_unlink_and_free(App *a)
 	const bool last = h && fnl_atomic_load_u32(&h->window_count) == 0;
 	if (last)
 		pad_close(h);
+	/* The caller's watches leave the wait while it is still there, and
+	 * a call still queued for the main thread is not run: what it would
+	 * act on is going with the host. */
+	if (last)
+		app_watches_close(a);
 	if (last && h->backend)
 		h->backend->host_close(a);
 
 	fnl_aligned_free(a);
-	if (last)
+	if (last) {
+		fnl_mutex_destroy(&h->post_lock);
 		fnl_aligned_free(h);
+	}
 }
 
 void fnl_shutdown(App *a)
@@ -4620,6 +4630,12 @@ FnlResult fnl_pump(App *a, int timeout_ms)
 				return rc;
 		}
 	BACKEND(a)->pump(a, timeout_ms);
+	/* The caller's own, on this thread, now the turn's own work is done:
+	 * the descriptors the turn found ready, then the calls other threads
+	 * queued for it (src/core/watch.c). Before the requests below, so a
+	 * knob either turned is spent on this turn. */
+	app_watch_dispatch(h);
+	app_post_main_drain(h);
 	/* After the pump rather than before it: a request made from the frame
 	 * that was drawn while the pump blocked should be spent on the turn that
 	 * wakes, not held for the one after. The pump's own host, and every

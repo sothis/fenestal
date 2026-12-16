@@ -112,6 +112,18 @@ ledger, `tools/drive/status.c`); none of these is among them.
   the window's edge take no slot; an urgent frame not held by the late latch
   (`pace` with `--late-latch`); a metrics panel too large for the window
   samples nothing; a NaN in an overlay call.
+- **The main thread's own loop** (DESIGN *The main thread's own loop*),
+  written 2026-12-16 and run once, on elitebook's X11 in a release tree
+  (the forty ticks read one a turn, Space taking the pipe out of the epoll
+  set and back with the queued ticks drained, the hangup taking the watch
+  away, by strace; the overlay not looked at): `snippet-watch` on Wayland
+  and KMS, the Win32 laptops and the Mac -- its ticks counted, Space pausing
+  and resuming them, the worker's last post joining it, and a close before
+  the end; FreeBSD's `poll()` set on fpbox; a
+  `tsan` round over `fnl_post_main()` from the render thread; a hung-up
+  descriptor reported each turn until it is taken away; and on Windows a
+  64th handle refused and a handle closed under its watch reported as a
+  hangup.
 - **The GPU ranking**: a direct entry with no figure -- the measured entries
   come first and the window goes to one; the GPU box's *Recalibrate* with
   both monitors, `FNL_GPU_RANK` unset, then the window on the second;

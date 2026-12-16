@@ -61,6 +61,73 @@ typedef struct {
 #error "the event loop's plumbing is Linux's or FreeBSD's"
 #endif
 
+/* ---- the caller's descriptors (fnl_watch()) ---------------------------
+ *
+ * The seam's three watch entries over a Loop, which is all the three
+ * backends with one need: a watch asking for nothing is out of the set,
+ * since an error or a hangup would otherwise end every wait for it. Each
+ * refusal is recorded, as the seam asks. */
+
+static inline unsigned loop_watch_want(uint32_t events)
+{
+	return ((events & FNL_WATCH_READ) ? LOOP_IN : 0u) |
+		   ((events & FNL_WATCH_WRITE) ? LOOP_OUT : 0u);
+}
+
+static inline bool loop_watch_refused(const FnlWatch *w)
+{
+	const int e = errno;
+	/* The result is the caller's to read in fnl_last_error(). */
+	const FnlResult rc =
+		fnl_fail(FNL_ERR_SYSTEM, "descriptor %d cannot be watched: %s",
+				 (int)w->handle, strerror(e));
+	(void)rc;
+	return false;
+}
+
+static inline bool loop_watch_add(Loop *l, const FnlWatch *w)
+{
+	if (!w->events)
+		return true;
+	return loop_watch_mask(l, (int)w->handle, loop_watch_want(w->events),
+						   true) ||
+		   loop_watch_refused(w);
+}
+
+static inline bool loop_watch_set(Loop *l, const FnlWatch *w, uint32_t was)
+{
+	if (!w->events) {
+		if (was)
+			loop_del(l, (int)w->handle);
+		return true;
+	}
+	return loop_watch_mask(l, (int)w->handle, loop_watch_want(w->events),
+						   !was) ||
+		   loop_watch_refused(w);
+}
+
+static inline void loop_watch_del(Loop *l, const FnlWatch *w)
+{
+	if (w->events)
+		loop_del(l, (int)w->handle);
+}
+
+/* What a wait found on a descriptor no backend's own, handed to the watch
+ * that has it; false where none does. */
+static inline bool loop_watch_hit(Host *h, const LoopEvent *ev)
+{
+	uint32_t ready = 0;
+	if (ev->events & LOOP_IN)
+		ready |= FNL_WATCH_READ;
+	if (ev->events & LOOP_OUT)
+		ready |= FNL_WATCH_WRITE;
+	if (ev->events & LOOP_ERR)
+		ready |= FNL_WATCH_ERROR;
+	if (ev->events & LOOP_HUP)
+		ready |= FNL_WATCH_HANGUP;
+	return app_watch_ready(h, ev->fd, ready);
+}
+
 /* How long the pump may block, in epoll_wait/poll milliseconds: for ever
  * unless a deadline is owed, and then until the nearer of the two, rounded
  * up so the wait cannot end a fraction of a millisecond early and spin. A

@@ -291,6 +291,18 @@ so a program that calls one is refused by a 1.1 loader.
   The figure is exact on every system, in place of the Windows snapshot of
   the whole process, Linux's reading of `/proc`'s thread names and macOS's
   task's thread count.
+- **The program's own descriptors in the pump's wait: `fnl_watch()`,
+  `fnl_watch_set()` and `fnl_unwatch()`.** A socket, a pipe or a child's
+  output is waited on with the window server, and its function is called on
+  the main thread at the end of the turn that found it ready, with what was
+  found (`FNL_WATCH_READ`, `_WRITE`, `_ERROR`, `_HANGUP`). The readiness is
+  level-triggered. On Windows the watch is a waitable `HANDLE` (an event, a
+  process, a semaphore; a socket through `WSAEventSelect()`), up to 63 at
+  once. `examples/watch.c` shows it.
+- **`fnl_post_main()`: a call handed to the main thread.** `fnl_post()`'s
+  twin, run at the end of the pump's next turn and waking the pump, so a
+  worker's or the render thread's reply reaches what the main thread owns --
+  a watch, a window to create -- without a lock of the program's own.
 - **`fnl_set_vsync()`, `fnl_set_max_fps()` and `fnl_set_scene_motion()`
   ask for a frame only for a change.** Each asked for one at every call, so
   a program that set the same value every frame kept a window with nothing

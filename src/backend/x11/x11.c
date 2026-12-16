@@ -3054,13 +3054,18 @@ static void wait_fds(App *a, int timeout_ms)
 		else if (evs[i].fd == hs->uevent_fd)
 			loop_uevent_drain(a, hs->uevent_fd);
 		else {
-			for (App *w = h->windows; w; w = w->next) {
+			bool conn = false;
+			for (App *w = h->windows; w && !conn; w = w->next) {
 				struct BackendState *p = w->backend_state;
 				if (p && p->conn_watched && p->conn_fd == evs[i].fd) {
 					dispatch_read(w);
-					break;
+					conn = true;
 				}
 			}
+			/* No window's connection: a caller's watch, which
+			 * fnl_pump() dispatches. */
+			if (!conn)
+				(void)loop_watch_hit(h, &evs[i]);
 		}
 	}
 }
@@ -3181,6 +3186,22 @@ static void x11_wakeup(App *a)
 	struct BackendHostState *hs = app_backend_host(a);
 	if (hs && hs->wake.fd >= 0)
 		loop_wake(&hs->wake);
+}
+
+/* fnl_watch()'s three, over the host's set (backend/loop.h). */
+static bool x11_watch_add(App *a, FnlWatch *w)
+{
+	return loop_watch_add(&app_backend_host(a)->loop, w);
+}
+
+static bool x11_watch_set(App *a, FnlWatch *w, uint32_t was)
+{
+	return loop_watch_set(&app_backend_host(a)->loop, w, was);
+}
+
+static void x11_watch_del(App *a, FnlWatch *w)
+{
+	loop_watch_del(&app_backend_host(a)->loop, w);
 }
 
 static FnlResult x11_check_error(App *a)
@@ -4127,6 +4148,9 @@ const FnlBackendVtbl fnl_backend_x11 = {
 	.window_close         = x11_window_close,
 	.pump                 = x11_pump,
 	.wakeup               = x11_wakeup,
+	.watch_add            = x11_watch_add,
+	.watch_set            = x11_watch_set,
+	.watch_del            = x11_watch_del,
 	.check_error          = x11_check_error,
 	.flush                = x11_flush,
 	.present_pixels       = backend_noop_present_pixels,

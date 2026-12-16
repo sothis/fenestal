@@ -4445,8 +4445,8 @@ static void wl_pump(App *a, int timeout_ms)
 	 * wakes nobody from this thread, for whatever arrives next. */
 	if (dispatched)
 		wait_ms = 0;
-	LoopEvent evs[4];
-	int n = loop_wait(&hs->loop, evs, 4, wait_ms);
+	LoopEvent evs[LOOP_EVENTS];
+	int n = loop_wait(&hs->loop, evs, LOOP_EVENTS, wait_ms);
 
 	/* n < 0 (EINTR) leaves all of these clear, and the read is cancelled. */
 	unsigned display_ev = 0;
@@ -4460,7 +4460,10 @@ static void wl_pump(App *a, int timeout_ms)
 			paste = true;
 		else if (evs[i].fd == hs->uevent_fd)
 			uevent = true;
-		else
+		/* What is not the display's may be a caller's watch, which
+		 * fnl_pump() dispatches; anything else is taken for the display's. */
+		else if (evs[i].fd == wl_display_get_fd(d) ||
+				 !loop_watch_hit(a->host, &evs[i]))
 			display_ev |= evs[i].events;
 	}
 
@@ -4498,6 +4501,22 @@ static void wl_pump(App *a, int timeout_ms)
 	 * the same windows: a window is linked only after its open succeeds. */
 	if (uevent && hs->uevent_fd >= 0)
 		loop_uevent_drain(a, hs->uevent_fd);
+}
+
+/* fnl_watch()'s three, over the host's set (backend/loop.h). */
+static bool wl_watch_add(App *a, FnlWatch *w)
+{
+	return loop_watch_add(&app_backend_host(a)->loop, w);
+}
+
+static bool wl_watch_set(App *a, FnlWatch *w, uint32_t was)
+{
+	return loop_watch_set(&app_backend_host(a)->loop, w, was);
+}
+
+static void wl_watch_del(App *a, FnlWatch *w)
+{
+	loop_watch_del(&app_backend_host(a)->loop, w);
 }
 
 /* [render] Safe against the pump's prepare_read and dispatch. After the
@@ -5170,6 +5189,9 @@ const FnlBackendVtbl fnl_backend_wayland = {
 	.window_close            = wl_window_close,
 	.pump                    = wl_pump,
 	.wakeup                  = wl_wakeup,
+	.watch_add               = wl_watch_add,
+	.watch_set               = wl_watch_set,
+	.watch_del               = wl_watch_del,
 	.check_error             = wl_check_error,
 	.flush                   = wl_flush,
 	.present_pixels          = backend_noop_present_pixels,
