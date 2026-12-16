@@ -486,9 +486,7 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 		return fnl_fail(FNL_ERR_VERSION_MISMATCH,
 						"FnlAudioDesc is %zu bytes; this build knows %zu",
 						desc->size, sizeof *desc);
-	/* The descriptor came with 1.2, so 1.2's every field is the least. */
-	if (desc->size < sizeof *desc ||
-		desc->size % FNL_ALIGNOF(FnlAudioDesc) != 0)
+	if (!AUDIO_SIZE_OK(FnlAudioDesc, device, desc->size))
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioDesc::size is %zu; pass sizeof "
 						"(FnlAudioDesc)",
@@ -513,10 +511,17 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioDesc: %u rooms; a stream has up to %u",
 						d.rooms, (unsigned)FNL_AUDIO_ROOMS_MAX);
-	if (d.device && strlen(d.device) >= FNL_AUDIO_DEVICE_TEXT)
-		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
-						"FnlAudioDesc::device is longer than any device's "
-						"id");
+	/* Longer than any device's id, so no device there is: as one that is
+	 * not there, the default or, where no_fallback, no stream. */
+	if (d.device && strlen(d.device) >= FNL_AUDIO_DEVICE_TEXT) {
+		if (d.no_fallback)
+			return fnl_fail(FNL_ERR_UNSUPPORTED,
+							"audio: FnlAudioDesc::device is longer than any "
+							"device's id");
+		fnl_log(FNL_LOG_WARN, "audio: FnlAudioDesc::device is longer than "
+							  "any device's id; the default plays");
+		d.device = NULL;
+	}
 	if (d.reserved > d.voices)
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioDesc: %u voices reserved of %u",
@@ -717,7 +722,9 @@ void audio_device_now(FnlAudio *s, const char *id, const char *name,
 }
 
 /* `d` into the program's `out`, whose entries are `stride` bytes: its own
- * header's, the fields it knows. */
+ * header's, the fields it knows, the rest zero. Each entry's `size` is left
+ * the stride, not what was written, so an array handed back again is read
+ * with the same stride. */
 static void device_out(FnlAudioDevice *out, size_t stride,
 					   const FnlAudioDevice *d)
 {
@@ -727,11 +734,11 @@ static void device_out(FnlAudioDevice *out, size_t stride,
 	out->size = stride;
 }
 
-/* The least FnlAudioDevice a program's header may have: 1.2's, whose every
- * field is the least, the struct having come with it. */
+/* The FnlAudioDevice a program's header may have: 1.2's or later, a
+ * later one larger than this build's taking the fields it knows. */
 static bool device_stride_ok(size_t size)
 {
-	return size >= sizeof(FnlAudioDevice) &&
+	return size >= AUDIO_SIZE_1_2(FnlAudioDevice, rate) &&
 		   size % FNL_ALIGNOF(FnlAudioDevice) == 0;
 }
 

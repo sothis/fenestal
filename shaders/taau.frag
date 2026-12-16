@@ -83,10 +83,15 @@ vec3 from_ycocg(vec3 c)
 /* The point on the segment from the box's centre to h where it leaves the
  * box, or h inside it. Toward the centre, not per channel: a clamp per
  * channel moves a colour off its hue, which shows as a tint on the edges of
- * moving things. */
+ * moving things. A history that is not a number, or is infinite -- a float
+ * target holds what an HDR scene wrote -- is the centre, tested per
+ * channel since max() may drop a NaN: passed as inside, it would be kept
+ * frame after frame. */
 vec3 clip_box(vec3 lo, vec3 hi, vec3 h)
 {
 	const vec3 c = 0.5 * (hi + lo);
+	if (any(isnan(h)) || any(isinf(h)))
+		return c;
 	const vec3 e = 0.5 * (hi - lo) + 1e-5;
 	const vec3 v = h - c;
 	const vec3 a = abs(v / e);

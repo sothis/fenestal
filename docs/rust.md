@@ -6,6 +6,11 @@ a trivial Rust library, built outside the tree. These are draft
 specifications, not DESIGN: what is decided moves to DESIGN.md with its
 measurements, and the questions in *Decisions owed* are the user's.
 
+Status at 1.2.0 (2026-12-16): A.9's third addition, the recording slot,
+shipped in 1.1 as `FnlFrame::slot` and `slot_count`; the other seven are
+still to come. The tree counts are 1.0's: 1.2 builds more (CLAUDE.md
+*Build*). The rest stands as drafted.
+
 **The verdict: bind now, do not rewrite.** Spec A wraps the C library in
 two crates, `fenestal-sys` and `fenestal`. It adds no thread, queue or
 allocation to the frame path, and the render thread runs a Rust scene
@@ -18,7 +23,8 @@ gaps in the C seam itself do:
 - no pass before the scene pass, for shadow maps and compute;
 - no GPU seam at the window's own resolution, for a framework that brings
   its own renderer and fonts;
-- no recording-slot index, for ring-buffered per-frame data;
+- no recording-slot index, for ring-buffered per-frame data (shipped in
+  1.1: `FnlFrame::slot`);
 - an image API with no source regions, no updates and no coverage format.
 
 Spec A therefore carries a short list of 1.x additions to `fenestal.h`
@@ -59,8 +65,8 @@ library can extend, and a renderer that can change under a live window.
   (A.9) would cut the locks to one per frame.
 - **Vulkan keeps its recordings and resubmits them; Direct3D 12 and Metal
   record every frame** (the interop headers, DESIGN *Recording*). A scene
-  draws from its state and never counts calls. Per-frame GPU data needs a
-  slot index (A.9).
+  draws from its state and never counts calls. Per-frame GPU data is indexed by
+  the recording slot (`FnlFrame::slot`, since 1.1).
 - **Device generations.** `on_gpu_created` and `on_gpu_lost` strictly
   alternate, and every handle changes across a loss. GPU resources are
   scoped to a generation, not to the window.
@@ -418,11 +424,11 @@ gap a C engine or toolkit meets as well.
    own shaped, scalable text (egui, iced, Slint) has nowhere to draw at the
    window's resolution today: `on_record`'s target may be scaled,
    multisampled and, under TAAU, jittered.
-3. **Recording slot** (engines). `FnlFrame::slot` and `slot_count`,
-   appended. The slot is the Vulkan swapchain image whose recording this
-   is, or the frame slot under Direct3D 12 and Metal. The promise: when a
-   callback runs for slot *s*, the GPU has finished every earlier frame
-   recorded for *s*. Vulkan already waits the image's fence before
+3. **Recording slot** (engines), **shipped in 1.1**. `FnlFrame::slot`
+   and `slot_count`, appended. The slot is the Vulkan swapchain image whose
+   recording this is, or the frame slot under Direct3D 12 and Metal. The
+   promise: when a callback runs for slot *s*, the GPU has finished every
+   earlier frame recorded for *s*. Vulkan already waits the image's fence before
    re-recording it (`images_in_flight`, `frame.c`). It is what ring-buffered
    uniforms and per-frame descriptor sets need. Today the only per-draw
    data that is safe against a resubmitted recording is push constants, of
@@ -710,8 +716,9 @@ jittered.
 - **Motion.** `frame().scene_time`, or `invalidate()` from inside the
   frame. Under Vulkan the library re-records each image once something has
   moved.
-- **Per-frame data.** Push constants today, which a device must offer only
-  128 bytes of. Ring buffers indexed by the recording slot once A.9 has it.
+- **Per-frame data.** Push constants, which a device must offer only 128
+  bytes of, and ring buffers indexed by the recording slot
+  (`FnlFrame::slot`).
 - **Assets.** Decoded on a pool, handed over with
   `proxy.post_msg(Loaded(asset))`, and uploaded inside the post on the
   render thread through `GpuCx::submit()`, under the library's lock.
@@ -763,7 +770,7 @@ underneath.
 | Rust scenes | `ash`, `windows`, `objc2` types, borrowed | native | still need Spec A |
 | engines and widget frameworks | need A.9 | need the same additions | need A.9 |
 | memory safety of the library | as today: fuzzers, ASan, range checks | Rust throughout | only the parts ported |
-| effort | two crates, a testbed, eight C additions | 77,000 lines ported, DESIGN re-measured | a toolchain in eighteen trees, then a port per part |
+| effort | two crates, a testbed, seven C additions | 77,000 lines ported, DESIGN re-measured | a toolchain in eighteen trees, then a port per part |
 | risk to verified behaviour | none from the crates; each A.9 addition needs its rounds | high | moderate, part by part |
 | can be undone | yes | no | part by part |
 
@@ -793,10 +800,10 @@ underneath.
   and a coverage check in C, or a repository of their own.
 - [ ] Whether Rust may enter the tree at all, after the decision that took
   Python out.
-- [ ] Which A.9 additions go into 1.1, and in what order. Suggested: the
-  recording slot, the length-taking strings and the batch drain first,
-  since each is small. Then the pre-pass and window-pass seams, which touch
-  every renderer.
+- [ ] Which A.9 additions go into a 1.x, and in what order (the recording
+  slot went into 1.1). Suggested: the length-taking strings and the batch
+  drain first, since each is small. Then the pre-pass and window-pass seams,
+  which touch every renderer.
 - [ ] Public dependencies: `ash`, `windows` and `objc2-metal` types in
   `fenestal`'s API, or raw handles with conversion features.
 - [ ] Whether a Rust testbed joins the ledger as an environment of its own.

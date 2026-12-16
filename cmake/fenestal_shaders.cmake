@@ -89,9 +89,17 @@ function(fnl_add_shaders name)
     endif()
 
     set(_outs)
+    set(_names)
     foreach(_s IN LISTS A_SHADERS)
         get_filename_component(_in ${_s} ABSOLUTE)
         get_filename_component(_file ${_s} NAME)
+        # Named by its file name alone, so two of one name from two
+        # directories would write one header twice.
+        if(_file IN_LIST _names)
+            message(FATAL_ERROR "fnl_add_shaders(${name}): two shaders are "
+                                "named ${_file}; their headers would be one")
+        endif()
+        list(APPEND _names ${_file})
         get_filename_component(_ext ${_s} LAST_EXT)
         # glslang takes --vn verbatim, and `cube.vert_spv` is not a C name.
         string(REPLACE "." "_" _var ${_file})

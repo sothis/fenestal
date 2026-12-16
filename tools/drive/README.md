@@ -11,8 +11,7 @@ reaper, the monitors, the scales, suspend and resume, Intel's stall -- is in
 DESIGN.md, under *Backend notes*, *Measured on Windows itself*.
 
 `status.c` says what was last run where, and `docs/benchmarks.md` holds the
-latest full set of figures. What the harness owes is TODO.md's *The MCP port
-and the harness in C*.
+latest full set of figures. What the harness owes is TODO.md's *The harness*.
 
 The tools are the Linux tree's and run from
 `build/linux/linux-x86_64-v2/release/`, whatever tree they drive. `round`,
@@ -21,7 +20,8 @@ The tools are the Linux tree's and run from
 
 ## A benchmark run, brought home
 
-`build/linux/<variant>/bench [--variant v] [--backend x11|wayland]
+`build/linux/linux-x86_64-v2/<variant>/bench
+[--variant v] [--backend x11|wayland]
 [--env name] [--seconds 20] [--label name] [--out dir] [--schema path] [--]
 [--bench-<key>=<value> ...]` runs the testbed's benchmark mode with
 `--bench-emit`, so the record arrives on stderr between its two marker lines,
@@ -38,7 +38,8 @@ is refused, not cut.
 
 ## Pacing, read through the port
 
-`build/linux/<variant>/pace [--variant v] [--backend x11|wayland]
+`build/linux/linux-x86_64-v2/<variant>/pace
+[--variant v] [--backend x11|wayland]
 [--rates 0,60,250] [--seconds 12] [--settle 4] [--draw] [--no-vsync]` runs
 `fenestal-dev pace` for each rate and asks the window itself what it did:
 `state` for the frames it presented a second, `process` for the share of one
@@ -47,7 +48,8 @@ run in.
 
 ## A round through the port
 
-`build/linux/<variant>/round [--variant v] [--backend x11|wayland|kms|none]
+`build/linux/linux-x86_64-v2/<variant>/round
+[--variant v] [--backend x11|wayland|kms|none]
 [--renderer r] [--env <name>] [--output <monitor>] [--skip <reason>]
 [--ssh host --remote-dir dir] [--agent host] [--command "<cmd>"]
 [--socket <path> | --connect "<cmd>"] [--log <file>] [--keep-alive]
@@ -147,10 +149,14 @@ the clipboard (a 640 KB paste among it), a picture in the overlay, the drawn
 pointer, the second window (F10, F12's three views, the window server's close
 where one can be sent -- `WM_DELETE_WINDOW` on X11, `WM_CLOSE` by the Windows
 agent's `closetitled`; the Mac's borderless window offers none -- and F10
-again, its keys put in through the port), the library's round and the
-leaving: the program asked to end, its exit status read where it can be, and
-its log read for a checker's or the layer's report. A window with no room
-around it is taken in by the port's size knob before its corner is dragged.
+again, its keys put in through the port), touch (`CAP_TOUCH`: a tap and the
+press it makes, two fingers, a palm, and the titlebar dragged and maximised by
+a finger), a gamepad (`CAP_PAD`: the bare machines' `uinput-hands` makes one
+-- buttons, hat, triggers, sticks and the rumble the program asks for), the
+library's round and the leaving: the program asked to end, its exit status
+read where it can be, and its log read for a checker's or the layer's report.
+A window with no room around it is taken in by the port's size knob before its
+corner is dragged.
 
 **One round rather than one per environment**, for the reason `pace_sweep.c`
 is one table: a file per environment asks mostly the same questions a
@@ -289,7 +295,8 @@ grep` matches the shell running it) and restarts it when it is not the round's.
 
 ## The portal
 
-`build/linux/<variant>/portal [--probe | --status | --consent | --serve |
+`build/linux/linux-x86_64-v2/<variant>/portal
+[--probe | --status | --consent | --serve |
 --move <dx> <dy> | --key <evdev> <0|1> | --button <code> <0|1> |
 --screenshot <file> | --record <s> <file>]` is the compositor's own account
 of a window (`portal.c` over `dbus.c`, a bus client of this tree's own): the
@@ -812,7 +819,8 @@ A bare round drives the machine as it drives the laptops, and asks first as a
 laptop is asked: a console login there with a key pressed in the last two
 minutes (`FNL_DRIVE_BARE_BUSY`) makes it a skipped environment, since a round
 takes the panel to VT 7. Read off the tty, not the X server, whose idle time
-the last round's own input moved. `build/linux/<variant>/bare-run`
+the last round's own input moved.
+`build/linux/linux-x86_64-v2/<variant>/bare-run`
 (`tools/probe/bare_run.c`) is `native-run` for it: one program copied over, run
 on that server for so many seconds, and its stdout and stderr printed here;
 with `--kms` on the bare display instead, with `--weston` on weston (how
@@ -847,7 +855,8 @@ Both, and the bare Xorg, are driven by uinput: `uinput-hands`, staged there and
 run by root, makes a keyboard and a mouse the kernel offers like any others, so
 weston reads them through libinput and the KMS backend through evdev itself.
 They are made before the program starts, since a bare display reads its
-keyboard at open; a touchscreen, at its first `touch` command (the commands
+keyboard at open; a touchscreen, at its first `touch` command, and a gamepad
+at `pad 1` (the commands
 are `uinput_hands.c`'s header). weston and KMS have nobody to say where a
 window is, so the pointer is aimed by the port's `state`, as the native
 Wayland window's is.

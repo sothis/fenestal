@@ -150,10 +150,12 @@ FNL_API VkResult fnl_vulkan_queue_wait_idle(FnlApp *app);
  *
  * False when this window cannot use that target: FNL_TARGET_OFFSCREEN_MS on a
  * device that offers no sample count worth having, for instance, and
- * FNL_TARGET_TRANSFER where the window will not ask for it. That target is
- * no pass: its layout names none (render_pass VK_NULL_HANDLE, no depth
- * format) and is there for its colour format, the byte order and encoding
- * the copied pixels must have. */
+ * FNL_TARGET_TRANSFER where the window will not ask for it. True there is
+ * no promise that it will: a surface that refuses copies into its images,
+ * learnt at each swapchain, is never asked for it. That target is no pass:
+ * its layout names none (render_pass VK_NULL_HANDLE, no depth format) and
+ * is there for its colour format, the byte order and encoding the copied
+ * pixels must have. */
 typedef struct {
 	VkRenderPass          render_pass;
 	uint32_t              subpass;
@@ -164,10 +166,10 @@ typedef struct {
 	 * values with no encoding of its own (see FnlOutputColor). Where the
 	 * surface offers no _SRGB format it is a UNORM one, which stores what
 	 * is written, and the shader encodes: FnlFrame::encode_srgb says so,
-	 * for every target alike, and is the test to make. A copy is
-	 * not encoded: under FNL_TARGET_TRANSFER, whose format is always an
-	 * 8-bit one, the bytes copied are the ones stored -- encoded already
-	 * for an _SRGB format. */
+	 * and is the test to make. A copy is not encoded: under
+	 * FNL_TARGET_TRANSFER, whose format is always an 8-bit one, the bytes
+	 * copied are the ones stored, so encode_srgb is true there whatever
+	 * this format is. */
 	VkFormat              color_format;
 	VkFormat              depth_format;
 } FnlVulkanSceneLayout;
@@ -237,10 +239,12 @@ FNL_API bool fnl_vulkan_scene_rect(FnlApp *app,
  * done.
  *
  * The library orders the copies after the image's last use and before its
- * pass, so record no barrier on the image; a host-coherent buffer the
- * host wrote before the frame's submit needs none either, the submit
- * making those writes visible. fnl_vulkan_scene_cmd() is the command
- * buffer, outside a pass under this target: begin none, and set no
+ * pass, so record no barrier on the image around them -- but between two
+ * of your copies that write the same pixels, as the lost rectangles may
+ * (fnl_vulkan_scene_lost()), a transfer-to-transfer barrier is yours. A
+ * host-coherent buffer the host wrote before the frame's submit needs none,
+ * the submit making those writes visible. fnl_vulkan_scene_cmd() is the
+ * command buffer, outside a pass under this target: begin none, and set no
  * viewport -- a copy reads none. Refused, with false, wherever
  * fnl_vulkan_scene_cmd() is and under every other target. Since 1.2. */
 FNL_API bool fnl_vulkan_scene_image(FnlApp *app, VkImage *out,

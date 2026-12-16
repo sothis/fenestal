@@ -369,6 +369,9 @@ typedef struct {
 typedef struct {
 	double sum, oldest;
 	uint32_t n, stamped;
+	/* A pen reading whose flags are not the last queued one's: a press, a
+	 * lift or a leaving, which no other stream's position steps past. */
+	bool edge;
 } EvBorn;
 
 /* An origin and a size: physical pixels in the overlay's interface, window
@@ -2965,12 +2968,12 @@ struct FnlApp {
 	 * process's figures, read a second for nobody (app_metrics_sample()).
 	 * Render thread's. */
 	bool met_fits;
-	/* The same two figures asked for by something other than the panel --
-	 * the MCP port's `process` tool -- with a clock of their own, so one
-	 * does not take the other's reading (app_process_sample()). The MCP
-	 * port's thread alone, which is the one that asks: nothing else reads
-	 * or writes them, and asking them of a syscall needs no turn of the
-	 * pump. */
+	/* The process's CPU, of one core, and memory, asked for by something
+	 * other than the panel -- the MCP port's `process` tool -- with a clock
+	 * of their own, so one does not take the other's reading
+	 * (app_process_sample()). The MCP port's thread alone, which is the one
+	 * that asks: nothing else reads or writes them, and asking them of a
+	 * syscall needs no turn of the pump. */
 	uint32_t pp_cpu_pm, pp_ram_mib;
 	double   pp_at, pp_cpu_s, pp_wall_s;
 	double met_gpu_s, met_gpu_base, met_gpu_at;
@@ -3093,6 +3096,8 @@ struct FnlApp {
 	 * added up since the figure was last published: the latencies' sum,
 	 * the longest, how many and how many stamped. */
 	EvBorn ev_born[EVENT_QUEUE_MAX];
+	/* The flags of the last pen reading queued, for EvBorn::edge. */
+	uint32_t ev_pen_last;
 	double lat_sum, lat_worst;
 	uint32_t lat_n, lat_stamped;
 

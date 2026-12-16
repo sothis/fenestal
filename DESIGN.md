@@ -1620,8 +1620,9 @@ machines in the lab reach, and has never been seen on the real thing:
 - **Touchscreens, pens and pads** on any system (*Touch and pen*, *Gamepads
   and joysticks*): the lab has no touchscreen and no tablet, and no pad
   known of. uinput's touchscreen drives the Linux and FreeBSD backends'
-  reading of one (`TODO.md`); a real panel's mapping onto its output, a
-  Windows or Mac pen, XInput, GameController and a pad's rumble are not
+  reading of one, and its gamepad the evdev reader, its `FF_RUMBLE` answered
+  by the helper (`TODO.md`); a real panel's mapping onto its output, a
+  Windows or Mac pen, XInput, GameController and a real pad's rumble are not
   reached by anything here.
 - **FreeBSD** past fpbox's three `release` rounds -- Xorg, sway and KMS
   under `vt(4)`, the cross tree copied over (*Driven from inside*): the
@@ -3468,7 +3469,7 @@ keeps the pump turning:
 |---|---|---|
 | Wayland, X11, KMS on Linux | epoll | `EPOLL_CTL_ADD` with what it asks |
 | Wayland, X11, KMS on FreeBSD | `poll()` | an entry with what it asks |
-| Win32 | `MsgWaitForMultipleObjects` | the handle, read off the list |
+| Win32 | `MsgWaitForMultipleObjectsEx` | the handle, read off the list |
 | Cocoa | the run loop | a `CFFileDescriptor`, re-armed at each turn's top |
 
 A backend reports what it found with `app_watch_ready()`, and only for a
@@ -4561,12 +4562,14 @@ device went, the window closed, or the hand was a palm. A caller acts on
 `_UP` and drops what it held on `_CANCEL`. The pointer's press made from the
 first contact is released on either.
 
-**A pen's tip is the left button, its barrels right and middle.** So a
-program that reads the mouse works with a pen, and one that wants the
-pressure reads `ev.pen` beside it; a pen is the pointer whatever
-`no_touch_pointer` says. Leaving range is one reading without
-`FNL_PEN_IN_RANGE`. Tilt is degrees from upright, -90 to 90 each way, 0
-where the device does not say; pressure 0 to 1, 0 off the surface.
+**A pen's tip is the left button, its barrels right and middle** -- on
+Wayland and KMS; X11's pen drivers, Windows and macOS map them as their
+systems do (below, and the header). So a program that reads the mouse works
+with a pen, and one that wants the pressure reads `ev.pen` beside it; a pen
+is the pointer whatever `no_touch_pointer` says. Leaving range is one
+reading without `FNL_PEN_IN_RANGE`. Tilt is degrees from upright, -90 to 90
+each way, 0 where the device does not say; pressure 0 to 1, 0 off the
+surface.
 
 **Win32: Windows makes the first finger's mouse, and the backend reads
 `WM_POINTER*` beside it.** The window handles them without
@@ -5336,9 +5339,10 @@ applies, and `deco_cursor()` in `app.h` is the one precedence — capture, edge,
 caller, arrow — whose answer each backend maps through its own tables.
 Wayland, X11 and KMS use all of it, in a `cursor_update()` each (KMS's window
 is the output, so its edges draw the arrow). Cocoa's `cursor_apply()` sets the
-caller's shape, image and hidden state, the last as `NSCursor.invisibleCursor`,
-and a capture keeps its `NSCursor hide` counter. Win32 takes the caller's
-shape, its image and its hidden state from it (`cursor_apply()`): its edges are
+caller's shape, image and hidden state, the last as a transparent cursor of
+its own (`invisible_cursor()`: AppKit names no invisible one), and a capture
+keeps its `NSCursor hide` counter. Win32 takes the caller's shape, its image
+and its hidden state from it (`cursor_apply()`): its edges are
 answered from `WM_NCHITTEST` and drawn by Windows, a capture hides the cursor
 through `ShowCursor`'s count, and the caller's own hidden request is
 `SetCursor(NULL)`, the pointer off the window.
@@ -9554,8 +9558,8 @@ each published figure once, by the publish's count and not its value):
 - up only after six readings under 0.75 times it, two seconds, which a
   burst of cost comes and goes inside, by at most 1.25 a step;
 - each step by the square root of the ratio, the cost following the area,
-  no more than a quarter down -- or, a reading over twice the budget, to
-  0.35 at once: the estimate errs large, never small, since some of a
+  no more than a quarter down -- or, a reading over twice the budget, by
+  as much as 0.35 at once: the estimate errs large, never small, since some of a
   frame's cost is not the scene's, and a 4K window opened native on a slow
   GPU otherwise took six steps, four or five seconds of frames too long,
   to find its size; then 0.75 s before the next reading counts, the
@@ -10261,7 +10265,8 @@ opposite sides of a source row. A staging buffer keeps its filtered rows
 even when the destination needs a full copy.
 
 A recording is told against the last one only where both made the scene
-the same way (`rec_mode`: the target and the antialiasing). A copy and a
+the same way (`rec_mode`: the target, the antialiasing and whether a
+preparation's panel stood in the scene's place). A copy and a
 shader, or two filters, may round a pixel apart -- lavapipe's clear and
 draw of one colour differ by one in eight bits (above) -- so a change of
 way is a change of all of it.
@@ -10546,7 +10551,8 @@ layout checked against PipeWire 1.6's headers (`pipewire.c`): nothing of
 PipeWire's is on the link line or needed at build time, and a machine
 without it opens the null stream. WASAPI's `ole32` and `avrt` are opened
 the same way, so the Windows link line stays the one *Invariants* lists;
-Core Audio's two frameworks are `dlopen`ed by path, since the macOS link
+Core Audio's three frameworks -- AudioToolbox, CoreAudio and CoreFoundation,
+the last for the devices' names -- are `dlopen`ed by path, since the macOS link
 line is AppKit, QuartzCore and Metal alone.
 
 **Pull, from the service's thread.** The callback is called with the
@@ -10569,11 +10575,11 @@ larger than asked, is filled on each event to two of the larger of the
 engine's period and the program's -- one playing, one ready -- and not to
 its end. A period below the engine's default of about 10 ms is Windows
 10's `IAudioClient3`: asked where the program wants one and the stream is
-at the engine's rate, since the engine resamples at its default period
-alone, rounded to the engine's unit and held to the driver's range, the
-period then read back, since another client may hold the engine at its
-own. Refused, the stream is opened at the default period as before
-(`FNL_FAULT=wasapi-no-short-period`).
+at the engine's rate and channel count, since the engine resamples at its
+default period alone, rounded to the engine's unit and held to the
+driver's range, the period then read back, since another client may hold
+the engine at its own. Refused, the stream is opened at the default period
+as before (`FNL_FAULT=wasapi-no-short-period`).
 
 **The null stream.** Where there is no service -- a console with no
 PipeWire, a machine with no output -- the stream opens anyway, on a thread
@@ -10582,7 +10588,8 @@ Closing wakes that thread rather than waiting out the requested period.
 A game's clock that follows the stream keeps running, which is what a
 silent machine wants; `no_fallback` asks for the failure instead. A WASAPI
 device that goes away mid-stream is the same: the clock goes on for half a
-second at a time while the default device is looked for again. PipeWire
+second at a time while the default device is looked for again, less the
+time the next device takes to open (`TODO.md`). PipeWire
 and Core Audio move a stream to the next device themselves, but while no
 output is left at all -- or the service itself has gone -- they call
 nothing, and a clock that follows the stream would wait with them. A watch
@@ -10645,11 +10652,12 @@ asking on a timer:
   the stream and counting no references. On the default its
   `OnDefaultDeviceChanged` wakes the stream's thread, which reopens on the
   new default; a named stream's `OnDeviceStateChanged` wakes it when its
-  own device turns on again, so it goes back at once rather than at the
-  next retry. A named device gone is the device-gone path: the clock
-  counts while the named one, then the default, is tried every half
-  second. Listing runs on a thread of its own, whose COM apartment is the
-  library's choice whatever the caller's thread has.
+  own device turns on again, which is the one way back to it from the
+  default it fell to. A named device gone is the device-gone path: the
+  clock counts while the named one, then the default, is tried every half
+  second, a notification in that time waiting out the half second. Listing
+  runs on a thread of its own, whose COM apartment is the library's choice
+  whatever the caller's thread has.
 - *Core Audio's* default output unit follows the default itself; a named
   device is played by the HAL output unit with `CurrentDevice` set, which
   plays nothing once its device is gone. So a named stream listens to
@@ -10775,12 +10783,14 @@ program.** Each voice has a slot holding the latest play and parameters,
 behind a flag taken by an atomic add from 0, as the stream's `filling` is
 (*Audio*); the listener, the buses and the reverb have one each. The
 program's side, one call at a time under the mixer's lock, spins for the
-flag, which the audio thread holds for a copy of a hundred bytes; the
-audio thread only tries it, and a period that finds it held takes the
-change at the next. Changes between two periods are one: the slot holds
-the latest, not a queue, so a source moved every frame costs no more at a
-period of 20 ms than at 2 ms. A counter raised with each change lets the
-audio thread pass a slot untouched without the flag.
+flag 64 times and then sleeps 20 µs a try -- the audio thread holds it for
+a copy of a few hundred bytes, and one preempted holding it is waited for
+without a core spun; the audio thread only tries it, and a period that
+finds it held takes the change at the next. Changes between two periods
+are one: the slot holds the latest, not a queue, so a source moved every
+frame costs no more at a period of 20 ms than at 2 ms. A counter raised
+with each change lets the audio thread pass a slot untouched without the
+flag.
 
 **A sound is never freed by the audio thread, nor while it reads it.**
 Sounds are reference counted, and a play holds one reference for as long
@@ -10914,7 +10924,7 @@ empty rather than from the tail it was cut at.
 A stream has `rooms` of them (`FnlAudioDesc::rooms`, up to
 `FNL_AUDIO_ROOMS_MAX`, 4), each set by `fnl_audio_set_room()`: a hall
 and the cave off it, each with its own tail, a voice in each sending to
-its own (`room`). Four because each is a few hundred KiB of comb memory
+its own (`room`). Four because each is about a hundred KiB of comb memory
 at 48 kHz and two dozen filters a sample a side, and because a game's
 listener is in one room at a time and hears one or two beyond it; a
 voice moving through the door crosses by its `room` and two voices, or
@@ -10946,8 +10956,8 @@ frame cannot carry a place past 64 bits.
 
 **Loops, offsets and seeking.** A buffered sound loops over its whole
 length or over `loop_start` to `loop_end` -- an engine's idle after its
-start-up, a held note's sustain -- the place taken round the loop by
-subtraction in the same fixed point, so a loop of any length has no
+start-up, a held note's sustain -- the place taken round the loop by a
+remainder in the same fixed point, so a loop of any length has no
 drift and no seam the sound has not. A play may start `offset` frames
 in. `fnl_audio_voice_seek()` moves a playing voice's place: posted to
 its slot as a play is, with the play's number, so a seek for a play
@@ -11119,7 +11129,12 @@ there already (`FNL_EVENT_PAD_ADDED`), so a pad plugged in before the first
 focus is not lost, and a pad that goes is told to the window told last that
 it came. A slot remembers that one window alone: with several, the focus
 moving back to a window tells it of the pad again, and the others are not
-told it went (`TODO.md`). The snapshot answers from any window.
+told it went (`TODO.md`). The buttons a window was told are down are let
+go to it when the events move off it (`release_told()`), as a window losing
+the focus has its keys let go: a game that saw a button pressed and then
+lost the pads would otherwise hold it for ever. A press made while no window
+has the events is not posted, nor its release, so no window sees a release
+without its press. The snapshot answers from any window.
 
 **A reader runs on a thread of its own.** A pad must not reach the caller
 when the window server next has something to say: Wayland's and X11's loops
@@ -11203,11 +11218,11 @@ keys a pad has of its own below `BTN_MISC` (an arcade stick's, xpad's
 numbers its buttons as before; its axes in code order, the multi-touch codes
 of a pad's touchpad left out. A
 `SYN_DROPPED` resyncs every key and axis by ioctl at the next report, so a
-release among the dropped events is posted. Rumble is an `FF_RUMBLE` effect
-uploaded once and replayed, on a node opened for writing where the user may.
-The device entries are published whole under the reader's lock: rumble reads
-them from the caller's thread, and an entry being set up has a descriptor of
-0.
+release among the dropped events is posted. Rumble is one `FF_RUMBLE` effect,
+its id kept, rewritten by each call and played, on a node opened for writing
+where the user may. The device entries are published whole under the
+reader's lock: rumble reads them from the caller's thread, and an entry is
+built aside and published only once its descriptor is open.
 
 **XInput, on Windows.** Opened at run time (`xinput1_4.dll`, else
 `xinput9_1_0.dll`) and read on the pads' own thread. XInput has no events, so
@@ -16259,8 +16274,9 @@ is that something is at the path. Seen there (schenker, 2026-12-02, a fixed
 `FNL_MCP` path): a program killed with `taskkill /F` leaves its file, and the
 next one takes the path over; a second started while the first listens says
 the path has a program listening on it and shuts its port, the first logging
-the probe's connection as a client come and gone. One per window, on the window it was opened
-for: a program that opens a window for each run (`--bench`) has a port for each,
+the probe's connection as a client come and gone. One per window, on the
+window it was opened for: a program that opens a window for each run
+(`--bench`) has a port for each,
 a client reconnects between them, and a capture during a run costs the run what
 a readback does.
 

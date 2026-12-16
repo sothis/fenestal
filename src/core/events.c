@@ -102,8 +102,9 @@ static bool is_position(const FnlEvent *ev)
 /* The slot a position merges into: the newest event of its own stream --
  * the pointer's, the pen's, the contact's -- found by stepping back past
  * other streams' positions alone, so a press, a lift or a change of the
- * pen's flags is never crossed and stops the search; -1 where there is none
- * or the newest of the stream is not this kind. Stepping past another
+ * pen's flags (EvBorn::edge, for the streams that are not the pen's) is
+ * never crossed and stops the search; -1 where there is none or the newest
+ * of the stream is not this kind. Stepping past another
  * stream's position reorders the two, which no reader can tell: each is a
  * position as of its own stamp. */
 static int queue_merge_slot(App *a, const FnlEvent *ev)
@@ -116,8 +117,11 @@ static int queue_merge_slot(App *a, const FnlEvent *ev)
 		const FnlEvent *q = &a->ev_ring[i];
 		if (!is_position(q))
 			return -1;
-		if (q->type != ev->type)
+		if (q->type != ev->type) {
+			if (a->ev_born[i].edge)
+				return -1;
 			continue;
+		}
 		if (ev->type == FNL_EVENT_MOTION)
 			return i;
 		if (ev->type == FNL_EVENT_PEN)
@@ -148,6 +152,10 @@ static bool queue_push(App *a, const FnlEvent *ev, const EvBorn *in)
 		queue_drop(a, ev);
 		return false;
 	}
+	const bool edge =
+		ev->type == FNL_EVENT_PEN && ev->pen.flags != a->ev_pen_last;
+	if (ev->type == FNL_EVENT_PEN)
+		a->ev_pen_last = ev->pen.flags;
 
 	if (is_position(ev)) {
 		const int i = queue_merge_slot(a, ev);
@@ -185,6 +193,7 @@ static bool queue_push(App *a, const FnlEvent *ev, const EvBorn *in)
 	a->ev_ring[a->ev_head] = *ev;
 	memset(&a->ev_born[a->ev_head], 0, sizeof a->ev_born[0]);
 	born_add(&a->ev_born[a->ev_head], in);
+	a->ev_born[a->ev_head].edge = edge;
 	a->ev_ring[a->ev_head].input_age = input_age(ev->time, in);
 	a->ev_head = (a->ev_head + 1) % EVENT_QUEUE_MAX;
 	return true;

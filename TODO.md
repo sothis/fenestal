@@ -41,9 +41,10 @@ run again on 2026-12-02 and still show what their drafts say.
 
 ## Defects found by reading, not yet fixed
 
-A defect a read finds goes here, checked against the code. These five were
-found in the 1.2.0 review (2026-12-16) and are what 1.2.0 ships with; each
-is a narrow case, and the header or DESIGN says what a program sees.
+A defect a read finds goes here, checked against the code. These were found
+in the 1.2.0 reviews (2026-12-16) and are what 1.2.0 ships with; each is a
+narrow case, and the header or DESIGN says what a program sees where it
+reaches one.
 
 - **Core Audio: a device listener already dispatched when the stream
   closes** (`coreaudio.c`, `ca_close()`). The listeners are removed and the
@@ -69,6 +70,36 @@ is a narrow case, and the header or DESIGN says what a program sees.
   the window told last; the others are not told it went (the header and
   DESIGN *Gamepads and joysticks* say so). The fix is a set of windows a
   slot, its connection told to each window as it first has the focus.
+- **Wayland: a move or a resize started by a pen.** `xdg_toplevel.move`
+  takes the tool's down serial (`tool_post()`), but nothing is ended when
+  the window is handed over, as `touch_handed_over()` ends a contact: if
+  the compositor sends the tool no up and no proximity-out while it holds
+  the grab, `WlTool::held` keeps the tip and the next touch of the pen
+  posts no press. What the compositors send there has not been seen; the
+  fix wants a pen on GNOME and on weston first.
+- **Vulkan: the overlay's hash reads its instance arenas back**
+  (`vk_overlay_hash()`, every recording with incremental present or the
+  copy path), as `inst_meets()` and `record_rects()` do on a replay. The
+  arenas are the first host-visible coherent type, on a discrete GPU often
+  memory the CPU reads uncached. The fix is the hash folded in as each
+  instance is appended, or the arenas asked for cached memory; either
+  wants measuring on a discrete GPU first.
+- **TAAU: a history kept across a toggle.** `taau_hist_ok` survives
+  antialiasing turned off and on, and `fnl_invalidate()` on a scene that
+  has not moved, so the first frame after either may blend a history from
+  before. The weight is nought only after a rest; a reset on the toggle
+  would make it so.
+- **X11: the hierarchy walk stops at eight removed devices**
+  (`x11_ext.c`, `X11_GONE_MAX`): a ninth's pen is ended at the turn's
+  rescan, but its contacts are not cancelled at all -- they wait for an end
+  the server will not send.
+- **KMS: a touchscreen that also reports relative motion** skips the
+  pointer's motion at its report (`input_read()`, `touch_sync()` taking
+  the report): no such device is in the lab.
+- **X11: `_NET_ACTIVE_WINDOW` is sent with timestamp 0**, which a window
+  manager's focus-stealing prevention may weigh as a request with no
+  user action behind it; Wayland's activation asks for a token without a
+  serial for the same reason. Neither has been seen refused here.
 
 ## Checks that can be run here and have not been
 
@@ -95,7 +126,8 @@ ledger, `tools/drive/status.c`); none of these is among them.
   A trace of one with the vblanks' stamps says whether the frame is drawn
   late or the set is.
 - **The mode fit on KMS** (DESIGN *A mode the panel shows otherwise than it
-  is drawn*), written 2026-12-06 and never run: `round --modes all` on
+  is drawn*), written 2026-12-06; its refused squeeze ran on fpbox's Sandy
+  Bridge on 2026-12-16 (DESIGN), the rest never: `round --modes all` on
   black's console, both outputs; a 4:3 and a 5:4 mode on the iiyama drawn
   squeezed (`pixel_aspect` 1, a circle round on the panel), the Samsung's
   TV timings at a computer's timing and whole on its panel, the console
@@ -270,6 +302,17 @@ ledger, `tools/drive/status.c`); none of these is among them.
   the retired chain logged and none taken for the new one's.
 - **weston**: a presentation global, a seat and a cursor-shape manager each
   taken away and offered again (`--modules`, or a nested compositor).
+- **The pixel scene** (DESIGN *The pixel scene*): no round has run one.
+  `examples/pixels.c` on fpbox's lavapipe for the figures DESIGN borrows
+  from hourglass, and on every renderer for the picture placed, filtered
+  and damaged as the header has it -- with the `pixels-refused` and
+  `no-transfer-pass` fault rows, each "not yet run".
+- **The sound** (DESIGN *Audio*, *Audio voices*): no round opens a stream.
+  `examples/audio.c` and `examples/voices.c` on PipeWire here, WASAPI on
+  the laptops and Core Audio on the Mac: the latency each service reports,
+  a device named, listed and followed as one is unplugged, the
+  `audio-service-quiet` and `wasapi-no-short-period` fault rows, and the
+  mixer's cost at 4096 voices and at `mixed` 64 on the slowest machine.
 
 ### The Windows laptops
 
@@ -386,7 +429,7 @@ header's *stability* block lists most of them as what 1.0 is not:
   passes ported to C11 -- a multi-session subsystem, Vulkan first (B16);
 - Direct3D 12 above feature level 11_0 and Metal capability requests, as
   Vulkan's `FnlVulkanSetup` is (B25, B26);
-- gamepad, pen and touch; multi-card KMS;
+- multi-card KMS;
 - a log sink and level per host, which are the process's (B8).
 - **KMS modes changed by scaling, with no mode set**: the monitor held at
   its native timing and a mode drawn at its size and scaled by the display's

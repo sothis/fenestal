@@ -10,13 +10,14 @@
  *     <dir>/mkapidoc --quiet   -> and one line where all is well, or what
  *                                   is wrong
  *     <dir>/mkapidoc --check   -> completeness alone
+ *     <dir>/mkapidoc --out DIR -> DIR/index.html in build/api's place
  *
  * <dir> being build/<group>/<tree>/<variant>, any host tree's.
  *
  * The header's own comments are the text: a section comment ("---- name
  * ----") opens a section, a comment directly above a declaration documents
- * it, and the [main] / [any] / [overlay] tag beside a prototype is its
- * thread. The .c files in examples/ are the examples, and .m for Metal;
+ * it, and the [main] / [any] / [overlay] / [render] tag beside a prototype
+ * is its thread. The .c files in examples/ are the examples, and .m for Metal;
  * each names the functions it shows in its first comment ("Shows:
  * fnl_poll_event ...").
  *

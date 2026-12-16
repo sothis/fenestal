@@ -29,8 +29,10 @@ Before any figure, because every figure is read against these:
 ## Phase 1 — first contact, by hand
 
 No harness, an hour, and it answers the two questions that matter most.
-Copy `build/win64/win64-clang-ucrt/release/` and the built `tools/probe/`
-programs to the laptop on a stick and run, from a console:
+Copy `build/win64/win64-clang-ucrt/release/` and three probes to the laptop
+on a stick and run, from a console. No tree builds the probes: each is one
+compile by hand, `x86_64-w64-mingw32-gcc -O2 -o waittest.exe
+tools/probe/waittest.c`, and likewise `vmcost.c` and `sampler.c`.
 
 1. `fenestal-testbed.exe --frame-times` — keep the `renderer:` line, the
    `GPU n:` lines and twenty `frame` lines. Then `--no-late-latch` for the
@@ -238,8 +240,10 @@ What it set out to do:
   comes from the port's `process`. This is where the spacing's period estimate
   and the lateness of its hold are read on a real compositor.
 - Vulkan validation, if the Vulkan SDK may be installed on the laptop: the
-  round with `--validation on`, as on the native Linux targets. The sanitizers stay
-  impossible: mingw-w64 has no runtime for them.
+  round with `--validation on`, as on the native Linux targets. gcc's
+  mingw-w64 has no sanitizer runtime; llvm-mingw's `win64-clang-ucrt` has an
+  `asan` tree, whose runtime DLL a round copies beside the program
+  (`stage_other()` in `bare.c`).
 
 ## Phase 4 — what only a laptop has
 

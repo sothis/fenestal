@@ -2295,8 +2295,14 @@ static void on_touch(App *a, HWND hwnd, UINT msg, UINT32 id)
 {
 	struct BackendState *p = a->backend_state;
 	POINTER_TOUCH_INFO ti;
-	if (!GetPointerTouchInfo(id, &ti))
+	if (!GetPointerTouchInfo(id, &ti)) {
+		/* No reading to deliver; but an up unread is a contact the window
+		 * would hold down for ever: cancelled where it was last. */
+		const int i = touch_find(p, id);
+		if (msg == WM_POINTERUP && i >= 0)
+			touch_cancel(a, i);
 		return;
+	}
 	const POINTER_INFO *pi = &ti.pointerInfo;
 	double x, y;
 	pointer_place(a, hwnd, pi->ptPixelLocation, &x, &y);

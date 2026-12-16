@@ -51,7 +51,9 @@ grows within a major (DESIGN.md *Compatibility*).
   uninitialised reads -- reachable from what another program sends: the
   keymap text (`src/backend/keymap_xkb.c`), a paste, the X server's replies,
   an output's or a GPU's name, the console's keyboard files and
-  `FNL_KMS_LAYOUT` (`src/backend/keymap_rules.c`).
+  `FNL_KMS_LAYOUT` (`src/backend/keymap_rules.c`), what a client sends the
+  MCP port (`src/core/json.c`, `src/core/mcp.c`), and a device's reports
+  and names -- a touchscreen's, a pen's, a gamepad's, a sound device's.
 - A crash, or a hang of the thread that pumps input, on such bytes --
   including a peer that sends malformed, truncated or endless data, or stops
   answering in the middle of a transfer. A paste is bounded by a deadline and
@@ -89,8 +91,9 @@ does not have to guess.
 Optimised builds are hardened (`FNL_HARDEN`, on by default: `-fhardened`
 where gcc has it, and otherwise each of its parts the compiler takes). The
 parsers that read another program's bytes -- the keymap, the rules files,
-UTF-8 text and the font codec -- have fuzz harnesses (`tools/fuzz/`), replayed
-over their corpus on every native build and built against libFuzzer, with
-ASan and UBSan, in the clang trees. The checker trees run the library under
-AddressSanitizer with UBSan, ThreadSanitizer, and gcc's `-fanalyzer`, and the
-clang tree checks the lock discipline with `-Wthread-safety`.
+UTF-8 text, the font codec and the MCP port's JSON -- have fuzz harnesses
+(`tools/fuzz/`), replayed over their corpus on every native build and built
+against libFuzzer, with ASan and UBSan, in the clang trees. The checker trees
+run the library under AddressSanitizer with UBSan, ThreadSanitizer, and gcc's
+`-fanalyzer`, and the clang tree checks the lock discipline with
+`-Wthread-safety`.

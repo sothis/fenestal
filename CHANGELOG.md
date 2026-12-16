@@ -19,14 +19,20 @@ so a program that calls one is refused by a 1.1 loader.
   history whose lookup falls off the image is not mixed. Nothing changes
   for a caller: the jitter goes in the projection as before.
 - **Fixes.** A skipped KMS copy no longer lets a window rest before its
-  final picture. The metrics panel shows the key bound to it, not a fixed
-  Ctrl+M. A refused custom
-  cursor on Windows falls back to the system shape. A program built by
-  clang with AddressSanitizer and linking `fenestal::static` no longer
-  crashes before `main` (seen on FreeBSD): the archive's object keeps
-  ASan's `___asan_globals_registered` global. A captured pointer's
+  final picture. A refused custom cursor on Windows falls back to the system
+  shape. On Windows `fnl_pump()` with a timeout no longer waits out its
+  bound with input already in the queue. A program built by clang with
+  AddressSanitizer and linking `fenestal::static` no longer crashes before
+  `main` (seen on FreeBSD): the archive's object keeps ASan's
+  `___asan_globals_registered` global. A captured pointer's
   reticle is placed against the area's edge as the frame draws it: at a
   fractional scale, with a grab ring round the window, it was a pixel off.
+  After the kernel drops input on KMS, what was still queued is dropped
+  with it rather than played over the state read afresh, where a key held
+  through the gap came back as a release and a press. TAAU takes the
+  neighbourhood's centre for a history that is not a number or is
+  infinite, which an HDR scene can leave in the float target, rather than
+  keeping it frame after frame.
 - **Touch: `FNL_EVENT_TOUCH_DOWN`, `_MOVE`, `_UP` and `_CANCEL`.** Each
   contact on a touchscreen is its own stream, `ev.touch` (`FnlTouchEvent`:
   the contact's id, where it is in window points, its pressure), a move
@@ -46,7 +52,9 @@ so a program that calls one is refused by a 1.1 loader.
   pointer events `ev.pen` (`FnlPenEvent`) carries its pressure, its tilt
   and `FnlPenFlags`: in range, the tip down, the barrel buttons, the
   eraser. On Wayland (tablet-v2), Win32, Cocoa and KMS, and on X11
-  through XInput 2, where the barrels stay the driver's middle and right.
+  through XInput 2, where the barrels stay the driver's middle and right;
+  on Windows the barrel is a right press with the tip down, and on macOS
+  the tablet's driver decides.
 - **Gamepads and joysticks.** `FnlInitDesc::pads` reads them: each takes
   a slot (`FNL_PAD_MAX`), `FNL_EVENT_PAD_ADDED` and `_REMOVED` say when,
   `FNL_EVENT_PAD_BUTTON` is every button's edge, and `fnl_pad_state()` is
@@ -56,7 +64,10 @@ so a program that calls one is refused by a 1.1 loader.
   *mapped* onto one layout (`FnlPadButton`, `FnlPadAxis`, named by
   place: `FNL_PAD_SOUTH` is an Xbox pad's A) where the system maps it:
   the kernel's gamepad layout on Linux and FreeBSD, XInput on Windows,
-  GameController on macOS; anything else is a joystick (`FNL_PAD_RAW`).
+  GameController on macOS; anything else is a joystick (`FNL_PAD_RAW`),
+  which Linux and FreeBSD read alone: Windows reads four XInput pads and
+  macOS its mapped ones, and macOS drives no motor (`fnl_pad_rumble()` is
+  false there).
   The pads are the program's: their events go to the window with the
   focus, and with `pads_in_background` to the first while none has it.
   No library joins the link line: the systems' runtimes are opened at run
@@ -207,11 +218,11 @@ so a program that calls one is refused by a 1.1 loader.
 - **The scene sized to a GPU time: `fnl_set_scene_budget_ms()`.** The
   library shrinks the scene where frames cost more than the budget and
   grows it back where they cost well under it, reluctantly, since a new
-  size restarts TAAU's history -- but in one step to as little as 0.35 each
-  way where a frame costs over twice the budget, so a large window on a
-  slow GPU finds its size in a second or two; `fnl_set_scene_size_px()`
-  turns it off, as does ticking the titlebar's scaling box, which the
-  budget unticks.
+  size restarts TAAU's history -- but in one step to as little as 0.35 of
+  its size each way where a frame costs over twice the budget, so a large
+  window on a slow GPU finds its size in a second or two;
+  `fnl_set_scene_size_px()` turns it off, as does ticking the titlebar's
+  scaling box, which the budget unticks.
 - **A scene's slow setup off the render thread: `fnl_scene_prepare()`.**
   A job -- the driver compiling the scene's pipelines with no cache yet --
   runs on a thread of the library's while the window goes on drawing: no
@@ -236,13 +247,14 @@ so a program that calls one is refused by a 1.1 loader.
   worked out by hand: where the previous picture's far middle is now, any
   depth range, y up or down.
 - **The scene's clock held: `fnl_set_scene_time_frozen()` and
-  `FNL_FREEZE_TIME`.** `FnlFrame::scene_time` stands at the seconds given,
-  so a capture or a check is one picture every run; the event clock runs on.
+  `FNL_FREEZE_TIME`.** `FnlFrame::scene_time` stands at the seconds given
+  while motion is on, so a capture or a check is one picture every run;
+  the event clock runs on.
 - **Closing asked, not done: `confirm_close`.** In `FnlInitDesc` and
   `FnlWindowDesc`, the window's close button, the close key and the window
   manager's request post `FNL_EVENT_CLOSE` and leave the window open; the
-  program answers with `fnl_quit()`, or not. The end of the session still
-  closes it.
+  program answers with `fnl_quit()`, or not. `fnl_quit()` always closes,
+  and so does a signal the library handles, as the session's end sends.
 - **A game's keys: `no_diagnostic_keys`.** Unbinds the metrics panel's and
   the scene clock's keys (F5, F2) at the start, for a program whose own
   keys those are.
@@ -271,9 +283,10 @@ so a program that calls one is refused by a 1.1 loader.
   into headers named as the demos' are, which now use it.
   `fenestal::headers` is the API's headers and nothing linked. A cross
   build for Windows names the toolchain file alone where this checkout has
-  baked and fetched: the font, `dxc` and llvm-mingw's binutils `ld` and
-  `objcopy` are found as `build.sh` finds them, and the toolchain looks
-  for a UCRT compiler in `/opt` and `~/.local/opt` as well as on `PATH`.
+  baked and fetched: the font, `dxc` and the binutils PE `ld` and
+  `objcopy` llvm-mingw's tree needs are found as `build.sh` finds them,
+  and the toolchain looks for a UCRT compiler in `/opt` and `~/.local/opt`
+  as well as on `PATH`.
 - **A change at rest costs one frame, not three.** The two frames drawn
   after each change counted down a retired swapchain, and were drawn
   whether one was retired or not; they now stop once the renderer holds
@@ -321,7 +334,8 @@ so a program that calls one is refused by a 1.1 loader.
   task's thread count.
 - **The metrics panel's CPU is a share of the whole machine**, not of one
   core: four threads each at 20 % of a core on four cores read 20 %, where
-  they read 80 %. The panel is drawn as a card, its readouts framed.
+  they read 80 %. The panel is drawn as a card, its readouts framed, and
+  its footer names the key bound to it (`fnl_set_metrics_key()`).
 - **The program's own descriptors in the pump's wait: `fnl_watch()`,
   `fnl_watch_set()` and `fnl_unwatch()`.** A socket, a pipe or a child's
   output is waited on with the window server, and its function is called on

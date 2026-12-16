@@ -58,7 +58,7 @@ FnlResult create_render_pass(App *a)
 		return FNL_ERR_SYSTEM;
 	/* Its loading twin, where the scene may be copied in: a program that
 	 * offers it, on a device that rasterises on the CPU, in SDR. One the
-	 * driver refuses leaves the scene drawn (vk_scene_transfer()). */
+	 * driver refuses leaves the scene drawn (record_scene_transfer()). */
 	VK(a)->render_pass_load = VK_NULL_HANDLE;
 	if (a->scene_transfer && VK(a)->phys_software && !VK(a)->hdr &&
 		!FNL_FAULT("no-transfer-pass")) {

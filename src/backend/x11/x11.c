@@ -2666,7 +2666,12 @@ static void on_leave(App *a, const xcb_leave_notify_event_t *e)
 	 * begin), but to a window the user is no longer working in. */
 	if (e->mode == XCB_NOTIFY_MODE_GRAB)
 		touch_cancel(a, -1);
-	if (p->pen_dev) {
+	/* A pen pressed keeps its stroke: the press grabbed the pointer, and its
+	 * motion goes on coming here from outside. Not where a grab of another
+	 * client's took it. */
+	const uint32_t held = FNL_PEN_TIP | FNL_PEN_BARREL_1 | FNL_PEN_BARREL_2;
+	if (p->pen_dev &&
+		(e->mode == XCB_NOTIFY_MODE_GRAB || !(p->pen_flags & held))) {
 		loop_input_ms(a, e->time);
 		pen_out(a);
 	}

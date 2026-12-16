@@ -153,13 +153,17 @@ void fnl_thread_count_started(void)
 
 void fnl_thread_count_ended(void)
 {
-	/* One less than none: fnl_atomic_add_u32() wraps. */
+	/* One less than none: fnl_atomic_add_u32() wraps, and fnl_threads_live()
+	 * reads a wrapped count as none. */
 	fnl_atomic_add_u32(&threads_live, (uint32_t)-1);
 }
 
 unsigned fnl_threads_live(void)
 {
-	return fnl_atomic_load_u32(&threads_live);
+	/* A program's end with no start before it has wrapped the count: read
+	 * as none rather than four thousand million. */
+	const uint32_t n = fnl_atomic_load_u32(&threads_live);
+	return n > (uint32_t)INT32_MAX ? 0u : n;
 }
 
 void fnl_app_thread_started(void)
@@ -254,10 +258,12 @@ void app_metrics_sample(App *a, double now)
 }
 
 /* The process's figures on demand, for a caller that asks without the panel:
- * what a round reading the port wants of them (the `process` tool), and the
- * same two the panel's Process column shows. Its own sample clock, so asking
- * neither takes the panel's figures away nor is taken away by it, and its own
- * place to keep the reading the share is measured from. The GPU memory is not
+ * what a round reading the port wants of them (the `process` tool): the
+ * memory the panel's Process column shows, and the CPU as a share of one
+ * core, where the panel spreads it over the machine's, as the tool has
+ * always said it. Its own sample clock, so asking neither takes the
+ * panel's figures away nor is taken away by it, and its own place to keep
+ * the reading the share is measured from. The GPU memory is not
  * among them: that one is asked of the renderer, which the port's thread may
  * not reach (DESIGN *Moving to another renderer*). */
 void app_process_sample(App *a, double now, uint32_t *cpu_pm, uint32_t *ram_mib)

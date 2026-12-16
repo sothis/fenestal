@@ -38,6 +38,12 @@ typedef struct {
 	 * (a pad found while no window has the focus), and again where that
 	 * window is torn down (pad_window_gone()). */
 	App *told;
+	/* The buttons the target was told are down, mapped and raw: let go to it
+	 * where the events move off it (pad_retarget()), as a window losing the
+	 * focus is told its keys go up, and a release that window was never told
+	 * the press of is not posted. */
+	uint32_t told_down;
+	uint64_t told_raw_down;
 } PadSlot;
 
 struct Pads {

@@ -24,6 +24,19 @@
 /* The most channels a device is opened with: 7.1. */
 #define AUDIO_CHANNELS_MAX 8u
 
+/* The least `size` a program's header may give one of the audio structs:
+ * through its 1.2 field `last`, the release that brought them all. Not
+ * sizeof, which grows with the struct: a 1.2 program on a later library
+ * passes 1.2's, and the fields after it read as their defaults. */
+#define AUDIO_SIZE_1_2(type, last) \
+	(offsetof(type, last) + sizeof(((const type *)0)->last))
+
+/* A `size` a program's header may give `type`: 1.2's or later, no larger
+ * than this build's, and a whole number of fields. */
+#define AUDIO_SIZE_OK(type, last, size)                                       \
+	((size) >= AUDIO_SIZE_1_2(type, last) && (size) <= sizeof(type) &&     \
+	 (size) % FNL_ALIGNOF(type) == 0)
+
 /* Where each channel of a layout is, by its index in a frame. */
 typedef enum {
 	AUDIO_FL,

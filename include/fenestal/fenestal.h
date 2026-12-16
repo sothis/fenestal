@@ -578,7 +578,8 @@ typedef struct {
 	 * FNL_EVENT_CLOSE arrives and the window stays open until the program
 	 * calls fnl_quit(), so a game can ask "leave?" or save first. Off, the
 	 * default, the request closes the window as it always has, the event
-	 * beside it. fnl_quit() always closes, and so does a signal the library
+	 * beside it -- but for the key, which closes with no event, as it did
+	 * before 1.2. fnl_quit() always closes, and so does a signal the library
 	 * handles (install_signal_handlers). FNL_ACTION_CLOSE is Escape until
 	 * bound otherwise, so a program that reads Escape itself gets the
 	 * question as well as the key: fnl_set_binding() it to nothing.
@@ -789,8 +790,8 @@ typedef struct {
 	 * after it, so a scene that composites in linear light encodes sRGB on
 	 * output itself: an SDR window whose format has no _SRGB view. False
 	 * where the target encodes on write or keeps linear light (an _SRGB
-	 * format, or HDR's float one) -- every target of a window shares it but
-	 * FNL_TARGET_TRANSFER, whose bytes are copied as they are stored
+	 * format, or HDR's float one). True under FNL_TARGET_TRANSFER whatever
+	 * the window's format: its bytes are copied as they are stored
 	 * (fnl_vulkan.h). What the scene's colour space says, FnlFrame::color,
 	 * it reads either way. Since 1.2. */
 	bool encode_srgb;
@@ -1266,8 +1267,9 @@ typedef struct {
 } FnlGpuEvent;
 
 /* A contact on a touchscreen: its id, where it is in window points, and how
- * hard it presses, 0 to 1 -- 1 where the device does not say. On UP the
- * place is where it lifted; on CANCEL, where it was last. */
+ * hard it presses, 0 to 1 -- 1 where the device does not say, and always
+ * on Wayland and X11, whose touch events carry none. On UP the place is
+ * where it lifted; on CANCEL, where it was last. */
 typedef struct {
 	int id;
 	double x, y;
@@ -1699,9 +1701,11 @@ typedef void (*FnlWatchFn)(void *ud, FnlWatch *watch, uint32_t ready);
  * valid. **Take it away before closing the descriptor**: a number closed
  * under a watch is the next descriptor's, which may be the library's own.
  *
- * FNL_ERR_INVALID_ARGUMENT for a handle that cannot be one, no `fn`, a
- * handle already watched or another thread; FNL_ERR_SYSTEM where the wait
- * refused it, with why in fnl_last_error(). Since 1.2. */
+ * FNL_ERR_INVALID_ARGUMENT for a handle that cannot be one, no `fn`, an
+ * event this header does not name, a handle already watched or another
+ * thread; FNL_ERR_OUT_OF_MEMORY; FNL_ERR_SYSTEM where the wait refused it
+ * -- a descriptor that is not open, on Linux, whose epoll asks at once --
+ * with why in fnl_last_error(). Since 1.2. */
 FNL_API FnlResult fnl_watch(FnlApp *app, intptr_t handle, uint32_t events,
 							FnlWatchFn fn, void *ud,
 							FnlWatch **out); /* [main] */
@@ -1785,14 +1789,20 @@ FNL_API bool fnl_poll_event(FnlApp *app, FnlEvent *out); /* [any] */
  * There is no mapping database.
  *
  * Buttons are events, every edge; axes are read, once a frame, with
- * fnl_pad_state(). A dead zone is the caller's: the values are the device's,
- * scaled, and a stick at rest reads a little off zero.
+ * fnl_pad_state(). A window the events move off is told each button it saw
+ * pressed let go, as a window losing the focus is of its keys, and a press
+ * made while no window has the events is no event, nor is its release. A
+ * dead zone is the caller's: the values are the device's, scaled, and a
+ * stick at rest reads a little off zero.
  *
  * Where each system has it: evdev on Linux and FreeBSD (the program's user
  * must be able to open /dev/input/event*: logind gives a desktop session's
  * user its joysticks, and under KMS the account is in group `input`), XInput
  * on Windows (four pads, all mapped: a joystick that is not XInput's is not
- * seen there), GameController on macOS 11 and later (mapped pads alone). */
+ * seen there), GameController on macOS 11 and later (mapped pads alone;
+ * while the program is not the active one the system sends it nothing
+ * unless pads_in_background, so fnl_pad_state() reads as the pad was when
+ * it lost the focus). */
 
 /* The slots. */
 #define FNL_PAD_MAX 8
@@ -1878,7 +1888,8 @@ FNL_API size_t fnl_pad_name(const FnlApp *app, int pad, char *buf,
  * 0 to 1, for `ms` milliseconds (0 stops them; at most 65535, a little
  * over a minute, which a longer one is cut to). A call replaces the last.
  * False where the pad has no motors, the system will not let the program
- * drive them, or the slot is empty. Since 1.2. */
+ * drive them, or the slot is empty -- and always on macOS, whose reader
+ * drives no motor. Since 1.2. */
 FNL_API bool fnl_pad_rumble(FnlApp *app, int pad, float low, float high,
 							uint32_t ms); /* [any] */
 
@@ -2682,7 +2693,8 @@ FNL_API bool fnl_metrics_panel(const FnlApp *app);           /* [any] */
  * thread itself or where it starts and joins it. The program's main thread
  * -- which nothing starts, and which ends with the process -- is noted once.
  * The library counts its own, so noting the library's here counts them
- * twice. The calls are cheap and safe from any thread. Since 1.2. */
+ * twice; an end with no start reads as none. The calls are cheap and safe
+ * from any thread. Since 1.2. */
 FNL_API void fnl_app_thread_started(void); /* [any] */
 FNL_API void fnl_app_thread_ended(void);   /* [any] */
 
@@ -2703,8 +2715,10 @@ FNL_API FnlKey fnl_metrics_key(const FnlApp *app);         /* [any] */
  * bound to a key. The defaults are the keys it has always used, and a
  * program that binds nothing keeps them:
  *
- *   FNL_ACTION_CLOSE            Escape  the window asks to close, as its
- *                                       titlebar's close button does
+ *   FNL_ACTION_CLOSE            Escape  the window closes, with no event,
+ *                                       or under confirm_close asks with
+ *                                       FNL_EVENT_CLOSE, as its titlebar's
+ *                                       close button does
  *   FNL_ACTION_FULLSCREEN       F11     fullscreen on and off
  *   FNL_ACTION_METRICS          F5      the metrics panel shown and hidden
  *   FNL_ACTION_SCENE_CLOCK      F2      the scene's clock stopped and
@@ -3156,7 +3170,7 @@ FNL_API void fnl_set_scene_budget_ms(FnlApp *app, double ms); /* [any] */
  * The frames of a window without vsync are capped at 360 a second;
  * fnl_set_max_fps() sets another figure, 0 for none, FNL_MAX_FPS names one as
  * the window is made, and the library's own titlebar carries a spin box that
- * changes it at run time (*The titlebar's controls* in DESIGN). */
+ * changes it at run time (*The titlebar controls* in DESIGN). */
 FNL_API const char *fnl_output_name(const FnlApp *app);  /* [any] */
 FNL_API const char *fnl_present_mode(const FnlApp *app); /* [any] */
 
@@ -3725,10 +3739,10 @@ typedef struct {
 } FnlPicture;
 
 /* Hands the window its next picture. False, and nothing taken, where the
- * window has no pixel scene, a side is under 1 or over FNL_PIXELS_MAX, the
- * format is not one of the above, `pitch` is short of a row or the span
- * overflows size_t, `size` is not a size FnlPicture has had, or memory
- * runs out. */
+ * window has no pixel scene, `pixels` is NULL, a side is under 1 or over
+ * FNL_PIXELS_MAX, the format is not one of the above, `pitch` is short of a
+ * row or the span overflows size_t, `size` is not a size FnlPicture has
+ * had, or memory runs out. */
 FNL_API bool fnl_pixels_present(FnlApp *app,
 								const FnlPicture *picture); /* [any] */
 
@@ -3817,8 +3831,9 @@ typedef void (*FnlAudioFillFn)(void *user, void *out, uint32_t frames,
 typedef struct {
 	size_t size;             /* sizeof(FnlAudioDesc) */
 	uint32_t header_version; /* pass FNL_VERSION */
-	/* FNL_AUDIO_AUTO, or one by name: one this system does not have
-	 * fails to open, as one that cannot open does. */
+	/* FNL_AUDIO_AUTO, or one by name: one this system does not have is
+	 * as one that cannot open, the null stream in its place, or no stream
+	 * where no_fallback. */
 	FnlAudioBackend backend;
 	FnlAudioSample sample;
 	/* Frames a second, 8000 to 192000; 0 is 48000. */
@@ -3844,9 +3859,10 @@ typedef struct {
 	/* The stream's name in the system's mixer, UTF-8 and copied; NULL or
 	 * empty is "Fenestal". */
 	const char *name;
-	/* A device that cannot be opened fails fnl_audio_open() with
-	 * FNL_ERR_UNSUPPORTED, rather than opening the null stream in its
-	 * place with a line through the log sink. */
+	/* A backend that cannot be opened, or a `device` that is not there,
+	 * fails fnl_audio_open() with FNL_ERR_UNSUPPORTED, rather than opening
+	 * the null stream or the default device in its place with a line
+	 * through the log sink. */
 	bool no_fallback;
 	/* The stream's voices (*audio voices* below), 0 to
 	 * FNL_AUDIO_VOICES_MAX: each mixed over what `fill` made, or over
@@ -3886,23 +3902,27 @@ typedef struct {
 	FnlAudioSample sample;
 	uint32_t rate;
 	uint32_t channels;
-	uint32_t period; /* the frames a call is asked for, as opened */
+	/* The frames a call is asked for, as opened. On PipeWire the one asked
+	 * of the graph, which runs at the quantum its clients agree on: a call
+	 * there may be asked for fewer. */
+	uint32_t period;
 } FnlAudioInfo;
 
 /* Opens a stream and starts it: `fill` is called from before this returns.
  * FNL_ERR_INVALID_ARGUMENT for a descriptor out of range, or with neither
  * `fill` nor voices, FNL_ERR_UNSUPPORTED where no_fallback is set and the
- * device would not open, FNL_ERR_OUT_OF_MEMORY and FNL_ERR_SYSTEM for the
- * rest. */
+ * device would not open, FNL_ERR_VERSION_MISMATCH for a descriptor or a
+ * header newer than the library, FNL_ERR_OUT_OF_MEMORY and FNL_ERR_SYSTEM
+ * for the rest. */
 FNL_API FnlResult fnl_audio_open(const FnlAudioDesc *desc,
 								 FnlAudio **out); /* [any] */
 /* Stops the stream, waiting for a call under way, and frees it. NULL does
  * nothing. Never from the stream's own callback. A stream that is playing
  * is faded to silence over a period (5 ms at the least) first, and closed
  * once that fade has had the device's latency to be heard -- a few tens of
- * milliseconds, a tenth of a second at most past two periods -- so the
- * close does not click; a paused one, or the null backend's, closes at
- * once. */
+ * milliseconds, a fifth of a second at most past two periods, where the
+ * device stops answering -- so the close does not click; a paused one, or
+ * the null backend's, closes at once. */
 FNL_API void fnl_audio_close(FnlAudio *audio); /* [any] */
 /* False, writing nothing, for NULL. */
 FNL_API bool fnl_audio_info(const FnlAudio *audio,
@@ -3947,7 +3967,8 @@ typedef struct {
 /* The output devices `backend` has -- FNL_AUDIO_AUTO for the system's own
  * -- into `out`, at most `count`, the default first: each
  * `out[0].size` bytes after the last, so an array of the program's own
- * header's FnlAudioDevice, its `size` set in the first. How many there
+ * header's FnlAudioDevice, its `size` set in the first; each entry written
+ * keeps that `size`, a field this library lacks left 0. How many there
  * are, which may be more than `count`; 0 where it has none, cannot say, or
  * is not this system's, and for the null backend. `out` may be NULL where
  * `count` is 0, to count them. It asks the system each time: a few
@@ -4141,7 +4162,8 @@ FNL_API void fnl_audio_sound_end(FnlAudioSound *sound); /* [any] */
  * listener, d held between ref_distance and max_distance -- OpenAL's
  * clamped models, the gain 1 at ref_distance:
  *   INVERSE      ref / (ref + rolloff (d - ref))
- *   LINEAR       1 - rolloff (d - ref) / (max - ref), not below 0
+ *   LINEAR       1 - rolloff (d - ref) / (max - ref), not below 0; 1 where
+ *                max_distance is 0, which has no max to fall to
  *   EXPONENTIAL  (d / ref) ^ -rolloff
  *   NONE         1 */
 typedef enum {
@@ -4201,14 +4223,14 @@ typedef struct {
 	 * a closed door -- at 12 dB an octave. 0 is none. */
 	float lowpass;
 	/* Positional: the air's dulling with distance, 0 or more, 0 none. At 1
-	 * the cutoff is 20 kHz / (1 + (d / ref_distance - 1) / 10): 10 kHz at
-	 * ten times ref_distance, 2 kHz at a hundred. */
+	 * the cutoff is 20 kHz / (1 + (d / ref_distance - 1) / 10): 10.5 kHz at
+	 * ten times ref_distance, 1.8 kHz at a hundred, and never below 200 Hz. */
 	float air_absorption;
 	/* 0 to 1: how much of it is sent to its room's reverb (`room`), after
 	 * its gain, distance and buses. */
 	float reverb;
 	/* 0 or more: how much of it is sent to the LFE channel of a 5.1 or 7.1
-	 * stream, after its gain and distance. */
+	 * stream, after its gain, distance and direct_gain. */
 	float lfe;
 	/* A looping voice's loop, in the sound's frames: it plays from where
 	 * it starts to loop_end, then from loop_start to loop_end until

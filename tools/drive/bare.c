@@ -2836,6 +2836,14 @@ static bool stage_other(const char *dest, System sys, const char *variant,
 	if (mac)
 		srcs[nsrc++] = molten;
 	srcs[nsrc++] = dev;
+	/* llvm-mingw's AddressSanitizer is a DLL every instrumented image
+	 * imports, which the build puts beside the programs: an asan round
+	 * without it starts nothing. */
+	char asan_dll[1400];
+	snprintf(asan_dll, sizeof asan_dll,
+			 "%s/libclang_rt.asan_dynamic-x86_64.dll", dir);
+	if (!mac && access(asan_dll, R_OK) == 0)
+		srcs[nsrc++] = asan_dll;
 	char ldir[1024];
 	const bool loader =
 		mac && strcmp(variant, "release") != 0 &&

@@ -9,8 +9,9 @@
  *
  *     linuxpack --fetch            # every pinned runtime: download, check
  *     linuxpack --status           # where they are, or that they are not
- *     linuxpack --into <tree> --version <v> [--formats <list>]
- *               [--level <level>] [--doc <file>]... <program>...
+ *     linuxpack --into <tree> --version <v> --icons <hicolor dir>
+ *               [--formats <list>] [--level <level>] [--doc <file>]...
+ *               <program>...
  *
  * --formats is a comma-separated list of appimage, appbundle and flatpak,
  * all three when not given; each program becomes, in <tree>,

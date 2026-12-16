@@ -152,7 +152,9 @@ static void record_scene_draws(App *a, VkCommandBuffer cb,
 		.color = a->draw_color,
 		.slot       = a->record_slot,
 		.slot_count = a->record_slots,
-		.encode_srgb = !a->linear_target,
+		/* The copy stores the bytes as written, whatever the window's
+		 * format: what goes in is encoded already. */
+		.encode_srgb = t == FNL_TARGET_TRANSFER || !a->linear_target,
 	};
 
 	VK(a)->scene_cb  = cb;

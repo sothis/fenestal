@@ -84,7 +84,9 @@
 #define DOPPLER_SPEED_FRACTION 0.9f
 #define SPEED_OF_SOUND 343.3f
 /* How many plays a voice's control side may hold a reference for: the one
- * the audio thread reads, the one in the slot, and one being posted. */
+ * the audio thread reads, the one in the slot, and one being posted -- three,
+ * and a fourth to spare, so a play is refused (post()) only where the audio
+ * thread has answered for none of them in that time. */
 #define HELD_MAX 4u
 /* The voices a group's counters stand for (the top of this file): the
  * control side's look for a sound to let go and the audio thread's for a
@@ -580,8 +582,7 @@ FnlResult fnl_audio_sound_create(const FnlAudioSoundDesc *desc,
 						"FnlAudioSoundDesc is %zu bytes; this build knows "
 						"%zu",
 						desc->size, sizeof *desc);
-	if (desc->size < sizeof *desc ||
-		desc->size % FNL_ALIGNOF(FnlAudioSoundDesc) != 0)
+	if (!AUDIO_SIZE_OK(FnlAudioSoundDesc, max_voices, desc->size))
 		return fnl_fail(FNL_ERR_INVALID_ARGUMENT,
 						"FnlAudioSoundDesc::size is %zu; pass sizeof "
 						"(FnlAudioSoundDesc)",
@@ -799,8 +800,7 @@ static bool params_read(const FnlAudioVoiceParams *in, FnlAudioVoiceParams *out)
 	voice_defaults(out);
 	if (!in)
 		return true;
-	/* The struct came with 1.2, so 1.2's every field is the least. */
-	if (in->size != sizeof *in)
+	if (!AUDIO_SIZE_OK(FnlAudioVoiceParams, room, in->size))
 		return false;
 	memcpy(out, in, in->size);
 	out->size = sizeof *out;
@@ -827,7 +827,7 @@ static bool params_read(const FnlAudioVoiceParams *in, FnlAudioVoiceParams *out)
 static bool listener_read(const FnlAudioListener *in, FnlAudioListener *out)
 {
 	listener_defaults(out);
-	if (!in || in->size != sizeof *in)
+	if (!in || !AUDIO_SIZE_OK(FnlAudioListener, head_radius, in->size))
 		return false;
 	memcpy(out, in, in->size);
 	out->size = sizeof *out;
@@ -842,7 +842,7 @@ static bool bus_read(const FnlAudioBusParams *in, uint32_t bus, uint32_t nbus,
 					 uint32_t nrooms, FnlAudioBusParams *out)
 {
 	bus_defaults(out);
-	if (!in || in->size != sizeof *in)
+	if (!in || !AUDIO_SIZE_OK(FnlAudioBusParams, room, in->size))
 		return false;
 	memcpy(out, in, in->size);
 	out->size = sizeof *out;
@@ -861,7 +861,7 @@ static bool bus_read(const FnlAudioBusParams *in, uint32_t bus, uint32_t nbus,
 static bool reverb_read(const FnlAudioReverb *in, FnlAudioReverb *out)
 {
 	reverb_defaults(out);
-	if (!in || in->size != sizeof *in)
+	if (!in || !AUDIO_SIZE_OK(FnlAudioReverb, width, in->size))
 		return false;
 	memcpy(out, in, in->size);
 	out->size = sizeof *out;
@@ -3093,8 +3093,9 @@ uint32_t fnl_audio_voices_set(FnlAudio *audio, uint32_t count,
 		return 0;
 	/* The program's own header's stride, which each entry must also say
 	 * it is: params_read() judges what the size allows. No program's is
-	 * longer than this library's, whose header fnl_init() would refuse,
-	 * and a size past it -- one never set -- would walk off the array. */
+	 * longer than this library's, whose header fnl_audio_open() would
+	 * refuse, and a size past it -- one never set -- would walk off the
+	 * array. */
 	const size_t stride = params->size;
 	if (stride == 0 || stride > sizeof(FnlAudioVoiceParams) ||
 		stride % FNL_ALIGNOF(FnlAudioVoiceParams) != 0)

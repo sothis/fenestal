@@ -462,7 +462,7 @@ struct RendererState {
 	bool                  shown_busy, shown_quit;
 
 	VkRenderPass          render_pass;
-	/* render_pass's twin for FNL_TARGET_TRANSFER (vk_scene_transfer()):
+	/* render_pass's twin for FNL_TARGET_TRANSFER (record_scene_transfer()):
 	 * the colour loaded from COLOR_ATTACHMENT_OPTIMAL, where the scene's
 	 * copy left it, and the depth neither cleared nor kept. Compatible with
 	 * render_pass, dependencies included, so its framebuffers and every
@@ -697,7 +697,7 @@ struct RendererState {
 	uint32_t              scene_dmg_n;
 	/* Whether a recording's change is wanted at all (dmg_on): where the
 	 * copy path writes scanout buffers or a present carries its regions
-	 * (pres_regions). Every target then has one: the scene's rectangle
+	 * (frame_present()). Every target then has one: the scene's rectangle
 	 * whole, or what the program said under FNL_TARGET_DIRECT and
 	 * FNL_TARGET_TRANSFER (scene_tgt, the target on_record was asked
 	 * for), and the overlay's ink, the overlay hashed as it is recorded
@@ -882,7 +882,7 @@ struct RendererState {
 	/* The recording just made copied only part of the rectangle and then
 	 * drew its overlay over some of it that it did not copy: submitted
 	 * again, it would draw the overlay over itself, so it is not
-	 * (record_cached()). */
+	 * (frame_record()). */
 	bool                  xfer_once;
 	/* What the overlay is being recorded into, set by the renderer around its
 	 * own drawing. */

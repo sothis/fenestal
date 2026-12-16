@@ -3764,7 +3764,16 @@ static bool input_read(App *a, KmsInput *d)
 			} else if (e->code == SYN_REPORT && d->dropped) {
 				/* The motion is lost, and the keys and the buttons are
 				 * read afresh: a release among the dropped events is
-				 * one the caller would never see. */
+				 * one the caller would never see. What is still queued,
+				 * here and in the kernel, is older than that state and
+				 * in it already: replayed after, a press would come
+				 * twice and a contact lift and land again. Dropped
+				 * first, as libevdev drops it; bounded, for a device
+				 * that never stops. */
+				struct input_event stale[64];
+				for (int k = 0;
+					 k < 64 && read(d->fd, stale, sizeof stale) > 0; k++)
+					;
 				d->dropped = false;
 				d->dx = d->dy = 0.0;
 				d->have_last  = false;
@@ -3783,6 +3792,7 @@ static bool input_read(App *a, KmsInput *d)
 					touch_resync(d);
 					touch_sync(a, d, ms, us);
 				}
+				return true; /* the rest of the batch is as stale */
 			} else if (e->code == SYN_REPORT && (d->kind & KMS_TOUCH)) {
 				touch_sync(a, d, ms, us);
 			} else if (e->code == SYN_REPORT) {

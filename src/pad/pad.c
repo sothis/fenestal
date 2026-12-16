@@ -138,7 +138,38 @@ static void mapped_edge(Pads *p, PadSlot *s, int slot, int b, bool down,
 	if (((s->buttons & bit) != 0) == down)
 		return;
 	s->buttons = down ? s->buttons | bit : s->buttons & ~bit;
+	if (down ? !p->target : !(s->told_down & bit))
+		return;
+	s->told_down = down ? s->told_down | bit : s->told_down & ~bit;
 	post(p, FNL_EVENT_PAD_BUTTON, slot, b, down ? 1.0f : 0.0f, 0, age);
+}
+
+/* A joystick's own button's edge, its state already moved: posted as
+ * mapped_edge() posts. */
+static void raw_edge(Pads *p, PadSlot *s, int slot, int raw, bool down,
+					 double age) FNL_REQUIRES(p->lock)
+{
+	const uint64_t bit = (uint64_t)1 << (unsigned)raw;
+	if (down ? !p->target : !(s->told_raw_down & bit))
+		return;
+	s->told_raw_down = down ? s->told_raw_down | bit : s->told_raw_down & ~bit;
+	post(p, FNL_EVENT_PAD_BUTTON, slot, raw, down ? 1.0f : 0.0f, FNL_PAD_RAW,
+		 age);
+}
+
+/* The buttons `was` was told are down, let go to it: the events move off
+ * it. */
+static void release_told(PadSlot *s, int slot, App *was)
+{
+	for (int b = 0; b < 32; b++)
+		if (s->told_down & (1u << (unsigned)b))
+			post_to(was, FNL_EVENT_PAD_BUTTON, slot, b, 0.0f, 0, -1.0);
+	for (int b = 0; b < 64; b++)
+		if (s->told_raw_down & ((uint64_t)1 << (unsigned)b))
+			post_to(was, FNL_EVENT_PAD_BUTTON, slot, b, 0.0f, FNL_PAD_RAW,
+					-1.0);
+	s->told_down     = 0;
+	s->told_raw_down = 0;
 }
 
 void pad_button(Pads *p, int slot, int mapped, int raw, bool down,
@@ -158,8 +189,7 @@ void pad_button(Pads *p, int slot, int mapped, int raw, bool down,
 		if (mapped >= 0)
 			mapped_edge(p, s, slot, mapped, down, age);
 		else if (raw_moved && mapped != PAD_RAW_ONLY)
-			post(p, FNL_EVENT_PAD_BUTTON, slot, raw, down ? 1.0f : 0.0f,
-				 FNL_PAD_RAW, age);
+			raw_edge(p, s, slot, raw, down, age);
 	}
 	fnl_mutex_unlock(&p->lock);
 }
@@ -223,10 +253,15 @@ void pad_retarget(Host *h)
 		return;
 	App *t = target_for(h, p);
 	fnl_mutex_lock(&p->lock);
+	App *was  = p->target;
 	p->target = t;
-	for (int i = 0; i < FNL_PAD_MAX; i++)
-		if (p->slot[i].connected)
-			tell(p, &p->slot[i], i);
+	for (int i = 0; i < FNL_PAD_MAX; i++) {
+		if (!p->slot[i].connected)
+			continue;
+		if (was && was != t)
+			release_told(&p->slot[i], i, was);
+		tell(p, &p->slot[i], i);
+	}
 	fnl_mutex_unlock(&p->lock);
 }
 
@@ -242,10 +277,21 @@ void pad_window_gone(Host *h, App *a)
 	 * this window, and its removal posted to a queue torn down. */
 	App *t = target_for(h, p);
 	fnl_mutex_lock(&p->lock);
+	App *was  = p->target;
 	p->target = t;
-	for (int i = 0; i < FNL_PAD_MAX; i++)
-		if (p->slot[i].told == a)
-			p->slot[i].told = NULL;
+	for (int i = 0; i < FNL_PAD_MAX; i++) {
+		PadSlot *s = &p->slot[i];
+		if (s->told == a)
+			s->told = NULL;
+		/* Nothing more to the window going: what it was told is down goes
+		 * with its queue. */
+		if (was == a) {
+			s->told_down     = 0;
+			s->told_raw_down = 0;
+		} else if (was && was != t) {
+			release_told(s, i, was);
+		}
+	}
 	for (int i = 0; i < FNL_PAD_MAX; i++)
 		if (p->slot[i].connected)
 			tell(p, &p->slot[i], i);

@@ -14,6 +14,12 @@ offset is corrected; the audio streams, which came after this plan, are
 M26; and touch, with the pen and the gamepads beside it, is designed in
 `docs/input-devices-plan.md`, which M3 and M8 now follow.
 
+Revised 2026-12-16, at the 1.2.0 release: M3's touch, the pen and the
+gamepads shipped in 1.2 (DESIGN *Touch and pen*, *Gamepads and joysticks*),
+with M8's `touch` and `pad` tools on the MCP port; section 2 is the tree as
+1.0 had it, and the phones' own work, M3 aside, is unchanged. 1.2 also
+ended both descriptors in bools, so M5 is checked against that below.
+
 **The verdict.** Both platforms are reachable, and everything they need of
 the API is an addition a 1.x can make. Neither is a port: each is a new
 backend, a renderer bridge of a few dozen lines, and a platform shim for
@@ -192,11 +198,11 @@ receive it: what suspends the streams is M26's.
 Append `const void *platform` to `FnlInitDesc` (behind `size`), whose
 documented meaning is the backend's: Android's `struct android_app *`
 from `android_main`; NULL elsewhere, and ignored elsewhere. Appended after
-the last field, which in 1.2 is `output_name`, a pointer: the new one
-starts pointer-aligned at the old size, so it grows the struct and is not
-the tail-padding trap (`docs/api-1.0-plan.md` A10). Its offset is the one
-`tools/abi/` records when it lands; the baseline there still stops at
-1.1's `mcp_socket` until 1.2's fields are added to it. The second-window
+the last field, which in 1.2 is `pads_in_background`, a bool, at 178 of
+184 bytes: a pointer starts at the old size, pointer-aligned, so it grows
+the struct and is not the tail-padding trap (`docs/api-1.0-plan.md` A10),
+which a field smaller than the padding would fall into. Its offset is the
+one `tools/abi/` records when it lands. The second-window
 descriptor (`FnlWindowDesc`) gains nothing: both mobile backends refuse a
 second window (D10).
 
@@ -246,10 +252,11 @@ tables: all reused as they stand.
 - `FnlEvent` does not change size: the union takes the touch payload, and
   the `FNL_STATIC_ASSERT` on 40/48 stays.
 - Descriptor growth behind `size`; never a field in tail padding. In 1.2
-  both descriptors end with a pointer, `output_name`, so neither has tail
-  padding to fall into; the trap reopens whenever a release appends a
-  field smaller than a pointer last, which is why M5 appends a pointer
-  and M2 avoids a descriptor field altogether.
+  both descriptors end in bools -- `FnlInitDesc` with
+  `pads_in_background` at 178 of 184 bytes, `FnlWindowDesc` with
+  `no_touch_pointer` at 96 of 104 -- so each has tail padding a small
+  field would fall into; a pointer appended starts past it, which is why
+  M5 appends a pointer and M2 avoids a descriptor field altogether.
 - New symbols get their node in `fenestal.map` (one per minor, after
   `FENESTAL_1_2`), the baseline `tools/abi/fenestal-1.abi` grows,
   `tools/abidump.c` is extended to dump the new enum values, and
@@ -315,10 +322,9 @@ the instance extension named as the others do. Two device-side details:
 - Touch events from the `AInputEvent` motion stream: each pointer's
   `AMotionEvent_getAction` (down, move, up, cancel) becomes one of M3's
   events, in logical points.
-- Until M3 lands, the first finger drives the pointer path so the testbed
-  is usable; after it, a touchscreen reports touch events alone, and the
-  pointer is fed by a mouse or trackpad (`AINPUT_SOURCE_MOUSE`), which
-  Android also allows.
+- The first finger also drives the pointer, as on the desktop since 1.2,
+  unless the program set `no_touch_pointer`; a mouse or trackpad
+  (`AINPUT_SOURCE_MOUSE`), which Android also allows, feeds it too.
 - Hardware keys through `AKeyEvent` and M6's table; text never comes as
   key codes -- it comes from the IME (M13).
 

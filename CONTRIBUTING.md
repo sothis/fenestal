@@ -103,7 +103,7 @@ change touches all of the following, and a pull request missing any of them
 cannot be reviewed as a whole:
 
 - the header, with a comment directly above each new `FNL_API` function and a
-  thread tag (`[main]`, `[any]`, `[overlay]`)
+  thread tag (`[main]`, `[any]`, `[overlay]`, `[render]`)
 - a caller in a program the build makes -- an example, the testbed, a demo,
   `fenestal-dev` or `tools/headercheck.c` -- since `build.sh` fails a public
   function nothing calls
@@ -120,8 +120,9 @@ Some changes are a row in several places, and each is listed in one spot:
 - **A new fallback path** gets a fault site, `FNL_FAULT("name")`, and a row in
   `src/core/fault.c`, so it can be forced in a Debug tree.
 - **A new call into a runtime the library opens** (the Vulkan loader,
-  `libwayland-client`, `libxcb`) gets a row in that runtime's list
-  (`vk_fns.h`, `wl_dyn.h`, `xcb_dyn.h`).
+  `libwayland-client`, `libxcb`, `libpipewire-0.3`) gets a row in that
+  runtime's list (`vk_fns.h`, `wl_dyn.h`, `xcb_dyn.h`, `PW_SYM` in
+  `pipewire.c`).
 - **A push-constant or instance struct** changes in the shader, the C struct
   and its `_Static_assert` together.
 
@@ -213,8 +214,9 @@ The surrounding file is the authority, and [`CLAUDE.md`](CLAUDE.md) *House
 style* has the full list. In summary:
 
 - **C11**, linking nothing beyond the system's own libraries. Every other
-  runtime -- the Vulkan loader, `libwayland-client`, `libxcb` -- is
-  opened at run time, never linked. A patch that adds a library to the link
+  runtime -- the Vulkan loader, `libwayland-client`, `libxcb`,
+  `libpipewire-0.3` -- is opened at run time, never linked, and so are the
+  system's sound and gamepad libraries. A patch that adds a library to the link
   line will be asked to open it instead, or to run it as a subprocess.
 - **Tabs for indentation** in C, Objective-C and GLSL, four columns wide
   (`.editorconfig` says so to editors and to GitHub): one tab a level, and a
@@ -266,9 +268,9 @@ harness: the validation layer asked of the loader; a Direct3D 12 resize expected
 ```
 
 Common scopes: `Wayland`, `X11`, `Win32`, `Cocoa`, `KMS`, `Vulkan`,
-`D3D12`, `Metal`, `testbed`, `harness`, `docs`, `TODO`. Keep one logical
-change per commit, and put the reasoning in the body when the subject cannot
-carry it.
+`D3D12`, `Metal`, `audio`, `pad`, `testbed`, `harness`, `docs`, `TODO`.
+Keep one logical change per commit, and put the reasoning in the body when
+the subject cannot carry it.
 
 ## Licensing
 
@@ -289,7 +291,7 @@ own copyright line.
 ### If your patch brings in someone else's work
 
 `LICENSE` clause 4 and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) exist
-because this project ships material it did not author: two fonts, ten Wayland
+because this project ships material it did not author: two fonts, the Wayland
 protocol definitions, X.Org's keysyms, an excerpt of xkeyboard-config's rules.
 **Nothing in the build can detect that you have added to that set** -- a licence
 gate would have to know where a file came from -- so it is a review question,

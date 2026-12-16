@@ -1299,6 +1299,27 @@ static const char *submit(Mcp *m, const In *in, int n, const char *text)
 				   "is the program pumping (fnl_run(), fnl_pump())?";
 }
 
+/* One batch of release_all()'s, and what it let go forgotten -- only where
+ * the window took it: a batch withdrawn is input it never saw, and what it
+ * held stays held, for the next client's going to let go. */
+static void release_batch(Mcp *m, const In *in, int n)
+{
+	if (n == 0 || submit(m, in, n, NULL))
+		return;
+	for (int i = 0; i < n; i++)
+		if (in[i].kind == IN_KEY) {
+			m->key_held[in[i].code / 32] &= ~(1u << (in[i].code % 32));
+		} else if (in[i].kind == IN_BUTTON) {
+			m->button_held &= ~(1u << in[i].code);
+		} else {
+			for (int k = 0; k < m->touch_held_n; k++)
+				if (m->touch_held[k] == in[i].id) {
+					m->touch_held[k] = m->touch_held[--m->touch_held_n];
+					break;
+				}
+		}
+}
+
 /* A client that goes away leaves nothing held: every key and button the
  * port pressed and did not release is released, a button where the port last
  * put the pointer. */
@@ -1311,35 +1332,34 @@ static void release_all(Mcp *m)
 			continue;
 		in[n++] = (In){ .kind = IN_KEY, .code = k };
 		if (n == MCP_IN_MAX) {
-			(void)submit(m, in, n, NULL);
+			release_batch(m, in, n);
 			n = 0;
 		}
 	}
 	for (int b = 0; b < 3; b++)
 		if ((m->button_held >> b) & 1u) {
 			if (n == MCP_IN_MAX) {
-				(void)submit(m, in, n, NULL);
+				release_batch(m, in, n);
 				n = 0;
 			}
 			in[n++] = (In){ .kind = IN_BUTTON, .code = b, .x = m->ptr_x,
 							.y = m->ptr_y };
 		}
-	/* A contact left down is cancelled: nobody lifted it. */
-	for (int i = 0; i < m->touch_held_n; i++) {
+	/* A contact left down is cancelled: nobody lifted it. Walked from a
+	 * copy, since a batch taken takes its contacts off the list. */
+	int touches[MCP_TOUCH_MAX];
+	const int nt = m->touch_held_n;
+	memcpy(touches, m->touch_held, (size_t)nt * sizeof touches[0]);
+	for (int i = 0; i < nt; i++) {
 		if (n == MCP_IN_MAX) {
-			(void)submit(m, in, n, NULL);
+			release_batch(m, in, n);
 			n = 0;
 		}
 		in[n++] = (In){ .kind = IN_TOUCH, .code = FNL_EVENT_TOUCH_CANCEL,
-						.id = m->touch_held[i], .x = m->ptr_x, .y = m->ptr_y,
+						.id = touches[i], .x = m->ptr_x, .y = m->ptr_y,
 						.pressure = 1.0f };
 	}
-	m->touch_held_n = 0;
-	if (n)
-		(void)submit(m, in, n, NULL);
-	for (int i = 0; i < KEY_HELD_WORDS; i++)
-		m->key_held[i] = 0;
-	m->button_held = 0;
+	release_batch(m, in, n);
 	/* And a pad it plugged in is unplugged. */
 	if (m->pad_slot >= 0 && m->app->host->pads)
 		pad_detach(m->app->host->pads, m->pad_slot);

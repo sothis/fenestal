@@ -192,8 +192,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   *Building*.
 - **A cross target takes a bake; no other target's build comes first.**
   `tools/mkfont` links FreeType and runs *during* the build, so a cross
-  build would compile it for Windows and then fail to run it. The `bake`
-  target (via `./build.sh bake`) makes the bake alone, into
+  build would compile it for Windows and then fail to run it. The
+  `fenestal_bake` target (via `./build.sh bake`) makes the bake alone, into
   `build/bake/generated`, from which every cross tree takes the four
   files and verifyfont's stamp; a fresh `build/linux/linux-x86_64-v2/release`
   bake is taken when that one is missing, and a cross build makes a bake when
@@ -306,7 +306,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   checker trees do not get it.
 - `CMAKE_BUILD_TYPE` **defaults to Release** (cache-`FORCE`d only when nothing
   was chosen, so the checker trees' `Debug` still wins) and the compiler is
-  **pinned to gcc** before `project()`. Both are deliberate; `CC=clang` wins,
+  **pinned to gcc** before `project()` -- to clang on a FreeBSD host, whose
+  base system has no gcc. Both are deliberate; `CC=clang` wins,
   and the `clang` variant passes it.
   `analyzer` chooses no build type where gcc runs it, so that one is the
   checker tree that is optimised; `win64-clang-ucrt`'s is Debug (above).
@@ -344,10 +345,11 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   which tells the program by its `EI_OSABI`). pelf publishes no FreeBSD
   runtime, so `linuxpack` builds its noEmbed edition once from pelf 196's
   source -- Go's module proxy, checked by its module sum -- with a pinned
-  Go for the host, four edits for FreeBSD (`PELF_FIXES`: an extended
-  attribute ZFS refuses, `nodev`, `fusermount3`, a missing tool's message;
-  each must find its text exactly once), and pins the result by SHA-256,
-  the build being reproducible; the Go work directory is removed after.
+  Go for the host, four changes for FreeBSD in five edits (`PELF_FIXES`: an
+  extended attribute ZFS refuses, `nodev`, `fusermount3`, a missing tool's
+  message, and the import they want; each must find its text exactly
+  once), and pins the result by SHA-256, the build being reproducible; the
+  Go work directory is removed after.
   That runtime runs the machine's `squashfuse` and `unsquashfs` (FreeBSD's
   `fusefs-squashfuse` and `squashfs-tools`), mounting where `fusefs` is
   loaded and `vfs.usermount=1`, extracting where not. DESIGN *FreeBSD
@@ -402,14 +404,16 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   (`FNL_DRIVE_NATIVE_BUSY`), or one that is off, locked or logged out, is a
   skipped environment. `round --status <name>` says how a machine is set up and
   `--setup <name>` does what can be done from here;
-  `tools/drive/native-windows.md` is the rest. `VK_*`, `FNL_VK_*`, `FNL_GPU` and
-  `FNL_FAULT` in the environment reach the program there, so the validation
-  layer goes in front of a round as it does on this desktop. `FNL_GPU=intel` (or
-  `nvidia`) puts the program on that device, whichever program it is: an
-  index does not, because the order follows the executable. Nothing checks the
-  device it drew on, and a round there is pinned to no monitor
-  (`FNL_DRIVE_OUTPUT` is this desktop's alone): `TODO.md`, *Machines, agents and
-  the portal*. `pace_sweep.c` has a column for each laptop, and
+  `tools/drive/native-windows.md` is the rest. `VK_*`, `FNL_VK_*`, `FNL_GPU`,
+  `FNL_FAULT`, `MESA_*` and `LP_*` in the environment reach the program there,
+  so the validation layer goes in front of a round as it does on this desktop.
+  `FNL_GPU=intel` (or `nvidia`) puts the program on that device, whichever
+  program it is: an index does not, because the order follows the executable.
+  The round checks the device it drew on is the one named, and
+  `FNL_DRIVE_NATIVE_OUTPUT` pins it to a monitor as `FNL_DRIVE_OUTPUT` does
+  here (`FNL_DRIVE_MAC_OUTPUT` on a Mac, `FNL_DRIVE_BARE_OUTPUT` on a bare
+  machine; `pin_var()` in `env.c`). `pace_sweep.c` has a column for each
+  laptop, and
   `build/<group>/<tree>/<variant>/native-run` (tools/probe/native_run.c) runs
   one program there and prints what it says.
 - **And on a Mac, over ssh.** `macos-metal-native`,
@@ -446,10 +450,10 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   from that file; `--setup`, `--status`, `--up` and `--down` take a name.
   Kernel drivers after a machine's address there (`schenker
   user@schenker nouveau nvidia`) are a KMS round each,
-  `kms-vulkan-bare@schenker:nouveau` -- a name alone: the round does not move
-  the GPU (`TODO.md`). `round --driver <name> <driver>` does, the servers
-  stopped, by `fenestal-gpu-driver` (`tools/gpu_driver.c`, built in every Linux
-  tree and copied over) as root with no reboot, and puts back
+  `kms-vulkan-bare@schenker:nouveau`, which moves the GPU to that driver
+  first and back after. `round --driver <name> <driver>` moves it by hand, the
+  servers stopped, by `fenestal-gpu-driver` (`tools/gpu_driver.c`, built in
+  every Linux tree and copied over) as root with no reboot, and puts back
   NVIDIA's Vulkan and layer files, which the keys' nouveau entry puts aside at
   boot. The move from a live window is the library's own (`FNL_GPU_DRIVER`),
   KMS's alone; under Xorg or weston the boot entry chooses the driver (DESIGN
@@ -459,9 +463,10 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   (`FNL_DRIVE_BARE_BUSY`) is a skipped environment. `pace_sweep.c` has a column
   for each (`bare@fpbox`): where lavapipe draws, the figures are the pacing's
   and the CPU's, not a GPU's. The program is handed the `KEY=VALUE`
-  words of its line in `bare-hosts`, and this desk's environment does not reach
-  it (`TODO.md`); `MESA_VK_WSI_DEBUG=noshm` is the mode to run it in
-  (DESIGN *X11*: Mesa's MIT-SHM path leaks; Xorg there is the Intel
+  words of its line in `bare-hosts`, and this desk's `VK_*`, `FNL_VK_*`,
+  `FNL_GPU`, `FNL_FAULT`, `MESA_*` and `LP_*` (`FORWARD_BARE` in `env.c`);
+  `MESA_VK_WSI_DEBUG=noshm` is the mode to run it in (DESIGN *X11: xcb, not
+  Xlib*: Mesa's MIT-SHM path leaks; Xorg there is the Intel
   driver with TearFree, which `noshm` needs). `tools/probe/bare_run.c`
   runs one program there and prints what it says, on KMS with
   `--kms` or on weston with `--weston` (`heldpresent-run`,
@@ -614,7 +619,7 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   test target. A `tsan` round runs under `tsan.supp`, which the harness names
   for it, and every checker round (`asan`, `tsan`, `gc`) under the validation
   layer, which a check proves is loaded (`--validation off` declines; a release
-  round whose environment named the layer is not stopped without it, `TODO.md`).
+  round whose environment named the layer stops, failed, where it is not).
   The library's round first checks that a Linux program opened the backend it
   was named and that the state names one and a renderer.
   `tools/drive/options_wayland.sh` is beside the round and not in it: the
@@ -733,10 +738,14 @@ that list is the baseline: a finding not on it is new.
   Linux, `user32`+`gdi32`+`ws2_32`+`d3d12`+`dxgi`+`dxguid` (a static library
   of interface ids) on Windows, AppKit (`-framework Cocoa`)+QuartzCore+Metal on
   macOS. Every runtime that is not the system's -- the Vulkan loader,
-  `libwayland-client`, `libxcb` -- is opened at run time through
-  `src/core/dynlib.h`, its entry points reached through pointers that a
-  `#define` puts in each name's place (`vk_fns.h`, `wl_dyn.h`, `xcb_dyn.h`), so
-  a machine without one still loads the program and steps past what wanted it.
+  `libwayland-client`, `libxcb`, `libpipewire-0.3` -- is opened at run time
+  through `src/core/dynlib.h`, its entry points reached through pointers that
+  a `#define` puts in each name's place (`vk_fns.h`, `wl_dyn.h`, `xcb_dyn.h`)
+  or a table in its one file (`PW_SYM` in `pipewire.c`), so a machine without
+  one still loads the program and steps past what wanted it. The sound and
+  the pads add nothing to the link line either: WASAPI's `ole32` and `avrt`,
+  XInput, and macOS's AudioToolbox, CoreAudio and GameController are opened
+  the same way, each by its own file.
   **A new call into one of them wants a row in that list**; missed, it fails the
   shared object's link (`--no-undefined`) and `fenestal-dev`'s. A caller's own
   Vulkan scene needs no loader either: it asks
@@ -775,8 +784,8 @@ that list is the baseline: a finding not on it is new.
   examples. A new `FNL_API` function wants a comment directly above it, a thread
   tag, and a caller in a program the build makes -- an example, the testbed,
   a demo, `fenestal-dev`'s three modes or `tools/headercheck.c` (`CALLERS`
-  there) -- or `build.sh` fails; a snippet names what it shows in its first
-  comment (`Shows: ...`).
+  in `tools/mkapidoc.c`) -- or `build.sh` fails; a snippet names what it
+  shows in its first comment (`Shows: ...`).
 - **`fenestal::static` exports the API and nothing else.** The archive is one
   partially linked object with every non-`FNL_API` symbol made local; the
   list is read from the headers at configure. A program linking it must be
@@ -838,8 +847,10 @@ that list is the baseline: a finding not on it is new.
   stream carries the library's own notifications (resize, scale, window state,
   antialias, scene size, capture, output, the output list, colour, GPU), which
   are **diffed once a frame** in `events_post_state()` rather than posted per
-  site — add a new one there, not at the site that causes it. Motion and
-  relative motion coalesce; nothing else does.
+  site — add a new one there, not at the site that causes it. Positions
+  coalesce -- motion, relative motion, a pen's reading of the same flags, a
+  contact's move -- and nothing else does; no position steps past a press, a
+  lift or a pen's change of flags (`queue_merge_slot()`).
   `FnlKey`/`FnlButton`/`FnlEventType`/`FnlAntialias`/`FnlCursor` values are
   pinned: append, never insert, never renumber.
 - **Text is a mode, and the layout is ours on three backends of five.**

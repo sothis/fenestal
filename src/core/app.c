@@ -1878,7 +1878,8 @@ void fnl_scene_failed(FnlApp *app, const char *why)
 
 /* The renderers the caller has a scene for, whatever named the one to
  * start with: the one FnlInitDesc::renderer names, else
- * FnlInitDesc::renderers, else the build's only one -- the order
+ * FnlInitDesc::renderers, else every one for a pixel scene, which the
+ * library draws on all of them, else the build's only one -- the order
  * renderer_candidates() reads them in, since a caller that names one has
  * written that scene alone and ::renderers applies only where it names
  * none. FNL_RENDERER chooses the start and not the scenes, so the list
@@ -1889,6 +1890,8 @@ static uint32_t renderer_scenes(const FnlInitDesc *d)
 		return (unsigned)d->renderer < 32 ? FNL_RENDERER_BIT(d->renderer) : 0;
 	if (d->renderers)
 		return d->renderers;
+	if (d->pixel_scene)
+		return FNL_RENDERERS_ANY;
 	if ((RENDERER_COUNT == 1))
 		return FNL_RENDERER_BIT(RENDERERS[0]->api);
 	return 0;

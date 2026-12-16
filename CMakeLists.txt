@@ -25,8 +25,9 @@ if(NOT MSVC)
     enable_language(ASM)
 endif()
 # And on macOS Objective-C, for the two directories that speak to AppKit and
-# Metal (src/backend/cocoa/, src/renderer/metal/), which have no C interface.
-# Nothing else in the tree is Objective-C.
+# Metal (src/backend/cocoa/, src/renderer/metal/) and the GameController
+# reader (src/pad/gamecontroller.m), which have no C interface. Nothing else in
+# the tree is Objective-C.
 if(APPLE)
     enable_language(OBJC)
     set(CMAKE_OBJC_STANDARD 11)

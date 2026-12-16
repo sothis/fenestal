@@ -249,8 +249,16 @@ static bool dev_read(Evdev *e, Dev *d)
 				if (x->code == SYN_DROPPED)
 					d->dropped = true;
 				else if (x->code == SYN_REPORT && d->dropped) {
+					/* What is still queued is older than the state
+					 * resync() reads, and in it: dropped first, as
+					 * libevdev drops it, or a held button would come
+					 * back as a release and a press. */
+					for (int k = 0;
+						 k < 64 && read(d->fd, ev, sizeof ev) > 0; k++)
+						;
 					d->dropped = false;
 					resync(e, d);
+					return true;
 				}
 				continue;
 			}

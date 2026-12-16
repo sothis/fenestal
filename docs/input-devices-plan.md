@@ -17,7 +17,8 @@ follows is the plan as it was, and where the result differs:
   caller reads zero. Q2-Q6 as proposed. Q7: `pads_in_background` beside
   `pads`. Q8 is still open.
 - The pads take fixed slots (`FNL_PAD_MAX`), so there is no
-  `fnl_pad_count()`, and `fnl_pad_info()`'s fields are `FnlPadState`'s.
+  `fnl_pad_count()` and no `fnl_pad_info()`: what it would have said is
+  `FnlPadState`'s.
 - The evdev scan is not shared with KMS (I9, G3): the pad reader scans,
   hears and opens its own nodes, since KMS's scan is bound up with its grab
   and its devd reading; a joystick is no node KMS reads.

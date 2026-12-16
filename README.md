@@ -35,8 +35,8 @@ byte a pixel through a palette -- needs no scene of its own: with
 `pixel_scene` it hands each picture to `fnl_pixels_present()` and the
 library places, filters and draws it on every renderer. And beside the
 window, `fnl_audio_open()` opens a sound stream on PipeWire, WASAPI or Core
-Audio, in stereo up to 7.1, filled from a callback, and mixes up to 256
-voices into it -- sounds and streamed music placed around a listener or
+Audio, mono or stereo up to 7.1, filled from a callback, and mixes up to
+4096 voices into it -- sounds and streamed music placed around a listener or
 panned, ranked by priority with the rest virtual, through buses with
 ducking, a filter and a reverb (`examples/pixels.c`, `examples/audio.c`,
 `examples/voices.c`).
@@ -86,7 +86,7 @@ MSVC), and:
 | `pkg-config` | finds wayland-client, xcb, freetype2 and, on FreeBSD, libdrm; every non-MSVC configure asks for it |
 | `wayland-client` + `wayland-scanner` | the Wayland connection's headers and the core protocol's `wayland.xml`, from the package's own data directory; the extension XMLs are vendored in `protocols/`, so no `wayland-protocols` package is needed |
 | `xcb` | the X11 connection's headers -- core protocol only |
-| Linux's own headers (`linux-libc-dev`) | the KMS backend's DRM and evdev ioctls; nothing linked |
+| Linux's own headers (`linux-libc-dev`) | the KMS backend's DRM and evdev ioctls, and the gamepad reader's evdev; nothing linked |
 | `libdrm` (FreeBSD) | the KMS backend's DRM headers; FreeBSD's libdrm names them under `libdrm/`, and the build makes the `drm/` spelling |
 | Vulkan loader + headers | `find_package(Vulkan)`: the headers, which reach a consumer through `fenestal::static` or `fenestal::fenestal`; nothing links the loader |
 | `glslangValidator` | compiles `shaders/*` to SPIR-V at build time |
@@ -270,10 +270,13 @@ target_link_libraries(my_program PRIVATE fenestal::static)
 
 `fenestal::static` is the archive and `fenestal::fenestal` the shared object.
 Each carries its own link line, the system's libraries and nothing else: every
-runtime that is not the system's -- the Vulkan loader, `wayland-client`, `xcb`
--- is opened at run time, so a machine missing one still runs the program on
-what it has. A program whose own scene calls Vulkan need not link the loader
-either: `FnlVulkanGpu::get_instance_proc_addr` is the one the library opened,
+runtime that is not the system's -- the Vulkan loader, `wayland-client`, `xcb`,
+`libpipewire-0.3` -- is opened at run time, so a machine missing one still runs
+the program on what it has; so are the system's own sound and gamepad
+libraries (WASAPI's `ole32` and `avrt`, XInput, AudioToolbox, CoreAudio and
+GameController), which add nothing to the link line. A program whose own
+scene calls Vulkan need not link the loader either:
+`FnlVulkanGpu::get_instance_proc_addr` is the one the library opened,
 and `demos/motion/scene_vulkan.c` asks it for every entry, with
 `VK_NO_PROTOTYPES` defined so that a call it did not ask for fails to compile.
 The Vulkan headers come with either. A Linux or FreeBSD build has Wayland, X11
@@ -312,8 +315,8 @@ types and links nothing of it.
 Cross-compiled for Windows, a program names the toolchain file and nothing
 else where this checkout has baked and fetched (`./build.sh bake`, and
 `dxc --fetch` from a Linux tree's `dxc`, which a Windows tree's build does
-once): the font, `dxc` and llvm-mingw's binutils are found as `build.sh`
-finds them --
+once): the font, `dxc` and the binutils PE tools llvm-mingw's tree needs are
+found as `build.sh` finds them --
 
     cmake -S . -B build-win \
           -DCMAKE_TOOLCHAIN_FILE=third_party/fenestal/cmake/mingw-w64-x86_64.cmake
@@ -377,11 +380,13 @@ What a caller has to know beyond the API reference:
   over a stroke or an earlier rectangle calls `fnl_overlay_flush()` first;
   glyphs are one draw issued last, so nothing sits over text.
 - **Some input is the library's**, in every program, and still reaches the
-  queue: a left click in the scene captures the pointer and `F9` gives it
-  back, `F11` is fullscreen, `F2` starts and stops the scene's clock
-  (`fnl_set_scene_motion()`), and `Escape` closes the window unless text
-  entry is on. `F5` shows the library's metrics panel until a program binds
-  it to another key or to none (`fnl_set_metrics_key()`), and `Tab` moves the
+  queue: a left click in the scene captures the pointer -- a finger never
+  does -- and `F9` gives it back, `F11` is fullscreen, `F2` starts and stops
+  the scene's clock (`fnl_set_scene_motion()`), and `Escape` closes the
+  window unless text entry is on, or asks with `FNL_EVENT_CLOSE` where the
+  program set `confirm_close`. `F5` shows the library's metrics panel until a
+  program binds it to another key or to none (`fnl_set_metrics_key()`);
+  `no_diagnostic_keys` unbinds `F5` and `F2` from the start. `Tab` moves the
   keyboard focus among the claims that ask for it (`fnl_claim_focus()`).
 
 ## Environment variables
@@ -405,6 +410,8 @@ The library reads these in every program's environment.
 | `FNL_KMS_OUTPUT`, `FNL_KMS_LAYOUT`, `FNL_GPU_DRIVER` | KMS: the output, the keyboard layout, a move between kernel drivers (*On a bare display*) |
 | `FNL_KMS_ASPECT`, `FNL_KMS_OVERSCAN`, `FNL_KMS_RATES` | KMS: what a mode of another shape than the panel's does (`squeeze`, `native`, `stretch`), what a TV timing an HDMI monitor overscans does (`pc`, `drop`, `keep`) and which refreshes are offered (`all`, `native`), for a program that does not call `fnl_set_aspect()`, `fnl_set_overscan()` and `fnl_set_rates()` (*On a bare display*) |
 | `FNL_NO_INPUT_METHOD=1` | Wayland: leave the compositor's input method unbound, so the library composes text itself |
+| `SDL_GAMECONTROLLER_IGNORE_DEVICES`, `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` | Linux and FreeBSD: gamepads left unread, or the only ones read, as `0xVVVV/0xPPPP` vendor and product pairs, comma between them, as SDL reads them |
+| `XDG_ACTIVATION_TOKEN` | Wayland: the launcher's token, which the first window spends to be raised and focused (xdg-activation) |
 | `FNL_VK_VALIDATION=1` | Khronos' validation layer in the library's Vulkan instance alone, and so in a caller's scene drawn on it; a loader without the layer makes the instance without it and says so |
 | `FNL_FAULT=<name>` | a Debug tree: force the named fallback path (DESIGN *Forcing the paths that never run*) |
 | `FNL_MCP=1` / `<path>` / `tcp:<port>` | open an MCP server in the program, on `fenestal-<pid>.sock` in the user's runtime directory (`$XDG_RUNTIME_DIR`, `$TMPDIR`, or a private `fenestal-<uid>` made below a shared one; `%TEMP%` on Windows), on that path, or on 127.0.0.1's port (`0` any free one; every local user's to connect to, where the socket is the user's alone), for an agent to drive the window (*Driving it from an agent*); `0`, `false`, `off` and `no` are off. A program's `FnlInitDesc::mcp_socket` decides where it is non-NULL; `FNL_MCP` is read where that is NULL, and not at all by a process given privileges by its file |
@@ -568,7 +575,7 @@ window. Drag it to move, double-click to maximize.
 | `I` | testbed | the picture on and off |
 | `O` | testbed | the shapes panel on and off |
 | `F2` | library | the scene's clock, which starts and stops the test pattern's motion |
-| `F5` | library | the metrics panel (`fnl_set_metrics_panel()`), shown from the start here: FPS counter, frame cost, input latency, and this process's CPU (share of one core), RAM, VRAM on the GPU drawing (named) and GPU use (its frames' share of the GPU's time) |
+| `F5` | library | the metrics panel (`fnl_set_metrics_panel()`), shown from the start here: FPS counter, frame cost, input latency, and this process's CPU (a share of the whole machine), RAM, VRAM on the GPU drawing (named), GPU use (its frames' share of the GPU's time) and the threads the program and the library run; its footer names the key that hides it |
 | Left click in the scene | library | captures the pointer; `F9` releases it |
 | `F11` | library | fullscreen |
 | `Esc` | library | quit |
@@ -606,9 +613,11 @@ Its options, beside the environment variables above:
 | `--transition=<ms>` | how long the first frames after a move to another GPU, renderer or kernel driver dissolve from the last frame before it; the library's own is 250, and 0 is a cut |
 | `--echo-events` | print every event (`FNL_ECHO_EVENTS=1` for any program) |
 | `--text-input` | text entry on at startup: with `--echo-events` each character a key types is a line of its own, and Escape no longer closes the window, so close it from the titlebar |
+| `--pads` | read gamepads and joysticks (`FnlInitDesc::pads`): each that joins, its buttons and its sticks are lines on stderr, and the south button shakes it |
+| `--no-touch-pointer` | a touchscreen's first contact is not also the pointer; the touch events alone reach the scene (`no_touch_pointer`) |
 | `--footprint-log` | this process's CPU, RAM and VRAM -- the metrics panel's figures -- on stderr twice a second, for a harness that cannot read the screen |
 | `--bench` | the benchmark mode: a panel of options worked with the mouse, a run in a window of its own, and a `fenestal-bench/1` record of it; `--bench-run` starts at once, `--bench-<key>=<value>` sets an option, `--bench-replay=<record>` takes a record's, `--bench-list` names them (DESIGN *Benchmarking*) |
-| `--licence` | the baked font's name, notice and licence |
+| `--licence` (`--license`) | the baked font's name, notice and licence |
 | `-h`, `--help` | usage |
 
 `./run_all.sh` starts the release testbed twice side by side with the same

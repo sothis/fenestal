@@ -5,7 +5,8 @@
  *
  * Join the two macOS slices into the tree of universal binaries.
  *
- *     macos_universal [--variant release] [--out DIR]
+ *     macos_universal [--variant release] [--out DIR] [--x86 DIR]
+ *                     [--arm DIR] [--lipo PROGRAM]
  *
  * `build/macos/macos-x86_64/<variant>` and
  * `build/macos/macos-arm64/<variant>` are one architecture each, because
@@ -16,9 +17,10 @@
  * object in each: lipo joins the archives where it can, and otherwise the
  * member is joined and the archive remade.
  *
- * `lipo` is `FNL_LIPO`, else `llvm-lipo-21`, `llvm-lipo` or `lipo`. A
- * Mac's `codesign`, where it exists, signs each joined file ad hoc, which
- * Apple's processors require of all code.
+ * --x86 and --arm name the slices' trees in place of those, --out the
+ * joined one. `lipo` is --lipo, else `FNL_LIPO`, else `llvm-lipo-21`,
+ * `llvm-lipo` or `lipo`. A Mac's `codesign`, where it exists, signs each
+ * joined file ad hoc, which Apple's processors require of all code.
  */
 #include "fetchlib.h"
 
