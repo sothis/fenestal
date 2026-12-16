@@ -42,8 +42,9 @@ typedef struct {
 	ID3D12Resource *local;
 	size_t cap;
 	PixRegion held; /* what `upload` holds, and `local` */
-	/* FnlFrame::index + 1 of the last recording that read `local`: a second
-	 * read in one list finds it out of COMMON, promoted by the first. */
+	/* RendererState::lists of the last recording that read `local`: a
+	 * second read in one list finds it out of COMMON, promoted by the
+	 * first. 0 is none, the count starting at 1. */
 	uint64_t read_in;
 } D3dPixSlot;
 
@@ -294,7 +295,7 @@ void d3d_pixels_record(App *a, const FnlFrame *fr)
 		const D3D12_RESOURCE_STATES shader =
 			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 		if (n > 0) {
-			if (s->read_in == fr->index + 1)
+			if (s->read_in == D3D(a)->lists)
 				transition(list, s->local, shader,
 						   D3D12_RESOURCE_STATE_COPY_DEST);
 			for (int i = 0; i < n; i++)
@@ -304,7 +305,7 @@ void d3d_pixels_record(App *a, const FnlFrame *fr)
 			transition(list, s->local, D3D12_RESOURCE_STATE_COPY_DEST,
 					   shader);
 		}
-		s->read_in = fr->index + 1;
+		s->read_in = D3D(a)->lists;
 		read = s->local;
 	}
 	const PixPush push = pixels_push(a, fr, f, p->target_linear[fr->target]);

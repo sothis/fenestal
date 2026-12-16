@@ -481,8 +481,24 @@ bool fnl_pixels_at(const FnlApp *app, double x_pt, double y_pt, double *px,
 	fnl_content_rect_pt(app, &cx, &cy, &cw, &ch);
 	if (cw < 1 || ch < 1)
 		return false;
-	/* The scene covers the presentable area, whatever its own size. */
-	const double sx = (x_pt - cx) / cw * sw, sy = (y_pt - cy) / ch * sh;
+	/* The scene's rectangle in the presentable area, as fractions of it: the
+	 * whole area where the scene is drawn at the area's size, and where it is
+	 * drawn offscreen at a size of another shape -- a size picked from the
+	 * titlebar, fnl_set_scene_size_px() -- fitted, centred and its shape
+	 * kept, as each renderer letterboxes it (scene_dst_rect()). */
+	double fx = 0.0, fy = 0.0, fw = 1.0, fh = 1.0;
+	int aw, ah;
+	fnl_content_size_px(app, &aw, &ah);
+	if (aw > 0 && ah > 0 && sw > 0 && sh > 0) {
+		int dx, dy, dw, dh;
+		scene_dst_rect(sw, sh, aw, ah, &dx, &dy, &dw, &dh);
+		fx = (double)dx / aw;
+		fy = (double)dy / ah;
+		fw = (double)dw / aw;
+		fh = (double)dh / ah;
+	}
+	const double sx = ((x_pt - cx) / cw - fx) / fw * sw;
+	const double sy = ((y_pt - cy) / ch - fy) / fh * sh;
 	const double x = (sx - pic.x) / pic.w * src_w;
 	const double y = (sy - pic.y) / pic.h * src_h;
 	if (px)
@@ -939,9 +955,11 @@ bool app_has_scene(const App *a)
 void app_scene_record(App *a, const FnlFrame *f)
 {
 	if (a->cb.on_record) {
-		const App *was = pix_recording;
-		pix_recording  = PIX(a) ? a : NULL;
+		const App *was    = pix_recording;
+		pix_recording     = PIX(a) ? a : NULL;
+		const App *cb_was = app_device_cb_enter(a);
 		a->cb.on_record(a->cb.ud, a, f);
+		app_device_cb_leave(cb_was);
 		pix_recording = was;
 	}
 	if (PIX(a))

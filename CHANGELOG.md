@@ -18,12 +18,9 @@ so a program that calls one is refused by a 1.1 loader.
   it to the min/max box, so a history from the wrong place ghosts less. A
   history whose lookup falls off the image is not mixed. Nothing changes
   for a caller: the jitter goes in the projection as before.
-- **Frame and audio fixes.** A skipped KMS copy no longer lets a window
-  rest before its final picture. A replacement Vulkan swapchain starts
-  with full damage. Pixel scenes reject overflowing pitches, keep narrow
-  pictures visible and reuse filtered rows across full copies. PipeWire
-  latency includes queued frames, and closing a null stream wakes its
-  thread. The metrics panel shows its actual shortcut. A refused custom
+- **Fixes.** A skipped KMS copy no longer lets a window rest before its
+  final picture. The metrics panel shows the key bound to it, not a fixed
+  Ctrl+M. A refused custom
   cursor on Windows falls back to the system shape. A program built by
   clang with AddressSanitizer and linking `fenestal::static` no longer
   crashes before `main` (seen on FreeBSD): the archive's object keeps
@@ -117,12 +114,15 @@ so a program that calls one is refused by a 1.1 loader.
   opens an output stream on PipeWire (Linux, FreeBSD), WASAPI (Windows)
   or Core Audio (macOS) -- each opened at run time, so nothing joins the
   link line -- filled from a callback on the stream's real-time thread,
-  16-bit or float, mono or stereo, at the rate asked for, and on Windows
-  at a period below the engine's 10 ms where the driver offers one. Where
+  16-bit or float, at the rate asked for, mono, stereo, quad, 5.1 or 7.1
+  (`FnlAudioDesc::channels` 1, 2, 4, 6 or 8, interleaved in
+  WAVEFORMATEXTENSIBLE's order; each service maps them onto the device's
+  speakers and folds them down on a stereo one), and on Windows at a
+  period below the engine's 10 ms where the driver offers one. Where
   there is no sound service, a null stream keeps the same time and plays
   nothing, unless `no_fallback` asks for the failure; and where the service
   is left with no output at all, the stream's time goes on until it has
-  one.
+  one. `fnl_audio_info()` says what it opened with.
   `fnl_audio_set_paused()`, `fnl_audio_latency_ns()` and
   `fnl_audio_frames()` are the clock a game keeps its sound in step by;
   `fnl_audio_close()` ends it. It needs no window.
@@ -134,9 +134,10 @@ so a program that calls one is refused by a 1.1 loader.
   channels, at a rate of its own, resampled as it plays), or a queue the
   program keeps fed for music and speech (`stream`,
   `fnl_audio_sound_write()`, `fnl_audio_sound_queued()`,
-  `fnl_audio_sound_end()`); it is freed once released and no voice plays
-  it. `fnl_audio_play()` starts one on a voice, or with
-  `FNL_AUDIO_VOICE_ANY` on a free one, else on the voice of lowest
+  `fnl_audio_sound_end()`); it is freed once released
+  (`fnl_audio_sound_release()`) and no voice plays it.
+  `fnl_audio_play()` starts one on a voice, or with `FNL_AUDIO_VOICE_ANY`
+  on a free one, else on the voice of lowest
   `priority` no higher than its own; `fnl_audio_voice_set()` changes it
   without a restart, gliding over a period; `fnl_audio_voice_stop()` fades
   it out; `fnl_audio_voice_playing()` and `fnl_audio_voice_heard()` say
@@ -153,9 +154,12 @@ so a program that calls one is refused by a 1.1 loader.
   (`hrtf`) -- by its distance through OpenAL's clamped models, dulled by a
   low-pass (`lowpass`) and by the air (`air_absorption`), sent to the
   stream's reverb (`reverb`, `fnl_audio_set_reverb()`) and to the LFE, and
-  with the Doppler shift where the listener asks for it. No call on the
-  program's side waits for the audio thread, nor that thread for one
-  (`examples/voices.c`; DESIGN *Audio voices*).
+  with the Doppler shift where the listener asks for it. Each set of
+  parameters starts from its defaults (`fnl_audio_voice_defaults()`,
+  `fnl_audio_listener_defaults()`, `fnl_audio_bus_defaults()`,
+  `fnl_audio_reverb_defaults()`), filled as far as the `size` the caller
+  set. No call on the program's side waits for the audio thread, nor that
+  thread for one (`examples/voices.c`; DESIGN *Audio voices*).
 - **Audio: voices started together, placed as heard, and a close that
   does not click.** `fnl_audio_play_at()` starts a sound on a stream frame of
   `fnl_audio_frames()`'s clock, to the frame, whatever period the call lands in,
@@ -270,9 +274,6 @@ so a program that calls one is refused by a 1.1 loader.
   baked and fetched: the font, `dxc` and llvm-mingw's binutils `ld` and
   `objcopy` are found as `build.sh` finds them, and the toolchain looks
   for a UCRT compiler in `/opt` and `~/.local/opt` as well as on `PATH`.
-- **Audio: quad, 5.1 and 7.1 streams.** `FnlAudioDesc::channels` takes 4, 6
-  and 8, interleaved in WAVEFORMATEXTENSIBLE's order; each service maps
-  them onto the device's speakers, and folds them down on a stereo one.
 - **A change at rest costs one frame, not three.** The two frames drawn
   after each change counted down a retired swapchain, and were drawn
   whether one was retired or not; they now stop once the renderer holds
@@ -299,7 +300,6 @@ so a program that calls one is refused by a 1.1 loader.
   headless swapchain is more than two images, the window takes the two the
   renderer makes itself, and says so in the log. A hardware device keeps
   the headless swapchain.
-
 - **`fnl_set_cursor_hidden()`: the pointer hidden over the caller's own
   area.** The shape `fnl_set_cursor()` chose and `fnl_set_cursor_image()`'s
   image stay set; `hidden` false shows them again. It is the caller's choice,
@@ -309,7 +309,8 @@ so a program that calls one is refused by a 1.1 loader.
   its resize edges and a capture keep their cursor. On Win32 the request
   hides the pointer over the caller's area of the window, where a capture
   keeps its `ShowCursor` count; on Cocoa it is the invisible cursor, where a
-  capture keeps its `NSCursor` counter.
+  capture keeps its `NSCursor` counter. On Wayland it wants
+  `wp_cursor_shape_v1`, without which the pointer stays shown.
 - **`fnl_app_thread_started()` and `fnl_app_thread_ended()`: the program's
   own threads, for the metrics panel's "threads" figure.** The figure now
   counts the library's threads where they begin and end plus the program's,
@@ -325,11 +326,12 @@ so a program that calls one is refused by a 1.1 loader.
   found (`FNL_WATCH_READ`, `_WRITE`, `_ERROR`, `_HANGUP`). The readiness is
   level-triggered. On Windows the watch is a waitable `HANDLE` (an event, a
   process, a semaphore; a socket through `WSAEventSelect()`), up to 63 at
-  once. `examples/watch.c` shows it.
+  once; on macOS a peer's close reads as `_READ`, with no `_ERROR` or
+  `_HANGUP`. `examples/watch.c` shows it.
 - **`fnl_post_main()`: a call handed to the main thread.** `fnl_post()`'s
   twin, run at the end of the pump's next turn and waking the pump, so a
   worker's or the render thread's reply reaches what the main thread owns --
-  a watch, a window to create -- without a lock of the program's own.
+  a watch, a descriptor -- without a lock of the program's own.
 - **`fnl_set_vsync()`, `fnl_set_max_fps()` and `fnl_set_scene_motion()`
   ask for a frame only for a change.** Each asked for one at every call, so
   a program that set the same value every frame kept a window with nothing
@@ -354,7 +356,8 @@ so a program that calls one is refused by a 1.1 loader.
 - **A window asks for the keyboard when it opens.** X11 sends
   `_NET_ACTIVE_WINDOW` (and sets the input focus where no manager runs),
   Win32 calls `SetForegroundWindow()`, and Wayland asks through
-  `xdg_activation_v1` (vendored as `protocols/xdg-activation-v1.xml`); Cocoa
+  `xdg_activation_v1` (vendored as `protocols/xdg-activation-v1.xml`),
+  with the launcher's `XDG_ACTIVATION_TOKEN` where it handed one down; Cocoa
   already made the window key. The window manager or compositor may refuse a
   launch that carries no user action: the window is still shown, and a click
   focuses it.

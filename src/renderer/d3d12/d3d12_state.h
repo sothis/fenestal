@@ -168,6 +168,10 @@ struct RendererState {
 	HANDLE fence_event;
 	uint64_t fenced;
 	uint64_t slot_value[MAX_FRAMES_IN_FLIGHT];
+	/* The frame lists reset, all time: which list a recording is in, for a
+	 * buffer's state, which a list's end decays to COMMON. FnlFrame::index
+	 * is not one -- it stands still across a present that failed. */
+	uint64_t lists;
 
 	ID3D12CommandAllocator *alloc[MAX_FRAMES_IN_FLIGHT];
 	/* Two timestamps per slot, at the first and the last command of its

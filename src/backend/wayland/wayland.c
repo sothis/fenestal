@@ -4060,8 +4060,10 @@ static FNL_MUST_USE FnlResult connect_display(App *a)
 }
 
 /* The token's answer: the compositor names the token to activate with, or
- * never answers. The surface is the window's own, and the token is asked for
- * after the first configure, so the window is mapped by the time it comes. */
+ * never answers. The surface is the window's own. The token is asked for
+ * after the first configure, before the first frame's buffer maps the
+ * surface: a compositor may hold the request until the map, or pass it over
+ * (TODO.md). */
 static void activation_done(void *data, struct xdg_activation_token_v1 *token,
 							const char *token_str)
 {
@@ -4089,6 +4091,18 @@ static void activation_request(App *a)
 	struct BackendHostState *hs = p->host;
 	if (!hs->activation || p->activation_token)
 		return;
+	/* A launcher that activates what it starts -- a desktop's menu, a
+	 * terminal -- hands its token down in the environment, and that one
+	 * carries the click that launched the program, which a token of the
+	 * window's own does not. Left set, not unset: another thread may read
+	 * the environment, and a token spent is refused, not harmful. The
+	 * window's own is asked for as well, for a launcher that left a stale
+	 * one. */
+	const char *launch = getenv("XDG_ACTIVATION_TOKEN");
+	if (launch && launch[0] && !hs->launch_token_spent) {
+		hs->launch_token_spent = true;
+		xdg_activation_v1_activate(hs->activation, launch, p->surface);
+	}
 	struct xdg_activation_token_v1 *token =
 		xdg_activation_v1_get_activation_token(hs->activation);
 	if (!token)
@@ -4172,7 +4186,8 @@ static FNL_MUST_USE FnlResult create_window(App *a)
 	if (!a->configured)
 		return fnl_fail(FNL_ERR_NO_DISPLAY,
 						"the compositor never configured the window");
-	/* Mapped now: ask the compositor for the keyboard, best-effort. */
+	/* Configured, not yet mapped -- the first frame's buffer maps it: ask
+	 * the compositor for the keyboard, best-effort. */
 	activation_request(a);
 	return FNL_OK;
 }

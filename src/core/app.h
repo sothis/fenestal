@@ -738,6 +738,10 @@ FNL_MUST_USE FnlResult app_rank_draw(App *a, int w, int h); /* rank.c */
  * panel, from draw_overlay(). */
 bool app_prepare_poll(App *a);                                 /* prepare.c */
 void app_prepare_wait(App *a);                                 /* prepare.c */
+/* Around on_gpu_created and on_record, which alone may start a job: the
+ * window marked on this thread, and the one it replaced given back. */
+const App *app_device_cb_enter(const App *a);                  /* prepare.c */
+void app_device_cb_leave(const App *was);                      /* prepare.c */
 FNL_MUST_USE FnlResult app_prepare_draw(App *a, int w, int h); /* prepare.c */
 
 /* renderer.h's, which comes later, named for the prototypes below. */

@@ -950,6 +950,8 @@ bool d3d_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	HRESULT hr = ID3D12CommandAllocator_Reset(g->alloc[slot]);
 	if (SUCCEEDED(hr))
 		hr = ID3D12GraphicsCommandList_Reset(g->list, g->alloc[slot], NULL);
+	if (SUCCEEDED(hr))
+		g->lists++;
 	if (FAILED(hr)) {
 		if (!d3d_hr_lost(a, hr)) {
 			fnl_log(FNL_LOG_ERROR,

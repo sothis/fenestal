@@ -87,6 +87,11 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 					s->trail_n = 0;
 			}
 			break;
+		case FNL_EVENT_LOST:
+			/* The queue overflowed, and the finger's lift may be among what
+			 * it dropped: the next contact starts a trail of its own. */
+			s->finger = -1;
+			break;
 		default: break;
 		}
 	}

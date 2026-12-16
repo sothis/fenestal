@@ -162,6 +162,7 @@ typedef struct {
 static void set_listener(State *s)
 {
 	FnlAudioListener l;
+	l.size = sizeof l;
 	fnl_audio_listener_defaults(&l);
 	l.doppler = s->doppler ? 1.0f : 0.0f;
 	l.hrtf    = s->hrtf;
@@ -175,6 +176,7 @@ static void hum_params(const State *s, FnlAudioVoiceParams *p, double time)
 {
 	const double w = TAU / ORBIT_SECONDS;
 	const double a = w * time;
+	p->size = sizeof *p;
 	fnl_audio_voice_defaults(p);
 	p->positional     = true;
 	p->loop           = true;
@@ -207,6 +209,7 @@ static void hum_params(const State *s, FnlAudioVoiceParams *p, double time)
 static void blip_params(const Blip *b, FnlAudioVoiceParams *p, double time)
 {
 	const float d = (float)(BLIP_SPEED * (time - b->born));
+	p->size = sizeof *p;
 	fnl_audio_voice_defaults(p);
 	p->positional = true;
 	p->position   = (FnlVec3){ b->heading.x * (1.0f + d), 0.0f,
@@ -387,12 +390,14 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 static void set_mix(State *s)
 {
 	FnlAudioBusParams b;
+	b.size = sizeof b;
 	fnl_audio_bus_defaults(&b);
 	fnl_audio_set_bus(s->audio, BUS_EFFECTS, &b);
 	b.gain    = 0.8f;
 	b.duck_by = BUS_EFFECTS;
 	fnl_audio_set_bus(s->audio, BUS_MUSIC, &b);
 	FnlAudioReverb r;
+	r.size = sizeof r;
 	fnl_audio_reverb_defaults(&r);
 	r.room = 0.7f;
 	fnl_audio_set_reverb(s->audio, &r); /* ROOM_SMALL */
@@ -469,6 +474,7 @@ int main(int argc, char **argv)
 	 * now, and the sound is freed once nothing plays it. */
 	fnl_audio_sound_release(s.hum);
 	feed_music(&s);
+	p.size = sizeof p;
 	fnl_audio_voice_defaults(&p);
 	p.bus      = BUS_MUSIC;
 	p.priority = 20;

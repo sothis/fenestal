@@ -27,6 +27,8 @@
 #define PAD_TRIGGER_DOWN 0.5f
 #define PAD_TRIGGER_UP   0.4f
 
+#define PAD_RUMBLE_MAX_MS 65535u /* fnl_pad_rumble()'s longest */
+
 /* To `to`, the target for every event but a removal (pad_detach()). */
 static void post_to(App *to, FnlEventType type, int slot, int control,
 					float value, uint32_t flags, double age)
@@ -232,15 +234,22 @@ void pad_window_gone(Host *h, App *a)
 {
 	a->pad_gone = true;
 	Pads *p     = h ? h->pads : NULL;
-	if (p) {
-		/* Its queue goes with its teardown: nothing is posted to it again. */
-		fnl_mutex_lock(&p->lock);
-		for (int i = 0; i < FNL_PAD_MAX; i++)
-			if (p->slot[i].told == a)
-				p->slot[i].told = NULL;
-		fnl_mutex_unlock(&p->lock);
-	}
-	pad_retarget(h);
+	if (!p)
+		return;
+	/* Its queue goes with its teardown: nothing is posted to it again. The
+	 * target moves off it in the same locked section as the slots forget
+	 * it -- between two, a pad attached on the reader's thread would be told
+	 * this window, and its removal posted to a queue torn down. */
+	App *t = target_for(h, p);
+	fnl_mutex_lock(&p->lock);
+	p->target = t;
+	for (int i = 0; i < FNL_PAD_MAX; i++)
+		if (p->slot[i].told == a)
+			p->slot[i].told = NULL;
+	for (int i = 0; i < FNL_PAD_MAX; i++)
+		if (p->slot[i].connected)
+			tell(p, &p->slot[i], i);
+	fnl_mutex_unlock(&p->lock);
 }
 
 void pad_open(Host *h, bool background)
@@ -354,5 +363,8 @@ bool fnl_pad_rumble(FnlApp *app, int pad, float low, float high, uint32_t ms)
 	fnl_mutex_unlock(&p->lock);
 	if (!there)
 		return false;
-	return pad_sys_rumble(p, pad, clamp1(low, 0.0f), clamp1(high, 0.0f), ms);
+	/* evdev's effect holds its length in 16 bits: the cap is every
+	 * system's, so a long rumble ends at the same time on each. */
+	const uint32_t len = ms > PAD_RUMBLE_MAX_MS ? PAD_RUMBLE_MAX_MS : ms;
+	return pad_sys_rumble(p, pad, clamp1(low, 0.0f), clamp1(high, 0.0f), len);
 }

@@ -1,5 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
+ * SPDX-FileComment: The reverb's tuning figures are Freeverb's, Jezar at
+ * Dreampoint's, in the public domain; see THIRD_PARTY_NOTICES.md.
  *
  * Copyright (c) 2026 Janos Sonntag
  *
@@ -163,6 +165,8 @@ _Static_assert(SOUND_FRAMES_MAX <= PUB_FRAMES,
 #define REVERB_ROOM_OFFSET 0.7f
 #define REVERB_DAMP_SCALE 0.4f
 #define REVERB_RETURN 3.0f
+/* What a room takes as a send: past it, a sample is not one (reverb_run()). */
+#define REVERB_IN_MOST 1.0e6f
 /* Below this a comb's state is 0: a tail decaying into denormals costs a
  * hundred times the cycles on x86. */
 #define DENORMAL 1e-25f
@@ -548,13 +552,16 @@ static size_t sample_size(FnlAudioSample sample)
 	return sample == FNL_AUDIO_F32 ? sizeof(float) : sizeof(int16_t);
 }
 
-/* Sample `k` of a sound's samples as a float: `f` where they are floats,
- * else `h`, the same memory as 16-bit ones. A branch the mixer's loops
- * take the same way every sample, which costs less than a loop for each
- * format, and less than a sound kept as floats costs in memory. */
-static inline float sample_at(const float *f, const int16_t *h, size_t k)
+/* Sample `k` of a sound's samples as a float: `f` where they are floats
+ * (`fl`), else `h`, the same memory as 16-bit ones. The format is a flag and
+ * not a null `f`: a pointer tested for null reads to the analyzer as one
+ * that may be, and `h` with it. A branch the mixer's loops take the same
+ * way every sample, which costs less than a loop for each format, and less
+ * than a sound kept as floats costs in memory. */
+static inline float sample_at(bool fl, const float *f, const int16_t *h,
+							  size_t k)
 {
-	return f ? f[k] : (float)h[k] * (1.0f / 32768.0f);
+	return fl ? f[k] : (float)h[k] * (1.0f / 32768.0f);
 }
 
 FnlResult fnl_audio_sound_create(const FnlAudioSoundDesc *desc,
@@ -671,10 +678,8 @@ void fnl_audio_sound_end(FnlAudioSound *sound)
 
 /* ---- parameters -------------------------------------------------------- */
 
-void fnl_audio_voice_defaults(FnlAudioVoiceParams *out)
+static void voice_defaults(FnlAudioVoiceParams *out)
 {
-	if (!out)
-		return;
 	memset(out, 0, sizeof *out);
 	out->size = sizeof *out;
 	out->gain = 1.0f;
@@ -687,10 +692,8 @@ void fnl_audio_voice_defaults(FnlAudioVoiceParams *out)
 	out->direct_gain = 1.0f;
 }
 
-void fnl_audio_listener_defaults(FnlAudioListener *out)
+static void listener_defaults(FnlAudioListener *out)
 {
-	if (!out)
-		return;
 	memset(out, 0, sizeof *out);
 	out->size = sizeof *out;
 	out->forward.z = -1.0f;
@@ -698,10 +701,8 @@ void fnl_audio_listener_defaults(FnlAudioListener *out)
 	out->gain = 1.0f;
 }
 
-void fnl_audio_bus_defaults(FnlAudioBusParams *out)
+static void bus_defaults(FnlAudioBusParams *out)
 {
-	if (!out)
-		return;
 	memset(out, 0, sizeof *out);
 	out->size = sizeof *out;
 	out->gain = 1.0f;
@@ -712,16 +713,67 @@ void fnl_audio_bus_defaults(FnlAudioBusParams *out)
 	out->duck_release = 0.3f;
 }
 
-void fnl_audio_reverb_defaults(FnlAudioReverb *out)
+static void reverb_defaults(FnlAudioReverb *out)
 {
-	if (!out)
-		return;
 	memset(out, 0, sizeof *out);
 	out->size = sizeof *out;
 	out->gain = 1.0f;
 	out->room = 0.5f;
 	out->damping = 0.5f;
 	out->width = 1.0f;
+}
+
+/* `full`, `n` bytes of the library's struct, into `out` as far as the `size`
+ * the caller set, with `size` then what was written: as fnl_pad_state()
+ * fills. Never this library's own sizeof alone, which grows in a later 1.y
+ * and would write past an older caller's struct. Nothing where `size` cannot
+ * even hold itself. Each struct opens with its size_t `size`. */
+static void defaults_out(void *out, void *full, size_t n)
+{
+	size_t want;
+	memcpy(&want, out, sizeof want);
+	if (want < sizeof want)
+		return;
+	if (want < n)
+		n = want;
+	memcpy(full, &n, sizeof n);
+	memcpy(out, full, n);
+}
+
+void fnl_audio_voice_defaults(FnlAudioVoiceParams *out)
+{
+	if (!out)
+		return;
+	FnlAudioVoiceParams d;
+	voice_defaults(&d);
+	defaults_out(out, &d, sizeof d);
+}
+
+void fnl_audio_listener_defaults(FnlAudioListener *out)
+{
+	if (!out)
+		return;
+	FnlAudioListener d;
+	listener_defaults(&d);
+	defaults_out(out, &d, sizeof d);
+}
+
+void fnl_audio_bus_defaults(FnlAudioBusParams *out)
+{
+	if (!out)
+		return;
+	FnlAudioBusParams d;
+	bus_defaults(&d);
+	defaults_out(out, &d, sizeof d);
+}
+
+void fnl_audio_reverb_defaults(FnlAudioReverb *out)
+{
+	if (!out)
+		return;
+	FnlAudioReverb d;
+	reverb_defaults(&d);
+	defaults_out(out, &d, sizeof d);
 }
 
 static bool finite3(FnlVec3 v)
@@ -744,7 +796,7 @@ static bool at_least_0(float v)
  * the caller's to judge, which knows how many there are. */
 static bool params_read(const FnlAudioVoiceParams *in, FnlAudioVoiceParams *out)
 {
-	fnl_audio_voice_defaults(out);
+	voice_defaults(out);
 	if (!in)
 		return true;
 	/* The struct came with 1.2, so 1.2's every field is the least. */
@@ -774,7 +826,7 @@ static bool params_read(const FnlAudioVoiceParams *in, FnlAudioVoiceParams *out)
 
 static bool listener_read(const FnlAudioListener *in, FnlAudioListener *out)
 {
-	fnl_audio_listener_defaults(out);
+	listener_defaults(out);
 	if (!in || in->size != sizeof *in)
 		return false;
 	memcpy(out, in, in->size);
@@ -789,7 +841,7 @@ static bool listener_read(const FnlAudioListener *in, FnlAudioListener *out)
 static bool bus_read(const FnlAudioBusParams *in, uint32_t bus, uint32_t nbus,
 					 uint32_t nrooms, FnlAudioBusParams *out)
 {
-	fnl_audio_bus_defaults(out);
+	bus_defaults(out);
 	if (!in || in->size != sizeof *in)
 		return false;
 	memcpy(out, in, in->size);
@@ -808,7 +860,7 @@ static bool bus_read(const FnlAudioBusParams *in, uint32_t bus, uint32_t nbus,
 
 static bool reverb_read(const FnlAudioReverb *in, FnlAudioReverb *out)
 {
-	fnl_audio_reverb_defaults(out);
+	reverb_defaults(out);
 	if (!in || in->size != sizeof *in)
 		return false;
 	memcpy(out, in, in->size);
@@ -1062,11 +1114,11 @@ bool mixer_create(FnlAudio *s, uint32_t voices, uint32_t mixed,
 		return false;
 	}
 	for (uint32_t i = 0; i < voices; i++) {
-		fnl_audio_voice_defaults(&m->slot[i].params);
+		voice_defaults(&m->slot[i].params);
 		m->voice[i].history = history + (size_t)i * HISTORY;
 	}
 	for (uint32_t b = 0; b < buses; b++) {
-		fnl_audio_bus_defaults(&m->bus_params[b]);
+		bus_defaults(&m->bus_params[b]);
 		m->bus[b].p = m->bus_params[b];
 		m->bus[b].gain = 1.0f;
 		m->bus[b].duck = 1.0f;
@@ -1100,10 +1152,10 @@ bool mixer_create(FnlAudio *s, uint32_t voices, uint32_t mixed,
 			m->rev_hold = hold > m->rev_hold ? hold : m->rev_hold;
 		}
 		room->idle = true;
-		fnl_audio_reverb_defaults(&m->reverb[r]);
+		reverb_defaults(&m->reverb[r]);
 		reverb_from(room, &m->reverb[r]);
 	}
-	fnl_audio_listener_defaults(&m->listener);
+	listener_defaults(&m->listener);
 	ear_from(&m->ear, &m->listener, m->rate);
 	layout_from(m);
 	return true;
@@ -1274,15 +1326,17 @@ static void mixer_take(AudioMixer *m)
 	if (fnl_atomic_load_u32(&m->rev_posted) != m->rev_seen &&
 		flag_try(&m->rev_busy)) {
 		m->rev_seen = fnl_atomic_load_u32(&m->rev_posted);
+		/* One count for both loops: the second reads what the first wrote. */
+		const uint32_t nrooms = m->nrooms;
 		bool was[FNL_AUDIO_ROOMS_MAX];
-		for (uint32_t r = 0; r < m->nrooms; r++) {
+		for (uint32_t r = 0; r < nrooms; r++) {
 			was[r] = m->room[r].on;
 			reverb_from(&m->room[r], &m->reverb[r]);
 		}
 		flag_give(&m->rev_busy);
 		/* Turned on again: from silence, not from the tail it was cut at.
 		 * A memset of the order of 100 KiB, once. */
-		for (uint32_t r = 0; r < m->nrooms; r++)
+		for (uint32_t r = 0; r < nrooms; r++)
 			if (m->room[r].on && !was[r] && !m->room[r].idle)
 				reverb_clear(m, &m->room[r]);
 	}
@@ -1707,7 +1761,8 @@ static uint32_t render_buffer(AudioMixer *m, Voice *v, uint32_t from,
 							  uint32_t n, bool mean, bool *ended)
 {
 	const FnlAudioSound *snd = v->sound;
-	const float *f = snd->sample == FNL_AUDIO_F32 ? snd->data : NULL;
+	const bool fl = snd->sample == FNL_AUDIO_F32;
+	const float *f = snd->data;
 	const int16_t *h = snd->data;
 	const bool loop = v->p.loop;
 	const uint64_t len = loop ? v->loop_to : (uint64_t)snd->frames << 32;
@@ -1728,13 +1783,15 @@ static uint32_t render_buffer(AudioMixer *m, Voice *v, uint32_t from,
 			k1 = loop ? back : k;
 		const float t = (float)(uint32_t)at * (1.0f / 4294967296.0f);
 		if (snd->channels == 1) {
-			const float a = sample_at(f, h, k), b = sample_at(f, h, k1);
+			const float a = sample_at(fl, f, h, k);
+			const float b = sample_at(fl, f, h, k1);
 			m->src[0][i] = a + (b - a) * t;
 		} else {
 			const size_t ka = 2 * (size_t)k, kb = 2 * (size_t)k1;
-			const float la = sample_at(f, h, ka), lb = sample_at(f, h, kb);
-			const float ra = sample_at(f, h, ka + 1);
-			const float rb = sample_at(f, h, kb + 1);
+			const float la = sample_at(fl, f, h, ka);
+			const float lb = sample_at(fl, f, h, kb);
+			const float ra = sample_at(fl, f, h, ka + 1);
+			const float rb = sample_at(fl, f, h, kb + 1);
 			const float l = la + (lb - la) * t;
 			const float r = ra + (rb - ra) * t;
 			if (mean) {
@@ -1770,7 +1827,8 @@ static uint32_t render_stream(AudioMixer *m, Voice *v, uint32_t from,
 	/* The ring index follows `r` by addition, a division only where it
 	 * wraps or the step leaps a queue shorter than itself. */
 	uint32_t k = (uint32_t)(r % cap);
-	const float *f = snd->sample == FNL_AUDIO_F32 ? snd->data : NULL;
+	const bool fl = snd->sample == FNL_AUDIO_F32;
+	const float *f = snd->data;
 	const int16_t *h = snd->data;
 	uint32_t i = from;
 	for (; i < n; i++) {
@@ -1786,13 +1844,15 @@ static uint32_t render_stream(AudioMixer *m, Voice *v, uint32_t from,
 			avail > 1 ? (k + 1 == cap ? 0 : k + 1) : k;
 		const float t = (float)frac * (1.0f / 4294967296.0f);
 		if (snd->channels == 1) {
-			const float a = sample_at(f, h, k), b = sample_at(f, h, k1);
+			const float a = sample_at(fl, f, h, k);
+			const float b = sample_at(fl, f, h, k1);
 			m->src[0][i] = a + (b - a) * t;
 		} else {
 			const size_t ka = 2 * (size_t)k, kb = 2 * (size_t)k1;
-			const float la = sample_at(f, h, ka), lb = sample_at(f, h, kb);
-			const float ra = sample_at(f, h, ka + 1);
-			const float rb = sample_at(f, h, kb + 1);
+			const float la = sample_at(fl, f, h, ka);
+			const float lb = sample_at(fl, f, h, kb);
+			const float ra = sample_at(fl, f, h, ka + 1);
+			const float rb = sample_at(fl, f, h, kb + 1);
 			const float l = la + (lb - la) * t;
 			const float rr = ra + (rb - ra) * t;
 			if (mean) {
@@ -1953,8 +2013,10 @@ static void voice_filter(AudioMixer *m, const float a[3], float st1[2],
 			ic2 = 2.0f * v2 - ic2;
 			x[i] = v2;
 		}
-		st1[c] = ic1;
-		st2[c] = ic2;
+		/* A state decaying in silence settles among the denormals, as a
+		 * comb's does, and costs as much: flushed once a block. */
+		st1[c] = fabsf(ic1) < DENORMAL ? 0.0f : ic1;
+		st2[c] = fabsf(ic2) < DENORMAL ? 0.0f : ic2;
 	}
 }
 
@@ -2016,6 +2078,13 @@ static void voice_place(AudioMixer *m, Voice *v, float *buf, uint32_t n,
 		}
 		v->hpos++;
 	}
+	/* As voice_filter()'s states: the shelf decays into the denormals. */
+	for (uint32_t e = 0; e < 2; e++) {
+		if (fabsf(v->sx1[e]) < DENORMAL)
+			v->sx1[e] = 0.0f;
+		if (fabsf(v->sy1[e]) < DENORMAL)
+			v->sy1[e] = 0.0f;
+	}
 }
 
 /* A room's reverb over the block's sends to it, into m->rev_out: the
@@ -2024,7 +2093,12 @@ static float reverb_run(AudioMixer *m, Room *room, uint32_t n)
 {
 	float peak = 0.0f;
 	for (uint32_t i = 0; i < n; i++) {
-		const float in = room->in[i] * REVERB_INPUT;
+		/* A send that is not a sample -- NaN, or past any level a sound
+		 * reaches -- is silence here: kept, it would stay in the all-passes'
+		 * memory for the room's life. */
+		const float x = room->in[i];
+		const bool sample = x > -REVERB_IN_MOST && x < REVERB_IN_MOST;
+		const float in = (sample ? x : 0.0f) * REVERB_INPUT;
 		float out[2] = { 0.0f, 0.0f };
 		for (uint32_t side = 0; side < 2; side++) {
 			for (uint32_t k = 0; k < REVERB_COMBS; k++) {
@@ -2069,6 +2143,15 @@ static void reverb_return(AudioMixer *m, float *buf, uint32_t n)
 							 : -1;
 		if (side < 0)
 			continue;
+		/* One channel asked for is the same on both speakers, as each
+		 * voice is (voice_aim()): the two sides' mean, whatever the
+		 * room's width. */
+		if (m->mono) {
+			const float *l = m->rev_out[0], *r = m->rev_out[1];
+			for (uint32_t i = 0; i < n; i++)
+				buf[(size_t)i * ch + c] += 0.5f * (l[i] + r[i]) * g;
+			continue;
+		}
 		const float *r = m->rev_out[side];
 		for (uint32_t i = 0; i < n; i++)
 			buf[(size_t)i * ch + c] += r[i] * g;
@@ -2526,10 +2609,12 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 				limit_block(m, m->block, n);
 			for (size_t j = 0; j < samples; j++) {
 				/* Rounded, then held: a cast of a float out of range is
-				 * undefined. */
+				 * undefined, and a NaN -- gains finite each whose product
+				 * is not, or a sound's own -- is out of every range and
+				 * passes clampf(), so it is silence. */
 				float x = m->block[j] * 32768.0f;
 				x += x < 0.0f ? -0.5f : 0.5f;
-				o[j] = (int16_t)clampf(x, -32768.0f, 32767.0f);
+				o[j] = isnan(x) ? 0 : (int16_t)clampf(x, -32768.0f, 32767.0f);
 			}
 		}
 	}

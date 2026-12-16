@@ -32,6 +32,9 @@ struct Loop {
 	unsigned char *want;
 	int            n;
 	int            cap;
+	/* Where loop_wait()'s next scan starts: after the last it reported
+	 * when it stopped at `max`. */
+	int            next;
 };
 
 static inline void loop_init(Loop *l)

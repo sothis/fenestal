@@ -29,6 +29,24 @@
 /* The window whose job runs on this thread (app_device_ours()). */
 static FNL_THREAD_LOCAL const App *prep_window;
 
+/* The window whose on_gpu_created or on_record runs on this thread: the two
+ * callbacks fnl_scene_prepare() is for. Its thread test alone also passes
+ * on_gpu_lost, after the device's end has waited out any job, and the main
+ * thread between runs: a job started there would outlive its device. */
+static FNL_THREAD_LOCAL const App *device_cb;
+
+const App *app_device_cb_enter(const App *a)
+{
+	const App *was = device_cb;
+	device_cb      = a;
+	return was;
+}
+
+void app_device_cb_leave(const App *was)
+{
+	device_cb = was;
+}
+
 bool app_device_ours(const App *a)
 {
 	return a && (app_renderer_state_ours(a) || prep_window == a);
@@ -47,7 +65,8 @@ bool fnl_scene_prepare(FnlApp *app, FnlPrepareFn job, void *ud,
 					   const char *what)
 {
 	App *a = (App *)app;
-	if (!a || !job || !app_renderer_state_ours(a) || a->prep_up)
+	if (!a || !job || device_cb != a || !app_renderer_state_ours(a) ||
+		a->prep_up)
 		return false;
 	snprintf(a->prep_what, sizeof a->prep_what, "%s",
 			 what && what[0] ? what : "Preparing the scene");

@@ -164,8 +164,10 @@ bool audio_device_add(AudioDeviceList *list, const char *id, const char *name,
 void audio_text_copy(char *dst, size_t cap, const char *src);
 
 /* The device the stream plays on now, as its backend learns it: counted a
- * move where it differs from one the stream played on before. Any thread
- * but the stream's real-time one, which must not take dev_lock. */
+ * move where it differs from one the stream played on before. Never from
+ * within a fill, which must not wait on dev_lock. WASAPI's thread, which
+ * fills and also opens the device, calls it between fills, at an open or a
+ * move, where it waits at most on a reader's copy of the device's text. */
 void audio_device_now(FnlAudio *s, const char *id, const char *name,
 					  bool is_default, uint32_t channels, uint32_t rate);
 

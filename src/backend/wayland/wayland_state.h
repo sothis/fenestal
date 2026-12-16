@@ -153,6 +153,9 @@ struct BackendHostState {
 	struct wl_compositor *compositor;
 	struct xdg_wm_base *wm_base;
 	struct xdg_activation_v1 *activation;
+	/* The launcher's XDG_ACTIVATION_TOKEN, spent on the first window: a token
+	 * is good for one activation. */
+	bool launch_token_spent;
 	struct wl_subcompositor *subcompositor;
 	struct wl_shm *shm;
 	struct wl_seat *seat;

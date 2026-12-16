@@ -460,8 +460,11 @@ examples in `examples/` -- a window with text, the event queue, a loop of
 the caller's own, an image in the overlay, the program's icon, a text field
 with copy and paste, a titlebar of the caller's own, a panel of the
 caller's, the display modes, the frame statistics, the GPU list, the metrics
-panel, and a scene recorded through each renderer's seam. Every tree
-compiles and links each of them that its renderers allow.
+panel, a game's keys and clock, the MCP port's tools of the program's own,
+the pixel scene, a scene prepared off the render thread, the program's
+descriptors in the pump's wait, gamepads, an audio stream and its voices,
+and a scene recorded through each renderer's seam. Every tree compiles and
+links each of them that its renderers allow.
 
 ## Compatibility
 
@@ -470,9 +473,9 @@ later 1.y, at the source and at the binary: `fnl_init()` accepts a header whose
 minor is not above the library's, the shared object's symbols are versioned by
 the release that added them (nodes `FENESTAL_1_0`, `FENESTAL_1_1` and
 `FENESTAL_1_2`, in `libfenestal.so.1`), and only additions are made.
-The header's *stability* block is the promise, and says what 1.0 is not
-(gamepad and touch, a runtime move, per-pixel TAAU motion) and
-what is experimental (HDR). `CHANGELOG.md` says what each release added. The
+The header's *stability* block is the promise, and says what 1.0 is not (a
+runtime move, per-pixel TAAU motion; touch, pens and gamepads came in 1.2)
+and what is experimental (HDR). `CHANGELOG.md` says what each release added. The
 headers compile as C11 and as C++11 through C++20. The library builds under
 MSVC as under the others, though the static archive keeps its internal
 symbols global there (DESIGN *Building Windows with MSVC*).

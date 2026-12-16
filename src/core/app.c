@@ -4352,7 +4352,9 @@ static void deliver_gpu_created(App *a)
 		return;
 	const bool was        = a->host->in_callback;
 	a->host->in_callback = true;
+	const App *cb_was    = app_device_cb_enter(a);
 	a->cb.on_gpu_created(a->cb.ud, a);
+	app_device_cb_leave(cb_was);
 	a->host->in_callback = was;
 }
 
@@ -4470,6 +4472,10 @@ static void window_stop(App *a)
 		a->cb_gpu_created = false;
 		deliver_gpu_lost(a);
 	}
+	/* Whatever the path above took: a job of fnl_scene_prepare()'s never
+	 * outlives the run it was started in, the render thread's state it
+	 * writes being torn down next. Nothing where none runs. */
+	app_prepare_wait(a);
 
 	a->in_run = false;
 }

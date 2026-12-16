@@ -124,6 +124,13 @@ ledger, `tools/drive/status.c`); none of these is among them.
   descriptor reported each turn until it is taken away; and on Windows a
   64th handle refused and a handle closed under its watch reported as a
   hangup.
+- **A Wayland window asking for the keyboard** (`activation_request()`):
+  launched from GNOME's menu here and KDE's on schenker, the window takes
+  the keys -- the launcher's `XDG_ACTIVATION_TOKEN` spent on the first
+  window, the window's own token asked for beside it. Both are sent after
+  the first configure, before the first frame's buffer maps the surface;
+  where a compositor passes over an activation for a surface not yet
+  mapped, the request moves to after the first present.
 - **The GPU ranking**: a direct entry with no figure -- the measured entries
   come first and the window goes to one; the GPU box's *Recalibrate* with
   both monitors, `FNL_GPU_RANK` unset, then the window on the second;
@@ -150,27 +157,28 @@ ledger, `tools/drive/status.c`); none of these is among them.
 
 ### The bare machines
 
-- **Touch on aspire and schenker; pen and pads never run** (DESIGN *Touch
+- **Touch on schenker; pen and real pads never run** (DESIGN *Touch
   and pen*, *Gamepads and joysticks*): no machine here has a touchscreen,
   a tablet or, as far as is known, a pad. The round's touch section
   (`section_touch()`, through `uinput-hands`' touchscreen) passes at
   `e78360c8` on pi4, fpbox and the elitebook -- Xorg, sway and KMS whole,
   weston but for its palm, which ends only at the next finger (DESIGN
   *Wayland*, *A touch is the pointer*); the elitebook's KMS did not start
-  (below). aspire and schenker are owed the round, unreachable and in
-  Windows that day. Whether weston and sway take a touch's serial for
-  `xdg_toplevel.move` is still unmeasured: neither says where the window
-  is. Then `mcp_check.c`'s `touch` and `pad` cases, written and not run
-  (the testbed with `--pads`, the window focused for the pad's events),
-  the testbed's `--pads` with a real pad -- Q8 of the plan --
-  or `uinput-hands`' gamepad: `section_pad()` in `stress.c`, written and
-  not run, on the three bare environments with the testbed given `--pads`
-  -- every mapped button, the hat and the triggers as buttons, the sticks
-  off the testbed's own line, the rumble it asks at south -- and with it
-  whether FreeBSD's uinput takes `FF_RUMBLE` (the helper makes the pad
-  without where it does not, and the section says so). The Windows
-  laptops' touch and pen want `InjectSyntheticPointerInput` in the agent,
-  and XInput a real pad; the Mac's pen a tablet.
+  (below). aspire passes the same on all three in the 1.2.0 release's
+  review (2026-12-16), its pad section too; schenker is owed the round.
+  Whether weston and sway take a touch's serial for `xdg_toplevel.move` is
+  still unmeasured: neither says where the window is. Then
+  `mcp_check.c`'s `touch` and `pad` cases, written and not run (the
+  testbed with `--pads`, the window focused for the pad's events), and
+  the testbed's `--pads` with a real pad -- Q8 of the plan.
+  `uinput-hands`' gamepad (`section_pad()` in `stress.c`) passes on
+  aspire's three bare environments -- every mapped button, the hat and
+  the triggers as buttons, the sticks, the rumble asked at south -- and is
+  owed on fpbox, where it says whether FreeBSD's uinput takes `FF_RUMBLE`
+  (the helper makes the pad without where it does not, and the section
+  says so). The Windows laptops' touch and pen want
+  `InjectSyntheticPointerInput` in the agent, and XInput a real pad; the
+  Mac's pen a tablet.
 - **The elitebook's KMS round finds the panel held**: it boots to KDE, and
   stopping the round's servers leaves kwin with eDP-1 ("in another
   program's hands"). A switch to a free VT first, as schenker's KDE wants.

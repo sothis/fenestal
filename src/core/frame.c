@@ -952,8 +952,11 @@ static void device_recover(App *a)
 		a->scene_failed = false;
 		a->cb_gpu_created = true;
 		pixels_gpu_created(a);
-		if (a->cb.on_gpu_created)
+		if (a->cb.on_gpu_created) {
+			const App *was = app_device_cb_enter(a);
 			a->cb.on_gpu_created(a->cb.ud, a);
+			app_device_cb_leave(was);
+		}
 		return;
 	}
 	/* A GPU moved to that will not build: back to the one before, by the

@@ -54,15 +54,20 @@
  *   - a struct you pass in grows at its end, and its `size` field is how an
  *     older caller is told apart: FnlInitDesc, FnlWindowDesc, FnlCallbacks
  *     and the interop FnlVulkanSetup, and FnlFrameStats, which has `size`
- *     too. FnlFrameSample and FnlFrameShown grow by their `stride`. A field is
- *     only ever *appended*: what lies in the tail padding of a struct is not
- *     a field, since an older caller leaves it indeterminate, and the ABI
- *     check refuses a field placed there.
+ *     too; and from 1.2 FnlPicture, FnlAudioDesc, FnlAudioSoundDesc,
+ *     FnlAudioVoiceParams, FnlAudioListener, FnlAudioBusParams and
+ *     FnlAudioReverb, and FnlPadState and FnlAudioDevice, which the library
+ *     fills as far as the `size` the caller set. FnlFrameSample and
+ *     FnlFrameShown grow by their `stride`. A field is only ever *appended*:
+ *     what lies in the tail padding of a struct is not a field, since an
+ *     older caller leaves it indeterminate, and the ABI check refuses a field
+ *     placed there.
  *   - a struct the library fills into your storage and that has neither
  *     `size` nor `stride` is frozen: FnlEvent, FnlMode, FnlOutputColor,
- *     FnlOverlayCounts, FnlColor and the interop Fnl*Gpu, *SceneLayout and
- *     *Scene structs. FnlIconImage and FnlBinding are frozen too, since an
- *     array of them is passed in. A new kind of event does not grow
+ *     FnlOverlayCounts, FnlColor, FnlAudioInfo and the interop Fnl*Gpu,
+ *     *SceneLayout and *Scene structs. FnlIconImage and FnlBinding are
+ *     frozen too, since an array of them is passed in. A new kind of event
+ *     does not grow
  *     FnlEvent: its payload fits the union, or is fetched by length and a
  *     getter, as the composition and the clipboard are. FnlFrame is the
  *     library's own, handed to your callbacks by pointer, and may be
@@ -988,7 +993,10 @@ typedef enum {
 
 	/* The queue overflowed and this many events were dropped. Posted once,
 	 * in their place, so a gap in the stream is something you are told about
-	 * rather than something you infer. See fnl_poll_event(). */
+	 * rather than something you infer. See fnl_poll_event(). What a gap
+	 * held may have ended in it -- a button's release, a contact's
+	 * TOUCH_UP or TOUCH_CANCEL -- so a program that tracks those lets them
+	 * all go here, as at a focus leave. */
 	FNL_EVENT_LOST = 13, /* ev.lost */
 
 	/* Input again, and down here because the list is append-only: what a key
@@ -1072,7 +1080,10 @@ typedef enum {
 	 * beside the pointer events the same pen makes: a pen is a pointer
 	 * too, its tip a left press, its first barrel button a right press and
 	 * its second a middle one, so a program that reads the mouse works with
-	 * it as it stands. Coalesces as motion does. Since 1.2. */
+	 * it as it stands. On X11 the server makes those presses, and its pen
+	 * drivers make the first barrel button a middle press and the second a
+	 * right one; the flags name the buttons alike everywhere. Coalesces as
+	 * motion does. Since 1.2. */
 	FNL_EVENT_PEN = 29, /* ev.pen */
 
 	/* Input: a gamepad or joystick joined or left the program, in the slot
@@ -1469,8 +1480,9 @@ typedef const char *(*FnlPrepareFn)(void *ud, FnlApp *app);
  * on_gpu_lost, so the device it builds on outlives it, and the frame after
  * it returned sees everything it wrote -- on_record sharing nothing with it
  * meanwhile. One at a time: false, starting nothing, where one runs
- * already. Where no thread can be started the job runs here, before the
- * return, as a call of the caller's own would. Since 1.2. */
+ * already, or from anywhere but those two callbacks. Where no thread can
+ * be started the job runs here, before the return, as a call of the
+ * caller's own would. Since 1.2. */
 FNL_API bool fnl_scene_prepare(FnlApp *app, FnlPrepareFn job, void *ud,
 							   const char *what); /* [render] */
 /* From the job: how far it has come, 0 to 1, for the panel's bar. False
@@ -1623,9 +1635,10 @@ FNL_API bool fnl_is_closing(const FnlApp *app); /* [any] */
  * end of the pump's next turn, waking the pump if it is waiting.
  *
  * fnl_post()'s twin for the other thread: a worker's reply reaches what
- * the main thread owns -- a window to create, a watch to take away, a file
- * descriptor to close -- where fnl_post() reaches what the callbacks draw.
- * The calls run in the order they were posted.
+ * the main thread owns -- a watch to take away, a file descriptor to close,
+ * a [main] knob -- where fnl_post() reaches what the callbacks draw. It runs
+ * as a callback (above), so a window is not created from it. The calls run
+ * in the order they were posted.
  *
  * False when the queue is full (sixteen at a time): nothing is dropped
  * silently, and the caller posts again later. A call still queued when the
@@ -1669,8 +1682,11 @@ typedef void (*FnlWatchFn)(void *ud, FnlWatch *watch, uint32_t ready);
  * whatever was asked, as poll() reports them, and go on coming until the
  * watch is taken away; asking for no events at all takes the descriptor out
  * of the wait until events are asked for again (fnl_watch_set()). On
- * Windows the wait is a wait: an auto-reset event or a semaphore reported
- * ready has been taken by it, as WaitForSingleObject() would take it.
+ * macOS, whose run loop reports readable and writable alone, neither comes:
+ * a peer's close reads as READ, as read() returning 0 says, and a
+ * descriptor that is not one is never reported. On Windows the wait is a
+ * wait: an auto-reset event or a semaphore reported ready has been taken by
+ * it, as WaitForSingleObject() would take it.
  *
  * One watch a descriptor; a second on the same one is refused. The watch is
  * the host's, not the window's: it outlives the window it was asked through
@@ -1851,7 +1867,8 @@ FNL_API size_t fnl_pad_name(const FnlApp *app, int pad, char *buf,
 							size_t cap); /* [any] */
 
 /* Shake the pad: its two motors, the heavy low one and the light high one,
- * 0 to 1, for `ms` milliseconds (0 stops them). A call replaces the last.
+ * 0 to 1, for `ms` milliseconds (0 stops them; at most 65535, a little
+ * over a minute, which a longer one is cut to). A call replaces the last.
  * False where the pad has no motors, the system will not let the program
  * drive them, or the slot is empty. Since 1.2. */
 FNL_API bool fnl_pad_rumble(FnlApp *app, int pad, float low, float high,
@@ -2967,7 +2984,10 @@ FNL_API void fnl_set_cursor(FnlApp *app, FnlCursor shape); /* [any] */
  * fnl_set_cursor()'s shape covers, on every backend -- as a fullscreen game
  * does, without a capture's grab of the pointer. The library's titlebar, its
  * resize edges and a capture keep their cursor. The shape and the image stay
- * set, and `hidden` false shows them again. [any] */
+ * set, and `hidden` false shows them again. On Wayland it wants
+ * wp_cursor_shape_v1, as fnl_set_cursor() does: core wl_pointer cannot bring
+ * the theme's pointer back, so without it the pointer stays shown. Since
+ * 1.2. */
 FNL_API void fnl_set_cursor_hidden(FnlApp *app, bool hidden); /* [any] */
 
 /* The largest side fnl_set_cursor_image() takes, in pixels. */
@@ -3926,7 +3946,9 @@ FNL_API uint32_t fnl_audio_devices(FnlAudioBackend backend,
  * times the stream has moved to another device since it opened -- the
  * default changed, which a stream not named a device follows, or its
  * device gone and the default taken -- which a program reads now and again
- * to hear of a move. 0, writing nothing, for NULL. */
+ * to hear of a move. 0, writing nothing, for NULL. On PipeWire it is the
+ * device named while that is there, else the default: a stream the session
+ * manager or the person moved to another output reads as on the default. */
 FNL_API uint32_t fnl_audio_device(FnlAudio *audio,
 								  FnlAudioDevice *out); /* [any] */
 
@@ -4293,8 +4315,12 @@ typedef struct {
 	float width;
 } FnlAudioReverb;
 
-/* `out` filled with the defaults above, `size` included: the start of a
- * voice's parameters, to change what differs. NULL does nothing. */
+/* `out` filled with the defaults above: the start of a voice's parameters,
+ * to change what differs. Set `out->size` to sizeof(FnlAudioVoiceParams)
+ * first: as much of the struct as that covers is written, and `size` set to
+ * what was, as fnl_pad_state() fills, so a later library whose struct has
+ * grown writes no further than the caller's. NULL, or a `size` too small to
+ * hold itself, does nothing. */
 FNL_API void fnl_audio_voice_defaults(FnlAudioVoiceParams *out); /* [any] */
 /* As fnl_audio_voice_defaults(), for a listener. */
 FNL_API void fnl_audio_listener_defaults(FnlAudioListener *out); /* [any] */

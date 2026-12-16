@@ -236,15 +236,22 @@ static ULONG STDMETHODCALLTYPE notify_ref(IMMNotificationClient *self)
 	return 1;
 }
 
-/* A device turned on: perhaps the one named, back, which a stream fallen
- * to the default is woken to move to. A stream with none named has
- * nothing to look for. */
+static void wide_utf8(LPCWSTR in, char *out, size_t cap);
+
+/* A device turned on: the one named, back, which a stream fallen to the
+ * default is woken to move to. Another one turning on is nothing to it --
+ * woken, a stream on the default would reopen the default, a gap in the
+ * sound for nothing -- and a stream with none named has nothing to look
+ * for. */
 static HRESULT STDMETHODCALLTYPE notify_state(IMMNotificationClient *self,
 											  LPCWSTR id, DWORD state)
 {
-	(void)id;
 	WaStream *w = ((WaNotify *)(void *)self)->w;
-	if (state == DEVICE_STATE_ACTIVE && w->s->want_device[0]) {
+	if (state != DEVICE_STATE_ACTIVE || !w->s->want_device[0])
+		return S_OK;
+	char got[FNL_AUDIO_DEVICE_TEXT];
+	wide_utf8(id, got, sizeof got);
+	if (!strcmp(got, w->s->want_device)) {
 		fnl_atomic_store_bool(&w->moved, true);
 		SetEvent(w->wake);
 	}
@@ -667,6 +674,10 @@ static void *wa_run(void *arg)
 	while (w->ok && !fnl_atomic_load_bool(&w->stop)) {
 		if (!live) {
 			count_without(w);
+			/* What a notification said while there was no device, the
+			 * open below answers: kept, it would reopen at once the
+			 * device just opened. */
+			fnl_atomic_store_bool(&w->moved, false);
 			if (!fnl_atomic_load_bool(&w->stop) && device_open(w, &d)) {
 				fnl_log(FNL_LOG_INFO, "audio: WASAPI: on a device again");
 				live = true;

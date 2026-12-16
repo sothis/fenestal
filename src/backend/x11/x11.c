@@ -3817,14 +3817,12 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 	xcb_map_window(p->conn, p->window);
 	/* Ask the manager to focus the new window. Focus stealing prevention
 	 * may refuse a launch that carries no user action; there is no answer
-	 * to the message either way. With no manager nothing would answer it,
-	 * so the input focus is set here instead. */
+	 * to the message either way. With no EWMH manager nothing would answer
+	 * it, and the input focus is set once the window is mapped instead
+	 * (wait_for_map()). */
 	if (p->ewmh)
 		root_message(p, p->atom[FNL_ATOM_NET_ACTIVE_WINDOW], 1u,
 					 XCB_CURRENT_TIME, 0u, 0u, 0u);
-	else
-		xcb_set_input_focus(p->conn, XCB_INPUT_FOCUS_POINTER_ROOT,
-							p->window, XCB_CURRENT_TIME);
 	xcb_flush(p->conn);
 
 	if (xcb_connection_has_error(p->conn))
@@ -3859,6 +3857,15 @@ static void wait_for_map(App *a)
 							  .events = POLLIN };
 		if (poll(&pfd, 1, (int)(left * 1000.0) + 1) > 0)
 			dispatch_read(a);
+	}
+
+	/* The focus where no EWMH manager was asked for it: SetInputFocus on a
+	 * window not yet viewable is BadMatch, and a manager that is not EWMH
+	 * (twm) maps the window on its own time, so only once it is mapped. */
+	if (!p->ewmh && p->mapped) {
+		xcb_set_input_focus(p->conn, XCB_INPUT_FOCUS_POINTER_ROOT, p->window,
+							XCB_CURRENT_TIME);
+		xcb_flush(p->conn);
 	}
 
 	if (!a->configured) {

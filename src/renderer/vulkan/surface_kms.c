@@ -473,18 +473,25 @@ static FnlResult copy_surface(App *a)
 		bool by_index;
 		const VkPhysicalDevice want = wanted_device(a, devs, n, &by_index);
 		/* The pick ranks a software device last, so it is the one that
-		 * draws only where it was named or nothing else presents here. */
-		bool any = false, soft = true;
+		 * draws only where it was named or nothing else presents here. A
+		 * GPU with no headless surface draws once the surface is gone, the
+		 * pick then ranking it over the software device: the log says
+		 * which. */
+		bool any = false, soft = true, hard_without = false;
 		uint32_t images = 0;
 		for (uint32_t i = 0; i < n; i++) {
-			if ((want != VK_NULL_HANDLE && devs[i] != want) ||
-				vk_find_present_queue(devs[i], VK(a)->vk_surface) < 0)
+			if (want != VK_NULL_HANDLE && devs[i] != want)
 				continue;
-			any = true;
 			VkPhysicalDeviceProperties props;
 			vkGetPhysicalDeviceProperties(devs[i], &props);
+			const bool cpu = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+			if (vk_find_present_queue(devs[i], VK(a)->vk_surface) < 0) {
+				hard_without = hard_without || !cpu;
+				continue;
+			}
+			any = true;
 			VkSurfaceCapabilitiesKHR caps;
-			if (props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU)
+			if (!cpu)
 				soft = false;
 			else if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
 						 devs[i], VK(a)->vk_surface, &caps) == VK_SUCCESS &&
@@ -500,7 +507,7 @@ static FnlResult copy_surface(App *a)
 			return FNL_OK;
 		vkDestroySurfaceKHR(VK(a)->instance, VK(a)->vk_surface, NULL);
 		VK(a)->vk_surface = VK_NULL_HANDLE;
-		if (own) {
+		if (own && !hard_without) {
 			fnl_log(FNL_LOG_INFO, "KMS: the software rasteriser's headless "
 					"swapchain is %u images, each copied into on the CPU; "
 					"it draws into two of its own", images);

@@ -143,16 +143,17 @@ static bool is_hat(int code)
 	return code >= ABS_HAT0X && code <= ABS_HAT3Y;
 }
 
-/* -1 to 1 across the axis's range; a hat is its value. */
+/* -1 to 1 across the axis's range; a hat is its value. In double before
+ * the subtraction: a device may report a range as wide as int's, whose
+ * width int does not hold. */
 static float scaled(const Dev *d, int code, int v)
 {
 	if (is_hat(code))
 		return v < 0 ? -1.0f : v > 0 ? 1.0f : 0.0f;
 	if (d->max[code] <= d->min[code])
 		return 0.0f;
-	return (float)((double)(v - d->min[code]) /
-					   (double)(d->max[code] - d->min[code]) * 2.0 -
-				   1.0);
+	const double lo = d->min[code], hi = d->max[code];
+	return (float)(((double)v - lo) / (hi - lo) * 2.0 - 1.0);
 }
 
 /* ---- one event ----------------------------------------------------------- */
@@ -274,14 +275,9 @@ static bool dev_read(Evdev *e, Dev *d)
  * the _EXCEPT list is set. Read as SDL reads them, since Steam writes
  * them for SDL; SDL's `@file` form is not read, Steam not using it. A
  * pair that does not parse ends the list. */
-static void pad_ids_read(Evdev *e)
+static int pad_ids_parse(Evdev *e, const char *s)
 {
-	const char *only = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
-	const char *s    = only && *only
-						   ? only
-						   : getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
-	e->except = only && *only;
-	e->ids_n  = 0;
+	e->ids_n = 0;
 	while (s && *s && e->ids_n < PAD_IDS_MAX) {
 		char *end;
 		const unsigned long v = strtoul(s, &end, 16);
@@ -298,6 +294,18 @@ static void pad_ids_read(Evdev *e)
 		while (*s == ',' || *s == ' ')
 			s++;
 	}
+	return e->ids_n;
+}
+
+/* An _EXCEPT list that names no pair -- empty after all, the `@file` form, a
+ * slip -- is no list, as SDL takes it, and the ignore list applies: kept, it
+ * would pass every pad and leave the program none. */
+static void pad_ids_read(Evdev *e)
+{
+	const char *only = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
+	e->except = only && *only && pad_ids_parse(e, only) > 0;
+	if (!e->except)
+		(void)pad_ids_parse(e, getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES"));
 }
 
 static bool pad_id_passed(const Evdev *e, uint16_t vendor, uint16_t product)
@@ -507,8 +515,13 @@ static void *pad_thread(void *arg)
 				of[n++]      = &e->dev[i];
 			}
 		const int r = poll(pf, n, e->notify >= 0 ? -1 : RESCAN_MS);
-		if (r < 0 && errno != EINTR)
+		/* A failed poll() writes no revents, and pf's are left from before
+		 * or never set: an interrupted one is only asked again. */
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
 			break;
+		}
 		if (pf[0].revents)
 			break;
 		if (r == 0) {

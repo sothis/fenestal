@@ -94,11 +94,20 @@ void loop_del(Loop *l, int fd)
 
 /* A caller's descriptor (fnl_watch()): added for what it asks, or changed
  * where it is in the set already. poll() reports an error and a hangup
- * whatever is asked, as the epoll set does. */
+ * whatever is asked, as the epoll set does. One in the set already is
+ * refused as epoll refuses it (EEXIST): taken, the change below and an
+ * unwatch would act on the first entry, a backend's own. */
 bool loop_watch_mask(Loop *l, int fd, unsigned mask, bool add)
 {
-	if (add && !loop_add(l, fd))
-		return false;
+	if (add) {
+		for (int i = 0; i < l->n; i++)
+			if (l->pfd[i].fd == fd) {
+				errno = EEXIST;
+				return false;
+			}
+		if (!loop_add(l, fd))
+			return false;
+	}
 	for (int i = 0; i < l->n; i++) {
 		if (l->pfd[i].fd == fd) {
 			l->want[i] = (unsigned char)(mask & (LOOP_IN | LOOP_OUT));
@@ -110,7 +119,11 @@ bool loop_watch_mask(Loop *l, int fd, unsigned mask, bool add)
 }
 
 /* poll() is level-triggered, as the epoll set is: a socket with data still
- * buffered is reported again until its reader drains it. */
+ * buffered is reported again until its reader drains it. More ready than
+ * `max` are taken from where the last wait stopped, as epoll rotates its
+ * ready list: from the array's start each time, the descriptors after the
+ * first `max` -- a later window's connection, a paste's pipe -- would wait
+ * on callers' watches that never drain. */
 int loop_wait(Loop *l, LoopEvent *evs, int max, int timeout_ms)
 {
 	for (int i = 0; i < l->n; i++) {
@@ -122,7 +135,9 @@ int loop_wait(Loop *l, LoopEvent *evs, int max, int timeout_ms)
 	if (n <= 0)
 		return n;
 	int k = 0;
-	for (int i = 0; i < l->n && k < max; i++) {
+	int i = l->next < l->n ? l->next : 0;
+	for (int seen = 0; seen < l->n && k < max;
+		 seen++, i = i + 1 < l->n ? i + 1 : 0) {
 		const short revents = l->pfd[i].revents;
 		if (!revents)
 			continue;
@@ -139,5 +154,6 @@ int loop_wait(Loop *l, LoopEvent *evs, int max, int timeout_ms)
 		evs[k].events = events;
 		k++;
 	}
+	l->next = i;
 	return k;
 }

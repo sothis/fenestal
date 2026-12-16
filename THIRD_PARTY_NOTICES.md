@@ -129,6 +129,17 @@ against anything the publisher says today, so this entry does not repeat
 them. What is certain is that the Covenant asks to be attributed when
 adapted, and it is. The question is recorded as open, not settled.
 
+## 1.6 Freeverb's tuning -- `src/audio/mixer.c`
+
+The voices' room reverb is this project's own code, set to the figures of
+Freeverb, Jezar at Dreampoint's reverb, which its author placed in the public
+domain: the lengths of its eight comb and four all-pass filters at 44.1
+kHz, the right side's spread, and its scales of input, room, damping and
+return (`COMB_LENGTH`, `PASS_LENGTH`, `REVERB_*`). They are compiled into
+every binary. Public-domain material asks for no notice; it is recorded
+here because the figures are not this project's, and the file carries an
+`SPDX-FileComment` saying so.
+
 ---
 
 # Part 2 -- Outside this repository

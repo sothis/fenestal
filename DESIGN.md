@@ -1478,9 +1478,10 @@ a caller somewhere the build compiles.
 ### Compatibility
 
 Fenestal is 1.2 (1.0; `fnl_set_icon()`, `FnlAspect`, `FnlOverscan` and
-`FnlRates` in 1.1; `fnl_set_cursor_hidden()`, the program's own threads'
-count and `FNL_TARGET_TRANSFER` in 1.2), and what the public headers declare
-is promised:
+`FnlRates` in 1.1; touch, pens, gamepads, the pixel scene, the audio
+stream and its voices, `fnl_watch()`, `fnl_scene_prepare()` and
+`FNL_TARGET_TRANSFER` in 1.2, `CHANGELOG.md` the whole list), and what the
+public headers declare is promised:
 a program built against 1.x builds and runs against every later 1.y, at
 the source and at the binary, and a removal or a change waits for a major
 release and a `FNL_DEPRECATED` before it. Two things keep a mismatch loud
@@ -3544,8 +3545,18 @@ and the request is the caller's ordinary expectation. Each platform is asked
 in its own way: X11 sends `_NET_ACTIVE_WINDOW` to the root, and sets the input
 focus itself where no EWMH manager runs; Win32 calls `SetForegroundWindow()`
 after the window is shown; Wayland asks through `xdg_activation_v1`, with a
-token naming the app and the surface (`protocols/xdg-activation-v1.xml`);
-Cocoa already made the window key and activated the application.
+token naming the app and the surface (`protocols/xdg-activation-v1.xml`), and
+for the first window with the launcher's `XDG_ACTIVATION_TOKEN` as well, the
+one token that carries the click that launched the program (it is left in the
+environment, which another thread may be reading: a token spent is refused,
+not harmful); Cocoa already made the window key and activated the
+application, and takes the keyboard on activation where a launch left no
+window key.
+
+The Wayland request goes out after the first configure, which does not map
+the surface: its first frame's buffer does. Whether a compositor holds an
+activation for a surface not yet mapped, or passes over it, is not yet seen
+(`TODO.md`).
 
 **The decision stays the window server's.** A launch that carries no user
 action -- from a script, over ssh, from a background process -- may be refused
@@ -4478,8 +4489,11 @@ those stop the search and nothing else is merged.
 of a gesture and keeps its end, which is how a release arrives for a press
 nobody saw. The count comes back as one `FNL_EVENT_LOST` in the stream, so a gap
 is reported rather than inferred, and nothing goes in after the gap until the
-ring is drained and it is reported. The ring holds 255 (256 slots, one kept
-free), which is many frames of everything that does not coalesce. A diffed
+ring is drained and it is reported. What the gap held may have ended in it -- a
+release, a contact's `TOUCH_UP` -- so the header asks a program to let go
+of what it tracks there, as at a focus leave. The ring holds 255 (256
+slots, one kept free), which is many frames of everything that does not
+coalesce. A diffed
 notification is never in that count: one that finds no room, or a gap not yet
 reported, is not dropped -- its diff stands and a later frame posts it
 (`state_push()`). A clipboard's answer and `FNL_EVENT_IMAGE_LOST` are counted
@@ -10356,8 +10370,10 @@ again, and those bands are what is copied and reported as damage.
 picture of its day -- are applied with `fnl_pixel_aspect()`, so a KMS mode
 the monitor stretches still shows the shape meant. The rectangle drawn is
 noted each frame, and `fnl_pixels_at()` maps a window point through the
-presentable area into the picture's own pixels: the one thing a game cannot
-work out for itself without knowing where the library put the picture.
+presentable area -- and through the letterbox, where the scene is drawn
+offscreen at a size of another shape and fitted (`scene_dst_rect()`) --
+into the picture's own pixels: the one thing a game cannot work out for
+itself without knowing where the library put the picture.
 
 Not yet measured: no round has run a pixel scene. The figures of *The
 scene as pixels, on a software device* are hourglass's own make, of which
@@ -10620,7 +10636,10 @@ asking on a timer:
   (`PwWatch` in `pipewire.c`); a listing is the same watch on a core of
   its own, two round trips. The registry, metadata and hook structures
   are declared here, as the stream's are. A named sink that the session
-  manager has moved off reads as the default.
+  manager has moved off reads as the default, and so does a stream it
+  or the person moved elsewhere (WirePlumber's restore, a mixer's
+  move): which sink the stream is linked to is in the registry's links,
+  which the watch does not follow, and the header says so.
 - *WASAPI* opens a named endpoint by `GetDevice()`, and a stream on the
   default registers an `IMMNotificationClient` -- a C vtable, the object
   inside the stream and counting no references -- whose
@@ -11058,6 +11077,17 @@ second, then for the device's latency, at most a tenth, so the faded samples are
 heard before the stream stops. A paused stream is silent already and closes at
 once, and so does the null backend's, which nobody hears.
 
+**The defaults fill as far as the caller's `size`.** The four parameter
+structs grow at their end in a later 1.y, as a descriptor does, and their
+`fnl_audio_*_defaults()` write into the program's storage. Written to the
+library's own `sizeof`, a 1.3 library would write past the struct of a program
+built against 1.2, on its stack. So the caller sets `size` first and the
+library writes that much and no more, with `size` then what it wrote -- what
+`fnl_pad_state()` and `fnl_frame_stats()` do. The alternative, a wrapper in
+the header that passes `sizeof`, needs no `size` from the caller but is a
+second name for each function in the export list, for four calls; the field
+is already the struct's first, and the readers judge it either way.
+
 Not yet measured: the mixer's cost at 4096 voices playing and at `mixed`
 64 on the lab's slowest machine, the head model against a measured set, and the
 glide's length against the periods each service runs at.
@@ -11136,9 +11166,10 @@ SDL's variables: `SDL_GAMECONTROLLER_IGNORE_DEVICES`, a comma-separated
 list of `0xVVVV/0xPPPP` pairs, and `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT`,
 every device but the listed ones. The reader honours both, read once at the
 open, by the node's `EVIOCGID` ids (`pad_ids_read()`); SDL's `@file` form
-is not read. Without them a game Steam starts sees the real pad and the
-virtual one as two players. XInput and GameController read no list:
-neither is evdev.
+is not read. An `_EXCEPT` list that names no pair is no list, as in SDL,
+and the other applies: kept, it would pass over every pad. Without them a
+game Steam starts sees the real pad and the virtual one as two players.
+XInput and GameController read no list: neither is evdev.
 
 A wireless receiver with nothing paired is no pad only where its driver
 says so, by their source and not run here: xpad makes a 360 receiver's
@@ -11179,8 +11210,9 @@ high-resolution timer, since a plain timed wait would round 4 ms up to the
 15.6 ms tick, and the same wait is how close stops the thread. Every XInput
 pad is mapped, and has no name, ids or guide button through
 `XInputGetState`. XInput's rumble has no duration, so the thread ends it at a
-deadline; starting and ending one are under one lock, so the end of one
-cannot stop the next. The structures are declared in `xinput.c`, their sizes
+deadline, at most 65.535 s off as evdev's 16-bit length is for every
+reader; starting and ending one are under one lock, so the end of one cannot
+stop the next. The structures are declared in `xinput.c`, their sizes
 asserted: the SDK spells the header `Xinput.h`, which a case-sensitive cross
 build does not find.
 
@@ -11204,14 +11236,16 @@ close.
 program's pad handling is driven on a machine with none; it goes when the
 client does.
 
-Never run with a pad: whether the lab has one is the plan's open question
-(Q8). The evdev reader's path is driven by nothing yet. `uinput-hands` has a
-gamepad for it -- an Xbox 360 pad's layout under xpad, which the reader maps,
+Never run with a real pad: whether the lab has one is the plan's open
+question (Q8). The evdev reader's path is driven by `uinput-hands`'
+gamepad -- an Xbox 360 pad's layout under xpad, which the reader maps,
 the triggers axes and the d-pad a hat, made at the first pad command -- with
 `FF_RUMBLE` answered by the helper itself, which keeps what the program
 played for the harness to ask (`hands_rumble()`); the stress round's
-`section_pad()` drives it on the bare machines, by `CAP_PAD`, and is owed its
-first run (`TODO.md`).
+`section_pad()` drives it on the bare machines, by `CAP_PAD`. It first ran
+on 2026-12-16, on aspire's Xorg, weston and KMS, and passed whole there:
+every mapped button, the hat, the triggers, the sticks and the rumble.
+fpbox is owed it (`TODO.md`).
 
 ## Text
 

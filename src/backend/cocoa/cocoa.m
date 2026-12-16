@@ -1560,7 +1560,9 @@ static void fs_settle(App *a)
  * again. */
 static void release_held_keys(App *a)
 {
-	for (int k = FNL_KEY_UNKNOWN + 1; k <= FNL_KEY_MUTE; k++) {
+	/* Every key the held set can hold, so a key appended to FnlKey is let go
+	 * too: fnl_key_down() answers false for one past the last. */
+	for (int k = FNL_KEY_UNKNOWN + 1; k < 32 * KEY_HELD_WORDS; k++) {
 		const FnlKey key = (FnlKey)k;
 		if (fnl_key_down(a, key))
 			app_key(a, key, false);
@@ -1731,17 +1733,21 @@ static bool session_is_ending(NSAppleEventDescriptor *e)
 /* The application became active. A window ordered front while it was not
  * active does not become key -- a launch by Launch Services activates the
  * application after the window exists -- and the keyboard then reaches it
- * only once the user clicks it. Take it here, on the front window. */
+ * only once the user clicks it. Take it here, on the front window -- only
+ * where no window is key: on every activation but a launch's AppKit has
+ * made the one the user was in key again, and [self front]'s fallback, the
+ * host's first window, would be pulled over it. A window minimised or not
+ * shown is left so: an activation does not bring it back. */
 - (void)applicationDidBecomeActive:(NSNotification *)n
 {
 	(void)n;
-	if (!host)
+	if (!host || NSApp.keyWindow)
 		return;
 	App *a = [self front];
 	if (!a)
 		return;
 	struct BackendState *p = a->backend_state;
-	if (p && p->window)
+	if (p && p->window && WIN(p).isVisible && !WIN(p).isMiniaturized)
 		[WIN(p) makeKeyAndOrderFront:nil];
 }
 
@@ -2403,6 +2409,11 @@ static void cocoa_close(App *a)
 			if (NSCursor.currentCursor == ic)
 				[NSCursor.arrowCursor set];
 		}
+		/* And the caller's hide (fnl_set_cursor_hidden()), for the same
+		 * reason: the invisible cursor is the process's, and left up it
+		 * hides the pointer over whatever the window leaves behind. */
+		if (NSCursor.currentCursor == invisible_cursor())
+			[NSCursor.arrowCursor set];
 	}
 	free(a->backend_state);
 	a->backend_state = NULL;
