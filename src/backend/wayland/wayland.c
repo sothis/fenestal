@@ -1574,11 +1574,12 @@ static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
 	const double sxd = wl_fixed_to_double(sx), syd = wl_fixed_to_double(sy);
 	const double x = win_pt(a, sxd), y = win_pt(a, syd);
 	/* The first contact down anywhere is the pointer, unless the pointer
-	 * is captured: a captured pointer takes no press, as deco_press()
+	 * is captured -- a captured pointer takes no press, as deco_press()
 	 * says, and the way out of a capture is the keyboard's, for a finger
-	 * as for the mouse. */
+	 * as for the mouse -- or a button another device holds is down on the
+	 * window, whose drag the finger's press and lift would end. */
 	const bool pointer = hs->touch_n == 0 && !hs->touch_window &&
-						 !a->pointer_captured;
+						 !a->pointer_captured && !a->buttons_down;
 	const int i       = hs->touch_n++;
 	hs->touches[i].id  = id;
 	hs->touches[i].win = a;

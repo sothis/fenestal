@@ -217,6 +217,10 @@ struct WaStream {
 	 * to the next one opened: its first fill then counts the time between
 	 * as skipped, so the clock keeps the wall's across the move. */
 	double dry_carry;
+	/* When the device lost ran dry, for count_without() to count from:
+	 * the loss is seen at a wait's end, and the time between is the
+	 * clock's too. */
+	double gone_at;
 	/* The default changed, from a thread of the system's. */
 	FnlAtomicBool moved;
 	/* What the notifications are registered with, for the stream's life. */
@@ -659,15 +663,20 @@ static bool top_up(WaStream *w, WaDevice *d)
 }
 
 /* No device: the stream's clock kept for the program, a period at a time,
- * for WA_REOPEN_S, as the null stream keeps it. */
+ * for WA_REOPEN_S, as the null stream keeps it -- from when the device lost
+ * ran dry (WaStream::gone_at), where that was under a second ago. */
 static void count_without(WaStream *w)
 {
 	FnlAudio *s = w->s;
 	const uint32_t period = s->info.period ? s->info.period
 										   : s->info.rate / 100u;
 	const double step = (double)period / s->info.rate;
-	const double until = now_seconds() + WA_REOPEN_S;
-	double at = now_seconds();
+	const double now0 = now_seconds();
+	const double until = now0 + WA_REOPEN_S;
+	double at = now0;
+	if (w->gone_at > 0.0 && w->gone_at < now0 && now0 - w->gone_at < 1.0)
+		at = w->gone_at;
+	w->gone_at = 0.0;
 	while (!fnl_atomic_load_bool(&w->stop) && at < until) {
 		const double now = now_seconds();
 		if (at > now) {
@@ -734,7 +743,9 @@ static void *wa_run(void *arg)
 				w->dry_carry = d.dry_at;
 				device_release(&d);
 				live = device_open(w, &d);
-				/* Not opened: the time is count_without()'s. */
+				/* Not opened: the time is count_without()'s, from there. */
+				if (!live)
+					w->gone_at = w->dry_carry;
 				w->dry_carry = 0.0;
 				if (!live)
 					fnl_log(FNL_LOG_WARN, "audio: WASAPI: the new default "
@@ -747,6 +758,7 @@ static void *wa_run(void *arg)
 		}
 		if (!top_up(w, &d)) {
 			fnl_log(FNL_LOG_WARN, "audio: WASAPI: the device went away");
+			w->gone_at = d.dry_at;
 			device_release(&d);
 			live = false;
 		}

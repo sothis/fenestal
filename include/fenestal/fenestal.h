@@ -1776,8 +1776,9 @@ FNL_API bool fnl_poll_event(FnlApp *app, FnlEvent *out); /* [any] */
  * focus, and to none while no window of the program has it unless
  * FnlInitDesc::pads_in_background says so (then to the first window's). A
  * window the events move to hears of the pads there already, once, and
- * every window that heard of a pad hears of its going. The snapshot below
- * answers from any window, focused or not.
+ * every window that heard of a pad hears of its going (but for one the
+ * library had no memory to note, which may hear of it again). The
+ * snapshot below answers from any window, focused or not.
  *
  * A *gamepad* is a pad the library maps onto one layout, FnlPadButton and
  * FnlPadAxis: the kernel's own layout on Linux and FreeBSD (the drivers for
@@ -1798,8 +1799,8 @@ FNL_API bool fnl_poll_event(FnlApp *app, FnlEvent *out); /* [any] */
  * must be able to open /dev/input/event*: logind gives a desktop session's
  * user its joysticks, and under KMS the account is in group `input`), XInput
  * on Windows (four pads, all mapped: a joystick that is not XInput's is not
- * seen there), GameController on macOS 11 and later (mapped pads alone;
- * while the program is not the active one the system sends it nothing
+ * seen there), GameController on macOS (mapped pads alone; while the
+ * program is not the active one the system sends it nothing
  * unless pads_in_background, so fnl_pad_state() reads as the pad was when
  * it lost the focus). */
 
@@ -3656,7 +3657,8 @@ FNL_API bool fnl_mcp_arg_string(const char *args, const char *key, char *out,
  * on_record is optional there and runs first, before the picture is taken:
  * a picture handed over from it is the one that frame draws, where one
  * handed over from on_overlay is drawn by the frame after. Anything it
- * records is drawn over.
+ * records is drawn over -- and one that records reads FnlFrame::target:
+ * on a software device it is FNL_TARGET_TRANSFER, with no pass begun.
  *
  * The picture is placed in the scene by the fit, filtered by the filter,
  * and black around it:
@@ -3692,8 +3694,9 @@ FNL_API bool fnl_mcp_arg_string(const char *args, const char *key, char *out,
  *
  * Where Vulkan draws on a software device (lavapipe), the picture is made
  * on the CPU and copied into the window (FnlInitDesc::scene_transfer), and
- * of each frame only the rows whose picture rows changed are made again
- * and copied. Since 1.2. */
+ * of each frame only the rows whose picture rows changed are made again --
+ * and copied, where the window's image keeps what was copied before (KMS's
+ * copy path); elsewhere the whole picture is. Since 1.2. */
 typedef enum {
 	/* A byte a pixel, an index into the palette. */
 	FNL_PIXELS_INDEXED8 = 0,
@@ -3922,8 +3925,8 @@ FNL_API FnlResult fnl_audio_open(const FnlAudioDesc *desc,
  * is faded to silence over a period (5 ms at the least) first, and closed
  * once that fade has had the device's latency to be heard -- a few tens of
  * milliseconds, a fifth of a second at most past two periods, where the
- * device stops answering -- so the close does not click; a paused one, or
- * the null backend's, closes at once. */
+ * device stops answering -- so the close does not click; a paused one
+ * whose own fade is done, or the null backend's, closes at once. */
 FNL_API void fnl_audio_close(FnlAudio *audio); /* [any] */
 /* False, writing nothing, for NULL. */
 FNL_API bool fnl_audio_info(const FnlAudio *audio,
@@ -4140,8 +4143,8 @@ FNL_API FnlResult fnl_audio_sound_create(const FnlAudioSoundDesc *desc,
 										 FnlAudioSound **out); /* [any] */
 /* The program's reference given up: the sound is freed once no voice holds
  * it, which a voice that played it to its end or was stopped gives up at the
- * stream's next fnl_audio_play(), at the next call that names that voice,
- * or as the stream closes. NULL does nothing. */
+ * stream's next fnl_audio_play() that it takes, at the next call that
+ * names that voice, or as the stream closes. NULL does nothing. */
 FNL_API void fnl_audio_sound_release(FnlAudioSound *sound); /* [any] */
 
 /* Up to `frames` frames of a streamed sound's, in its format and channels,
@@ -4489,7 +4492,7 @@ FNL_API uint32_t fnl_audio_voices_playing(FnlAudio *audio, uint64_t *playing,
  * it ran out. False, writing nothing, where the voice plays nothing -- from the
  * period its sound ends in, though its last frames may still be on their way to
  * the ear -- is paused, or its stream is, or has not had a period since the
- * play. Since 1.2. */
+ * play. A pause is read here once its fade, a period, is done. Since 1.2. */
 FNL_API bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice,
 									  double *frames); /* [any] */
 

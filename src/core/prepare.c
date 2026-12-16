@@ -47,6 +47,11 @@ void app_device_cb_leave(const App *was)
 	device_cb = was;
 }
 
+bool app_in_device_cb(const App *a)
+{
+	return a && device_cb == a;
+}
+
 bool app_device_ours(const App *a)
 {
 	return a && (app_renderer_state_ours(a) || prep_window == a);

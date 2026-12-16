@@ -2835,7 +2835,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	 * inner loop. Re-entrant and safe for it: app_drain_requests() clears the
 	 * block under the lock before spending any of it. fnl_quit() is not
 	 * reached this way and lands on release; see DESIGN *Win32*. */
-	case FNL_WM_WAKEUP: app_drain_requests(a); return 0;
+	case FNL_WM_WAKEUP:
+		/* The host's wake (win32_wakeup()), whichever window it came to. */
+		for (App *w = a->host->windows; w; w = w->next)
+			if (w->backend_state)
+				app_drain_requests(w);
+		return 0;
 
 	case FNL_WM_PRESENT_RENEW:
 		if (ask_take(a, wp)) {
@@ -3108,6 +3113,7 @@ static FnlResult win32_host_open(App *a)
 						"out of memory for the Win32 host state");
 	a->host->backend_host = hs;
 	hs->instance           = GetModuleHandleW(NULL);
+	hs->pump_thread        = GetCurrentThreadId();
 
 	/* Per-monitor v2: the client area is in physical pixels and WM_DPICHANGED
 	 * arrives with a rectangle to adopt. Failure is not fatal -- the process
@@ -3278,6 +3284,8 @@ static FnlResult win32_open(App *a)
 		goto fail;
 	}
 
+	if (!fnl_atomic_load_ptr(&hs->wake_hwnd))
+		fnl_atomic_store_ptr(&hs->wake_hwnd, p->hwnd);
 	/* The input method as text entry stands at the open (imm_associate()). */
 	imm_associate(a, p->hwnd);
 	/* Before the window is shown, and so before its first touch. */
@@ -3411,6 +3419,16 @@ static void win32_close(App *a)
 	 * go in win32_host_close(), once the last window has. A window drops only
 	 * its own handle on them. */
 	if (p->hwnd) {
+		/* The wake moves to a window that stays before this one goes. */
+		struct BackendHostState *hs = app_backend_host(a);
+		if (fnl_atomic_load_ptr(&hs->wake_hwnd) == (void *)p->hwnd) {
+			HWND next = NULL;
+			for (App *w = a->host->windows; w && !next; w = w->next)
+				if (w != a && w->backend_state && w->backend_state->hwnd &&
+					!w->backend_state->closing)
+					next = w->backend_state->hwnd;
+			fnl_atomic_store_ptr(&hs->wake_hwnd, next);
+		}
 		p->closing = true;
 		RemovePropW(p->hwnd, TABLET_PROPERTY);
 		DestroyWindow(p->hwnd);
@@ -3571,10 +3589,19 @@ static void win32_pump(App *a, int timeout_ms)
 	fnl_atomic_store_bool(&a->should_close, true);
 }
 
+/* Any thread. To the host's wake window, whose handler drains every
+ * window's requests: a message to a window, not the thread, since a modal
+ * loop -- a move, a size -- dispatches a window's and drops a thread's. */
 static void win32_wakeup(App *a)
 {
-	if (a->backend_state && a->backend_state->hwnd)
-		PostMessageW(a->backend_state->hwnd, FNL_WM_WAKEUP, 0, 0);
+	struct BackendHostState *hs = a->host->backend_host;
+	if (!hs)
+		return;
+	HWND to = fnl_atomic_load_ptr(&hs->wake_hwnd);
+	if (to)
+		PostMessageW(to, FNL_WM_WAKEUP, 0, 0);
+	else
+		PostThreadMessageW(hs->pump_thread, FNL_WM_WAKEUP, 0, 0);
 }
 
 /* Minimized, hidden, or never shown. Not "covered", which no Win32 call

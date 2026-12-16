@@ -836,8 +836,15 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 	if (pen_eraser)
 		f |= FNL_PEN_ERASER;
 	const NSPoint tilt = e.tilt;
-	pen_in             = true;
-	pen_app            = a;
+	/* Over another window now: the one it was over hears it leave, as
+	 * proximity's end would tell it (pen_proximity()). */
+	if (pen_in && pen_app && pen_app != a && pen_app->backend_state) {
+		app_input_age(pen_app, -1.0);
+		app_pen(pen_app, pen_app->ptr_x, pen_app->ptr_y, 0.0f, 0.0f, 0.0f,
+				pen_eraser ? FNL_PEN_ERASER : 0u);
+	}
+	pen_in  = true;
+	pen_app = a;
 	app_pen(a, pt.x, pt.y, e.pressure, (float)(tilt.x * 90.0),
 			(float)(tilt.y * 90.0), f);
 }
@@ -2364,6 +2371,10 @@ static void cocoa_close(App *a)
 	struct BackendState *p = a->backend_state;
 	if (!p)
 		return;
+	/* A window opened later at its address is not the one the pen was
+	 * over. */
+	if (pen_app == a)
+		pen_app = NULL;
 	@autoreleasepool {
 		if (p->window)
 			cocoa_release(a);

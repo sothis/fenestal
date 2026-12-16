@@ -592,8 +592,8 @@ static bool watch_sync(PwWatch *w)
 
 /* The watch begun on `core`, the loop's lock held, and brought up to date:
  * one round trip for the globals -- the metadata bound as it comes -- and
- * one for the metadata's properties. False, with nothing left listening,
- * where the server does not answer. */
+ * one for the metadata's properties. False where the server does not
+ * answer, its hooks still on: the caller ends it (watch_end()) either way. */
 static bool watch_begin(PwWatch *w, struct pw_thread_loop *loop,
 						struct pw_core *core, FnlAudio *s, bool follow_named)
 {

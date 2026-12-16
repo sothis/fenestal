@@ -3278,6 +3278,14 @@ static void pen_post(App *a, KmsInput *d, bool moved, uint64_t us)
 		return;
 	d->pen_said = f;
 	App *w      = kms_focus(a);
+	/* The focus followed the pointer to another output's window: the one
+	 * the pen was over hears it leave, as a window server's would. */
+	if (d->pen_win && d->pen_win != w) {
+		app_input_age(d->pen_win, -1.0);
+		app_pen(d->pen_win, d->pen_win->ptr_x, d->pen_win->ptr_y, 0.0f,
+				0.0f, 0.0f, 0u);
+	}
+	d->pen_win = (f & FNL_PEN_IN_RANGE) ? w : NULL;
 	const float pressure =
 		(f & FNL_PEN_TIP) ? axis_unit(&d->pres, d->pres.value, 1.0f) : 0.0f;
 	if (us)
@@ -3648,7 +3656,9 @@ static bool buttons_resync(App *a, KmsInput *d)
 	const uint32_t ms = (uint32_t)(now_seconds() * 1000.0);
 	for (size_t i = 0; i < sizeof BTN / sizeof BTN[0]; i++) {
 		bool down = key_bit(bits, sizeof bits, BTN[i].code);
-		if (BTN[i].b == FNL_BUTTON_LEFT && !(d->kind & KMS_PAD))
+		/* BTN_TOUCH is a pen's tip here; a touchscreen's is its contacts,
+		 * which touch_resync() reads, and a pad's is no press. */
+		if (BTN[i].b == FNL_BUTTON_LEFT && !(d->kind & (KMS_PAD | KMS_TOUCH)))
 			down = down || key_bit(bits, sizeof bits, BTN_TOUCH);
 		if (BTN[i].b == FNL_BUTTON_RIGHT && (d->kind & KMS_PEN))
 			down = down || key_bit(bits, sizeof bits, BTN_STYLUS);
@@ -8914,9 +8924,12 @@ static void kms_window_close(App *a)
 	/* Its contacts cancelled, the pointer's press with them, while its
 	 * state is still there to say so: a contact keeps the window it landed
 	 * in, which must not outlive it. */
-	for (int i = 0; i < p->host->input_count; i++)
+	for (int i = 0; i < p->host->input_count; i++) {
 		if (p->host->inputs[i].kind & KMS_TOUCH)
 			touches_cancel(&p->host->inputs[i], a);
+		if (p->host->inputs[i].pen_win == a)
+			p->host->inputs[i].pen_win = NULL;
+	}
 	/* The keyboard and pointer move to a window still open, before this
 	 * one's cursor and state go. */
 	if (p->host->focus == a)

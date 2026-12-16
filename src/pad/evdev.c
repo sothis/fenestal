@@ -93,6 +93,9 @@ typedef struct {
 	bool except;
 	int stop[2];
 	int notify;
+	/* A pad found while every slot was taken: looked for again when one
+	 * goes, which nothing in /dev/input would otherwise say. */
+	bool refused;
 	/* The devices' descriptors, for rumble from the caller's thread: the
 	 * reader takes it to close one, rumble to use one. */
 	FnlMutex lock;
@@ -423,14 +426,15 @@ static void dev_try(Evdev *e, const char *node)
 	/* Mapped where the driver follows the kernel's gamepad layout
 	 * (gamepad.rst): xpad, hid-playstation, hid-nintendo. hid-generic
 	 * numbers a HID gamepad's buttons from BTN_GAMEPAD whatever they are,
-	 * so its third and sixth are BTN_C and BTN_Z, which that layout has
-	 * not, and a DirectInput pad's right stick is Z and RZ with no RX and
-	 * RY: either is a joystick, its controls as the device numbers them,
-	 * rather than a layout read wrong. */
+	 * so one with three or more has BTN_C, which that layout has not, and
+	 * a DirectInput pad's right stick is Z and RZ with no RX and RY:
+	 * either is a joystick, its controls as the device numbers them,
+	 * rather than a layout read wrong. Not BTN_Z: hid-nintendo gives it
+	 * the Capture button. */
 	const bool zrz    = bit_set(abs_bits, ABS_Z) && bit_set(abs_bits, ABS_RZ);
 	const bool rstick = bit_set(abs_bits, ABS_RX) && bit_set(abs_bits, ABS_RY);
 	b->mapped = bit_set(key_bits, BTN_SOUTH) && bit_set(key_bits, BTN_EAST) &&
-				!bit_set(key_bits, BTN_C) && !bit_set(key_bits, BTN_Z) &&
+				!bit_set(key_bits, BTN_C) &&
 				bit_set(abs_bits, ABS_X) && bit_set(abs_bits, ABS_Y) &&
 				(!zrz || rstick);
 	b->trigger_axes = b->mapped && zrz;
@@ -474,6 +478,7 @@ static void dev_try(Evdev *e, const char *node)
 	const int slot = pad_attach(e->p, name, id.vendor, id.product, b->mapped,
 								nb, na);
 	if (slot < 0) {
+		e->refused = true;
 		close(fd);
 		return;
 	}
@@ -551,6 +556,11 @@ static void *pad_thread(void *arg)
 				if (gone || !dev_read(e, of[i]))
 					dev_close(e, of[i]);
 			}
+		/* After every one that hung up is closed, for that reason. */
+		if (e->refused && pad_slot_free(e->p)) {
+			e->refused = false;
+			rescan(e);
+		}
 		if (e->notify >= 0 && pf[1].revents) {
 			char buf[4096];
 			while (read(e->notify, buf, sizeof buf) > 0) {

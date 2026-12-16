@@ -2319,11 +2319,12 @@ static void touch_begin(App *a, const X11XiEvent *xe)
 	const double x = px_to_ptf(xe->event_x, s120);
 	const double y = px_to_ptf(xe->event_y, s120);
 	/* The first contact down anywhere is the pointer, unless the pointer
-	 * is captured: a captured pointer takes no press, as deco_press()
+	 * is captured -- a captured pointer takes no press, as deco_press()
 	 * says, and the way out of a capture is the keyboard's, for a finger
-	 * as for the mouse. */
+	 * as for the mouse -- or a button another device holds is down on the
+	 * window, whose drag the finger's press and lift would end. */
 	const bool pointer = hs->touch_n == 0 && !hs->touch_window &&
-						 !a->pointer_captured;
+						 !a->pointer_captured && !a->buttons_down;
 	hs->touches[hs->touch_n++] = (X11Touch){
 		.id = xe->detail, .source = xe->sourceid, .win = a,
 		.x = x, .y = y, .root_x = xe->root_x, .root_y = xe->root_y,

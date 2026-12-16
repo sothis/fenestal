@@ -4529,7 +4529,8 @@ with `FNL_EVENT_PEN` beside each of its pointer events through `app_pen()`.
 library's titlebar, its controls and the hit test are the pointer path's
 (`deco_press()`, `deco_drag()`), and they must work under a finger whatever
 the caller chose, so the backend makes the first contact -- the first down
-while no other is, the pointer not captured -- a left press where it lands,
+while no other is, the pointer not captured and no other device's button
+held on the window -- a left press where it lands,
 the pointer's motion while it moves and the release where it lifts, as the X
 server, Windows and the kernel's own drivers make one for a program that
 reads no touch. A program written for a mouse then works on a touchscreen
@@ -10592,10 +10593,10 @@ of ours that keeps the same time and calls the callback with no buffer.
 Closing wakes that thread rather than waiting out the requested period.
 A game's clock that follows the stream keeps running, which is what a
 silent machine wants; `no_fallback` asks for the failure instead. A WASAPI
-device that goes away mid-stream is the same: the clock goes on for half a
-second at a time while the default device is looked for again, less the
-time the next device takes to open (`TODO.md`). PipeWire
-and Core Audio move a stream to the next device themselves, but while no
+device that goes away mid-stream is the same: the clock goes on from when its
+buffer ran dry, half a second at a time while the default device is looked
+for again, less the time the next device takes to open. PipeWire and Core
+Audio move a stream to the next device themselves, but while no
 output is left at all -- or the service itself has gone -- they call
 nothing, and a clock that follows the stream would wait with them. A watch
 thread per stream on those two (`audio.c`) sees the calls stop -- none for
@@ -11229,26 +11230,26 @@ is paired -- several third-party dongles in their XInput mode -- reports
 the same bits connected or not, so nothing on the node tells them apart,
 and it is listed as a pad.
 
-It is mapped where it
-follows `gamepad.rst` -- `BTN_SOUTH` and `BTN_EAST`, no `BTN_C` or `BTN_Z`,
-and a right stick on `ABS_RX` and `ABS_RY` where it has Z and RZ:
-hid-generic numbers a HID gamepad's buttons from `BTN_GAMEPAD` whatever they
-are, and a DirectInput pad's right stick is Z and RZ, and either read as the
-layout would be wrong where a joystick is only unnamed. New
-nodes are heard of by inotify on Linux -- a node is made before its ACL is
-set, so an attribute change rescans too -- and by a rescan every two seconds
-on FreeBSD, whose devd socket is the KMS backend's to read. A joystick's raw
-buttons are numbered from `BTN_JOYSTICK` up, then from `BTN_MISC`, then the
-keys a pad has of its own below `BTN_MISC` (an arcade stick's, xpad's
-`KEY_RECORD` for a Series pad's share button), last so a pad without them
-numbers its buttons as before; its axes in code order, the multi-touch codes
-of a pad's touchpad left out. A
-`SYN_DROPPED` resyncs every key and axis by ioctl at the next report, so a
-release among the dropped events is posted. Rumble is one `FF_RUMBLE` effect,
-its id kept, rewritten by each call and played, on a node opened for writing
-where the user may. The device entries are published whole under the
-reader's lock: rumble reads them from the caller's thread, and an entry is
-built aside and published only once its descriptor is open.
+It is mapped where it follows `gamepad.rst` -- `BTN_SOUTH` and `BTN_EAST`,
+no `BTN_C`, and a right stick on `ABS_RX` and `ABS_RY` where it has Z and
+RZ: hid-generic numbers a HID gamepad's buttons from `BTN_GAMEPAD` whatever
+they are, so one with three has `BTN_C` (not `BTN_Z`, which hid-nintendo
+gives the Switch pads' Capture button), and a DirectInput pad's right stick
+is Z and RZ, and either read as the layout would be wrong where a joystick
+is only unnamed. New nodes are heard of by inotify on Linux -- a node is
+made before its ACL is set, so an attribute change rescans too -- and by a
+rescan every two seconds on FreeBSD, whose devd socket is the KMS backend's
+to read. A joystick's raw buttons are numbered from `BTN_JOYSTICK` up,
+then from `BTN_MISC`, then the keys a pad has of its own below `BTN_MISC`
+(an arcade stick's, xpad's `KEY_RECORD` for a Series pad's share button),
+last so a pad without them numbers its buttons as before; its axes in code
+order, the multi-touch codes of a pad's touchpad left out. A `SYN_DROPPED`
+resyncs every key and axis by ioctl at the next report, so a release among
+the dropped events is posted. Rumble is one `FF_RUMBLE` effect, its id kept,
+rewritten by each call and played, on a node opened for writing where the
+user may. The device entries are published whole under the reader's lock:
+rumble reads them from the caller's thread, and an entry is built aside and
+published only once its descriptor is open.
 
 **XInput, on Windows.** Opened at run time (`xinput1_4.dll`, else
 `xinput9_1_0.dll`) and read on the pads' own thread. XInput has no events, so

@@ -220,10 +220,13 @@ typedef struct {
 	KmsTouch touch[KMS_TOUCH_SLOTS];
 	/* A pen (KMS_PEN): the tools in range, a bit each from BTN_TOOL_PEN
 	 * to BTN_TOOL_LENS; FNL_PEN_TIP and the barrels, held; the flags last
-	 * posted; and whether the report changed a reading. */
+	 * posted; and whether the report changed a reading. `pen_win` is the
+	 * window told the pen is in range, NULL for none: told it left when the
+	 * readings go to another (pen_post()) or the window closes. */
 	uint8_t  pen_tools;
 	uint32_t pen_keys, pen_said;
 	bool     pen_new;
+	App     *pen_win;
 	/* Between two SYN_REPORTs: the motion that report carries, and for an
 	 * absolute device the axes it moved. */
 	double   dx, dy;

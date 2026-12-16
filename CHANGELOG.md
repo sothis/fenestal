@@ -39,21 +39,11 @@ so a program that calls one is refused by a 1.1 loader.
   buffer is now imported as an image and written by an image's copy, which
   keeps the uncached memory the kernel gives a scanout; a device that will
   not take it so writes it as a buffer, as before.
-  Audio: a PipeWire stream connects again after the service restarts,
-  where it had stayed silent until the program opened it again; on WASAPI
-  a named device another program holds exclusively plays on the default,
-  where the stream had been silent, and a move to another device no longer
-  leaves `fnl_audio_frames()` behind the wall clock by the time it took,
-  up to a second; on Core Audio a device listener already under way when
-  the stream closes no longer reads the freed stream. A pad's going reaches
-  every window that was told it came, not only the last. TAAU starts its
-  accumulation again at a change of antialiasing mode, where the first frame
-  after could mix in a history from before it. On X11 the first window's
-  activation carries the launcher's time (`DESKTOP_STARTUP_ID`), which a
-  window manager's focus-stealing prevention weighs, and more than eight
-  input devices going at once cancel every contact rather than leave some
-  waiting. On KMS a touchscreen that also reports relative motion moves
-  the pointer by it.
+  TAAU starts its accumulation again at a change of antialiasing mode,
+  where the first frame after could mix in a history from before it. On
+  X11 the first window's activation carries the launcher's time
+  (`DESKTOP_STARTUP_ID`), which a window manager's focus-stealing
+  prevention weighs.
 - **Touch: `FNL_EVENT_TOUCH_DOWN`, `_MOVE`, `_UP` and `_CANCEL`.** Each
   contact on a touchscreen is its own stream, `ev.touch` (`FnlTouchEvent`:
   the contact's id, where it is in window points, its pressure), a move
@@ -119,14 +109,10 @@ so a program that calls one is refused by a 1.1 loader.
   drew over since (`fnl_vulkan_scene_lost()`). Told what changed
   (`fnl_vulkan_scene_damage()`), KMS's copy path copies only that into the
   buffer it flips. Anywhere else the program is asked for the targets it
-  was asked for before. The window replays its full
-  overlay when the caller takes the image, since a clear may reach beyond
-  the scene. With confined library copies it can retain unchanged ink
-  outside the scene. Its solid rectangles are clears.
-  On a two-core 1.1 GHz Celeron with
-  lavapipe, a 320x200 picture filtered to 2048x1152 went from 193% of a
-  core at six frames a second to 5.5% showing every picture the program
-  makes (DESIGN *The scene as pixels, on a software device*).
+  was asked for before. On a two-core 1.1 GHz Celeron with lavapipe, a
+  320x200 picture filtered to 2048x1152 went from 193% of a core at six
+  frames a second to 5.5% showing every picture the program makes
+  (DESIGN *The scene as pixels, on a software device*).
 - **The pixel scene: a picture of the program's, drawn by the library.**
   `pixel_scene` (`FnlInitDesc`, `FnlWindowDesc`) makes the window's scene a
   picture the program hands over from any thread with
@@ -154,7 +140,8 @@ so a program that calls one is refused by a 1.1 loader.
   there is no sound service, a null stream keeps the same time and plays
   nothing, unless `no_fallback` asks for the failure; and where the service
   is left with no output at all, the stream's time goes on until it has
-  one. `fnl_audio_info()` says what it opened with.
+  one; a PipeWire service that restarts is connected to again.
+  `fnl_audio_info()` says what it opened with.
   `fnl_audio_set_paused()`, `fnl_audio_latency_ns()` and
   `fnl_audio_frames()` are the clock a game keeps its sound in step by;
   `fnl_audio_close()` ends it. It needs no window.

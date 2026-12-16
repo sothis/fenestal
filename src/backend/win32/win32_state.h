@@ -44,6 +44,12 @@ struct RawIn;
  * and the window's own in App::backend_state. See DESIGN *A second window*. */
 struct BackendHostState {
 	HINSTANCE instance;
+	/* Where a wake from any thread goes (win32_wakeup()): one live window's
+	 * handle, moved to another as it closes, and the pump's thread where
+	 * there is none. Never a window's own state, which its close frees
+	 * while a thread may still hold its App. */
+	FnlAtomicPtr wake_hwnd;
+	DWORD pump_thread;
 	/* FNL_WNDCLASS, and whether this host may unregister it: a class a
 	 * previous Fenestal in the process left behind exists and is good to
 	 * make a window from, but is not this host's to remove. */

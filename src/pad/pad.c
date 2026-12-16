@@ -164,6 +164,16 @@ void pad_detach(Pads *p, int slot)
 		fnl_log(FNL_LOG_INFO, "pad %d: gone", slot);
 }
 
+bool pad_slot_free(Pads *p)
+{
+	bool free_one = false;
+	fnl_mutex_lock(&p->lock);
+	for (int i = 0; i < FNL_PAD_MAX && !free_one; i++)
+		free_one = !p->slot[i].connected;
+	fnl_mutex_unlock(&p->lock);
+	return free_one;
+}
+
 /* The mapped button's edge, where the state moves. */
 static void mapped_edge(Pads *p, PadSlot *s, int slot, int b, bool down,
 						double age) FNL_REQUIRES(p->lock)

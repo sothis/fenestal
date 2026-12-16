@@ -1863,7 +1863,7 @@ const FnlRendererVtbl *renderer_scene_next(App *a)
 void fnl_scene_failed(FnlApp *app, const char *why)
 {
 	App *a = (App *)app;
-	if (!a || !app_renderer_state_ours(a))
+	if (!a || !app_renderer_state_ours(a) || !app_in_device_cb(a))
 		return;
 	/* Said once a failure: a scene that reports from on_record reports
 	 * every frame the move waits out (scene_failed_owed()). */

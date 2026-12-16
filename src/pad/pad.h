@@ -89,6 +89,9 @@ int pad_attach(Pads *p, const char *name, uint16_t vendor, uint16_t product,
 			   bool mapped, int raw_buttons, int raw_axes);
 /* It went: FNL_EVENT_PAD_REMOVED, and the slot is free. */
 void pad_detach(Pads *p, int slot);
+/* Whether a slot is free: a device refused for want of one may be tried
+ * again. */
+bool pad_slot_free(Pads *p);
 /* A button's edge: the mapped one (an FnlPadButton, or -1 where the mapping
  * names none) and the device's own index (-1 where there is none). The
  * event is the mapped button's where there is one, else the raw one with
