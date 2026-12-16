@@ -11872,6 +11872,16 @@ mouse. The rules, each for a reason:
   a bare `wl_touch.frame` -- and gives the id to the next finger, whose down
   was dropped as a duplicate and whose up then ended the palm. sway sends
   the palm as `wl_touch.cancel`.
+- A frame with nothing before it, while contacts are down, is that cancel:
+  weston's `libinput-device.c` has no case for libinput's touch cancel and
+  passes on the frame after it, and libinput makes no frame without an event
+  of its own, while wlroots and mutter send one only to a client they sent
+  an event to (`touch_frame()`). The frame does not say which contact went,
+  so every one is cancelled, as sway's cancel for the palm cancels every
+  one: a finger still down ends early, where the palm held the pointer's
+  press until the next finger. Said once in the log.
+  `FNL_FAULT=wl-touch-cancel-dropped` drops a compositor's own cancel, as
+  weston does.
 - `touch_pressing` makes `capture_pointer()` refuse during the contact's
   press, beside the core's own rule (*Touch and pen*): the lock is the
   `wl_pointer`'s, so it would take the mouse, which nobody pressed.
@@ -11879,8 +11889,8 @@ mouse. The rules, each for a reason:
 No machine here has a touchscreen. A uinput one under weston (pi4, the
 elitebook) and sway (fpbox) is the check (`section_touch()` in
 `tools/drive/stress.c`), first run on 2026-12-16: taps, two fingers and the
-bar's double tap pass on both; sway's palm is a cancel, and weston's ends
-only at the next finger, a failure of weston's the round keeps. The bar's
+bar's double tap pass on both; sway's palm is a cancel, and weston's a bare
+frame, read as one (above). The bar's
 drag is not measured there: neither says where the window is.
 
 **A pen is the pointer.** A compositor sends a client that binds tablet-v2
@@ -15908,6 +15918,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | the retired-swapchain early flush | `a->resized = true` every frame, `submitted = false` after `draw_frame()` | `retired_count` reaches `MAX_RETIRED` and `free_all_retired()` runs |
 | a half-built retired entry | `FNL_FAULT=framebuffers@2`, and a resize | the next turn rebuilds again, and two submitted frames later `vk_retire_tick()` tears the entry down and the loop carries on |
 | an offscreen target the device refuses | `FNL_FAULT=scene-target`, `scene-ms` or `scene-taau`, under `fenestal-dev lifecycle 6`; `scene-mlaa` under the testbed, as above | the first drops the whole target; `scene-ms` costs FSAA alone, `scene-taau` TAAU alone and `scene-mlaa` MLAA alone. One line through the log sink, once per target |
+| a touch cancel the compositor did not forward (Wayland) | `FNL_FAULT=wl-touch-cancel-dropped`, a Debug tree on Wayland, a palm of `uinput-hands`' touchscreen where the compositor sends a frame after its cancel; or a release tree on weston, whose cancel never comes | `Wayland: a touch frame with nothing in it, read as a cancel the compositor did not forward`, once; the contact cancelled and the pointer's press released. Run 2026-12-16 on weston 15.0.1 (aspire, release tree): the line once, the round's palm a cancel and a release, its 79 checks clean; the fault on sway not yet run |
 | no buffer for the caller's cursor image (Wayland) | `FNL_FAULT=wl-no-cursor-image`, a Debug tree on Wayland, the testbed's `--cursor-image` | `cursor image: no buffer for it; the shape instead`, and the shape over the content |
 | no RENDER cursor for the caller's cursor image (X11) | `FNL_FAULT=x11-no-cursor-image`, a Debug tree, `FNL_BACKEND=x11`, the testbed's `--cursor-image` | `X11: no RENDER cursor; a cursor image is shown as the shape`, once |
 | no cursor-plane buffer for the caller's cursor image (KMS) | `FNL_FAULT=kms-no-cursor-image`, a Debug tree, `FNL_BACKEND=kms`, the testbed's `--cursor-image` | `KMS: no buffer for the cursor image (…); the shape instead`, once an image, and the glyph over the content. Not run |

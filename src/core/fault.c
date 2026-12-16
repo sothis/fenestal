@@ -37,6 +37,7 @@ static const char *const SITES[] = {
 	"no-viewporter",        /* wayland: wp_viewporter not bound */
 	"wl-accelerated-relative", /* relative_motion: the accelerated delta */
 	"wl-no-cursor-image",   /* cursor_image_buffer: the shape instead */
+	"wl-touch-cancel-dropped", /* touch_cancel: the bare frame's instead */
 	"backend-no-display",   /* backend_choose_and_open: no server here */
 	"renderer-refused",     /* renderer_choose_and_build: none here */
 	"renderer-move-refused", /* renderer_swap: the renderer moved to */

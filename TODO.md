@@ -208,9 +208,10 @@ ledger, `tools/drive/status.c`); none of these is among them.
   a tablet or, as far as is known, a pad. The round's touch section
   (`section_touch()`, through `uinput-hands`' touchscreen) passes at
   `e78360c8` on pi4, fpbox and the elitebook -- Xorg, sway and KMS whole,
-  weston but for its palm, which ends only at the next finger (DESIGN
-  *Wayland*, *A touch is the pointer*); the elitebook's KMS did not start
-  (below). aspire passes the same on all three in the 1.2.0 release's
+  weston but for its palm, a bare frame the backend now reads as the cancel
+  (DESIGN *Wayland*, *A touch is the pointer*; passed on aspire's weston,
+  `FNL_FAULT=wl-touch-cancel-dropped` on sway owed); the elitebook's KMS did
+  not start (below). aspire passes the same on all three in the 1.2.0 release's
   review (2026-12-16), its pad section too; schenker is owed the round.
   Whether weston and sway take a touch's serial for `xdg_toplevel.move` is
   still unmeasured: neither says where the window is. Then

@@ -1554,7 +1554,8 @@ static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
 	struct BackendHostState *hs = hs_of(data);
 	if (!hs)
 		return;
-	App *a = win_for_surface(hs, s);
+	hs->touch_said = true;
+	App *a         = win_for_surface(hs, s);
 	if (!a)
 		return;
 	/* An id is unique among the contacts down, so a down for one still
@@ -1621,7 +1622,9 @@ static void touch_up(void *data, struct wl_touch *t, uint32_t serial,
 {
 	(void)t;
 	struct BackendHostState *hs = hs_of(data);
-	const int i                 = hs ? touch_find(hs, id) : -1;
+	if (hs)
+		hs->touch_said = true;
+	const int i = hs ? touch_find(hs, id) : -1;
 	if (i < 0)
 		return;
 	App *a         = hs->touches[i].win;
@@ -1638,7 +1641,9 @@ static void touch_motion(void *data, struct wl_touch *t, uint32_t time,
 {
 	(void)t;
 	struct BackendHostState *hs = hs_of(data);
-	const int i                 = hs ? touch_find(hs, id) : -1;
+	if (hs)
+		hs->touch_said = true;
+	const int i = hs ? touch_find(hs, id) : -1;
 	if (i < 0)
 		return;
 	App *a           = hs->touches[i].win;
@@ -1660,20 +1665,45 @@ static void touch_motion(void *data, struct wl_touch *t, uint32_t time,
 	app_pointer_from_touch(a, false);
 }
 /* The report's end. Each contact's event went as it came: a move coalesces
- * per contact in the queue, so nothing is gained by holding them here. */
+ * per contact in the queue, so nothing is gained by holding them here.
+ * With nothing before it, a frame is a cancel the compositor did not
+ * forward: weston 15 passes libinput's frame on and drops the cancel ahead
+ * of it (libinput-device.c has no case for LIBINPUT_EVENT_TOUCH_CANCEL),
+ * which is how a palm reaches the window, and nothing more of that contact
+ * follows. libinput makes no frame without an event of its own, and
+ * wlroots and mutter send one only to a client they sent an event to.
+ * Which contact the cancel was is not said, so every one is cancelled, as
+ * sway's wl_touch.cancel for a palm does; a finger still down then ends
+ * early rather than a palm holding the pointer's press for good. */
 static void touch_frame(void *data, struct wl_touch *t)
 {
-	(void)data;
 	(void)t;
+	struct BackendHostState *hs = hs_of(data);
+	if (!hs)
+		return;
+	const bool bare = !hs->touch_said;
+	hs->touch_said  = false;
+	if (bare && hs->touch_n > 0) {
+		if (!hs->touch_bare_said) {
+			hs->touch_bare_said = true;
+			fnl_log(FNL_LOG_INFO, "Wayland: a touch frame with nothing in "
+								  "it, read as a cancel the compositor "
+								  "did not forward");
+		}
+		touch_cancel_all(hs);
+	}
 }
 /* Every contact is the compositor's from here -- a gesture of its own, a
- * grab. */
+ * grab. FNL_FAULT=wl-touch-cancel-dropped drops it as weston does, so the
+ * frame after reads as bare and cancels instead (touch_frame()). */
 static void touch_cancel(void *data, struct wl_touch *t)
 {
 	(void)t;
 	struct BackendHostState *hs = hs_of(data);
-	if (hs)
-		touch_cancel_all(hs);
+	if (!hs || FNL_FAULT("wl-touch-cancel-dropped"))
+		return;
+	hs->touch_said = true;
+	touch_cancel_all(hs);
 }
 /* The seat is bound at version 5, so shape and orientation, version 6's,
  * are never sent. */

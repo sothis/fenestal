@@ -214,6 +214,10 @@ struct BackendHostState {
 	App *touch_window;
 	int32_t touch_id;
 	bool touch_pressing;
+	/* Whether anything of wl_touch's came since its last frame: a frame
+	 * with nothing before it is a cancel weston did not forward
+	 * (touch_frame()), said once in the log. */
+	bool touch_said, touch_bare_said;
 	/* The pen (DESIGN *Wayland*, *A pen is the pointer*): tablet-v2's
 	 * manager, bound once as the cursor-shape manager is and its registry
 	 * name kept for the same reason, and the seat's tablet seat made from
