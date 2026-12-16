@@ -567,6 +567,26 @@ static void events_until(Conn *c, const char *until, Str *t)
 	text_json(c, "events", args, t);
 }
 
+/* The events until `n` lines hold `needle`, or 3 s: `events` answers with
+ * what it holds once a frame's batch is in, so lines of input sent in
+ * several calls -- two clicks the port spaces past the double-click
+ * interval -- may come in two answers, the later one echoed only when the
+ * program next polls. */
+static void events_lines(Conn *c, const char *needle, int n, Str *out)
+{
+	Str          one = { 0 };
+	const double end = mono() + 3.0;
+	out->n           = 0;
+	if (out->p)
+		out->p[0] = '\0';
+	while (count_lines(out->p ? out->p : "", needle) < n && mono() < end) {
+		text_json(c, "events", "{\"wait_ms\":500}", &one);
+		if (one.p && one.n && strcmp(one.p, "no events") != 0)
+			str_add(out, one.p, one.n);
+	}
+	str_free(&one);
+}
+
 /* A point on the library's titlebar that no control covers: the middle of
  * the widest stretch between them, the grab margin off either end. */
 static bool bar_spot(Conn *c, const State *s, double *x, double *y)
@@ -1043,7 +1063,7 @@ static void run_checks(Conn *c, bool gpu, bool fullscreen)
 			  &t);
 	text_json(c, "pointer", "{\"action\":\"click\",\"x\":300,\"y\":300}",
 			  &t);
-	text_json(c, "events", "{\"wait_ms\":800}", &t);
+	events_lines(c, "button left release", 2, &t);
 	check("two clicks are not a double-click",
 		  !strstr(t.p ? t.p : "", "(click 2)") &&
 			  count_lines(t.p ? t.p : "", "press") == 2,
