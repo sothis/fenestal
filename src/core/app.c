@@ -1860,10 +1860,9 @@ const FnlRendererVtbl *renderer_scene_next(App *a)
 /* Recorded here and spent at the render loop's next turn (frame.c), where
  * nothing is half-recorded: from on_gpu_created that is before the first
  * frame, and the device pair is ended there as for a move. */
-void fnl_scene_failed(FnlApp *app, const char *why)
+void app_scene_failed(App *a, const char *why)
 {
-	App *a = (App *)app;
-	if (!a || !app_renderer_state_ours(a) || !app_in_device_cb(a))
+	if (!a || !app_renderer_state_ours(a))
 		return;
 	/* Said once a failure: a scene that reports from on_record reports
 	 * every frame the move waits out (scene_failed_owed()). */
@@ -1874,6 +1873,15 @@ void fnl_scene_failed(FnlApp *app, const char *why)
 			 why && why[0] ? why : "no reason given");
 	fnl_log(FNL_LOG_WARN, "the scene would not build on %s: %s",
 			a->renderer ? a->renderer->name : "this renderer", a->scene_why);
+}
+
+/* The caller's, from the two callbacks alone; a prepare job's reason comes
+ * through app_scene_failed() at the loop's turn, outside both. */
+void fnl_scene_failed(FnlApp *app, const char *why)
+{
+	App *a = (App *)app;
+	if (app_in_device_cb(a))
+		app_scene_failed(a, why);
 }
 
 /* The renderers the caller has a scene for, whatever named the one to

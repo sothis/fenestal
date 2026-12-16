@@ -38,12 +38,13 @@ so a program that calls one is refused by a 1.1 loader.
   the CPU's last-level cache, which the display engine does not read. The
   buffer is now imported as an image and written by an image's copy, which
   keeps the uncached memory the kernel gives a scanout; a device that will
-  not take it so writes it as a buffer, as before.
-  TAAU starts its accumulation again at a change of antialiasing mode,
-  where the first frame after could mix in a history from before it. On
-  X11 the first window's activation carries the launcher's time
-  (`DESKTOP_STARTUP_ID`), which a window manager's focus-stealing
-  prevention weighs.
+  not take it so writes it as a buffer, as before. TAAU starts its
+  accumulation again at a change of antialiasing mode, where the first
+  frame after could mix in a history from before it. On Wayland and X11 a
+  press that starts a move or a resize the window server runs -- on the
+  titlebar, an edge, or `fnl_begin_move()`'s -- is released to the caller
+  there, as on Windows: the server takes the release, and the caller held
+  the button until it next pressed it.
 - **Touch: `FNL_EVENT_TOUCH_DOWN`, `_MOVE`, `_UP` and `_CANCEL`.** Each
   contact on a touchscreen is its own stream, `ev.touch` (`FnlTouchEvent`:
   the contact's id, where it is in window points, its pressure), a move
@@ -380,12 +381,14 @@ so a program that calls one is refused by a 1.1 loader.
   letters under Ctrl then ignored them.
 - **A window asks for the keyboard when it opens.** X11 sends
   `_NET_ACTIVE_WINDOW` (and sets the input focus where no manager runs),
-  Win32 calls `SetForegroundWindow()`, and Wayland asks through
-  `xdg_activation_v1` (vendored as `protocols/xdg-activation-v1.xml`),
-  with the launcher's `XDG_ACTIVATION_TOKEN` where it handed one down; Cocoa
-  already made the window key. The window manager or compositor may refuse a
-  launch that carries no user action: the window is still shown, and a click
-  focuses it.
+  the first window's with the launcher's time and `_NET_STARTUP_ID` where
+  it handed down a `DESKTOP_STARTUP_ID`, Win32 calls
+  `SetForegroundWindow()`, and Wayland asks through `xdg_activation_v1`
+  (vendored as `protocols/xdg-activation-v1.xml`), with the launcher's
+  `XDG_ACTIVATION_TOKEN` where it handed one down; Cocoa already made the
+  window key. The window manager or compositor may refuse a launch that
+  carries no user action: the window is still shown, and a click focuses
+  it.
 
 ## 1.1.0
 

@@ -1165,7 +1165,10 @@ static VkCommandBuffer scan_record(App *a, uint32_t frame, uint32_t img)
 		return VK_NULL_HANDLE;
 	if (got > 0) {
 		/* No more than the frame: a frame smaller than the mode leaves the
-		 * rest of the buffer as it was, as the readback's copy does. */
+		 * rest of the buffer as it was, as the readback's copy does -- but
+		 * for an image's first copy, whose layout from UNDEFINED leaves the
+		 * rest undefined by the spec (DESIGN *Writing the scanout through
+		 * an image*). */
 		if (ext.width > (uint32_t)a->extent.w)
 			ext.width = (uint32_t)a->extent.w;
 		if (ext.height > (uint32_t)a->extent.h)

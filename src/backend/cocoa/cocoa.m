@@ -804,9 +804,8 @@ static void left_release(App *a, NSPoint pt)
  * and FnlPenEvent names no pen, so one is followed at a time: the
  * process's, on the main thread. */
 
-/* In range, as the last reading said, and on which window: compared with
- * the host's windows, never read through, since that window may be gone by
- * the time the pen leaves. */
+/* In range, as the last reading said, and on which window: forgotten when
+ * that window closes (cocoa_close()), so a window named here is open. */
 static bool pen_in;
 static App *pen_app;
 /* What came into range: the eraser end, or a puck, which is a mouse that

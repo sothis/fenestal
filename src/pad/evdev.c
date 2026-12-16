@@ -357,8 +357,12 @@ static void dev_try(Evdev *e, const char *node)
 			d = &e->dev[i];
 			break;
 		}
-	if (!d)
+	/* A Dev a slot: every one taken is every slot taken, and the node is
+	 * refused as pad_attach() would refuse it, to be tried once one frees. */
+	if (!d) {
+		e->refused = true;
 		return;
+	}
 	char path[64];
 	snprintf(path, sizeof path, EVDEV_DIR "/%s", node);
 	bool writable = true;

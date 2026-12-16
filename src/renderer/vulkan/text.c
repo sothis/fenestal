@@ -390,8 +390,11 @@ FnlResult create_text_pipeline(App *a)
 	FNL_TRY(build_atlas(a, scale_index(scale120(a))));
 	write_descriptor(a);
 
+	/* Cached where the device has it, as the overlay's arena is and for the
+	 * same reason: the hash and the replay read the glyphs back. */
 	FNL_TRY(create_instance_buffers(a, TEXT_ARENA_BYTES,
-									VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0,
+									VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+									VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
 									OVERLAY_MAX_IMAGES, VK(a)->text_vb,
 									&VK(a)->text_vb_mem, (void **)a->text_map));
 

@@ -79,6 +79,10 @@ const char PAD_SYS_NAME[] = "GameController";
 	 * for the main queue still runs after that, and finds `closing`. */
 	id on_connect, on_disconnect;
 	bool closing;
+	/* A controller was refused for want of a slot: the next one to go lets
+	 * the controllers still unlinked try again, GameController saying
+	 * nothing more of one already connected. Main thread. */
+	bool refused;
 	/* GCController.shouldMonitorBackgroundEvents as it was, where this
 	 * reader set it: the setting is the process's, put back at close. */
 	bool background_set, background_was;
@@ -159,8 +163,10 @@ static void attach(FnlPadReader *r, GCController *c)
 		return;
 	}
 	const int slot = pad_attach(r->p, name, 0, 0, true, 0, 0);
-	if (slot < 0)
+	if (slot < 0) {
+		r->refused = true;
 		return;
+	}
 	l->controller = c;
 	l->p          = r->p;
 	l->slot       = slot;
@@ -201,9 +207,21 @@ static void detach(FnlPadReader *r, int slot)
 
 static void gone(FnlPadReader *r, GCController *c)
 {
+	bool freed = false;
 	for (int i = 0; i < FNL_PAD_MAX; i++)
-		if (r->link[i] && r->link[i]->controller == c)
+		if (r->link[i] && r->link[i]->controller == c) {
 			detach(r, i);
+			freed = true;
+		}
+	if (!freed || !r->refused)
+		return;
+	/* attach() passes over one already linked, and sets `refused` again
+	 * where a slot is still wanting. The one going may still be listed. */
+	r->refused = false;
+	NSArray *now = [r->gc controllers];
+	for (id o in now)
+		if (o != c && [o isKindOfClass:r->gc])
+			attach(r, o);
 }
 
 /* ---- pad.h's ------------------------------------------------------------- */

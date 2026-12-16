@@ -128,7 +128,7 @@ static void prep_join(App *a, bool heed)
 	a->prep_why     = NULL;
 	fnl_atomic_store_bool(&a->prep_live, false);
 	if (heed && why)
-		fnl_scene_failed((FnlApp *)a, why);
+		app_scene_failed(a, why);
 }
 
 bool app_prepare_poll(App *a)

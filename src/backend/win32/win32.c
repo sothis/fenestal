@@ -3428,6 +3428,11 @@ static void win32_close(App *a)
 					!w->backend_state->closing)
 					next = w->backend_state->hwnd;
 			fnl_atomic_store_ptr(&hs->wake_hwnd, next);
+			/* And a wake of its own: DestroyWindow() drops what was posted
+			 * to this one, a wake among it, which the next turn would then
+			 * not see until some other message came. */
+			if (!next || !PostMessageW(next, FNL_WM_WAKEUP, 0, 0))
+				PostThreadMessageW(hs->pump_thread, FNL_WM_WAKEUP, 0, 0);
 		}
 		p->closing = true;
 		RemovePropW(p->hwnd, TABLET_PROPERTY);
@@ -3598,9 +3603,10 @@ static void win32_wakeup(App *a)
 	if (!hs)
 		return;
 	HWND to = fnl_atomic_load_ptr(&hs->wake_hwnd);
-	if (to)
-		PostMessageW(to, FNL_WM_WAKEUP, 0, 0);
-	else
+	/* The thread where there is no window, or where the one loaded was
+	 * destroyed before the post: a thread's message ends the pump's wait
+	 * as well, and the loop's turn drains the requests. */
+	if (!to || !PostMessageW(to, FNL_WM_WAKEUP, 0, 0))
 		PostThreadMessageW(hs->pump_thread, FNL_WM_WAKEUP, 0, 0);
 }
 

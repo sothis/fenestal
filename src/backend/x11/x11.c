@@ -1376,6 +1376,19 @@ static void wm_moveresize(App *a, int root_x, int root_y, uint32_t direction,
 	 * button that was lit under it. */
 	deco_release(a);
 	deco_publish_hover(a, ZONE_CONTENT);
+	/* Nor any release: the manager's grab takes it. Each press posted is
+	 * released here, as Win32's on_capture_lost() does, or the caller holds
+	 * the button, and no finger is the pointer here (touch_begin()), until
+	 * it is next pressed; the pen's buttons with it. */
+	for (int b = FNL_BUTTON_LEFT; b <= FNL_BUTTON_RIGHT; b++)
+		if (a->buttons_down & (1u << b))
+			app_pointer_button(a, (FnlButton)b, false, a->ptr_x, a->ptr_y, 0);
+	const uint32_t held = FNL_PEN_TIP | FNL_PEN_BARREL_1 | FNL_PEN_BARREL_2;
+	if (p->pen_dev && (p->pen_flags & held)) {
+		p->pen_flags &= ~held;
+		app_pen(a, p->pen_x, p->pen_y, 0.0f, p->pen_tilt_x, p->pen_tilt_y,
+				p->pen_flags);
+	}
 }
 
 /* An 8-bit sRGB colour as a pixel of the root visual, or black where the
@@ -3663,8 +3676,8 @@ static FNL_MUST_USE FnlResult create_gfx_connection(struct BackendHostState *hs)
 }
 
 /* The launcher's startup notification, for the first window: the id put on
- * the window before it maps (_NET_STARTUP_ID), which ends the launch's
- * feedback where the manager keeps one, and the time at its end ("_TIME"
+ * the window before it maps (_NET_STARTUP_ID), which tells the manager
+ * the window is the launch's, and the time at its end (the last "_TIME"
  * and the server's milliseconds, which launchers write), answered for the
  * activation -- the click that launched the program, which a request of the
  * window's own does not carry. XCB_CURRENT_TIME where there is none. Left
@@ -3683,7 +3696,11 @@ static uint32_t launch_id(App *a)
 	xcb_change_property(p->conn, XCB_PROP_MODE_REPLACE, p->window,
 						p->atom[FNL_ATOM_NET_STARTUP_ID],
 						p->atom[FNL_ATOM_UTF8_STRING], 8, (uint32_t)len, id);
-	const char *t = strstr(id, "_TIME");
+	/* The last, as GTK reads it: what comes before is the launcher's to
+	 * name, and may hold the word too. */
+	const char *t = NULL;
+	for (const char *s = strstr(id, "_TIME"); s; s = strstr(s + 1, "_TIME"))
+		t = s;
 	if (!t)
 		return XCB_CURRENT_TIME;
 	uint32_t ms = 0;

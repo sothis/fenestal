@@ -707,14 +707,19 @@ typedef struct {
 	FnlMutex again_lock;
 	FnlCond again_cond;
 	bool live, lost, stop;
-	/* now_seconds() when a connection last stood, again_lock's: a stream
-	 * that fails at once is not made again sooner than PW_AGAIN_S after. */
-	double stood_at;
+	/* now_seconds() when a connection last stood, and the wait after it
+	 * went, again_lock's: a stream that fails soon after it stands is not
+	 * made again sooner than `again_wait` after, which grows (again_run()). */
+	double stood_at, again_wait;
 } PwStream;
 
 /* How long the stream waits between tries to connect again: a restarted
  * service is up in well under a second, and a try is two round trips. */
 #define PW_AGAIN_S 1.0
+/* A connection that went sooner than PW_STOOD_S after it stood doubles the
+ * wait before the next, to PW_AGAIN_MAX_S. */
+#define PW_STOOD_S     10.0
+#define PW_AGAIN_MAX_S 30.0
 
 static int pw_state(const PwStream *p)
 {
@@ -919,12 +924,19 @@ static void *again_run(void *arg)
 		}
 		p->live = false;
 		p->lost = false;
-		/* A connection that failed as soon as it stood -- refused at the
-		 * link, say -- is not made again at once, and again, for ever. */
+		/* A connection that failed soon after it stood -- refused at the
+		 * link, say -- is not made again at once, and again, for ever,
+		 * logging each: the wait doubles while they keep failing so, and
+		 * after one that stood it is PW_AGAIN_S again. */
 		const double since = now_seconds() - p->stood_at;
-		if (since < PW_AGAIN_S)
+		double wait        = PW_AGAIN_S;
+		if (since < PW_STOOD_S && p->again_wait > 0.0)
+			wait = p->again_wait * 2.0 < PW_AGAIN_MAX_S ? p->again_wait * 2.0
+													  : PW_AGAIN_MAX_S;
+		p->again_wait = wait;
+		if (since < wait)
 			(void)fnl_cond_wait_for(&p->again_cond, &p->again_lock,
-									PW_AGAIN_S - since);
+									wait - since);
 		if (p->stop)
 			break;
 		fnl_mutex_unlock(&p->again_lock);

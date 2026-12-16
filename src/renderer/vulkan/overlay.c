@@ -162,8 +162,14 @@ FnlResult create_overlay_pipelines(App *a)
 						  VK(a)->render_pass, iv, ifr, VK(a)->image_layout, 0,
 						  NULL, 0, OVERLAY_BLEND_ALPHA);
 
+	/* Cached where the device has it: the overlay's hash and its replay read
+	 * the instances back every recording (vk_overlay_hash(), inst_meets()),
+	 * and the first coherent type is on a discrete GPU often the window onto
+	 * its memory, which the CPU reads uncached (DESIGN *KMS: no window
+	 * server*). The GPU reads some kilobytes a frame of it. */
 	FNL_TRY(create_instance_buffers(a, OVERLAY_ARENA_BYTES,
-									VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0,
+									VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+									VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
 									OVERLAY_MAX_IMAGES, VK(a)->ovl_vb,
 									&VK(a)->ovl_vb_mem, (void **)a->ovl_map));
 	return FNL_OK;

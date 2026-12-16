@@ -392,6 +392,34 @@ static void device_latency(CaStream *c, AudioDeviceID dev)
 		fnl_atomic_store_u64(&c->s->latency_ns, ns);
 }
 
+/* The period asked of `dev`, as its I/O buffer: a wish, which the device
+ * may hold to the least any of its clients asks. The buffer counts the
+ * device's frames, the period the stream's. Then a render is asked for no
+ * more than the unit's slice, whose default a long period can pass: every
+ * render would then fail. The device's frames or the stream's, whichever
+ * are more -- a slow stream on a fast device counts six device frames to
+ * one -- and twice that, for the converter's rounding. With the unit not
+ * initialised, at the open and at a move: the buffer is each device's own,
+ * and the next device's rate may want a larger slice. */
+static void unit_period(CaStream *c, AudioDeviceID dev)
+{
+	const FnlAudio *s = c->s;
+	if (!s->want_period)
+		return;
+	const UInt32 want = device_frames(dev, s->want_period, s->info.rate);
+	if (want)
+		(void)ca.set_property(c->unit, kAudioDevicePropertyBufferFrameSize,
+							  kAudioUnitScope_Global, 0, &want, sizeof want);
+	const UInt32 more = want > s->want_period ? want : s->want_period;
+	const UInt32 need = more * 2u;
+	UInt32 most = 0, size = sizeof most;
+	if (ca.get_property(c->unit, kAudioUnitProperty_MaximumFramesPerSlice,
+						kAudioUnitScope_Global, 0, &most, &size) == noErr &&
+		most < need)
+		(void)ca.set_property(c->unit, kAudioUnitProperty_MaximumFramesPerSlice,
+							  kAudioUnitScope_Global, 0, &need, sizeof need);
+}
+
 /* The HAL unit moved to `dev`, `move` held: stopped, which waits for the
  * render under way, set and started again. The render's timing begins
  * again with it, the new device's sample times being no continuation of
@@ -409,6 +437,8 @@ static void unit_move(CaStream *c, AudioDeviceID dev) FNL_REQUIRES(c->move)
 	OSStatus st =
 		ca.set_property(c->unit, kAudioOutputUnitProperty_CurrentDevice,
 						kAudioUnitScope_Global, 0, &dev, sizeof dev);
+	if (st == noErr)
+		unit_period(c, dev);
 	if (st == noErr && (st = ca.initialize(c->unit)) == noErr)
 		c->initialized = true;
 	if (st == noErr && (st = ca.start(c->unit)) == noErr)
@@ -663,34 +693,8 @@ bool audio_open_coreaudio(FnlAudio *s)
 	if (st == noErr)
 		st = ca.set_property(c->unit, kAudioUnitProperty_SetRenderCallback,
 							 kAudioUnitScope_Input, 0, &cb, sizeof cb);
-	/* The period asked for, as the device's I/O buffer: a wish, which the
-	 * device may hold to the least any of its clients asks. The buffer
-	 * counts the device's frames, the period the stream's. */
-	UInt32 want = 0;
-	if (st == noErr && s->want_period) {
-		want = device_frames(target, s->want_period, s->info.rate);
-		if (want)
-			(void)ca.set_property(c->unit, kAudioDevicePropertyBufferFrameSize,
-								  kAudioUnitScope_Global, 0, &want,
-								  sizeof want);
-	}
-	/* A render is asked for no more than the unit's slice, whose default a
-	 * long period can pass: every render would then fail. The device's
-	 * frames or the stream's, whichever are more -- a slow stream on a fast
-	 * device counts six device frames to one -- and twice that, for the
-	 * converter's rounding. */
-	if (st == noErr && s->want_period) {
-		const UInt32 more = want > s->want_period ? want : s->want_period;
-		const UInt32 need = more * 2u;
-		UInt32 most = 0, size = sizeof most;
-		if (ca.get_property(c->unit, kAudioUnitProperty_MaximumFramesPerSlice,
-							kAudioUnitScope_Global, 0, &most, &size) == noErr &&
-			most < need)
-			(void)ca.set_property(c->unit,
-								  kAudioUnitProperty_MaximumFramesPerSlice,
-								  kAudioUnitScope_Global, 0, &need,
-								  sizeof need);
-	}
+	if (st == noErr)
+		unit_period(c, target);
 	if (st == noErr && (st = ca.initialize(c->unit)) == noErr)
 		c->initialized = true;
 	/* The period is the device's I/O buffer as the stream sees it, and not

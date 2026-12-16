@@ -3604,13 +3604,13 @@ static void inputs_close_end(struct BackendHostState *hs, InputClosers *c)
  * holding (KmsInput::buttons) -- not the window's, which another device's
  * presses are in too. The kernel's state is ahead of the batch read, so a
  * press met again later in it is already counted and goes no further.
- * BTN_TOUCH is a left press on every device but a pad, as on_button() takes
- * it: a tablet's pen has it in BTN_LEFT's place, and its barrels in the
- * right's and the middle's. A touchscreen is none of this: touch_resync()
- * reads its slots. And a pad's finger and an absolute device's axes are
- * read afresh: the reports dropped moved them, and one that moves a single
- * axis next would pair it with the other's place before the drop, or a
- * pad's delta span the whole gap. */
+ * BTN_TOUCH is a left press on every device but a pad and a touchscreen,
+ * as on_button() takes it: a tablet's pen has it in BTN_LEFT's place, and
+ * its barrels in the right's and the middle's. A touchscreen's contacts are
+ * touch_resync()'s, which reads its slots. And a pad's finger and an
+ * absolute device's axes are read afresh: the reports dropped moved them,
+ * and one that moves a single axis next would pair it with the other's
+ * place before the drop, or a pad's delta span the whole gap. */
 static bool buttons_resync(App *a, KmsInput *d)
 {
 	uint8_t bits[sizeof app_backend_host(a)->down];

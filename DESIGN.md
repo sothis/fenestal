@@ -3544,7 +3544,10 @@ checks exist to prevent, and from the same caller-supplied number.
 from a launcher, a script or a test harness looks broken until it is clicked,
 and the request is the caller's ordinary expectation. Each platform is asked
 in its own way: X11 sends `_NET_ACTIVE_WINDOW` to the root, and sets the input
-focus itself where no EWMH manager runs; Win32 calls `SetForegroundWindow()`
+focus itself where no EWMH manager runs, the first window with the launcher's
+`DESKTOP_STARTUP_ID` put on it as `_NET_STARTUP_ID` before it maps and the
+time at that id's end as the activation's (`launch_id()`; left in the
+environment, as Wayland's token is); Win32 calls `SetForegroundWindow()`
 after the window is shown; Wayland asks through `xdg_activation_v1`, with a
 token naming the app and the surface (`protocols/xdg-activation-v1.xml`), and
 for the first window with the launcher's `XDG_ACTIVATION_TOKEN` as well, the
@@ -10611,14 +10614,16 @@ between looks, four a second while the service calls.
 
 A PipeWire service that goes altogether -- restarted, or ended -- leaves
 the stream unconnected, or in its error state, and nothing of PipeWire's
-brings it back. A
-thread per stream (`again_run()` in `pipewire.c`) is told by the state's
-change and makes the connection again, a try a second, each the open's
-own (`pw_connect()`), with the format and the target it was made with, and
-none sooner than a second after the last stood, for a stream refused as soon
-as it connects. A loss while one is being made is read off its state once it
-stands. The stream is destroyed on that thread and never on the loop's, which
-PipeWire does not allow; the watch keeps the clock meanwhile.
+brings it back. A thread per stream (`again_run()` in `pipewire.c`) is told
+by the state's change and makes the connection again, a try a second, each
+the open's own (`pw_connect()`), with the format and the target it was made
+with, and none sooner than a second after the last stood. A stream that goes
+again within ten seconds of standing -- refused at the link, say, which comes
+after the state the open waits for -- waits twice as long as the time before,
+to 30 s, and one that stood longer a second again. A loss while one is being
+made is read off its state once it stands. The stream is destroyed on that
+thread and never on the loop's, which PipeWire does not allow; the watch
+keeps the clock meanwhile.
 
 **Mono to 7.1, at the rate asked.** Each service converts rate and format
 for a shared-mode client, and maps a layout onto the device's speakers --
@@ -11142,7 +11147,11 @@ glide's length against the periods each service runs at.
 the events and answers the snapshot, the same on every system, and a reader
 for each system feeds it through `pad.h` -- `evdev.c` on Linux and FreeBSD,
 `xinput.c` on Windows, `gamecontroller.m` on macOS. Off unless asked: a
-program with no use for a pad opens no device and starts no thread.
+program with no use for a pad opens no device and starts no thread. A pad
+found while all eight slots are taken waits for one to free: `evdev.c` scans
+again once one has (`pad_slot_free()`), `gamecontroller.m` attaches the
+controllers it refused when one goes, and XInput's empty slots are asked
+every second.
 
 **The program's, not a window's.** A pad is held by a person, not by a
 window, and a program with two windows has one set of pads, so the
@@ -11467,19 +11476,19 @@ atlas's 727,044 bytes decode in about 38 ms. With the blob in it, the 0.5.0
 `libfenestal.dll` 1,262,489; the wider bake, of six scales, put the Linux
 release tree's `libfenestal.so` at 4,042,544.
 
-It expands into a **scratch block, not into the mapping**, and that is the one
-rule mapped memory has: never read back from it. `find_memory_type()` takes the
-first `HOST_VISIBLE|HOST_COHERENT` type, which is uncached — write-combining,
-whether it is across the bus or in system memory — so linear writes stream and
-reads are single uncached transactions. This codec reads: a match is a copy
-from what has just been written, and a run is a match at offset 1, so most of
-the output comes back through those reads. Decoding in place runs the whole
-expansion at uncached-read speed, and the cost scales with the atlas. Timed
-inside `build_atlas()` on the X11 build for the narrower bake, the median of
-five start-ups at each `--scale`, with the decoder pointed at the mapped
+It expands into a **scratch block, not into the mapping**, and that is the rule
+for memory mapped write-only: never read back from it. `find_memory_type()`
+takes the first `HOST_VISIBLE|HOST_COHERENT` type, which is uncached —
+write-combining, whether it is across the bus or in system memory — so linear
+writes stream and reads are single uncached transactions. This codec reads: a
+match is a copy from what has just been written, and a run is a match at offset
+1, so most of the output comes back through those reads. Decoding in place runs
+the whole expansion at uncached-read speed, and the cost scales with the atlas.
+Timed inside `build_atlas()` on the X11 build for the narrower bake, the median
+of five start-ups at each `--scale`, with the decoder pointed at the mapped
 staging memory for the one column and at a zeroed scratch block, then copied,
-for the other, the mapping ran at 4.0 to 5.0 MB/s and the scratch column at
-14 to 17 MB/s.
+for the other, the mapping ran at 4.0 to 5.0 MB/s and the scratch column at 14
+to 17 MB/s.
 
 The scratch column is the standalone decode above with the allocation and the
 copy on top. The mapping costs three and a half to four times that — less of
@@ -11499,9 +11508,7 @@ where the guess missed.
 
 Asking `find_memory_type()` for `HOST_CACHED` instead is the other way round and
 the wrong one: the type is not guaranteed to exist, it is the slower side for
-the device's own read during the copy, and the same helper serves the instance
-buffers, which are written and never read and want exactly the memory this one
-does not.
+the device's own read during the copy.
 
 The cell table goes through the same codec. It is a `GlyphCell` per (scale,
 size, glyph), and only `TEXT_UI` has absent ones, all past its Latin set — 7,416
@@ -11843,7 +11850,13 @@ mouse. The rules, each for a reason:
   release posted and the contact cancelled to the caller
   (`touch_handed_over()`): the compositor owns it from there, and the
   protocol promises it no up and no cancel. A caller that saw the press would
-  otherwise hold a button until the next contact.
+  otherwise hold a button until the next contact. The window's other
+  contacts are cancelled with it, the grab taking the device where the
+  compositor wills; an up that comes for one later finds nothing. Any
+  button still held -- the mouse's, where the press was its -- is released
+  then too (`buttons_handed_over()`), as X11's `wm_moveresize()` and
+  Win32's `on_capture_lost()` release theirs: the server's grab takes the
+  release, and a button left held keeps every finger from being the pointer.
 - The window is told the pointer entered and left with the contact only
   where the mouse is not inside it: inside, the mouse's own enter and leave
   are in force, and its next motion puts its position back.
@@ -11878,10 +11891,13 @@ events are one report up to its `frame`, which posts them in order, the
 pointer's calls first and `FNL_EVENT_PEN` after, so its flags say what is
 held. The tip is the left button and the barrel's `BTN_STYLUS` and
 `BTN_STYLUS2` the right and the middle; each press's serial is the one
-`grab_serial()` hands `xdg_toplevel.move` and `.resize`. A move to another
-surface ends the tool over the one it left before it begins over the next,
-and leaving proximity releases anything the window was told is held, the
-protocol's own releases ahead of it or not. The enter and the leave are
+`grab_serial()` hands `xdg_toplevel.move` and `.resize`, and a tip whose
+down was handed over is released at once, as a touch is, and taken off what
+is held (`pen_handed_over()`): the protocol promises no up while the
+compositor holds the grab, and one that comes later posts nothing. A move to
+another surface ends the tool over the one it left before it begins over the
+next, and leaving proximity releases anything the window was told is held,
+the protocol's own releases ahead of it or not. The enter and the leave are
 posted only where the mouse is not inside, as a touch's are. The tool's
 cursor is its own: a shape through
 `wp_cursor_shape_manager_v1.get_tablet_tool_v2` under the proximity serial,
@@ -13934,24 +13950,25 @@ keeps the image's memory object, and with it the external control: the image
 Mesa's own display path renders into is written that way, and showed nothing.
 
 So each buffer is imported as an image where the device has
-`VK_EXT_image_drm_format_modifier` (`scan_import_image()`): the format's
-layout the backend names (`KmsScanTarget::modifier`, a dumb buffer's linear),
-offered for transfer writes and importable from a dma-buf at the size, made
-with the buffer's own pitch (`VkImageDrmFormatModifierExplicitCreateInfoEXT`)
-on a dedicated allocation of the image's size, and written by
-`vkCmdCopyImage` in `GENERAL`, released to and taken from the external family
-as the buffer was. The first copy lays it out from `UNDEFINED`, the only
-layout an imported image can be made in; that copy is the whole frame.
-A device without the extension, or that refuses the image, writes the buffer
-as before, said in one line, for the device's life: every pair is made alike.
-`FNL_FAULT=kms-scan-image-refused` forces that. Measured on aspire (gc,
-`fenestal-dev pace 0 12 --draw --no-vsync`): through the image 326.7 presents
-a second, a new frame at every refresh (721 shown in 12 s at 60.02 Hz) and
-7.2 ms from latch to screen at the median; through the buffer 320.7, 722
-and 7.2 ms. The testbed watched through the
-image showed no stray pixel. The bar's occasional jump of a few pixels is
-the hold's, in both: the frame a refresh shows is the newest done before it,
-5 to 17 ms old, and the bar moves 480 pixels a second.
+`VK_EXT_image_drm_format_modifier` (`scan_import_image()`): the format's layout
+the backend names (`KmsScanTarget::modifier`, a dumb buffer's linear), offered
+for transfer writes and importable from a dma-buf at the size, made with the
+buffer's own pitch (`VkImageDrmFormatModifierExplicitCreateInfoEXT`) on a
+dedicated allocation of the image's size, and written by `vkCmdCopyImage` in
+`GENERAL`, released to and taken from the external family as the buffer was. The
+first copy lays it out from `UNDEFINED`, the only layout an imported image can
+be made in; that copy is the whole frame, and where the frame is smaller than
+the mode the rest of the buffer is undefined by the spec from then on (on ANV,
+the one device seen, it is left as it was). A device without the extension, or
+that refuses the image, writes the buffer as before, said in one line, for the
+device's life: every pair is made alike. `FNL_FAULT=kms-scan-image-refused`
+forces that. Measured on aspire (gc, `fenestal-dev pace 0 12 --draw
+--no-vsync`): through the image 326.7 presents a second, a new frame at every
+refresh (721 shown in 12 s at 60.02 Hz) and 7.2 ms from latch to screen at the
+median; through the buffer 320.7, 722 and 7.2 ms. The testbed watched through
+the image showed no stray pixel. The bar's occasional jump of a few pixels is
+the hold's, in both: the frame a refresh shows is the newest done before it, 5
+to 17 ms old, and the bar moves 480 pixels a second.
 
 **The copy path stays on the headless surface.** The renderer's own images
 end the window pass in the transfer layout, not the present layout, so they
@@ -14480,8 +14497,9 @@ would read the window faster, not usably so), the one pass first and so cold:
 
 (the HD 630 itself: 5.4 to copy, 0.7 in one pass). So the readback asks
 for a `HOST_CACHED` type first and takes the old one where a device has
-none; a buffer the CPU only writes -- the overlay's and the text's
-instances -- keeps the first, which is where writes are fastest. Still
+none, and so do the overlay's and the text's instances, which the
+overlay's hash and its replay read back each recording (`vk_overlay_hash()`,
+`inst_meets()`), the GPU reading some kilobytes a frame of them. Still
 coherent: nothing invalidates. And a device chosen by name is the only one
 asked to take the display where a device carries the name; when it will
 not, the frames go by the copy path, where `pick_device()` chooses among

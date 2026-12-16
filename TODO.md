@@ -39,27 +39,11 @@ run again on 2026-12-02 and still show what their drafts say.
   `docs/pelf-freebsd.md`; `PELF_FIXES` in `tools/linuxpack.c` comes out
   once a release has them.
 
-## Defects found by reading, not yet fixed
+## Defects found by reading
 
-A defect a read finds goes here, checked against the code. These were found
-in the 1.2.0 reviews (2026-12-16) and are what 1.2.0 ships with; each wants
-something the lab has to see or measure before its fix, and the header or
-DESIGN says what a program sees where it reaches one.
-
-- **Wayland: a move or a resize started by a pen.** `xdg_toplevel.move`
-  takes the tool's down serial (`tool_post()`), but nothing is ended when
-  the window is handed over, as `touch_handed_over()` ends a contact: if
-  the compositor sends the tool no up and no proximity-out while it holds
-  the grab, `WlTool::held` keeps the tip and the next touch of the pen
-  posts no press. What the compositors send there has not been seen; the
-  fix wants a pen on GNOME and on weston first.
-- **Vulkan: the overlay's hash reads its instance arenas back**
-  (`vk_overlay_hash()`, every recording with incremental present or the
-  copy path), as `inst_meets()` and `record_rects()` do on a replay. The
-  arenas are the first host-visible coherent type, on a discrete GPU often
-  memory the CPU reads uncached. The fix is the hash folded in as each
-  instance is appended, or the arenas asked for cached memory; either
-  wants measuring on a discrete GPU first.
+A defect a read finds goes here, checked against the code. None is open:
+the 1.2.0 reviews' (2026-12-16) are fixed, and what each fix is owed
+follows.
 
 Fixed by reading on 2026-12-16 and not yet run, each owed a check: Core
 Audio's listeners handed a serial (a device unplugged as a stream closes,
@@ -73,9 +57,26 @@ bare machine with `uinput-hands`' pad); X11's first window activated with
 the launcher's `DESKTOP_STARTUP_ID` time (a launch from KDE's menu on
 schenker, whose KWin keeps focus-stealing prevention); X11's contacts all
 cancelled where more than eight devices go at once; KMS's touchscreen that
-reports relative motion too (no such device in the lab); and TAAU's history
-voided at a mode change or a still `fnl_invalidate()` (the testbed's
-antialiasing switched with the scene still, watched for a ghost).
+reports relative motion too (no such device in the lab); TAAU's history
+voided at a mode change (the testbed's antialiasing switched with the
+scene still, watched for a ghost); Wayland's pen tip released where its
+down started a move (`pen_handed_over()`; no pen in the lab), and the
+window's other contacts cancelled where a touch started one (no
+touchscreen); Core Audio's period asked of the device a stream moves to (a
+named device unplugged from a stream that asked for a period, on the Mac);
+and the Vulkan overlay's and text's instances in cached memory where the
+device has it, which the overlay's hash and replay read back (a `--bench`
+round with incremental present, and one by the KMS copy path, on
+schenker's GTX 1050 Ti under NVK, before and after). And the release
+review's: Win32's wake through the host's own window (`fnl_post_main()`
+from a worker after the first of two windows closed, on a laptop), a
+ninth pad taken once a slot frees (nine uinput pads on a bare machine;
+`uinput-hands` makes one), and WASAPI's clock across a device pulled out
+(the wall clock again). And this round's: a titlebar drag's press released
+when the window server takes the move (the echo's release after a drag on
+Wayland and X11 here, and on KWin); PipeWire's wait growing for a stream
+that fails soon after it stands (a target refused at the link); and
+Win32's wake posted afresh when its window closes.
 
 ## Checks that can be run here and have not been
 

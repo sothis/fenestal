@@ -5108,6 +5108,42 @@ static uint32_t grab_serial(const struct BackendState *p)
 	return p->left_held ? p->left_serial : p->button_serial;
 }
 
+/* The pen's tip, where its down was the serial handed over: tablet-v2
+ * promises the client no up while the compositor holds the grab, so the tip
+ * is released now, as touch_end() releases a contact's press, and taken off
+ * what is held as well as what was posted -- an up that comes later then
+ * posts nothing, and the tool's next down is a press. */
+static void pen_handed_over(struct BackendHostState *hs, App *a)
+{
+	WlTool *t              = hs->pen;
+	struct BackendState *p = a->backend_state;
+	if (!t || t->win != a || !(t->posted & FNL_PEN_TIP) || !p->left_held ||
+		p->left_serial != t->down_serial)
+		return;
+	t->held &= ~(uint32_t)FNL_PEN_TIP;
+	t->posted &= ~(uint32_t)FNL_PEN_TIP;
+	p->left_held   = false;
+	const double x = win_pt(a, t->sx), y = win_pt(a, t->sy);
+	app_pointer_button(a, FNL_BUTTON_LEFT, false, x, y, 0);
+	app_pen(a, x, y, 0.0f, t->tilt_x, t->tilt_y,
+			FNL_PEN_IN_RANGE | tool_flags(t));
+}
+
+/* What is still held once the pen's and the touch's are let go -- the
+ * mouse's press that started it, and any other: the compositor's grab takes
+ * the release and sends the window none, so each is released now, as
+ * Win32's on_capture_lost() does, or the caller holds the button, and no
+ * finger is the pointer here (touch_down()), until it is next pressed. A
+ * release the compositor does send later says so again. */
+static void buttons_handed_over(App *a)
+{
+	a->backend_state->left_held = false;
+	const double x = win_pt(a, a->ptr_x), y = win_pt(a, a->ptr_y);
+	for (int b = FNL_BUTTON_LEFT; b <= FNL_BUTTON_RIGHT; b++)
+		if (a->buttons_down & (1u << b))
+			app_pointer_button(a, (FnlButton)b, false, x, y, 0);
+}
+
 /* A contact down on the window that has just been handed a move or a resize
  * is the compositor's from here, and it need send no more of it -- no up,
  * no cancel -- so it is ended now, and what comes of it later is ignored.
@@ -5118,6 +5154,7 @@ static uint32_t grab_serial(const struct BackendState *p)
 static void touch_handed_over(App *a)
 {
 	struct BackendHostState *hs = a->backend_state->host;
+	pen_handed_over(hs, a);
 	if (hs->touch_window == a) {
 		/* The contact is cancelled to the caller -- a content press it
 		 * moved the window from with fnl_begin_move(); a contact on the
@@ -5128,8 +5165,15 @@ static void touch_handed_over(App *a)
 			touch_forget(hs, i);
 			app_touch(a, FNL_EVENT_TOUCH_CANCEL, hs->touch_id, x, y, 1.0f);
 		}
+		/* And the window's other contacts: the grab may take the device,
+		 * their ups then the compositor's, and no cancel need come. An up
+		 * that does come later finds no contact, as one never seen. */
+		for (int j = hs->touch_n - 1; j >= 0; j--)
+			if (hs->touches[j].win == a)
+				touch_cancel_one(hs, j);
 		touch_end(hs);
 	}
+	buttons_handed_over(a);
 }
 
 static void wl_begin_move(App *a)

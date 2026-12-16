@@ -746,7 +746,10 @@ void app_prepare_wait(App *a);                                 /* prepare.c */
 const App *app_device_cb_enter(const App *a);                  /* prepare.c */
 void app_device_cb_leave(const App *was);                      /* prepare.c */
 /* Whether `a`'s on_gpu_created or on_record runs on this thread now. */
-bool app_in_device_cb(const App *a);                         /* prepare.c */
+bool app_in_device_cb(const App *a);                           /* prepare.c */
+/* fnl_scene_failed() without its test for the callbacks: a prepare job's
+ * reason, joined at the loop's turn. Render thread. */
+void app_scene_failed(App *a, const char *why);                /* app.c */
 FNL_MUST_USE FnlResult app_prepare_draw(App *a, int w, int h); /* prepare.c */
 
 /* renderer.h's, which comes later, named for the prototypes below. */

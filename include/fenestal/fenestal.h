@@ -1449,9 +1449,10 @@ typedef struct {
  * one or fails, or a second window open on the same device, whose scene
  * a move would take with it -- the window closes and fnl_run() (fnl_pump())
  * returns FNL_ERR_NO_DEVICE, fnl_last_error() saying why; fnl_run() then
- * ends the run, every window with it. On the render thread, in a callback,
- * or on the main thread in on_gpu_created before the render thread starts;
- * anywhere else it does nothing. Since 1.2. */
+ * ends the run, every window with it. In on_gpu_created or on_record
+ * alone, on whichever thread runs it -- the main thread's on_gpu_created
+ * before the render thread starts included; anywhere else it does nothing.
+ * Since 1.2. */
 FNL_API void fnl_scene_failed(FnlApp *app, const char *why); /* [render] */
 
 /* A job of fnl_scene_prepare(), run on a thread of the library's: NULL
@@ -1771,7 +1772,8 @@ FNL_API bool fnl_poll_event(FnlApp *app, FnlEvent *out); /* [any] */
  * Off unless FnlInitDesc::pads asks: a program that has no use for a pad
  * opens no device. With it on, every gamepad and joystick the system lets the
  * program read takes a slot, 0 to FNL_PAD_MAX - 1, which it keeps until it
- * goes; FNL_EVENT_PAD_ADDED and _REMOVED say when. Pads are the program's,
+ * goes, one found while every slot is taken the next to free;
+ * FNL_EVENT_PAD_ADDED and _REMOVED say when. Pads are the program's,
  * not a window's: their events go to the queue of the window that has the
  * focus, and to none while no window of the program has it unless
  * FnlInitDesc::pads_in_background says so (then to the first window's). A
@@ -2535,7 +2537,7 @@ FNL_API bool fnl_offscreen_supported(const FnlApp *app); /* [any] */
  * rather than compiling it there. FNL_TARGET_DIRECT always;
  * FNL_TARGET_OFFSCREEN where fnl_offscreen_supported();
  * FNL_TARGET_OFFSCREEN_MS where fnl_max_samples() is above 1 as well;
- * FNL_TARGET_TRANSFER where the program offers the copy
+ * FNL_TARGET_TRANSFER on Vulkan where the program offers the copy
  * (FnlInitDesc::scene_transfer) -- may, not will: the device decides that
  * one. 0 for NULL. Since 1.2. */
 FNL_API uint32_t fnl_scene_targets(const FnlApp *app); /* [any] */
