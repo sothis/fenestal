@@ -75,6 +75,10 @@ struct FnlAudio {
 	 * 0 and the stream is held, which fnl_audio_close() reads. */
 	float pause_gain;
 	FnlAtomicBool silent;
+	/* fnl_audio_set_gain()'s factor, a float's bits, any thread's; and the
+	 * gain the stream's thread has reached towards it (audio_run()). */
+	FnlAtomicU32 gain_want;
+	float gain;
 	/* fnl_audio_close()'s fade: 0 none, 1 asked for, 2 the fade made
 	 * (audio_run()), every frame after it silence. The fade is
 	 * `fade_frames` long, of which `fade_done` are made: the stream's
@@ -113,6 +117,21 @@ struct FnlAudio {
 	void (*close)(FnlAudio *s);
 	void *impl;
 };
+
+/* A float through a 32-bit atomic. */
+static inline uint32_t float_bits(float f)
+{
+	uint32_t u;
+	memcpy(&u, &f, sizeof u);
+	return u;
+}
+
+static inline float bits_float(uint32_t u)
+{
+	float f;
+	memcpy(&f, &u, sizeof f);
+	return f;
+}
 
 /* The bytes of one sample of the stream's format. */
 static inline size_t audio_sample_bytes(const FnlAudio *s)

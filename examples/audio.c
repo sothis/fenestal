@@ -5,12 +5,13 @@
  *
  * A tone on the system's sound service -- PipeWire, WASAPI or Core Audio --
  * filled from the stream's own thread, with no window needed for it: the
- * window here only says what opened and pauses it. Where there is no sound
- * service, the null stream keeps the same time and plays nothing.
+ * window here only says what opened, pauses it and sets its volume. Where
+ * there is no sound service, the null stream keeps the same time and plays
+ * nothing.
  *
  * Shows: fnl_audio_open fnl_audio_info fnl_audio_latency_ns
- *        fnl_audio_set_paused fnl_audio_frames fnl_audio_close
- *        fnl_overlay_text fnl_poll_event
+ *        fnl_audio_set_paused fnl_audio_set_gain fnl_audio_gain
+ *        fnl_audio_frames fnl_audio_close fnl_overlay_text fnl_poll_event
  */
 
 #include <fenestal/fenestal.h>
@@ -65,6 +66,13 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 		} else if (ev.key.key == FNL_KEY_SPACE) {
 			s->paused = !s->paused;
 			fnl_audio_set_paused(s->audio, s->paused);
+		} else if (ev.key.key == FNL_KEY_UP || ev.key.key == FNL_KEY_DOWN) {
+			/* A tenth a press, held to 0 and 1, which the stream reaches
+			 * over its next period without a click. */
+			float g = fnl_audio_gain(s->audio) +
+					  (ev.key.key == FNL_KEY_UP ? 0.1f : -0.1f);
+			g = g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g;
+			fnl_audio_set_gain(s->audio, g);
 		}
 	}
 
@@ -85,6 +93,9 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	fnl_overlay_text(app, 16, 64, FNL_TEXT_UI, ink,
 					 s->paused ? "paused: space plays, q quits"
 							   : "space pauses, q quits");
+	snprintf(line, sizeof line, "volume %.0f %%: up and down set it",
+			 (double)fnl_audio_gain(s->audio) * 100.0);
+	fnl_overlay_text(app, 16, 88, FNL_TEXT_UI, ink, line);
 	/* The figures move while nothing else does. */
 	fnl_invalidate(app);
 }

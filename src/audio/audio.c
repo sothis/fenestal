@@ -114,15 +114,29 @@ static bool fade_out(FnlAudio *s, void *out, uint32_t frames)
 	return s->fade_done >= s->fade_frames;
 }
 
-/* `out` faded from the pause's gain towards `to`, 0 or 1, a step a frame:
- * the stream paused or unpaused where it stands clicks. */
-static void pause_ramp(FnlAudio *s, void *out, uint32_t frames, float to)
+/* `g` a step towards `to`, not past it. */
+static float step_to(float g, float to, float step)
 {
+	return to > g ? fminf(g + step, to) : fmaxf(g - step, to);
+}
+
+/* `out` at the pause's gain, moving towards `pause_to`, 0 or 1, times the
+ * stream's own (fnl_audio_set_gain()), moving towards `gain_to`: each a
+ * step a frame, as a whole swing takes fade_length(), since either changed
+ * where it stands clicks. One pass for both, and none for a stream at 1
+ * and 1, or held silent. */
+static void level_apply(FnlAudio *s, void *out, uint32_t frames,
+						float pause_to, float gain_to)
+{
+	float p = s->pause_gain, v = s->gain;
+	if (p == pause_to && v == gain_to && (p * v == 1.0f || p == 0.0f))
+		return;
 	const float step = 1.0f / (float)fade_length(s);
 	const uint32_t ch = s->device_channels;
-	float g = s->pause_gain;
 	for (uint32_t i = 0; i < frames; i++) {
-		g = to > g ? fminf(g + step, to) : fmaxf(g - step, to);
+		p = step_to(p, pause_to, step);
+		v = step_to(v, gain_to, step);
+		const float g = p * v;
 		for (uint32_t c = 0; c < ch; c++) {
 			const size_t k = (size_t)i * ch + c;
 			if (s->info.sample == FNL_AUDIO_F32)
@@ -131,7 +145,8 @@ static void pause_ramp(FnlAudio *s, void *out, uint32_t frames, float to)
 				((int16_t *)out)[k] = (int16_t)((float)((int16_t *)out)[k] * g);
 		}
 	}
-	s->pause_gain = g;
+	s->pause_gain = p;
+	s->gain = v;
 }
 
 void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
@@ -141,8 +156,11 @@ void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 	 * from there. Nobody hears the null stream, and nothing has been heard
 	 * before the first period: those go to where they are told at once. */
 	const float to = fnl_atomic_load_bool(&s->paused) ? 0.0f : 1.0f;
-	if (!out || fnl_atomic_load_u64(&s->frames) == 0)
+	const float gain_to = bits_float(fnl_atomic_load_u32(&s->gain_want));
+	if (!out || fnl_atomic_load_u64(&s->frames) == 0) {
 		s->pause_gain = to;
+		s->gain = gain_to;
+	}
 	const bool paused = to == 0.0f && s->pause_gain == 0.0f;
 	fnl_atomic_store_bool(&s->silent, paused);
 	if (out) {
@@ -160,8 +178,11 @@ void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 	/* The voices over what the program made, in the device's channels. */
 	if (s->mixer)
 		mixer_run(s, out, frames, skipped, paused);
-	if (out && s->pause_gain != to)
-		pause_ramp(s, out, frames, to);
+	/* The pause's fade and the stream's gain over the whole, after the
+	 * voices' limiter: a gain is 1 at most, so nothing it leaves passes
+	 * full scale. */
+	if (out)
+		level_apply(s, out, frames, to, gain_to);
 	/* fnl_audio_close()'s fade, over everything: the period after the ask
 	 * ramps to silence, and the ones after are silence. */
 	const uint32_t closing = fnl_atomic_load_u32(&s->closing);
@@ -560,6 +581,8 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 	audio_text_copy(s->want_device, sizeof s->want_device, d.device);
 	s->strict = d.no_fallback;
 	s->pause_gain = 1.0f;
+	s->gain = 1.0f;
+	fnl_atomic_store_u32(&s->gain_want, float_bits(1.0f));
 	fnl_mutex_init(&s->dev_lock);
 	/* Before the backend, which calls from its open on. */
 	if (d.voices > 0 &&
@@ -668,6 +691,19 @@ void fnl_audio_set_paused(FnlAudio *audio, bool paused)
 {
 	if (audio)
 		fnl_atomic_store_bool(&audio->paused, paused);
+}
+
+bool fnl_audio_set_gain(FnlAudio *audio, float gain)
+{
+	if (!audio || !(gain >= 0.0f && gain <= 1.0f))
+		return false;
+	fnl_atomic_store_u32(&audio->gain_want, float_bits(gain));
+	return true;
+}
+
+float fnl_audio_gain(const FnlAudio *audio)
+{
+	return audio ? bits_float(fnl_atomic_load_u32(&audio->gain_want)) : 0.0f;
 }
 
 uint64_t fnl_audio_frames(const FnlAudio *audio)

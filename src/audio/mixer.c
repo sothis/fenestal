@@ -520,21 +520,6 @@ static void flag_give(FnlAtomicU32 *busy)
 	fnl_atomic_add_u32(busy, UINT32_MAX);
 }
 
-/* A float through a 32-bit atomic. */
-static uint32_t float_bits(float f)
-{
-	uint32_t u;
-	memcpy(&u, &f, sizeof u);
-	return u;
-}
-
-static float bits_float(uint32_t u)
-{
-	float f;
-	memcpy(&f, &u, sizeof f);
-	return f;
-}
-
 /* ---- sounds ------------------------------------------------------------ */
 
 static void sound_ref(FnlAudioSound *sound)

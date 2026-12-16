@@ -11080,9 +11080,25 @@ so a sound ends when it would have been heard to and a game's clock and
 its sounds stay together. While the stream is paused, voices hold their
 place, as the program's own `fill` is not called. A pause fades the
 stream to silence over a period, 5 ms at the least, as the close does
-(`pause_ramp()` in `audio.c`), the mixer and `fill` running on through
+(`level_apply()` in `audio.c`), the mixer and `fill` running on through
 the fade, and only then holds; unpausing fades in the same way. The
 null stream, which nobody hears, pauses at once.
+
+**The stream's own volume is one factor over all of it.**
+`fnl_audio_set_gain()` scales what `fill` made and the voices together,
+after the limiter, where the master bus's gain reaches the voices alone:
+a program that fills its own samples -- an emulator's mix, a decoder's --
+has no bus to turn down, and each such program would otherwise write the
+same atomic, the same loop and, as often as not, no ramp. It rides the
+pause's pass (`level_apply()`): each factor moves a step a frame towards
+what was asked, a whole swing over `fade_length()`, so a volume key does
+not click, and a stream at 1 and 1 makes no pass at all. It is 1 at most:
+after the limiter, a gain above it would pass full scale again. It is the
+program's, not the system's per-stream volume (PipeWire's `channelVolumes`,
+WASAPI's `ISimpleAudioVolume`, Core Audio's unit volume): those differ by
+service, the null stream has none, and a session manager that restores a
+remembered volume at the stream's start would override what the program
+asked for, where the person keeps the system's mixer for themselves.
 
 **Mixed in float, a block at a time.** Every voice is mixed into its
 bus's block of 256 frames in the device's channels; the buses are folded

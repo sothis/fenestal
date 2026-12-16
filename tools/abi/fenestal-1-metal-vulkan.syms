@@ -180,6 +180,8 @@ fnl_audio_close
 fnl_audio_info
 fnl_audio_latency_ns
 fnl_audio_set_paused
+fnl_audio_set_gain
+fnl_audio_gain
 fnl_audio_frames
 fnl_audio_devices
 fnl_audio_device

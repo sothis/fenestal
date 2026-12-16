@@ -152,7 +152,9 @@ so a program that calls one is refused by a 1.1 loader.
   `fnl_audio_info()` says what it opened with.
   `fnl_audio_set_paused()`, `fnl_audio_latency_ns()` and
   `fnl_audio_frames()` are the clock a game keeps its sound in step by;
-  `fnl_audio_close()` ends it. It needs no window.
+  `fnl_audio_set_gain()` is the program's volume over all the stream
+  plays, its own samples and the voices alike, reached over a period
+  without a click; `fnl_audio_close()` ends it. It needs no window.
 - **Audio voices: up to 4096 sounds on a stream, placed in space.** A
   stream opened with `voices` (`FnlAudioDesc`, up to
   `FNL_AUDIO_VOICES_MAX`, 4096) mixes them on its own thread, over what

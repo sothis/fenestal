@@ -3944,6 +3944,18 @@ FNL_API uint64_t fnl_audio_latency_ns(const FnlAudio *audio); /* [any] */
  * still count. Unpaused, it fades in again the same way. The null stream,
  * which nobody hears, pauses and unpauses at once. */
 FNL_API void fnl_audio_set_paused(FnlAudio *audio, bool paused); /* [any] */
+/* The stream's volume: a factor, 0 to 1, on everything it plays -- what
+ * `fill` made and the voices together, after the limiter -- where a bus's
+ * gain (fnl_audio_set_bus()) reaches the voices alone. 1, the default,
+ * leaves the stream as made. A new gain is reached over the next period,
+ * 5 ms at the least, as a pause fades, so a volume key does not click; the
+ * null stream, which nobody hears, takes it at once. False, changing
+ * nothing, for NULL or a gain out of range (not a number among them). The
+ * program's own volume, not the system's mixer's, which the person sets
+ * apart from it. Since 1.2. */
+FNL_API bool fnl_audio_set_gain(FnlAudio *audio, float gain); /* [any] */
+/* The gain last set, 1 before any; 0 for NULL. Since 1.2. */
+FNL_API float fnl_audio_gain(const FnlAudio *audio); /* [any] */
 /* The frames the stream has played since it opened, skipped and paused ones
  * included: the stream's own clock, at its rate. */
 FNL_API uint64_t fnl_audio_frames(const FnlAudio *audio); /* [any] */

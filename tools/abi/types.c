@@ -511,6 +511,8 @@ FUNC(fnl_audio_close, void, (FnlAudio *audio));
 FUNC(fnl_audio_info, bool, (const FnlAudio *audio, FnlAudioInfo *out));
 FUNC(fnl_audio_latency_ns, uint64_t, (const FnlAudio *audio));
 FUNC(fnl_audio_set_paused, void, (FnlAudio *audio, bool paused));
+FUNC(fnl_audio_set_gain, bool, (FnlAudio *audio, float gain));
+FUNC(fnl_audio_gain, float, (const FnlAudio *audio));
 FUNC(fnl_audio_frames, uint64_t, (const FnlAudio *audio));
 FUNC(fnl_audio_devices, uint32_t,
 	 (FnlAudioBackend backend, FnlAudioDevice *out, uint32_t count));
