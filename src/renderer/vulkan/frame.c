@@ -1812,9 +1812,10 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 	 * thing that says a driver's own present thread is done, which the
 	 * frame countdown and vkQueueWaitIdle do not (vk_state.h,
 	 * present_fence). The slot's is reused only once its last present was
-	 * waited for; one a failed present may never signal is made again at
-	 * its next use, and one a swapchain retired with has left the slot
-	 * (swapchain_hand_over()), which makes a fresh one the same way. */
+	 * waited for; a failed present's is waited at its next use and made
+	 * again where it has not signalled, and one a swapchain retired with
+	 * has left the slot (swapchain_hand_over()), which makes a fresh one
+	 * the same way. */
 	VkSwapchainPresentFenceInfoKHR pf = {
 		.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR,
 		.swapchainCount = 1,
@@ -1824,11 +1825,29 @@ static void frame_present(App *a, uint32_t frame, uint32_t img,
 	double t_cost = t_rec;
 	if (VK(a)->present_fence && !VK(a)->surfaceless) {
 		VkFence *f = &VK(a)->present_fence_of[frame];
-		if (*f == VK_NULL_HANDLE || VK(a)->present_fence_stale[frame]) {
-			/* A stale one never left the slot, so only it is ours to
-			 * destroy. */
-			if (*f != VK_NULL_HANDLE)
-				vkDestroyFence(VK(a)->device, *f, NULL);
+		/* A failed present's fence is still the queue's: a present the
+		 * engine refused out of date is still enqueued, and its fence
+		 * signals with it (VUID-vkDestroyFence-fence-01120, X11 on NVIDIA
+		 * at each fullscreen switch). It is waited, as present_settle()
+		 * waits a retired swapchain's, and kept where it signals; one
+		 * that does not may never, and is let go undestroyed for a fresh
+		 * one, since the engine may yet signal it. */
+		if (*f != VK_NULL_HANDLE && VK(a)->present_fence_stale[frame]) {
+			const double tw = now_seconds();
+			const bool   done =
+				!FNL_FAULT("vk-present-fence-unsignalled") &&
+				vkWaitForFences(VK(a)->device, 1, f, VK_TRUE,
+								ACQUIRE_TIMEOUT_NS) == VK_SUCCESS;
+			t_cost += now_seconds() - tw;
+			if (!done) {
+				fnl_log(FNL_LOG_WARN,
+						"Vulkan: a failed present's fence did not signal; "
+						"it is let go and another made");
+				*f = VK_NULL_HANDLE;
+			}
+			VK(a)->present_fence_stale[frame] = false;
+		}
+		if (*f == VK_NULL_HANDLE) {
 			const VkFenceCreateInfo rfci = {
 				.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
 				.flags = VK_FENCE_CREATE_SIGNALED_BIT,

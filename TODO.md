@@ -124,7 +124,11 @@ ledger, `tools/drive/status.c`); none of these is among them.
   not derived again); a scene whose `feature_chain` carries present id,
   wait, id 2, timing or swapchain maintenance 1 (no `sType` twice); one
   surface query a swapchain build; the present fence's waits bounded by a
-  second, and a retired chain kept while its fence is pending.
+  second, and a retired chain kept while its fence is pending. A failed
+  present's fence waited and kept (DESIGN *Per-image instance buffers*)
+  ran clean in a gc round on aspire's GTX 960M under X11
+  (2026-12-16, eight fullscreen switches); owed: its fault row,
+  `vk-present-fence-unsignalled`, on the same.
 - **TAAU**: across an acquire that returns nothing the history starts again
   (`frame_skip()`); an X11 resize drag with a swapchain made without the
   scaling chain leaves `present_scale` alone (`scale_check()`); its depth

@@ -738,8 +738,9 @@ struct RendererState {
 	 * to a thread of its own, so neither the frame countdown nor
 	 * vkQueueWaitIdle says the driver is done with it, and its attach of
 	 * a pixmap already destroyed is a stream of X errors (2026-11-30,
-	 * fpbox). A present that failed may never signal, so its slot's fence
-	 * is made again at its next use (present_fence_stale). */
+	 * fpbox). A present that failed is still enqueued and its fence the
+	 * queue's, so the slot's is waited at its next use and made again only
+	 * where it has not signalled (present_fence_stale). */
 	bool                  present_fence;
 	VkFence               present_fence_of[MAX_FRAMES_IN_FLIGHT];
 	bool                  present_fence_stale[MAX_FRAMES_IN_FLIGHT];

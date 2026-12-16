@@ -7165,9 +7165,21 @@ and the queue idle.
 The entry owns that fence from the hand-over on. Its slot in the array is
 emptied at the hand-over and a fresh fence is made at that slot's next
 present, so nothing waits, resets or destroys one the presentation engine
-may still be about to signal -- a stale fence is the one a failed present
-may never signal, and it never left its slot, which is what lets it be
-destroyed and made again.
+may still be about to signal.
+
+A failed present's fence never leaves its slot, and it is still the
+queue's: a present the engine refused out of date is enqueued all the same
+(the spec says so of its semaphore waits), and its fence signals with it.
+Destroyed unwaited at the slot's next present, it is a fence in use: the
+validation layer named it at every fullscreen switch on X11 with NVIDIA 580
+(`VUID-vkDestroyFence-fence-01120`, a `gc` round on aspire's GTX 960M,
+2026-12-16). So it is waited at that next present, bounded as every present
+fence is (100 ms), and kept where it has signalled; one that has not may
+never, and it is let go undestroyed for a fresh one, as `present_settle()`
+lets a retired swapchain's go past its second, since the engine may yet
+signal it. `FNL_FAULT=vk-present-fence-unsignalled` forces that. The `gc`
+round run again with it was clean: eight switches, no error, and every
+failed present's fence signalled by the slot's next present.
 
 Each is freed as it expires, and **batching the drains was tried and turned
 down**. The destroy needs a `vkQueueWaitIdle` — Vulkan 1.0 gives a present no
@@ -15901,6 +15913,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | KMS with the console not given back to an output the window leaves | `FNL_FAULT=kms-console-back`, a Debug tree on KMS, an output picked from the titlebar's list | `KMS: … dark` in place of `KMS: … back to the console`: the output left with no signal, as before the console came back |
 | KMS with a driver that will not squeeze a frame into a mode | `FNL_FAULT=kms-fit-refused`, a Debug tree on KMS, a mode of another shape than the panel's picked | `KMS: … would not squeeze WxH into WxH (the atomic commit); stretched to the panel instead`, once a mode; the window the mode's size from the next frame, `fnl_pixel_aspect()` the stretch's |
 | KMS with a driver that will not take a computer's timing | `FNL_FAULT=kms-pc-timing-refused`, a Debug tree on KMS, a TV-timed mode picked on an HDMI monitor that overscans | `KMS: … would not take WxH at a computer's timing (…); at the TV timing, which it may overscan`, once a mode, and the mode shown at its TV timing |
+| a failed present's fence that does not signal (Vulkan) | `FNL_FAULT=vk-present-fence-unsignalled`, a Debug tree on X11 whose driver refuses a present at a fullscreen switch (NVIDIA 580; F11 in the testbed) | `Vulkan: a failed present's fence did not signal; it is let go and another made`, once a refused present; the frames go on, no `VUID-vkDestroyFence-fence-01120`, and at exit the layer names the fences let go as never destroyed. Not yet run |
 | X11's sync value released at the flush, not when Present shows the frame | `FNL_FAULT=x11-sync-at-swap`, `x11-vulkan` in a Debug tree, the border dragged | the drag as before the hold: `pace_sweep.c --border` falls, frames with tens of ms of `other` |
 | no refresh rate known on X11 | `FNL_FAULT=x11-refresh`, a Debug tree, `FNL_BACKEND=x11` | every monitor's rate 0, read as unknown: the frames paced by the measured period alone |
 | no `FNL_STAMP` to take the clipboard's server time from (X11) | `FNL_FAULT=x11-clip-unstamped`, a Debug tree, `FNL_BACKEND=x11`, a copy and a paste | `the clipboard has no server time to stamp with; copy and paste at CurrentTime`, once; the selection taken and asked for at once, and every paste answered as before, none left to the deadline. Run 2026-11-03: `x11-vulkan`, `gc`, the line once and the round's clipboard checks and 107 others clean |

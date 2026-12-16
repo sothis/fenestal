@@ -44,7 +44,10 @@ so a program that calls one is refused by a 1.1 loader.
   press that starts a move or a resize the window server runs -- on the
   titlebar, an edge, or `fnl_begin_move()`'s -- is released to the caller
   there, as on Windows: the server takes the release, and the caller held
-  the button until it next pressed it.
+  the button until it next pressed it. On X11 with a driver that refuses a
+  present at a fullscreen switch (NVIDIA's), the present's fence is waited
+  before it is made again, rather than destroyed while the GPU still held
+  it.
 - **Touch: `FNL_EVENT_TOUCH_DOWN`, `_MOVE`, `_UP` and `_CANCEL`.** Each
   contact on a touchscreen is its own stream, `ev.touch` (`FnlTouchEvent`:
   the contact's id, where it is in window points, its pressure), a move
