@@ -2113,6 +2113,22 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		a->taau_void = app_frame_seq(a);
 	a->taau_aa = l->aa;
 
+	/* The caller's motion is in render-grid pixels (FnlFrame::scene_w_px);
+	 * TAAU's resolve works at the base image, so supersampling scales the
+	 * vector to those pixels. */
+	float motion_x = 0.0f, motion_y = 0.0f;
+	if (moving && l->aa == FNL_AA_TAAU) {
+		motion_x = l->motion_x;
+		motion_y = l->motion_y;
+		if (a->scene_extent.w > 0 && a->scene_extent.h > 0 &&
+			a->scene_base.w > 0 && a->scene_base.h > 0) {
+			motion_x *=
+				(float)a->scene_base.w / (float)a->scene_extent.w;
+			motion_y *=
+				(float)a->scene_base.h / (float)a->scene_extent.h;
+		}
+	}
+
 	FnlDrawState ds = {
 		.is_fullscreen    = l->fs,
 		.is_active        = l->act,
@@ -2153,8 +2169,8 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		 * way: a vector under a mode that does not reproject would be a draw
 		 * state that differs for nothing, and a stale one would keep a still
 		 * window from resting. */
-		.motion_x = moving && l->aa == FNL_AA_TAAU ? l->motion_x : 0.0f,
-		.motion_y = moving && l->aa == FNL_AA_TAAU ? l->motion_y : 0.0f,
+		.motion_x = motion_x,
+		.motion_y = motion_y,
 		.veil     = veil_step(a, a->latch_time),
 		/* Taken up at the turn's top (app_prepare_poll()). */
 		.preparing = a->prep_up,

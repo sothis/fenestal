@@ -2625,11 +2625,13 @@ FNL_API void fnl_set_scene_time_frozen(FnlApp *app,
 									   double seconds); /* [any] */
 
 /* How far the scene moved since the frame before it, in pixels of the
- * scene: what only the caller knows, since the library never sees a
- * camera. Zero, the default, is a still scene. Under FNL_AA_TAAU the
- * resolve reads the frame before it where the picture was rather than at
- * the same pixel, so moving content is gathered instead of dropped by the
- * neighbourhood clip (FnlFrame::jitter_x is the other half of this). Set
+ * scene (FnlFrame::scene_w_px, the render grid; the resolve scales it down
+ * to the base image while supersampling): what only the caller knows, since
+ * the library never sees a camera. Zero, the default, is a still scene.
+ * Under FNL_AA_TAAU the resolve reads the frame before it where the picture
+ * was rather than at the same pixel, so moving content is gathered instead
+ * of dropped by the neighbourhood clip (FnlFrame::jitter_x is the other
+ * half of this). Set
  * it every frame the scene moves and back to (0, 0) when it stops: a stale
  * vector reprojects a picture that has already settled. A component that is
  * not finite -- a NaN from the caller's own arithmetic, say -- is taken as

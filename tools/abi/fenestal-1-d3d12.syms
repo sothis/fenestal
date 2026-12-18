@@ -118,6 +118,8 @@ fnl_set_fullscreen
 fnl_minimize
 fnl_set_maximized
 fnl_set_antialias
+fnl_set_supersample
+fnl_supersample
 fnl_set_cursor
 fnl_set_cursor_hidden
 fnl_set_cursor_image

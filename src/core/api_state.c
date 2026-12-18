@@ -803,25 +803,21 @@ void fnl_set_antialias(FnlApp *app, FnlAntialias aa)
 		return;
 	if (aa != FNL_AA_MSAA && aa != FNL_AA_MLAA && aa != FNL_AA_TAAU)
 		aa = FNL_AA_NONE;
-	const FnlAntialias want = aa_resolve(a, aa);
+	/* Resolved under the lock as well as stored under it: the mode and the
+	 * supersampling percent it settles against are then latched together by
+	 * fnl_set_supersample(). */
 	fnl_mutex_lock(&a->lock);
 	a->aa_asked = aa;
-	aa_force(a, want);
+	aa_force(a, aa_resolve(a, aa));
 	fnl_mutex_unlock(&a->lock);
 }
 
-/* Worked out off the lock, as fnl_set_antialias() does, and set only where
- * no newer request came in meanwhile: that one was resolved by its own
- * call against the same device. */
+/* Resolved under the lock: a supersampling change and the request it
+ * settles must not be read apart by the render thread. */
 void app_aa_settle(App *a)
 {
 	fnl_mutex_lock(&a->lock);
-	const FnlAntialias asked = a->aa_asked;
-	fnl_mutex_unlock(&a->lock);
-	const FnlAntialias want = aa_resolve(a, asked);
-	fnl_mutex_lock(&a->lock);
-	if (a->aa_asked == asked)
-		aa_force(a, want);
+	aa_force(a, aa_resolve(a, a->aa_asked));
 	fnl_mutex_unlock(&a->lock);
 }
 
@@ -840,14 +836,15 @@ void fnl_set_supersample(FnlApp *app, int percent)
 		percent = FNL_SS_PCT_MIN;
 	if (percent > FNL_SS_PCT_MAX)
 		percent = FNL_SS_PCT_MAX;
-	if ((uint32_t)percent == fnl_atomic_load_u32(&a->ss_pct))
-		return;
-	fnl_atomic_store_u32(&a->ss_pct, (uint32_t)percent);
-	/* Under the lock so the wake cannot land between the store and an
-	 * antialias mode that follows the new percent. */
+	/* Stored and resolved under the lock so the render thread cannot latch
+	 * the new percent beside the mode that went with the old one. */
 	fnl_mutex_lock(&a->lock);
-	const FnlAntialias asked = a->aa_asked;
-	const FnlAntialias want = aa_resolve(a, asked);
+	if ((uint32_t)percent == fnl_atomic_load_u32(&a->ss_pct)) {
+		fnl_mutex_unlock(&a->lock);
+		return;
+	}
+	fnl_atomic_store_u32(&a->ss_pct, (uint32_t)percent);
+	const FnlAntialias want = aa_resolve(a, a->aa_asked);
 	if (a->want_aa != want)
 		a->want_aa = want;
 	fnl_cond_signal(&a->cond);

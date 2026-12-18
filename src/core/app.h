@@ -2766,8 +2766,8 @@ struct FnlApp {
 	FnlAtomicU32 aa_refused;
 	/* Supersampling (fnl_set_supersample()): the linear percent the render
 	 * grid is enlarged by, 100 for off, held as FNL_SS_PCT_MIN to
-	 * FNL_SS_PCT_MAX. Atomic because aa_resolve() reads it off the lock as
-	 * MLAA's other condition, and the getter is [any]. */
+	 * FNL_SS_PCT_MAX. Atomic for fnl_supersample() [any] and aa_resolve();
+	 * written under the lock together with the antialias mode it settles. */
 	FnlAtomicU32 ss_pct;
 	/* A change that has to be answered by the next frame rather than by the
 	 * next invitation to draw: a configure that changed the toplevel's states,
