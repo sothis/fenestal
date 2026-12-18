@@ -217,6 +217,9 @@ FENESTAL_1_2 {
 		fnl_audio_set_gain;
 		fnl_audio_gain;
 		fnl_audio_frames;
+		fnl_audio_capture_start;
+		fnl_audio_capture_stop;
+		fnl_audio_capture_first_frame;
 		fnl_audio_sound_create;
 		fnl_audio_sound_release;
 		fnl_audio_voice_defaults;

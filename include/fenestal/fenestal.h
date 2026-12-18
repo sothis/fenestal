@@ -3960,6 +3960,16 @@ FNL_API float fnl_audio_gain(const FnlAudio *audio); /* [any] */
 /* The frames the stream has played since it opened, skipped and paused ones
  * included: the stream's own clock, at its rate. */
 FNL_API uint64_t fnl_audio_frames(const FnlAudio *audio); /* [any] */
+/* Keep the stream's mixed output -- everything it plays, after the limiter
+ * and its gain -- in memory from now until fnl_audio_capture_stop(), which
+ * writes it as a 32-bit float WAV at `wav_path` and returns the frames
+ * kept, or -1 where none was running or the file could not be written.
+ * The first frame kept is fnl_audio_capture_first_frame() on the stream's
+ * clock. A stream already capturing is refused. Since 1.2. */
+FNL_API bool fnl_audio_capture_start(FnlAudio *audio, const char *wav_path); /* [any] */
+FNL_API int64_t fnl_audio_capture_stop(FnlAudio *audio); /* [any] */
+/* The stream frame the capture's first sample is, 0 where none. */
+FNL_API uint64_t fnl_audio_capture_first_frame(const FnlAudio *audio); /* [any] */
 
 /* The bytes of FnlAudioDevice's text, its terminating 0 included. */
 #define FNL_AUDIO_DEVICE_TEXT 256

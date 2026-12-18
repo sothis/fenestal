@@ -3684,6 +3684,19 @@ static void window_defaults(App *a, const FnlBinding *bindings, size_t count,
 	 * a program with no call of its own; read by the JSON reader, whose
 	 * decimal point is not the locale's. */
 	fnl_atomic_store_u64(&a->scene_frozen, SCENE_TIME_RUNS);
+	/* FNL_FRAME_TIME: the frame clock held at a time from the first frame
+	 * on, for a render that does not follow the wall (the MCP `record`
+	 * then steps it). */
+	fnl_atomic_store_u64(&a->frame_pin, FRAME_PIN_LIVE);
+	const char *pinned = getenv("FNL_FRAME_TIME");
+	if (pinned && *pinned) {
+		double at;
+		if (json_num(pinned, &at) && at == at)
+			app_frame_pin_set(a, at);
+		else
+			fnl_log(FNL_LOG_WARN, "FNL_FRAME_TIME=%s: not seconds; the "
+								  "frame clock runs", pinned);
+	}
 	const char *freeze = getenv("FNL_FREEZE_TIME");
 	double held;
 	if (freeze && *freeze) {
@@ -3698,6 +3711,8 @@ static void window_defaults(App *a, const FnlBinding *bindings, size_t count,
 								  "scene's clock runs", freeze);
 		}
 	}
+	const char *hide_deco = getenv("FNL_HIDE_DECOR");
+	a->hide_deco = hide_deco && *hide_deco && hide_deco[0] != '0';
 	fnl_atomic_store_u32(&a->veil_out_ms, VEIL_MS);
 	fnl_atomic_store_u32(&a->veil_in_ms, VEIL_MS);
 	binding_defaults(a);

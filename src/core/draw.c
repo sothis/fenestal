@@ -270,7 +270,7 @@ static void draw_decorations(App *a, const FnlDrawState *ds, int w, int h,
 	/* Nothing to draw in fullscreen, which is the only thing that takes the
 	 * frame away: no backend shows one there and the presentable area is the
 	 * whole window. */
-	if (!deco_client(ds->is_fullscreen))
+	if (!deco_client(ds->is_fullscreen) || a->hide_deco)
 		return;
 
 	/* Two palettes: with client-side decorations the titlebar is the only
@@ -478,7 +478,7 @@ FnlResult draw_overlay(App *a, const FnlDrawState *ds, uint32_t img)
 		const int scene_samples = RENDERER(a)->active_samples(a, ds);
 		FnlFrame f              = {
 						 .index      = a->presents,
-						 .time       = now_seconds() - a->started_at,
+						 .time       = app_frame_time(a),
 						 .scene_w_px = ds->scene_w,
 						 .scene_h_px = ds->scene_h,
 						 .target     = a->record_transfer ? FNL_TARGET_TRANSFER

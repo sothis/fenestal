@@ -149,6 +149,145 @@ static void level_apply(FnlAudio *s, void *out, uint32_t frames,
 	s->gain = v;
 }
 
+/* ---- the capture (fnl_audio_capture_start()) -------------------------------- */
+
+typedef struct AudioCapture {
+	char    *path;
+	float   *buf;
+	size_t   n, cap;      /* floats; frames = n / channels */
+	uint32_t channels, rate;
+	uint64_t first;       /* the stream frame of buf[0] */
+} AudioCapture;
+
+static void capture_append(FnlAudio *s, const void *out, uint32_t frames,
+						   uint32_t skipped)
+{
+	fnl_mutex_lock(&s->cap_lock);
+	AudioCapture *c = s->cap;
+	if (c && out && frames + skipped > 0) {
+		const size_t ch = c->channels;
+		const size_t add = (size_t)(frames + skipped) * ch;
+		if (c->n + add > c->cap) {
+			size_t nc = c->cap ? c->cap : 48000u * 4u;
+			while (nc < c->n + add)
+				nc *= 2;
+			float *nb = realloc(c->buf, nc * sizeof *nb);
+			if (nb) {
+				c->buf = nb;
+				c->cap = nc;
+			} else {
+				c->n = 0;
+			}
+		}
+		if (c->n + add <= c->cap) {
+			float *dst = c->buf + c->n;
+			for (uint32_t i = 0; i < skipped; i++)
+				for (size_t k = 0; k < ch; k++)
+					*dst++ = 0.0f;
+			const bool f32 = s->info.sample == FNL_AUDIO_F32;
+			const int16_t *i16 = out;
+			const float *fl = out;
+			for (size_t i = 0; i < (size_t)frames * ch; i++)
+				*dst++ = f32 ? fl[i] : (float)i16[i] * (1.0f / 32768.0f);
+			c->n += add;
+		}
+	}
+	fnl_mutex_unlock(&s->cap_lock);
+}
+
+bool fnl_audio_capture_start(FnlAudio *audio, const char *wav_path)
+{
+	FnlAudio *s = audio;
+	if (!s || !wav_path || !wav_path[0])
+		return false;
+	AudioCapture *c = calloc(1, sizeof *c);
+	if (!c)
+		return false;
+	c->path = malloc(strlen(wav_path) + 1);
+	if (!c->path) {
+		free(c);
+		return false;
+	}
+	strcpy(c->path, wav_path);
+	c->channels = s->device_channels ? s->device_channels : s->info.channels;
+	c->rate     = s->info.rate;
+	c->first    = fnl_atomic_load_u64(&s->frames);
+	fnl_mutex_lock(&s->cap_lock);
+	const bool taken = s->cap != NULL;
+	if (!taken)
+		s->cap = c;
+	fnl_mutex_unlock(&s->cap_lock);
+	if (taken) {
+		free(c->path);
+		free(c);
+		return false;
+	}
+	return true;
+}
+
+static void wav_le32(FILE *f, uint32_t v)
+{
+	unsigned char b[4] = { (unsigned char)v, (unsigned char)(v >> 8),
+		                   (unsigned char)(v >> 16), (unsigned char)(v >> 24) };
+	fwrite(b, 1, 4, f);
+}
+
+static void wav_le16(FILE *f, uint16_t v)
+{
+	unsigned char b[2] = { (unsigned char)v, (unsigned char)(v >> 8) };
+	fwrite(b, 1, 2, f);
+}
+
+int64_t fnl_audio_capture_stop(FnlAudio *audio)
+{
+	FnlAudio *s = audio;
+	if (!s)
+		return -1;
+	fnl_mutex_lock(&s->cap_lock);
+	AudioCapture *c = s->cap;
+	s->cap = NULL;
+	fnl_mutex_unlock(&s->cap_lock);
+	if (!c)
+		return -1;
+	FILE *f = fopen(c->path, "wb");
+	int64_t frames = -1;
+	if (f) {
+		const uint64_t data = (uint64_t)c->n * 4u;
+		fwrite("RIFF", 1, 4, f);
+		wav_le32(f, (uint32_t)(36u + data));
+		fwrite("WAVEfmt ", 1, 8, f);
+		wav_le32(f, 16);
+		wav_le16(f, 3);           /* IEEE float */
+		wav_le16(f, (uint16_t)c->channels);
+		wav_le32(f, c->rate);
+		wav_le32(f, c->rate * c->channels * 4u);
+		wav_le16(f, (uint16_t)(c->channels * 4u));
+		wav_le16(f, 32);
+		fwrite("data", 1, 4, f);
+		wav_le32(f, (uint32_t)data);
+		const bool wrote = fwrite(c->buf, 4, c->n, f) == c->n;
+		const bool closed = fclose(f) == 0;
+		if (wrote && closed)
+			frames = (int64_t)(c->n / c->channels);
+	}
+	free(c->path);
+	free(c->buf);
+	free(c);
+	return frames;
+}
+
+uint64_t fnl_audio_capture_first_frame(const FnlAudio *audio)
+{
+	const FnlAudio *s = audio;
+	if (!s)
+		return 0;
+	fnl_mutex_lock((FnlMutex *)&s->cap_lock);
+	const AudioCapture *c = s->cap;
+	const uint64_t first = c ? c->first : 0;
+	fnl_mutex_unlock((FnlMutex *)&s->cap_lock);
+	return first;
+}
+
 void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 {
 	/* Paused, the stream fades out first, and is held -- no fill, the
@@ -191,6 +330,8 @@ void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 			   (size_t)frames * s->device_channels * audio_sample_bytes(s));
 	else if (closing == 1 && fade_out(s, out, frames))
 		fnl_atomic_store_u32(&s->closing, 2);
+	if (out)
+		capture_append(s, out, frames, skipped);
 	/* One writer at a time -- the stream's thread, or the service's and the
 	 * watch's taking turns by `filling` -- so a load and a store make the
 	 * sum. */
@@ -584,6 +725,8 @@ FnlResult fnl_audio_open(const FnlAudioDesc *desc, FnlAudio **out)
 	s->gain = 1.0f;
 	fnl_atomic_store_u32(&s->gain_want, float_bits(1.0f));
 	fnl_mutex_init(&s->dev_lock);
+	fnl_mutex_init(&s->cap_lock);
+	s->cap = NULL;
 	/* Before the backend, which calls from its open on. */
 	if (d.voices > 0 &&
 		!mixer_create(s, d.voices, d.mixed ? d.mixed : d.voices,
@@ -670,6 +813,14 @@ void fnl_audio_close(FnlAudio *audio)
 	audio->close(audio);
 	/* Nothing calls now: what the voices hold can be given up. */
 	mixer_destroy(audio);
+	if (audio->cap) {
+		AudioCapture *c = audio->cap;
+		audio->cap = NULL;
+		free(c->path);
+		free(c->buf);
+		free(c);
+	}
+	fnl_mutex_destroy(&audio->cap_lock);
 	fnl_mutex_destroy(&audio->dev_lock);
 	free(audio);
 }

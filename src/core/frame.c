@@ -2067,6 +2067,9 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 			memcpy(&s, &held, sizeof s);
 			scene_time = (float)s;
 		}
+		double pinned;
+		if (app_frame_pinned(a, &pinned))
+			scene_time = (float)pinned;
 		if (l->aa == FNL_AA_TAAU) {
 			const int j = (int)(a->jitter_n % (uint32_t)TAAU_JITTER_STEPS);
 			jitter_x    = TAAU_JITTER[j][0];

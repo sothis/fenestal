@@ -2272,6 +2272,19 @@ static bool tool_capture(Mcp *m, const char *args, Sb *c)
 			   !opt_int(rv, "h", 1, 1 << 20, &rg[3]) || !rg[2] || !rg[3]))
 		return say(c, "region: {x, y, w, h} in frame pixels, w and h at "
 					  "least 1");
+	/* A named time holds the frame clock there for this picture (negative
+	 * lets it run again); the scene's clock and FnlFrame::time both read
+	 * it, so a capture is that moment and not the wall's. */
+	double at;
+	if (json_get(args, "time")) {
+		if (!opt_num(args, "time", &at) || at != at)
+			return say(c, "time: seconds to draw the frame at, or "
+						  "negative for the running clock");
+		if (at < 0.0)
+			app_frame_pin_clear(m->app);
+		else
+			app_frame_pin_set(m->app, at);
+	}
 
 	/* A client that has hung up asked for nothing: the read-back and the
 	 * encoding are a few hundred milliseconds for no one. */
@@ -2412,6 +2425,107 @@ static bool tool_log(Mcp *m, const char *args, Sb *c)
 		text_item(c, s.p ? s.p : "{}");
 	free(s.p);
 	return bad ? say(c, "out of memory") : false;
+}
+
+/* `record`: steps the frame clock a frame at a time and writes each frame
+ * as raw RGB24 to a file (or FIFO). One call may run for many minutes while
+ * the encoder on the other end of the FIFO takes the frames. */
+static bool tool_record(Mcp *m, const char *args, Sb *c)
+{
+	char path[1024];
+	const char *pv = json_get(args, "path");
+	if (!pv || !json_str(pv, path, sizeof path) || !path[0])
+		return say(c, "path: a file or FIFO to write raw RGB24 frames to");
+	double t0 = 0.0, dt = 1.0 / 60.0, frames_d = 1.0;
+	if (!opt_num(args, "time", &t0) || t0 != t0)
+		return say(c, "time: seconds of the first frame");
+	if (!opt_num(args, "dt", &dt) || !(dt > 0.0) || dt != dt)
+		return say(c, "dt: seconds between frames, positive");
+	if (!opt_num(args, "frames", &frames_d) || frames_d < 1.0 ||
+		frames_d > 1000000.0 || frames_d != floor(frames_d))
+		return say(c, "frames: a whole number of frames, at least 1");
+	const int frames = (int)frames_d;
+	int rg[4] = { 0, 0, 0, 0 };
+	const char *rv = json_get(args, "region");
+	if (rv && (!opt_int(rv, "x", 0, 1 << 20, &rg[0]) ||
+			   !opt_int(rv, "y", 0, 1 << 20, &rg[1]) ||
+			   !opt_int(rv, "w", 1, 1 << 20, &rg[2]) ||
+			   !opt_int(rv, "h", 1, 1 << 20, &rg[3]) || !rg[2] || !rg[3]))
+		return say(c, "region: {x, y, w, h} in frame pixels, w and h at "
+					  "least 1");
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return say(c, "cannot open %s for writing", path);
+	int ow = 0, oh = 0, done = 0;
+	bool ok = true;
+	for (int k = 0; k < frames && ok; k++) {
+		const double t = t0 + (double)k * dt;
+		app_frame_pin_set(m->app, t);
+		unsigned char *px = NULL;
+		int w = 0, h = 0;
+		bool bgra = false;
+		const ShotState st = shot_take(m, &px, &w, &h, &bgra);
+		if (st != SHOT_DONE || !px) {
+			say(c, "frame %d: no frame read back (%s)", k,
+				st == SHOT_MOVING ? "window moving" :
+				st == SHOT_NONE ? "this surface cannot be read back" :
+				st == SHOT_IDLE ? "post queue full" : "timeout");
+			ok = false;
+			break;
+		}
+		int x0 = 0, y0 = 0, cw = w, ch = h;
+		if (rv) {
+			if (rg[0] + rg[2] > w || rg[1] + rg[3] > h) {
+				free(px);
+				say(c, "region %d,%d %dx%d is outside the frame, which "
+						  "is %dx%d px", rg[0], rg[1], rg[2], rg[3], w, h);
+				ok = false;
+				break;
+			}
+			x0 = rg[0]; y0 = rg[1]; cw = rg[2]; ch = rg[3];
+		}
+		ow = cw;
+		oh = ch;
+		unsigned char *row = malloc((size_t)cw * 3u);
+		if (!row) {
+			free(px);
+			say(c, "out of memory");
+			ok = false;
+			break;
+		}
+		const int r = bgra ? 2 : 0, bl = bgra ? 0 : 2;
+		for (int y = 0; y < ch && ok; y++) {
+			const unsigned char *src = px + ((size_t)(y0 + y) * (size_t)w + (size_t)x0) * 4u;
+			unsigned char *dst = row;
+			for (int x = 0; x < cw; x++, src += 4) {
+				dst[0] = src[r];
+				dst[1] = src[1];
+				dst[2] = src[bl];
+				dst += 3;
+			}
+			if (fwrite(row, 3u, (size_t)cw, f) != (size_t)cw)
+				ok = false;
+		}
+		free(row);
+		free(px);
+		if (!ok) {
+			say(c, "frame %d: write failed", k);
+			break;
+		}
+		done++;
+	}
+	if (fclose(f) != 0 && ok) {
+		say(c, "close failed");
+		ok = false;
+	}
+	if (!ok)
+		return false;
+	char out[256];
+	snprintf(out, sizeof out,
+			 "{\"ok\":true,\"frames\":%d,\"width\":%d,\"height\":%d,"
+			 "\"last_time\":%.6f}", done, ow, oh, t0 + (double)(frames - 1) * dt);
+	text_item(c, out);
+	return false;
 }
 
 /* ---- the library's own controls ------------------------------------------ */
@@ -2690,6 +2804,8 @@ static bool tool_fault(Mcp *m, const char *args, Sb *c)
 
 typedef bool (*ToolFn)(Mcp *m, const char *args, Sb *content);
 
+static bool tool_record(Mcp *m, const char *args, Sb *c);
+
 /* Each tool's name, what it does, and its arguments' JSON Schema. `key`'s is
  * made in tools_list(), from the names the library has. */
 static const struct {
@@ -2811,6 +2927,30 @@ static const struct {
 	  "\"type\":\"integer\",\"minimum\":0},\"w\":{\"type\":\"integer\","
 	  "\"minimum\":1},\"h\":{\"type\":\"integer\",\"minimum\":1}},"
 	  "\"required\":[\"x\",\"y\",\"w\",\"h\"]}}}" },
+	{ "record", tool_record,
+	  "Render frames one at a time at the times this tool steps, and "
+	  "write each to `path` as raw RGB24 rows (w * 3 bytes a row, top to "
+	  "bottom): the window's frame, titlebar included, cropped to `region` "
+	  "when given (in frame pixels, as capture's). `time` is the first "
+	  "frame's seconds, `dt` the step (1/60 unless asked), `frames` how "
+	  "many. Each frame holds the frame clock at its time, so FnlFrame::time "
+	  "and the scene's clock are that frame's and not the wall's; the clock "
+	  "is left at the last frame. `path` may be a FIFO, which blocks until "
+	  "a reader takes the bytes. For a picture larger than the window, set "
+	  "FNL_SCALE120 and the window's size first: the region is then the "
+	  "content's pixels (state has content_px and content_origin_px). "
+	  "Returns the frames, their size and the last time.",
+	  "{\"type\":\"object\",\"properties\":{"
+	  "\"path\":{\"type\":\"string\"},"
+	  "\"time\":{\"type\":\"number\"},"
+	  "\"dt\":{\"type\":\"number\"},"
+	  "\"frames\":{\"type\":\"integer\",\"minimum\":1},"
+	  "\"region\":{\"type\":\"object\",\"properties\":{"
+	  "\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},"
+	  "\"w\":{\"type\":\"integer\",\"minimum\":1},"
+	  "\"h\":{\"type\":\"integer\",\"minimum\":1}},"
+	  "\"required\":[\"x\",\"y\",\"w\",\"h\"]}},"
+	  "\"required\":[\"path\",\"frames\"]}" },
 	{ "controls", tool_controls,
 	  "The library's own titlebar: each window button and control (the "
 	  "vsync and fs_upsample checkboxes, the frame-rate spin box, and the "

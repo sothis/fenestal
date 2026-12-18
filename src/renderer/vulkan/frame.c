@@ -136,7 +136,7 @@ static void record_scene_draws(App *a, VkCommandBuffer cb,
 
 	FnlFrame f = {
 		.index      = a->presents,
-		.time       = now_seconds() - a->started_at,
+		.time       = app_frame_time(a),
 		.area_w_px  = aw,
 		.area_h_px  = ah,
 		.scene_w_px = w,

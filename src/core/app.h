@@ -778,6 +778,8 @@ void app_gpu_inventory(const App *a, int i, const char *name,
 /* App::scene_frozen's word for a clock that runs: a NaN's bits, which no
  * time held is. */
 #define SCENE_TIME_RUNS UINT64_MAX
+/* App::frame_pin's word for a frame clock that runs: the same NaN's bits. */
+#define FRAME_PIN_LIVE UINT64_MAX
 /* How often a sampling window at rest draws one (fnl_set_cost_sampling()),
  * and how often the figures are published while a window at rest is not
  * drawing. While frames are drawn the publishing rides the frame-rate
@@ -2265,6 +2267,12 @@ struct FnlApp {
 	 * where it is not held. Any thread sets it; the render thread reads it
 	 * where it latches scene_time. */
 	FnlAtomicU64 scene_frozen;
+	/* A frame clock held at a time, as a double's bits (FRAME_PIN_LIVE
+	 * where it runs): FnlFrame::time and the scene's clock both read it
+	 * while set. FNL_FRAME_TIME at start and the MCP port's `capture` and
+	 * `record` set it, for a picture that does not depend on the wall's
+	 * time. Any thread sets it; the render thread reads it. */
+	FnlAtomicU64 frame_pin;
 	/* Where FNL_AA_TAAU's subpixel sequence stands (draw_state_update() in
 	 * frame.c). Render thread's. */
 	uint32_t jitter_n;
@@ -2438,6 +2446,10 @@ struct FnlApp {
 	 * deco_margin). The swapchain is this much bigger than the window on
 	 * every side, and window coordinates are offset by it. */
 	int draw_margin;
+	/* FNL_HIDE_DECOR: no titlebar, controls or outline is drawn, so a
+	 * capture holds the presentable area alone. Geometry, the grab ring and
+	 * hit tests are as before. */
+	bool hide_deco;
 	int applied_scale120;
 	/* The window geometry and opaque region last committed, sent with the
 	 * buffer they describe. */
@@ -4120,5 +4132,40 @@ void app_snapshot_decline(App *a);
  * sent any earlier they ride whatever commit comes first -- an older frame's,
  * under the older configure. */
 void app_surface_sync(App *a, uint32_t cfg_serial, bool cfg_pending);
+
+/* The frame clock: App::frame_pin held at a time, or the wall's own seconds
+ * since App::started_at where it runs. A held clock is what the MCP port's
+ * `record` steps a frame at a time, and what a capture at a named time asks
+ * for. */
+static inline bool app_frame_pinned(const App *a, double *seconds)
+{
+	const uint64_t u = fnl_atomic_load_u64(&a->frame_pin);
+	if (u == FRAME_PIN_LIVE)
+		return false;
+	double d;
+	memcpy(&d, &u, sizeof d);
+	if (d != d)
+		return false;
+	*seconds = d;
+	return true;
+}
+
+static inline void app_frame_pin_set(App *a, double seconds)
+{
+	uint64_t u;
+	memcpy(&u, &seconds, sizeof u);
+	fnl_atomic_store_u64(&a->frame_pin, seconds == seconds ? u : FRAME_PIN_LIVE);
+}
+
+static inline void app_frame_pin_clear(App *a)
+{
+	fnl_atomic_store_u64(&a->frame_pin, FRAME_PIN_LIVE);
+}
+
+static inline double app_frame_time(const App *a)
+{
+	double d;
+	return app_frame_pinned(a, &d) ? d : now_seconds() - a->started_at;
+}
 
 #endif /* APP_H */

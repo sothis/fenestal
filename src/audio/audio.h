@@ -111,6 +111,10 @@ struct FnlAudio {
 	FnlAtomicU32 dev_moves;
 	/* The voices (mixer.c), NULL for a stream without them. */
 	struct AudioMixer *mixer;
+	/* The mixed output kept for fnl_audio_capture_start() (audio.c): a
+	 * buffer of float frames, under cap_lock; cap is NULL when none. */
+	FnlMutex cap_lock;
+	void    *cap;
 	/* Stops the backend's thread, waits for a call under way, and frees
 	 * what the backend made -- not the stream itself, which audio.c
 	 * frees. */
