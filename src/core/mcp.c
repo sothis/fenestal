@@ -367,9 +367,13 @@ static bool socket_dir(char *out, size_t cap)
 /* Code points a chunk of `text` posts: the queue holds EVENT_QUEUE_MAX, and
  * the chunk goes in only when half of that is free. */
 #define MCP_CHUNK_CP 100
-/* How long a call waits for the pump's turn or for a frame: a window that
- * is pumping and shown answers within a frame or two. */
+/* How long a call waits for the pump's turn: a window that is pumping and
+ * shown answers within a frame or two. */
 #define MCP_WAIT_S 2.0
+/* How long `capture`/`record` waits for the next frame to be drawn and read
+ * back: at a very large render grid (4K at 400% supersampling) a frame can
+ * take several seconds, more than the input ack wait. */
+#define MCP_SHOT_WAIT_S 30.0
 /* A capture asked for while the window moves to another GPU or renderer
  * waits the move out, as long as a rebuild takes. */
 #define MCP_MOVE_S 8.0
@@ -1593,6 +1597,12 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	sb_bool(&s, fnl_atomic_load_u64(&a->scene_frozen) != SCENE_TIME_RUNS);
 	sb_key(&s, "antialias");
 	sb_jstr(&s, (unsigned)aa < 4 ? AA_NAMES[aa] : "?");
+	sb_key(&s, "supersample");
+	sb_f(&s, "%d", fnl_supersample(a));
+	sb_key(&s, "max_samples");
+	sb_f(&s, "%d", fnl_max_samples(a));
+	sb_key(&s, "offscreen");
+	sb_bool(&s, fnl_offscreen_supported(a));
 	sb_key(&s, "windows");
 	sb_f(&s, "%u", (unsigned)fnl_atomic_load_u32(&a->host->window_count));
 	sb_key(&s, "live");
@@ -2230,7 +2240,7 @@ static ShotState shot_take(Mcp *m, unsigned char **px, int *w, int *h,
 		 * frame that is read back. */
 		const bool posted = app_post(m->app, shot_arm, m->app);
 
-		const double end = now_seconds() + MCP_WAIT_S;
+		const double end = now_seconds() + MCP_SHOT_WAIT_S;
 		fnl_mutex_lock(&m->lock);
 		while (posted && m->shot == SHOT_WANT && !stopping(m)) {
 			const double left = end - now_seconds();
@@ -2610,6 +2620,14 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 		fnl_set_antialias(a, (FnlAntialias)k);
 		sb_s(done, " antialias");
 	}
+	if ((v = json_get(args, "supersample"))) {
+		int ss = 100;
+		if (!opt_int(args, "supersample", 100, 400, &ss))
+			return say(c, "supersample: a whole percentage from 100 to "
+						  "400");
+		fnl_set_supersample(a, ss);
+		sb_s(done, " supersample");
+	}
 	if ((v = json_get(args, "title"))) {
 		if (!json_str(v, buf, sizeof buf))
 			return say(c, "title: a string of fewer than %d bytes",
@@ -2766,7 +2784,7 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 	bool bad = true;
 	if (none)
 		say(c, "window: none of fullscreen, maximized, minimize, antialias, "
-			   "title, vsync, fps_cap, aspect, overscan, rates, "
+			   "supersample, title, vsync, fps_cap, aspect, overscan, rates, "
 			   "metrics_panel, "
 			   "text_input, "
 			   "gpu, output, mode, size, release_pointer, close");
@@ -2959,7 +2977,9 @@ static const struct {
 	  "{\"type\":\"object\",\"properties\":{}}" },
 	{ "window", tool_window,
 	  "The window's own knobs, as the titlebar and a caller drive them: "
-	  "fullscreen, maximized, minimize, antialias, title, vsync, fps_cap "
+	  "fullscreen, maximized, minimize, antialias, supersample (a linear "
+	  "percent from 100 off to 400, multiplied into the scene's base size), "
+	  "title, vsync, fps_cap "
 	  "(hertz without vsync, 0 for none), scene_time (seconds to hold the "
 	  "scene's clock at, so a capture is one picture; negative lets it "
 	  "run), aspect, "
@@ -2973,7 +2993,8 @@ static const struct {
 	  "{\"type\":\"object\",\"properties\":{\"fullscreen\":{\"type\":"
 	  "\"boolean\"},\"maximized\":{\"type\":\"boolean\"},\"minimize\":{"
 	  "\"type\":\"boolean\"},\"antialias\":{\"type\":\"string\",\"enum\":["
-	  "\"none\",\"fsaa\",\"mlaa\",\"taau\"]},\"title\":{\"type\":\"string\"},"
+	  "\"none\",\"fsaa\",\"mlaa\",\"taau\"]},\"supersample\":{\"type\":"
+	  "\"integer\",\"minimum\":100,\"maximum\":400},\"title\":{\"type\":\"string\"},"
 	  "\"vsync\":{\"type\":\"boolean\"},\"fps_cap\":{\"type\":\"number\"},"
 	  "\"scene_time\":{\"type\":\"number\"},"
 	  "\"aspect\":{\"type\":\"string\","

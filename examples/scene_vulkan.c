@@ -14,7 +14,7 @@
  * Shows: fnl_vulkan_gpu fnl_vulkan_scene_layout fnl_vulkan_scene_cmd
  *        fnl_vulkan_scene_rect fnl_vulkan_scene_image fnl_vulkan_scene_lost
  *        fnl_vulkan_scene_damage fnl_set_antialias fnl_antialias
- *        fnl_max_samples
+ *        fnl_max_samples fnl_set_supersample fnl_supersample
  *        fnl_offscreen_supported fnl_set_scene_size_px fnl_scene_size_px
  *        fnl_gpu_name fnl_renderer fnl_fps fnl_scene_targets fnl_scene_failed
  *        fnl_set_scene_budget_ms
@@ -151,11 +151,17 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 		if (ev.type != FNL_EVENT_KEY || !ev.key.pressed || ev.key.repeat)
 			continue;
 		/* Both need the offscreen target; the library refuses quietly
-		 * where there is none, and the event says what took. */
+		 * where there is none, and the event says what took.  A toggles the
+		 * legacy FSAA mode (kept here for the compatibility API; new code
+		 * should use TAAU with jitter, as demos/motion/ shows); D toggles
+		 * optional 150% supersampling, which stacks with TAAU or FSAA. */
 		if (ev.key.key == FNL_KEY_A && fnl_offscreen_supported(app))
 			fnl_set_antialias(app, fnl_antialias(app) == FNL_AA_NONE &&
 								   fnl_max_samples(app) > 1
 								   ? FNL_AA_MSAA : FNL_AA_NONE);
+		if (ev.key.key == FNL_KEY_D && fnl_offscreen_supported(app))
+			fnl_set_supersample(app, fnl_supersample(app) > 100 ? 100
+															   : 150);
 		if (ev.key.key == FNL_KEY_S)
 			fnl_set_scene_size_px(app, frame->scene_w_px == frame->area_w_px
 									   ? frame->area_w_px / 2 : 0,

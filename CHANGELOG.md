@@ -10,6 +10,11 @@ Additions to 1.1 alone: a program built against 1.1 builds and runs against
 this release unchanged. The shared object's new symbols are in `FENESTAL_1_2`,
 so a program that calls one is refused by a 1.1 loader.
 
+- **Deprecated: FSAA and MLAA.** `FNL_AA_MSAA` and `FNL_AA_MLAA` stay
+  available in 1.x, but new callers should use `FNL_AA_TAAU` (applying
+  `FnlFrame::jitter_x/y` to the projection) with optional
+  `fnl_set_supersample()`.  No API or behaviour changed.
+
 - **Supersampling.** `fnl_set_supersample()` renders the scene at a linear
   percent of its base size (100 to 400, 100 off) and filters it back down in
   linear light with an exact area filter on Vulkan, Direct3D 12 and Metal;

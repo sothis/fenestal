@@ -483,9 +483,17 @@ the release that added them (nodes `FENESTAL_1_0`, `FENESTAL_1_1` and
 The header's *stability* block is the promise, and says what 1.0 is not (a
 runtime move, per-pixel TAAU motion; touch, pens and gamepads came in 1.2)
 and what is experimental (HDR). `CHANGELOG.md` says what each release added. The
-headers compile as C11 and as C++11 through C++20. The library builds under
-MSVC as under the others, though the static archive keeps its internal
-symbols global there (DESIGN *Building Windows with MSVC*).
+headers compile as C11 and as C++11 through C++20.
+
+**Antialiasing.** `FNL_AA_TAAU` is the recommended mode: the caller applies
+`FnlFrame::jitter_x/y` to its projection and provides motion vectors, and the
+library resolves the jittered frames into the window; `fnl_set_supersample()`
+optionally adds spatial sampling (100 off; 150-200% for quality-first use).
+`FNL_AA_MSAA` (FSAA) and `FNL_AA_MLAA` remain in 1.x for compatibility but are
+deprecated for new code.
+
+The library builds under MSVC as under the others, though the static archive
+keeps its internal symbols global there (DESIGN *Building Windows with MSVC*).
 
 ## On a bare display
 
@@ -553,7 +561,8 @@ before the title (the brand kit's, which the testbed sets), window
 buttons, a size drop-down, the `VSync` and `Fs Upsample` checkboxes, a
 frame-rate spin box (an integer, 0 for no cap, typed into or turned by the
 wheel, naming the display's refresh while vsync is on), an antialiasing
-drop-down (`No AA`, `FSAA`, `MLAA`, `TAAU`), and a GPU drop-down that moves
+drop-down (`No AA`, `FSAA`, `MLAA`, `TAAU`; FSAA and MLAA are legacy, TAAU is
+recommended), and a GPU drop-down that moves
 the window onto another GPU while it stays open -- a second card, lavapipe
 beside the hardware, or a GPU of another renderer, Direct3D 12's beside
 Vulkan's -- drawn dim where there is only one; and before

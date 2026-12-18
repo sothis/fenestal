@@ -803,8 +803,8 @@ typedef struct {
  * three modes is with fnl_set_antialias() further down. */
 typedef enum {
 	FNL_AA_NONE = 0,
-	FNL_AA_MSAA = 1, /* multisampling; antialiases geometry coverage */
-	FNL_AA_MLAA = 2, /* a post-process over the finished scene       */
+	FNL_AA_MSAA = 1, /* deprecated: multisampling (geometry coverage)  */
+	FNL_AA_MLAA = 2, /* deprecated: a post-process over the scene     */
 	/* Temporal upscaling: every frame is rendered at a subpixel offset
 	 * (FnlFrame::jitter_x) and resolved into the window's image with the
 	 * frames before it, which is what recovers detail a bilinear stretch of a
@@ -2524,8 +2524,8 @@ FNL_API bool fnl_is_active(const FnlApp *app); /* [any] */
 FNL_API bool fnl_is_shown(const FnlApp *app);            /* [any] */
 FNL_API bool fnl_is_maximized(const FnlApp *app);        /* [any] */
 FNL_API bool fnl_is_pointer_captured(const FnlApp *app); /* [any] */
-/* The best sample count FSAA can use on this device, or 1 when it offers none
- * worth having. */
+/* The best sample count FSAA (deprecated) can use on this device, or 1 when
+ * it offers none worth having. */
 FNL_API int fnl_max_samples(const FnlApp *app); /* [any] */
 /* Whether the scene can be rendered anywhere but straight into the window --
  * the one target the render scale, FSAA, MLAA and TAAU are all built on. Where
@@ -2967,6 +2967,11 @@ FNL_API void fnl_set_maximized(FnlApp *app, bool on); /* [any] */
  * the one drawing has not got is FNL_AA_NONE too. A control for a mode should
  * be drawn dim rather than left to fail quietly.
  *
+ * FNL_AA_MSAA (FSAA) and FNL_AA_MLAA are deprecated for new code: they stay
+ * in 1.x for compatibility, but the recommended antialiasing is FNL_AA_TAAU
+ * (with the caller applying FnlFrame::jitter_x/y to its projection) and,
+ * optionally, fnl_set_supersample() for spatial supersampling.
+ *
  * The request is kept across devices, and fnl_antialias() reports what the
  * device drawing now makes of it: a move to a GPU that cannot draw FSAA
  * reads FNL_AA_NONE there, with an FNL_EVENT_ANTIALIAS, and a move back to
@@ -2977,7 +2982,8 @@ FNL_API void fnl_set_maximized(FnlApp *app, bool on); /* [any] */
  * (fnl_supersample() above 100), FNL_AA_MLAA is not in force: fnl_antialias()
  * reads FNL_AA_NONE, the request is kept, and MLAA returns when supersampling
  * goes back to 100. The other modes stack with supersampling -- see
- * fnl_set_supersample(). */
+ * fnl_set_supersample().  New code should choose FNL_AA_TAAU with optional
+ * supersampling; FNL_AA_MSAA and FNL_AA_MLAA are deprecated. */
 FNL_API void fnl_set_antialias(FnlApp *app, FnlAntialias aa); /* [any] */
 
 /* Supersampling: render the scene larger than its image and filter it back
