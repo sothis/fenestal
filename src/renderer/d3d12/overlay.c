@@ -30,6 +30,7 @@
 #include "dxil/fullscreen.vert.h"
 #include "dxil/blit.frag.h"
 #include "dxil/mlaa.frag.h"
+#include "dxil/ssaa.frag.h"
 #include "dxil/taau.frag.h"
 #include "font_data.h"
 #include "font_codec.h"
@@ -568,7 +569,7 @@ FnlResult d3d_create_overlay(App *a)
 	const size_t text[3]   = { offsetof(GlyphInstance, rect),
 							   offsetof(GlyphInstance, uv),
 							   offsetof(GlyphInstance, color) };
-	const PsoDesc descs[8] = {
+	const PsoDesc descs[9] = {
 		{ "rectangle", BYTES(rect_vert_dxil), BYTES(rect_frag_dxil), rect, 2,
 		  BLEND_NONE, DXGI_FORMAT_UNKNOWN },
 		{ "stroke", BYTES(shape_vert_dxil), BYTES(shape_frag_dxil), shape, 5,
@@ -585,6 +586,10 @@ FnlResult d3d_create_overlay(App *a)
 		  BLEND_NONE, DXGI_FORMAT_UNKNOWN },
 		{ "MLAA", BYTES(fullscreen_vert_dxil), BYTES(mlaa_frag_dxil), NULL, 0,
 		  BLEND_NONE, DXGI_FORMAT_UNKNOWN },
+		/* The supersample resolve: the filter's vertex stage, one image
+		 * read, and the destination's extent in the push block. */
+		{ "SSAA", BYTES(fullscreen_vert_dxil), BYTES(ssaa_frag_dxil), NULL, 0,
+		  BLEND_NONE, DXGI_FORMAT_UNKNOWN },
 		/* The resolve: the fetch's vertex stage with a fragment stage that
 		 * reads four images and writes two. */
 		{ "TAAU", BYTES(fullscreen_vert_dxil), BYTES(taau_frag_dxil), NULL, 0,
@@ -597,30 +602,31 @@ FnlResult d3d_create_overlay(App *a)
 		{ "cover", BYTES(image_vert_dxil), BYTES(image_frag_dxil), NULL, 0,
 		  BLEND_CONSTANT, DXGI_FORMAT_UNKNOWN },
 	};
-	ID3D12PipelineState **out[8] = { &g->pso_rect, &g->pso_shape, &g->pso_image,
-									 &g->pso_text, &g->pso_blit,  &g->pso_mlaa,
-									 &g->pso_taau, &g->pso_cover };
+	ID3D12PipelineState **out[9] = {
+		&g->pso_rect, &g->pso_shape, &g->pso_image, &g->pso_text, &g->pso_blit,
+		&g->pso_mlaa, &g->pso_ssaa,  &g->pso_taau,  &g->pso_cover
+	};
 	/* Built side by side: a driver compiles each DXIL to its own code, which
 	 * with a cold shader cache is 10 to 60 ms a state and 120 ms in all on
 	 * schenker's Intel, one after the other. The first is this thread's. A
 	 * thread that will not start leaves its state to this one. */
-	PsoJob jobs[8];
-	FnlThread workers[8];
-	bool started[8] = { false };
-	for (int i = 0; i < 8; i++)
+	PsoJob jobs[9];
+	FnlThread workers[9];
+	bool started[9] = { false };
+	for (int i = 0; i < 9; i++)
 		jobs[i] = (PsoJob){ g->device, g->root, g->color_format, &descs[i],
 							NULL };
-	for (int i = 1; i < 8; i++)
+	for (int i = 1; i < 9; i++)
 		started[i] = fnl_thread_start(&workers[i], pso_job, &jobs[i]);
 	pso_job(&jobs[0]);
-	for (int i = 1; i < 8; i++) {
+	for (int i = 1; i < 9; i++) {
 		if (started[i])
 			fnl_thread_join(workers[i]);
 		else
 			pso_job(&jobs[i]);
 	}
 	bool built = true;
-	for (int i = 0; i < 8; i++) {
+	for (int i = 0; i < 9; i++) {
 		*out[i] = jobs[i].pso;
 		built   = built && jobs[i].pso;
 	}
@@ -676,6 +682,7 @@ void d3d_destroy_overlay(App *a)
 	D3D_RELEASE(g->pso_text);
 	D3D_RELEASE(g->pso_blit);
 	D3D_RELEASE(g->pso_mlaa);
+	D3D_RELEASE(g->pso_ssaa);
 	D3D_RELEASE(g->pso_taau);
 	D3D_RELEASE(g->root);
 }
@@ -717,6 +724,22 @@ void d3d_fetch(App *a, ID3D12PipelineState *pso, int srv)
  * words the shader's `Push` block is (shaders/taau.frag, and TaauPush's
  * asserts). */
 void d3d_fetch2(App *a, ID3D12PipelineState *pso, int srv, const TaauPush *pc)
+{
+	ID3D12GraphicsCommandList *l = D3D(a)->list;
+	ID3D12GraphicsCommandList_SetPipelineState(l, pso);
+	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
+		l, ROOT_SRV, d3d_srv_gpu(a, srv));
+	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
+		l, ROOT_SAMPLER, d3d_smp_gpu(a, SMP_LINEAR));
+	ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
+		l, ROOT_PUSH, (UINT)(sizeof *pc / 4), pc, 0);
+	ID3D12GraphicsCommandList_DrawInstanced(l, 3, 1, 0, 0);
+}
+
+/* The supersample resolve: one image and its sampler, and the destination's
+ * extent as the four words of SsaaPush (shaders/ssaa.frag). */
+void d3d_fetch_push(App *a, ID3D12PipelineState *pso, int srv,
+					const SsaaPush *pc)
 {
 	ID3D12GraphicsCommandList *l = D3D(a)->list;
 	ID3D12GraphicsCommandList_SetPipelineState(l, pso);

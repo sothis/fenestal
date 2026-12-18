@@ -1077,6 +1077,22 @@ typedef struct {
 _Static_assert(sizeof(TaauPush) == 32, "TaauPush must match taau.frag");
 _Static_assert(offsetof(TaauPush, texel) == 16, "TaauPush layout drifted");
 
+/* The supersample resolve's `Push` block (shaders/ssaa.frag): the
+ * destination's extent in pixels, which is what tells the shader the ratio
+ * between the image it reads and the one it writes. One vec4, at offset 0
+ * on every renderer (DESIGN *Supersampling*). */
+typedef struct {
+	float dst[4]; /* xy: the destination's extent */
+} SsaaPush;
+
+_Static_assert(sizeof(SsaaPush) == 16, "SsaaPush must match ssaa.frag");
+
+/* What fnl_set_supersample() holds its percent to: 100 is off, and 400 the
+ * most any scene is enlarged each way -- the shader's tap bound and the
+ * largest texture every backend promises together (DESIGN *Supersampling*). */
+#define FNL_SS_PCT_MIN 100
+#define FNL_SS_PCT_MAX 400
+
 /* Whether a temporal accumulation may mix its history in this frame: the
  * frame slot's history has been written, and this frame's scene is the scene
  * that history holds. The present before this one wrote it in the ordinary
@@ -2442,6 +2458,11 @@ struct FnlApp {
 	 * stops the render loop asking again on every frame. What exists is
 	 * always scene_extent. */
 	int draw_scene_w, draw_scene_h;
+	/* The base (resolve-destination) size the frame's objects were last
+	 * asked for, beside the render grid above: an SS change that kept the
+	 * total render size the same still rebuilds the targets, and this is
+	 * what says so. Render thread. */
+	int draw_scene_base_w, draw_scene_base_h;
 	/* The grab ring in effect for the frame being drawn, in points (see
 	 * deco_margin). The swapchain is this much bigger than the window on
 	 * every side, and window coordinates are offset by it. */
@@ -2508,7 +2529,13 @@ struct FnlApp {
 	 * straight into the window. Both in pixels. `extent` is what a frame
 	 * draws, from the image's top-left corner. */
 	Extent extent;
+	/* The render grid and the image it resolves into: equal unless
+	 * supersampling is on, when scene_extent is the larger render target
+	 * and scene_base the size of the scene image everything downstream --
+	 * MLAA, TAAU, the fetch -- reads. Both zero when the scene is drawn
+	 * straight into the window. Written by the renderer. */
 	Extent scene_extent;
+	Extent scene_base;
 	/* Where the window shows the top-left `extent` of a larger image, the
 	 * image's size, and zero where the image is `extent`: kept across the
 	 * sizes of a drag and made again when the window outgrows it (DESIGN
@@ -2737,6 +2764,11 @@ struct FnlApp {
 	FnlAntialias aa_asked;
 	FnlAntialias want_aa;
 	FnlAtomicU32 aa_refused;
+	/* Supersampling (fnl_set_supersample()): the linear percent the render
+	 * grid is enlarged by, 100 for off, held as FNL_SS_PCT_MIN to
+	 * FNL_SS_PCT_MAX. Atomic because aa_resolve() reads it off the lock as
+	 * MLAA's other condition, and the getter is [any]. */
+	FnlAtomicU32 ss_pct;
 	/* A change that has to be answered by the next frame rather than by the
 	 * next invitation to draw: a configure that changed the toplevel's states,
 	 * a surface to be made again, and, where nothing invites frames, the
@@ -3138,6 +3170,16 @@ struct FnlApp {
 
 /* ---- inline helpers --------------------------------------------------------
  * The pure ones first; those that read an App say whose fields they read. */
+
+/* Whether the renderer has a render grid larger than the scene image it
+ * resolves into: both extents non-zero and unequal. The renderer writes the
+ * pair; every reader on the render thread uses this. */
+static inline bool scene_supersampled(const App *a)
+{
+	return a->scene_extent.w > 0 &&
+		   (a->scene_extent.w != a->scene_base.w ||
+			a->scene_extent.h != a->scene_base.h);
+}
 
 /* A logical-point figure, held inside OVERLAY_COORD_MAX. Clamped rather than
  * refused: everything past the framebuffer is clipped away anyway. */

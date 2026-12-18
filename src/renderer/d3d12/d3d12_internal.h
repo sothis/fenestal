@@ -115,7 +115,8 @@ FNL_MUST_USE FnlResult d3d_make_heaps(App *a);
 Extent d3d_window_buffer(App *a, Extent *window);
 FNL_MUST_USE FnlResult d3d_window_images(App *a);
 void d3d_release_window_images(App *a);
-void d3d_scene_set_size(App *a, int w, int h);
+void d3d_scene_set_size(App *a, int base_w, int base_h, int render_w,
+						int render_h);
 bool d3d_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau);
 void d3d_destroy_targets(App *a);
 /* A resource-state transition on the open list. */
@@ -141,6 +142,10 @@ void d3d_fetch(App *a, ID3D12PipelineState *pso, int srv);
 /* TAAU's resolve: the same triangle with two consecutive descriptors read --
  * the pair `srv` names the first of -- at the offset and weight `pc` names. */
 void d3d_fetch2(App *a, ID3D12PipelineState *pso, int srv, const TaauPush *pc);
+/* The supersample resolve: the same triangle reading one image at `srv` and
+ * handed the destination's extent in the push block `pc`. */
+void d3d_fetch_push(App *a, ID3D12PipelineState *pso, int srv,
+					const SsaaPush *pc);
 /* Whether this device draws a caller's image at all: false refuses
  * fnl_image_create() rather than drawing nothing. */
 bool d3d_image_supported(const App *a);

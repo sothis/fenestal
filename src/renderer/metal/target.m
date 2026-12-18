@@ -99,6 +99,7 @@ static void destroy_scene_target(App *a)
 	struct RendererState *g = MT(a);
 	g->scene = (MtTarget){ nil, nil };
 	g->scene_ms = (MtTarget){ nil, nil };
+	g->ss = (MtTarget){ nil, nil };
 	g->mlaa = nil;
 	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 		g->taau_hist[i] = nil;
@@ -109,6 +110,7 @@ static void destroy_scene_target(App *a)
 	g->mlaa_refused = false;
 	g->taau_refused = false;
 	a->scene_extent = (Extent){ 0, 0 };
+	a->scene_base = (Extent){ 0, 0 };
 }
 
 /* As Vulkan's scene_ensure_aa(): only what a mode asks for, once it does,
@@ -119,14 +121,17 @@ bool mt_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 	struct RendererState *g = MT(a);
 	if (!g->scene.color)
 		return false;
-	const int w = a->scene_extent.w, h = a->scene_extent.h;
+	const int rw = a->scene_extent.w, rh = a->scene_extent.h;
+	const int w = a->scene_base.w, h = a->scene_base.h;
 	bool built = false;
 	if (want_ms && g->samples > 1 && !g->scene_ms.color &&
 		!g->scene_ms_refused) {
+		/* At the render grid: under supersampling it resolves into `ss`,
+		 * which the SSAA pass then filters down into the base image. */
 		if (!FNL_FAULT("scene-ms")) {
-			g->scene_ms.color = make_image(a, MT(a)->color_format, w, h,
+			g->scene_ms.color = make_image(a, MT(a)->color_format, rw, rh,
 										   g->samples, false);
-			g->scene_ms.depth = make_image(a, MT_DEPTH_FORMAT, w, h,
+			g->scene_ms.depth = make_image(a, MT_DEPTH_FORMAT, rw, rh,
 										   g->samples, false);
 		}
 		if (g->scene_ms.color && g->scene_ms.depth) {
@@ -136,7 +141,7 @@ bool mt_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 			g->scene_ms_refused = true;
 			fnl_log(FNL_LOG_WARN,
 					"no room for a %dx%d %dx multisampled scene target; "
-					"FSAA is off at this size", w, h, g->samples);
+					"FSAA is off at this size", rw, rh, g->samples);
 		}
 	}
 	if (want_mlaa && !g->mlaa && !g->mlaa_refused) {
@@ -187,36 +192,61 @@ bool mt_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 }
 
 /* As Vulkan's scene_set_size(): a refusal leaves no target and says so,
- * and the loop draws the scene at the window's own resolution. */
-void mt_scene_set_size(App *a, int w, int h)
+ * and the loop draws the scene at the window's own resolution. `base` is
+ * the scene image everything downstream reads, `render` the supersampled
+ * grid it is rendered into. */
+void mt_scene_set_size(App *a, int base_w, int base_h, int render_w,
+					   int render_h)
 {
 	struct RendererState *g = MT(a);
 	if (!g->device)
 		return;
-	if ((w > 0 ? w : 0) == a->scene_extent.w &&
-		(h > 0 ? h : 0) == a->scene_extent.h)
+	if (base_w < 0)
+		base_w = 0;
+	if (base_h < 0)
+		base_h = 0;
+	if (base_w == 0 || base_h == 0) {
+		base_w = base_h = 0;
+		render_w = render_h = 0;
+	}
+	if (base_w == a->scene_base.w && base_h == a->scene_base.h &&
+		render_w == a->scene_extent.w && render_h == a->scene_extent.h)
 		return;
 	destroy_scene_target(a);
-	if (w <= 0 || h <= 0)
+	if (base_w <= 0 || base_h <= 0)
 		return;
+	const bool ss = render_w != base_w || render_h != base_h;
 	/* The descriptors are autoreleased, and the render thread has no
 	 * pool of its own between frames. */
 	if (!FNL_FAULT("scene-target")) {
 		@autoreleasepool {
-			g->scene.color = make_image(a, MT(a)->color_format, w, h, 1, true);
+			g->scene.color = make_image(a, MT(a)->color_format, base_w,
+										base_h, 1, true);
 			/* Sampled: FNL_AA_TAAU compares against this image, and only
-			 * MTLTextureUsageShaderRead lets it. The colour stays as it was. */
-			g->scene.depth = make_image(a, MT_DEPTH_FORMAT, w, h, 1, true);
+			 * MTLTextureUsageShaderRead lets it. Under supersampling the
+			 * base image has no depth -- the render grid's depth is tested
+			 * and dropped -- and the mode compares no depth there. */
+			if (!ss)
+				g->scene.depth = make_image(a, MT_DEPTH_FORMAT, base_w,
+											base_h, 1, true);
+			if (ss) {
+				g->ss.color = make_image(a, MT(a)->color_format, render_w,
+										 render_h, 1, true);
+				g->ss.depth = make_image(a, MT_DEPTH_FORMAT, render_w,
+										 render_h, 1, false);
+			}
 		}
 	}
-	if (!g->scene.color || !g->scene.depth) {
+	if (!g->scene.color || (!ss && !g->scene.depth) ||
+		(ss && (!g->ss.color || !g->ss.depth))) {
 		destroy_scene_target(a);
 		fnl_log(FNL_LOG_WARN,
 				"no room for a %dx%d scene target; drawing the scene at the "
-				"window's own resolution", w, h);
+				"window's own resolution", render_w, render_h);
 		return;
 	}
-	a->scene_extent = (Extent){ w, h };
+	a->scene_base = (Extent){ base_w, base_h };
+	a->scene_extent = (Extent){ render_w, render_h };
 }
 
 void mt_destroy_targets(App *a)

@@ -48,6 +48,7 @@ enum {
 	RTV_BACK0 = 0,
 	RTV_SCENE = D3D_BUFFERS,
 	RTV_SCENE_MS,
+	RTV_SS,
 	RTV_MLAA,
 	RTV_TAAU,
 	RTV_TAAU1, /* one a frame slot: RTV_TAAU + a->frame */
@@ -55,7 +56,7 @@ enum {
 	RTV_TAAU_D1, /* the depth beside each: RTV_TAAU_D + a->frame */
 	RTV_COUNT
 };
-enum { DSV_WINDOW = 0, DSV_SCENE, DSV_SCENE_MS, DSV_COUNT };
+enum { DSV_WINDOW = 0, DSV_SCENE, DSV_SCENE_MS, DSV_SS, DSV_COUNT };
 /* TAAU's resolve reads four images in one draw, and a descriptor table reads
  * *consecutive* descriptors: so the runs it hands the table are reserved as
  * runs -- {scene, the slot's other image, the scene's depth, the other
@@ -68,6 +69,7 @@ enum {
 	SRV_SCENE,
 	SRV_MLAA,
 	SRV_COVER,
+	SRV_SS,
 	SRV_TAAU,
 	SRV_TAAU1, /* one a frame slot: SRV_TAAU + a->frame */
 	SRV_PAIR0,
@@ -268,6 +270,10 @@ struct RendererState {
 	 * MLAA's output. A refusal is remembered. */
 	D3dTarget scene;
 	D3dTarget scene_ms;
+	/* Supersampling's render grid: the scene drawn larger than the scene
+	 * image, with its own depth, and the SSAA pass filtering it down into
+	 * `scene` (App::scene_extent is the grid, App::scene_base the image). */
+	D3dTarget ss;
 	bool scene_ms_refused;
 	D3dTarget mlaa;
 	bool mlaa_refused;
@@ -299,6 +305,7 @@ struct RendererState {
 	ID3D12PipelineState *pso_text;
 	ID3D12PipelineState *pso_blit;
 	ID3D12PipelineState *pso_mlaa;
+	ID3D12PipelineState *pso_ssaa;
 	/* The resolve: the fetch's vertex stage and a fragment stage reading two
 	 * images, so a state of its own. */
 	ID3D12PipelineState *pso_taau;

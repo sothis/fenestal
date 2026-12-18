@@ -3906,6 +3906,7 @@ FnlResult fnl_init(const FnlInitDesc *desc, App **out)
 	 * can queue events from inside it. */
 	a->started_at = now_seconds();
 	fnl_atomic_store_u32(&a->input_lat_us, COST_UNKNOWN);
+	fnl_atomic_store_u32(&a->ss_pct, 100u);
 
 	/* The first candidate renderer's loader and drivers, warmed on a thread
 	 * while the window is made (FnlRendererVtbl::prewarm). The choice is
@@ -4257,6 +4258,7 @@ FnlResult fnl_window_create(App *sibling, const FnlWindowDesc *desc,
 
 	a->started_at = now_seconds();
 	fnl_atomic_store_u32(&a->input_lat_us, COST_UNKNOWN);
+	fnl_atomic_store_u32(&a->ss_pct, 100u);
 
 	FnlResult rc;
 	/* The window is opening, before it joins the host's registry: until the

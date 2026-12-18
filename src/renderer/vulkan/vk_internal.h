@@ -540,7 +540,8 @@ void destroy_scene_objects(App *a);
  * replace: command buffers that may still be executing name the image and its
  * descriptor. Returns nothing: a lost device and a refused target both leave
  * scene_extent at whatever exists, which is what every reader uses. */
-void scene_set_size(App *a, int w, int h);
+void scene_set_size(App *a, int base_w, int base_h, int render_w,
+					int render_h);
 /* Build the half of the target a frame's antialiasing needs and does not have
  * yet: the multisampled pair, the filter's output image, or TAAU's resolve and
  * its history. True when something was built, which the caller answers by

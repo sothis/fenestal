@@ -10060,6 +10060,107 @@ was `antialias none`. MLAA at the window's own size builds no image
 same on schenker the same day, `gc`, alike on both: Direct3D 12 on the GTX
 1050 Ti under Windows at 125 %, and Metal on the HD 630 under macOS.
 
+### Supersampling
+
+Supersampling is a multiplier on the scene's resolution, not an antialiasing
+mode competing with the three: `fnl_set_supersample()` takes a linear percent
+(100 off, 150 renders 150% each way, 2.25 times the pixels; held to 100..400),
+and the render grid is that percent of whatever base size the scene already
+has. The base is the presentable area, a size pinned with
+`fnl_set_scene_size_px()`, or the render scale TAAU and `fnl_set_scene_budget_ms()`
+choose, and it is the size of the scene image everything downstream reads.
+Rounding each axis to the nearest pixel keeps the aspect ratio; a factor above
+100 never rounds back down to the base. `fnl_supersample()` reports the
+requested percent, and `FnlFrame::scene_w_px` and fnl_scene_size_px() report the
+render grid, which is what the scene callback rasterises into and what
+`jitter_x` and `jitter_y` are measured in.
+
+The pipeline is the same on all three renderers and adds one image and one
+pass:
+
+```
+scene geometry -> render target at the render grid (render_w x render_h)
+               -> [MSAA resolve at the render grid, under FSAA]
+               -> SSAA resolve: area filter, render grid -> base image
+               -> MLAA / TAAU / stretch from the base image (unchanged)
+               -> overlay at native pixels (never supersampled)
+```
+
+The renderer stores both extents: `App::scene_extent` is the render grid and
+`App::scene_base` the image it resolves into (`scene_supersampled()` is the
+predicate that they differ). The SSAA pass is `shaders/ssaa.frag`, built once
+with the device against the post-process pass: it reads the render grid's
+image through the linear sampler and writes the base image. Each destination
+pixel takes the exact overlap of every source texel with its footprint, so no
+source texel is skipped and fractional factors work; the sampler decodes an
+`_SRGB` image on every read, so the average is in linear light and the result
+is encoded once on write. It is the box/area filter the design called for:
+integer factors average an exact 2x2 or 4x4, fractional factors integrate the
+partial texels at the edges. A plain bilinear fetch of the larger image would
+read a weighted 2x2 subset of the footprint and leave the edges aliased.
+
+#### With the antialiasing modes
+
+| Mode with SS | Stacks? | Order | Real gain | Verdict |
+|---|---|---|---|---|
+| `FNL_AA_NONE` | yes, it is the mode | render grid -> area filter -> window | edges and shader aliasing, no history, no temporal | the pure quality mode; 150% is the usual sweet spot, 200% the reference |
+| `FNL_AA_MSAA` | yes | MSAA at the render grid, hardware resolve, then SSAA resolve | extra coverage samples per pixel; shading unchanged | worth it on geometry-heavy scenes at modest factors (150% + 4x MSAA is 2.25x shading with 9 coverage samples, against 200% alone at 4x shading and 4 coverage samples); otherwise raise the factor |
+| `FNL_AA_MLAA` | no, superseded | never after the SSAA resolve | dominated by the area filter | not in force while SS is above 100: `fnl_antialias()` reads `FNL_AA_NONE`, the request is kept, and MLAA returns at 100 |
+| `FNL_AA_TAAU` | yes, multiplicatively | SSAA resolve before TAAU's resolve; jitter on the render grid | spatial supersampling plus temporal accumulation, which also damps the motion shimmer a per-frame SSAA cannot | the best-quality setting; TAAU runs without its depth comparison under SS |
+
+`FNL_AA_NONE` with SS is the mode that needs no explanation: a frame is
+independent of every other, has no ghosting or history reset, and handles the
+stair-steps and the shader aliasing (grids, highlights, thin lines) that
+multisampling cannot touch.
+
+FSAA stacks because the two act at different points: the multisampled pair is
+built at the render grid, its hardware resolve writes the render grid's
+single-sampled image, and the SSAA resolve then averages that down. MSAA
+after the downsample would sample coverage of geometry drawn at the base
+resolution and would find nothing to antialias; MSAA before it multiplies
+coverage samples per output pixel and leaves shading at once per render-grid
+pixel.
+
+MLAA is superseded rather than stacked. Run after the SSAA resolve it reads an
+already area-filtered image, where the stair-steps it searches for have become
+a smooth ramp: it does nothing or adds noise; run before it, at the render
+grid, it costs a pass over the larger grid for a marginal gain that raising the
+factor or adding MSAA buys more cheaply. The rule is therefore that
+supersampling takes MLAA's place while it is on, through the same in-force
+machinery that refuses a mode at a size (`aa_resolve()`): the requested mode
+stays `aa_asked`, the mode in force is `FNL_AA_NONE`, and the event and getter
+report what is drawn.
+
+TAAU is the valuable pairing: SS raises the render grid the jitter is applied
+to, the area filter makes each frame an antialiased base image, and TAAU's
+resolve mixes that with its history; at a base of the area's own size the two
+together are temporal supersampling. With a base below the area -- a pinned
+render scale or the budget's -- the factor multiplies the jittered grid as it
+does any other base, so 50% x 150% renders 75% of the area, filters it to
+the base and lets TAAU reconstruct the rest from history; a factor that brings
+the grid to or above the area turns TAAU into pure temporal AA, and one that
+brings it back to exactly the area degenerates to TAAU as it was. The budget
+keeps owning the base and simply observes the higher cost, settling at a lower
+scale while the product stays under the target; the caller's pin stays the
+caller's. The SSAA resolve stays ahead of TAAU's resolve, which continues to
+work at the base size and its history at the base size; the render grid's
+depth is never read under SS, so TAAU runs with its depth comparison off
+(`TAAU_DEPTH_REJECT` at nought) and bounds its history by the colour
+neighbourhood alone.
+
+The overlay, the client titlebar and its controls are never supersampled:
+they are drawn into the window at its own pixels after the scene's chain, so
+their text stays sharp.
+
+The scene target is built at the base and the render grid together in one
+`set_scene_size()` call; a failure to build the larger target costs the whole
+target and the scene falls back to the base at the window's own resolution,
+reported by fnl_scene_size_px(), as a refused render scale is. Everything
+downstream -- MLAA's image, TAAU's history and depth, the fetch -- is sized
+from `scene_base`, and the renderer's caches compare both extents so a change
+of factor that left the render grid's size the same still rebuilds and
+re-records.
+
 ### A pipeline per target
 
 The scene's shaders are built once for each of the three places the scene can be

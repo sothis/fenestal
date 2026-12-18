@@ -513,15 +513,22 @@ struct RendererState {
 	 * window's pass when the scene is already the size it lands at. */
 	VkPipeline            mlaa_pipeline;
 	VkPipeline            mlaa_win_pipeline;
+	/* The supersample resolve (fnl_set_supersample()): the scene rendered
+	 * at the larger render grid into its own image, then filtered down
+	 * into the scene image in linear light (shaders/ssaa.frag). Built once
+	 * with the device, against post_pass, like MLAA's. */
+	VkPipeline            ssaa_pipeline;
+	VkPipelineLayout      ssaa_layout;
 	VkDescriptorSetLayout blit_set_layout;
 	VkDescriptorPool      blit_pool;
-	/* Two sets, allocated with the device and pointed at an image when that
-	 * image is built: one reading the scene and one reading the filter's
-	 * output. Picking a set at record time is what makes MLAA a toggle
-	 * rather than a descriptor update against command buffers that may
-	 * still be executing. */
+	/* Sets, allocated with the device and pointed at an image when that
+	 * image is built: one reading the scene, one the filter's output, one
+	 * the supersampled render grid. Picking a set at record time is what
+	 * makes each a toggle rather than a descriptor update against command
+	 * buffers that may still be executing. */
 	VkDescriptorSet       blit_set_scene;
 	VkDescriptorSet       blit_set_mlaa;
+	VkDescriptorSet       blit_set_ss;
 	/* LINEAR, and that one enum is the whole filter the render scale is
 	 * resolved with (see shaders/blit.frag). */
 	VkSampler             scene_sampler;
@@ -537,6 +544,14 @@ struct RendererState {
 	 * transient attachment that costs no memory. */
 	bool                  scene_depth_resident;
 	VkFramebuffer         scene_fb;
+	/* Supersampling's target: the scene rendered at the render grid
+	 * (App::scene_extent) with its own lazy depth, and the framebuffer
+	 * that resolves it into the scene image at App::scene_base through the
+	 * SSAA pass. Built only when the two differ. */
+	TargetImage           ss;
+	TargetImage           ss_depth;
+	VkFramebuffer         ss_fb;
+	VkFramebuffer         ssaa_fb;
 	/* The multisampled colour and depth FSAA renders into, and the
 	 * framebuffer that resolves the first into the scene image. Built the
 	 * first time a frame wants FSAA and kept until the target goes;

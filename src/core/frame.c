@@ -1617,6 +1617,7 @@ typedef struct {
 	unsigned omhz;
 	int pin_w, pin_h;
 	FnlAntialias aa;
+	int ss;
 	float motion_x, motion_y;
 	char outname[OUTPUT_NAME_MAX];
 	char title[TITLE_MAX];
@@ -1650,6 +1651,7 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 	l->pin_w        = a->want_scene_w;
 	l->pin_h        = a->want_scene_h;
 	l->aa           = a->want_aa;
+	l->ss           = (int)fnl_atomic_load_u32(&a->ss_pct);
 	l->motion_x     = a->want_motion_x;
 	l->motion_y     = a->want_motion_y;
 	/* deco_apply_custom() writes the pair under this lock; latched together,
@@ -1686,23 +1688,45 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 	return quit;
 }
 
-/* What the scene is rendered at, and so whether it needs an image of its
- * own: a pin smaller than the area, or an antialiasing mode at the area's
- * size. From the latched numbers, not the built extent, which this decides. */
-static void scene_resolve(const Latch *l, int m, int *scene_w, int *scene_h)
+/* What the scene is rendered into and at, and so whether it needs an image
+ * of its own: a pin smaller than the area, an antialiasing mode at the
+ * area's size, or supersampling enlarging that base into a render grid.
+ * From the latched numbers, not the built extent, which this decides. */
+static void scene_resolve(const Latch *l, int m, int *base_w, int *base_h,
+						  int *render_w, int *render_h)
 {
 	int area_w, area_h;
 	content_px_for(l->w, l->h, l->s, m, l->bar_h, &area_w, &area_h);
 
-	*scene_w = SCENE_NATIVE;
-	*scene_h = SCENE_NATIVE;
+	int bw = SCENE_NATIVE, bh = SCENE_NATIVE;
 	if (l->pin_w > 0 && scene_pin_applies(l->pin_w, l->pin_h, area_w, area_h)) {
-		*scene_w = l->pin_w;
-		*scene_h = l->pin_h;
-	} else if (l->aa != FNL_AA_NONE) {
-		*scene_w = area_w;
-		*scene_h = area_h;
+		bw = l->pin_w;
+		bh = l->pin_h;
+	} else if (l->aa != FNL_AA_NONE || l->ss > FNL_SS_PCT_MIN) {
+		bw = area_w;
+		bh = area_h;
 	}
+	*base_w = bw;
+	*base_h = bh;
+	if (bw <= 0 || bh <= 0) {
+		*render_w = SCENE_NATIVE;
+		*render_h = SCENE_NATIVE;
+		return;
+	}
+	/* Linear percent, rounded per axis to the nearest pixel and never back
+	 * down to the base: a factor above 100 must leave a grid the resolve
+	 * actually filters. The scene image is the base, whatever the grid. */
+	const int pct = l->ss > FNL_SS_PCT_MIN ? l->ss : FNL_SS_PCT_MIN;
+	int rw = (bw * pct + 50) / 100;
+	int rh = (bh * pct + 50) / 100;
+	if (pct > FNL_SS_PCT_MIN) {
+		if (rw <= bw)
+			rw = bw + 1;
+		if (rh <= bh)
+			rh = bh + 1;
+	}
+	*render_w = rw;
+	*render_h = rh;
 }
 
 /* False when the rebuild failed, and the turn draws nothing. */
@@ -2668,11 +2692,13 @@ void *render_loop(void *arg)
 		m       = deco_margin(a, l.fs);
 		rebuild = swapchain_stale(a, l.w, l.h, l.s, m, asked) || settle;
 
-		int scene_w, scene_h;
-		scene_resolve(&l, m, &scene_w, &scene_h);
-		/* Apart from the swapchain's rebuild: this replaces one image. */
+		int scene_bw, scene_bh, scene_w, scene_h;
+		scene_resolve(&l, m, &scene_bw, &scene_bh, &scene_w, &scene_h);
+		/* Apart from the swapchain's rebuild: this replaces the target. */
 		const bool scene_rebuild =
-			(scene_w != a->draw_scene_w || scene_h != a->draw_scene_h);
+			(scene_w != a->draw_scene_w || scene_h != a->draw_scene_h ||
+			 scene_bw != a->draw_scene_base_w ||
+			 scene_bh != a->draw_scene_base_h);
 
 		/* No invitation came and nothing has to be answered: the surface is
 		 * not on screen, so no frame. A configure, a rebuild or the
@@ -2711,12 +2737,20 @@ void *render_loop(void *arg)
 			 * after the hold came back, so it carries the wait's lateness
 			 * and would add it to the cycle once per rebuild. */
 			a->rebuild_at = a->pace_ran ? a->pace_at : latched;
-			RENDERER(a)->set_scene_size(a, scene_w, scene_h);
+			RENDERER(a)->set_scene_size(a, scene_bw, scene_bh, scene_w,
+										scene_h);
+			/* The target's images were replaced, so every recording is
+			 * re-recorded even where the draw state's own size did not
+			 * move (an SS change that left the total grid the same). */
+			if (scene_rebuild)
+				a->record_gen++;
 			/* What was asked for, not what came of it: a refusal recorded as
 			 * "none current" would ask again every turn and keep
 			 * scene_rebuild true, which defeats the skip above. */
-			a->draw_scene_w = scene_w;
-			a->draw_scene_h = scene_h;
+			a->draw_scene_w      = scene_w;
+			a->draw_scene_h      = scene_h;
+			a->draw_scene_base_w = scene_bw;
+			a->draw_scene_base_h = scene_bh;
 		}
 
 		if (rebuild && !swapchain_adopt(a, &l, m)) {

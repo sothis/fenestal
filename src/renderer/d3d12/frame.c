@@ -65,7 +65,7 @@ static bool scene_mlaa_direct(const App *a, const FnlDrawState *ds)
 	if (ds->aa != FNL_AA_MLAA || !scene_offscreen(a, ds))
 		return false;
 	content_px(a, ds, &ax, &ay, &aw, &ah);
-	return ds->scene_w == aw && ds->scene_h == ah;
+	return a->scene_base.w == aw && a->scene_base.h == ah;
 }
 
 static bool scene_mlaa(const App *a, const FnlDrawState *ds)
@@ -194,43 +194,58 @@ static void record_scene(App *a, const FnlDrawState *ds,
 	g->heaps_bound    = false;
 }
 
-/* The offscreen scene: rendered at its own resolution, resolved where it was
- * multisampled, and filtered into MLAA's image where it is then scaled.
- * Each image ends where the window's pass reads it: a shader resource. */
+/* The offscreen scene: rendered at its own resolution -- the render grid
+ * under supersampling, filtered down into the base image by the SSAA pass --
+ * resolved where it was multisampled, and filtered into MLAA's image where it
+ * is then scaled. Each image ends where the window's pass reads it: a shader
+ * resource. */
 static void scene_pass(App *a, const FnlDrawState *ds)
 {
 	struct RendererState *g = D3D(a);
-	const int w = a->scene_extent.w, h = a->scene_extent.h;
+	const bool ss = scene_supersampled(a);
 	const bool ms = scene_msaa(a, ds);
-	D3dTarget *t = ms ? &g->scene_ms : &g->scene;
+	const int rw = a->scene_extent.w, rh = a->scene_extent.h;
+	const int bw = a->scene_base.w, bh = a->scene_base.h;
+	D3dTarget *t = ms ? &g->scene_ms : ss ? &g->ss : &g->scene;
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtv =
-		d3d_rtv(a, ms ? RTV_SCENE_MS : RTV_SCENE);
+		d3d_rtv(a, ms ? RTV_SCENE_MS : ss ? RTV_SS : RTV_SCENE);
 	const D3D12_CPU_DESCRIPTOR_HANDLE dsv =
-		d3d_dsv(a, ms ? DSV_SCENE_MS : DSV_SCENE);
+		d3d_dsv(a, ms ? DSV_SCENE_MS : ss ? DSV_SS : DSV_SCENE);
 
 	target_to(a, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
-	begin_target(a, &rtv, &dsv, w, h, true);
+	begin_target(a, &rtv, &dsv, rw, rh, true);
 	record_scene(a, ds, rtv, dsv,
-				 ms ? FNL_TARGET_OFFSCREEN_MS : FNL_TARGET_OFFSCREEN, 0, 0, w,
-				 h);
+				 ms ? FNL_TARGET_OFFSCREEN_MS : FNL_TARGET_OFFSCREEN, 0, 0, rw,
+				 rh);
 	d3d_own_state(a);
 
 	if (ms) {
 		/* Resolved in the target's own format -- _SRGB, whose writes the
 		 * hardware encodes, or the float one HDR's target is -- so the
 		 * samples are averaged in linear light either way, as Vulkan's
-		 * resolve attachment does. */
+		 * resolve attachment does. Under supersampling into the render
+		 * grid's image, which the SSAA pass filters down. */
+		D3dTarget *dst = ss ? &g->ss : &g->scene;
 		target_to(a, &g->scene_ms, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
-		target_to(a, &g->scene, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+		target_to(a, dst, D3D12_RESOURCE_STATE_RESOLVE_DEST);
 		ID3D12GraphicsCommandList_ResolveSubresource(
-			g->list, g->scene.color, 0, g->scene_ms.color, 0,
-			g->color_format);
+			g->list, dst->color, 0, g->scene_ms.color, 0, g->color_format);
+	}
+	if (ss) {
+		/* The render grid's image, area-filtered down into the base image
+		 * in linear light. The pass writes every pixel, so no clear. */
+		target_to(a, &g->ss, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		target_to(a, &g->scene, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		const D3D12_CPU_DESCRIPTOR_HANDLE srtv = d3d_rtv(a, RTV_SCENE);
+		begin_target(a, &srtv, NULL, bw, bh, false);
+		const SsaaPush pc = { .dst = { (float)bw, (float)bh, 0.0f, 0.0f } };
+		d3d_fetch_push(a, g->pso_ssaa, SRV_SS, &pc);
 	}
 	target_to(a, &g->scene, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 	if (scene_mlaa(a, ds)) {
 		const D3D12_CPU_DESCRIPTOR_HANDLE mrtv = d3d_rtv(a, RTV_MLAA);
 		target_to(a, &g->mlaa, D3D12_RESOURCE_STATE_RENDER_TARGET);
-		begin_target(a, &mrtv, NULL, w, h, false);
+		begin_target(a, &mrtv, NULL, bw, bh, false);
 		d3d_fetch(a, g->pso_mlaa, SRV_SCENE);
 		target_to(a, &g->mlaa, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 	}
@@ -249,7 +264,7 @@ static void scene_pass(App *a, const FnlDrawState *ds)
 		const TaauPush pc = {
 			.jitter = { ds->jitter_x, ds->jitter_y, prev ? TAAU_HISTORY : 0.0f,
 						D3D(a)->scene.depth ? TAAU_DEPTH_REJECT : 0.0f },
-			.texel  = { 1.0f / (float)w, 1.0f / (float)h, ds->motion_x,
+			.texel  = { 1.0f / (float)bw, 1.0f / (float)bh, ds->motion_x,
 							ds->motion_y },
 		};
 		/* The colour and, beside it, the depth the next frame compares
@@ -270,7 +285,7 @@ static void scene_pass(App *a, const FnlDrawState *ds)
 				  D3D12_RESOURCE_STATE_RENDER_TARGET);
 		target_to(a, &g->taau_depth[a->frame],
 				  D3D12_RESOURCE_STATE_RENDER_TARGET);
-		begin_target(a, trtv, NULL, w, h, false);
+		begin_target(a, trtv, NULL, bw, bh, false);
 		/* begin_target() binds the one; the resolve writes both. */
 		ID3D12GraphicsCommandList_OMSetRenderTargets(g->list, 2, trtv, FALSE,
 													 NULL);
@@ -305,7 +320,8 @@ static void draw_scene(App *a, const FnlDrawState *ds,
 	int dx = 0, dy = 0, dw = aw, dh = ah;
 	const bool offscreen = scene_offscreen(a, ds);
 	if (offscreen)
-		scene_dst_rect(ds->scene_w, ds->scene_h, aw, ah, &dx, &dy, &dw, &dh);
+		scene_dst_rect(a->scene_base.w, a->scene_base.h, aw, ah, &dx, &dy,
+					   &dw, &dh);
 	set_rect(a, ax + dx, ay + dy, dw, dh);
 
 	if (!offscreen) {

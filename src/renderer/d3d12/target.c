@@ -479,6 +479,7 @@ static void destroy_scene_target(App *a)
 {
 	destroy_target(&D3D(a)->scene);
 	destroy_target(&D3D(a)->scene_ms);
+	destroy_target(&D3D(a)->ss);
 	destroy_target(&D3D(a)->mlaa);
 	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 		destroy_target(&D3D(a)->taau_hist[i]);
@@ -490,6 +491,7 @@ static void destroy_scene_target(App *a)
 	D3D(a)->taau_refused     = false;
 	const Extent none        = { 0, 0 };
 	a->scene_extent          = none;
+	a->scene_base            = none;
 	/* Released with the queue done, and no longer the images' views. */
 	for (int s = SRV_SCENE; s < SRV_COUNT; s++)
 		if (s != SRV_COVER)
@@ -503,12 +505,15 @@ bool d3d_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 	struct RendererState *g = D3D(a);
 	if (!g->scene.color)
 		return false;
-	const int w = a->scene_extent.w, h = a->scene_extent.h;
+	const int rw = a->scene_extent.w, rh = a->scene_extent.h;
+	const int w = a->scene_base.w, h = a->scene_base.h;
 	bool built = false;
 	if (want_ms && g->samples > 1 && !g->scene_ms.color &&
 		!g->scene_ms_refused) {
+		/* At the render grid: under supersampling it resolves into `ss`,
+		 * which the SSAA pass then filters down into the base image. */
 		if (!FNL_FAULT("scene-ms") &&
-			make_target(a, &g->scene_ms, w, h, g->samples, RTV_SCENE_MS,
+			make_target(a, &g->scene_ms, rw, rh, g->samples, RTV_SCENE_MS,
 						DSV_SCENE_MS, -1)) {
 			built = true;
 		} else {
@@ -517,7 +522,7 @@ bool d3d_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 			fnl_log(FNL_LOG_WARN,
 					"no room for a %dx%d %dx multisampled scene target; "
 					"FSAA is off at this size",
-					w, h, g->samples);
+					rw, rh, g->samples);
 		}
 	}
 	if (want_mlaa && !g->mlaa.color && !g->mlaa_refused) {
@@ -582,40 +587,61 @@ bool d3d_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 
 /* As Vulkan's scene_set_size(), and with its drain: a refusal leaves no
  * target and says so, and the loop draws the scene at the window's own
- * resolution. */
-void d3d_scene_set_size(App *a, int w, int h)
+ * resolution. `base` is the scene image everything downstream reads,
+ * `render` the supersampled grid it is rendered into. */
+void d3d_scene_set_size(App *a, int base_w, int base_h, int render_w,
+						int render_h)
 {
 	if (!D3D(a)->device)
 		return;
-	if ((w > 0 ? w : 0) == a->scene_extent.w &&
-		(h > 0 ? h : 0) == a->scene_extent.h)
+	if (base_w < 0)
+		base_w = 0;
+	if (base_h < 0)
+		base_h = 0;
+	if (base_w == 0 || base_h == 0) {
+		base_w = base_h = 0;
+		render_w = render_h = 0;
+	}
+	if (base_w == a->scene_base.w && base_h == a->scene_base.h &&
+		render_w == a->scene_extent.w && render_h == a->scene_extent.h)
 		return;
 	if (!d3d_wait_idle(a))
 		return;
 	destroy_scene_target(a);
-	if (w <= 0 || h <= 0)
+	if (base_w <= 0 || base_h <= 0)
 		return;
+	const bool ss = render_w != base_w || render_h != base_h;
 	if (FNL_FAULT("scene-target") ||
-		!make_target(a, &D3D(a)->scene, w, h, 1, RTV_SCENE, DSV_SCENE,
-					 SRV_SCENE)) {
+		!make_target(a, &D3D(a)->scene, base_w, base_h, 1, RTV_SCENE,
+					 ss ? -1 : DSV_SCENE, SRV_SCENE) ||
+		(ss && !make_target(a, &D3D(a)->ss, render_w, render_h, 1, RTV_SS,
+							DSV_SS, SRV_SS))) {
 		destroy_scene_target(a);
 		fnl_log(FNL_LOG_WARN,
 				"no room for a %dx%d scene target; drawing the scene at the "
 				"window's own resolution",
-				w, h);
+				render_w, render_h);
 		return;
 	}
 	/* The runs the resolve's four-descriptor table reads: the scene's view
 	 * in each, made wherever the image is, and the depth after it -- the same
-	 * depth in both, since the image is one and the slots are per frame. */
+	 * depth in both, since the image is one and the slots are per frame. Under
+	 * supersampling the base image has no depth (the render grid's is tested
+	 * and dropped), so the colour stands in at the depth's slots and the
+	 * resolve runs with its depth comparison off. */
 	sampled_view(a, D3D(a)->scene.color, SRV_PAIR0);
 	sampled_view(a, D3D(a)->scene.color, SRV_PAIR1);
 	if (D3D(a)->scene.depth) {
 		depth_sampled_view(a, D3D(a)->scene.depth, SRV_PAIR0_D);
 		depth_sampled_view(a, D3D(a)->scene.depth, SRV_PAIR1_D);
+	} else {
+		sampled_view(a, D3D(a)->scene.color, SRV_PAIR0_D);
+		sampled_view(a, D3D(a)->scene.color, SRV_PAIR1_D);
 	}
-	const Extent extent = { w, h };
-	a->scene_extent = extent;
+	const Extent base   = { base_w, base_h };
+	const Extent render = { render_w, render_h };
+	a->scene_base   = base;
+	a->scene_extent = render;
 }
 
 void d3d_destroy_targets(App *a)

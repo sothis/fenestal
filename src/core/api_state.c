@@ -768,8 +768,14 @@ static FnlAntialias aa_resolve(const App *a, FnlAntialias aa)
 	const bool off = r && r->offscreen_scene;
 	if (off && aa == FNL_AA_MSAA && r->max_samples(a) > 1)
 		return FNL_AA_MSAA;
+	/* Supersampling supersedes MLAA: the morph to find stair-steps in is
+	 * gone once the scene is area-filtered down, so the mode is not in
+	 * force while the render grid is larger than the scene image. The
+	 * request is kept and returns when SS does (DESIGN *Supersampling*). */
 	if (off && aa == FNL_AA_MLAA)
-		return FNL_AA_MLAA;
+		return fnl_atomic_load_u32(&a->ss_pct) > (uint32_t)FNL_SS_PCT_MIN
+				   ? FNL_AA_NONE
+				   : FNL_AA_MLAA;
 	if (off && aa == FNL_AA_TAAU && r->temporal_upscale)
 		return FNL_AA_TAAU;
 	return FNL_AA_NONE;
@@ -817,6 +823,41 @@ void app_aa_settle(App *a)
 	if (a->aa_asked == asked)
 		aa_force(a, want);
 	fnl_mutex_unlock(&a->lock);
+}
+
+/* Supersampling (DESIGN *Supersampling*): linear percent, held to
+ * FNL_SS_PCT_MIN..FNL_SS_PCT_MAX, 100 off. Kept and resolved against the
+ * device asking nothing of it beyond the offscreen target every mode already
+ * needs; a device that cannot allocate the render target leaves the scene
+ * at the base size and draws it as before. A change re-resolves the
+ * antialiasing mode too, since SS supersedes MLAA. */
+void fnl_set_supersample(FnlApp *app, int percent)
+{
+	App *a = (App *)app;
+	if (!a)
+		return;
+	if (percent < FNL_SS_PCT_MIN)
+		percent = FNL_SS_PCT_MIN;
+	if (percent > FNL_SS_PCT_MAX)
+		percent = FNL_SS_PCT_MAX;
+	if ((uint32_t)percent == fnl_atomic_load_u32(&a->ss_pct))
+		return;
+	fnl_atomic_store_u32(&a->ss_pct, (uint32_t)percent);
+	/* Under the lock so the wake cannot land between the store and an
+	 * antialias mode that follows the new percent. */
+	fnl_mutex_lock(&a->lock);
+	const FnlAntialias asked = a->aa_asked;
+	const FnlAntialias want = aa_resolve(a, asked);
+	if (a->want_aa != want)
+		a->want_aa = want;
+	fnl_cond_signal(&a->cond);
+	fnl_mutex_unlock(&a->lock);
+}
+
+int fnl_supersample(const FnlApp *app)
+{
+	const App *a = (const App *)app;
+	return a ? (int)fnl_atomic_load_u32(&a->ss_pct) : FNL_SS_PCT_MIN;
 }
 
 void fnl_release_pointer(FnlApp *app)

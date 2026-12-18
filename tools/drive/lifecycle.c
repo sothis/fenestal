@@ -210,6 +210,7 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	if (r->frames == 0) {
 		r->on_nvidia = strstr(fnl_gpu_name(app), "NVIDIA") != NULL;
 		fnl_set_antialias(app, r->aa);
+		(void)fnl_supersample(app);
 		if (r->pin_scene)
 			fnl_set_scene_size_px(app, 320, 200);
 	}
@@ -316,6 +317,9 @@ static void null_app(void)
 	(void)fnl_max_samples(NULL);
 	(void)fnl_offscreen_supported(NULL);
 	(void)fnl_antialias(NULL);
+	(void)fnl_audio_capture_start(NULL, NULL);
+	(void)fnl_audio_capture_stop(NULL);
+	(void)fnl_audio_capture_first_frame(NULL);
 	(void)fnl_fps(NULL);
 	fnl_scene_size_px(NULL, &a, &b);
 	fnl_content_size_px(NULL, &a, &b);
@@ -325,6 +329,8 @@ static void null_app(void)
 	fnl_minimize(NULL);
 	fnl_set_maximized(NULL, true);
 	fnl_set_antialias(NULL, FNL_AA_NONE);
+	fnl_set_supersample(NULL, 100);
+	(void)fnl_supersample(NULL);
 	fnl_set_cursor(NULL, FNL_CURSOR_DEFAULT);
 	fnl_release_pointer(NULL);
 	fnl_set_scene_size_px(NULL, 10, 10);

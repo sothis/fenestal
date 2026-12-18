@@ -105,6 +105,10 @@ struct RendererState {
 	 * MLAA's output. A refusal is remembered. */
 	MtTarget scene;
 	MtTarget scene_ms;
+	/* Supersampling's render grid: the scene drawn larger than the scene
+	 * image, with its own depth, and the SSAA pass filtering it down into
+	 * `scene` (App::scene_extent is the grid, App::scene_base the image). */
+	MtTarget ss;
 	bool     scene_ms_refused;
 	__strong id<MTLTexture> mlaa;
 	bool     mlaa_refused;
@@ -139,6 +143,7 @@ struct RendererState {
 	__strong id<MTLRenderPipelineState> pso_text;
 	__strong id<MTLRenderPipelineState> pso_blit;
 	__strong id<MTLRenderPipelineState> pso_mlaa;
+	__strong id<MTLRenderPipelineState> pso_ssaa;
 	/* The resolve: the fetch's vertex stage and a fragment stage that reads
 	 * two images, so it has a pipeline of its own. */
 	__strong id<MTLRenderPipelineState> pso_taau;

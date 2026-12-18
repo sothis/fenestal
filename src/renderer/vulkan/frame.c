@@ -70,7 +70,7 @@ static bool scene_mlaa_direct(const App *a, const FnlDrawState *ds)
 	if (ds->aa != FNL_AA_MLAA || !scene_offscreen(a, ds))
 		return false;
 	content_px(a, ds, &ax, &ay, &aw, &ah);
-	return ds->scene_w == aw && ds->scene_h == ah;
+	return a->scene_base.w == aw && a->scene_base.h == ah;
 }
 
 /* Otherwise -- a scene pinned smaller than its area -- the filter has a pass
@@ -173,11 +173,19 @@ static VkExtent2D win_vk_extent(const App *a)
 }
 
 /* One conversion, so VkExtent2D stays out of a field the shared frame policy
- * also reads. */
+ * also reads. The render grid is what the scene pass covers; the base image
+ * is what every pass after it reads and writes. */
 static VkExtent2D scene_vk_extent(const App *a)
 {
 	const VkExtent2D e = { (uint32_t)a->scene_extent.w,
 						   (uint32_t)a->scene_extent.h };
+	return e;
+}
+
+static VkExtent2D base_vk_extent(const App *a)
+{
+	const VkExtent2D e = { (uint32_t)a->scene_base.w,
+						   (uint32_t)a->scene_base.h };
 	return e;
 }
 
@@ -194,6 +202,8 @@ static void record_scene_pass(App *a, VkCommandBuffer cb,
 							  const FnlDrawState *ds)
 {
 	const bool ms = scene_msaa(a, ds);
+	const bool ss = scene_supersampled(a);
+	const VkExtent2D render = scene_vk_extent(a);
 
 	/* Three clear values when multisampling: the resolve target is an
 	 * attachment too, and the count must cover it though its value goes
@@ -205,21 +215,25 @@ static void record_scene_pass(App *a, VkCommandBuffer cb,
 	};
 	/* The storing pass only where TAAU's resolve reads the depth: the
 	 * predicate is the same one that records the resolve, so the depth's
-	 * final layout is the one its barrier expects. */
-	const VkRenderPass pass = ms ? VK(a)->scene_pass_ms
-						: scene_taau(a, ds) ? VK(a)->scene_pass
-											: VK(a)->scene_pass_lazy;
+	 * final layout is the one its barrier expects. Under supersampling
+	 * the render grid's depth is never read, so it is always the lazy
+	 * pass. */
+	const VkRenderPass pass =
+		ms ? VK(a)->scene_pass_ms
+		   : scene_taau(a, ds) && !ss ? VK(a)->scene_pass
+									  : VK(a)->scene_pass_lazy;
 	VkRenderPassBeginInfo rp = {
 		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
 		.renderPass = pass,
-		.framebuffer = ms ? VK(a)->scene_ms_fb : VK(a)->scene_fb,
-		.renderArea.extent = scene_vk_extent(a),
+		.framebuffer = ms ? VK(a)->scene_ms_fb
+						  : ss ? VK(a)->ss_fb : VK(a)->scene_fb,
+		.renderArea.extent = render,
 		.clearValueCount = ms ? 3u : 2u,
 		.pClearValues = clears,
 	};
 	vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
-	set_full_viewport(cb, scene_vk_extent(a));
+	set_full_viewport(cb, render);
 
 	const FnlSceneTarget t =
 		ms ? FNL_TARGET_OFFSCREEN_MS : FNL_TARGET_OFFSCREEN;
@@ -229,20 +243,52 @@ static void record_scene_pass(App *a, VkCommandBuffer cb,
 	vkCmdEndRenderPass(cb);
 }
 
+/* The supersampled render grid filtered down into the scene image, in
+ * linear light (shaders/ssaa.frag): the pass MLAA, TAAU and the fetch read
+ * the scene through afterwards. It writes every pixel of the base image, so
+ * it needs no clear and has no depth of its own. */
+static void record_ss_pass(App *a, VkCommandBuffer cb)
+{
+	const VkExtent2D base = base_vk_extent(a);
+	VkRenderPassBeginInfo rp = {
+		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+		.renderPass = VK(a)->post_pass,
+		.framebuffer = VK(a)->ssaa_fb,
+		.renderArea.extent = base,
+	};
+	vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
+
+	set_full_viewport(cb, base);
+
+	const SsaaPush pc = { .dst = { (float)a->scene_base.w,
+								   (float)a->scene_base.h, 0.0f, 0.0f } };
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+					  VK(a)->ssaa_pipeline);
+	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+							VK(a)->ssaa_layout, 0, 1, &VK(a)->blit_set_ss, 0,
+							NULL);
+	vkCmdPushConstants(cb, VK(a)->ssaa_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+					   sizeof pc, &pc);
+	vkCmdDraw(cb, 3, 1, 0, 0);
+
+	vkCmdEndRenderPass(cb);
+}
+
 /* MLAA ahead of a scaling fetch: a pass that reads the scene image and writes
  * the filter's own, at the scene's resolution because the stair-steps it looks
  * for are in the scene's pixel grid, not the upscaled one. */
 static void record_mlaa_pass(App *a, VkCommandBuffer cb)
 {
+	const VkExtent2D base = base_vk_extent(a);
 	VkRenderPassBeginInfo rp = {
 		.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
 		.renderPass = VK(a)->post_pass,
 		.framebuffer = VK(a)->mlaa_fb,
-		.renderArea.extent = scene_vk_extent(a),
+		.renderArea.extent = base,
 	};
 	vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
-	set_full_viewport(cb, scene_vk_extent(a));
+	set_full_viewport(cb, base);
 
 	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
 					  VK(a)->mlaa_pipeline);
@@ -275,21 +321,22 @@ static void record_mlaa_pass(App *a, VkCommandBuffer cb)
 static void record_taau_pass(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 {
 	const bool prev = taau_follows(a);
+	const VkExtent2D base = base_vk_extent(a);
 	VkRenderPassBeginInfo rp = {
 		.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
 		.renderPass        = VK(a)->taau_pass,
 		.framebuffer       = VK(a)->taau_fb[a->frame],
-		.renderArea.extent = scene_vk_extent(a),
+		.renderArea.extent = base,
 	};
 	vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
-	set_full_viewport(cb, scene_vk_extent(a));
+	set_full_viewport(cb, base);
 
 	const TaauPush pc = {
 		.jitter = { ds->jitter_x, ds->jitter_y, prev ? TAAU_HISTORY : 0.0f,
 					VK(a)->scene_depth_resident ? TAAU_DEPTH_REJECT : 0.0f },
-		.texel  = { 1.0f / (float)a->scene_extent.w,
-					1.0f / (float)a->scene_extent.h, ds->motion_x,
+		.texel  = { 1.0f / (float)a->scene_base.w,
+					1.0f / (float)a->scene_base.h, ds->motion_x,
 						ds->motion_y },
 	};
 	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -307,7 +354,8 @@ static void record_taau_pass(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 	 * it; nothing orders those two but this. The pass left the image in
 	 * the read-only layout its descriptor names, and it goes back to the
 	 * attachment layout the clear and the writes expect. */
-	if (VK(a)->scene_depth.image != VK_NULL_HANDLE) {
+	if (VK(a)->scene_depth.image != VK_NULL_HANDLE &&
+		VK(a)->scene_depth_resident) {
 		const VkImageMemoryBarrier back = {
 			.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
 			.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
@@ -521,7 +569,8 @@ static void draw_scene(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 	int dx = 0, dy = 0, dw = aw, dh = ah;
 	const bool offscreen = scene_offscreen(a, ds);
 	if (offscreen)
-		scene_dst_rect(ds->scene_w, ds->scene_h, aw, ah, &dx, &dy, &dw, &dh);
+		scene_dst_rect(a->scene_base.w, a->scene_base.h, aw, ah, &dx, &dy,
+					   &dw, &dh);
 
 	VkViewport vp = {
 		(float)(ax + dx), (float)(ay + dy), (float)dw, (float)dh, 0.0f, 1.0f
@@ -937,6 +986,8 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 		kept = record_scene_transfer(a, cb, ds, img, was_kept);
 	if (scene_offscreen(a, ds)) {
 		record_scene_pass(a, cb, ds);
+		if (scene_supersampled(a))
+			record_ss_pass(a, cb);
 		if (scene_mlaa(a, ds))
 			record_mlaa_pass(a, cb);
 		if (scene_taau(a, ds))

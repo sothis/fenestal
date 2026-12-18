@@ -741,8 +741,10 @@ typedef struct {
 	double time;    /* seconds since the window opened */
 
 	int area_w_px, area_h_px; /* the presentable area */
-	/* What the scene is being rendered at. Equal to the area under
-	 * FNL_TARGET_DIRECT; smaller when a render scale is pinned. */
+	/* What the scene is being rendered at: the render grid, not the image
+	 * it resolves into. Equal to the area under FNL_TARGET_DIRECT; smaller
+	 * when a render scale is pinned, larger than the base image when
+	 * supersampling is on (fnl_set_supersample()). */
 	int scene_w_px, scene_h_px;
 
 	FnlSceneTarget target;
@@ -2905,8 +2907,10 @@ FNL_API double fnl_time(const FnlApp *app); /* [any] */
  * continuous, and a loss leaves nothing to read back. Since 0.9. */
 FNL_API void fnl_set_transition_ms(FnlApp *app, int ms); /* [any] */
 
-/* What the scene is actually being rendered at, in pixels. Equal to the
- * presentable area unless a scene size was pinned below. */
+/* What the scene is actually being rendered at, in pixels: the render grid,
+ * equal to the presentable area unless a scene size was pinned below or
+ * supersampling enlarges it. The image it resolves into is the base size,
+ * the area at native scale. */
 FNL_API void fnl_scene_size_px(const FnlApp *app, int *w_px,
 							   int *h_px); /* [any] */
 
@@ -2969,8 +2973,39 @@ FNL_API void fnl_set_maximized(FnlApp *app, bool on); /* [any] */
  * one that can draws it again, with another. A mode the device has no room
  * for at the scene's size reads FNL_AA_NONE the same way, and comes back at
  * a size it fits. A value that is not an FnlAntialias is taken as
- * FNL_AA_NONE, which turns antialiasing off. */
+ * FNL_AA_NONE, which turns antialiasing off. While supersampling is on
+ * (fnl_supersample() above 100), FNL_AA_MLAA is not in force: fnl_antialias()
+ * reads FNL_AA_NONE, the request is kept, and MLAA returns when supersampling
+ * goes back to 100. The other modes stack with supersampling -- see
+ * fnl_set_supersample(). */
 FNL_API void fnl_set_antialias(FnlApp *app, FnlAntialias aa); /* [any] */
+
+/* Supersampling: render the scene larger than its image and filter it back
+ * down, so edges, shader aliasing and fine detail are antialiased at the
+ * source rather than after the fact. `percent` is linear -- 150 renders at
+ * 150% each way, 2.25 times the pixels, and 200 at twice each way -- and
+ * multiplies whatever base size the scene has: the area, a size pinned with
+ * fnl_set_scene_size_px(), or the render scale TAAU and
+ * fnl_set_scene_budget_ms() choose. Held to 100..400, where 100 is off; the
+ * aspect ratio is kept, the two axes rounded apart by less than a pixel.
+ *
+ * Needs the offscreen target, as every antialiasing mode does, so where
+ * fnl_offscreen_supported() is false asking leaves it at 100; so does a
+ * device that cannot allocate the larger target, which draws the scene at
+ * its base size instead (fnl_scene_size_px() then reports that size).
+ * FnlFrame::scene_w_px is the render grid the scene is drawn at, and
+ * FnlFrame::area_w_px the presentable area it is filtered down to.
+ *
+ * It stacks with the antialiasing modes: underneath FSAA (which multisamples
+ * at the render grid) and TAAU (whose jitter is in render-grid pixels), over
+ * nothing, and in place of MLAA, which is not in force while it is on
+ * (DESIGN *Supersampling*). The overlay and the client titlebar are never
+ * supersampled: they are drawn at the window's own pixels. Since 1.2. */
+FNL_API void fnl_set_supersample(FnlApp *app, int percent); /* [any] */
+/* The supersampling percent asked for: 100 when off. What the device built
+ * is fnl_scene_size_px()'s answer, which is the base size where the larger
+ * target was refused. Since 1.2. */
+FNL_API int fnl_supersample(const FnlApp *app); /* [any] */
 
 /* The pointer's shape over what the caller draws. Values are pinned for
  * FnlKey's reason. The list is what every backend can show, which is why
@@ -3125,7 +3160,9 @@ FNL_API void fnl_release_pointer(FnlApp *app); /* [any] */
  * fitted, because fitting means either distorting the aspect or picking a size
  * nobody chose. Needs the offscreen target, so fnl_offscreen_supported() is how
  * to tell before offering the control. A call turns fnl_set_scene_budget_ms()
- * off: the size is the caller's again. */
+ * off: the size is the caller's again. Supersampling multiplies this size as
+ * it does the area's: a pin is the image the scene resolves into, and the
+ * render grid is that image's size times fnl_supersample()'s percent. */
 FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
 
 /* The scene sized by the library, to a GPU time a frame: from `ms` on, the

@@ -10,6 +10,14 @@ Additions to 1.1 alone: a program built against 1.1 builds and runs against
 this release unchanged. The shared object's new symbols are in `FENESTAL_1_2`,
 so a program that calls one is refused by a 1.1 loader.
 
+- **Supersampling.** `fnl_set_supersample()` renders the scene at a linear
+  percent of its base size (100 to 400, 100 off) and filters it back down in
+  linear light with an exact area filter on Vulkan, Direct3D 12 and Metal;
+  `fnl_supersample()` reports the request. It multiplies the area or a pinned
+  size or TAAU's and the budget's render scale, stacks with FSAA and TAAU,
+  supersedes MLAA while it is on (the request returns at 100), and never
+  supersamples the overlay. `FnlFrame::scene_w_px` and fnl_scene_size_px()
+  report the render grid.
 - **A sharper TAAU.** The resolve takes each frame's sample as it was
   drawn rather than filtering it back to the pixel's centre, which had
   blurred every frame and kept the jitter from adding detail; it reads a

@@ -54,7 +54,7 @@ static bool scene_mlaa_direct(const App *a, const FnlDrawState *ds)
 	if (ds->aa != FNL_AA_MLAA || !scene_offscreen(a, ds))
 		return false;
 	content_px(a, ds, &ax, &ay, &aw, &ah);
-	return ds->scene_w == aw && ds->scene_h == ah;
+	return a->scene_base.w == aw && a->scene_base.h == ah;
 }
 
 static bool scene_mlaa(const App *a, const FnlDrawState *ds)
@@ -216,27 +216,44 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 					   id<MTLCommandBuffer> cb)
 {
 	struct RendererState *g = MT(a);
-	const int w = a->scene_extent.w, h = a->scene_extent.h;
+	const bool ss = scene_supersampled(a);
 	const bool ms = scene_msaa(a, ds);
+	const int rw = a->scene_extent.w, rh = a->scene_extent.h;
+	const int bw = a->scene_base.w, bh = a->scene_base.h;
 	/* The depth is stored when the resolve will sample it -- FNL_AA_TAAU
 	 * compares against it (mt_fetch2 takes it at unit 2), and a DontCare
 	 * store leaves it undefined for that read. The mode is exclusive of
-	 * multisampling, so this is the single-sample branch's depth. */
-	const bool keep = scene_taau(a, ds);
+	 * multisampling, so this is the single-sample branch's depth. Under
+	 * supersampling the render grid's depth is never read. */
+	const bool keep = scene_taau(a, ds) && !ss;
 	id<MTLRenderCommandEncoder> enc =
-		ms ? begin_pass(a, cb, g->scene_ms.color, g->scene.color,
-						g->scene_ms.depth, false, true, true)
-		   : begin_pass(a, cb, g->scene.color, nil, g->scene.depth, keep, true,
-						true);
+		ms ? begin_pass(a, cb, g->scene_ms.color,
+						ss ? g->ss.color : g->scene.color, g->scene_ms.depth,
+						false, true, true)
+		   : begin_pass(a, cb, ss ? g->ss.color : g->scene.color, nil,
+						ss ? g->ss.depth : g->scene.depth, keep, true, true);
 	if (!enc)
 		return false;
 	record_scene(a, ds, cb, enc,
 				 ms ? FNL_TARGET_OFFSCREEN_MS : FNL_TARGET_OFFSCREEN, 0, 0,
-				 w, h);
+				 rw, rh);
 	[enc endEncoding];
 
+	if (ss) {
+		/* The render grid's image, area-filtered down into the base image
+		 * in linear light; the pass writes every pixel, so no clear. */
+		enc = begin_pass(a, cb, g->scene.color, nil, nil, false, false,
+						 false);
+		if (!enc)
+			return false;
+		const SsaaPush pc = { .dst = { (float)bw, (float)bh, 0.0f, 0.0f } };
+		mt_fetch_push(a, enc, g->pso_ssaa, g->ss.color, &pc);
+		[enc endEncoding];
+	}
+
 	if (scene_mlaa(a, ds)) {
-		enc = begin_pass(a, cb, g->mlaa, nil, g->scene.depth, false, false,
+		enc = begin_pass(a, cb, g->mlaa, nil,
+						 ss ? g->ss.depth : g->scene.depth, false, false,
 						 false);
 		if (!enc)
 			return false;
@@ -263,12 +280,16 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 			.jitter = { ds->jitter_x, ds->jitter_y,
 						prev ? TAAU_HISTORY : 0.0f,
 						g->scene.depth ? TAAU_DEPTH_REJECT : 0.0f },
-			.texel  = { 1.0f / (float)a->scene_extent.w,
-						1.0f / (float)a->scene_extent.h, ds->motion_x,
+			.texel  = { 1.0f / (float)a->scene_base.w,
+						1.0f / (float)a->scene_base.h, ds->motion_x,
 							ds->motion_y },
 		};
+		/* Under supersampling the base image has no depth of its own; the
+		 * colour stands in at the depth's unit and the comparison is off. */
+		id<MTLTexture> depth = g->scene.depth ? g->scene.depth
+											  : g->scene.color;
 		mt_fetch2(a, enc, g->pso_taau, g->scene.color,
-				  g->taau_hist[a->frame ^ 1u], g->scene.depth,
+				  g->taau_hist[a->frame ^ 1u], depth,
 				  g->taau_depth[a->frame ^ 1u], &pc);
 		[enc endEncoding];
 
@@ -297,7 +318,8 @@ static void draw_scene(App *a, const FnlDrawState *ds,
 	int dx = 0, dy = 0, dw = aw, dh = ah;
 	const bool offscreen = scene_offscreen(a, ds);
 	if (offscreen)
-		scene_dst_rect(ds->scene_w, ds->scene_h, aw, ah, &dx, &dy, &dw, &dh);
+		scene_dst_rect(a->scene_base.w, a->scene_base.h, aw, ah, &dx, &dy,
+					   &dw, &dh);
 	set_rect(enc, ax + dx, ay + dy, dw, dh);
 
 	if (!offscreen) {

@@ -2804,8 +2804,6 @@ static bool tool_fault(Mcp *m, const char *args, Sb *c)
 
 typedef bool (*ToolFn)(Mcp *m, const char *args, Sb *content);
 
-static bool tool_record(Mcp *m, const char *args, Sb *c);
-
 /* Each tool's name, what it does, and its arguments' JSON Schema. `key`'s is
  * made in tools_list(), from the names the library has. */
 static const struct {

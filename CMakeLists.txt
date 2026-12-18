@@ -1736,6 +1736,9 @@ embed_shader(blit.frag blit_frag_spv)
 embed_shader(encode.frag encode_frag_spv)
 # A post-process over the finished scene. See DESIGN.md's *Antialiasing*.
 embed_shader(mlaa.frag mlaa_frag_spv)
+# The supersampled scene onto its resolution: the area filter
+# fnl_set_supersample() resolves through. See DESIGN *Supersampling*.
+embed_shader(ssaa.frag ssaa_frag_spv)
 # The scene onto the window, resolved against the frames before it, at the
 # offset each was rasterised at: FNL_AA_TAAU, which every renderer draws
 # (FnlRendererVtbl::temporal_upscale).

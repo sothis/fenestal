@@ -112,10 +112,16 @@ typedef struct FnlRendererVtbl {
 	 * the device went away during the rebuild, which the loop answers by
 	 * coming back round to recover(). */
 	bool (*recreate_swapchain)(App *a);
-	/* Resize the offscreen image the scene is rendered into, or drop it for
-	 * the native path. Returns nothing: a device that will not allocate the
-	 * target leaves the scene at the window's own resolution. */
-	void (*set_scene_size)(App *a, int w, int h);
+	/* Resize the offscreen images the scene is rendered and resolved into,
+	 * or drop them for the native path. `base_w x base_h` is the scene
+	 * image everything downstream reads; `render_w x render_h` is the
+	 * larger grid the scene is rendered into when supersampling is on
+	 * (equal to the base otherwise), both zero for no target. App::
+	 * scene_extent is the render grid, App::scene_base the base, and both
+	 * zero when nothing was built. Returns nothing: a device that will not
+	 * allocate the target leaves the scene at the window's own resolution. */
+	void (*set_scene_size)(App *a, int base_w, int base_h, int render_w,
+						   int render_h);
 
 	/* ---- the frame ------------------------------------------------------ */
 

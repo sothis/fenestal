@@ -75,7 +75,8 @@ bool mt_bridge_occluded(const App *a);
  * settled, and the present mode vsync asks for: the rebuild. */
 FNL_MUST_USE FnlResult mt_window_images(App *a);
 void mt_release_window_images(App *a);
-void mt_scene_set_size(App *a, int w, int h);
+void mt_scene_set_size(App *a, int base_w, int base_h, int render_w,
+					   int render_h);
 bool mt_scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau);
 void mt_destroy_targets(App *a);
 
@@ -90,6 +91,11 @@ void mt_own_state(App *a, id<MTLRenderCommandEncoder> enc);
 /* The fetch or the filter, one covering triangle reading `tex` at `pso`. */
 void mt_fetch(App *a, id<MTLRenderCommandEncoder> enc,
 			  id<MTLRenderPipelineState> pso, id<MTLTexture> tex);
+/* The supersample resolve: the fetch reading `tex` at `pso`, with the
+ * destination's extent in the push block `pc` at buffer 0. */
+void mt_fetch_push(App *a, id<MTLRenderCommandEncoder> enc,
+				   id<MTLRenderPipelineState> pso, id<MTLTexture> tex,
+				   const SsaaPush *pc);
 /* TAAU's resolve: the same triangle reading four images -- this frame's scene,
  * the history it is mixed with, the scene's depth and the depth the history
  * was resolved against, which the two are compared by -- at the offsets and

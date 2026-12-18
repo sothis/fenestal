@@ -18,6 +18,7 @@
 #include "fullscreen.vert.h"
 #include "blit.frag.h"
 #include "mlaa.frag.h"
+#include "ssaa.frag.h"
 #include "taau.frag.h"
 #include "encode.frag.h"
 
@@ -161,22 +162,23 @@ FnlResult create_scene_objects(App *a)
 	VK_TRY(vkCreateDescriptorSetLayout(VK(a)->device, &tdlci, NULL, &tsl));
 	VK(a)->taau_set_layout = tsl;
 
-	/* Seven sets for the life of the device: the fetch's five -- the scene's,
-	 * MLAA's input, the cover's, and one a frame slot reading TAAU's resolve --
-	 * and the resolve's own one a frame slot, each pointed at its image when
-	 * that image is built (see write_scene_set and write_taau_sets) and chosen
-	 * between at record time, so toggling a mode never rewrites a descriptor a
-	 * command buffer in flight names. The cover is the frame read back before
-	 * a move. Thirteen descriptors: the resolve's sets hold four apiece. */
+	/* Eight sets for the life of the device: the fetch's six -- the scene's,
+	 * MLAA's input, the cover's, the supersample resolve's, and one a frame
+	 * slot reading TAAU's resolve -- and the resolve's own one a frame slot,
+	 * each pointed at its image when that image is built (see write_scene_set
+	 * and write_taau_sets) and chosen between at record time, so toggling a
+	 * mode never rewrites a descriptor a command buffer in flight names. The
+	 * cover is the frame read back before a move. Fourteen descriptors: the
+	 * resolve's sets hold four apiece. */
 	/* HDR adds the encode's one a swapchain image (OVERLAY_MAX_IMAGES at
 	 * most), each a set of one sampler. */
 	const uint32_t extra = VK(a)->hdr ? OVERLAY_MAX_IMAGES : 0;
 	VkDescriptorPoolSize ps        = { .type =
 										   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-									   .descriptorCount = 13 + extra };
+									   .descriptorCount = 14 + extra };
 	VkDescriptorPoolCreateInfo pci = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-		.maxSets       = 7 + extra,
+		.maxSets       = 8 + extra,
 		.poolSizeCount = 1,
 		.pPoolSizes    = &ps,
 	};
@@ -184,29 +186,30 @@ FnlResult create_scene_objects(App *a)
 	VK_TRY(vkCreateDescriptorPool(VK(a)->device, &pci, NULL, &bp));
 	VK(a)->blit_pool = bp;
 
-	VkDescriptorSetLayout set_layouts[7] = {
+	VkDescriptorSetLayout set_layouts[8] = {
 		VK(a)->blit_set_layout, VK(a)->blit_set_layout, VK(a)->blit_set_layout,
-		VK(a)->blit_set_layout, VK(a)->blit_set_layout, VK(a)->taau_set_layout,
-		VK(a)->taau_set_layout,
+		VK(a)->blit_set_layout, VK(a)->blit_set_layout, VK(a)->blit_set_layout,
+		VK(a)->taau_set_layout, VK(a)->taau_set_layout,
 	};
-	VkDescriptorSet sets[7] = {
+	VkDescriptorSet sets[8] = {
 		VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE,
-		VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE
+		VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE
 	};
 	VkDescriptorSetAllocateInfo dai = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
 		.descriptorPool = VK(a)->blit_pool,
-		.descriptorSetCount = 7,
+		.descriptorSetCount = 8,
 		.pSetLayouts        = set_layouts,
 	};
 	VK_TRY(vkAllocateDescriptorSets(VK(a)->device, &dai, sets));
-	VK(a)->blit_set_scene = sets[0];
-	VK(a)->blit_set_mlaa  = sets[1];
-	VK(a)->blit_set_cover = sets[2];
-	VK(a)->blit_set_taau[0] = sets[3];
-	VK(a)->blit_set_taau[1] = sets[4];
-	VK(a)->taau_set[0]    = sets[5];
-	VK(a)->taau_set[1]    = sets[6];
+	VK(a)->blit_set_scene  = sets[0];
+	VK(a)->blit_set_mlaa   = sets[1];
+	VK(a)->blit_set_cover  = sets[2];
+	VK(a)->blit_set_ss     = sets[3];
+	VK(a)->blit_set_taau[0] = sets[4];
+	VK(a)->blit_set_taau[1] = sets[5];
+	VK(a)->taau_set[0]     = sets[6];
+	VK(a)->taau_set[1]     = sets[7];
 
 	/* One for each image the encode may read, pointed at it when the
 	 * swapchain's images are made (write_encode_sets). */
@@ -254,10 +257,30 @@ FnlResult create_scene_objects(App *a)
 	VK_TRY(vkCreatePipelineLayout(VK(a)->device, &tlci, NULL, &tl));
 	VK(a)->taau_layout = tl;
 
+	/* The supersample resolve's: the fetch's one-sampler set layout and a
+	 * push block naming the destination's extent, which the shader needs
+	 * beside the source's to work out the filter footprint. */
+	VkPushConstantRange spr = {
+		.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+		.offset     = 0,
+		.size       = sizeof(SsaaPush),
+	};
+	VkPipelineLayoutCreateInfo slci = {
+		.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.setLayoutCount         = 1,
+		.pSetLayouts            = &VK(a)->blit_set_layout,
+		.pushConstantRangeCount = 1,
+		.pPushConstantRanges    = &spr,
+	};
+	VkPipelineLayout sl = VK_NULL_HANDLE;
+	VK_TRY(vkCreatePipelineLayout(VK(a)->device, &slci, NULL, &sl));
+	VK(a)->ssaa_layout = sl;
+
 	VkShaderModule vert =
 		make_shader(a, fullscreen_vert_spv, sizeof fullscreen_vert_spv);
 	VkShaderModule blit = make_shader(a, blit_frag_spv, sizeof blit_frag_spv);
 	VkShaderModule mlaa = make_shader(a, mlaa_frag_spv, sizeof mlaa_frag_spv);
+	VkShaderModule ssaa = make_shader(a, ssaa_frag_spv, sizeof ssaa_frag_spv);
 	VkShaderModule taau = make_shader(a, taau_frag_spv, sizeof taau_frag_spv);
 	VkShaderModule enc  = VK(a)->hdr
 							 ? make_shader(a, encode_frag_spv,
@@ -276,6 +299,11 @@ FnlResult create_scene_objects(App *a)
 	make_overlay_pipeline(a, &VK(a)->mlaa_win_pipeline, "window's MLAA",
 						  VK(a)->render_pass, vert, mlaa, VK(a)->blit_layout, 0,
 						  NULL, 0, OVERLAY_BLEND_NONE);
+	/* The supersample resolve, against the filter's pass: it reads the
+	 * render grid's image and writes the base scene image in one draw. */
+	make_overlay_pipeline(a, &VK(a)->ssaa_pipeline, "SSAA", VK(a)->post_pass,
+						  vert, ssaa, VK(a)->ssaa_layout, 0, NULL, 0,
+						  OVERLAY_BLEND_NONE);
 	/* The resolve, against the filter's pass with a second attachment: it
 	 * writes every pixel of its colour and its depth and reads four images,
 	 * so it needs neither a clear nor a depth attachment. */
@@ -332,13 +360,16 @@ static void destroy_scene_ms(App *a)
 }
 
 /* The multisampled pair and the framebuffer that resolves it into the scene
- * image. Neither image is stored, so both ask for transient memory. False
- * leaves a part-built set for the caller to destroy. */
+ * image -- or, under supersampling, into the render grid's image, which the
+ * SSAA pass then filters down. Neither image is stored, so both ask for
+ * transient memory. False leaves a part-built set for the caller to destroy. */
 static bool create_scene_ms(App *a)
 {
 	const uint32_t w = (uint32_t)a->scene_extent.w;
 	const uint32_t h = (uint32_t)a->scene_extent.h;
 	const VkSampleCountFlagBits ms = scene_samples(a);
+	const VkImageView resolve = scene_supersampled(a) ? VK(a)->ss.view
+													  : VK(a)->scene.view;
 
 	if (FNL_FAULT("scene-ms") ||
 		!create_target_image(a, w, h, VK(a)->color_format, ms,
@@ -350,7 +381,7 @@ static bool create_scene_ms(App *a)
 		return false;
 
 	VkImageView att[3] = { VK(a)->scene_ms.view, VK(a)->scene_ms_depth.view,
-						   VK(a)->scene.view };
+						   resolve };
 	return make_framebuffer(a, VK(a)->scene_pass_ms, 3, att, w, h,
 							&VK(a)->scene_ms_fb) == VK_SUCCESS;
 }
@@ -366,8 +397,8 @@ static void destroy_scene_mlaa(App *a)
  * framebuffer and the set the fetch reads it through. */
 static bool create_scene_mlaa(App *a)
 {
-	const uint32_t w = (uint32_t)a->scene_extent.w;
-	const uint32_t h = (uint32_t)a->scene_extent.h;
+	const uint32_t w = (uint32_t)a->scene_base.w;
+	const uint32_t h = (uint32_t)a->scene_base.h;
 
 	if (FNL_FAULT("scene-mlaa") ||
 		!create_target_image(
@@ -502,8 +533,8 @@ static bool taau_history_ready(App *a)
  * slot's history, and the colour by the fetch. */
 static bool create_scene_taau(App *a)
 {
-	const uint32_t w   = (uint32_t)a->scene_extent.w;
-	const uint32_t h   = (uint32_t)a->scene_extent.h;
+	const uint32_t w   = (uint32_t)a->scene_base.w;
+	const uint32_t h   = (uint32_t)a->scene_base.h;
 	const VkFormat fmt = VK(a)->color_format;
 
 	if (FNL_FAULT("scene-taau"))
@@ -574,20 +605,25 @@ bool scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 			fnl_log(FNL_LOG_WARN,
 					"no room for a %dx%d filtered scene image; "
 					"MLAA is off at this size",
-					a->scene_extent.w, a->scene_extent.h);
+					a->scene_base.w, a->scene_base.h);
 		}
 	}
 	if (want_taau && VK(a)->taau_fb[0] == VK_NULL_HANDLE &&
 	    !VK(a)->taau_refused) {
 		/* The resolve reads the depth, so it has to be resident; rebuilt
 		 * here rather than at every size, which is what keeps the memory
-		 * off the frames that never ask for the mode. */
-		scene_depth_make_resident(a);
+		 * off the frames that never ask for the mode. Under supersampling
+		 * the base image has no depth of its own -- the render grid's
+		 * depth is tested and dropped -- so TAAU compares no depth there
+		 * and bounds its history by its colour neighbourhood alone. */
+		const bool ss = scene_supersampled(a);
+		if (!ss)
+			scene_depth_make_resident(a);
 		/* The resolve samples that depth, so a target whose depth stayed lazy
 		 * -- or that could not be built at all -- has no TAAU: the mode is
 		 * refused here rather than a pass made over an image the device was
 		 * never given to sample. */
-		if (!VK(a)->scene_depth_resident) {
+		if (!ss && !VK(a)->scene_depth_resident) {
 			VK(a)->taau_refused = true;
 		} else if (create_scene_taau(a)) {
 			built = true;
@@ -597,7 +633,7 @@ bool scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 			fnl_log(FNL_LOG_WARN,
 					"no room for a %dx%d resolved scene image and its history; "
 					"TAAU is off at this size",
-					a->scene_extent.w, a->scene_extent.h);
+					a->scene_base.w, a->scene_base.h);
 		}
 	}
 	/* The mode asked of this size that has no images, for fnl_antialias()
@@ -609,21 +645,63 @@ bool scene_ensure_aa(App *a, bool want_ms, bool want_mlaa, bool want_taau)
 	return built;
 }
 
-/* What every offscreen frame needs whatever the mode. False leaves a
- * part-built set for the caller to destroy. */
-static bool create_scene_target(App *a, uint32_t w, uint32_t h, bool resident)
+/* The render grid's target and the framebuffer that resolves it into the
+ * scene image, built only when supersampling makes the two differ. False
+ * leaves a part-built set for destroy_scene_ss(). */
+static bool create_scene_ss(App *a, uint32_t rw, uint32_t rh, uint32_t bw,
+							uint32_t bh)
 {
+	if (!create_target_image(
+			a, rw, rh, VK(a)->color_format, VK_SAMPLE_COUNT_1_BIT,
+			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+			false, &VK(a)->ss) ||
+		!create_target_image(
+			a, rw, rh, VK(a)->depth_format, VK_SAMPLE_COUNT_1_BIT,
+			VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, true,
+			&VK(a)->ss_depth))
+		return false;
+	VkImageView att[2] = { VK(a)->ss.view, VK(a)->ss_depth.view };
+	if (make_framebuffer(a, VK(a)->scene_pass_lazy, 2, att, rw, rh,
+						 &VK(a)->ss_fb) != VK_SUCCESS)
+		return false;
+	/* The SSAA resolve writes the scene image without a depth of its own. */
+	if (make_framebuffer(a, VK(a)->post_pass, 1, &VK(a)->scene.view, bw, bh,
+						 &VK(a)->ssaa_fb) != VK_SUCCESS)
+		return false;
+	write_scene_set(a, VK(a)->blit_set_ss, VK(a)->ss.view);
+	return true;
+}
+
+static void destroy_scene_ss(App *a)
+{
+	vkDestroyFramebuffer(VK(a)->device, VK(a)->ssaa_fb, NULL);
+	vkDestroyFramebuffer(VK(a)->device, VK(a)->ss_fb, NULL);
+	VK(a)->ssaa_fb = VK_NULL_HANDLE;
+	VK(a)->ss_fb   = VK_NULL_HANDLE;
+	destroy_target_image(a, &VK(a)->ss_depth);
+	destroy_target_image(a, &VK(a)->ss);
+}
+
+/* What every offscreen frame needs whatever the mode: the scene image at
+ * the base size, and -- where supersampling enlarges the render grid -- the
+ * image it is rendered into and the pass that filters it down. False leaves
+ * a part-built set for the caller to destroy. */
+static bool create_scene_target(App *a, uint32_t bw, uint32_t bh, uint32_t rw,
+								uint32_t rh, bool resident)
+{
+	const bool ss = rw != bw || rh != bh;
 	if (FNL_FAULT("scene-target") ||
 		!create_target_image(
-			a, w, h, VK(a)->color_format, VK_SAMPLE_COUNT_1_BIT,
+			a, bw, bh, VK(a)->color_format, VK_SAMPLE_COUNT_1_BIT,
 			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
 			false, &VK(a)->scene) ||
-		/* Resident and sampled only where FNL_AA_TAAU is in force: a
-		 * transient depth is never stored, so a lazy one costs no memory
-		 * and cannot be read. Every other offscreen frame -- FSAA's
-		 * included, where the single-sampled depth is never touched -- gets
-		 * the lazy one, which is stored by nothing and costs no memory. */
-		!create_target_image(a, w, h, VK(a)->depth_format,
+		/* Resident and sampled only where FNL_AA_TAAU is in force without
+		 * supersampling: a transient depth is never stored, so a lazy one
+		 * costs no memory and cannot be read. Every other offscreen frame
+		 * -- FSAA's included, where the single-sampled depth is never
+		 * touched -- gets the lazy one, which is stored by nothing and
+		 * costs no memory. */
+		!create_target_image(a, bw, bh, VK(a)->depth_format,
 							 VK_SAMPLE_COUNT_1_BIT,
 							 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
 								 (resident ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
@@ -631,14 +709,18 @@ static bool create_scene_target(App *a, uint32_t w, uint32_t h, bool resident)
 		return false;
 
 	VkImageView att[2] = { VK(a)->scene.view, VK(a)->scene_depth.view };
-	if (make_framebuffer(a, VK(a)->scene_pass, 2, att, w, h,
+	if (make_framebuffer(a, VK(a)->scene_pass, 2, att, bw, bh,
 						 &VK(a)->scene_fb) != VK_SUCCESS)
 		return false;
 
 	write_scene_set(a, VK(a)->blit_set_scene, VK(a)->scene.view);
+	if (ss && !create_scene_ss(a, rw, rh, bw, bh))
+		return false;
 	VK(a)->scene_depth_resident = resident;
-	const Extent extent = { (int)w, (int)h };
-	a->scene_extent = extent;
+	const Extent base   = { (int)bw, (int)bh };
+	const Extent render = { (int)rw, (int)rh };
+	a->scene_base   = base;
+	a->scene_extent = render;
 	return true;
 }
 
@@ -649,10 +731,12 @@ static bool create_scene_target(App *a, uint32_t w, uint32_t h, bool resident)
  * scene_ensure_aa() then refuses the mode. */
 static void scene_depth_make_resident(App *a)
 {
-	const uint32_t w = (uint32_t)a->scene_extent.w;
-	const uint32_t h = (uint32_t)a->scene_extent.h;
+	const uint32_t bw = (uint32_t)a->scene_base.w;
+	const uint32_t bh = (uint32_t)a->scene_base.h;
+	const uint32_t rw = (uint32_t)a->scene_extent.w;
+	const uint32_t rh = (uint32_t)a->scene_extent.h;
 
-	if (w == 0 || h == 0 || VK(a)->scene_depth_resident)
+	if (bw == 0 || bh == 0 || VK(a)->scene_depth_resident)
 		return;
 	if (VK(a)->scene.image) {
 		/* This window's frames, whose command buffers are the only ones
@@ -666,24 +750,24 @@ static void scene_depth_make_resident(App *a)
 			return;
 		destroy_scene_target(a);
 	}
-	if (create_scene_target(a, w, h, true))
+	if (create_scene_target(a, bw, bh, rw, rh, true))
 		return;
 	destroy_scene_target(a);
 	/* The size's own target again, with the lazy depth it was made with: the
 	 * render scale is kept and only the comparison is given up, which is what
 	 * the mode's own check reads (scene_depth_resident). */
-	if (create_scene_target(a, w, h, false)) {
+	if (create_scene_target(a, bw, bh, rw, rh, false)) {
 		fnl_log(FNL_LOG_WARN,
 				"no room for a %dx%d scene target with a depth to read; "
 				"TAAU is off at this size",
-				(int)w, (int)h);
+				(int)bw, (int)bh);
 		return;
 	}
 	destroy_scene_target(a);
 	fnl_log(FNL_LOG_WARN,
 			"no room for a %dx%d scene target; drawing the scene at the "
 			"window's own resolution",
-			(int)w, (int)h);
+			(int)rw, (int)rh);
 }
 
 /* Everything at the current size, built or not: destroying null does
@@ -692,6 +776,7 @@ static void scene_depth_make_resident(App *a)
 static void destroy_scene_target(App *a)
 {
 	destroy_scene_ms(a);
+	destroy_scene_ss(a);
 	destroy_scene_mlaa(a);
 	destroy_scene_taau(a);
 	vkDestroyFramebuffer(VK(a)->device, VK(a)->scene_fb, NULL);
@@ -706,14 +791,23 @@ static void destroy_scene_target(App *a)
 	VK(a)->taau_refused     = false;
 	const Extent none       = { 0, 0 };
 	a->scene_extent     = none;
+	a->scene_base       = none;
 }
 
-void scene_set_size(App *a, int w, int h)
+void scene_set_size(App *a, int base_w, int base_h, int render_w, int render_h)
 {
 	if (!VK(a)->scene_pass)
 		return;
-	if ((w > 0 ? w : 0) == a->scene_extent.w &&
-		(h > 0 ? h : 0) == a->scene_extent.h)
+	if (base_w < 0)
+		base_w = 0;
+	if (base_h < 0)
+		base_h = 0;
+	if (base_w == 0 || base_h == 0) {
+		base_w = base_h = 0;
+		render_w = render_h = 0;
+	}
+	if (base_w == a->scene_base.w && base_h == a->scene_base.h &&
+		render_w == a->scene_extent.w && render_h == a->scene_extent.h)
 		return;
 
 	/* As in text_set_scale(): command buffers that may still be executing name
@@ -731,15 +825,22 @@ void scene_set_size(App *a, int w, int h)
 			return;
 		destroy_scene_target(a);
 	}
+	if (base_w <= 0 || base_h <= 0)
+		return;
+	const bool ss = render_w != base_w || render_h != base_h;
 	/* With TAAU in force the depth is built resident here: scene_ensure_aa()
 	 * would make it resident the same turn anyway, with a second drain and a
 	 * second target (DESIGN *Antialiasing*). The render thread's own last
 	 * draw says whether the mode is on; the turn it turns on is answered by
-	 * scene_depth_make_resident(). */
-	const bool want_depth = a->last_draw.aa == FNL_AA_TAAU;
+	 * scene_depth_make_resident(). Under supersampling the scene depth is
+	 * not written -- the render target's own is what the scene tests
+	 * against -- so TAAU runs without its depth comparison there. */
+	const bool want_depth = a->last_draw.aa == FNL_AA_TAAU && !ss;
 	bool built            = false;
-	if (w > 0 && h > 0 && want_depth) {
-		built = create_scene_target(a, (uint32_t)w, (uint32_t)h, true);
+	if (want_depth) {
+		built = create_scene_target(a, (uint32_t)base_w, (uint32_t)base_h,
+									(uint32_t)render_w, (uint32_t)render_h,
+									true);
 		if (!built) {
 			/* A refusal leaves a part-built set; and asked once per target,
 			 * so the frame's ensure does not rebuild it the same turn. */
@@ -748,20 +849,21 @@ void scene_set_size(App *a, int w, int h)
 			fnl_log(FNL_LOG_WARN,
 					"no room for a %dx%d scene target with a depth to read; "
 					"TAAU is off at this size",
-					w, h);
+					base_w, base_h);
 		}
 	}
 	/* A refusal leaves no target and says so; the loop reads scene_extent,
 	 * still zero, and draws the scene straight into the window. The request
 	 * stands. Not rate-limited: the loop calls this again only once the size
 	 * or the window changed (see draw_scene_w in core/frame.c). */
-	if (w > 0 && h > 0 && !built &&
-		!create_scene_target(a, (uint32_t)w, (uint32_t)h, false)) {
+	if (!built &&
+		!create_scene_target(a, (uint32_t)base_w, (uint32_t)base_h,
+							 (uint32_t)render_w, (uint32_t)render_h, false)) {
 		destroy_scene_target(a);
 		fnl_log(FNL_LOG_WARN,
 				"no room for a %dx%d scene target; drawing the scene at the "
 				"window's own resolution",
-				w, h);
+				render_w, render_h);
 	}
 }
 
@@ -922,6 +1024,7 @@ void destroy_scene_objects(App *a)
 	vkDestroyPipeline(VK(a)->device, VK(a)->cover_pipeline, NULL);
 	VK(a)->cover_pipeline = VK_NULL_HANDLE;
 	VK(a)->blit_set_cover = VK_NULL_HANDLE;   /* freed with the pool */
+	VK(a)->blit_set_ss    = VK_NULL_HANDLE;
 	VK(a)->taau_set[0]    = VK_NULL_HANDLE; /* likewise */
 	VK(a)->taau_set[1]    = VK_NULL_HANDLE;
 	VK(a)->blit_set_taau[0] = VK_NULL_HANDLE;
@@ -938,6 +1041,8 @@ void destroy_scene_objects(App *a)
 	VK(a)->encode_written = false;
 	vkDestroyPipeline(VK(a)->device, VK(a)->mlaa_win_pipeline, NULL);
 	vkDestroyPipeline(VK(a)->device, VK(a)->mlaa_pipeline, NULL);
+	vkDestroyPipeline(VK(a)->device, VK(a)->ssaa_pipeline, NULL);
+	vkDestroyPipelineLayout(VK(a)->device, VK(a)->ssaa_layout, NULL);
 	vkDestroyPipeline(VK(a)->device, VK(a)->blit_pipeline, NULL);
 	vkDestroyPipelineLayout(VK(a)->device, VK(a)->blit_layout, NULL);
 	vkDestroyDescriptorPool(VK(a)->device, VK(a)->blit_pool, NULL);
@@ -951,6 +1056,9 @@ void destroy_scene_objects(App *a)
 	vkDestroyRenderPass(VK(a)->device, VK(a)->scene_pass, NULL);
 	VK(a)->mlaa_win_pipeline = VK_NULL_HANDLE;
 	VK(a)->mlaa_pipeline = VK_NULL_HANDLE;
+	VK(a)->ssaa_pipeline = VK_NULL_HANDLE;
+	VK(a)->ssaa_layout = VK_NULL_HANDLE;
+	VK(a)->blit_set_ss = VK_NULL_HANDLE;
 	VK(a)->blit_pipeline = VK_NULL_HANDLE;
 	VK(a)->taau_pipeline     = VK_NULL_HANDLE;
 	VK(a)->taau_layout       = VK_NULL_HANDLE;

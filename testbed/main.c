@@ -146,6 +146,10 @@ static float g_freeze_t = 0.6f; /* a pose with the wedges off the axes */
  * whose clamp sees twice the displacement at 30 that it does at 60. 0 is the
  * display's own rate, the default. */
 static int g_fps;
+/* --supersample=N: fnl_set_supersample()'s linear percent at startup, 100
+ * off, so one binary draws 150% or 200% for a capture or a frame-time
+ * comparison (DESIGN *Supersampling*). */
+static int g_ss = 100;
 /* Each window's render thread paces its own window: one deadline shared by
  * two windows would present at N a second between them. */
 static TESTBED_TLS double g_fps_next;
@@ -610,6 +614,10 @@ static void usage(FILE *f, const char *prog)
 		"  --width=PT         open the window at this presentable width in\n"
 		"                     logical points, for capturing the titlebar\n"
 		"                     where a control gives way.\n"
+		"  --supersample=N    render the scene at N%% each way and filter it\n"
+		"                     back down: 100 off, 150 or 200 a supersampled\n"
+		"                     scene; stacks with FSAA and TAAU and takes\n"
+		"                     MLAA's place (fnl_set_supersample()).\n"
 		"\n"
 		"  --cursor-image     the pointer over the scene as a picture of the\n"
 		"                     program's, a ring with a dot at its hotspot,\n"
@@ -727,7 +735,7 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 		"--footprint-log", "--frame-cpu-log",   "--frame-stats-log",
 		"--reserve-log",   "--shapes",          "--freeze",
 		"--second-window", "--every-output",    "--view=", "--fps=",
-		"--width=",
+		"--width=", "--supersample=",
 		/* These change the run and have no row of their own: an identity,
 		 * a bar of the caller's, the caller's cursor, the event echo. */
 		"--app-id=",       "--app-name=",       "--bare-titlebar",
@@ -826,6 +834,20 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 				return false;
 			}
 			g_fps = (int)n;
+			continue;
+		}
+		if (!strncmp(arg, "--supersample=", 14)) {
+			const char *v = arg + 14;
+			char *end;
+			errno = 0;
+			long n = strtol(v, &end, 10);
+			if (errno || !*v || *end || n < 100 || n > 400) {
+				fprintf(stderr, "--supersample: expected a percentage "
+								"from 100 to 400; got \"%s\"\n", v);
+				*status = EXIT_FAILURE;
+				return false;
+			}
+			g_ss = (int)n;
 			continue;
 		}
 		if (!strncmp(arg, "--width=", 8)) {
@@ -1776,6 +1798,8 @@ int main(int argc, char **argv)
 		fnl_titlebar_custom(app, testbed_titlebar_custom_height(),
 							testbed_titlebar_custom_min_width());
 
+	if (g_ss > 100)
+		fnl_set_supersample(app, g_ss);
 	if (text_input)
 		fnl_set_text_input(app, true);
 	if (cursor_image)

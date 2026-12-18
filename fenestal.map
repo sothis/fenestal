@@ -249,6 +249,8 @@ FENESTAL_1_2 {
 		fnl_scene_failed;
 		fnl_scene_targets;
 		fnl_set_scene_budget_ms;
+		fnl_set_supersample;
+		fnl_supersample;
 		fnl_set_scene_motion_vp;
 		fnl_set_scene_time_frozen;
 		fnl_mcp_arg_number;
