@@ -625,6 +625,15 @@ machine listed in `cold-hosts` (schenker) goes into Windows and macOS from off
 instead: next boot set from the key, powered off, woken. A restart from the key
 into Windows can leave its panel dark, and a start from off does not.
 
+A machine listed in `menu-hosts` has no key: all its systems are on its own
+disks behind one GRUB menu, whose default is its installed Linux, and that is
+its `stick`. `power boot` leaves the menu a choice for one start with the
+machine's own `boot-next` (`/usr/local/bin/boot-next` on Linux and macOS,
+`C:\fenestal\boot-next.cmd` on Windows), which writes `next_entry` into the
+`grubenv` on the menu's EFI partition; the menu clears it as it reads it, so
+the start after is the default's again. There macOS goes to Windows directly,
+unless the machine is in `cold-hosts` as well and not booted `--warm`.
+
 `round --status <name>` says how a machine is set up and `--setup <name>` does
 what can be done over ssh -- the task, Defender's exclusion, no sleep on mains,
 the name written down. A round opens with what its figures are read against:

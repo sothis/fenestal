@@ -27,10 +27,14 @@
  * A machine with a macOS stick names that stick's firmware entry, by its
  * description, in `macos-entry-NAME` under the state directory; the way
  * out of macOS is a plain restart, the firmware's order taking it to the
- * key. `wake` sends a magic packet to each wired port `learn` found with
- * Wake-on-LAN. A machine named in `cold-hosts` goes into Windows and macOS
- * from off and never by a restart; `--cold` or `--warm` chooses for one
- * boot whatever the list says.
+ * key. A machine with all its systems on its own disks and one GRUB menu
+ * before them is a line of `menu-hosts`: there `stick` is its installed
+ * Linux, the menu's default, and `boot` leaves the menu a choice for one
+ * start with the machine's own `boot-next`, which is the same from each of
+ * its systems, macOS included. `wake` sends a magic packet to each wired
+ * port `learn` found with Wake-on-LAN. A machine named in `cold-hosts` goes
+ * into Windows and macOS from off and never by a restart; `--cold` or
+ * `--warm` chooses for one boot whatever the list says.
  *
  * A FreeBSD lab machine (fpbox) is `freebsd` to `where`, learnt and woken
  * like the laptops, and never booted: it has no other system.
@@ -395,6 +399,34 @@ static bool macos_entry(const char *host, char *out, size_t n)
 	return out[0] != '\0';
 }
 
+/* Whether `host` is a line of the state directory's `list`, a name and
+ * then, after a #, a remark. */
+static bool listed(const char *list, const char *host)
+{
+	char dir[900], path[1000];
+	state_dir(dir, sizeof dir);
+	snprintf(path, sizeof path, "%s/%s", dir, list);
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return false;
+	char line[512];
+	bool any = false;
+	while (!any && fgets(line, sizeof line, f)) {
+		line[strcspn(line, "#")] = '\0';
+		const char  *p = line + strspn(line, " \t");
+		const size_t l = strcspn(p, " \t\r\n");
+		any            = l == strlen(host) && !strncmp(p, host, l);
+	}
+	fclose(f);
+	return any;
+}
+
+/* The boot menu's own name for a system `boot` takes a machine to. */
+static const char *menu_entry(const char *target)
+{
+	return !strcmp(target, "stick") ? "cachyos" : target;
+}
+
 /* (BootCurrent, the entries' identifiers and descriptions) of `efibootmgr`. */
 static bool efi_entries(const char *host, char *current, size_t cn,
 						char ids[][5], char desc[][256], int *n,
@@ -503,6 +535,23 @@ static void from_stick(const char *host, const char *target, bool off)
 			str_free(&err);
 			return;
 		}
+	}
+	if (listed("menu-hosts", host)) {
+		char  cmd[256];
+		Str   err  = { 0 };
+		int   rc   = -1;
+		bool  hung = false;
+		snprintf(cmd, sizeof cmd,
+				 "/usr/local/bin/boot-next %s && { sync; systemctl %s; }",
+				 menu_entry(target), off ? "poweroff" : "reboot");
+		printf("%s: next boot %s, by its menu\n", host, target);
+		fflush(stdout);
+		going_down(targetr, cmd, NULL, 0, &err, &rc, &hung);
+		if (!hung && rc != 0 && rc != 255)
+			bad("%s: the next boot or the restart failed: %s\n", host,
+				err.p);
+		str_free(&err);
+		return;
 	}
 	char current[8];
 	char ids[64][5], desc[64][256];
@@ -620,7 +669,13 @@ static void from_windows(const char *host, const char *target)
 {
 	char cmd[600] = "shutdown /r /t 0";
 	static const char *noopts[1];
-	if (!strcmp(target, "stick")) {
+	if (listed("menu-hosts", host)) {
+		snprintf(cmd, sizeof cmd,
+				 "C:\\fenestal\\boot-next.cmd %s && shutdown /r /t 0",
+				 menu_entry(target));
+		printf("%s: next boot %s, by its menu\n", host, target);
+		fflush(stdout);
+	} else if (!strcmp(target, "stick")) {
 		Str out = { 0 }, err = { 0 };
 		int rc = -1;
 		bool timed = false;
@@ -684,23 +739,31 @@ static void from_windows(const char *host, const char *target)
 	int  rc   = -1;
 	bool hung = false;
 	going_down(host, cmd, NULL, 0, &err, &rc, &hung);
+	if (listed("menu-hosts", host) && !hung && rc != 0 && rc != 255)
+		bad("%s: the next boot or the restart failed: %s\n", host, err.p);
 	str_free(&err);
 }
 
 static void from_macos(const char *host, const char *target)
 {
-	if (strcmp(target, "stick"))
+	const bool menu = listed("menu-hosts", host);
+	if (!menu && strcmp(target, "stick"))
 		bad("%s: macOS restarts to the key only\n", host);
+	char cmd[256];
+	snprintf(cmd, sizeof cmd, "%s%s%ssudo -n /sbin/shutdown -r now",
+			 menu ? "sudo -n /usr/local/bin/boot-next " : "",
+			 menu ? menu_entry(target) : "", menu ? " && " : "");
 	char mac[600];
 	const char *opts[2] = { mac_opts(host, mac) };
 	Str  err  = { 0 };
 	int  rc   = -1;
 	bool hung = false;
-	going_down(host, "sudo -n /sbin/shutdown -r now", opts, 1, &err, &rc,
-			   &hung);
+	going_down(host, cmd, opts, 1, &err, &rc, &hung);
 	if (!hung && strstr(err.p ? err.p : "", "password"))
 		bad("%s: sudo asks for a password; the account wants a NOPASSWD "
 			"line for /sbin/shutdown in /etc/sudoers.d\n", host);
+	else if (menu && !hung && rc != 0 && rc != 255)
+		bad("%s: the next boot or the restart failed: %s\n", host, err.p);
 	str_free(&err);
 	printf("%s: restart from macos\n", host);
 	fflush(stdout);
@@ -740,33 +803,6 @@ static const char *wait_for(const char *host, const char *start)
 		nap(5);
 		now = where(host);
 	}
-}
-
-static bool listed_cold(const char *host)
-{
-	char dir[900], path[1000];
-	state_dir(dir, sizeof dir);
-	snprintf(path, sizeof path, "%s/cold-hosts", dir);
-	FILE *f = fopen(path, "r");
-	if (!f)
-		return false;
-	char line[512];
-	bool any = false;
-	while (fgets(line, sizeof line, f)) {
-		char *hash = strchr(line, '#');
-		if (hash)
-			*hash = '\0';
-		char *p = line;
-		while (*p == ' ' || *p == '\t')
-			p++;
-		const size_t l = strcspn(p, " \t\r\n");
-		if (l == strlen(host) && !strncmp(p, host, l)) {
-			any = true;
-			break;
-		}
-	}
-	fclose(f);
-	return any;
 }
 
 static void wait_off(const char *host)
@@ -1034,9 +1070,10 @@ static void boot(const char *host, const char *target, int cold)
 		bad("%s runs FreeBSD alone; there is nothing to boot it into\n",
 			host);
 	if (cold < 0)
-		cold = listed_cold(host) ? 1 : 0;
+		cold = listed("cold-hosts", host) ? 1 : 0;
 	cold = cold && strcmp(target, "stick");
-	if ((!strcmp(now, "macos") && !strcmp(target, "windows")) ||
+	if ((!strcmp(now, "macos") && !strcmp(target, "windows") &&
+		 !listed("menu-hosts", host)) ||
 		(cold && strcmp(now, "stick"))) {
 		boot(host, "stick", 0);
 		now = "stick";
