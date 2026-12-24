@@ -32,7 +32,7 @@
  *
  * ---- stability ------------------------------------------------------------
  *
- * This is the 1.3 header. Before 1.0 a minor release (0.9 to 0.10) could
+ * This is the 1.2 header. Before 1.0 a minor release (0.9 to 0.10) could
  * rename, change or remove anything, and CHANGELOG.md says what moved then.
  * From 1.0 the promise is this, at the source and at the binary, for the
  * 64-bit systems the library is built for:
@@ -163,7 +163,7 @@ extern "C" {
 #endif
 
 #define FNL_VERSION_MAJOR 1
-#define FNL_VERSION_MINOR 3
+#define FNL_VERSION_MINOR 2
 #define FNL_VERSION_PATCH 0
 #define FNL_VERSION                                                            \
 	((FNL_VERSION_MAJOR << 16) | (FNL_VERSION_MINOR << 8) | FNL_VERSION_PATCH)

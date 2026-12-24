@@ -1478,12 +1478,12 @@ a caller somewhere the build compiles.
 
 ### Compatibility
 
-Fenestal is 1.3 (1.0; `fnl_set_icon()`, `FnlAspect`, `FnlOverscan` and
+Fenestal is 1.2 (1.0; `fnl_set_icon()`, `FnlAspect`, `FnlOverscan` and
 `FnlRates` in 1.1; touch, pens, gamepads, the pixel scene, the audio
 stream and its voices, `fnl_watch()`, `fnl_scene_prepare()` and
-`FNL_TARGET_TRANSFER` in 1.2; `fnl_set_supersample()` and a stream's mix
-kept to a file in 1.3, `CHANGELOG.md` the whole list), and what the
-public headers declare is promised:
+`FNL_TARGET_TRANSFER` in 1.2; `CHANGELOG.md` the whole list, with what the
+tree has had since and no release yet), and what the public headers declare
+is promised:
 a program built against 1.x builds and runs against every later 1.y, at
 the source and at the binary, and a removal or a change waits for a major
 release and a `FNL_DEPRECATED` before it. Two things keep a mismatch loud
@@ -1493,7 +1493,8 @@ whose minor is not above it (below 1.0 the minor had to match), and the
 shared object's symbols are versioned by the release that added them, so a
 program built against 1.3 is refused by a 1.2 loader and not at its first
 call -- which holds only while a node is closed by its release's tag, and a
-name added after 1.2.0 goes in `FENESTAL_1_3`. The soname is the major alone
+name added after 1.2.0 goes in `FENESTAL_1_3`, the next minor's, while the
+version stays 1.2.0 until that release. The soname is the major alone
 (`libfenestal.so.1`).
 
 The header's *stability* block is the promise, and the tree worked that way

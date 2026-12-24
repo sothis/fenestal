@@ -4,11 +4,12 @@ What each release changed for a program that uses Fenestal. `DESIGN.md` is
 why; `fenestal.h` is the API, and its *stability* block says what is
 promised: from 1.0, only additions within a major release.
 
-## 1.3.0
+## Unreleased
 
+What the tree has had since 1.2.0; the version is raised at the release.
 Additions to 1.2 alone: a program built against 1.2 builds and runs against
-this release unchanged. The shared object's new symbols are in `FENESTAL_1_3`,
-so a program that calls one is refused by a 1.2 loader.
+it unchanged. The shared object's new symbols are in `FENESTAL_1_3`, the next
+minor's node, since 1.2.0 was released without them.
 
 - **Deprecated: FSAA and MLAA.** `FNL_AA_MSAA` and `FNL_AA_MLAA` stay
   available in 1.x, but new callers should use `FNL_AA_TAAU` (applying
