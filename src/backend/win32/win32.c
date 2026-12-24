@@ -1203,6 +1203,11 @@ static POINT workspace_origin(void);
 static void win32_set_fullscreen(App *a, bool on)
 {
 	struct BackendState *p = a->backend_state;
+	if (IsIconic(p->hwnd)) {
+		p->owed_fs    = true;
+		p->owed_fs_on = on;
+		return;
+	}
 	if (on == a->is_fullscreen)
 		return;
 	const uint32_t serial = p->size_serial;
@@ -1227,9 +1232,11 @@ static void win32_set_fullscreen(App *a, bool on)
 		 * it should come back to, so what is saved is the restored one. A
 		 * placement's rectangle is in workspace coordinates, and the
 		 * SetWindowPos that restores it takes screen ones (workspace_origin()),
-		 * so it is converted here, once, where the space it is in is known. */
+		 * so it is converted here, once, where the space it is in is known.
+		 * Any other window's own, since a snapped one's placement is where
+		 * it was before the snap. */
 		WINDOWPLACEMENT wp = { .length = sizeof wp };
-		if (GetWindowPlacement(p->hwnd, &wp)) {
+		if (a->is_maximized && GetWindowPlacement(p->hwnd, &wp)) {
 			const POINT o = workspace_origin();
 			p->saved_rect = wp.rcNormalPosition;
 			p->saved_rect.left += o.x;
@@ -1478,12 +1485,20 @@ static void present_follow(HWND hwnd, HWND present)
 					 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
 }
 
+static void win32_wakeup(App *a);
+
 static void on_size(App *a, HWND hwnd, WPARAM wp)
 {
 	/* A minimize says nothing about the maximized state: the window still
 	 * is one, which matters for the state fullscreen saves and restores. */
-	if (wp != SIZE_MINIMIZED)
+	if (wp != SIZE_MINIMIZED) {
 		a->is_maximized = (wp == SIZE_MAXIMIZED);
+		/* On a turn of its own and not inside the restore, which is still
+		 * placing the window. */
+		const struct BackendState *p = a->backend_state;
+		if (p->owed_fs || p->owed_size || p->owed_output[0])
+			win32_wakeup(a);
+	}
 	/* The fullscreen move first, where one is owed: a configure applied
 	 * before it is not the rectangle to publish (hold_fullscreen's own
 	 * comment says why), and the child and the size follow from the
@@ -2811,6 +2826,8 @@ static void input_stamp(App *a, UINT msg, LPARAM lp)
 	app_input_age(a, tick_age);
 }
 
+static void iconic_settle(App *a);
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	/* WM_NCCREATE is the first message that carries the App, as
@@ -2838,8 +2855,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case FNL_WM_WAKEUP:
 		/* The host's wake (win32_wakeup()), whichever window it came to. */
 		for (App *w = a->host->windows; w; w = w->next)
-			if (w->backend_state)
+			if (w->backend_state) {
+				iconic_settle(w);
 				app_drain_requests(w);
+			}
 		return 0;
 
 	case FNL_WM_PRESENT_RENEW:
@@ -3059,6 +3078,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		break;
 
 	case WM_CLOSE: app_close_requested(a); return 0;
+
+	/* The session ending, which nobody may refuse by now. Each window hears
+	 * its own; Windows ends the process some time after the last returns,
+	 * so the caller's teardown has what time there is (DESIGN *Win32*). */
+	case WM_ENDSESSION:
+		if (wp)
+			app_close_forced(a);
+		return 0;
 
 	case WM_DESTROY:
 		if (!a->backend_state->closing)
@@ -3638,9 +3665,16 @@ static void win32_update_scale(App *a)
  * back a point short. */
 static void win32_request_size(App *a, int w_pt, int h_pt)
 {
-	const int s120 = want_s120(a);
+	struct BackendState *p = a->backend_state;
+	const int s120         = want_s120(a);
 
-	SetWindowPos(a->backend_state->hwnd, NULL, 0, 0, scale_pt(w_pt, s120),
+	if (IsIconic(p->hwnd)) {
+		p->owed_size = true;
+		p->owed_w_pt = w_pt;
+		p->owed_h_pt = h_pt;
+		return;
+	}
+	SetWindowPos(p->hwnd, NULL, 0, 0, scale_pt(w_pt, s120),
 				 scale_pt(h_pt, s120),
 				 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -3694,6 +3728,10 @@ static FnlRect rect_of(RECT r)
 static void win32_set_output(App *a, const char *name)
 {
 	struct BackendState *p = a->backend_state;
+	if (IsIconic(p->hwnd)) {
+		snprintf(p->owed_output, sizeof p->owed_output, "%s", name);
+		return;
+	}
 	MonitorList l;
 	monitors_list(&l);
 	HMONITOR to = NULL;
@@ -3747,6 +3785,30 @@ static void win32_set_output(App *a, const char *name)
 	app_mark_urgent(a);
 }
 
+/* What a minimized window was asked for, once it is back, in the order
+ * app_drain_requests() spends them, and ahead of what is newer there. */
+static void iconic_settle(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	if (IsIconic(p->hwnd))
+		return;
+	if (p->owed_fs) {
+		p->owed_fs = false;
+		win32_set_fullscreen(a, p->owed_fs_on);
+	}
+	if (p->owed_size) {
+		p->owed_size = false;
+		if (!a->is_fullscreen && !a->is_maximized)
+			win32_request_size(a, p->owed_w_pt, p->owed_h_pt);
+	}
+	if (p->owed_output[0]) {
+		char name[OUTPUT_NAME_MAX];
+		memcpy(name, p->owed_output, sizeof name);
+		p->owed_output[0] = '\0';
+		win32_set_output(a, name);
+	}
+}
+
 static void win32_minimize(App *a)
 {
 	ShowWindow(a->backend_state->hwnd, SW_MINIMIZE);
@@ -3762,9 +3824,17 @@ static void win32_minimize(App *a)
  *
  * ReleaseCapture first, and it is not a precaution: the press that got here
  * set the mouse capture on this window, and the modal loop needs the mouse
- * itself. Without it the window follows nothing. */
+ * itself. Without it the window follows nothing.
+ *
+ * Only while the left button is held, or a finger standing in for it: the
+ * loop ends at that button's release, and one entered without it carries the
+ * window about until the next click. The state read is the queue's, as the
+ * messages taken so far left it, so a release still to come ends the loop by
+ * itself. */
 static void win32_drag(App *a, WPARAM ht)
 {
+	if (!(GetKeyState(VK_LBUTTON) & 0x8000) && !a->backend_state->touch_left)
+		return;
 	touch_handed_over(a);
 	ReleaseCapture();
 	/* lParam is the screen position, which the loop uses as the drag's

@@ -36,10 +36,11 @@
 #include "image.frag.h"
 
 /* How many caller images may have a descriptor set live at once: the pool's
- * maxSets, and so the images that may be drawn at once rather than the images
- * ever made -- vk_image_free() returns the set to the pool. A pool at its
- * limit is one image that does not appear, said once. */
-#define IMAGE_SETS_MAX 64
+ * maxSets, and so the images made, drawn and not yet destroyed --
+ * vk_image_free() returns the set to the pool. A pool at its limit is an
+ * image that does not appear, said once for each (image_refused()). The
+ * count fenestal.h names, and Direct3D 12's (d3d12_state.h). */
+#define IMAGE_SETS_MAX 1024
 
 /* The arena layout -- OVERLAY_SHAPE_OFF and the two byte counts -- is in
  * app.h, because src/core/overlay.c appends against the same offsets. */
@@ -710,7 +711,11 @@ static FnlResult image_memory_type(App *a, uint32_t bits, uint32_t *out)
  * picture does not appear, which is what fnl_image_supported() promised. */
 static bool image_upload(App *a, FnlImage *img, VkImageObj **out)
 {
-	*out          = NULL;
+	*out = NULL;
+	/* Past the device's limit is invalid usage and not an error to handle. */
+	if ((uint32_t)img->w > VK(a)->max_image_side ||
+		(uint32_t)img->h > VK(a)->max_image_side)
+		return false;
 	VK(a)->ovl_gen++; /* a new image behind a handle an overlay may name */
 	VkImageObj *o = calloc(1, sizeof *o);
 	if (!o)
@@ -883,13 +888,11 @@ void vk_overlay_image(App *a, FnlImage *img, int x, int y, int w, int h)
 	if (!img->gpu) {
 		VkImageObj *o = NULL;
 		if (!image_upload(a, img, &o)) {
-			fnl_log(FNL_LOG_WARN,
-					"the %dx%d image would not upload; it is "
-					"not drawn",
-					img->w, img->h);
+			image_refused(img);
 			return;
 		}
-		img->gpu = o;
+		img->refused = false;
+		img->gpu     = o;
 	}
 
 	/* What was appended before it is behind it: the core flushed the

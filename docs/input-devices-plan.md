@@ -336,7 +336,8 @@ back as I1's `_MOVE` does; it is not in the first release (Q2).
   pre-classification and the hotplug are KMS's, moved.
 - Linux's own drivers -- xpad (Xbox), hid-playstation, hid-sony,
   hid-nintendo -- report the kernel's standard layout
-  (`Documentation/input/gamepad.rst`): those are mapped by the codes alone.
+  (`Documentation/input/gamepad.rst`): those are mapped by the codes alone,
+  xpad's X and Y by their letters.
   Anything else is a joystick until a mapping names it (Q6).
 - Permission: logind's `uaccess` gives the seat's user the joystick nodes
   on Linux (udev's `ID_INPUT_JOYSTICK`), so under Wayland and X11 the open

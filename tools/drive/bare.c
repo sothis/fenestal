@@ -463,7 +463,7 @@ typedef enum {
 /* The tree a processor's programs come from, defined with the staging. */
 static const char *tree_for(System sys, const char *arch, unsigned *machine);
 
-static System system_of(const char *dest)
+static System system_ask(const char *dest)
 {
 	Str  o  = { 0 };
 	int  rc = -1;
@@ -487,6 +487,27 @@ static System system_of(const char *dest)
 		strstr(o.p, "Windows_NT"))
 		s = SYS_WINDOWS;
 	str_free(&o);
+	return s;
+}
+
+/* Asked once a machine: it does not change under a process of ours, and a
+ * round asks several times. No answer is asked again. */
+static System system_of(const char *dest)
+{
+	static struct {
+		char   dest[300];
+		System sys;
+	} known[32];
+	static int nknown;
+	for (int i = 0; i < nknown; i++)
+		if (!strcmp(known[i].dest, dest))
+			return known[i].sys;
+	const System s = system_ask(dest);
+	if (s != SYS_UNKNOWN && strlen(dest) < sizeof known[0].dest &&
+		nknown < (int)(sizeof known / sizeof known[0])) {
+		snprintf(known[nknown].dest, sizeof known[0].dest, "%s", dest);
+		known[nknown++].sys = s;
+	}
 	return s;
 }
 
@@ -1519,9 +1540,12 @@ bool bare_up(const char *name)
 		 * compositors that would hold the display are stopped first. */
 		/* One at a time: systemctl refuses the whole transaction when
 		 * any unit it names is not loaded, and stops none of them. */
-		char stop[400];
+		char stop[1300], qhere[620];
+		shq(qhere, sizeof qhere, there);
+		/* Waited for on FreeBSD too: a sway still going holds the DRM
+		 * master. */
 		if (sys == SYS_FREEBSD)
-			snprintf(stop, sizeof stop, "pkill -x sway 2>/dev/null; true");
+			snprintf(stop, sizeof stop, SWAY_STOP, qhere);
 		else
 			snprintf(stop, sizeof stop,
 					 "for u in %s; do systemctl stop $u 2>/dev/null; done; "

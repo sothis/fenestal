@@ -98,6 +98,8 @@ struct Pixels {
  * a picture handed over from there is taken by the recording it is made
  * in, and asks for no frame of its own. */
 static FNL_THREAD_LOCAL const App *pix_recording;
+/* The same with a pixel scene or without. */
+static FNL_THREAD_LOCAL const App *scene_recording;
 
 static float srgb_decode(double c)
 {
@@ -396,14 +398,17 @@ FnlPictureFilter pixels_filter(const App *a)
 				  : FNL_PIXELS_SHARP;
 }
 
-/* The largest rectangle `a` wide for each unit high that fits W by H. */
+/* The largest rectangle `aspect` wide for each unit high that fits W by H,
+ * to the nearest pixel: 4:3 as a float is a hair over it, and cut short a
+ * 960-wide picture would be 719 high. The side fitted is at most the room
+ * before the rounding, so it is after. */
 static PixRect fit_aspect(int W, int H, double aspect)
 {
 	PixRect r = { 0, 0, W, H };
 	if ((double)W >= (double)H * aspect)
-		r.w = (int)((double)H * aspect);
+		r.w = (int)((double)H * aspect + 0.5);
 	else
-		r.h = (int)((double)W / aspect);
+		r.h = (int)((double)W / aspect + 0.5);
 	if (r.w < 1)
 		r.w = 1;
 	if (r.h < 1)
@@ -954,14 +959,35 @@ bool app_has_scene(const App *a)
  * What it records is drawn over. */
 void app_scene_record(App *a, const FnlFrame *f)
 {
+	a->motion_recorded = false;
 	if (a->cb.on_record) {
-		const App *was    = pix_recording;
-		pix_recording     = PIX(a) ? a : NULL;
+		const App *was       = pix_recording;
+		const App *scene_was = scene_recording;
+		pix_recording        = PIX(a) ? a : NULL;
+		scene_recording      = a;
 		const App *cb_was = app_device_cb_enter(a);
 		a->cb.on_record(a->cb.ud, a, f);
 		app_device_cb_leave(cb_was);
-		pix_recording = was;
+		pix_recording   = was;
+		scene_recording = scene_was;
 	}
 	if (PIX(a))
 		RENDERER(a)->pixels_record(a, f);
+}
+
+bool app_in_scene_record(const App *a)
+{
+	return a && scene_recording == a;
+}
+
+void app_scene_motion(App *a, const FnlDrawState *ds, float *x, float *y)
+{
+	*x = ds->motion_x;
+	*y = ds->motion_y;
+	if (!a->motion_recorded)
+		return;
+	fnl_mutex_lock(&a->lock);
+	*x = a->want_motion_x * a->motion_sx;
+	*y = a->want_motion_y * a->motion_sy;
+	fnl_mutex_unlock(&a->lock);
 }

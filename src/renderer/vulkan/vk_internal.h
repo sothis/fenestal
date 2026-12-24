@@ -210,16 +210,16 @@ bool vk_timing_calibrate(App *a);
  * no surface (RendererState::surfaceless), any graphics queue family. */
 int vk_find_present_queue(VkPhysicalDevice dev, VkSurfaceKHR surface);
 
-/* The layout the window's pass leaves its image in: the swapchain's present
- * layout, or where the window is images of the renderer's own
- * (RendererState::surfaceless), the readback's -- the present layout is a
- * swapchain image's alone. */
 /* `r` into a list of `*n` rectangles that holds at most `max`: nothing
  * where one of them holds it, a new one where there is room, and
  * otherwise the one it grows least grown to take it in. Empty ones are
  * left out. */
 void vk_rect_add(VkRect2D *list, uint32_t *n, uint32_t max, VkRect2D r);
 
+/* The layout the window's pass leaves its image in: the swapchain's present
+ * layout, or where the window is images of the renderer's own
+ * (RendererState::surfaceless), the readback's -- the present layout is a
+ * swapchain image's alone. */
 static inline VkImageLayout vk_window_layout(const App *a)
 {
 	return a->renderer_state->surfaceless ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
@@ -242,7 +242,7 @@ typedef enum {
 } OverlayBlend;
 
 /* The most of each a device's pipelines are made of: text's one, the
- * overlay's three and the scene's six, with the shader modules they read,
+ * overlay's three and the scene's seven, with the shader modules they read,
  * and a pipeline's attributes. */
 #define PIPELINE_JOBS_MAX    12
 #define PIPELINE_MODULES_MAX 16

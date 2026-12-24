@@ -64,8 +64,12 @@ static char *string(P *s, char *err, size_t en)
 		return NULL;
 	}
 	const char *start = ++s->p;
-	/* The body cannot be longer than what is left of the document. */
-	const size_t cap = strlen(start) + 1;
+	/* No escape is shorter than what it stands for, so the body is no longer
+	 * than its own text, up to the quote that ends it. */
+	const char *stop = start;
+	while (*stop && *stop != '"')
+		stop += *stop == '\\' && stop[1] ? 2 : 1;
+	const size_t cap = (size_t)(stop - start) + 1;
 	char        *out = malloc(cap);
 	if (!out) {
 		fail(err, en, "out of memory");

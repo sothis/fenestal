@@ -163,6 +163,14 @@ struct BackendState {
 	 * WM_WINDOWPOSCHANGING. */
 	RECT fs_rect;
 
+	/* What was asked for while the window was minimized, spent once it is
+	 * restored (iconic_settle()): Windows moves and restyles a minimized
+	 * window's stub, not the window it comes back as. */
+	bool owed_fs, owed_fs_on;
+	bool owed_size;
+	int  owed_w_pt, owed_h_pt;
+	char owed_output[OUTPUT_NAME_MAX];
+
 	/* One size at a time; see size_await(). The serial of the size last
 	 * published, the one the frame's thread last presented an answer to,
 	 * and the event it sets when it has. size_acked, size_ack_owed and

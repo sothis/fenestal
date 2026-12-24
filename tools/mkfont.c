@@ -169,6 +169,10 @@ static int publish(const char *dir)
 		char from[4096], to[4096];
 		snprintf(from, sizeof from, "%s/%s.new", dir, OUTPUTS[i]);
 		snprintf(to, sizeof to, "%s/%s", dir, OUTPUTS[i]);
+#ifdef _WIN32
+		/* rename() does not replace an existing file there. */
+		remove(to);
+#endif
 		if (rename(from, to) != 0) {
 			fprintf(stderr, "mkfont: cannot rename %s to %s: %s\n", from, to,
 					strerror(errno));

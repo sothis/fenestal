@@ -20,7 +20,7 @@ endif()
 # licence text into .rodata. MSVC has no assembler that takes them and
 # embeds the same blobs as generated C arrays instead (tools/bin2c.c), so
 # the language is enabled only where an assembler is what makes them.
-project(fenestal VERSION 1.2.0 LANGUAGES C)
+project(fenestal VERSION 1.3.0 LANGUAGES C)
 if(NOT MSVC)
     enable_language(ASM)
 endif()
@@ -2944,16 +2944,17 @@ else()
             endif()
         endforeach()
         # Undefined first: a toolchain that predefines it would otherwise
-        # draw a redefinition warning on every file.
+        # draw a redefinition warning on every file. Both in the flags, which
+        # CMake puts after CMAKE_REQUIRED_DEFINITIONS: a level named there
+        # was undefined again and the test compiled with none.
         foreach(_level 3 2)
             string(CONCAT _src "#include <string.h>\n"
                    "int main(int c, char **v) { char b[8]; "
                    "memcpy(b, v[0], (unsigned)c); return b[0]; }")
-            set(CMAKE_REQUIRED_FLAGS "-O2 -U_FORTIFY_SOURCE")
-            set(CMAKE_REQUIRED_DEFINITIONS -D_FORTIFY_SOURCE=${_level})
-            check_c_source_compiles("${_src}" FNL_HAS_FORTIFY${_level})
-            unset(CMAKE_REQUIRED_DEFINITIONS)
-            if(FNL_HAS_FORTIFY${_level})
+            set(CMAKE_REQUIRED_FLAGS
+                "-O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=${_level}")
+            check_c_source_compiles("${_src}" FNL_FORTIFY_LINKS${_level})
+            if(FNL_FORTIFY_LINKS${_level})
                 list(APPEND FNL_HARDEN_C -U_FORTIFY_SOURCE
                                          -D_FORTIFY_SOURCE=${_level})
                 break()

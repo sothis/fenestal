@@ -372,6 +372,12 @@ struct RendererState {
 	 * before the window's pass ends and after it (gpu_parts_read()). */
 	VkQueryPool           ts_parts;
 	double                ts_ns;
+	/* The largest side of an image this device renders into: its image and
+	 * framebuffer limits, whichever is less. A supersampled scene can pass
+	 * it where a window cannot. */
+	uint32_t              max_target_side;
+	/* And of one it only samples. */
+	uint32_t              max_image_side;
 	uint64_t              ts_mask;
 	bool                  ts_unread[OVERLAY_MAX_IMAGES];
 	uint64_t              ts_index[OVERLAY_MAX_IMAGES];

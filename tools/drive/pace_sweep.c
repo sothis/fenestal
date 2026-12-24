@@ -175,63 +175,15 @@ static void title_of(const Env *e, const char *place, char *out, size_t n)
 	snprintf(out, n, "%s%s", pre, at);
 }
 
-/* The GPU a program's own log says it is on, or "": the log
- * read up to the first move to another GPU or the listing after the first
- * frame, whose lines are no longer the starting renderer's inventory. */
-static void device_of(const char *log, char *out, size_t n)
+/* The GPU the program says it is on, the port's `gpu`: the spelling every
+ * instrument's ledger line has, so that status.c sees one device. */
+static void device_ask(Port *p, char *out, size_t n)
 {
-	static char names[8][200];
-	int         listed = 0;
-	bool        gap    = false;
-	out[0]             = '\0';
-	const char *p      = log;
-	while (p && *p) {
-		const char  *nl = strchr(p, '\n');
-		const size_t l  = nl ? (size_t)(nl - p) : strlen(p);
-		const bool   moving = l > 10 && !strncmp(p, "moving to ", 10);
-		const bool   list_here =
-			p[0] && p[0] != ' ' && find(p, l, " lists ") &&
-			find(p, l, " GPU") && find(p, l, " here");
-		if ((moving || list_here) && (listed || moving))
-			break;
-		const char *use = find(p, l, "GPU in use: ");
-		if (use) {
-			const char *v  = use + strlen("GPU in use: ");
-			size_t      vn = l - (size_t)(v - p);
-			while (vn && (v[vn - 1] == ' ' || v[vn - 1] == '\r'))
-				vn--;
-			snprintf(out, n, "%.*s", (int)(vn < n ? vn : n - 1), v);
-			return;
-		}
-		if (l > 6 && !strncmp(p, "GPU ", 4)) {
-			/* "GPU 0: name (kind)": the name between the colon and the
-			 * kind's parenthesis. */
-			const char *colon = memchr(p, ':', l);
-			const char *open  = colon
-								   ? memchr(colon, '(', l - (size_t)(colon - p))
-								   : NULL;
-			if (colon && open) {
-				if (gap)
-					break;
-				const char *a = colon + 1;
-				while (a < open && *a == ' ')
-					a++;
-				const char *b = open;
-				while (b > a && (b[-1] == ' ' || b[-1] == '\t'))
-					b--;
-				if (listed < 8) {
-					snprintf(names[listed], sizeof names[0], "%.*s",
-							 (int)(b - a), a);
-					listed++;
-				}
-			}
-		} else if (listed) {
-			gap = true;
-		}
-		p = nl ? nl + 1 : p + l;
-	}
-	if (listed == 1)
-		snprintf(out, n, "%s", names[0]);
+	Str v = { 0 };
+	const char *t = mcp_call(p, "state", "{}");
+	if (t && json_str_at(t, "gpu", &v) && v.p)
+		snprintf(out, n, "%s", v.p);
+	str_free(&v);
 }
 
 /* The presents a second while the program drove, from the count it prints
@@ -339,6 +291,8 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 	}
 	const char *pr  = mcp_call(p, "process", "{}");
 	const double cpu = json_num_at(pr, "cpu_pm", -1) / 10.0;
+	if (!c->device[0])
+		device_ask(p, c->device, sizeof c->device);
 	/* The program drives for its seconds and ends itself; give it that.
 	 * Asked once at the loop's end: a second ask would reap a child the
 	 * first already had. */
@@ -379,8 +333,6 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 		str_free(&log);
 		return false;
 	}
-	if (!c->device[0])
-		device_of(log.p ? log.p : "", c->device, sizeof c->device);
 	str_free(&log);
 	*fps_out = fps;
 	*cpu_out = cpu;
@@ -545,11 +497,8 @@ static bool border_cell(Col *c, const char *variant, double seconds,
 	(void)border_tick(&bp);
 	const char  *pr  = mcp_call(p, "process", "{}");
 	const double cpu = json_num_at(pr, "cpu_pm", -1) / 10.0;
-	Str log = { 0 };
-	(void)env_log(e, &log);
 	if (!c->device[0])
-		device_of(log.p ? log.p : "", c->device, sizeof c->device);
-	str_free(&log);
+		device_ask(p, c->device, sizeof c->device);
 	env_stop(e);
 	const double span = bp.fr.any ? bp.fr.last - t0 : 0.0;
 	logtail_close(&bp.tail);
@@ -812,7 +761,8 @@ int main(int argc, char **argv)
 		Str        ex = { 0 };
 		bool       first = true;
 		if (c->skipped) {
-			str_addf(&ex, "\"skipped\": \"%.200s\"", c->why);
+			str_adds(&ex, "\"skipped\": ");
+			ledger_json(&ex, c->why);
 			first = false;
 		}
 		if (c->n || c->has_border) {
@@ -823,8 +773,10 @@ int main(int argc, char **argv)
 			str_addf(&ex, ", \"late_latch\": %s, \"vsync\": %s",
 					 g_late_latch ? "true" : "false",
 					 g_no_vsync ? "false" : "true");
-			if (c->device[0])
-				str_addf(&ex, ", \"device\": \"%s\"", c->device);
+			if (c->device[0]) {
+				str_adds(&ex, ", \"device\": ");
+				ledger_json(&ex, c->device);
+			}
 			/* The monitor a round was pinned to, where one is: this desk's
 			 * alone (env.c reads FNL_DRIVE_OUTPUT, and pins no window on
 			 * another machine). */
@@ -832,13 +784,16 @@ int main(int argc, char **argv)
 							  e->kind != EK_X11_BARE &&
 							  e->kind != EK_WAYLAND_BARE;
 			const char *out = here ? getenv("FNL_DRIVE_OUTPUT") : NULL;
-			if (out && *out)
-				str_addf(&ex, ", \"output\": \"%s\"", out);
+			if (out && *out) {
+				str_adds(&ex, ", \"output\": ");
+				ledger_json(&ex, out);
+			}
 		}
 		/* What the column asked for, measured or skipped: a skipped
 		 * `:nouveau` column is that driver's, not the bare environment's. */
 		if (e->device && *e->device) {
-			str_addf(&ex, "%s\"asked\": \"%s\"", ex.n ? ", " : "", e->device);
+			str_addf(&ex, "%s\"asked\": ", ex.n ? ", " : "");
+			ledger_json(&ex, e->device);
 			/* The driver the GPU was on, as its name shows it, where it was
 			 * measured; the one asked for where it was not. */
 			const char *on = env_kernel_driver(c->device);

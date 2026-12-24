@@ -248,7 +248,14 @@ static void trimmed(const char *text, char *out, size_t n)
 		end--;
 	while (at < end && (text[at] == ' ' || text[at] == '\t'))
 		at++;
-	snprintf(out, n, "%.*s", (int)(end - at), text + at);
+	/* `out` may be `text` itself, which a printf into it could not be. */
+	size_t l = end - at;
+	if (!n)
+		return;
+	if (l >= n)
+		l = n - 1;
+	memmove(out, text + at, l);
+	out[l] = '\0';
 }
 
 /* `stick`, `windows`, `macos`, `off`, or `unknown` when a system answered

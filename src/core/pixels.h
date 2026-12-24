@@ -104,6 +104,12 @@ bool pixels_gpu_live(const App *a);
  * where it would call on_record: the caller's first, then the picture. */
 bool app_has_scene(const App *a);
 void app_scene_record(App *a, const FnlFrame *f);
+/* Whether this thread is inside that call for `a`'s on_record. */
+bool app_in_scene_record(const App *a);
+/* The scene's motion for the resolve of the frame recorded last, in pixels
+ * of the base image: what on_record set, or the draw state's where it set
+ * none. The render thread's, after app_scene_record(). */
+void app_scene_motion(App *a, const FnlDrawState *ds, float *x, float *y);
 
 /* The picture the next recording draws: the newest handed over, or NULL
  * before any. Render thread; valid until the next call. */

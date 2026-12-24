@@ -781,9 +781,15 @@ void app_publish_peak(App *a, float peak)
 	fnl_mutex_lock(&a->lock);
 	a->display_peak     = peak;
 	a->display_peak_said = true;
-	if (a->pub_color.space != FNL_COLOR_SRGB)
+	const bool moved = a->pub_color.space != FNL_COLOR_SRGB &&
+					   a->pub_color.peak != peak;
+	if (moved)
 		a->pub_color.peak = peak;
 	fnl_mutex_unlock(&a->lock);
+	/* No event says so -- the frames carry it (FnlFrame::color) -- so a
+	 * window at rest owes one. */
+	if (moved)
+		fnl_invalidate(a);
 }
 
 /* A figure for when nobody who knows the display has given one: a Vulkan
@@ -1843,7 +1849,9 @@ const FnlRendererVtbl *renderer_scene_next(App *a)
 {
 	if (a->renderer)
 		a->scene_tried |= FNL_RENDERER_BIT(a->renderer->api);
-	if (a->renderer_named != FNL_RENDERER_DEFAULT)
+	/* The program's word, and not App::renderer_named, which for a window
+	 * after the first is the host's renderer whether named or not. */
+	if (a->host->renderer_named != FNL_RENDERER_DEFAULT)
 		return NULL;
 	const uint32_t scenes = a->host->renderer_scenes;
 	for (size_t i = 0; i < RENDERER_COUNT; i++) {
@@ -2105,6 +2113,7 @@ FnlResult renderer_choose_and_build(App *a, const FnlInitDesc *d)
 		spanned += renderer_spanned(scenes, i);
 	a->gpu_spans      = spanned > 1;
 	a->renderer_named = named ? cand[0]->api : FNL_RENDERER_DEFAULT;
+	a->host->renderer_named = a->renderer_named;
 	if (named) {
 		fnl_log(FNL_LOG_INFO, "renderer: %s, named by %s", cand[0]->name,
 				named);
@@ -2351,6 +2360,24 @@ void app_touch(App *a, FnlEventType type, int id, double x_pt, double y_pt,
 			a->touch_bar = false;
 		return;
 	}
+	/* Held back by a calibration as a press is: a contact that went down
+	 * inside one is none of the caller's to its end, and one from before it
+	 * still ends. */
+	const bool held = app_rank_holds_input(a);
+	int quiet       = 0;
+	while (quiet < a->touch_quiet_n && a->touch_quiet[quiet] != id)
+		quiet++;
+	if (quiet < a->touch_quiet_n) {
+		if (type == FNL_EVENT_TOUCH_MOVE)
+			return;
+		a->touch_quiet[quiet] = a->touch_quiet[--a->touch_quiet_n];
+		if (ends)
+			return;
+	}
+	if (held && down && a->touch_quiet_n < TOUCH_QUIET_MAX)
+		a->touch_quiet[a->touch_quiet_n++] = id;
+	if (held && !ends)
+		return;
 	FnlEvent ev       = { .type = type };
 	ev.touch.id       = id;
 	ev.touch.x        = x_pt;
@@ -2428,12 +2455,13 @@ void app_post_drain(App *a)
 }
 
 /* The pointer arriving at the window, and leaving it. A captured pointer has
- * no position to leave or arrive at, and a calibration holds input back as it
- * does for motion; the hover the bar keeps is dropped on the way out, or a
- * button stays lit over a window the pointer has left. */
+ * no position to leave or arrive at, and a calibration holds an arrival back
+ * as it does motion, but not a leave, as it lets a release go; the hover the
+ * bar keeps is dropped on the way out, or a button stays lit over a window
+ * the pointer has left. */
 void app_pointer_presence(App *a, bool entered, double x_pt, double y_pt)
 {
-	if (a->pointer_captured || app_rank_holds_input(a))
+	if (a->pointer_captured || (entered && app_rank_holds_input(a)))
 		return;
 	FnlEvent ev   = { .type = entered ? FNL_EVENT_ENTER : FNL_EVENT_LEAVE };
 	ev.presence.x = x_pt;
@@ -3739,6 +3767,7 @@ static void window_defaults(App *a, const FnlBinding *bindings, size_t count,
 	a->pp_cpu_s    = -1.0;
 	a->wall_mark   = -1.0;
 	a->focus_claim = -1;
+	a->gpu_driver_next = -1; /* no move owed; 0 is an index */
 	a->want_scale120 = a->draw_scale120 = a->applied_scale120 = 120;
 	a->pub_color.sdr_scale = 1.0f;
 	a->pub_color.peak      = 1.0f;

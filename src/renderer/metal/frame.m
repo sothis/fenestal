@@ -276,13 +276,14 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 			return false;
 		const bool prev = app_taau_follows(a, g->taau_present,
 									   g->taau_hist_ok[a->frame ^ 1u]);
+		float mx, my;
+		app_scene_motion(a, ds, &mx, &my);
 		const TaauPush pc = {
 			.jitter = { ds->jitter_x, ds->jitter_y,
 						prev ? TAAU_HISTORY : 0.0f,
 						g->scene.depth ? TAAU_DEPTH_REJECT : 0.0f },
 			.texel  = { 1.0f / (float)a->scene_base.w,
-						1.0f / (float)a->scene_base.h, ds->motion_x,
-							ds->motion_y },
+						1.0f / (float)a->scene_base.h, mx, my },
 		};
 		/* Under supersampling the base image has no depth of its own; the
 		 * colour stands in at the depth's unit and the comparison is off. */

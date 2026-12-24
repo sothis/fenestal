@@ -119,7 +119,9 @@ typedef struct FnlRendererVtbl {
 	 * (equal to the base otherwise), both zero for no target. App::
 	 * scene_extent is the render grid, App::scene_base the base, and both
 	 * zero when nothing was built. Returns nothing: a device that will not
-	 * allocate the target leaves the scene at the window's own resolution. */
+	 * allocate the target leaves the scene at the window's own resolution,
+	 * and the loop asks again for the base alone where the grid was what
+	 * did not fit. */
 	void (*set_scene_size)(App *a, int base_w, int base_h, int render_w,
 						   int render_h);
 

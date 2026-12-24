@@ -905,8 +905,13 @@ static bool cursor_image_show(App *a)
 	}
 	if (hs->cursor_image_of != a ||
 		hs->cursor_image_gen != a->cursor_image_gen || !hs->cursor_buffer) {
+		/* The answer is that image's: asked again at every motion it
+		 * would be a line at every motion. */
+		if (a->backend_state->image_failed_gen == a->cursor_image_gen)
+			return false;
 		struct wl_buffer *b = cursor_image_buffer(hs, img);
 		if (!b) {
+			a->backend_state->image_failed_gen = a->cursor_image_gen;
 			fnl_log(FNL_LOG_WARN, "cursor image: no buffer for it; the "
 								  "shape instead");
 			return false;
@@ -946,9 +951,19 @@ static bool cursor_image_show(App *a)
 	return true;
 }
 
+/* deco_cursor(), but for a capture the compositor has suspended: the pointer
+ * over the window is the desktop's then, and is seen. */
+static DecoCursor wl_deco_cursor(const App *a, Zone z, Edge edge)
+{
+	if (a->pointer_captured && a->backend_state->lock_suspended)
+		return (DecoCursor){ .kind  = DECO_CURSOR_SHAPE,
+							 .shape = FNL_CURSOR_DEFAULT };
+	return deco_cursor(a, z, edge);
+}
+
 static void cursor_update(App *a, Zone z, Edge edge)
 {
-	const DecoCursor c = deco_cursor(a, z, edge);
+	const DecoCursor c = wl_deco_cursor(a, z, edge);
 	if (c.kind == DECO_CURSOR_SHAPE && c.image && cursor_image_show(a))
 		return;
 	set_cursor_shape(a, c.kind == DECO_CURSOR_HIDDEN ? WL_CURSOR_HIDDEN
@@ -966,7 +981,7 @@ static void tool_cursor(WlTool *t, Zone z, Edge edge)
 {
 	if (!t->shape_device || !t->win)
 		return;
-	const DecoCursor c   = deco_cursor(t->win, z, edge);
+	const DecoCursor c   = wl_deco_cursor(t->win, z, edge);
 	const uint32_t shape = c.kind == DECO_CURSOR_HIDDEN ? WL_CURSOR_HIDDEN
 						   : c.kind == DECO_CURSOR_EDGE
 							   ? EDGE_SHAPES[c.edge]
@@ -981,18 +996,26 @@ static void tool_cursor(WlTool *t, Zone z, Edge edge)
 											shape);
 }
 
-/* No-ops, deliberately. The lock is PERSISTENT, so `unlocked` is a suspension
- * the compositor ends by itself; ending the capture there would make
- * alt-tabbing away release it. */
+/* The lock is PERSISTENT, so `unlocked` is a suspension the compositor ends
+ * by itself; ending the capture there would make alt-tabbing away release
+ * it. Until `locked` the pointer is the desktop's: seen over the window, and
+ * its movement no turn of the caller's view (relative_motion()). */
+static void lock_suspend(App *a, bool on)
+{
+	struct BackendHostState *hs = a->backend_state->host;
+	a->backend_state->lock_suspended = on;
+	if (hs->pointer_inside && hs->ptr_window == a)
+		pointer_update(a);
+}
 static void locked_locked(void *d, struct zwp_locked_pointer_v1 *l)
 {
-	(void)d;
 	(void)l;
+	lock_suspend(d, false);
 }
 static void locked_unlocked(void *d, struct zwp_locked_pointer_v1 *l)
 {
-	(void)d;
 	(void)l;
+	lock_suspend(d, true);
 }
 static const struct zwp_locked_pointer_v1_listener locked_listener = {
 	.locked   = locked_locked,
@@ -1005,7 +1028,9 @@ static void relative_motion(void *data, struct zwp_relative_pointer_v1 *rp,
 {
 	(void)rp;
 	App *a = data;
-	if (!a->pointer_captured)
+	/* The relative pointer follows the pointer's focus and not the lock, so
+	 * it goes on while the lock is suspended. */
+	if (!a->pointer_captured || a->backend_state->lock_suspended)
 		return;
 	/* Microseconds, where wl_pointer's are milliseconds. */
 	loop_input_us(a, (uint64_t)hi << 32 | lo);
@@ -1119,6 +1144,7 @@ static void capture_pointer(App *a)
 	}
 
 	app_reticle_start(a);
+	p->lock_suspended = false;
 	zwp_locked_pointer_v1_add_listener(p->locked, &locked_listener, a);
 
 	a->pointer_captured = true;
@@ -1428,7 +1454,9 @@ static void ptr_axis_discrete(void *d, struct wl_pointer *p, uint32_t ax,
 	hs->axis_notch[i]   = 0.0; /* suppressed below, and its axis skipped */
 	/* Only travel the same way as the count was that notch's: a smooth part
 	 * the other way was not, and taking it off would reverse or inflate the
-	 * step. What is left is at most the count itself. */
+	 * step. What is left is at most the count itself, and never the other
+	 * way: a compositor with more travel to a notch than WL_AXIS_PER_NOTCH
+	 * has given more than the count by the time it says it. */
 	if ((given > 0.0) != (v > 0))
 		given = 0.0;
 	/* In double first: -INT32_MIN overflows an int. */
@@ -1436,6 +1464,8 @@ static void ptr_axis_discrete(void *d, struct wl_pointer *p, uint32_t ax,
 	const double most = vv > 0.0 ? vv : -vv;
 	if (given > most)
 		given = most;
+	else if (given < -most)
+		given = -most;
 	const double notches = (double)v - given;
 	if (notches > -1e-6 && notches < 1e-6)
 		return; /* the parts made the notch, to rounding */
@@ -1792,8 +1822,8 @@ static void tool_in(struct BackendHostState *hs, WlTool *t, App *a)
 		return;
 	hs->pen  = t;
 	t->moved = true;
-	a->ptr_x = t->sx;
-	a->ptr_y = t->sy;
+	a->ptr_x = t->told_x = t->sx;
+	a->ptr_y = t->told_y = t->sy;
 	if (!touch_mouse_inside(hs, a))
 		app_pointer_presence(a, true, win_pt(a, t->sx), win_pt(a, t->sy));
 }
@@ -1810,8 +1840,10 @@ static void tool_out(struct BackendHostState *hs, WlTool *t)
 	t->shape = 0;
 	if (!a || hs->pen != t)
 		return;
-	hs->pen        = NULL;
-	const double x = win_pt(a, t->sx), y = win_pt(a, t->sy);
+	hs->pen = NULL;
+	/* Where this window last had it: sx and sy may be another's already, in
+	 * a frame that crosses from one to the other. */
+	const double x = win_pt(a, t->told_x), y = win_pt(a, t->told_y);
 	for (size_t i = 0; i < PEN_BUTTON_N; i++) {
 		if (!(t->posted & PEN_BUTTONS[i].flag))
 			continue;
@@ -1838,8 +1870,8 @@ static void tool_post(struct BackendHostState *hs, WlTool *t, uint32_t time)
 	if (t->moved) {
 		/* Where the pointer is, as far as the window knows: the mouse's
 		 * next motion puts its own back. */
-		a->ptr_x = t->sx;
-		a->ptr_y = t->sy;
+		a->ptr_x = t->told_x = t->sx;
+		a->ptr_y = t->told_y = t->sy;
 		post_motion(a);
 		deco_drag(a, x, y);
 		Edge edge;
@@ -4041,6 +4073,7 @@ static void log_unbound_globals(struct BackendHostState *hs)
 		{ hs->shm != NULL, "shm" },
 		{ hs->icon_manager != NULL, "xdg-toplevel-icon" },
 		{ hs->tablet_manager != NULL, "tablet-v2" },
+		{ hs->activation != NULL, "xdg-activation" },
 	};
 	char list[256] = "";
 	size_t used    = 0;

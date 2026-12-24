@@ -101,7 +101,11 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	memset(&st, 0, sizeof st);
 	st.size = sizeof st;
 	if (s->pad >= 0 && fnl_pad_state(app, s->pad, &st)) {
-		const double dt    = s->last > 0.0 ? frame->time - s->last : 0.0;
+		/* No longer than a slow frame's: the window may have rested since the
+		 * last one, and the square is not to jump by that. */
+		double dt = s->last > 0.0 ? frame->time - s->last : 0.0;
+		if (dt > 0.1)
+			dt = 0.1;
 		const double speed = 400.0 * dt;
 		s->x += speed * dead(st.axes[FNL_PAD_LEFT_X]);
 		s->y += speed * dead(st.axes[FNL_PAD_LEFT_Y]);

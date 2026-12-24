@@ -1148,12 +1148,16 @@ static void run_checks(Conn *c, bool gpu, bool fullscreen)
 int main(int argc, char **argv)
 {
 	const char *name = NULL, *sock = NULL, *cmd = NULL;
+	/* The tree the testbed is from, which the ledger's line is about. */
+	const char *variant = "release";
 	bool        gpu = true, fullscreen = true;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--socket") && i + 1 < argc)
 			sock = argv[++i];
 		else if (!strcmp(argv[i], "--command") && i + 1 < argc)
 			cmd = argv[++i];
+		else if (!strcmp(argv[i], "--variant") && i + 1 < argc)
+			variant = argv[++i];
 		else if (!strcmp(argv[i], "--no-gpu"))
 			gpu = false;
 		else if (!strcmp(argv[i], "--no-fullscreen"))
@@ -1162,7 +1166,8 @@ int main(int argc, char **argv)
 			name = argv[i];
 		else {
 			fprintf(stderr, "mcp-check: %s is not an option (--socket, "
-							"--command, --no-gpu, --no-fullscreen)\n",
+							"--command, --variant, --no-gpu, "
+							"--no-fullscreen)\n",
 					argv[i]);
 			return 2;
 		}
@@ -1202,16 +1207,10 @@ int main(int argc, char **argv)
 	for (int i = 0; i < g_nfails; i++) {
 		if (i)
 			str_adds(&extra, ", ");
-		str_adds(&extra, "\"");
-		for (const char *p = g_fails[i]; *p; p++) {
-			if (*p == '"' || *p == '\\')
-				str_addc(&extra, '\\');
-			str_addc(&extra, *p);
-		}
-		str_adds(&extra, "\"");
+		ledger_json(&extra, g_fails[i]);
 	}
 	str_adds(&extra, "]");
-	(void)ledger_append("mcp", name, "release", extra.p);
+	(void)ledger_append("mcp", name, variant, extra.p);
 	str_free(&extra);
 	return g_failed ? 1 : 0;
 }

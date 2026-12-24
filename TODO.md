@@ -78,6 +78,23 @@ Wayland and X11 here, and on KWin); PipeWire's wait growing for a stream
 that fails soon after it stands (a target refused at the link); and
 Win32's wake posted afresh when its window closes.
 
+Fixed by reading on 2026-12-24, parsed and not compiled or run, each owed a
+check beside a round of every environment: Win32's requests to a minimized
+window (`iconic_settle()`: fullscreen, a size and an output asked by the MCP
+port with the window down, then restored), its drag begun with no button
+held, a snapped window left fullscreen, and `WM_ENDSESSION`, which answers
+with a close and does not hold the session's end for the program's teardown;
+Cocoa's size and output asked for during the way out of fullscreen, and a
+zoomed window dragged; X11's keymap by `XkbGetMap` under `us,de` and three
+layouts, and a key pressed as the focus arrives; X11 with no manager, its
+monitor's mode changed under a fullscreen window; KMS's owed frame where a
+flip is refused as the window comes to rest (`scan_owe()`), and an output
+back with other modes; TAAU with the vector set in `on_record`
+(`app_scene_motion()`, on each renderer); supersampling past the device's
+largest image; more than 64 images on Vulkan and Direct3D 12; Core Audio's
+period on a new default device; a capture (`fnl_audio_capture_start()`)
+across a device unplugged; and `uinput-hands`' pad with X and Y by letter.
+
 ## Checks that can be run here and have not been
 
 Each is code built in every tree whose behaviour has not been seen. The
@@ -399,8 +416,9 @@ Tools optional feature), so the checks that name it wait on that.
   menu open.
 - **Wayland's wheel rule** (`ptr_axis_discrete()`: a notch's count less the
   smooth parts already delivered): the testbed's `EV scroll` echo against a
-  hi-res and a notched wheel, on GNOME and weston -- whole notches in, whole
-  notches out.
+  hi-res and a notched wheel, on GNOME, weston and KWin -- whole notches in,
+  whole notches out, and none the other way: KWin's smooth parts may come to
+  more than ten a notch.
 - **A monitor plugged and unplugged on fpbox**: drm-kmod's
   `system=DRM subsystem=CONNECTOR type=HOTPLUG` through devd, read at once
   (`devd_read()`), where only a node's notice has been seen (a uinput

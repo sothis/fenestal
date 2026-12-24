@@ -22,6 +22,7 @@
  */
 #include "fetchlib.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -74,7 +75,7 @@ static void mkdir_parents(const char *path)
 	fetch_mkdir_p(buf);
 }
 
-static bool extract(const char *archive)
+static bool extract(const char *archive, const char *into)
 {
 	Tar *t = fetch_tar_open(archive, TAR_GZ);
 	if (!t)
@@ -94,10 +95,10 @@ static bool extract(const char *archive)
 		if (!fetch_tar_isreg(t) && !fetch_tar_isdir(t))
 			continue;
 		bool  under = false;
-		char *dest  = fetch_dest_raw(unpacked, name, &under);
+		char *dest  = fetch_dest_raw(into, name, &under);
 		if (!under || !dest) {
 			fprintf(stderr, "dxc: %s names a path outside %s\n",
-					name, unpacked);
+					name, into);
 			free(dest);
 			ok = false;
 			break;
@@ -114,7 +115,8 @@ static bool extract(const char *archive)
 				if (!fetch_tar_to_file(t, f))
 					ok = false;
 				fchmod(fileno(f), fetch_tar_mode(t));
-				fclose(f);
+				if (fclose(f) != 0)
+					ok = false;
 			}
 		}
 		free(dest);
@@ -126,9 +128,12 @@ static bool extract(const char *archive)
 	return ok;
 }
 
+/* Unpacked beside its place and moved there whole: ready() and CMake's own
+ * test ask only whether two files of it are there, which an unpack cut short
+ * can have left truncated. */
 static void fetch(void)
 {
-	fetch_mkdir_p(unpacked);
+	fetch_mkdir_p(home);
 	char archive[4096];
 	snprintf(archive, sizeof archive, "%s/%s", home, ARCHIVE);
 	char got[65] = "";
@@ -152,8 +157,19 @@ static void fetch(void)
 				ARCHIVE, got, SHA256);
 		exit(1);
 	}
-	if (!extract(archive)) {
+	char part[4096 + 8];
+	snprintf(part, sizeof part, "%s.part", unpacked);
+	fetch_rm_rf(part);
+	fetch_mkdir_p(part);
+	if (!extract(archive, part)) {
 		fprintf(stderr, "dxc: %s: cannot unpack it\n", archive);
+		fetch_rm_rf(part);
+		exit(1);
+	}
+	fetch_rm_rf(unpacked);
+	if (rename(part, unpacked) != 0) {
+		fprintf(stderr, "dxc: cannot move %s to %s: %s\n", part, unpacked,
+				strerror(errno));
 		exit(1);
 	}
 }

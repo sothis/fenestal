@@ -927,70 +927,69 @@ static bool calls(const char *code, const char *name)
 	return false;
 }
 
-static bool called_somewhere(const char *name)
+/* Every caller file's code, read once: each public function is looked for in
+ * all of them. */
+static char  **caller_code;
+static size_t  caller_n;
+
+static void caller_add(const char *path)
 {
-	char path[ROOT_MAX + 600];
+	char **grown = realloc(caller_code, (caller_n + 1) * sizeof *grown);
+	if (!grown) {
+		fprintf(stderr, "mkapidoc: out of memory\n");
+		exit(1);
+	}
+	caller_code             = grown;
+	caller_code[caller_n++] = code_of(path);
+}
+
+static void caller_walk(const char *dir)
+{
+	DIR *dp = opendir(dir);
+	if (!dp)
+		return;
+	struct dirent *de;
+	while ((de = readdir(dp)) != NULL) {
+		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+			continue;
+		char child[ROOT_MAX + 900];
+		snprintf(child, sizeof child, "%s/%s", dir, de->d_name);
+		struct stat st;
+		if (stat(child, &st) != 0)
+			continue;
+		const size_t l = strlen(de->d_name);
+		if (S_ISDIR(st.st_mode))
+			caller_walk(child);
+		else if (S_ISREG(st.st_mode) && l > 2 &&
+				 (!strcmp(de->d_name + l - 2, ".c") ||
+				  !strcmp(de->d_name + l - 2, ".m")))
+			caller_add(child);
+	}
+	closedir(dp);
+}
+
+static void callers_read(void)
+{
 	for (size_t c = 0; c < sizeof CALLERS / sizeof CALLERS[0]; c++) {
+		char path[ROOT_MAX + 600];
 		snprintf(path, sizeof path, "%s/%s", root, CALLERS[c]);
 		struct stat st;
 		if (stat(path, &st) != 0)
 			continue;
-		if (S_ISREG(st.st_mode)) {
-			char      *code = code_of(path);
-			const bool hit  = calls(code, name);
-			free(code);
-			if (hit)
-				return true;
-			continue;
-		}
-		static char *stack[256];
-		int          sp = 0;
-		stack[sp++] = strdup(path);
-		while (sp) {
-			char *dd = stack[--sp];
-			DIR  *dp = opendir(dd);
-			if (dp) {
-				struct dirent *de;
-				while ((de = readdir(dp)) != NULL) {
-					if (!strcmp(de->d_name, ".") ||
-						!strcmp(de->d_name, ".."))
-						continue;
-					char child[ROOT_MAX + 900];
-					snprintf(child, sizeof child, "%s/%s", dd,
-							 de->d_name);
-					struct stat cs;
-					if (stat(child, &cs) != 0)
-						continue;
-					if (S_ISDIR(cs.st_mode)) {
-						if (sp < 256)
-							stack[sp++] = strdup(child);
-					} else if (S_ISREG(cs.st_mode)) {
-						const size_t l =
-							strlen(de->d_name);
-						if (l > 2 &&
-							(!strcmp(de->d_name + l - 2,
-									 ".c") ||
-							 !strcmp(de->d_name + l - 2,
-									 ".m"))) {
-							char *code = code_of(child);
-							const bool hit =
-								calls(code, name);
-							free(code);
-							if (hit) {
-								closedir(dp);
-								while (sp)
-									free(stack[--sp]);
-								free(dd);
-								return true;
-							}
-						}
-					}
-				}
-				closedir(dp);
-			}
-			free(dd);
-		}
+		if (S_ISREG(st.st_mode))
+			caller_add(path);
+		else
+			caller_walk(path);
 	}
+}
+
+static bool called_somewhere(const char *name)
+{
+	if (!caller_code)
+		callers_read();
+	for (size_t i = 0; i < caller_n; i++)
+		if (calls(caller_code[i], name))
+			return true;
 	return false;
 }
 

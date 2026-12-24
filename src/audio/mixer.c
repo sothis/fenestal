@@ -2188,7 +2188,9 @@ static void buses_fold(AudioMixer *m, float *out, uint32_t n)
 	}
 }
 
-/* Which of voices `a` and `b` ranks first: the higher priority, then the
+/* Which of voices `a` and `b` ranks first: one loud enough to be mixed at
+ * all, or voices of a high priority out of earshot would hold the places of
+ * those that can be heard; then the higher priority, then the
  * louder -- a voice heard last period HEARD_FAVOUR louder than it is --
  * then the one heard last period, then the lower number: an order with no
  * ties, so which voices are mixed does not hang on the order they were
@@ -2197,6 +2199,9 @@ static void buses_fold(AudioMixer *m, float *out, uint32_t n)
 static bool ranks_before(const AudioMixer *m, uint32_t a, uint32_t b)
 {
 	const Voice *va = &m->voice[a], *vb = &m->voice[b];
+	const bool ha = va->level >= HEARD_LEAST, hb = vb->level >= HEARD_LEAST;
+	if (ha != hb)
+		return ha;
 	if (va->p.priority != vb->p.priority)
 		return va->p.priority > vb->p.priority;
 	const float la = va->heard ? va->level * HEARD_FAVOUR : va->level;
@@ -2456,6 +2461,11 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 		v->mix = false;
 		if (!v->sound)
 			continue;
+		/* A stop with a fade, asked of a voice paused or not begun, ends it
+		 * here: the fade would hold the voice, or begin it to fade it. */
+		if (v->env_stop && !v->heard &&
+			(v->p.paused || (v->waiting && v->start >= first + frames)))
+			v->stopping = true;
 		/* A fade nobody hears is no fade. */
 		if (v->stopping && (v->p.paused || !v->heard || !out)) {
 			voice_end(m, i);
@@ -2482,7 +2492,10 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 			fnl_atomic_store_u32_relaxed(&m->level[i], float_bits(FLT_MAX));
 			continue;
 		}
-		voice_measure(m, s, v, frames + skipped);
+		/* What was skipped before a play was taken is not the play's: one
+		 * at once begins on this period's first frame. */
+		const uint32_t missed = v->begun_known ? skipped : 0;
+		voice_measure(m, s, v, frames + missed);
 		/* Its fade out done unheard: nothing left to fade. */
 		if (v->stopping && !(v->heard && out)) {
 			voice_end(m, i);
@@ -2493,7 +2506,7 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 		 * has gone -- the program named a frame already past, or frames
 		 * were skipped over it -- joins its sound where it would be had it
 		 * begun on time, so voices given one frame stay together. */
-		uint64_t pass = skipped;
+		uint64_t pass = missed;
 		if (v->waiting) {
 			v->waiting = false;
 			if (v->start >= first) {
@@ -2503,7 +2516,6 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 				pass = first - v->start - paused_since(m, v->start, first);
 			}
 		}
-		/* A play at once begins on this period's first frame. */
 		if (!v->begun_known) {
 			v->begun       = first;
 			v->begun_known = true;

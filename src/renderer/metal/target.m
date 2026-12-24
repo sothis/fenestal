@@ -22,6 +22,10 @@
 static id<MTLTexture> make_image(App *a, MTLPixelFormat fmt, int w, int h,
 								 int samples, bool sampled)
 {
+	/* Past the limit Metal asserts rather than returning nil, and a
+	 * supersampled scene can be. */
+	if (w > MT_MAX_EXTENT || h > MT_MAX_EXTENT)
+		return nil;
 	MTLTextureDescriptor *d = [MTLTextureDescriptor
 		texture2DDescriptorWithPixelFormat:fmt
 									 width:(NSUInteger)w
@@ -241,8 +245,10 @@ void mt_scene_set_size(App *a, int base_w, int base_h, int render_w,
 		(ss && (!g->ss.color || !g->ss.depth))) {
 		destroy_scene_target(a);
 		fnl_log(FNL_LOG_WARN,
-				"no room for a %dx%d scene target; drawing the scene at the "
-				"window's own resolution", render_w, render_h);
+				ss ? "no room for a %dx%d supersampled scene target; "
+					 "supersampling is off at this size"
+				   : "no room for a %dx%d scene target; drawing the scene at "
+					 "the window's own resolution", render_w, render_h);
 		return;
 	}
 	a->scene_base = (Extent){ base_w, base_h };

@@ -271,12 +271,17 @@ static void look(const char *host, const char *image, const char *root,
 		snprintf(cmd, sizeof cmd, "type \"%s\"", tb_log);
 		Str out = { 0 };
 		if (ssh_text(host, cmd, &out)) {
-			char  *lines[1024];
-			char   empty[1] = "";
-			const int n =
-				lines_of(out.p ? out.p : empty, lines, 1024);
-			if (n > 0)
-				say("  and its log ends: %s", lines[n - 1]);
+			/* The last line with anything in it, from the end back: a night's
+			 * log is longer than any count of lines kept from its start. */
+			char  empty[1] = "";
+			char *text     = out.p ? out.p : empty;
+			char *end      = text + strlen(text);
+			while (end > text && strchr(" \t\r\n", end[-1]))
+				*--end = '\0';
+			char *last = strrchr(text, '\n');
+			last       = last ? last + 1 : text;
+			if (*last)
+				say("  and its log ends: %s", last);
 		}
 		str_free(&out);
 	}

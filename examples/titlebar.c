@@ -24,6 +24,8 @@
  * wins over a claim at the border (fnl_titlebar_claim()), so a button flush
  * with the edge would start a resize where its outer points are. */
 #define BTN_MARGIN 8
+/* A handle of our own at the bar's left, drawn as dots. */
+#define GRIP_W 24
 
 typedef struct {
 	int buttons_x;      /* where this frame drew the three buttons */
@@ -47,7 +49,8 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	const int bar_h = fnl_titlebar_owned(app) ? fnl_titlebar_height(app) : 0;
 	fnl_overlay_rect(app, 0, 0, w, bar_h, bar);
 	if (bar_h > 0) {
-		fnl_overlay_text(app, 12, 8, FNL_TEXT_UI, ink, TITLE);
+		fnl_overlay_text(app, 10, 8, FNL_TEXT_UI, ink, ":");
+		fnl_overlay_text(app, GRIP_W + 8, 8, FNL_TEXT_UI, ink, TITLE);
 		fnl_overlay_text(app, b->buttons_x + 14, 8, FNL_TEXT_UI, ink, "_");
 		fnl_overlay_text(app, b->buttons_x + BTN_W + 14, 8, FNL_TEXT_UI, ink,
 						 fnl_is_maximized(app) ? "o" : "O");
@@ -57,24 +60,27 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 		 * rest of the bar stays the drag strip. */
 		fnl_titlebar_claim(app, b->buttons_x, BTN_MARGIN, 3 * BTN_W,
 						   bar_h - BTN_MARGIN);
+		fnl_titlebar_claim(app, 0, BTN_MARGIN, GRIP_W, bar_h - BTN_MARGIN);
 	}
 
 	FnlEvent ev;
 	while (fnl_poll_event(app, &ev)) {
 		/* The strip's top is an inset too: above it is the resize edge. */
 		if (ev.type != FNL_EVENT_BUTTON || !ev.button.pressed ||
+			ev.button.button != FNL_BUTTON_LEFT ||
 			ev.button.y < BTN_MARGIN || ev.button.y >= bar_h)
 			continue;
 		/* Division truncates toward zero, so a press just left of the
 		 * buttons would otherwise read as the first. */
 		const int i = ev.button.x < b->buttons_x
 					? -1 : ((int)ev.button.x - b->buttons_x) / BTN_W;
-		if (ev.button.button == FNL_BUTTON_RIGHT) {
-			/* A drag of our own choosing, from the press still held. */
-			if (ev.button.x < b->buttons_x)
-				fnl_begin_move(app);
+		if (ev.button.x < GRIP_W) {
+			/* A drag of our own choosing, from the press still held: the
+			 * window by the grip, or its corner with Shift down. */
+			if (fnl_key_down(app, FNL_KEY_LSHIFT))
+				fnl_begin_resize(app, FNL_EDGE_TOP_LEFT);
 			else
-				fnl_begin_resize(app, FNL_EDGE_TOP_RIGHT);
+				fnl_begin_move(app);
 		} else if (i == 0) {
 			fnl_minimize(app);
 		} else if (i == 1) {
@@ -103,7 +109,7 @@ int main(void)
 	 * The floor is measured for the title and the strip together, so the
 	 * one is never drawn over the other; the glyph table fnl_text_width()
 	 * reads is loaded by fnl_init(). */
-	const int floor_w = 12 + fnl_text_width(TITLE, FNL_TEXT_UI) + 8 +
+	const int floor_w = GRIP_W + 8 + fnl_text_width(TITLE, FNL_TEXT_UI) + 8 +
 						3 * BTN_W + BTN_MARGIN;
 	if (!fnl_titlebar_custom(app, BAR_H, floor_w)) {
 		int x, y, w, h;

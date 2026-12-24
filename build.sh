@@ -914,9 +914,11 @@ can_build() {
             printf ' (tools/macos_sdk.c --fetch)\n'
             return 1; }
         # The tree takes a bake rather than making one (tools/mkfont
-        # runs during the build); a Mac with none is handed one first,
-        # so a sweep there skips it with the reason.
-        { font_ready "$PWD/build/bake/generated" ||
+        # runs during the build): a cross build makes the shared one, and
+        # a Mac, which has no tree to make it with, is handed one first, so
+        # a sweep there skips it with the reason.
+        { [ "$(uname -s)" != Darwin ] ||
+          font_ready "$PWD/build/bake/generated" ||
           font_ready "$PWD/build/linux/linux-x86_64-v2/release/generated"
         } || {
             printf '\n==> %s skipped: no bake to lend' "$1"
@@ -1431,6 +1433,13 @@ win64-msvc)
             DXC=$(dxc_path) || exit 1
             set -- "-DFNL_DXC=$DXC" "$@"
         fi
+        # And in the environment: a test project try_compile makes as a
+        # whole -- the LTO check's -- re-runs the toolchain file without
+        # the caller's -D or CMAKE_TRY_COMPILE_PLATFORM_VARIABLES, and the
+        # file's own search finds a tool only in a release tree or
+        # build/host, where the checkers job has neither.
+        FNL_MSVC_ROOT=$MSVC_SDK
+        export FNL_MSVC_ROOT
         set -- -DCMAKE_TOOLCHAIN_FILE=cmake/windows-msvc-x86_64.cmake \
                "-DFNL_MSVC_ROOT=$MSVC_SDK" -DFNL_RENDERER=all \
                "-DFNL_GENERATED_DIR=$HOST_GEN" "$@"
@@ -1607,6 +1616,28 @@ linux_packages() {
     fi
     lp_pack
 }
+# Whether every package wanted of program $1 is there and newer than all it
+# is made from: the packing takes some 18 s a tree, which a sweep that
+# relinked nothing would pay for each.
+lp_fresh() {
+    for lp_f in $(printf '%s' "$lp_formats" | tr , ' '); do
+        case $lp_f in
+        appimage) lp_e=AppImage ;;
+        appbundle) lp_e=sqfs.AppBundle ;;
+        *) lp_e=$lp_f ;;
+        esac
+        lp_any=
+        for lp_o in "$DIR/$1"-*".$lp_e"; do
+            [ -f "$lp_o" ] || return 1
+            lp_any=y
+            [ -z "$(find "$DIR/$1" docs/brand/icon/linux/hicolor LICENSE \
+                        THIRD_PARTY_NOTICES.md CMakeLists.txt build.sh \
+                        tools/linuxpack.c tools/fetchlib.c \
+                        -newer "$lp_o")" ] || return 1
+        done
+        [ -n "$lp_any" ] || return 1
+    done
+}
 # The testbed and each demo the tree built, packed in $lp_formats.
 lp_pack() {
     [ -n "$lp_formats" ] || return 0
@@ -1614,7 +1645,7 @@ lp_pack() {
     for lp_p in fenestal-testbed demos/*/; do
         lp_p=${lp_p%/}
         lp_p=${lp_p##*/}
-        if [ -f "$DIR/$lp_p" ]; then
+        if [ -f "$DIR/$lp_p" ] && ! lp_fresh "$lp_p"; then
             set -- "$@" "$lp_p"
         fi
     done

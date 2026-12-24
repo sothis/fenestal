@@ -618,8 +618,10 @@ void d3d_scene_set_size(App *a, int base_w, int base_h, int render_w,
 							DSV_SS, SRV_SS))) {
 		destroy_scene_target(a);
 		fnl_log(FNL_LOG_WARN,
-				"no room for a %dx%d scene target; drawing the scene at the "
-				"window's own resolution",
+				ss ? "no room for a %dx%d supersampled scene target; "
+					 "supersampling is off at this size"
+				   : "no room for a %dx%d scene target; drawing the scene at "
+					 "the window's own resolution",
 				render_w, render_h);
 		return;
 	}

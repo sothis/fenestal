@@ -2095,13 +2095,22 @@ static FnlResult create_device_objects(App *a)
 		h->live++;
 	fnl_mutex_unlock(&h->lock);
 	FNL_TRY(rc);
+	/* Here and not at the pick, which a window on the host's device makes
+	 * none of. */
+	VkPhysicalDeviceProperties props;
+	vkGetPhysicalDeviceProperties(VK(a)->phys, &props);
+	const VkPhysicalDeviceLimits *lim = &props.limits;
+	uint32_t side = lim->maxImageDimension2D;
+	VK(a)->max_image_side = side;
+	if (side > lim->maxFramebufferWidth)
+		side = lim->maxFramebufferWidth;
+	if (side > lim->maxFramebufferHeight)
+		side = lim->maxFramebufferHeight;
+	VK(a)->max_target_side = side;
 	/* Said only where there was a choice -- the inventory is one line on
 	 * most machines, and that line is the answer. */
-	if (VK(a)->pick_n > 1) {
-		VkPhysicalDeviceProperties props;
-		vkGetPhysicalDeviceProperties(VK(a)->phys, &props);
+	if (VK(a)->pick_n > 1)
 		fnl_log(FNL_LOG_INFO, "GPU in use: %s", props.deviceName);
-	}
 	/* The first window published at its pick; a later one, whose device is
 	 * the host's, publishes the list it was handed here. */
 	if (VK(a)->pick_publish)
@@ -2605,10 +2614,18 @@ static bool vk_is_lost(const App *a)
  * render pass and pipelines are built on is the surface's, which is why a
  * lost surface takes the device with it. A headless surface -- the copy
  * path -- takes any extent, and the swapchain follows the size published
- * with the mode as it follows any other. */
+ * with the mode as it follows any other. But for an output that answers the
+ * HDR ask otherwise than the one before it: the images are of the colour
+ * the last could show, and PQ on an output that takes none is a wrong
+ * picture. Not for a colour space the program named, which is refused where
+ * the output lacks it and would be again. */
 static void vk_remake_surface(App *a)
 {
-	if (VK(a)->present_copy || a->surface_lost)
+	const VkBridge *b    = VK(a)->bridge;
+	const bool hdr_moved = b->display_hdr && !a->color_named &&
+						   app_color_is_hdr(a->want_color) &&
+						   b->display_hdr(a, NULL) != VK(a)->hdr;
+	if ((VK(a)->present_copy && !hdr_moved) || a->surface_lost)
 		return;
 	a->surface_lost = true;
 	a->surface_remake = true;

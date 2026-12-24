@@ -32,7 +32,7 @@
  *
  * ---- stability ------------------------------------------------------------
  *
- * This is the 1.2 header. Before 1.0 a minor release (0.9 to 0.10) could
+ * This is the 1.3 header. Before 1.0 a minor release (0.9 to 0.10) could
  * rename, change or remove anything, and CHANGELOG.md says what moved then.
  * From 1.0 the promise is this, at the source and at the binary, for the
  * 64-bit systems the library is built for:
@@ -40,7 +40,7 @@
  *   - a program built against 1.x builds and runs against every later 1.y.
  *     fnl_init() accepts a header whose minor is not above the library's, and
  *     the shared object's symbols are versioned by the release that added
- *     them, so a program built against 1.3 is refused by a 1.1 loader and not
+ *     them, so a program built against 1.3 is refused by a 1.2 loader and not
  *     at its first call. The patch is never compared.
  *   - nothing declared here is removed or changed in meaning within a major.
  *     A function that is replaced is marked FNL_DEPRECATED, which warns, in a
@@ -163,7 +163,7 @@ extern "C" {
 #endif
 
 #define FNL_VERSION_MAJOR 1
-#define FNL_VERSION_MINOR 2
+#define FNL_VERSION_MINOR 3
 #define FNL_VERSION_PATCH 0
 #define FNL_VERSION                                                            \
 	((FNL_VERSION_MAJOR << 16) | (FNL_VERSION_MINOR << 8) | FNL_VERSION_PATCH)
@@ -733,9 +733,10 @@ typedef enum {
  * follows. Anything that moves goes by scene_time, or by fnl_invalidate().
  *
  * `target` names the pass the callback records into. It is
- * FNL_TARGET_OFFSCREEN under FNL_AA_MLAA and FNL_AA_TAAU at the window's own
- * size as well: the scene is drawn into an image, and the filter or the fetch
- * after it is what writes the window. */
+ * FNL_TARGET_OFFSCREEN under FNL_AA_MLAA, FNL_AA_TAAU and
+ * fnl_set_supersample() at the window's own size as well: the scene is drawn
+ * into an image, and the filter or the fetch after it is what writes the
+ * window. */
 typedef struct {
 	uint64_t index; /* presents, all time */
 	double time;    /* seconds since the window opened */
@@ -809,7 +810,7 @@ typedef enum {
 	 * (FnlFrame::jitter_x) and resolved into the window's image with the
 	 * frames before it, which is what recovers detail a bilinear stretch of a
 	 * small scene throws away. Needs the scene to move to gather samples; a
-	 * a still scene keeps the image it converged on. Every renderer a build
+	 * still scene keeps the image it converged on. Every renderer a build
 	 * has draws it, and one that has not leaves fnl_antialias() at
 	 * FNL_AA_NONE. */
 	FNL_AA_TAAU = 3,
@@ -990,7 +991,7 @@ typedef enum {
 	FNL_EVENT_RESIZE     = 7,  /* ev.resize    -- the presentable area */
 	FNL_EVENT_SCALE      = 8,  /* ev.scale     -- surface scale */
 	FNL_EVENT_WINDOW     = 9,  /* ev.window    -- fullscreen/maximized */
-	FNL_EVENT_ANTIALIAS  = 10, /* ev.antialias -- FSAA/MLAA/off */
+	FNL_EVENT_ANTIALIAS  = 10, /* ev.antialias -- the mode, or off */
 	FNL_EVENT_SCENE_SIZE = 11, /* ev.scene     -- the scene target's size */
 	FNL_EVENT_CAPTURE    = 12, /* ev.capture   -- taken, or let go */
 
@@ -1207,8 +1208,9 @@ typedef struct {
 
 /* The scene target's size in pixels: the render-scale pin where one is set,
  * and otherwise the size the target is built at -- the presentable area's,
- * with an offscreen mode on -- and 0 by 0 where the scene is drawn straight
- * into the window. */
+ * with an offscreen mode on -- times the supersampling percent where that is
+ * on (fnl_set_supersample()), which is what the scene is drawn at; and 0 by 0
+ * where it is drawn straight into the window. */
 typedef struct {
 	int w_px, h_px;
 } FnlSceneEvent;
@@ -2193,6 +2195,10 @@ FNL_API void fnl_overlay_gradient(FnlApp *app, int x, int y, int w, int h,
  * A worker that loaded the pixels posts them (fnl_post()) and creates the
  * image there.
  *
+ * A picture larger than the device's textures go -- 16384 pixels a side on
+ * most -- is not drawn, and says so in the log once. Nor is one past the
+ * 1024 a window may have drawn and not destroyed, until one of those is.
+ *
  * fnl_image_destroy() frees the copy and the GPU object; an image not
  * destroyed is freed at fnl_shutdown(). fnl_image_supported() is whether the
  * renderer drawing now can: a renderer that cannot refuses, rather than
@@ -2489,9 +2495,10 @@ typedef enum {
  * wants to decide for itself; fnl_titlebar_claim() is the easier path and
  * gets the drag slop and the double-click for nothing.
  *
- * Call them from a press, while the button is still down: the request is
- * spent on the pump's next turn and the grab starts from the press the window
- * server last saw, so it does nothing once the button is up. Both return
+ * Call them from the left button's press, or a finger's, while it is still
+ * down: the request is spent on the pump's next turn and the grab starts from
+ * the press the window server last saw, so it does nothing once the button is
+ * up, and another button's press starts none on Windows and macOS. Both return
  * false with no window, in fullscreen, and while the pointer is captured;
  * fnl_begin_resize() also returns false while maximized. */
 FNL_API bool fnl_begin_move(FnlApp *app);                 /* [any] */
@@ -2616,9 +2623,11 @@ FNL_API bool fnl_scene_motion(const FnlApp *app);        /* [any] */
  * motion is on, every frame, so a capture or a check sees one picture
  * every run however late it lands. A negative or a NaN lets the clock run
  * again from where it would have been. FnlFrame::time and fnl_time() are
- * not held: they are the clock events are stamped on. The motion switch
- * still decides whether the scene moves at all, and under FNL_AA_TAAU the
- * jitter still steps, so a held frame gathers to its settled picture.
+ * not held: they are the clock events are stamped on (FNL_FRAME_TIME in the
+ * environment holds the first as well, for a render off the wall's clock).
+ * The motion switch still decides whether the scene moves at all, and under
+ * FNL_AA_TAAU the jitter still steps, so a held frame gathers to its settled
+ * picture.
  * FNL_FREEZE_TIME=<seconds> in the environment holds it from the window's
  * start. Since 1.2. */
 FNL_API void fnl_set_scene_time_frozen(FnlApp *app,
@@ -2631,11 +2640,12 @@ FNL_API void fnl_set_scene_time_frozen(FnlApp *app,
  * Under FNL_AA_TAAU the resolve reads the frame before it where the picture
  * was rather than at the same pixel, so moving content is gathered instead
  * of dropped by the neighbourhood clip (FnlFrame::jitter_x is the other
- * half of this). Set
- * it every frame the scene moves and back to (0, 0) when it stops: a stale
- * vector reprojects a picture that has already settled. A component that is
- * not finite -- a NaN from the caller's own arithmetic, say -- is taken as
- * zero. Under any other mode the pair is ignored. Since 0.9. */
+ * half of this). Set it every frame the scene moves -- from on_record it is
+ * that frame's own, from anywhere else the next one's -- and back to (0, 0)
+ * when it stops: a stale vector reprojects a picture that has already
+ * settled. A component that is not finite -- a NaN from the caller's own
+ * arithmetic, say -- is taken as zero. Under any other mode the pair is
+ * ignored. Since 0.9. */
 FNL_API void fnl_set_scene_motion_px(FnlApp *app, float dx_px,
 									 float dy_px); /* [any] */
 /* fnl_set_scene_motion_px() worked out from the camera: the view-projection
@@ -2997,10 +3007,11 @@ FNL_API void fnl_set_antialias(FnlApp *app, FnlAntialias aa); /* [any] */
  * fnl_set_scene_budget_ms() choose. Held to 100..400, where 100 is off; the
  * aspect ratio is kept, the two axes rounded apart by less than a pixel.
  *
- * Needs the offscreen target, as every antialiasing mode does, so where
- * fnl_offscreen_supported() is false asking leaves it at 100; so does a
- * device that cannot allocate the larger target, which draws the scene at
- * its base size instead (fnl_scene_size_px() then reports that size).
+ * Needs the offscreen target, as every antialiasing mode does: where
+ * fnl_offscreen_supported() is false, or the device has no room for the
+ * larger target, the scene is drawn at its base size and
+ * fnl_scene_size_px() reports that size. The request is kept, and tried
+ * again at the next size and on the next device.
  * FnlFrame::scene_w_px is the render grid the scene is drawn at, and
  * FnlFrame::area_w_px the presentable area it is filtered down to.
  *
@@ -3008,11 +3019,11 @@ FNL_API void fnl_set_antialias(FnlApp *app, FnlAntialias aa); /* [any] */
  * at the render grid) and TAAU (whose jitter is in render-grid pixels), over
  * nothing, and in place of MLAA, which is not in force while it is on
  * (DESIGN *Supersampling*). The overlay and the client titlebar are never
- * supersampled: they are drawn at the window's own pixels. Since 1.2. */
+ * supersampled: they are drawn at the window's own pixels. Since 1.3. */
 FNL_API void fnl_set_supersample(FnlApp *app, int percent); /* [any] */
 /* The supersampling percent asked for: 100 when off. What the device built
  * is fnl_scene_size_px()'s answer, which is the base size where the larger
- * target was refused. Since 1.2. */
+ * target was refused. Since 1.3. */
 FNL_API int fnl_supersample(const FnlApp *app); /* [any] */
 
 /* The pointer's shape over what the caller draws. Values are pinned for
@@ -3182,7 +3193,7 @@ FNL_API void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px); /* [any] */
  * TAAU has gathered, so the size moves reluctantly: down at once where a
  * frame is near half again over, else after two readings of the figure
  * over the budget; up after two seconds under it. Read the size chosen in
- * FnlFrame::scene_w_px.
+ * FnlFrame::scene_w_px, which supersampling multiplies.
  *
  * 0, a negative or a NaN turns it off, and the scene is native again.
  * fnl_set_scene_size_px() turns it off too, its size the caller's, as
@@ -3973,7 +3984,10 @@ FNL_API FnlResult fnl_audio_open(const FnlAudioDesc *desc,
  * once that fade has had the device's latency to be heard -- a few tens of
  * milliseconds, a fifth of a second at most past two periods, where the
  * device stops answering -- so the close does not click; a paused one
- * whose own fade is done, or the null backend's, closes at once. */
+ * whose own fade is done, or the null backend's, closes at once. Closed
+ * while it looks for a sound service that went away, it may first wait out
+ * the attempt under way, a few seconds at most. A capture still running is
+ * dropped, no file written: stop it first. */
 FNL_API void fnl_audio_close(FnlAudio *audio); /* [any] */
 /* False, writing nothing, for NULL. */
 FNL_API bool fnl_audio_info(const FnlAudio *audio,
@@ -4007,13 +4021,17 @@ FNL_API float fnl_audio_gain(const FnlAudio *audio); /* [any] */
 FNL_API uint64_t fnl_audio_frames(const FnlAudio *audio); /* [any] */
 /* Keep the stream's mixed output -- everything it plays, after the limiter
  * and its gain -- in memory from now until fnl_audio_capture_stop(), which
- * writes it as a 32-bit float WAV at `wav_path` and returns the frames
- * kept, or -1 where none was running or the file could not be written.
- * The first frame kept is fnl_audio_capture_first_frame() on the stream's
- * clock. A stream already capturing is refused. Since 1.2. */
+ * writes it as a 32-bit float WAV at `wav_path` (UTF-8) and returns the
+ * frames kept, or -1 where none was running or the file could not be
+ * written. Every frame the stream counts is kept, as silence where nothing
+ * was made -- skipped frames, a device gone, the null stream -- up to the
+ * 4 GiB a WAV holds, three hours of stereo; a second of it at a time is
+ * allocated on the stream's thread. The first frame kept is
+ * fnl_audio_capture_first_frame() on the stream's clock. A stream already
+ * capturing is refused. Since 1.3. */
 FNL_API bool fnl_audio_capture_start(FnlAudio *audio, const char *wav_path); /* [any] */
 FNL_API int64_t fnl_audio_capture_stop(FnlAudio *audio); /* [any] */
-/* The stream frame the capture's first sample is, 0 where none. */
+/* The stream frame the capture's first sample is, 0 where none. Since 1.3. */
 FNL_API uint64_t fnl_audio_capture_first_frame(const FnlAudio *audio); /* [any] */
 
 /* The bytes of FnlAudioDevice's text, its terminating 0 included. */
@@ -4103,10 +4121,11 @@ FNL_API uint32_t fnl_audio_device(FnlAudio *audio,
  * generations come round again after about a million plays on it.
  *
  * Virtual voices. A stream may have more voices than it mixes (`mixed`):
- * each period the voices playing are ranked by priority, then by how loud
- * they would be heard -- a voice heard in the period before counted 2 dB
- * louder, so two sources of about the same level do not change places
- * each period, fading in and out -- and the first `mixed` are mixed; the
+ * each period the voices playing that can be heard at all are ranked by
+ * priority, then by how loud they would be heard -- a voice heard in the
+ * period before counted 2 dB louder, so two sources of about the same level
+ * do not change places each period, fading in and out -- and the first
+ * `mixed` are mixed; the
  * rest move on through their sounds unheard, a distance and a counter,
  * and are heard again from where they have got to once they rank high
  * enough. A voice playing nothing costs nothing in a period, so a stream

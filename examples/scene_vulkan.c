@@ -163,9 +163,9 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 			fnl_set_supersample(app, fnl_supersample(app) > 100 ? 100
 															   : 150);
 		if (ev.key.key == FNL_KEY_S)
-			fnl_set_scene_size_px(app, frame->scene_w_px == frame->area_w_px
+			fnl_set_scene_size_px(app, frame->scene_w_px >= frame->area_w_px
 									   ? frame->area_w_px / 2 : 0,
-									   frame->scene_w_px == frame->area_w_px
+									   frame->scene_w_px >= frame->area_w_px
 									   ? frame->area_h_px / 2 : 0);
 		/* Or the library sizes it, to a GPU time a frame: a toggle here,
 		 * which a size of the caller's own (S) turns off. */

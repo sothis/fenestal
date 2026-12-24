@@ -10,11 +10,12 @@
  *   fenestal-dev lifecycle [<cycles>]           (default 20)
  *
  * The misuse half is what fenestal.h and app.c promise a caller who gets it
- * wrong: every public entry point takes a NULL app and does nothing, a
- * descriptor whose size no build ever produced is refused, an overlay call
- * outside on_overlay draws nothing, fnl_run() off the fnl_init() thread
- * fails, and fnl_shutdown() from a callback is refused rather than
- * deadlocking. Each is a line, so a crash names the call that made it.
+ * wrong: a public entry point takes a NULL app and does nothing (most of
+ * them are called here), a descriptor whose size no build ever produced is
+ * refused, an overlay call outside on_overlay draws nothing, fnl_run() off
+ * the fnl_init() thread fails, and fnl_shutdown() from a callback is refused
+ * rather than deadlocking. Each is a line, so a crash names the call that
+ * made it.
  *
  * The lifecycle half runs init, a few frames and shutdown, over and over,
  * with the signal handlers installed, and compares what the process holds
@@ -288,7 +289,7 @@ static void null_app(void)
 	memset(&st, 0, sizeof st);
 	st.size = sizeof st;
 
-	say("every entry point with a NULL app");
+	say("the entry points with a NULL app");
 	fnl_shutdown(NULL);
 	fnl_quit(NULL);
 	(void)fnl_poll_event(NULL, &ev);

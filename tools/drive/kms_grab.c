@@ -150,6 +150,10 @@ _Static_assert(sizeof(struct get_property) == 64, "get_property");
 /* DRM_FORMAT_RGB565, 'RG16': the 16-bit framebuffer a console such as the
  * Pi's vc4 leaves up once the program that set a mode has gone. */
 #define FORMAT_RGB565 0x36314752u
+/* 'XR24', 'AR24' and 'XR30', the last the KMS backend's own for PQ. */
+#define FORMAT_XRGB8888 0x34325258u
+#define FORMAT_ARGB8888 0x34325241u
+#define FORMAT_XRGB2101010 0x30335258u
 /* DRM_CLIENT_CAP_ATOMIC and the plane and CRTC object types. */
 #define CAP_ATOMIC 3
 #define OBJECT_CRTC 0xCCCCCCCCu
@@ -896,6 +900,14 @@ static bool cursor_of(int fd, uint32_t crtc, Cursor *cur)
 	return false;
 }
 
+/* One channel of the cursor over the picture's: premultiplied, which is what
+ * the kernel takes a cursor plane's pixels for. */
+static unsigned char over(unsigned src, unsigned a, unsigned under)
+{
+	const unsigned v = src + under * (255 - a) / 255;
+	return (unsigned char)(v > 255 ? 255 : v);
+}
+
 /* The cursor's ARGB8888 over the picture's RGB rows, by its alpha: the
  * plane's place may be off any edge, as at the hotspot's corner. */
 static void blend(unsigned char *rgb, int w, int h, const Cursor *cur)
@@ -913,9 +925,9 @@ static void blend(unsigned char *rgb, int w, int h, const Cursor *cur)
 			if (!a || x < 0 || x >= w)
 				continue;
 			unsigned char *o = rgb + ((size_t)y * (size_t)w + (size_t)x) * 3;
-			o[0] = (unsigned char)((q[2] * a + o[0] * (255 - a)) / 255);
-			o[1] = (unsigned char)((q[1] * a + o[1] * (255 - a)) / 255);
-			o[2] = (unsigned char)((q[0] * a + o[2] * (255 - a)) / 255);
+			o[0] = over(q[2], a, o[0]);
+			o[1] = over(q[1], a, o[1]);
+			o[2] = over(q[0], a, o[2]);
 		}
 	}
 }
@@ -991,7 +1003,14 @@ static bool grab(int fd, const char *card, const uint32_t *among, int n)
 						 : fb.modifier == MOD_INTEL_Y ? 32
 													   : 1;
 		size_t         len = 0;
-		unsigned char *snap = mapped(fd, c.fb_id, tile, &len);
+		/* Two layouts of four bytes are read here, and any other is the
+		 * GPU's to convert; the old call names none, and is 8-bit. */
+		const bool     ten = fb.has2 && fb.format == FORMAT_XRGB2101010;
+		const bool     known = !fb.has2 || ten || fb.format == FORMAT_RGB565 ||
+							   fb.format == FORMAT_XRGB8888 ||
+							   fb.format == FORMAT_ARGB8888;
+		unsigned char *snap =
+			known ? mapped(fd, c.fb_id, tile, &len) : NULL;
 		unsigned       px   = (unsigned)pixel_bytes(fd, c.fb_id);
 		uint64_t       mod  = fb.modifier;
 		unsigned       pitch = fb.pitch, w = fb.w, h = fb.h;
@@ -1037,6 +1056,17 @@ static bool grab(int fd, const char *card, const uint32_t *among, int n)
 					o[3 * x]     = (unsigned char)(((v >> 11) & 31) * 255 / 31);
 					o[3 * x + 1] = (unsigned char)(((v >> 5) & 63) * 255 / 63);
 					o[3 * x + 2] = (unsigned char)((v & 31) * 255 / 31);
+				}
+			} else if (ten && !gpu) {
+				/* The top eight of each ten bits, red the highest. */
+				for (unsigned x = 0; x < w; x++) {
+					const uint32_t v = (uint32_t)row[4 * x] |
+									   (uint32_t)row[4 * x + 1] << 8 |
+									   (uint32_t)row[4 * x + 2] << 16 |
+									   (uint32_t)row[4 * x + 3] << 24;
+					o[3 * x]     = (unsigned char)(v >> 22);
+					o[3 * x + 1] = (unsigned char)(v >> 12);
+					o[3 * x + 2] = (unsigned char)(v >> 2);
 				}
 			} else {
 				/* XRGB8888 is B, G, R, X in memory; a PPM is R, G, B. */

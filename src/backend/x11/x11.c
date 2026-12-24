@@ -248,10 +248,10 @@ static void x11_publish_size(App *a)
 		p->warp_pending = true;
 		xcb_warp_pointer(p->conn, XCB_NONE, p->window, 0, 0, 0, 0,
 						 (int16_t)p->warp_x, (int16_t)p->warp_y);
-		/* last_* is deliberately left alone. A resize keeps the window's origin
-		 * where it was -- north-west bit gravity, see create_window_x11 -- so
-		 * window-relative pointer coordinates are continuous across it and the
-		 * next delta measured against the old landing is still a real one. */
+		/* last_* is deliberately left alone: it follows the window's origin
+		 * (capture_follow()), so window-relative coordinates are continuous
+		 * across a resize and the next delta measured against the old landing
+		 * is still a real one. */
 	}
 
 	/* After the scale is published: the output is reported in points. */
@@ -312,6 +312,19 @@ static void wm_check_read(App *a)
 					   "resizes the window"
 					 : "the EWMH window manager is gone; the titlebar "
 					   "moves and resizes the window itself");
+	/* The rectangle to leave fullscreen or maximized at is this file's to
+	 * keep with no manager and the manager's with one: a window the manager
+	 * left in either state goes back to where it last was without them. */
+	if (ewmh)
+		p->saved_valid = false;
+	else if (p->ewmh && (a->is_fullscreen || a->is_maximized) &&
+			 p->norm_valid) {
+		p->saved_x     = p->norm_x;
+		p->saved_y     = p->norm_y;
+		p->saved_w     = p->norm_w;
+		p->saved_h     = p->norm_h;
+		p->saved_valid = true;
+	}
 	p->ewmh     = ewmh;
 	p->fs_asked = false;
 	wm_watch(p, ewmh ? child : XCB_NONE);
@@ -1112,7 +1125,9 @@ static void unmanaged_state_set(App *a, bool *flag, bool on)
 	app_mark_urgent(a);
 }
 
-/* With no manager, a window left on an output that has gone -- switched off,
+/* With no manager, a window whose monitors changed. One fullscreen or
+ * maximized takes its monitor's rectangle again, which a new mode has made
+ * another. And a window left on an output that has gone -- switched off,
  * which is what a desktop does with one pulled out -- is on no screen at
  * all, and nothing else will move it. So this does what a manager would:
  * onto the primary monitor (or the first), centred in its room, no larger
@@ -1144,9 +1159,20 @@ static void fit_into(int rx, int ry, int rw, int rh, int *x, int *y, int *w,
 static void bring_on_screen(App *a)
 {
 	struct BackendState *p = a->backend_state;
-	if (p->monitor_count <= 0 || p->win_w <= 0 || p->win_h <= 0 ||
-		on_some_monitor(p, p->win_x, p->win_y, p->win_w, p->win_h))
+	if (p->monitor_count <= 0 || p->win_w <= 0 || p->win_h <= 0)
 		return;
+	if (on_some_monitor(p, p->win_x, p->win_y, p->win_w, p->win_h)) {
+		if (!a->is_fullscreen && !a->is_maximized)
+			return;
+		int x, y, w, h;
+		x11_monitor_room(p,
+						 x11_monitor_index_for(p, p->win_x, p->win_y,
+											   p->win_w, p->win_h),
+						 !a->is_fullscreen, &x, &y, &w, &h);
+		if (x != p->win_x || y != p->win_y || w != p->win_w || h != p->win_h)
+			window_move_resize(p, x, y, w, h);
+		return;
+	}
 
 	int idx = 0;
 	for (int i = 0; i < p->monitor_count; i++)
@@ -2004,10 +2030,22 @@ static void note_normal(App *a, struct BackendState *p)
 	p->norm_valid = true;
 }
 
+/* The window's origin moved under a captured pointer -- into fullscreen, by
+ * its left or top edge -- which is no movement of the pointer's: the landing
+ * the next delta is measured from moves the other way. */
+static void capture_follow(struct BackendState *p, int old_x, int old_y)
+{
+	if (!p->captured || p->grab_suspended)
+		return;
+	p->last_x += old_x - p->win_x;
+	p->last_y += old_y - p->win_y;
+}
+
 static void on_configure(App *a, const xcb_configure_notify_event_t *e,
 						 bool synthetic)
 {
 	struct BackendState *p = a->backend_state;
+	const int old_x = p->win_x, old_y = p->win_y;
 
 	if (e->window == p->window) {
 		/* A synthetic ConfigureNotify is the one ICCCM makes the manager send
@@ -2041,6 +2079,7 @@ static void on_configure(App *a, const xcb_configure_notify_event_t *e,
 			e->width != p->win_w || e->height != p->win_h;
 		p->win_w = e->width;
 		p->win_h = e->height;
+		capture_follow(p, old_x, old_y);
 		note_normal(a, p);
 		if (resized) {
 			p->sync_configured = true;
@@ -2065,6 +2104,7 @@ static void on_configure(App *a, const xcb_configure_notify_event_t *e,
 		p->parent_y     = p->parent_rel_y + p->nest_y;
 		p->win_x        = p->parent_x + p->child_x;
 		p->win_y        = p->parent_y + p->child_y;
+		capture_follow(p, old_x, old_y);
 		note_normal(a, p);
 		/* Only the position moved, so only the output can have changed. Not
 		 * the size, and therefore not the swapchain. */
@@ -2190,6 +2230,11 @@ static void on_focus(App *a, const xcb_focus_in_event_t *e, bool in)
  * LeaveNotify exists to undo. */
 static void x11_cursor_changed(App *a)
 {
+	/* A capture suspended with the focus elsewhere has the arrow up, and
+	 * deco_cursor() would answer hidden for it. Its resume and its end each
+	 * set the shape. */
+	if (a->backend_state->captured && a->backend_state->grab_suspended)
+		return;
 	Edge edge;
 	const Zone z = deco_hit(a, a->ptr_x, a->ptr_y, &edge);
 	cursor_update(a, z, edge);
@@ -2647,7 +2692,11 @@ static void on_motion(App *a, const xcb_motion_notify_event_t *e)
 	deco_drag(a, a->ptr_x, a->ptr_y);
 
 	/* With no window manager the drag is run here, one step per motion
-	 * event. A finger's is its own (touch_update()). */
+	 * event. A finger's is its own (touch_update()). Only with the left
+	 * button held, which a manager would judge by its grab: one asked for
+	 * after a tap was over has no release coming to end it. */
+	if (p->manual_drag && !p->drag_touch && !(e->state & XCB_BUTTON_MASK_1))
+		p->manual_drag = 0;
 	if (p->manual_drag && !p->drag_touch)
 		manual_moveresize(a, e->root_x, e->root_y,
 						  (uint32_t)(p->manual_drag - 1));
@@ -2976,6 +3025,9 @@ static void dispatch(App *a, const xcb_generic_event_t *ev)
 		break;
 	case XCB_FOCUS_OUT:
 		on_focus(a, (const xcb_focus_in_event_t *)ev, false);
+		break;
+	case XCB_KEYMAP_NOTIFY:
+		x11_keys_at_focus(a, (const xcb_keymap_notify_event_t *)ev);
 		break;
 
 	case XCB_CLIENT_MESSAGE:
@@ -3825,7 +3877,7 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 			XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_ENTER_WINDOW |
 			XCB_EVENT_MASK_LEAVE_WINDOW | XCB_EVENT_MASK_STRUCTURE_NOTIFY |
 			XCB_EVENT_MASK_FOCUS_CHANGE | XCB_EVENT_MASK_PROPERTY_CHANGE |
-			XCB_EVENT_MASK_EXPOSURE,
+			XCB_EVENT_MASK_KEYMAP_STATE | XCB_EVENT_MASK_EXPOSURE,
 	};
 	/* The position at the same scale as the size above: want_s120() is the
 	 * frame's, still 120 here -- the backend's scale is published after this
@@ -3935,13 +3987,12 @@ static void wait_for_map(App *a)
 	}
 
 	if (!a->configured) {
-		fnl_log(FNL_LOG_WARN, "the window manager never mapped the window; "
-							  "drawing at the size that was asked for");
+		/* Not drawn until it is mapped, which on_map() hears whenever it
+		 * comes: there is nothing on the screen to draw into. */
+		fnl_log(FNL_LOG_WARN, "the window manager has not mapped the window; "
+							  "going on at the size that was asked for");
 		a->configured      = true;
 		p->publish_pending = true;
-		/* And drawn: on_screen gates the frame loop, so leaving it false here
-		 * would answer the warning above with a window that never renders. */
-		fnl_atomic_store_bool(&p->on_screen, true);
 	}
 
 	/* Whatever state the manager mapped us in: it sets _NET_WM_STATE before the

@@ -496,7 +496,8 @@ FnlResult draw_overlay(App *a, const FnlDrawState *ds, uint32_t img)
 						 .color      = a->draw_color,
 						 .slot       = a->record_slot,
 						 .slot_count = a->record_slots,
-						 .encode_srgb = !a->linear_target,
+						 .encode_srgb = a->record_transfer ||
+										!a->linear_target,
 		};
 		f.area_w_px = aw;
 		f.area_h_px = ah;

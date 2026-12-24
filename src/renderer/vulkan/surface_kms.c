@@ -839,6 +839,10 @@ static FnlResult create_surface(App *a)
 	/* Read once: the caller may change it while this runs. */
 	const bool vsync = fnl_atomic_load_bool(&a->vsync);
 	const bool fit   = fit_wants_copy(a);
+	/* The output the copy path's frames went to, where this surface is the
+	 * way back from it: another's display is then taken with that one still
+	 * lit, and nothing of the copy path runs again to turn it off. */
+	int copy_out = -1;
 	/* Vsync asked for again, or a mode shown that no longer wants the copy
 	 * path, and the copy path was taken for nothing else: the display is
 	 * asked for below as at the first surface. Not while a second window
@@ -854,6 +858,8 @@ static FnlResult create_surface(App *a)
 		VK(a)->copy_for_vsync = false;
 		VK(a)->copy_for_fit   = false;
 		VK(a)->present_copy   = false;
+		if (a->backend_state->scan_sel >= 0)
+			copy_out = KMS_SEL_OUT(a->backend_state->scan_sel);
 	}
 	/* HDR's colour statement is the connector's, which only the backend's
 	 * own scanout can make: a display surface hands the frames to the
@@ -966,7 +972,7 @@ static FnlResult create_surface(App *a)
 	/* Another output: its display in place of the one held, and the one
 	 * left goes dark. Where the device will not take it, the output is the
 	 * one that would not show. */
-	const int left = p->disp_out;
+	const int left = copy_out >= 0 ? copy_out : p->disp_out;
 	if (KMS_SEL_OUT(show) != p->disp_out &&
 		!take_display(a, p, KMS_SEL_OUT(show))) {
 		kms_sel_refused(a, show, true);

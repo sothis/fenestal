@@ -186,7 +186,7 @@ typedef struct {
 	int   nf;
 } Struct;
 
-static Struct structs[64];
+static Struct structs[128];
 static int    nstructs;
 
 static Struct *struct_slot(const char *name)
@@ -194,8 +194,12 @@ static Struct *struct_slot(const char *name)
 	for (int i = 0; i < nstructs; i++)
 		if (!strcmp(structs[i].name, name))
 			return &structs[i];
-	if (nstructs >= 64)
-		return NULL;
+	/* Passed over it would be a struct nobody checks. */
+	if (nstructs >= (int)(sizeof structs / sizeof structs[0])) {
+		fprintf(stderr, "check-abidump: more than %d structs; raise it\n",
+				(int)(sizeof structs / sizeof structs[0]));
+		exit(1);
+	}
 	snprintf(structs[nstructs].name, sizeof structs[0].name, "%s", name);
 	structs[nstructs].nf = 0;
 	return &structs[nstructs++];

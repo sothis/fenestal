@@ -591,6 +591,13 @@ struct BackendState {
 	uint8_t key_down[32];
 	xcb_keycode_t repeat_kc;
 	xcb_timestamp_t repeat_time;
+	/* What was down at the last focus-in itself, from the KeymapNotify behind
+	 * it, and the query the seed was read by: a press between the two is in
+	 * the seed and has its event still to come. `seed_stage` 1 waits for the
+	 * notify, 2 has it, 0 is past the query. See x11_on_key(). */
+	uint8_t key_at_focus[32];
+	uint16_t seed_seq;
+	int seed_stage;
 
 	/* ---- text entry ----------------------------------------------------
 	 * The server's keysym table, and which bits of a key event's state
@@ -700,6 +707,7 @@ typedef struct {
 	bool sent;
 	xcb_get_keyboard_mapping_cookie_t map;
 	xcb_get_modifier_mapping_cookie_t mod;
+	unsigned int syms;
 } X11KeymapAsk;
 
 /* x11.c */
@@ -720,6 +728,10 @@ X11ExtAsk x11_ext_ask(struct BackendState *p);
 void x11_ext_take(struct BackendState *p, const X11ExtAsk *ask);
 unsigned int x11_key_names_ask(struct BackendState *p);
 void x11_key_names_take(struct BackendState *p, unsigned int seq);
+/* The keysyms by group and level into BackendState::keymap; false where the
+ * server has no XKB to answer, with the table left as it was. */
+unsigned int x11_key_syms_ask(struct BackendState *p);
+bool x11_key_syms_take(struct BackendState *p, unsigned int seq);
 bool x11_ext_event(struct BackendState *p, const xcb_generic_event_t *ev);
 unsigned int x11_monitors_ask(struct BackendState *p);
 void x11_monitors_take(struct BackendState *p, unsigned int seq);
@@ -743,6 +755,7 @@ bool x11_xi_is_pen(const struct BackendState *p, uint16_t id);
 X11KeymapAsk x11_keymap_ask(struct BackendState *p);
 void x11_keymap_take(struct BackendState *p, X11KeymapAsk ask);
 void x11_keys_seed(App *a);
+void x11_keys_at_focus(App *a, const xcb_keymap_notify_event_t *e);
 void x11_keys_from_names(struct BackendState *p, const uint8_t *names,
 						 int first, int count);
 void x11_on_key(App *a, const xcb_key_press_event_t *e, bool pressed);

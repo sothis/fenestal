@@ -352,9 +352,8 @@ static int cast_streams(const Answer *a, struct stream *out, int max)
 					if (psig[0] == '(' &&
 						(!strcmp(pk, "position") ||
 						 !strcmp(pk, "size"))) {
-						DCur pair;
-						dcur_align(&pv, 8);
-						pair = pv;
+						DCur pair = pv;
+						dcur_align(&pair, 8);
 						int32_t x = 0, y = 0;
 						if (dcur_i32(&pair, &x) &&
 							dcur_i32(&pair, &y)) {
@@ -367,6 +366,9 @@ static int cast_streams(const Answer *a, struct stream *out, int max)
 							}
 						}
 					}
+					/* dcur_dict_entry() leaves the cursor on the value. */
+					if (!dcur_skip_value(&props, psig))
+						break;
 				}
 				n++;
 			}

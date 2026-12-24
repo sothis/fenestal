@@ -247,6 +247,8 @@ static bool check(const char *what, bool ok, const char *info)
 static double patience(void);
 
 static Port *g_port; /* the window every section drives */
+/* The GPU the program said it opened on, which the ledger's line carries. */
+static char g_opened_on[128];
 /* The output a launcher pinned this round to, by the name the window server
  * gives it: the window is moved there before any check, so a round runs on
  * the monitor it was asked for and not whichever the library opened on. */
@@ -383,7 +385,7 @@ static bool remote_socket_dir(const char *host, const char *dir, char *out,
 	}
 	str_adds(&remote, "./fenestal-mcp --dir");
 	Str cmd = { 0 };
-	str_adds(&cmd, "ssh -o BatchMode=yes ");
+	str_addf(&cmd, "%sssh -n %s ", ssh_bound(SSH_BOUND_S), ssh_opts(host));
 	shell_quote(&cmd, host);
 	str_addc(&cmd, ' ');
 	shell_quote(&cmd, remote.p);
@@ -728,11 +730,12 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 	 * which every other check passes on as well. */
 	check("the renderer is the one named",
 		  renderer_named(g_renderer, st.renderer), st.renderer);
-	char gpu[128] = "";
+	char *const  gpu  = g_opened_on;
+	const size_t gpun = sizeof g_opened_on;
 	{
 		Str v = { 0 };
 		if (json_str_at(st.raw, "gpu", &v))
-			snprintf(gpu, sizeof gpu, "%s", v.p ? v.p : "");
+			snprintf(gpu, gpun, "%s", v.p ? v.p : "");
 		str_free(&v);
 	}
 	/* A number is an index, whose device the enumeration's order names and
@@ -1187,37 +1190,61 @@ static bool warn_expected(const char *t)
 	return !strncmp(t, "FNL_FAULT: '", 12);
 }
 
-static void section_log(Port *p)
+/* What the port has said it logged, judged as it is read: the library keeps
+ * the newest few lines, and a section can log one a mode, so the log is read
+ * after each and not once at the end. */
+static double g_warn_seen;   /* the count at the last reading */
+static double g_warn_unread; /* lines gone before they were read */
+static int    g_warn_bad;
+static Str    g_warn_first;
+static bool   g_warn_answered;
+
+static void log_read(Port *p)
 {
-	section("log");
-	g_port = p;
-	const char *t = ask(p, "log", "{}");
-	if (!check("the port says what it logged", t &&
-			   json_num_at(t, "count", -1) >= 0, t ? t : "no reply"))
+	const char  *t     = ask(p, "log", "{}");
+	const double count = t ? json_num_at(t, "count", -1) : -1.0;
+	g_warn_answered    = count >= 0;
+	if (count <= g_warn_seen)
 		return;
-	int         unexpected = 0;
-	Str         first      = { 0 };
-	const char *at         = t;
-	/* Each `{"level":...,"text":...}` of the lines; the parse is the shape
-	 * the tool answers, as the rest of this program's JSON reading is. */
-	while ((at = strstr(at, "\"text\":")) != NULL) {
+	const double fresh = count - g_warn_seen;
+	double       got   = 0;
+	/* Each `{"level":...,"text":...}` of the lines, the newest first; the
+	 * parse is the shape the tool answers, as the rest of this program's
+	 * JSON reading is. */
+	for (const char *at = t;
+		 got < fresh && (at = strstr(at, "\"text\":")) != NULL; got++) {
 		Str s = { 0 };
 		const char *after = json_unescape(at + strlen("\"text\":"), &s);
 		if (!after) {
 			str_free(&s);
 			break;
 		}
-		if (!warn_expected(s.p ? s.p : "")) {
-			if (!unexpected)
-				str_adds(&first, s.p ? s.p : "");
-			unexpected++;
-		}
+		if (!warn_expected(s.p ? s.p : "") && !g_warn_bad++)
+			str_adds(&g_warn_first, s.p ? s.p : "");
 		str_free(&s);
 		at = after;
 	}
-	check("and no warning in it was unexpected", unexpected == 0,
-		  unexpected ? first.p : "clean");
-	str_free(&first);
+	g_warn_unread += fresh - got;
+	g_warn_seen = count;
+}
+
+static void section_log(Port *p)
+{
+	section("log");
+	g_port = p;
+	log_read(p);
+	if (!check("the port says what it logged", g_warn_answered, "no reply"))
+		return;
+	char info[400];
+	if (g_warn_bad)
+		snprintf(info, sizeof info, "%d, the first: %.300s", g_warn_bad,
+				 g_warn_first.p ? g_warn_first.p : "");
+	else if (g_warn_unread > 0)
+		snprintf(info, sizeof info, "%.0f more were gone before a reading",
+				 g_warn_unread);
+	else
+		snprintf(info, sizeof info, "clean");
+	check("and no warning in it was unexpected", g_warn_bad == 0, info);
 }
 
 /* ---- the leaving --------------------------------------------------------- */
@@ -1894,6 +1921,7 @@ static void section_modes(Port *p)
 					mode_set_one(p, &walk[i], &here[0], was, names[o],
 								 vsync);
 					was = &walk[i];
+					log_read(p);
 				}
 			}
 		}
@@ -2234,14 +2262,10 @@ static void fails_json(Str *s)
 		if (n) {
 			if (!first)
 				str_adds(s, ", ");
-			str_addc(s, '"');
-			for (size_t i = 0; i < n; i++) {
-				const unsigned char c = (unsigned char)p[i];
-				if (c == '"' || c == '\\')
-					str_addc(s, '\\');
-				str_addc(s, (char)c);
-			}
-			str_addc(s, '"');
+			Str name = { 0 };
+			str_addf(&name, "%.*s", (int)n, p);
+			ledger_json(s, name.p ? name.p : "");
+			str_free(&name);
 			first = false;
 		}
 		p = nl ? nl + 1 : p + n;
@@ -2261,7 +2285,8 @@ static void ledger_record(const char *env, const char *variant, double secs,
 {
 	Str extra = { 0 };
 	if (skip) {
-		str_addf(&extra, "\"skipped\": \"%s\"", skip);
+		str_adds(&extra, "\"skipped\": ");
+		ledger_json(&extra, skip);
 	} else {
 		str_addf(&extra, "\"checks\": %d, \"failed\": %d, \"fails\": ",
 				 g_checks, g_failed);
@@ -2270,6 +2295,10 @@ static void ledger_record(const char *env, const char *variant, double secs,
 		/* What the program said, which is what a checker round's line is
 		 * about: the harness puts the layer in the program's environment,
 		 * not its own, where ledger.c would look. */
+		if (g_opened_on[0]) {
+			str_adds(&extra, ", \"device\": ");
+			ledger_json(&extra, g_opened_on);
+		}
 		if (g_layer_seen >= 0)
 			str_addf(&extra, ", \"layer\": %s",
 					 g_layer_seen ? "true" : "false");
@@ -2285,16 +2314,40 @@ static void ledger_record(const char *env, const char *variant, double secs,
  * and its socket with it. */
 static void remote_kill(const char *host, long pid)
 {
-	char cmd[512];
+	char cmd[1200];
 	Str  o = { 0 };
 	int  st = -1;
-	snprintf(cmd, sizeof cmd, "ssh -o BatchMode=yes %.120s 'kill %ld'", host,
-			 pid);
+	snprintf(cmd, sizeof cmd, "%sssh -n %s %.120s 'kill %ld'",
+			 ssh_bound(SSH_BOUND_S), ssh_opts(host), host, pid);
 	sh_run(cmd, &o, &st);
 	str_free(&o);
 }
 
 /* ---- one round ----------------------------------------------------------- */
+
+/* The library's half of the round but for the leaving, which is the way each
+ * program was started's own. */
+static void sections_library(Prog *pr, Port *p, const char *backend,
+							 const char *variant)
+{
+	section_opening(pr, p, backend, variant);
+	log_read(p);
+	section_keys(p);
+	section_titlebar(p);
+	log_read(p);
+	section_window(p);
+	log_read(p);
+	section_pointer(p);
+	section_capture(p);
+	log_read(p);
+	section_gpus(p, variant);
+	log_read(p);
+	section_output(p, backend);
+	log_read(p);
+	section_modes(p);
+	section_log(p);
+	section_faults(p, pr, variant);
+}
 
 /* The library's checks over a port another program reached: --socket and
  * --connect differ only in how the port was got, so the sections are one
@@ -2302,17 +2355,7 @@ static void remote_kill(const char *host, long pid)
 static int sections_over(Prog *pr, Port *p, const char *backend,
 						 const char *variant)
 {
-	section_opening(pr, p, backend, variant);
-	section_keys(p);
-	section_titlebar(p);
-	section_window(p);
-	section_pointer(p);
-	section_capture(p);
-	section_gpus(p, variant);
-	section_output(p, backend);
-	section_modes(p);
-	section_log(p);
-	section_faults(p, pr, variant);
+	sections_library(pr, p, backend, variant);
 	if (!g_keep_alive)
 		section_leaving(pr, p);
 	return g_failed ? 1 : 0;
@@ -2453,9 +2496,9 @@ static int round_one(const char *variant, const char *backend,
 		 * takes seconds to open one. Asked of the machine, as the local
 		 * round asks the file system. */
 		{
-			char q[768];
-			snprintf(q, sizeof q,
-					 "ssh -o BatchMode=yes %.120s 'test -S %.400s'", g_ssh,
+			char q[1400];
+			snprintf(q, sizeof q, "%sssh -n %s %.120s 'test -S %.400s'",
+					 ssh_bound(SSH_BOUND_S), ssh_opts(g_ssh), g_ssh,
 					 sock_path);
 			const double wait_end = now_s() + 60.0 * patience();
 			for (;;) {
@@ -2479,17 +2522,17 @@ static int round_one(const char *variant, const char *backend,
 		snprintf(g_sw_local, sizeof g_sw_local, "%.500s", log_path);
 		/* The sum of the pieces below, so that no one of them is cut: the
 		 * bridge's command is longer than the testbed's. */
-		char mcp_cmd[1200];
+		char mcp_cmd[1900];
 		/* The bridge is the tree's program as the testbed is: a checker
 		 * one wants the runtime staged beside it in the loader path, as
 		 * remote_start() gives the testbed. */
 		snprintf(mcp_cmd, sizeof mcp_cmd,
-				 "ssh -o BatchMode=yes %.120s LD_LIBRARY_PATH=%.300s "
+				 "ssh %s %.120s LD_LIBRARY_PATH=%.300s "
 				 "%.300s/fenestal-mcp %.400s",
-				 g_ssh, g_remote_dir ? g_remote_dir : ".",
+				 ssh_opts(g_ssh), g_ssh, g_remote_dir ? g_remote_dir : ".",
 				 g_remote_dir ? g_remote_dir : ".", sock_path);
-		char *argv_cmd[8];
-		words(mcp_cmd, argv_cmd, 7);
+		char *argv_cmd[40];
+		words(mcp_cmd, argv_cmd, 39);
 		port_spawn(&p, argv_cmd);
 		if (!rpc(&p, "initialize",
 				 "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
@@ -2500,15 +2543,7 @@ static int round_one(const char *variant, const char *backend,
 			remote_kill(g_ssh, pid);
 			return 2;
 		}
-		section_opening(&pr, &p, backend, variant);
-		section_keys(&p);
-		section_titlebar(&p);
-		section_window(&p);
-		section_pointer(&p);
-		section_capture(&p);
-		section_gpus(&p, variant);
-		section_log(&p);
-		section_faults(&p, &pr, variant);
+		sections_library(&pr, &p, backend, variant);
 		tap(&p, "Escape");
 		const double end = now_s() + 20.0 * patience();
 		bool         gone = false;
@@ -2612,6 +2647,10 @@ static int round_one(const char *variant, const char *backend,
 		log_tail(&pr, 15);
 		fprintf(stderr, "round: no port for pid %ld under %s\n",
 				(long)pr.pid, socket_dir());
+		if (!pr.ended) {
+			proc_end(pr.pid);
+			proc_wait(pr.pid);
+		}
 		return 2;
 	}
 
@@ -2642,15 +2681,7 @@ static int round_one(const char *variant, const char *backend,
 							"initialize\n");
 			return 2;
 		}
-		section_opening(&pr, &p, backend, variant);
-		section_keys(&p);
-		section_titlebar(&p);
-		section_window(&p);
-		section_pointer(&p);
-		section_capture(&p);
-		section_gpus(&p, variant);
-		section_log(&p);
-		section_faults(&p, &pr, variant);
+		sections_library(&pr, &p, backend, variant);
 		section_leaving(&pr, &p);
 		if (!pr.ended) {
 			proc_end(pr.pid);
@@ -2692,17 +2723,7 @@ static int round_one(const char *variant, const char *backend,
 		return 2;
 	}
 
-	section_opening(&pr, &p, backend, variant);
-	section_keys(&p);
-	section_titlebar(&p);
-	section_window(&p);
-	section_pointer(&p);
-	section_capture(&p);
-	section_gpus(&p, variant);
-	section_output(&p, backend);
-	section_modes(&p);
-	section_log(&p);
-	section_faults(&p, &pr, variant);
+	sections_library(&pr, &p, backend, variant);
 	section_leaving(&pr, &p);
 	if (!pr.ended) {
 		proc_end(pr.pid);

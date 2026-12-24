@@ -27,11 +27,13 @@ static const char *const KEYS[] = {
 	/* the tools' own */
 	"live", "wait_ms", "until", "key", "action", "modifiers", "text", "x",
 	"y", "dx", "dy", "count", "steps", "to_x", "to_y", "button", "max_width",
-	"region", "spec",
+	"region", "spec", "control", "value", "pressure", "time", "path", "dt",
+	"frames",
 	/* the window tool */
 	"fullscreen", "maximized", "minimize", "antialias", "title", "vsync",
 	"metrics_panel", "text_input", "gpu", "output", "mode", "size",
-	"release_pointer", "close",
+	"release_pointer", "close", "supersample", "fps_cap", "scene_time",
+	"aspect", "overscan", "rates",
 	/* inside region, mode and size */
 	"w", "h", "hz",
 };

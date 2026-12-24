@@ -106,7 +106,8 @@ typedef struct {
 	bool in_pending, out_pending, moved;
 	bool eraser, has_pressure;
 	uint32_t prox_serial, down_serial, barrel_serial[2];
-	double sx, sy; /* surface-local */
+	double sx, sy;         /* surface-local */
+	double told_x, told_y; /* the last of them `win` was given */
 	float pressure, tilt_x, tilt_y;
 	uint32_t held, posted;
 } WlTool;
@@ -445,6 +446,12 @@ struct BackendState {
 	 * relative motion, so the reticle can be placed. */
 	struct zwp_locked_pointer_v1 *locked;
 	struct zwp_relative_pointer_v1 *relative;
+	/* Between the lock's `unlocked` and its next `locked`: the capture stands
+	 * and the pointer is the desktop's. */
+	bool lock_suspended;
+	/* The image cursor_image_show() could get no buffer for, by its
+	 * generation; 0 for none, which no image has. */
+	uint32_t image_failed_gen;
 	/* The accelerated delta stood in for a missing unaccelerated one, and
 	 * the log has said so: once, since it is every motion after. */
 	bool relative_accel_said;

@@ -34,9 +34,9 @@
  * which the scale is resolved against. */
 #define MT_MAX_EXTENT 16384
 
-/* MSL stages kept per device: the overlay asks for fourteen and has eleven
- * (the fullscreen vertex stage three times, the blit fragment twice), and a
- * compile is tens of milliseconds. */
+/* MSL stages kept per device: the overlay asks for more than it has, several
+ * pipelines sharing the fullscreen vertex stage and two the blit fragment,
+ * and a compile is tens of milliseconds. */
 #define MT_STAGE_MAX 16
 
 /* An image the GPU draws into, with its depth where it has one. Nil

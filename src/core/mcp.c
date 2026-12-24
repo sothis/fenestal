@@ -190,6 +190,8 @@ static void sock_down(void) { WSACleanup(); }
 
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <netinet/in.h>
@@ -2314,9 +2316,10 @@ static bool tool_capture(Mcp *m, const char *args, Sb *c)
 		return say(c, "this frame cannot be read back here (an HDR "
 					  "swapchain, or one whose images cannot be copied)");
 	if (st != SHOT_DONE || !px)
-		return say(c, "no frame drawn within 2 s: is the window shown, and "
+		return say(c, "no frame drawn within %d s: is the window shown, and "
 					  "the program running? A display that is off or locked "
-					  "sends a window no frame callbacks, and draws nothing");
+					  "sends a window no frame callbacks, and draws nothing",
+				   (int)MCP_SHOT_WAIT_S);
 
 	int x0 = 0, y0 = 0, cw = w, ch = h;
 	if (rv) {
@@ -2437,11 +2440,101 @@ static bool tool_log(Mcp *m, const char *args, Sb *c)
 	return bad ? say(c, "out of memory") : false;
 }
 
+/* Where `record` writes. A FIFO is opened and written without blocking, a
+ * tenth of a second at a time: the reader is another program, which may
+ * never come or stop reading, and this thread is the one mcp_close() joins.
+ * One that goes away raises SIGPIPE, whose default ends the process, so the
+ * signal is held back from here to the close and collected there. */
+#if defined(_WIN32)
+typedef struct { FILE *f; } RecOut;
+
+static bool rec_open(Mcp *m, RecOut *o, const char *path)
+{
+	(void)m;
+	o->f = app_fopen(path, "wb");
+	return o->f != NULL;
+}
+
+static bool rec_write(Mcp *m, RecOut *o, const unsigned char *p, size_t n)
+{
+	(void)m;
+	return fwrite(p, 1, n, o->f) == n;
+}
+
+static bool rec_close(RecOut *o) { return fclose(o->f) == 0; }
+#else
+typedef struct {
+	int      fd;
+	sigset_t before;
+	bool     pending; /* a SIGPIPE from before, which is not ours to take */
+} RecOut;
+
+static bool rec_close(RecOut *o)
+{
+	const bool closed = o->fd < 0 || close(o->fd) == 0;
+	sigset_t only_pipe, now;
+	sigemptyset(&only_pipe);
+	sigaddset(&only_pipe, SIGPIPE);
+	int sig;
+	if (!o->pending && sigpending(&now) == 0 && sigismember(&now, SIGPIPE))
+		(void)sigwait(&only_pipe, &sig);
+	pthread_sigmask(SIG_SETMASK, &o->before, NULL);
+	return closed;
+}
+
+/* Whether there is still somebody to record for. */
+static bool rec_wanted(Mcp *m)
+{
+	return !stopping(m) && !(m->cur != SOCK_NONE && sock_gone(m->cur));
+}
+
+static bool rec_open(Mcp *m, RecOut *o, const char *path)
+{
+	sigset_t only_pipe, now;
+	sigemptyset(&only_pipe);
+	sigaddset(&only_pipe, SIGPIPE);
+	pthread_sigmask(SIG_BLOCK, &only_pipe, &o->before);
+	o->pending = sigpending(&now) == 0 && sigismember(&now, SIGPIPE);
+	/* A FIFO nobody reads yet refuses a writer that will not wait. */
+	while ((o->fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK |
+								   O_CLOEXEC, 0666)) < 0 &&
+		   (errno == ENXIO || errno == EINTR) && rec_wanted(m))
+		pause_s(m, 0.1);
+	if (o->fd >= 0)
+		return true;
+	(void)rec_close(o);
+	return false;
+}
+
+static bool rec_write(Mcp *m, RecOut *o, const unsigned char *p, size_t n)
+{
+	while (n > 0) {
+		const ssize_t w = write(o->fd, p, n);
+		if (w > 0) {
+			p += w;
+			n -= (size_t)w;
+		} else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			struct pollfd pf = { .fd = o->fd, .events = POLLOUT };
+			if (poll(&pf, 1, 100) <= 0 && !rec_wanted(m))
+				return false;
+		} else if (!(w < 0 && errno == EINTR)) {
+			return false;
+		}
+	}
+	return true;
+}
+#endif
+
 /* `record`: steps the frame clock a frame at a time and writes each frame
  * as raw RGB24 to a file (or FIFO). One call may run for many minutes while
  * the encoder on the other end of the FIFO takes the frames. */
 static bool tool_record(Mcp *m, const char *args, Sb *c)
 {
+	/* A port on the loopback is every local user's to connect to, and this
+	 * writes any file the program's own user can. */
+	if (m->tcp)
+		return say(c, "record writes files, and is not for a tcp: port, which "
+					  "every local user can reach: use the socket file");
 	char path[1024];
 	const char *pv = json_get(args, "path");
 	if (!pv || !json_str(pv, path, sizeof path) || !path[0])
@@ -2449,7 +2542,7 @@ static bool tool_record(Mcp *m, const char *args, Sb *c)
 	double t0 = 0.0, dt = 1.0 / 60.0, frames_d = 1.0;
 	if (!opt_num(args, "time", &t0) || t0 != t0)
 		return say(c, "time: seconds of the first frame");
-	if (!opt_num(args, "dt", &dt) || !(dt > 0.0) || dt != dt)
+	if (!opt_num(args, "dt", &dt) || !(dt > 0.0))
 		return say(c, "dt: seconds between frames, positive");
 	if (!opt_num(args, "frames", &frames_d) || frames_d < 1.0 ||
 		frames_d > 1000000.0 || frames_d != floor(frames_d))
@@ -2463,78 +2556,77 @@ static bool tool_record(Mcp *m, const char *args, Sb *c)
 			   !opt_int(rv, "h", 1, 1 << 20, &rg[3]) || !rg[2] || !rg[3]))
 		return say(c, "region: {x, y, w, h} in frame pixels, w and h at "
 					  "least 1");
-	FILE *f = fopen(path, "wb");
-	if (!f)
+	RecOut out;
+	if (!rec_open(m, &out, path))
 		return say(c, "cannot open %s for writing", path);
-	int ow = 0, oh = 0, done = 0;
-	bool ok = true;
-	for (int k = 0; k < frames && ok; k++) {
-		const double t = t0 + (double)k * dt;
-		app_frame_pin_set(m->app, t);
+	int ow = 0, oh = 0;
+	bool bad = false;
+	for (int k = 0; k < frames && !bad; k++) {
+		app_frame_pin_set(m->app, t0 + (double)k * dt);
 		unsigned char *px = NULL;
 		int w = 0, h = 0;
 		bool bgra = false;
+		if (m->cur != SOCK_NONE && sock_gone(m->cur)) {
+			bad = say(c, "the client has gone");
+			break;
+		}
 		const ShotState st = shot_take(m, &px, &w, &h, &bgra);
 		if (st != SHOT_DONE || !px) {
-			say(c, "frame %d: no frame read back (%s)", k,
-				st == SHOT_MOVING ? "window moving" :
-				st == SHOT_NONE ? "this surface cannot be read back" :
-				st == SHOT_IDLE ? "post queue full" : "timeout");
-			ok = false;
+			free(px);
+			bad = say(c, "frame %d: no frame read back (%s)", k,
+					  st == SHOT_MOVING ? "window moving" :
+					  st == SHOT_NONE ? "this surface cannot be read back" :
+					  st == SHOT_IDLE ? "post queue full" : "timeout");
 			break;
 		}
 		int x0 = 0, y0 = 0, cw = w, ch = h;
 		if (rv) {
-			if (rg[0] + rg[2] > w || rg[1] + rg[3] > h) {
-				free(px);
-				say(c, "region %d,%d %dx%d is outside the frame, which "
-						  "is %dx%d px", rg[0], rg[1], rg[2], rg[3], w, h);
-				ok = false;
-				break;
+			x0 = rg[0];
+			y0 = rg[1];
+			cw = rg[2];
+			ch = rg[3];
+		}
+		/* Raw frames say no size of their own: a window resized under the
+		 * recording would leave a file no reader can cut into frames. */
+		if (x0 + cw > w || y0 + ch > h) {
+			bad = say(c, "frame %d: region %d,%d %dx%d is outside the frame, "
+						 "which is %dx%d px", k, x0, y0, cw, ch, w, h);
+		} else if (k > 0 && (cw != ow || ch != oh)) {
+			bad = say(c, "frame %d: the frame is %dx%d px and was %dx%d", k,
+					  cw, ch, ow, oh);
+		} else {
+			ow = cw;
+			oh = ch;
+			/* Packed where it lies: three bytes are written for every four
+			 * read, so the writes never pass the reads. */
+			const int r = bgra ? 2 : 0, bl = bgra ? 0 : 2;
+			unsigned char *dst = px;
+			for (int y = 0; y < ch; y++) {
+				const unsigned char *src =
+					px + ((size_t)(y0 + y) * (size_t)w + (size_t)x0) * 4u;
+				for (int x = 0; x < cw; x++, src += 4, dst += 3) {
+					const unsigned char red = src[r], green = src[1],
+										blue = src[bl];
+					dst[0] = red;
+					dst[1] = green;
+					dst[2] = blue;
+				}
 			}
-			x0 = rg[0]; y0 = rg[1]; cw = rg[2]; ch = rg[3];
+			if (!rec_write(m, &out, px, (size_t)(dst - px)))
+				bad = say(c, "frame %d: write failed", k);
 		}
-		ow = cw;
-		oh = ch;
-		unsigned char *row = malloc((size_t)cw * 3u);
-		if (!row) {
-			free(px);
-			say(c, "out of memory");
-			ok = false;
-			break;
-		}
-		const int r = bgra ? 2 : 0, bl = bgra ? 0 : 2;
-		for (int y = 0; y < ch && ok; y++) {
-			const unsigned char *src = px + ((size_t)(y0 + y) * (size_t)w + (size_t)x0) * 4u;
-			unsigned char *dst = row;
-			for (int x = 0; x < cw; x++, src += 4) {
-				dst[0] = src[r];
-				dst[1] = src[1];
-				dst[2] = src[bl];
-				dst += 3;
-			}
-			if (fwrite(row, 3u, (size_t)cw, f) != (size_t)cw)
-				ok = false;
-		}
-		free(row);
 		free(px);
-		if (!ok) {
-			say(c, "frame %d: write failed", k);
-			break;
-		}
-		done++;
 	}
-	if (fclose(f) != 0 && ok) {
-		say(c, "close failed");
-		ok = false;
-	}
-	if (!ok)
-		return false;
-	char out[256];
-	snprintf(out, sizeof out,
+	if (!rec_close(&out) && !bad)
+		bad = say(c, "close failed");
+	if (bad)
+		return true;
+	char done[256];
+	snprintf(done, sizeof done,
 			 "{\"ok\":true,\"frames\":%d,\"width\":%d,\"height\":%d,"
-			 "\"last_time\":%.6f}", done, ow, oh, t0 + (double)(frames - 1) * dt);
-	text_item(c, out);
+			 "\"last_time\":%.6f}", frames, ow, oh,
+			 t0 + (double)(frames - 1) * dt);
+	text_item(c, done);
 	return false;
 }
 
@@ -2648,6 +2740,8 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 		double hz;
 		if (!json_num(v, &hz) || !(hz >= 0.0) || hz > (double)UINT32_MAX)
 			return say(c, "fps_cap: hertz, 0 for none");
+		/* An edit open in that box would commit its digits over this. */
+		fnl_atomic_store_bool(&a->ctl_fps_focus, false);
 		fnl_atomic_store_u64(&a->fps_cap_mhz,
 							 (uint64_t)(hz * 1000.0 + 0.5));
 		fnl_invalidate(a);
@@ -2784,10 +2878,9 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 	bool bad = true;
 	if (none)
 		say(c, "window: none of fullscreen, maximized, minimize, antialias, "
-			   "supersample, title, vsync, fps_cap, aspect, overscan, rates, "
-			   "metrics_panel, "
-			   "text_input, "
-			   "gpu, output, mode, size, release_pointer, close");
+			   "supersample, title, vsync, fps_cap, scene_time, aspect, "
+			   "overscan, rates, metrics_panel, text_input, gpu, output, "
+			   "mode, size, release_pointer, close");
 	else if (!ok)
 		say(c, "out of memory");
 	else
@@ -2935,10 +3028,13 @@ static const struct {
 	  "what the program and the library drew, titlebar included, before "
 	  "any compositor or cursor plane. max_width shrinks it by a whole "
 	  "factor (1024 unless asked; 0 keeps every pixel); region crops first, "
-	  "in frame pixels. A frame asked for while the window moves to "
-	  "another GPU waits the move out.",
+	  "in frame pixels. time holds the frame clock at that many seconds "
+	  "first, for this frame and those after it; negative lets the clock "
+	  "run again. A frame asked for while the window moves to another GPU "
+	  "waits the move out.",
 	  "{\"type\":\"object\",\"properties\":{\"max_width\":{\"type\":"
-	  "\"integer\",\"minimum\":0},\"region\":{\"type\":\"object\","
+	  "\"integer\",\"minimum\":0},\"time\":{\"type\":\"number\"},"
+	  "\"region\":{\"type\":\"object\","
 	  "\"properties\":{\"x\":{\"type\":\"integer\",\"minimum\":0},\"y\":{"
 	  "\"type\":\"integer\",\"minimum\":0},\"w\":{\"type\":\"integer\","
 	  "\"minimum\":1},\"h\":{\"type\":\"integer\",\"minimum\":1}},"
@@ -2951,8 +3047,9 @@ static const struct {
 	  "frame's seconds, `dt` the step (1/60 unless asked), `frames` how "
 	  "many. Each frame holds the frame clock at its time, so FnlFrame::time "
 	  "and the scene's clock are that frame's and not the wall's; the clock "
-	  "is left at the last frame. `path` may be a FIFO, which blocks until "
-	  "a reader takes the bytes. For a picture larger than the window, set "
+	  "is left at the last frame, which capture's negative `time` ends. "
+	  "`path` may be a FIFO, which waits for a reader to take the bytes. "
+	  "Not on a tcp: port. For a picture larger than the window, set "
 	  "FNL_SCALE120 and the window's size first: the region is then the "
 	  "content's pixels (state has content_px and content_origin_px). "
 	  "Returns the frames, their size and the last time.",

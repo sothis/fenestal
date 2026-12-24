@@ -408,6 +408,9 @@ FUNC(fnl_set_antialias, void, (FnlApp *app, FnlAntialias aa));
 FUNC(fnl_set_supersample, void, (FnlApp *app, int percent));
 FUNC(fnl_supersample, int, (const FnlApp *app));
 FUNC(fnl_set_cursor, void, (FnlApp *app, FnlCursor shape));
+FUNC(fnl_set_cursor_hidden, void, (FnlApp *app, bool hidden));
+FUNC(fnl_app_thread_started, void, (void));
+FUNC(fnl_app_thread_ended, void, (void));
 FUNC(fnl_set_cursor_image, bool, (FnlApp *app, const uint8_t *rgba, int w, int h, int hot_x, int hot_y, int scale120));
 FUNC(fnl_set_title, void, (FnlApp *app, const char *utf8));
 FUNC(fnl_set_icon, bool, (FnlApp *app, const FnlIconImage *images, int count));
@@ -516,6 +519,10 @@ FUNC(fnl_audio_set_paused, void, (FnlAudio *audio, bool paused));
 FUNC(fnl_audio_set_gain, bool, (FnlAudio *audio, float gain));
 FUNC(fnl_audio_gain, float, (const FnlAudio *audio));
 FUNC(fnl_audio_frames, uint64_t, (const FnlAudio *audio));
+FUNC(fnl_audio_capture_start, bool,
+	 (FnlAudio *audio, const char *wav_path));
+FUNC(fnl_audio_capture_stop, int64_t, (FnlAudio *audio));
+FUNC(fnl_audio_capture_first_frame, uint64_t, (const FnlAudio *audio));
 FUNC(fnl_audio_devices, uint32_t,
 	 (FnlAudioBackend backend, FnlAudioDevice *out, uint32_t count));
 FUNC(fnl_audio_device, uint32_t, (FnlAudio *audio, FnlAudioDevice *out));

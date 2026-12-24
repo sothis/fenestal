@@ -12,13 +12,16 @@
  * A pad whose driver reports the kernel's gamepad layout -- BTN_SOUTH and
  * the two sticks (Documentation/input/gamepad.rst), which xpad,
  * hid-playstation, hid-sony and hid-nintendo all do -- is mapped by the
- * codes alone. Anything
- * else is a joystick: its buttons from BTN_JOYSTICK up and then BTN_MISC up,
- * its axes in code order, as SDL numbers them.
+ * codes alone, but for the two on the left and at the top: that layout names
+ * them by place, as Sony's and Nintendo's drivers report them, and the rest
+ * go by the letters BTN_X and BTN_Y, which are its north and west and an
+ * Xbox pad's west and north (Dev::lettered). Anything else is a joystick:
+ * its buttons from BTN_JOYSTICK up and then BTN_MISC up, its axes in code
+ * order, as SDL numbers them.
  *
  * Permission is the system's: logind gives the seat's user its joysticks
  * (udev's uaccess), the KMS account is in group `input`, and a node the user
- * cannot open is passed over with one line. The node is opened for writing
+ * cannot open is passed over. The node is opened for writing
  * where it can be, which is what rumble wants, and for reading where not.
  */
 
@@ -61,6 +64,8 @@ typedef struct {
 	int slot;
 	char node[32];
 	bool mapped;
+	/* BTN_X and BTN_Y are its letters' and not the layout's places. */
+	bool lettered;
 	/* Rumble: the node was opened for writing and has FF_RUMBLE; the
 	 * effect uploaded, -1 before the first. */
 	bool ff;
@@ -169,6 +174,10 @@ static void on_key(Evdev *e, Dev *d, int code, bool down, double age)
 	if (raw < 0)
 		return;
 	int m = d->mapped ? mapped_button(code) : -1;
+	if (d->lettered && m == FNL_PAD_NORTH)
+		m = FNL_PAD_WEST;
+	else if (d->lettered && m == FNL_PAD_WEST)
+		m = FNL_PAD_NORTH;
 	/* A mapped trigger that is an axis as well is the axis's button: two
 	 * sources for one edge would each undo the other's. Its raw bit is
 	 * still the device's. */
@@ -441,6 +450,9 @@ static void dev_try(Evdev *e, const char *node)
 				!bit_set(key_bits, BTN_C) &&
 				bit_set(abs_bits, ABS_X) && bit_set(abs_bits, ABS_Y) &&
 				(!zrz || rstick);
+	/* xpad's, hid-steam's and what copies them: every maker's but Sony and
+	 * Nintendo, whose own drivers name the place. */
+	b->lettered = b->mapped && id.vendor != 0x054c && id.vendor != 0x057e;
 	b->trigger_axes = b->mapped && zrz;
 	memset(b->raw_key, NO_INDEX, sizeof b->raw_key);
 	memset(b->raw_abs, NO_INDEX, sizeof b->raw_abs);

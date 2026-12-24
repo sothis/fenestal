@@ -261,9 +261,11 @@ static void conditions(const Rec *r, char *out, size_t n)
 {
 	static const char *const KEYS[] = {
 		"vsync",         "redraw",       "scene-motion",
-		"load-threads",  "antialias",    "late-latch",
-		"fullscreen",    "load-affinity", "load-priority",
-		"process-affinity", "priority",
+		"scene-motion-px", "scene-scale", "scale",
+		"load-threads",  "load-duty",    "antialias",
+		"late-latch",    "fullscreen",   "load-affinity",
+		"load-priority", "process-affinity", "priority",
+		"cost-sampling",
 	};
 	const JVal *o = json_get(r->doc, "options");
 	Str         said = { 0 };
@@ -294,7 +296,40 @@ static void conditions(const Rec *r, char *out, size_t n)
 			if (!str_eq(v, "auto")) {
 				str_adds(&word, "latch ");
 				scalar_str(&word, v);
+				const JVal *ms = json_get(o, "late-latch-ms");
+				if (str_eq(v, "fixed") && ms) {
+					str_adds(&word, " ");
+					scalar_str(&word, ms);
+					str_adds(&word, " ms");
+				}
 			}
+		} else if (!strcmp(k, "scene-motion-px")) {
+			if (truthy(v)) {
+				str_adds(&word, "by ");
+				scalar_str(&word, v);
+				str_adds(&word, " px");
+			}
+		} else if (!strcmp(k, "scene-scale")) {
+			if (v->kind == JNUM && v->num != 1) {
+				str_adds(&word, "scene /");
+				scalar_str(&word, v);
+			}
+		} else if (!strcmp(k, "scale")) {
+			if (!str_eq(v, "desktop")) {
+				str_adds(&word, "scale ");
+				scalar_str(&word, v);
+			}
+		} else if (!strcmp(k, "load-duty")) {
+			/* A load's alone, and all of the slot unless said. */
+			if (truthy(json_get(o, "load-threads")) && v->kind == JNUM &&
+				v->num != 100) {
+				str_adds(&word, "duty ");
+				scalar_str(&word, v);
+				str_adds(&word, "%");
+			}
+		} else if (!strcmp(k, "cost-sampling")) {
+			if (!truthy(v))
+				str_adds(&word, "no cost sampling");
 		} else if (!strcmp(k, "fullscreen")) {
 			if (truthy(v))
 				str_adds(&word, "fullscreen");
@@ -461,6 +496,24 @@ static void load_one(const char *path)
 	ndocs++;
 }
 
+/* One record of a folder, or of the paths given: a run already held, under
+ * another name, is one run and not a repeat of it. */
+static void load_new(const char *path)
+{
+	const int before = ndocs;
+	load_one(path);
+	if (ndocs == before)
+		return;
+	const char *id = run_id(&docs[before]);
+	for (int i = 0; *id && i < before; i++)
+		if (!strcmp(run_id(&docs[i]), id)) {
+			json_free(docs[before].doc);
+			free((char *)docs[before].path);
+			ndocs = before;
+			return;
+		}
+}
+
 /* Every sound record under `paths`, oldest first. */
 static void load_paths(char *const paths[], int npaths)
 {
@@ -514,12 +567,12 @@ static void load_paths(char *const paths[], int npaths)
 						 pl && p[pl - 1] == '/' ? "" : "/", names[k]);
 				const size_t fl = strlen(full);
 				if (fl > 5 && !strcmp(full + fl - 5, ".json"))
-					load_one(full);
+					load_new(full);
 				free(names[k]);
 			}
 			free(names);
 		} else {
-			load_one(p);
+			load_new(p);
 		}
 	}
 	sort_by_started();
@@ -992,10 +1045,22 @@ static int pick(const char *key, int **out)
 	*out = malloc(sizeof **out * ((size_t)ndocs + 1));
 	if (!*out)
 		return 0;
-	for (int i = 0; i < ndocs; i++)
-		if (!strcmp(key, run_id(&docs[i])) ||
-			!strcmp(key, run_series(&docs[i])))
+	/* A run named is taken as it is; of a series, the runs that ended whole,
+	 * as the table and the fit have it. */
+	int left = 0;
+	for (int i = 0; i < ndocs; i++) {
+		if (!strcmp(key, run_id(&docs[i])))
 			(*out)[n++] = i;
+		else if (!strcmp(key, run_series(&docs[i]))) {
+			if (complete(&docs[i]))
+				(*out)[n++] = i;
+			else
+				left++;
+		}
+	}
+	if (left)
+		fprintf(stderr, "%s: %d run%s not complete, left out\n", key, left,
+				left == 1 ? "" : "s");
 	if (n)
 		return n;
 	if (access(key, R_OK) == 0) {

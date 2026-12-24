@@ -737,9 +737,11 @@ static bool parse_args(FnlInitDesc *d, int argc, char **argv, int *status)
 		"--second-window", "--every-output",    "--view=", "--fps=",
 		"--width=", "--supersample=",
 		/* These change the run and have no row of their own: an identity,
-		 * a bar of the caller's, the caller's cursor, the event echo. */
+		 * a bar of the caller's, the caller's cursor, the event echo, a
+		 * reader of pads, a finger that is no pointer. */
 		"--app-id=",       "--app-name=",       "--bare-titlebar",
-		"--cursor-image",  "--echo-events",
+		"--cursor-image",  "--echo-events",     "--pads",
+		"--no-touch-pointer",
 	};
 
 	for (int i = 1; i < argc; i++) {
@@ -1643,8 +1645,10 @@ static void extras_show(FnlApp *app)
 static FnlResult run(FnlApp *app, const FnlCallbacks *cb)
 {
 	FnlResult rc = fnl_start(app, cb);
-	if (rc < 0)
+	if (rc < 0) {
+		snprintf(g_run_why, sizeof g_run_why, "%s", fnl_last_error());
 		return rc;
+	}
 	for (;;) {
 		/* The key's wish, spent before the turn that would draw the run with
 		 * it: a window opened here draws from this turn on. A hide asks the

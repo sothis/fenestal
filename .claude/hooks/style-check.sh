@@ -29,7 +29,7 @@ rel=${file#"$root"/}
 
 case "$rel" in
     src/*.c|src/*.h|src/*.m|tools/*.c|tools/*.h|tools/*.m|shaders/*) ;;
-    CMakeLists.txt) ;;
+    CMakeLists.txt|fenestal.map) ;;
     include/*.h|examples/*.c|examples/*.h|examples/*.m) ;;
     testbed/*.c|testbed/*.h|testbed/*.m|testbed/shaders/*) ;;
     demos/*.c|demos/*.h|demos/*.m|demos/*/shaders/*) ;;

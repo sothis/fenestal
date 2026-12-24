@@ -18,9 +18,10 @@
  * Every pipeline here is made for the window's pass -- the drawable's
  * format, the window's depth, one sample -- and MLAA's own pass is given a
  * depth of the same format for the same reason, so that one set serves
- * both. None tests or writes the depth. The resolve is the one exception:
- * it samples the scene's depth, so it draws in a pass with no depth
- * attachment and its pipeline declares none (make_pso()).
+ * both. None tests or writes the depth. The two resolves are the exception,
+ * TAAU's, which samples the scene's depth, and supersampling's: each draws in
+ * a pass with no depth attachment and its pipeline declares none
+ * (make_pso()).
  */
 
 #include "core/app.h"
@@ -129,10 +130,10 @@ static id<MTLRenderPipelineState> make_pso(App *a, const PsoDesc *s)
 	d.vertexFunction = vs;
 	d.fragmentFunction = fs;
 	d.rasterSampleCount = 1;
-	/* The resolve samples the scene's depth, so the pass it draws in binds
-	 * no depth attachment and its pipeline must declare none either: a
+	/* The passes the two resolves draw in bind no depth attachment -- TAAU's
+	 * samples the scene's -- and their pipelines must declare none either: a
 	 * pipeline that declares one cannot be used in a pass that has none.
-	 * Unset (MTLPixelFormatInvalid) is that. It is the one such pipeline. */
+	 * Unset (MTLPixelFormatInvalid) is that. */
 	if (strcmp(s->name, "TAAU") != 0 && strcmp(s->name, "SSAA") != 0)
 		d.depthAttachmentPixelFormat = MT_DEPTH_FORMAT;
 
@@ -664,6 +665,9 @@ bool mt_image_supported(const App *a)
  * does not appear, which is what fnl_image_supported() promised. */
 static bool image_upload(App *a, FnlImage *img)
 {
+	/* Past the limit Metal asserts rather than returning nil. */
+	if (img->w > MT_MAX_EXTENT || img->h > MT_MAX_EXTENT)
+		return false;
 	/* _sRGB where the window is, as the cover and the atlas: the sampler
 	 * decodes each texel to linear before the blend and the drawable
 	 * re-encodes on write. */
@@ -698,10 +702,10 @@ void mt_overlay_image(App *a, FnlImage *img, int x, int y, int w, int h)
 		return;
 
 	if (!img->gpu && !image_upload(a, img)) {
-		fnl_log(FNL_LOG_WARN, "the %dx%d image would not upload; it is "
-				"not drawn", img->w, img->h);
+		image_refused(img);
 		return;
 	}
+	img->refused = false;
 
 	/* What was appended before it is behind it: the core flushed the
 	 * rectangles and strokes before this call, so the image lands between

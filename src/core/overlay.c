@@ -441,6 +441,10 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 	 * moves; past either end, what text_resampled() explains. */
 	const float qf =
 		text_resampled(a) ? (float)s120 / (float)FONT_SCALE[a->font_si] : 1.0f;
+	/* The proportional pen's step, at the scale in force between two rungs as
+	 * past the ends: the quads keep the rung's own pixels there, and the
+	 * advances may not, or a string runs past the width measured for it. */
+	const float step = (float)s120 / (float)FONT_SCALE[a->font_si];
 	/* `y` is the top of the glyph box; the baseline is one cap height below,
 	 * which is what the overlay's vertical centring is written against. */
 	const int base_px = surf_pt(a, y + text_height(sz), s120);
@@ -493,13 +497,13 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 		 * tie about once in ten thousand positions.
 		 *
 		 * Monospaced: the point position, rounded once per glyph.
-		 * Proportional: the advances are pixels at this scale, so the
-		 * string's origin is rounded once and the steps accumulate. */
+		 * Proportional: the advances are pixels, brought to this scale, so
+		 * the string's origin is rounded once and the steps accumulate. */
 		int pen_px = mono ? surf_pt(a, x + i * adv, s120)
 						  : origin_px + (int)(pen_prop + 0.5f);
 		/* Stepped before the glyph is drawn rather than after: a glyph with no
 		 * ink still moves the pen, and the width measure counts it. */
-		pen_prop += (float)cl->adv * qf;
+		pen_prop += (float)cl->adv * step;
 
 		if (!cl->w || !cl->h)
 			continue; /* space, or a blank glyph */

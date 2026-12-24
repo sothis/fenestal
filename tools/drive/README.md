@@ -638,8 +638,9 @@ unless the machine is in `cold-hosts` as well and not booted `--warm`.
 what can be done over ssh -- the task, Defender's exclusion, no sleep on mains,
 the name written down. A round opens with what its figures are read against:
 the Windows build, each GPU and its driver, the panel's mode, the power source
-and plan, the scale. `VK_*`, `FNL_VK_*`, `FNL_GPU` and `FNL_FAULT` in the
-harness's environment are handed to the program there (`FORWARD_WIN`), so the
+and plan, the scale. `VK_*`, `FNL_VK_*`, `FNL_GPU`, `FNL_FAULT`, `MESA_*` and
+`LP_*` in the harness's environment are handed to the program there
+(`FORWARD_WIN`), so the
 layer goes in front of a round as on this desktop; the SDK's layer needs the
 Visual C++ runtime, and without it is registered and does not load.
 `build/linux/linux-x86_64-v2/release/native-run` (`tools/probe/native_run.c`)
@@ -779,9 +780,9 @@ The machines are `FNL_DRIVE_BARE`'s or the lines of
 `KEY=VALUE` word after the destination is that machine's: every program a round
 starts there is given it, and one `bare-run` starts, unless its `--env` names
 the variable too (`fpbox fpbox MESA_VK_WSI_DEBUG=noshm`, the mode that
-machine's Xorg wants). This desk's environment does not reach it:
-a layer, a driver's option or a device is a word of the line, or the round's
-`--validation on`.
+machine's Xorg wants). Of this desk's environment `VK_*`, `FNL_VK_*`,
+`FNL_GPU`, `FNL_FAULT`, `MESA_*` and `LP_*` reach it (`FORWARD_BARE` in
+`env.c`), and nothing else; the layer is also the round's `--validation on`.
 
 `round --setup <name>` installs what a minimal Debian or Arch with Xorg lacks
 -- the Vulkan loader and Mesa's drivers, `vulkan-tools`, the validation layers,

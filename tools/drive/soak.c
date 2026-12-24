@@ -109,13 +109,7 @@ static void fails_json(Str *s, const char *const *fails, int n)
 	for (int i = 0; i < n; i++) {
 		if (i)
 			str_adds(s, ", ");
-		str_addc(s, '"');
-		for (const char *p = fails[i]; *p; p++) {
-			if (*p == '"' || *p == '\\')
-				str_addc(s, '\\');
-			str_addc(s, *p);
-		}
-		str_addc(s, '"');
+		ledger_json(s, fails[i]);
 	}
 	str_addc(s, ']');
 }
@@ -274,8 +268,16 @@ int main(int argc, char **argv)
 			printf("%6.1f min  %8ld KiB\n", t, kib);
 		fflush(stdout);
 	}
-	/* The program ends its own run at the seconds asked; one still going
-	 * is ended here. */
+	/* The program drives five seconds longer than this samples, after a
+	 * settle of its own, and ends itself: waited for, since the leak check at
+	 * its exit is part of the run and a signal ends it with none. One still
+	 * going a minute later is ended here. */
+	const double own_end = mono() + 65.0;
+	while (!ended && mono() < own_end) {
+		ended = waitpid(pid, &status, WNOHANG) == pid;
+		if (!ended)
+			nap(0.25);
+	}
 	if (!ended && waitpid(pid, &status, WNOHANG) == 0) {
 		stopped = true;
 		kill(pid, SIGTERM);

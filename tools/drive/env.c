@@ -346,6 +346,12 @@ int env_select(const char *spec, Env **out, int max)
 		fprintf(stderr, "stress: no environment is called %s\n", spec);
 		return -1;
 	}
+	if (!have && (want_machine || want_device)) {
+		fprintf(stderr, "stress: %s names a machine or a device its host "
+						"list does not have\n",
+				spec);
+		return -1;
+	}
 	return have;
 }
 
@@ -512,6 +518,11 @@ static void kill_prog(Prog *pr)
 
 static void port_drop(Port *p)
 {
+	/* A bridge's process, which port_spawn() made: ended and reaped. */
+	if (p->cmd > 0) {
+		kill(p->cmd, SIGTERM);
+		waitpid(p->cmd, NULL, 0);
+	}
 	if (p->rfd > 0)
 		close(p->rfd);
 	if (p->wfd > 0 && p->wfd != p->rfd)
@@ -1559,6 +1570,9 @@ static bool x11_forward(Env *e, const char *dest)
 	remove(e->xauth);
 	for (int dno = 10; dno < 100; dno++) {
 		const int port = 6000 + dno;
+		/* Another's listener would answer for ours below. */
+		if (tcp_up(port))
+			continue;
 		/* A connection of its own, bounded and not shared: a forward made
 		 * through the master would be the master's, and outlive the kill
 		 * that is this one's end. */
@@ -1582,11 +1596,23 @@ static bool x11_forward(Env *e, const char *dest)
 		}
 		if (pid < 0)
 			return false;
-		nap(0.4);
-		if (!tcp_up(port)) {
+		/* Up when it listens; a port that is taken ends ssh instead
+		 * (ExitOnForwardFailure). */
+		bool         up = false, over = false;
+		const double by = mono() + 15.0;
+		while (!up && !over && mono() < by) {
+			nap(0.02);
+			over = waitpid(pid, NULL, WNOHANG) == pid;
+			up   = !over && tcp_up(port);
+		}
+		if (over)
+			continue;
+		if (!up) {
+			/* The machine and not the port: another display would wait as
+			 * long. */
 			kill(pid, SIGTERM);
 			waitpid(pid, NULL, 0);
-			continue;
+			return false;
 		}
 		char cmd[1800];
 		snprintf(cmd, sizeof cmd,
@@ -2018,8 +2044,9 @@ static bool bare_start(Env *e, const char *variant)
 		}
 		free(was);
 	}
+	/* `driver_back` stays: a move whose ssh was cut goes on there to its
+	 * end, and one back to where the GPU is does nothing. */
 	if (driver && !bare_driver_move(name, driver)) {
-		e->driver_back[0] = '\0';
 		snprintf(e->skip, sizeof e->skip, "the GPU did not move to %s",
 				 driver);
 		return false;
@@ -3253,6 +3280,17 @@ static size_t b64_decode(const char *s, unsigned char *out, size_t max)
 	return got;
 }
 
+/* A picture made on the machine, removed there once it has been copied. */
+static void remote_rm(Env *e, const char *qdest, const char *remote)
+{
+	char cmd[1900];
+	snprintf(cmd, sizeof cmd, "%sssh -n %s %.600s 'rm -f %.900s' 2>/dev/null",
+			 ssh_bound(SSH_BOUND_S), ssh_opts(e->dest), qdest, remote);
+	if (system(cmd) != 0) {
+		/* It is one file in a temporary directory. */
+	}
+}
+
 bool env_shot(Env *e, const char *path)
 {
 	Port *p = env_port(e);
@@ -3311,7 +3349,9 @@ bool env_capture(Env *e, const char *path)
 					 "scp -q %s %.300s:%.900s '%.900s'",
 					 ssh_opts(e->dest), qd, run, disp, remote,
 					 ssh_opts(e->dest), e->dest, remote, path);
-			return system(cmd) == 0;
+			const bool got = system(cmd) == 0;
+			remote_rm(e, qd, remote);
+			return got;
 		}
 		if (e->kind == EK_WAYLAND_BARE) {
 			/* weston's own screenshooter writes the file there. */
@@ -3328,7 +3368,9 @@ bool env_capture(Env *e, const char *path)
 					 "scp -q %s %.400s:%.200s '%s'",
 					 ssh_opts(e->dest), qd, remote, ssh_opts(e->dest),
 					 e->dest, remote, path);
-			return system(cmd) == 0;
+			const bool got = system(cmd) == 0;
+			remote_rm(e, qd, remote);
+			return got;
 		}
 		/* A KMS window is the output: the frame the library read back is
 		 * the one page-flipped in the copy path, and the screen itself is

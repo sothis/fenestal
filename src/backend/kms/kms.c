@@ -3678,11 +3678,11 @@ static void buttons_release_all(App *a, KmsInput *d)
 			button_post(a, d, (FnlButton)b, false, ms);
 }
 
-/* A device that has gone. Its keys go with it, all of them: the held set is
- * one for every keyboard, and a key held on another is rare enough to lose.
- * Its buttons are released, every one it holds: a device gone sends no
- * release, so one it still held -- the kernel's state read as it goes says
- * so as often as not -- would be held for good. */
+/* A device that has gone. Its keys go with it, and the held set is read
+ * afresh from the keyboards left (keys_reseed()), so a key held on another
+ * stays held. Its buttons are released, every one it holds: a device gone
+ * sends no release, so one it still held -- the kernel's state read as it
+ * goes says so as often as not -- would be held for good. */
 static void input_remove(App *a, KmsInput *d)
 {
 	struct BackendState *p = a->backend_state;
@@ -4719,6 +4719,17 @@ static bool scan_skip(App *a, double now, double vb, bool alone)
 	return true;
 }
 
+/* [render] A frame not shown owes another turn before the window rests, or
+ * the one before it stays on the screen: the next turn, or, where the pair
+ * or the mode was refused, the one that tries it again. */
+static void scan_owe(App *a)
+{
+	if (a->backend_state->scan_failed)
+		fnl_invalidate_in(a, (int)(KMS_SCAN_RETRY_S * 1000.0) + 1);
+	else
+		a->present_retry = true;
+}
+
 /* A frame whose flip found the CRTC busy (scan_flip()'s 0) -- a commit of
  * ours pending to its vblank, as the copy path's nonblocking cursor commits
  * are -- held again for the vblank after it: still the newest, and not
@@ -4806,10 +4817,13 @@ static void kms_present_due(App *a)
 	}
 	const int slot = p->scan_held;
 	hold_drop(a);
-	if (scan_flip(a, slot, p->held_index) == 0) {
+	const int shown = scan_flip(a, slot, p->held_index);
+	if (shown == 0)
 		hold_again(a, slot, p->held_index);
+	if (shown <= 0 && a->present_due_at <= 0.0)
+		scan_owe(a);
+	if (shown == 0)
 		return;
-	}
 	p->hold_shown = 0.0;
 }
 
@@ -4951,7 +4965,6 @@ static int scan_begin_once(App *a)
 		 * flip to free one. Do not spin on a lost completion. */
 		if (a->present_final && flip_pending_now(a))
 			(void)flip_wait(a, FLIP_WAIT_MS);
-		a->present_retry = true;
 		p->hold_skipped = now;
 		return -1;
 	}
@@ -4996,6 +5009,8 @@ static int kms_scan_begin(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	const int back = display_lent_elsewhere(a) ? -1 : scan_begin_once(a);
+	if (back < 0)
+		scan_owe(a);
 	if (back < 0 && fnl_atomic_load_bool(&p->set_coming)) {
 		struct BackendHostState *hs = p->host;
 		fnl_atomic_store_bool(&p->set_coming, false);
@@ -5719,16 +5734,19 @@ static void kms_scan_show(App *a, int back)
 			 */
 			if (busy) {
 				fnl_sleep_seconds(KMS_SCAN_SKIP_S);
+				scan_owe(a);
 				return;
 			}
 			if (!good) {
 				/* A mode the output was switched to and will not take: the
 				 * last that did comes back at the next frame. */
 				kms_sel_refused(a, p->scan_sel, false);
+				scan_owe(a);
 				return;
 			}
 			scan_refuse(p, crtc ? "the mode would not set"
 							: "no CRTC the output reaches is free");
+			scan_owe(a);
 			return;
 		}
 		p->scan_crtc = crtc;
@@ -5763,8 +5781,11 @@ static void kms_scan_show(App *a, int back)
 	 */
 	if (!scan_hold(a, back, pending)) {
 		hold_drop(a);
-		if (scan_flip(a, back, a->presents) == 0)
+		const int shown = scan_flip(a, back, a->presents);
+		if (shown == 0)
 			hold_again(a, back, a->presents);
+		if (shown <= 0 && a->present_due_at <= 0.0)
+			scan_owe(a);
 	}
 	p->hold_shown = now_seconds();
 }
@@ -8227,13 +8248,18 @@ static void outputs_rescan(App *a, const uint32_t *named, int nn)
 	 * gone instead. The window that asked is the one it was owed to. */
 	int owed = -1;
 	if (hs->away_owed >= 0 && !((away >> hs->away_owed) & 1u)) {
+		/* Back with other modes it is another slot, as a window's own
+		 * output is followed to (window_rehome()). */
 		if ((gone >> hs->away_owed) & 1u)
+			owed = slot_live(p, hs->outputs[hs->away_owed].connector_id,
+							 gone | away);
+		else
+			owed = hs->away_owed;
+		if (owed < 0)
 			fnl_log(FNL_LOG_INFO,
 					"KMS: %s did not come back; the window "
 					"stays where it is",
 					hs->outputs[hs->away_owed].name);
-		else
-			owed = hs->away_owed;
 		hs->away_owed = -1;
 	}
 	if (gone == was_gone && !came && owed < 0 && !back)

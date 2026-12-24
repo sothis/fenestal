@@ -179,6 +179,7 @@ static int            g_drawn_n, g_shown_n;
 /* Both lists drained, the rows kept where `keep` and dropped otherwise --
  * the settle's, which the drive's figures are not about. */
 static uint64_t g_lost; /* rows the library dropped before a drain */
+static uint64_t g_over; /* rows past SHOWN_KEEP */
 
 static void drain(bool keep)
 {
@@ -190,16 +191,25 @@ static void drain(bool keep)
 		n = fnl_frame_samples(g_app, fs, 128, sizeof fs[0], &lost);
 		if (keep)
 			g_lost += lost;
-		for (int i = 0; keep && i < n && g_drawn_n < SHOWN_KEEP; i++)
-			if (fs[i].presented)
+		for (int i = 0; keep && i < n; i++) {
+			if (!fs[i].presented)
+				continue;
+			if (g_drawn_n < SHOWN_KEEP)
 				g_drawn[g_drawn_n++] = fs[i];
+			else
+				g_over++;
+		}
 	} while (n == 128);
 	do {
 		n = fnl_frame_shown(g_app, sh, 128, sizeof sh[0], &lost);
 		if (keep)
 			g_lost += lost;
-		for (int i = 0; keep && i < n && g_shown_n < SHOWN_KEEP; i++)
-			g_shown[g_shown_n++] = sh[i];
+		for (int i = 0; keep && i < n; i++) {
+			if (g_shown_n < SHOWN_KEEP)
+				g_shown[g_shown_n++] = sh[i];
+			else
+				g_over++;
+		}
 	} while (n == 128);
 }
 
@@ -292,7 +302,7 @@ static void drive(void)
 	if (atomic_load(&g_stop))
 		return;
 	drain(false);
-	g_lost = 0;
+	g_lost = g_over = 0;
 
 	FnlFrameStats s0, s1;
 	memset(&s0, 0, sizeof s0);
@@ -369,6 +379,10 @@ static void drive(void)
 		fprintf(stderr, "pace: %llu rows dropped by the library before they "
 				"were read; the figures below miss them\n",
 				(unsigned long long)g_lost);
+	if (g_over)
+		fprintf(stderr, "pace: %llu rows past the first %d not kept; the "
+				"shown line is the drive's beginning\n",
+				(unsigned long long)g_over, SHOWN_KEEP);
 	shown_report();
 	fflush(stderr);
 

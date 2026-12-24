@@ -103,8 +103,8 @@ enum {
 
 /* Caller images (fnl_image_create()) take a descriptor each from the srv
  * heap, after the fixed slots above, which name the library's resources and
- * are never handed on. RendererState::image_used is a bit a slot, so this is
- * a word -- the bound Vulkan's descriptor pool has, and for its reason.
+ * are never handed on. RendererState::image_used is a bit a slot. As many
+ * as Vulkan's descriptor pool holds, and the count fenestal.h names.
  *
  * Three past the last image slot: the one root signature declares a
  * four-descriptor srv range (the TAAU resolve reads four images in one
@@ -116,8 +116,8 @@ enum {
  * One heap and not a second one: a list binds at most one heap of each type,
  * and two CBV_SRV_UAV heaps in one SetDescriptorHeaps() make every Close()
  * of the frame's list fail with E_INVALIDARG on a real driver. */
-#define IMAGE_SETS_MAX 64
-_Static_assert(IMAGE_SETS_MAX <= 64, "image_used is one word of slots");
+#define IMAGE_SETS_MAX 1024
+_Static_assert(IMAGE_SETS_MAX % 64 == 0, "image_used is whole words");
 #define SRV_HEAP_COUNT (SRV_COUNT + IMAGE_SETS_MAX + 3)
 
 /* An image the GPU draws into, with its depth where it has one. Null
@@ -306,7 +306,7 @@ struct RendererState {
 	ID3D12PipelineState *pso_blit;
 	ID3D12PipelineState *pso_mlaa;
 	ID3D12PipelineState *pso_ssaa;
-	/* The resolve: the fetch's vertex stage and a fragment stage reading two
+	/* The resolve: the fetch's vertex stage and a fragment stage reading four
 	 * images, so a state of its own. */
 	ID3D12PipelineState *pso_taau;
 	/* The cover: the fetch's shaders blended by a constant, drawing
@@ -337,11 +337,11 @@ struct RendererState {
 	 * as the images are made and freed (d3d_overlay_image(),
 	 * d3d_image_free()). `image_used` has a bit a slot. */
 	ID3D12PipelineState *pso_image;
-	uint64_t image_used;
-	/* Caller images destroyed while a recording was open, whose draws that
-	 * list still names: a list through D3dImageObj::retire_next, let go by
-	 * d3d_images_retire() after the frame is submitted. overlay.c owns the
-	 * objects; this is the head. */
+	uint64_t image_used[IMAGE_SETS_MAX / 64];
+	/* Caller images destroyed while a list that names them may still run: a
+	 * list through D3dImageObj::retire_next, each let go by
+	 * d3d_images_retire() once the fence has passed its retire_at.
+	 * overlay.c owns the objects; this is the head. */
 	void *img_retire;
 	/* The uploads submitted and not yet known done: D3dUpload, overlay.c's;
 	 * let go by d3d_images_retire(). */

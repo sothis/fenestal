@@ -69,7 +69,7 @@ void mt_wait_idle(App *a)
  * cache, so a second start costs a lookup. */
 /* Every MSL stage built for one device's overlay, kept by the source it came
  * from: the overlay asks for more stages than it has -- the fullscreen
- * vertex stage four times, the blit fragment twice -- and a compile is tens
+ * vertex stage and the blit fragment are shared -- and a compile is tens
  * of milliseconds. The table is the device's, in RendererState, since a
  * second window's overlay compiles for its own device on its own render
  * thread; mt_functions_forget() empties it at the top, so a rebuild builds
@@ -100,7 +100,7 @@ static id<MTLFunction> compile_stage(id<MTLDevice> device, const char *msl,
 }
 
 /* The distinct stages of `msl` not yet in the table, compiled side by side
- * -- a first launch has no shader cache, and each of the twelve is tens of
+ * -- a first launch has no shader cache, and each of them is tens of
  * milliseconds, on one core after another -- and put in the table. One that
  * fails is left for mt_function(), which compiles it again and says why. */
 void mt_functions_warm(App *a, const char *const *msl, int n)

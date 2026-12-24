@@ -131,8 +131,10 @@ jobs:
                           timeout -k 10 120 apt-get update -q \
                               -o APT::Update::Error-Mode=any || continue
                           apt-get install -qy --download-only "$@" &
-                          p=$! n=$(got)
-                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                          p=$! n=$(got) i=0
+                          while sleep 1 && kill -0 $p 2>/dev/null; do
+                              i=$((i + 1))
+                              [ $((i % 30)) = 0 ] || continue
                               m=$(got)
                               [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
                               n=$m
@@ -228,8 +230,10 @@ jobs:
                           timeout -k 10 120 apt-get update -q \
                               -o APT::Update::Error-Mode=any || continue
                           apt-get install -qy --download-only "$@" &
-                          p=$! n=$(got)
-                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                          p=$! n=$(got) i=0
+                          while sleep 1 && kill -0 $p 2>/dev/null; do
+                              i=$((i + 1))
+                              [ $((i % 30)) = 0 ] || continue
                               m=$(got)
                               [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
                               n=$m
@@ -314,8 +318,10 @@ jobs:
                           timeout -k 10 120 apt-get update -q \
                               -o APT::Update::Error-Mode=any || continue
                           apt-get install -qy --download-only "$@" &
-                          p=$! n=$(got)
-                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                          p=$! n=$(got) i=0
+                          while sleep 1 && kill -0 $p 2>/dev/null; do
+                              i=$((i + 1))
+                              [ $((i % 30)) = 0 ] || continue
                               m=$(got)
                               [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
                               n=$m
@@ -408,8 +414,10 @@ jobs:
                           timeout -k 10 120 apt-get update -q \
                               -o APT::Update::Error-Mode=any || continue
                           apt-get install -qy --download-only "$@" &
-                          p=$! n=$(got)
-                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                          p=$! n=$(got) i=0
+                          while sleep 1 && kill -0 $p 2>/dev/null; do
+                              i=$((i + 1))
+                              [ $((i % 30)) = 0 ] || continue
                               m=$(got)
                               [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
                               n=$m
@@ -501,8 +509,10 @@ jobs:
                           timeout -k 10 120 apt-get update -q \
                               -o APT::Update::Error-Mode=any || continue
                           apt-get install -qy --download-only "$@" &
-                          p=$! n=$(got)
-                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                          p=$! n=$(got) i=0
+                          while sleep 1 && kill -0 $p 2>/dev/null; do
+                              i=$((i + 1))
+                              [ $((i % 30)) = 0 ] || continue
                               m=$(got)
                               [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
                               n=$m
@@ -615,8 +625,10 @@ jobs:
                           timeout -k 10 120 apt-get update -q \
                               -o APT::Update::Error-Mode=any || continue
                           apt-get install -qy --download-only "$@" &
-                          p=$! n=$(got)
-                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                          p=$! n=$(got) i=0
+                          while sleep 1 && kill -0 $p 2>/dev/null; do
+                              i=$((i + 1))
+                              [ $((i % 30)) = 0 ] || continue
                               m=$(got)
                               [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
                               n=$m
@@ -730,8 +742,10 @@ jobs:
                           timeout -k 10 120 apt-get update -q \
                               -o APT::Update::Error-Mode=any || continue
                           apt-get install -qy --download-only "$@" &
-                          p=$! n=$(got)
-                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                          p=$! n=$(got) i=0
+                          while sleep 1 && kill -0 $p 2>/dev/null; do
+                              i=$((i + 1))
+                              [ $((i % 30)) = 0 ] || continue
                               m=$(got)
                               [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
                               n=$m
@@ -833,8 +847,10 @@ jobs:
                           timeout -k 10 120 apt-get update -q \
                               -o APT::Update::Error-Mode=any || continue
                           apt-get install -qy --download-only "$@" &
-                          p=$! n=$(got)
-                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                          p=$! n=$(got) i=0
+                          while sleep 1 && kill -0 $p 2>/dev/null; do
+                              i=$((i + 1))
+                              [ $((i % 30)) = 0 ] || continue
                               m=$(got)
                               [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
                               n=$m
@@ -964,8 +980,10 @@ jobs:
                           timeout -k 10 120 apt-get update -q \
                               -o APT::Update::Error-Mode=any || continue
                           apt-get install -qy --download-only "$@" &
-                          p=$! n=$(got)
-                          while sleep 30 && kill -0 $p 2>/dev/null; do
+                          p=$! n=$(got) i=0
+                          while sleep 1 && kill -0 $p 2>/dev/null; do
+                              i=$((i + 1))
+                              [ $((i % 30)) = 0 ] || continue
                               m=$(got)
                               [ $((m - n)) -lt $((30 * f)) ] && kill $p && break
                               n=$m

@@ -27,7 +27,7 @@ Participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 ## API changes and implementation changes
 
 Fenestal is a library with a public API (`include/fenestal/`) and a binary
-interface pinned against a baseline (`tools/abi/`). The API is 1.2, stable
+interface pinned against a baseline (`tools/abi/`). The API is 1.3, stable
 since 1.0: only additions are made until a major release, and `fnl_init()`
 accepts a header whose minor is not above the library's (`fenestal.h`
 *stability*, DESIGN.md *Compatibility*). It is held to that in two ways: enum

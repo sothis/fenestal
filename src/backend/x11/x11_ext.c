@@ -47,6 +47,7 @@
 /* XKB's opcodes. */
 #define XKB_USE_EXTENSION     0
 #define XKB_SELECT_EVENTS     1
+#define XKB_GET_MAP           8
 #define XKB_GET_NAMES        17
 #define XKB_PER_CLIENT_FLAGS 21
 
@@ -78,6 +79,7 @@
 #define XKB_USE_CORE_KBD              0x0100
 #define XKB_PCF_DETECTABLE_AUTOREPEAT 0x0001
 #define XKB_KEY_NAMES_MASK            (1u << 9)
+#define XKB_KEY_SYMS_MASK             (1u << 1)
 
 /* xcb_extension_t is mutable by design: libxcb caches the negotiated opcode in
  * global_id, so these cannot be const. */
@@ -609,6 +611,79 @@ unsigned int x11_key_names_ask(struct BackendState *p)
 void x11_key_names_take(struct BackendState *p, unsigned int seq)
 {
 	names_take(p, ext_take(p, seq));
+}
+
+/* The keysyms of every key, by group and level, and nothing else of
+ * XkbGetMap. Sent after XkbUseExtension, as names_send() is. */
+static unsigned int syms_send(struct BackendState *p)
+{
+	struct {
+		uint16_t device_spec, full, partial;
+		uint8_t  ranges[18];
+	} req = {
+		.device_spec = XKB_USE_CORE_KBD, .full = XKB_KEY_SYMS_MASK,
+	};
+	_Static_assert(sizeof req == 24, "XkbGetMap payload is 24 bytes");
+	return ext_send(p, &xkb_ext, XKB_GET_MAP, &req, sizeof req, true);
+}
+
+/* The reply: a 40-byte header, then for each of nKeySyms keys (byte 20) from
+ * firstKeySym (byte 17) four type indices, the groups' count in groupInfo's
+ * low nibble, their width in levels and how many keysyms follow, a group
+ * after another. What a group holds past its own levels is NoSymbol. The
+ * list is the only one asked for, and a reply that names another is not
+ * read. Bounded by the reply's own length throughout; false leaves the
+ * table as the caller had it. */
+static bool syms_take(struct BackendState *p, const uint8_t *r)
+{
+	enum { HEAD = 40, KEY = 8 };
+	if (!r)
+		return false;
+	uint32_t units = 0;
+	uint16_t present = 0;
+	memcpy(&units, r + 4, sizeof units);
+	memcpy(&present, r + 12, sizeof present);
+	if (present != XKB_KEY_SYMS_MASK || units < (HEAD - 32) / 4)
+		return false;
+	const uint8_t *at = r + HEAD;
+	size_t left       = (size_t)units * 4 - (HEAD - 32);
+	const int first = r[17], count = r[20];
+
+	Keymap km = { 0 };
+	for (int k = 0; k < count && first + k < KEYMAP_CODES; k++) {
+		if (left < KEY)
+			return false;
+		const int groups = at[4] & 0x0f, width = at[5];
+		uint16_t syms    = 0;
+		memcpy(&syms, at + 6, sizeof syms);
+		at   += KEY;
+		left -= KEY;
+		if (syms > left / 4 || groups * width > syms)
+			return false;
+		for (int g = 0; g < groups && g < KEYMAP_GROUPS; g++)
+			for (int l = 0; l < width && l < KEYMAP_LEVELS; l++)
+				memcpy(&km.sym[first + k][g][l],
+					   at + (size_t)(g * width + l) * 4, 4);
+		at   += (size_t)syms * 4;
+		left -= (size_t)syms * 4;
+	}
+	p->keymap = km;
+	return true;
+}
+
+unsigned int x11_key_syms_ask(struct BackendState *p)
+{
+	/* Asked at open before the extension's own answer is in: a server that
+	 * refuses it answers this with an error, which reads as no reply. */
+	return ext_present(p, &xkb_ext) ? syms_send(p) : 0;
+}
+
+bool x11_key_syms_take(struct BackendState *p, unsigned int seq)
+{
+	uint8_t *r      = ext_take(p, seq);
+	const bool good = syms_take(p, r);
+	free(r);
+	return good;
 }
 
 static void xkb_ask(struct BackendState *p, X11ExtAsk *ask)

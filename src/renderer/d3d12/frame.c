@@ -261,11 +261,12 @@ static void scene_pass(App *a, const FnlDrawState *ds)
 	if (scene_taau(a, ds)) {
 		const bool prev = app_taau_follows(a, D3D(a)->taau_present,
 									   D3D(a)->taau_hist_ok[a->frame ^ 1u]);
+		float mx, my;
+		app_scene_motion(a, ds, &mx, &my);
 		const TaauPush pc = {
 			.jitter = { ds->jitter_x, ds->jitter_y, prev ? TAAU_HISTORY : 0.0f,
 						D3D(a)->scene.depth ? TAAU_DEPTH_REJECT : 0.0f },
-			.texel  = { 1.0f / (float)bw, 1.0f / (float)bh, ds->motion_x,
-							ds->motion_y },
+			.texel  = { 1.0f / (float)bw, 1.0f / (float)bh, mx, my },
 		};
 		/* The colour and, beside it, the depth the next frame compares
 		 * against. */

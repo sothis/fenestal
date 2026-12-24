@@ -268,22 +268,22 @@ int main(int argc, char **argv)
 		rates = "draw";
 	printf("%-8s %s\n", "rate", "measured");
 	char work[256];
+	if (strlen(rates) >= sizeof work) {
+		fprintf(stderr, "pace: --rates is longer than %d characters\n",
+				(int)sizeof work - 1);
+		return 2;
+	}
+	/* A comma is the separator the command line uses, or a space. */
 	snprintf(work, sizeof work, "%s", rates);
+	for (char *c = work; *c; c++)
+		if (*c == ',')
+			*c = ' ';
 	char *rate_list[RATES_MAX + 1];
 	const int n = words(work, rate_list, RATES_MAX);
-	for (int i = 0; i < n; i++) {
-		char rate[32];
-		snprintf(rate, sizeof rate, "%s", rate_list[i]);
-		/* A comma is the separator the command line uses. */
-		char *comma = strchr(rate, ',');
-		while (comma) {
-			*comma = '\0';
-			cell(variant, backend, rate, seconds, settle, "", draw,
-				 no_vsync);
-			memmove(rate, comma + 1, strlen(comma + 1) + 1);
-			comma = strchr(rate, ',');
-		}
-		cell(variant, backend, rate, seconds, settle, "", draw, no_vsync);
-	}
-	return 0;
+	int failed  = 0;
+	for (int i = 0; i < n; i++)
+		if (!cell(variant, backend, rate_list[i], seconds, settle, "", draw,
+				  no_vsync))
+			failed++;
+	return failed ? 1 : 0;
 }

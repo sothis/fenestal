@@ -397,9 +397,12 @@ static void publish_output(App *a, bool force)
 	/* The mode's own interval where the screen names one: maximumFramesPer
 	 * Second is the panel's maximum, and a fixed mode below it (a 60 Hz
 	 * choice on a 120 Hz panel, a 4K30 one) would have the loop spacing on
-	 * a rate the display does not run. The maximum is the fallback, and
-	 * neither leaves the period the loop measures. */
-	const NSTimeInterval step = s.displayUpdateGranularity;
+	 * a rate the display does not run. On a variable-rate panel the
+	 * granularity is only the step a longer frame ends on, finer than any
+	 * refresh, and the shortest refresh is the interval. The maximum is the
+	 * fallback, and neither leaves the period the loop measures. */
+	const NSTimeInterval step =
+		fmax(s.displayUpdateGranularity, s.minimumRefreshInterval);
 	const NSInteger fps       = s.maximumFramesPerSecond;
 	unsigned int mhz          = 0;
 	if (step > 0.0)
@@ -888,8 +891,8 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 		tracking = [[NSTrackingArea alloc]
 			initWithRect:NSZeroRect
 				 options:NSTrackingMouseEnteredAndExited |
-						 NSTrackingMouseMoved | NSTrackingCursorUpdate |
-						 NSTrackingActiveAlways | NSTrackingInVisibleRect
+						 NSTrackingMouseMoved | NSTrackingActiveAlways |
+						 NSTrackingInVisibleRect
 				   owner:self
 				userInfo:nil];
 		[self addTrackingArea:tracking];
@@ -921,31 +924,19 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 
 /* ---- the pointer --------------------------------------------------------- */
 
-- (void)cursorUpdate:(NSEvent *)e
-{
-	if (!app)
-		return;
-	const NSPoint pt = event_pt(app, e);
-	/* The desktop may have put its own cursor up -- a Space switched to, a
-	 * consent prompt answered -- so what is set on screen is not what
-	 * cursor_apply() last sent. -1 is no answer of deco_cursor()'s, so
-	 * nothing applied reads as none. */
-	app->backend_state->cursor_kind = -1;
-	Edge edge;
-	const Zone z = deco_hit(app, pt.x, pt.y, &edge);
-	cursor_apply(app, z, edge);
-}
-
 - (void)pointer:(NSEvent *)e
 {
 	if (!app)
 		return;
 	if (pen_point(e))
 		pen_report(app, e, event_pt(app, e));
-	if (app->pointer_captured)
-		pointer_relative(app, e);
-	else
+	if (!app->pointer_captured)
 		pointer_at(app, event_pt(app, e));
+	/* The tracking area is active always, so moves go on arriving at a
+	 * window without the focus, whose capture is suspended: the pointer is
+	 * the desktop's then, and its movement no turn of the caller's view. */
+	else if (app->backend_state->cursor_hidden)
+		pointer_relative(app, e);
 }
 
 /* A move with no button down, so a release kept from the view is owed. A
@@ -980,7 +971,12 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 	/* A caller should hear where: a hover that waits for the pointer to
 	 * move again is stale for one that enters and stops. The tracking area
 	 * brings both edges, and app_pointer_presence() is what turns them into
-	 * the caller's FNL_EVENT_ENTER and FNL_EVENT_LEAVE. */
+	 * the caller's FNL_EVENT_ENTER and FNL_EVENT_LEAVE.
+	 *
+	 * The cursor is the process's and not the window's, so what is up is
+	 * not what cursor_apply() last sent for this one: another window, or
+	 * the desktop, has set its own since. */
+	app->backend_state->cursor_kind = -1;
 	pointer_at(app, event_pt(app, e));
 	app_pointer_presence(app, true, app->ptr_x, app->ptr_y);
 }
@@ -1301,6 +1297,9 @@ static void compose_discard(App *a)
 /* fs_settle(), defined below the delegate class the owed toggle is asked
  * through. */
 static void fs_settle(App *a);
+static void cocoa_request_size(App *a, int w_pt, int h_pt);
+static void cocoa_set_output(App *a, const char *name);
+static void cocoa_cursor_changed(App *a);
 
 /* What AppKit tells the window, each turned into the publish it moves. */
 @interface FnlCocoaWindowDelegate : NSObject <NSWindowDelegate>
@@ -1372,7 +1371,13 @@ static void fs_settle(App *a);
 	(void)n;
 	if (!app)
 		return;
-	publish_output(app, false);
+	/* isZoomed compares the whole frame, its origin too: a zoomed window
+	 * dragged away stops being one, with no resize to say so. */
+	if (app->is_maximized !=
+		(!app->is_fullscreen && WIN(app->backend_state).zoomed))
+		publish_size(app);
+	else
+		publish_output(app, false);
 	if (app_text_input(app))
 		[VIEW(app->backend_state).inputContext
 			invalidateCharacterCoordinates];
@@ -1468,6 +1473,12 @@ static void fs_settle(App *a);
 	(void)n;
 	[self keysToView];
 	[self focus:true];
+	/* A Space switched to, a consent prompt answered: a cursor of the
+	 * desktop's may be up over a pointer that never left. */
+	if (app) {
+		app->backend_state->cursor_kind = -1;
+		cocoa_cursor_changed(app);
+	}
 }
 
 - (void)windowDidResignKey:(NSNotification *)n
@@ -1539,6 +1550,19 @@ static void fs_settle(App *a)
 	} else {
 		p->fs_max_owed = 0;
 	}
+	/* And a place and a size asked for on the way out, which are the plain
+	 * window's: let go where it ends as anything else. */
+	char output[OUTPUT_NAME_MAX];
+	snprintf(output, sizeof output, "%s", p->fs_output);
+	const int size_w = p->fs_size_w, size_h = p->fs_size_h;
+	p->fs_output[0] = '\0';
+	p->fs_size_w = p->fs_size_h = 0;
+	if (toggling || zoom == 1 || !p->window || a->is_fullscreen)
+		return;
+	if (output[0])
+		cocoa_set_output(a, output);
+	if (size_w > 0 && !a->is_maximized)
+		cocoa_request_size(a, size_w, size_h);
 }
 
 /* Fullscreen is AppKit's own, a space of its own with the menu bar and the
@@ -2656,8 +2680,16 @@ static void cocoa_update_scale(App *a)
  * bottom-left origin does not do by itself. */
 static void cocoa_request_size(App *a, int w_pt, int h_pt)
 {
+	struct BackendState *p = a->backend_state;
+	/* The state is left at the animation's start, and AppKit puts the
+	 * window's old frame back inside it: asked as it ends (fs_settle()). */
+	if (p->fs_transition) {
+		p->fs_size_w = w_pt;
+		p->fs_size_h = h_pt;
+		return;
+	}
 	@autoreleasepool {
-		NSWindow *w = WIN(a->backend_state);
+		NSWindow *w = WIN(p);
 		NSRect f = w.frame;
 		const CGFloat top = NSMaxY(f);
 		f.size = NSMakeSize(from_pt(a, w_pt), from_pt(a, h_pt));
@@ -2741,6 +2773,10 @@ static void cocoa_set_output(App *a, const char *name)
 		if (a->is_fullscreen) {
 			fnl_log(FNL_LOG_INFO, "a fullscreen window is a Space of its own "
 					"and stays where it is: not moved to %s", name);
+			return;
+		}
+		if (p->fs_transition) { /* as cocoa_request_size() */
+			snprintf(p->fs_output, sizeof p->fs_output, "%s", name);
 			return;
 		}
 		if (w.zoomed) {

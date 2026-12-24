@@ -11,7 +11,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        The API is 1.2, stable since 1.0: it only grows -- enum values are
+        The API is 1.3, stable since 1.0: it only grows -- enum values are
         appended and descriptors grow only at their end -- and a change to
         what is declared waits for a major release. A pull request for an API
         change touches the header, a caller in a program the build makes, the

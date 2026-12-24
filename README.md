@@ -1,7 +1,7 @@
 # Fenestal
 
 [![CI](https://github.com/sothis/fenestal/actions/workflows/ci.yml/badge.svg)](https://github.com/sothis/fenestal/actions/workflows/ci.yml)
-[![API version](https://img.shields.io/badge/API-1.2-blue)](include/fenestal/fenestal.h)
+[![API version](https://img.shields.io/badge/API-1.3-blue)](include/fenestal/fenestal.h)
 [![License: MIT + third-party notices](https://img.shields.io/badge/license-MIT%20%2B%20notices-green)](LICENSE)
 [![C standard](https://img.shields.io/badge/C-C11-orange)](CMakeLists.txt)
 [![Repository](https://img.shields.io/badge/github-sothis%2Ffenestal-lightgrey)](https://github.com/sothis/fenestal)
@@ -405,6 +405,8 @@ The library reads these in every program's environment.
 | `FNL_MAX_FPS=<n>` | the frame rate a window without vsync is capped at, 360 by default; `0` draws flat out, for measuring; the titlebar's spin box changes it at run time |
 | `FNL_ECHO_EVENTS=1` | print every event the program is handed, on stderr |
 | `FNL_FREEZE_TIME=<seconds>` | hold the scene's clock (`FnlFrame::scene_time`) at that many seconds, for a capture that is the same picture every run; the event clock runs on (`fnl_set_scene_time_frozen()`) |
+| `FNL_FRAME_TIME=<seconds>` | hold the frame clock too, `FnlFrame::time` with `scene_time`, from the first frame on; the MCP port's `capture` and `record` move it. `fnl_time()` and the events' stamps run on |
+| `FNL_HIDE_DECOR=1` | draw no titlebar and no outline, for a capture of the presentable area alone; the geometry and the hit tests are as before |
 | `FNL_COST_PARTS=1` | in the frame-times log (the testbed's `--frame-times`), what the two cost figures are made of (`docs/comparable-frame-costs.md`) |
 | `FNL_GPU_RANK` | the GPU list ranked by measured frame rate (the testbed's `--gpu-rank`) |
 | `FNL_KMS_OUTPUT`, `FNL_KMS_LAYOUT`, `FNL_GPU_DRIVER` | KMS: the output, the keyboard layout, a move between kernel drivers (*On a bare display*) |
@@ -450,11 +452,12 @@ and reads its arguments with `fnl_mcp_arg_number()`, `fnl_mcp_arg_bool()`
 and `fnl_mcp_arg_string()` (`examples/mcp_tools.c`). The library's
 tools are `state`, `events`, `key`, `text`, `pointer`, `touch`, `pad` (a
 gamepad of its own, where the program opened pads), `capture` (a PNG of the
-frame as drawn, not as composited), `controls` (where the library's
-titlebar controls are), `window` (the knobs the titlebar drives), `log` (the
-warnings and errors it has logged), `process` (the process's CPU, memory and
-frames) and, in a Debug tree, `fault`;
-`tools/list` says what each takes. One client at a
+frame as drawn, not as composited, at a `time` where one is named), `record`
+(frames stepped through time and written raw to a file or a FIFO),
+`controls` (where the library's titlebar controls are), `window` (the knobs
+the titlebar drives), `log` (the warnings and errors it has logged),
+`process` (the process's CPU, memory and frames) and, in a Debug tree,
+`fault`; `tools/list` says what each takes. One client at a
 time, the socket is the user's alone (a port is not), and nothing is open
 unless asked for. DESIGN *Driven from inside* has what it is and is not for.
 
@@ -475,11 +478,11 @@ links each of them that its renderers allow.
 
 ## Compatibility
 
-Fenestal is 1.2. A program built against 1.x builds and runs against every
+Fenestal is 1.3. A program built against 1.x builds and runs against every
 later 1.y, at the source and at the binary: `fnl_init()` accepts a header whose
 minor is not above the library's, the shared object's symbols are versioned by
-the release that added them (nodes `FENESTAL_1_0`, `FENESTAL_1_1` and
-`FENESTAL_1_2`, in `libfenestal.so.1`), and only additions are made.
+the release that added them (nodes `FENESTAL_1_0` to `FENESTAL_1_3`, in
+`libfenestal.so.1`), and only additions are made.
 The header's *stability* block is the promise, and says what 1.0 is not (a
 runtime move, per-pixel TAAU motion; touch, pens and gamepads came in 1.2)
 and what is experimental (HDR). `CHANGELOG.md` says what each release added. The
@@ -614,6 +617,7 @@ Its options, beside the environment variables above:
 | `--reserve-log` | `fnl_titlebar_reserve()`'s answer twice a second, for a caller's titlebar |
 | `--shapes` | the shapes panel from the first frame (`O` toggles it): the wash, rounded rectangle, disc and gradient |
 | `--freeze` | the scene at a held pose while the library's clock runs, so TAAU still gathers its samples (`F2` stops the clock) |
+| `--supersample=<n>` | render the scene at `n` percent each way, 100 (off, the default) to 400, and filter it down to the window (`fnl_set_supersample()`) |
 | `--fps=<n>` | hold the window to `n` presents a second: a moving scene advances further between frames |
 | `--width=<pt>` | open the window at this presentable width in points, for capturing the titlebar where a control gives way |
 | `--cursor-image` | the pointer over the scene as a picture of the program's, with whether the backend shows it on stderr |

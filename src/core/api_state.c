@@ -567,7 +567,14 @@ void fnl_set_scene_motion_px(FnlApp *app, float dx_px, float dy_px)
 	 * fnl_invalidate() is: the vector reaches the draw state of a moving
 	 * scene alone, whose loop is not at rest and latches it at its next
 	 * turn, and a caller sets it every frame -- a wake into the late-latch
-	 * hold or the display wait each time, for nothing. */
+	 * hold or the display wait each time, for nothing.
+	 *
+	 * From on_record it is the frame being recorded's own, whose resolve
+	 * comes after the callback (app_scene_motion()): the draw state latched
+	 * the pair at the frame's top, before a caller working from FnlFrame
+	 * could have known it. */
+	if (app_in_scene_record(a))
+		a->motion_recorded = true;
 	fnl_mutex_lock(&a->lock);
 	if (a->want_motion_x != dx_px || a->want_motion_y != dy_px) {
 		a->want_motion_x = dx_px;

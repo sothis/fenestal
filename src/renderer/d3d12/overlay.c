@@ -666,7 +666,7 @@ void d3d_destroy_overlay(App *a)
 		D3D_RELEASE(o->tex);
 		free(o);
 	}
-	g->image_used = 0;
+	memset(g->image_used, 0, sizeof g->image_used);
 	destroy_atlas(a);
 	destroy_arenas(g->text_buf, (void **)a->text_map);
 	destroy_arenas(g->ovl_buf, (void **)a->ovl_map);
@@ -1047,17 +1047,19 @@ FnlResult d3d_text_end(App *a)
  * still going.
  */
 
-/* The lowest descriptor of the image heap nothing holds, or -1 where every
- * one is taken -- one image that does not appear, which is the bound
- * Vulkan's descriptor pool has and for its reason. */
+/* The lowest image descriptor nothing holds, or -1 where every one is
+ * taken -- one image that does not appear, as past the end of Vulkan's
+ * descriptor pool. */
 static int image_slot_take(App *a)
 {
 	struct RendererState *g = D3D(a);
-	for (int i = 0; i < IMAGE_SETS_MAX; i++)
-		if (!(g->image_used & (1ull << i))) {
-			g->image_used |= 1ull << i;
+	for (int i = 0; i < IMAGE_SETS_MAX; i++) {
+		const uint64_t bit = 1ull << (i % 64);
+		if (!(g->image_used[i / 64] & bit)) {
+			g->image_used[i / 64] |= bit;
 			return i;
 		}
+	}
 	return -1;
 }
 
@@ -1065,7 +1067,7 @@ static int image_slot_take(App *a)
  * (d3d_srv_null()). */
 static void image_slot_give(App *a, int slot)
 {
-	D3D(a)->image_used &= ~(1ull << (unsigned)slot);
+	D3D(a)->image_used[slot / 64] &= ~(1ull << (slot % 64));
 	d3d_srv_null(a, SRV_COUNT + slot);
 }
 
@@ -1129,9 +1131,11 @@ static bool image_upload(App *a, FnlImage *img)
 	if (!o)
 		return false;
 	int slot = image_slot_take(a);
-	if (slot < 0) {
-		/* Slots wait on the fence now, not on a drain at each destroy: a pool
-		 * that looks full may only be waiting for the queue. */
+	if (slot < 0 && D3D(a)->img_retire) {
+		/* A destroyed image's slot waits on the fence: a heap that looks full
+		 * may only be waiting for the queue. Not where none is waiting, or
+		 * the image past the last slot would drain the queue every frame
+		 * it is drawn in. */
 		(void)d3d_wait_idle(a);
 		d3d_images_retire(a, false);
 		slot = image_slot_take(a);
@@ -1282,12 +1286,10 @@ void d3d_overlay_image(App *a, FnlImage *img, int x, int y, int w, int h)
 		return;
 
 	if (!img->gpu && !image_upload(a, img)) {
-		fnl_log(FNL_LOG_WARN,
-				"the %dx%d image would not upload; it is "
-				"not drawn",
-				img->w, img->h);
+		image_refused(img);
 		return;
 	}
+	img->refused = false;
 
 	/* What was appended before it is behind it: the core flushed the
 	 * rectangles and strokes before this call, so the image lands between

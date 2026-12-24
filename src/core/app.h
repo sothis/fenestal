@@ -385,6 +385,8 @@ typedef struct {
  * and the latched one are memcpy'd into each other, each sized by its own
  * sizeof -- two numbers that drifted apart would read past the shorter. */
 #define OUTPUT_NAME_MAX 160
+/* The most contacts any backend follows at once. */
+#define TOUCH_QUIET_MAX 16
 
 /* The most modes and outputs the public getters and the titlebar's lists
  * read at once; FnlBackendVtbl::modes and ::outputs give at most these. */
@@ -405,7 +407,18 @@ struct FnlImage {
 	FnlImageFormat fmt;
 	void *pixels; /* the library's copy, w * h * 4 bytes */
 	void *gpu;    /* the renderer's object, or NULL */
+	bool refused; /* said once that it would not upload */
 };
+
+/* The image would not upload: tried again at the next recording, since room
+ * may come back, and said once, since a moving scene records every frame. */
+static inline void image_refused(FnlImage *img)
+{
+	if (!img->refused)
+		fnl_log(FNL_LOG_WARN, "the %dx%d image would not upload; it is "
+							  "not drawn", img->w, img->h);
+	img->refused = true;
+}
 
 /* One call a caller queued with fnl_post(), and how many are taken at once.
  * File scope rather than nested in App, where a declaration declares a type
@@ -1088,8 +1101,9 @@ typedef struct {
 _Static_assert(sizeof(SsaaPush) == 16, "SsaaPush must match ssaa.frag");
 
 /* What fnl_set_supersample() holds its percent to: 100 is off, and 400 the
- * most any scene is enlarged each way -- the shader's tap bound and the
- * largest texture every backend promises together (DESIGN *Supersampling*). */
+ * most any scene is enlarged each way, the shader's tap bound. A grid past
+ * the device's largest image is refused by the renderer at its size (DESIGN
+ * *Supersampling*). */
 #define FNL_SS_PCT_MIN 100
 #define FNL_SS_PCT_MAX 400
 
@@ -1461,6 +1475,11 @@ struct Host {
 	 * is drawn on the host's renderer, so it inherits the set rather than
 	 * naming one; FnlWindowDesc leaves the renderer to the host. */
 	uint32_t renderer_scenes;
+	/* The renderer FNL_RENDERER or FnlInitDesc::renderer named, for every
+	 * window: a scene that fails on a named one has no other to go to
+	 * (renderer_scene_next()). FNL_RENDERER_DEFAULT where none was. Set as
+	 * the first window chooses, before any render thread. */
+	FnlRenderer renderer_named;
 	/* Whether the listed GPUs span more than one renderer (renderer_spans),
 	 * as renderer_choose_and_build() computed it for the first window. */
 	bool gpu_spans;
@@ -1698,6 +1717,10 @@ struct FnlApp {
 	bool touch_driving;
 	bool touch_bar;
 	int touch_bar_id;
+	/* The contacts that went down inside a calibration, which the caller
+	 * hears nothing of until they end (app_touch()). */
+	int touch_quiet[TOUCH_QUIET_MAX];
+	int touch_quiet_n;
 	/* The keyboard focus as app_post_focus() last said it, for the pads
 	 * (pad_retarget()), and whether the window has been torn down and is no
 	 * target any longer (pad_window_gone()). The main thread's. */
@@ -2053,7 +2076,8 @@ struct FnlApp {
 	/* The renderer FNL_RENDERER or FnlInitDesc::renderer named, which the
 	 * window draws with or fails: the ranking's move then counts that
 	 * renderer's entries alone (rank.c). FNL_RENDERER_DEFAULT where none
-	 * was named. Main thread's, before the render thread. */
+	 * was named. A window after the first has the host's renderer here,
+	 * named or not. Main thread's, before the render thread. */
 	FnlRenderer renderer_named;
 	struct {
 		char driver[GPU_DRIVER_NAME_MAX];
@@ -2707,6 +2731,12 @@ struct FnlApp {
 	 * reason above: a vector latched with half of another is a reprojection
 	 * that points the wrong way. */
 	float want_motion_x, want_motion_y;
+	/* The render thread's: what takes that pair to pixels of the base image
+	 * for this frame, zero where no resolve reads it, and whether the
+	 * frame's own on_record gave it -- app_scene_motion() then answers with
+	 * it, the draw state having latched the one before. */
+	float motion_sx, motion_sy;
+	bool motion_recorded;
 	/* Bumped by fnl_invalidate(), latched into FnlDrawState::user_gen. Under
 	 * the lock because the shim has no atomic add, and a lost bump is a
 	 * stale frame. */
@@ -4208,6 +4238,23 @@ static inline double app_frame_time(const App *a)
 {
 	double d;
 	return app_frame_pinned(a, &d) ? d : now_seconds() - a->started_at;
+}
+
+/* fopen() of a path in UTF-8, which every string at the API and the MCP port
+ * is and the C runtime's narrow paths on Windows are not. */
+static inline FILE *app_fopen(const char *path, const char *mode)
+{
+#if defined(_WIN32)
+	wchar_t wpath[1024], wmode[8];
+	if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath,
+							 (int)(sizeof wpath / sizeof wpath[0])) ||
+		!MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode,
+							 (int)(sizeof wmode / sizeof wmode[0])))
+		return NULL;
+	return _wfopen(wpath, wmode);
+#else
+	return fopen(path, mode);
+#endif
 }
 
 #endif /* APP_H */

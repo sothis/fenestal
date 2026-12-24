@@ -143,11 +143,30 @@ int pad_attach(Pads *p, const char *name, uint16_t vendor, uint16_t product,
 	return slot;
 }
 
+/* The buttons `was` was told are down, let go to it: the events move off
+ * it. */
+static void release_told(PadSlot *s, int slot, App *was)
+{
+	for (int b = 0; b < 32; b++)
+		if (s->told_down & (1u << (unsigned)b))
+			post_to(was, FNL_EVENT_PAD_BUTTON, slot, b, 0.0f, 0, -1.0);
+	for (int b = 0; b < 64; b++)
+		if (s->told_raw_down & ((uint64_t)1 << (unsigned)b))
+			post_to(was, FNL_EVENT_PAD_BUTTON, slot, b, 0.0f, FNL_PAD_RAW,
+					-1.0);
+	s->told_down     = 0;
+	s->told_raw_down = 0;
+}
+
 void pad_detach(Pads *p, int slot)
 {
 	fnl_mutex_lock(&p->lock);
 	PadSlot *s = live(p, slot);
 	if (s) {
+		/* What it held let go first, as when the events move off a window:
+		 * a pad gone sends no release. */
+		if (p->target)
+			release_told(s, slot, p->target);
 		/* To every window told it came, focused or not: each holds the pad
 		 * as there. */
 		memset(s, 0, sizeof *s);
@@ -201,21 +220,6 @@ static void raw_edge(Pads *p, PadSlot *s, int slot, int raw, bool down,
 	s->told_raw_down = down ? s->told_raw_down | bit : s->told_raw_down & ~bit;
 	post(p, FNL_EVENT_PAD_BUTTON, slot, raw, down ? 1.0f : 0.0f, FNL_PAD_RAW,
 		 age);
-}
-
-/* The buttons `was` was told are down, let go to it: the events move off
- * it. */
-static void release_told(PadSlot *s, int slot, App *was)
-{
-	for (int b = 0; b < 32; b++)
-		if (s->told_down & (1u << (unsigned)b))
-			post_to(was, FNL_EVENT_PAD_BUTTON, slot, b, 0.0f, 0, -1.0);
-	for (int b = 0; b < 64; b++)
-		if (s->told_raw_down & ((uint64_t)1 << (unsigned)b))
-			post_to(was, FNL_EVENT_PAD_BUTTON, slot, b, 0.0f, FNL_PAD_RAW,
-					-1.0);
-	s->told_down     = 0;
-	s->told_raw_down = 0;
 }
 
 void pad_button(Pads *p, int slot, int mapped, int raw, bool down,

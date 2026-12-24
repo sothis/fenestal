@@ -116,8 +116,10 @@ void x11_keys_seed(App *a)
 {
 	struct BackendState *p = a->backend_state;
 
-	xcb_query_keymap_reply_t *r =
-		xcb_query_keymap_reply(p->conn, xcb_query_keymap(p->conn), NULL);
+	const xcb_query_keymap_cookie_t ask = xcb_query_keymap(p->conn);
+	xcb_query_keymap_reply_t *r = xcb_query_keymap_reply(p->conn, ask, NULL);
+	p->seed_stage = r ? 1 : 0;
+	p->seed_seq   = (uint16_t)ask.sequence;
 	if (!r)
 		return;
 
@@ -134,24 +136,54 @@ void x11_keys_seed(App *a)
 	free(r);
 }
 
+/* The KeymapNotify the server sends right behind a FocusIn. One follows every
+ * EnterNotify too, which nothing waits for. */
+void x11_keys_at_focus(App *a, const xcb_keymap_notify_event_t *e)
+{
+	struct BackendState *p = a->backend_state;
+	if (p->seed_stage != 1)
+		return;
+	/* Without the first eight keycodes, which no key has. */
+	p->key_at_focus[0] = 0;
+	memcpy(p->key_at_focus + 1, e->keys, sizeof e->keys);
+	p->seed_stage = 2;
+}
+
+/* Whether this press is the key going down after the focus came and before
+ * the seed was read, so that it is held already and nothing has acted on it.
+ * The query alone cannot tell it from a key held into the window, and the
+ * notify alone misses keys a server learns of after the focus (XWayland's
+ * come with the compositor's own enter). */
+static bool key_press_seeded(struct BackendState *p,
+							 const xcb_key_press_event_t *e)
+{
+	if (!p->seed_stage)
+		return false;
+	if ((int16_t)(uint16_t)(e->sequence - p->seed_seq) >= 0) {
+		p->seed_stage = 0;
+		return false;
+	}
+	const uint8_t bit = (uint8_t)(1u << (e->detail & 7));
+	uint8_t *was      = &p->key_at_focus[e->detail >> 3];
+	if (p->seed_stage != 2 || (*was & bit))
+		return false;
+	*was |= bit;
+	return true;
+}
+
 /* ---- the layout -----------------------------------------------------------
  *
- * What a key types, for FNL_EVENT_TEXT. From the *core* protocol and nothing
- * else: GetKeyboardMapping is the keysym table and GetModifierMapping says
- * which keys are on which modifier bit. An XKB server keeps the core table in
- * step with the layout, and lays it out to a rule of its width
- * (x11_keymap_take()); eight columns wide:
+ * What a key types, for FNL_EVENT_TEXT. The keysyms are XkbGetMap's, by group
+ * and level, with the group in force in bits 13 and 14 of every key event's
+ * state; GetModifierMapping says which keys are on which modifier bit. The
+ * core table an XKB server also keeps is not read there: it flattens each key
+ * by that key's own count of groups and levels, which its columns do not say,
+ * so a key of one group and one of two cannot be told apart, and it has no
+ * column for a third layout.
  *
- *     column   0     1     2     3     4     5     6     7
- *     means    G1L1  G1L2  G2L1  G2L2  G1L3  G1L4  G2L3  G2L4
- *
- * two groups of up to four levels, with the group in force in bits 13 and 14
- * of every key event's state. A third or fourth layout has no column, and a
- * key typed under one falls back to the first; that is the core protocol's
- * ceiling rather than something this could read harder to get past.
- *
- * UNVERIFIED on a server without XKB, where the second pair of columns is
- * reached through Mode_switch instead. */
+ * Without XKB the core table is all there is, GetKeyboardMapping's: four
+ * columns, the first pair the plain key and Shift, the second reached through
+ * Mode_switch. UNVERIFIED on a server without XKB. */
 #define KEYSYM_LEVEL3_SHIFT 0xfe03u     /* ISO_Level3_Shift: AltGr */
 #define KEYSYM_MODE_SWITCH  0xff7eu
 #define KEYSYM_NUM_LOCK     0xff7fu
@@ -160,9 +192,9 @@ void x11_keys_seed(App *a)
 #define STATE_GROUP_SHIFT 13
 #define STATE_GROUP_MASK  3u
 
-/* The layout, asked for: the keysym table and the modifier map, neither of
- * which waits on the other. Nothing is sent for a server that reports no
- * keycodes, and x11_keymap_take() knows it. */
+/* The layout, asked for: the keysyms, the core table that stands in for them
+ * and the modifier map, none of which waits on another. Nothing is sent for a
+ * server that reports no keycodes, and x11_keymap_take() knows it. */
 X11KeymapAsk x11_keymap_ask(struct BackendState *p)
 {
 	const xcb_setup_t *setup = xcb_get_setup(p->conn);
@@ -172,28 +204,32 @@ X11KeymapAsk x11_keymap_ask(struct BackendState *p)
 	if (ask.sent) {
 		ask.map = xcb_get_keyboard_mapping(p->conn, (xcb_keycode_t)lo,
 										   (uint8_t)(hi - lo + 1));
-		ask.mod = xcb_get_modifier_mapping(p->conn);
+		ask.mod  = xcb_get_modifier_mapping(p->conn);
+		ask.syms = x11_key_syms_ask(p);
 	}
 	return ask;
 }
 
+/* The core table into the keymap, for a server without XKB: plain, Shift,
+ * and the same pair under Mode_switch. */
+static void core_syms_take(struct BackendState *p,
+						   const xcb_get_keyboard_mapping_reply_t *r, int lo,
+						   int hi)
+{
+	const int per            = r->keysyms_per_keycode;
+	const xcb_keysym_t *syms = xcb_get_keyboard_mapping_keysyms(r);
+	const int total          = xcb_get_keyboard_mapping_keysyms_length(r);
+
+	memset(&p->keymap, 0, sizeof p->keymap);
+	/* The reply's own length decides how many rows are read, not the range
+	 * that was asked for. */
+	for (int kc = lo; per > 0 && kc <= hi && kc - lo < total / per; kc++)
+		for (int c = 0; c < per && c < 4; c++)
+			p->keymap.sym[kc][c / 2][c % 2] = syms[(kc - lo) * per + c];
+}
+
 void x11_keymap_take(struct BackendState *p, X11KeymapAsk ask)
 {
-	/* The core mapping's order is not one list: XKB's is G1L1 G1L2 G2L1
-	 * G2L2, then the remaining levels by level -- G1L3 G2L3 for two
-	 * three-level groups, G1L3 G1L4 G2L3 G2L4 for four. A keymap of three
-	 * columns is one group's three levels. */
-	static const uint8_t COL3[3][2] = {
-		{ 0, 0 }, { 0, 1 }, { 0, 2 },
-	};
-	static const uint8_t COL6[6][2] = {
-		{ 0, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 },
-		{ 0, 2 }, { 1, 2 },
-	};
-	static const uint8_t COL8[8][2] = {
-		{ 0, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 },
-		{ 0, 2 }, { 0, 3 }, { 1, 2 }, { 1, 3 },
-	};
 	const xcb_setup_t *setup = xcb_get_setup(p->conn);
 	const int lo = setup->min_keycode, hi = setup->max_keycode;
 
@@ -208,28 +244,19 @@ void x11_keymap_take(struct BackendState *p, X11KeymapAsk ask)
 		xcb_get_keyboard_mapping_reply(p->conn, ask.map, NULL);
 	xcb_get_modifier_mapping_reply_t *m =
 		xcb_get_modifier_mapping_reply(p->conn, ask.mod, NULL);
-	if (!r) {
-		/* The table already held is kept: a layout one change old types
-		 * better than none. */
-		fnl_log(FNL_LOG_WARN, "the server sent no keyboard mapping; text "
-							  "entry keeps the layout it had");
-		free(m);
-		return;
+	if (!x11_key_syms_take(p, ask.syms)) {
+		if (!r) {
+			/* The table already held is kept: a layout one change old types
+			 * better than none. */
+			fnl_log(FNL_LOG_WARN, "the server sent no keyboard mapping; text "
+								  "entry keeps the layout it had");
+			free(m);
+			return;
+		}
+		core_syms_take(p, r, lo, hi);
 	}
-	memset(&p->keymap, 0, sizeof p->keymap);
-	p->mod_num = p->mod_level3 = p->mod_switch = 0;
-	const int per = r->keysyms_per_keycode;
-	const uint8_t (*COLUMN)[2] =
-		per == 3 ? COL3 : per == 6 ? COL6 : COL8;
-	const xcb_keysym_t *syms = xcb_get_keyboard_mapping_keysyms(r);
-	const int total = xcb_get_keyboard_mapping_keysyms_length(r);
-	/* The reply's own length decides how many rows are read, not the range
-	 * that was asked for. */
-	for (int kc = lo; per > 0 && kc <= hi && kc - lo < total / per; kc++)
-		for (int c = 0; c < per && c < 8; c++)
-			p->keymap.sym[kc][COLUMN[c][0]][COLUMN[c][1]] =
-				syms[(kc - lo) * per + c];
 	free(r);
+	p->mod_num = p->mod_level3 = p->mod_switch = 0;
 
 	/* Eight modifiers, `per_mod` keycodes each, zero where a slot is unused.
 	 * Shift, Lock and Control are the first three and need no finding. */
@@ -249,7 +276,10 @@ void x11_keymap_take(struct BackendState *p, X11KeymapAsk ask)
 					const uint16_t bit = (uint16_t)(1u << mod);
 					if (sym == KEYSYM_NUM_LOCK)
 						p->mod_num |= bit;
-					else if (sym == KEYSYM_LEVEL3_SHIFT)
+					/* Its first level alone: under "us,de" the right Alt
+					 * is on Mod1 and AltGr in its second group, which
+					 * reaches the bit of the key that is AltGr outright. */
+					else if (sym == KEYSYM_LEVEL3_SHIFT && !g && !l)
 						p->mod_level3 |= bit;
 					else if (sym == KEYSYM_MODE_SWITCH)
 						p->mod_switch |= bit;
@@ -344,7 +374,7 @@ void x11_on_key(App *a, const xcb_key_press_event_t *e, bool pressed)
 		/* Already down: a repeat under detectable auto-repeat, a press with no
 		 * release before it. No binding fires and the held set does not move; a
 		 * text field takes it as a held key. */
-		if (key_bit_get(p, kc)) {
+		if (key_bit_get(p, kc) && !key_press_seeded(p, e)) {
 			app_key_repeat(a, key);
 			key_text(a, e, true);
 			return;

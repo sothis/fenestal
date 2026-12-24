@@ -90,8 +90,9 @@ struct BackendState {
 	/* The shape last handed to AppKit. An -[NSCursor set] is a cursor update
 	 * the window server answers, and a pointer crossing the window makes a
 	 * motion event after another, so only a change is sent. -1 is nothing
-	 * applied -- no answer of deco_cursor()'s -- so cursorUpdate: puts the
-	 * shape back after a cursor the desktop changed behind us. */
+	 * applied -- no answer of deco_cursor()'s -- which an enter and the
+	 * focus set, so that the shape is put back after a cursor another window
+	 * or the desktop set behind us. */
 	int cursor_kind;
 	int cursor_shape;
 	int cursor_edge;
@@ -121,6 +122,11 @@ struct BackendState {
 	 * window is out of fullscreen. 0 none, else 1 on or 2 off. Main
 	 * thread. */
 	int fs_max_owed;
+	/* A size and an output asked for on the way out of fullscreen, where
+	 * AppKit still has the window's old frame to put back: the last asked,
+	 * and asked as the animation ends. 0 and "" are none. Main thread. */
+	int  fs_size_w, fs_size_h;
+	char fs_output[OUTPUT_NAME_MAX];
 	/* Inside the library's own resize loop (cocoa_begin_resize()), which
 	 * reads the pointer itself. */
 	bool resizing;

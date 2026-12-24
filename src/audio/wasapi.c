@@ -664,7 +664,8 @@ static bool top_up(WaStream *w, WaDevice *d)
 
 /* No device: the stream's clock kept for the program, a period at a time,
  * for WA_REOPEN_S, as the null stream keeps it -- from when the device lost
- * ran dry (WaStream::gone_at), where that was under a second ago. */
+ * ran dry (WaStream::gone_at), where that was under a second ago, or will,
+ * its frames being counted already. */
 static void count_without(WaStream *w)
 {
 	FnlAudio *s = w->s;
@@ -674,7 +675,7 @@ static void count_without(WaStream *w)
 	const double now0 = now_seconds();
 	const double until = now0 + WA_REOPEN_S;
 	double at = now0;
-	if (w->gone_at > 0.0 && w->gone_at < now0 && now0 - w->gone_at < 1.0)
+	if (w->gone_at > 0.0 && now0 - w->gone_at < 1.0)
 		at = w->gone_at;
 	w->gone_at = 0.0;
 	while (!fnl_atomic_load_bool(&w->stop) && at < until) {

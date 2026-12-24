@@ -420,13 +420,29 @@ static void unit_period(CaStream *c, AudioDeviceID dev)
 							  kAudioUnitScope_Global, 0, &need, sizeof need);
 }
 
+/* The same buffer asked of the default device the system moved the default
+ * unit to: the unit goes on running, so its slice, which cannot be set then,
+ * stays the open's. */
+static void default_period(CaStream *c, AudioDeviceID dev)
+{
+	const FnlAudio *s = c->s;
+	const UInt32 want =
+		s->want_period ? device_frames(dev, s->want_period, s->info.rate) : 0;
+	if (want)
+		(void)ca.set_property(c->unit, kAudioDevicePropertyBufferFrameSize,
+							  kAudioUnitScope_Global, 0, &want, sizeof want);
+}
+
 /* The HAL unit moved to `dev`, `move` held: stopped, which waits for the
  * render under way, set and started again. The render's timing begins
  * again with it, the new device's sample times being no continuation of
  * the old one's; the frames between are the watch's to count. */
 static void unit_move(CaStream *c, AudioDeviceID dev) FNL_REQUIRES(c->move)
 {
-	if (dev == kAudioObjectUnknown || dev == unit_device(c->unit))
+	/* A move that failed left the unit on the device and not started: it is
+	 * tried again at the next word of a change. */
+	if (dev == kAudioObjectUnknown ||
+		(c->started && dev == unit_device(c->unit)))
 		return;
 	if (c->started)
 		ca.stop(c->unit);
@@ -502,6 +518,7 @@ static OSStatus default_changed(AudioObjectID obj, UInt32 n,
 	fnl_mutex_lock(&c->move);
 	if (!c->named) {
 		const AudioDeviceID dev = default_output();
+		default_period(c, dev);
 		device_latency(c, dev);
 		device_report(c, dev);
 	} else if (c->fallen) {

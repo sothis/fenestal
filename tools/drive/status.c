@@ -69,6 +69,7 @@ typedef struct {
 	int  nfails;
 	char device[128];
 	char driver[64];
+	char asked[64]; /* the device a sweep's column named */
 	char output[64];
 	bool has_late, late_latch;
 	bool has_vsync, vsync;
@@ -81,7 +82,7 @@ typedef struct {
 		char   key[24];
 		double fps;
 		double cpu;
-	} cells[8];
+	} cells[34]; /* pace_sweep.c's most rates, the drawing and the border */
 	int ncells;
 } Line;
 
@@ -274,7 +275,7 @@ static bool jcells(const char **p, Line *l)
 		} else if (!jskip(&s)) {
 			return false;
 		}
-		if (l->ncells < 8) {
+		if (l->ncells < (int)(sizeof l->cells / sizeof l->cells[0])) {
 			snprintf(l->cells[l->ncells].key, sizeof l->cells[0].key,
 					 "%s", key);
 			l->cells[l->ncells].fps = v[0];
@@ -374,6 +375,8 @@ static bool parse(const char *text, Line *l)
 			(void)jstr(&s, l->device, sizeof l->device);
 		else if (!strcmp(key, "driver"))
 			(void)jstr(&s, l->driver, sizeof l->driver);
+		else if (!strcmp(key, "asked"))
+			(void)jstr(&s, l->asked, sizeof l->asked);
 		else if (!strcmp(key, "output"))
 			(void)jstr(&s, l->output, sizeof l->output);
 		else if (!strcmp(key, "late_latch")) {
@@ -460,12 +463,20 @@ typedef struct {
 	char how[96];
 } Row;
 
+/* The latest a device of the place was skipped, or all of it where neither
+ * is named. */
+typedef struct {
+	Pair of;
+	char when[32];
+	char why[600];
+} Skip;
+
 typedef struct {
 	char  name[256];
 	Pair  devs[16];
 	int   ndev;
-	Line  skip;
-	bool  has_skip;
+	Skip  skips[8];
+	int   nskips;
 	Row  *rows;
 	int   nrows, cap;
 } Block;
@@ -511,6 +522,37 @@ static bool is_gpu_driver(const char *s)
 		if (!strcmp(GPU_DRIVERS[i], s))
 			return true;
 	return false;
+}
+
+/* Whether `part` is in the device's name, as the library matches one by any
+ * part of it, case aside. */
+static bool in_name(const char *dev, const char *part)
+{
+	const size_t n = strlen(part);
+	for (const char *p = dev;; p++) {
+		if (!strncasecmp(p, part, n))
+			return true;
+		if (!*p)
+			return false;
+	}
+}
+
+/* The device and kernel driver a line is about: its own fields, and the word
+ * after the `:` of its place, which a sweep keeps in `asked` -- a driver for
+ * a KMS round, and part of a GPU's name for the rest. */
+static void pair_of(const Line *l, Pair *out)
+{
+	memset(out, 0, sizeof *out);
+	snprintf(out->dev, sizeof out->dev, "%s", l->device);
+	snprintf(out->drv, sizeof out->drv, "%s", l->driver);
+	const char *colon = strchr(l->env, ':');
+	const char *word  = colon ? colon + 1 : l->asked;
+	if (!strncmp(l->env, "kms-", 4) && is_gpu_driver(word)) {
+		if (!out->drv[0])
+			snprintf(out->drv, sizeof out->drv, "%s", word);
+	} else if (word[0] && !out->dev[0]) {
+		snprintf(out->dev, sizeof out->dev, "%s", word);
+	}
 }
 
 static bool is_paced(const char *name)
@@ -745,6 +787,85 @@ static int by_row(const void *a, const void *b)
 	return c ? c : strcmp(x->how, y->how);
 }
 
+/* One GPU under two spellings made one: a line with no device, or with the
+ * part of the name it was asked for by, is the one device of the place and
+ * driver whose name holds that. Where two hold it, it stays by itself. */
+static void devices_fold(Block *b)
+{
+	for (bool again = true; again;) {
+		again = false;
+		for (int i = 0; i < b->ndev && !again; i++) {
+			int into = -1, n = 0;
+			for (int k = 0; k < b->ndev; k++)
+				if (k != i && !strcmp(b->devs[k].drv, b->devs[i].drv) &&
+					strcmp(b->devs[k].dev, b->devs[i].dev) != 0 &&
+					in_name(b->devs[k].dev, b->devs[i].dev)) {
+					into = k;
+					n++;
+				}
+			if (n != 1)
+				continue;
+			const Pair from = b->devs[i], to = b->devs[into];
+			for (int k = 0; k < b->nrows; k++) {
+				Row *r = &b->rows[k];
+				if (strcmp(r->dev, from.dev) || strcmp(r->drv, from.drv))
+					continue;
+				Row *same = NULL;
+				for (int j = 0; j < b->nrows && !same; j++)
+					if (!strcmp(b->rows[j].inst, r->inst) &&
+						!strcmp(b->rows[j].how, r->how) &&
+						!strcmp(b->rows[j].dev, to.dev) &&
+						!strcmp(b->rows[j].drv, to.drv))
+						same = &b->rows[j];
+				if (!same) {
+					snprintf(r->dev, sizeof r->dev, "%s", to.dev);
+					continue;
+				}
+				/* The later of the two, the other gone. */
+				if (strcmp(r->line.when, same->line.when) > 0)
+					same->line = r->line;
+				b->rows[k--] = b->rows[--b->nrows];
+			}
+			memmove(&b->devs[i], &b->devs[i + 1],
+					(size_t)(b->ndev - i - 1) * sizeof b->devs[0]);
+			b->ndev--;
+			again = true;
+		}
+	}
+}
+
+static void skip_note(Block *b, const Line *l, const Pair *of)
+{
+	Skip *s = NULL;
+	for (int k = 0; k < b->nskips && !s; k++)
+		if (!strcmp(b->skips[k].of.dev, of->dev) &&
+			!strcmp(b->skips[k].of.drv, of->drv))
+			s = &b->skips[k];
+	if (!s) {
+		if (b->nskips >= (int)(sizeof b->skips / sizeof b->skips[0]))
+			return;
+		s = &b->skips[b->nskips++];
+	}
+	s->of = *of;
+	snprintf(s->when, sizeof s->when, "%s", l->when);
+	snprintf(s->why, sizeof s->why, "%s", l->skipped);
+}
+
+/* The latest skip that is this device's or the whole place's. */
+static const Skip *skip_of(const Block *b, const char *dev, const char *drv)
+{
+	const Skip *best = NULL;
+	for (int k = 0; k < b->nskips; k++) {
+		const Skip *s = &b->skips[k];
+		if ((s->of.drv[0] && strcmp(s->of.drv, drv) != 0) ||
+			!in_name(dev, s->of.dev))
+			continue;
+		if (!best || strcmp(s->when, best->when) > 0)
+			best = s;
+	}
+	return best;
+}
+
 static bool row_matches(const Row *r, const char *dev, const char *drv)
 {
 	return !strcmp(r->dev, dev) && !strcmp(r->drv, drv);
@@ -824,21 +945,14 @@ int main(int argc, char **argv)
 					continue;
 				any = true;
 				place(l.env, env, sizeof env);
-				const char *colon = strchr(l.env, ':');
-				const char *suff  = colon ? colon + 1 : "";
-				char        dev[128], drv[64];
-				snprintf(dev, sizeof dev, "%s", l.device);
-				snprintf(drv, sizeof drv, "%s", l.driver);
-				if (suff[0] && !drv[0] && is_gpu_driver(suff))
-					snprintf(drv, sizeof drv, "%s", suff);
-				else if (suff[0] && !dev[0])
-					snprintf(dev, sizeof dev, "%s", suff);
-				Block *b = block_of(env);
+				Pair of;
+				pair_of(&l, &of);
+				const char *dev = of.dev, *drv = of.drv;
+				Block      *b   = block_of(env);
 				if (!b)
 					continue;
 				if (l.has_skip && !l.has_cells) {
-					b->skip     = l;
-					b->has_skip = true;
+					skip_note(b, &l, &of);
 					continue;
 				}
 				bool seen = false;
@@ -881,6 +995,8 @@ int main(int argc, char **argv)
 			fclose(f);
 		}
 	}
+	for (int i = 0; i < nblocks; i++)
+		devices_fold(&blocks[i]);
 
 	char names[MAX_BLOCK][256];
 	const int nnames = names_of(names, MAX_BLOCK);
@@ -907,20 +1023,8 @@ int main(int argc, char **argv)
 			for (int k = 0; k < o->nasked && nslots < 24; k++) {
 				bool met = false;
 				for (int j = 0; j < nslots && !met; j++) {
-					const char *d = slots[j].dev;
-					const char *want_gpu = o->asked[k].dev;
-					/* The library matches a name by any part of it, case
-					 * aside. */
-					bool sub = true;
-					if (want_gpu[0]) {
-						sub = false;
-						for (const char *p = d; *p && !sub; p++)
-							if (!strncasecmp(p, want_gpu,
-											 strlen(want_gpu)))
-								sub = true;
-					}
-					met = sub && !strcmp(slots[j].drv,
-										  o->asked[k].drv);
+					met = in_name(slots[j].dev, o->asked[k].dev) &&
+						  !strcmp(slots[j].drv, o->asked[k].drv);
 				}
 				if (!met)
 					slots[nslots++] = o->asked[k];
@@ -1016,7 +1120,8 @@ int main(int argc, char **argv)
 			printf("\n");
 			for (int k = 0; k < nout; k++)
 				printf("%s\n", out[k]);
-			if (b && b->has_skip) {
+			const Skip *sk = b ? skip_of(b, dev, drv) : NULL;
+			if (sk) {
 				/* The block's newest row, this slot's alone: a skip is
 				 * news only where it is later than the figures here. */
 				char newest[32] = "";
@@ -1025,9 +1130,9 @@ int main(int argc, char **argv)
 						strcmp(rows[k].line.when, newest) > 0)
 						snprintf(newest, sizeof newest, "%.31s",
 								 rows[k].line.when);
-				if (strcmp(b->skip.when, newest) > 0)
-					printf("  last tried %.10s, skipped -- %s\n",
-						   b->skip.when, b->skip.skipped);
+				if (strcmp(sk->when, newest) > 0)
+					printf("  last tried %.10s, skipped -- %s\n", sk->when,
+						   sk->why);
 			}
 			printf("\n");
 			shown++;

@@ -1691,15 +1691,19 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 /* What the scene is rendered into and at, and so whether it needs an image
  * of its own: a pin smaller than the area, an antialiasing mode at the
  * area's size, or supersampling enlarging that base into a render grid.
- * From the latched numbers, not the built extent, which this decides. */
-static void scene_resolve(const Latch *l, int m, int *base_w, int *base_h,
+ * From the latched numbers, not the built extent, which this decides. True
+ * where the base wants an image without the supersampling: what is asked for
+ * again when the device has no room for the grid. */
+static bool scene_resolve(const Latch *l, int m, int *base_w, int *base_h,
 						  int *render_w, int *render_h)
 {
 	int area_w, area_h;
 	content_px_for(l->w, l->h, l->s, m, l->bar_h, &area_w, &area_h);
 
 	int bw = SCENE_NATIVE, bh = SCENE_NATIVE;
-	if (l->pin_w > 0 && scene_pin_applies(l->pin_w, l->pin_h, area_w, area_h)) {
+	const bool pinned =
+		l->pin_w > 0 && scene_pin_applies(l->pin_w, l->pin_h, area_w, area_h);
+	if (pinned) {
 		bw = l->pin_w;
 		bh = l->pin_h;
 	} else if (l->aa != FNL_AA_NONE || l->ss > FNL_SS_PCT_MIN) {
@@ -1711,7 +1715,7 @@ static void scene_resolve(const Latch *l, int m, int *base_w, int *base_h,
 	if (bw <= 0 || bh <= 0) {
 		*render_w = SCENE_NATIVE;
 		*render_h = SCENE_NATIVE;
-		return;
+		return false;
 	}
 	/* Linear percent, rounded per axis to the nearest pixel and never back
 	 * down to the base: a factor above 100 must leave a grid the resolve
@@ -1727,6 +1731,7 @@ static void scene_resolve(const Latch *l, int m, int *base_w, int *base_h,
 	}
 	*render_w = rw;
 	*render_h = rh;
+	return pinned || l->aa != FNL_AA_NONE;
 }
 
 /* False when the rebuild failed, and the turn draws nothing. */
@@ -2081,6 +2086,9 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 	 * too, for its panel's clock and bar. */
 	const bool moving = fnl_atomic_load_bool(&a->scene_motion) ||
 						fnl_atomic_load_bool(&a->calibrating) || a->prep_up;
+	/* As drawn and not as asked: a mode the device refused has no resolve to
+	 * gather the offsets, and the scene would shake by them. */
+	const bool taau = app_aa_in_force(a, l->aa) == FNL_AA_TAAU;
 	if (moving) {
 		if (a->scene_motion_t0 == 0.0)
 			a->scene_motion_t0 = a->latch_time;
@@ -2094,7 +2102,7 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		double pinned;
 		if (app_frame_pinned(a, &pinned))
 			scene_time = (float)pinned;
-		if (l->aa == FNL_AA_TAAU) {
+		if (taau) {
 			const int j = (int)(a->jitter_n % (uint32_t)TAAU_JITTER_STEPS);
 			jitter_x    = TAAU_JITTER[j][0];
 			jitter_y    = TAAU_JITTER[j][1];
@@ -2116,17 +2124,11 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 	/* The caller's motion is in render-grid pixels (FnlFrame::scene_w_px);
 	 * TAAU's resolve works at the base image, so supersampling scales the
 	 * vector to those pixels. */
-	float motion_x = 0.0f, motion_y = 0.0f;
-	if (moving && l->aa == FNL_AA_TAAU) {
-		motion_x = l->motion_x;
-		motion_y = l->motion_y;
-		if (a->scene_extent.w > 0 && a->scene_extent.h > 0 &&
-			a->scene_base.w > 0 && a->scene_base.h > 0) {
-			motion_x *=
-				(float)a->scene_base.w / (float)a->scene_extent.w;
-			motion_y *=
-				(float)a->scene_base.h / (float)a->scene_extent.h;
-		}
+	a->motion_sx = a->motion_sy = moving && taau ? 1.0f : 0.0f;
+	if (a->scene_extent.w > 0 && a->scene_extent.h > 0 &&
+		a->scene_base.w > 0 && a->scene_base.h > 0) {
+		a->motion_sx *= (float)a->scene_base.w / (float)a->scene_extent.w;
+		a->motion_sy *= (float)a->scene_base.h / (float)a->scene_extent.h;
 	}
 
 	FnlDrawState ds = {
@@ -2169,8 +2171,8 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		 * way: a vector under a mode that does not reproject would be a draw
 		 * state that differs for nothing, and a stale one would keep a still
 		 * window from resting. */
-		.motion_x = motion_x,
-		.motion_y = motion_y,
+		.motion_x = l->motion_x * a->motion_sx,
+		.motion_y = l->motion_y * a->motion_sy,
 		.veil     = veil_step(a, a->latch_time),
 		/* Taken up at the turn's top (app_prepare_poll()). */
 		.preparing = a->prep_up,
@@ -2462,6 +2464,10 @@ void *render_loop(void *arg)
 	if (a->renderer)
 		RENDERER(a)->thread_enter(a);
 
+	/* When the turns began to go uninvited, 0 while they are not. Not
+	 * frame_cb_at's age, which a rest makes long with the window in view. */
+	double uninvited_at = 0.0;
+
 	for (;;) {
 		if (a->resting && !a->present_retry)
 			rest_wait(a);
@@ -2680,6 +2686,10 @@ void *render_loop(void *arg)
 		Latch l;
 		if (latch_take(a, &l, &urgent, &cb_at))
 			break;
+		/* The headroom can move with the swapchain standing: a window
+		 * dragged to another screen of the same scale. */
+		if (l.color.space == a->draw_color.space)
+			a->draw_color.peak = l.color.peak;
 		if (surface_remake_owed(a)) {
 			/* No frame drawn, so still owed; the top recovers. */
 			if (urgent)
@@ -2709,7 +2719,8 @@ void *render_loop(void *arg)
 		rebuild = swapchain_stale(a, l.w, l.h, l.s, m, asked) || settle;
 
 		int scene_bw, scene_bh, scene_w, scene_h;
-		scene_resolve(&l, m, &scene_bw, &scene_bh, &scene_w, &scene_h);
+		const bool scene_own = scene_resolve(&l, m, &scene_bw, &scene_bh,
+											 &scene_w, &scene_h);
 		/* Apart from the swapchain's rebuild: this replaces the target. */
 		const bool scene_rebuild =
 			(scene_w != a->draw_scene_w || scene_h != a->draw_scene_h ||
@@ -2728,8 +2739,15 @@ void *render_loop(void *arg)
 					!renderer_covered(a, forced_cover);
 		/* Published for fnl_is_shown(), which is how a caller hears that the
 		 * library has parked a covered window rather than inferring it from
-		 * frames that stop. */
-		fnl_atomic_store_bool(&a->pub_shown, on_screen);
+		 * frames that stop. Wayland's cover is the invitation that does not
+		 * come, and VEIL_STALL what tells it from a compositor being slow. */
+		if (invited)
+			uninvited_at = 0.0;
+		else if (uninvited_at <= 0.0)
+			uninvited_at = latched;
+		const bool unseen = !invited && cb_at > 0.0 &&
+							latched - uninvited_at > VEIL_STALL;
+		fnl_atomic_store_bool(&a->pub_shown, on_screen && !unseen);
 		if (!invited && (cb_at > 0.0 || !on_screen) && !rebuild &&
 			!scene_rebuild && !l.cfg_pending &&
 			latched - a->transition_at > TRANSITION_GRACE) {
@@ -2755,6 +2773,14 @@ void *render_loop(void *arg)
 			a->rebuild_at = a->pace_ran ? a->pace_at : latched;
 			RENDERER(a)->set_scene_size(a, scene_bw, scene_bh, scene_w,
 										scene_h);
+			/* No room for the supersampled grid costs the supersampling
+			 * alone: the size pinned and the mode in force are drawn as
+			 * they are without it. */
+			if (scene_own && a->scene_extent.w == 0 &&
+				(scene_w != scene_bw || scene_h != scene_bh) &&
+				!RENDERER(a)->lost(a))
+				RENDERER(a)->set_scene_size(a, scene_bw, scene_bh, scene_bw,
+											scene_bh);
 			/* The target's images were replaced, so every recording is
 			 * re-recorded even where the draw state's own size did not
 			 * move (an SS change that left the total grid the same). */

@@ -17,7 +17,10 @@
  *
  *     FENESTAL_1_1 { global: fnl_new_one; } FENESTAL_1_0;
  *
- * below this node and leaves it as it is. tools/check-version-map.c proves
+ * below this node and leaves it as it is. A node is closed by its release's
+ * tag: a name put in it afterwards is one the released object of that minor
+ * does not have, and its loader takes the program that wants it.
+ * tools/check-version-map.c proves
  * that the list is the headers' (the interop headers' too, whatever the
  * tree has: a name the object lacks is left out of the map the tree links,
  * since lld refuses one) and, after the link,
@@ -217,9 +220,6 @@ FENESTAL_1_2 {
 		fnl_audio_set_gain;
 		fnl_audio_gain;
 		fnl_audio_frames;
-		fnl_audio_capture_start;
-		fnl_audio_capture_stop;
-		fnl_audio_capture_first_frame;
 		fnl_audio_sound_create;
 		fnl_audio_sound_release;
 		fnl_audio_voice_defaults;
@@ -249,8 +249,6 @@ FENESTAL_1_2 {
 		fnl_scene_failed;
 		fnl_scene_targets;
 		fnl_set_scene_budget_ms;
-		fnl_set_supersample;
-		fnl_supersample;
 		fnl_set_scene_motion_vp;
 		fnl_set_scene_time_frozen;
 		fnl_mcp_arg_number;
@@ -267,3 +265,12 @@ FENESTAL_1_2 {
 		fnl_watch_set;
 		fnl_unwatch;
 } FENESTAL_1_1;
+
+FENESTAL_1_3 {
+	global:
+		fnl_set_supersample;
+		fnl_supersample;
+		fnl_audio_capture_start;
+		fnl_audio_capture_stop;
+		fnl_audio_capture_first_frame;
+} FENESTAL_1_2;

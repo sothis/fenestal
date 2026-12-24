@@ -4,25 +4,85 @@ What each release changed for a program that uses Fenestal. `DESIGN.md` is
 why; `fenestal.h` is the API, and its *stability* block says what is
 promised: from 1.0, only additions within a major release.
 
-## 1.2.0
+## 1.3.0
 
-Additions to 1.1 alone: a program built against 1.1 builds and runs against
-this release unchanged. The shared object's new symbols are in `FENESTAL_1_2`,
-so a program that calls one is refused by a 1.1 loader.
+Additions to 1.2 alone: a program built against 1.2 builds and runs against
+this release unchanged. The shared object's new symbols are in `FENESTAL_1_3`,
+so a program that calls one is refused by a 1.2 loader.
 
 - **Deprecated: FSAA and MLAA.** `FNL_AA_MSAA` and `FNL_AA_MLAA` stay
   available in 1.x, but new callers should use `FNL_AA_TAAU` (applying
   `FnlFrame::jitter_x/y` to the projection) with optional
-  `fnl_set_supersample()`.  No API or behaviour changed.
-
+  `fnl_set_supersample()`. No API or behaviour changed.
 - **Supersampling.** `fnl_set_supersample()` renders the scene at a linear
   percent of its base size (100 to 400, 100 off) and filters it back down in
   linear light with an exact area filter on Vulkan, Direct3D 12 and Metal;
   `fnl_supersample()` reports the request. It multiplies the area or a pinned
   size or TAAU's and the budget's render scale, stacks with FSAA and TAAU,
   supersedes MLAA while it is on (the request returns at 100), and never
-  supersamples the overlay. `FnlFrame::scene_w_px` and fnl_scene_size_px()
-  report the render grid.
+  supersamples the overlay. `FnlFrame::scene_w_px` and `fnl_scene_size_px()`
+  report the render grid. A grid the device has no room for costs the
+  supersampling alone, at that size.
+- **Audio: a stream's mix kept to a file.** `fnl_audio_capture_start()`
+  keeps what a stream plays, after the limiter and its gain, and
+  `fnl_audio_capture_stop()` writes it as a 32-bit float WAV;
+  `fnl_audio_capture_first_frame()` is the stream frame it begins at.
+- **The frame clock held, for a render that does not follow the wall.**
+  `FNL_FRAME_TIME=<seconds>` holds `FnlFrame::time` and the scene's clock,
+  the MCP port's `capture` takes a `time`, and its new `record` steps the
+  clock a frame at a time and writes raw RGB24 to a file or a FIFO.
+  `FNL_HIDE_DECOR=1` draws no titlebar and no outline.
+- **Changed: X and Y on a gamepad.** On Linux and FreeBSD a pad that is
+  neither Sony's nor Nintendo's had `FNL_PAD_WEST` and `FNL_PAD_NORTH` the
+  wrong way round: the kernel's Xbox driver reports its buttons by their
+  letters and not by their places. They are places now, as on Windows and
+  macOS. A program that swapped them itself takes that out.
+- **Fixes: drawing.** A motion vector given from `on_record`
+  (`fnl_set_scene_motion_px()`) is that frame's own under TAAU, and not the
+  next one's. A scene no longer shakes by the jitter where the device
+  refused TAAU its images. A window may have 1024 images drawn and not
+  destroyed, up from 64 on Vulkan and Direct3D 12, and one past a limit is
+  said once in the log rather than at every frame. A picture of a named
+  aspect is fitted to the nearest pixel (4:3 across 960 is 720 high, not
+  719). Proportional text at a scale between two baked ones is as wide as
+  `fnl_text_width()` says. A second window's scene that fails on one
+  renderer goes on to the next as the first's does. On KMS the last frame
+  before a window rests is shown where its flip was refused.
+- **Fixes: windows.** On Windows, a fullscreen, size or output asked for
+  while the window is minimized is done once it is restored; leaving
+  fullscreen puts a snapped window back where it was snapped;
+  `fnl_begin_move()` with no button down no longer sticks the window to the
+  pointer; and the end of the session is told to the program as a close. On
+  macOS, a size or an output asked for on the way out of fullscreen is done
+  as it ends, a zoomed window dragged away is no longer called maximized,
+  and a variable-rate screen's refresh is its shortest frame and not its
+  step. On X11 with no window manager, a fullscreen or maximized window
+  follows its monitor's new mode. On KMS, a window follows an output that
+  came back with other modes, and moves between SDR and HDR with the output
+  it is on. `fnl_is_shown()` is false on Wayland for a window the compositor
+  has stopped asking for frames.
+- **Fixes: input.** On X11, AltGr under two layouts, a third and a fourth
+  layout, and Alt chords where the right Alt is AltGr in one layout alone
+  are read as the keymap has them, and a key pressed as the focus arrives is
+  a press and not a repeat. On Wayland and macOS the pointer's movement over
+  a window whose capture is suspended turns the view no longer, and the
+  pointer is seen. On Wayland a wheel with more travel to a notch than usual
+  scrolls no notch backwards. A contact that went down during a GPU
+  calibration is not told to the program half way through. A pad pulled out
+  lets go of its buttons first.
+- **Fixes: audio.** Voices too quiet to be heard no longer take the places
+  of ones that can be, whatever their priority. A sound begun after skipped
+  frames is not cut at its start. A stop with a fade ends a voice that is
+  paused or has not begun. On macOS the buffer asked for is asked of the new
+  default device as well, and a named device that would not start is tried
+  again.
+
+## 1.2.0
+
+Additions to 1.1 alone: a program built against 1.1 builds and runs against
+this release unchanged. The shared object's new symbols are in `FENESTAL_1_2`,
+so a program that calls one is refused by a 1.1 loader.
+
 - **A sharper TAAU.** The resolve takes each frame's sample as it was
   drawn rather than filtering it back to the pixel's centre, which had
   blurred every frame and kept the jitter from adding detail; it reads a

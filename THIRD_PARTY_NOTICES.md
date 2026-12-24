@@ -53,9 +53,9 @@ DESIGN.md *Licence* has the reasoning.
 
 Copied from wayland-protocols, each file unmodified and carrying its own
 notice in its `<copyright>` element. `wayland-scanner` generates C from them
-in every Linux tree, and that code -- the interface tables and the request
-stubs -- is compiled into the library, with the notice copied into each
-generated file.
+in every Linux and FreeBSD tree, and that code -- the interface tables and
+the request stubs -- is compiled into the library, with the notice copied
+into each generated file.
 
 | File | Copyright | Licence |
 |---|---|---|
@@ -84,11 +84,10 @@ the table's shape are this project's; the correspondence is X.Org's, and
 travels under `keysymdef.h`'s notice, reproduced in full in
 `src/backend/keysym_notice.txt` beside it -- The Open Group's (Copyright
 1987, 1994, 1998) and Digital Equipment Corporation's (Copyright 1987), both
-permissive. The table's values are compiled into every Linux binary, and its
-names into the XKB reader that Wayland and KMS share (`keymap_xkb.c`). The
-table's header carries an
-`SPDX-FileComment` saying so, for a scanner that reads the tag and not this
-file.
+permissive. The table's values are compiled into every Linux and FreeBSD
+binary, and its names into the XKB reader that Wayland and KMS share
+(`keymap_xkb.c`). The table's header carries an `SPDX-FileComment` saying so,
+for a scanner that reads the tag and not this file.
 
 ## 1.4 The fuzz corpus -- `tools/fuzz/corpus/`
 
@@ -146,7 +145,7 @@ here because the figures are not this project's, and the file carries an
 
 ## 2.1 Compiled in from the build machine
 
-- **Wayland's core protocol.** Every Linux tree generates the core
+- **Wayland's core protocol.** Every Linux and FreeBSD tree generates the core
   protocol's interface objects from the build machine's installed
   `wayland.xml` and compiles them into the library, whose own they are in
   place of `libwayland-client`'s. That file is Copyright

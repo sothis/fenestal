@@ -40,6 +40,7 @@ static const char *const LFRAME_NAMES[BENCH_LFRAME_COLUMNS] = {
 	"submit_ms", "present_ms", "rebuild_ms", "draw_ms", "presented_n",
 	"gpu_ms",
 };
+#define LFRAME_PRESENTED 10 /* presented_n above */
 
 /* The series' columns, one row an interval; bench.c fills them in this
  * order. */
@@ -269,11 +270,13 @@ static void shown_frame(BenchJson *j, const BenchResult *r)
 	if (!n) {
 		/* Not heard on this platform, which is not none shown. */
 		bench_json_null(j, "shown_n");
+		bench_json_null(j, "shown_lost_n");
 		bench_json_null(j, "shown_interval_ms");
 		bench_json_null(j, "latch_to_shown_ms");
 		return;
 	}
 	value(j, "shown_n", (double)n);
+	value(j, "shown_lost_n", (double)r->shown_lost);
 	BenchSeries gaps = { 0 }, ages = { 0 };
 	for (size_t i = 1; i < n; i++)
 		bench_series_add(&gaps, (r->shown.v[i * SHOWN_COLS + 1] -
@@ -283,6 +286,10 @@ static void shown_frame(BenchJson *j, const BenchResult *r)
 	size_t at = 0;
 	for (size_t k = 0; k + BENCH_LFRAME_COLUMNS <= r->lframes.n;
 		 k += BENCH_LFRAME_COLUMNS) {
+		/* A frame drawn and not presented has the index of the one after
+		 * it, which is the one that was shown. */
+		if (r->lframes.v[k + LFRAME_PRESENTED] == 0.0)
+			continue;
 		const double t = shown_at(&r->shown, &at, r->lframes.v[k]);
 		if (isfinite(t))
 			bench_series_add(&ages, (t - r->lframes.v[k + 1]) * 1e3);

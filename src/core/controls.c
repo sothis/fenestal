@@ -829,7 +829,9 @@ static void ctl_combo_label(const App *a, const FnlDrawState *ds, int area_w,
 			return;
 		}
 	}
-	int w = ds->scene_w, h = ds->scene_h;
+	/* The base's and not the render grid's, which supersampling enlarges
+	 * past what the list picks. */
+	int w = ds->scene_w > 0 ? a->scene_base.w : 0, h = a->scene_base.h;
 	if (!CTL_CHECKED(a, CTL_CHECK_SCALE) || w <= 0) {
 		w = area_w;
 		h = area_h;
@@ -1425,6 +1427,8 @@ int ctl_popup_hit(const App *a, int win_w, int x, int y)
 
 /* ---- acting -------------------------------------------------------------- */
 
+static void ctl_fps_cancel(App *a);
+
 /* The spin box's edit: commit writes the cap the digits name, cancel leaves
  * the cap as it was, and starting a fresh edit selects the number in force
  * so the first digit begins a new one. */
@@ -1432,6 +1436,12 @@ static void ctl_fps_commit(App *a)
 {
 	if (!CTL_FPS_FOCUS(a))
 		return;
+	/* Nothing typed: the digits are the cap in whole hertz and held to the
+	 * box's, and a cap with a fraction or past them stays what it is. */
+	if (CTL_FPS_FRESH(a)) {
+		ctl_fps_cancel(a);
+		return;
+	}
 	fnl_atomic_store_u64(&a->fps_cap_mhz, (uint64_t)CTL_FPS_EDIT(a) * 1000u);
 	fnl_atomic_store_bool(&a->ctl_fps_focus, false);
 	fnl_invalidate(a);

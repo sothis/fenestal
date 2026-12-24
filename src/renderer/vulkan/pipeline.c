@@ -617,6 +617,11 @@ bool create_target_image(App *a, uint32_t w, uint32_t h, VkFormat fmt,
 	 * nothing. */
 	if (w == 0 || h == 0)
 		return false;
+	/* Nor is one past the device's limit asked for, which is invalid usage
+	 * too and not an error every driver returns: fnl_set_supersample()
+	 * multiplies the window's size. */
+	if (w > VK(a)->max_target_side || h > VK(a)->max_target_side)
+		return false;
 	const bool depth =
 		(usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
 	uint32_t type = 0;
@@ -985,8 +990,9 @@ void destroy_instance_buffers(App *a, uint32_t count, VkBuffer *buf,
 
 /* ---- one-shot transfers ------------------------------------------------ */
 
-/* Synchronous: allocate, record, submit, wait, free. Only the atlas upload
- * uses it, so the queue stall is the simplest correct thing. */
+/* Synchronous: allocate, record, submit, wait, free. For what happens once
+ * a scale, a size or an image and not once a frame, where a queue stall is
+ * the simplest correct thing. */
 VkCommandBuffer begin_oneshot(App *a)
 {
 	VkCommandBufferAllocateInfo ai = {

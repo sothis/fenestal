@@ -184,8 +184,9 @@ static void run(VkFormat f, const char *name, int n, double empty)
 						 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
 						 VK_IMAGE_USAGE_TRANSFER_DST_BIT);
 
-	/* Something other than one colour in the source, so that no path can
-	 * take a shortcut over a uniform image: four quadrants. */
+	/* One colour, cleared: a GPU that keeps a clear compressed may read it
+	 * without the memory a drawn frame's texels cost, so a figure from such a
+	 * one is a floor. */
 	VkCommandBuffer cb = begin();
 	barrier(cb, src.img, VK_IMAGE_LAYOUT_UNDEFINED,
 			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);

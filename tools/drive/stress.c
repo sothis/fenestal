@@ -131,6 +131,28 @@ static int cpu_pm(Env *e)
 	return t ? (int)json_num_at(t, "cpu_pm", -1) : -1;
 }
 
+/* Whether the window goes on presenting: its count of frames, asked until
+ * it has moved by five. The state's fps is the last drawn frame's, and stays
+ * where it was in a window that has stopped. */
+static bool draws_on(Env *e, char *info, size_t n)
+{
+	const double end  = mono() + 6.0 * patience();
+	double       was  = -1.0, more = 0.0;
+	do {
+		const char  *t   = mcp_call(env_port(e), "process", "{}");
+		const double now = t ? json_num_at(t, "frames", -1) : -1.0;
+		if (now >= 0.0 && was < 0.0)
+			was = now;
+		else if (now >= 0.0)
+			more = now - was;
+		if (more >= 5.0)
+			break;
+		nap(0.3);
+	} while (mono() < end && env_alive(e));
+	snprintf(info, n, "%.0f frames more", more);
+	return env_alive(e) && more >= 5.0;
+}
+
 /* The library's own line for a state change, waited for: a transition that
  * never happens costs the timeout, and the check after it fails on the
  * state, as it should. */
@@ -1544,15 +1566,22 @@ static void section_text(Env *e)
 		env_quiet(e, PAUSE * patience(), 2.0 * patience());
 		int  plain_n = typed_since(e, m, got, 8);
 		bool ready   = plain_n > 0 && env_layout_get(e, was, sizeof was);
-		if (!ready) {
+		/* Loaded, it is taken away again whatever became of the switch: an
+		 * agent undoes no layout when it goes. */
+		bool loaded = false;
+		if (plain_n <= 0) {
 			na("a layout switched under the window is typed through",
 			   "the desk's layout has a dead key there already");
 			env_tap(e, "Space");
-		} else if (!env_layout_load(e, dead_layout, hkl, sizeof hkl, &had) ||
-				   !env_layout_switch(e, hkl)) {
+		} else if (!ready) {
 			check("a layout switched under the window is typed through",
-				  false, "the layout would not be loaded or switched");
-			ready = false;
+				  false, "the agent did not say the desk's layout");
+		} else {
+			loaded = env_layout_load(e, dead_layout, hkl, sizeof hkl, &had);
+			ready  = loaded && env_layout_switch(e, hkl);
+			if (!ready)
+				check("a layout switched under the window is typed through",
+					  false, "the layout would not be loaded or switched");
 		}
 		if (ready) {
 			/* The keymap's arrival is echoed by nothing, so the key is
@@ -1617,7 +1646,8 @@ static void section_text(Env *e)
 				  ndk == 2 && got[0] == 0x27 &&
 					  (got[1] == 'x' || got[1] == 'X'),
 				  show_cps(got, ndk, info, sizeof info));
-
+		}
+		if (loaded) {
 			env_layout_switch(e, was);
 			if (!had && strcmp(hkl, was))
 				env_layout_drop(e, hkl);
@@ -2088,7 +2118,7 @@ static void hotplug(Env *e, const char *home, const char *other,
 	(void)env_force_output(e, home, "detect");
 	(void)env_force_output(e, other, "detect");
 	nap(2.0 * patience());
-	check("and draws on after it all", env_alive(e), "");
+	check("and draws on after it all", draws_on(e, info, sizeof info), info);
 }
 
 static void section_modes(Env *e)
@@ -2238,7 +2268,7 @@ static void section_modes(Env *e)
 	if (moved < 0)
 		return;
 	nap(2.0 * patience());
-	check("and it is drawn there", env_alive(e), "");
+	check("and it is drawn there", draws_on(e, info, sizeof info), info);
 	int back = -1;
 	for (int row = 0; row < rows; row++) {
 		if (pick_row(e, "output", row) < 0)
@@ -2623,16 +2653,9 @@ static void section_second(Env *e)
 		ask(p, "key", "{\"key\":\"F10\"}");
 		check("F10 hides the second window", windows_within(e, 1, 6.0), "");
 	}
-	/* The first window's frames, counted on: a host that lost its first
-	 * window's renderer with the second's is still a live process. */
-	const double end = mono() + 4.0 * patience();
-	State        s   = st_of(e);
-	while (mono() < end && s.fps < 5.0) {
-		nap(0.2);
-		s = st_of(e);
-	}
-	snprintf(info, sizeof info, "%.0f frames a second", s.fps);
-	check("and the first draws on without it", env_alive(e) && s.fps >= 5.0,
+	/* A host that lost its first window's renderer with the second's is
+	 * still a live process: its frames are what is asked. */
+	check("and the first draws on without it", draws_on(e, info, sizeof info),
 		  info);
 }
 
@@ -2712,17 +2735,21 @@ static void section_clipboard(Env *e)
 	check("a copy reaches another program", got && !strcmp(got, COPIED),
 		  "the string");
 	free(got);
-	env_clipboard_put(e, "fenestal-harness-pasted");
+	const bool put = env_clipboard_put(e, "fenestal-harness-pasted");
 	nap(0.3);
 	const long m = env_mark(e);
 	env_tap(e, "F6");
 	const double pend = mono() + 3.0 * patience();
 	bool         arrived = false;
-	while (mono() < pend && !arrived) {
+	/* The string and its length: a request is always answered, with an event
+	 * that carries none where there was no text. */
+	while (put && mono() < pend && !arrived) {
 		env_events(e, 200, "EV clipboard");
-		arrived = strstr(env_since(e, m), "EV clipboard") != NULL;
+		arrived = strstr(env_since(e, m),
+						 "EV clipboard 23 fenestal-harness-pasted") != NULL;
 	}
-	check("a paste arrives from another program", arrived, "the event");
+	check("a paste arrives from another program", arrived,
+		  put ? "the string" : "the clipboard was not put");
 	env_clipboard_done(e);
 	long_paste(e);
 }
@@ -2935,13 +2962,14 @@ static void section_touch(Env *e)
 
 /* The hands' gamepad's buttons, by evdev code (linux/input.h, which this
  * file does not include: it builds where the window server is), and the
- * name the echo gives each. */
+ * name the echo gives each. BTN_X, 307, is the left one and BTN_Y the top:
+ * the pad is neither Sony's nor Nintendo's, so it goes by its letters. */
 static const struct {
 	int         code;
 	const char *name;
 } PAD_PRESSES[] = {
 	{ 304, "south" },         { 305, "east" },
-	{ 307, "north" },         { 308, "west" },
+	{ 307, "west" },          { 308, "north" },
 	{ 310, "left-shoulder" }, { 311, "right-shoulder" },
 	{ 314, "back" },          { 315, "start" },
 	{ 316, "guide" },         { 317, "left-stick" },
@@ -3340,22 +3368,14 @@ static void run_round(Env *e)
 	char *argv[32];
 	int   n = 0;
 	argv[n++] = (char *)g_round_exe;
-	char mcmd[2300] = "";
+	char mcmd[2800] = "";
 	if (e->bridge_set) {
 		/* A laptop's: the command its connection made -- the Windows
 		 * bridge through the agent's ssh, the Mac's through the held
 		 * control connection. The Mac's log is fetched, as a bare
 		 * machine's; the Windows one is the relay's local file. */
-		if (e->remote_log[0]) {
-			char fetch[2500];
-			snprintf(fetch, sizeof fetch,
-					 "ssh -o BatchMode=yes %.400s 'cat %.240s' > '%.900s' "
-					 "2>/dev/null",
-					 e->dest, e->remote_log, e->log_path);
-			if (system(fetch) != 0) {
-				/* The checks that read the log say what is missing. */
-			}
-		}
+		if (e->remote_log[0])
+			remote_log(e->dest, e->remote_log, e->log_path);
 		argv[n++] = (char *)"--connect";
 		argv[n++] = e->bridge;
 	} else if (e->remote) {
@@ -3367,17 +3387,10 @@ static void run_round(Env *e)
 		if (slash)
 			*slash = '\0';
 		snprintf(mcmd, sizeof mcmd,
-				 "ssh -o BatchMode=yes %.400s LD_LIBRARY_PATH='%.600s' "
+				 "ssh %s %.400s LD_LIBRARY_PATH='%.600s' "
 				 "'%.600s/fenestal-mcp' %.400s",
-				 e->dest, dir, dir, e->sock);
-		char fetch[2500];
-		snprintf(fetch, sizeof fetch,
-				 "ssh -o BatchMode=yes %.400s 'cat %.240s' > '%.900s' "
-				 "2>/dev/null",
-				 e->dest, e->remote_log, e->log_path);
-		if (system(fetch) != 0) {
-			/* The checks that read the log say what is missing. */
-		}
+				 ssh_opts(e->dest), e->dest, dir, dir, e->sock);
+		remote_log(e->dest, e->remote_log, e->log_path);
 		argv[n++] = (char *)"--connect";
 		argv[n++] = mcmd;
 	} else {
@@ -3459,15 +3472,7 @@ static void run_round(Env *e)
 			const int      pr = poll(&pf, 1, 200);
 			if (pr == 0) {
 				if (now_s() - fetched >= 1.0) {
-					char fetch[2500];
-					snprintf(fetch, sizeof fetch,
-							 "ssh -o BatchMode=yes %.400s 'cat "
-							 "%.240s' > '%.900s' 2>/dev/null",
-							 e->dest, e->remote_log, e->log_path);
-					if (system(fetch) != 0) {
-						/* The checks that read the log say what
-						 * is missing. */
-					}
+					remote_log(e->dest, e->remote_log, e->log_path);
 					fetched = now_s();
 				}
 				continue;
@@ -3600,7 +3605,8 @@ static bool layer_named(void)
  * skipped -- which the round's line, never written for those, cannot say.
  * Strings by the ledger's own quoting, so a reason is put in whole. */
 static void stress_ledger(const char *label, int checks, int failed, int na,
-						  const char *broke, const char *skip)
+						  const char *broke, const char *skip,
+						  const char *device)
 {
 	Str ex = { 0 };
 	if (skip) {
@@ -3613,6 +3619,10 @@ static void stress_ledger(const char *label, int checks, int failed, int na,
 			str_adds(&ex, ", \"fails\": [");
 			ledger_json(&ex, broke);
 			str_adds(&ex, "]");
+		}
+		if (device && *device) {
+			str_adds(&ex, ", \"device\": ");
+			ledger_json(&ex, device);
 		}
 	}
 	(void)ledger_append("stress", label, g_variant, ex.p ? ex.p : NULL);
@@ -3653,13 +3663,13 @@ static int one(Env *e)
 			log_tail_print(e, 12);
 			printf("%-58s 1 checks, 1 failed\n", label);
 			fflush(stdout);
-			stress_ledger(label, 1, 1, 0, env_skip(e), NULL);
+			stress_ledger(label, 1, 1, 0, env_skip(e), NULL, NULL);
 			env_stop(e);
 			return 1;
 		}
 		printf("%-58s skip %s\n", label, env_skip(e));
 		fflush(stdout);
-		stress_ledger(label, 0, 0, 0, NULL, env_skip(e));
+		stress_ledger(label, 0, 0, 0, NULL, env_skip(e), NULL);
 		env_stop(e);
 		return 0;
 	}
@@ -3667,6 +3677,16 @@ static int one(Env *e)
 	g_port     = env_port(e);
 	g_patience = e->slow ? 3 : 1;
 	const int checks0 = g_checks, failed0 = g_failed, na0 = g_na;
+	/* The GPU it opened on, for the ledger: asked now, since the round may
+	 * move it and ends the program. */
+	char on[128] = "";
+	{
+		Str         v = { 0 };
+		const char *t = mcp_call(g_port, "state", "{}");
+		if (t && json_str_at(t, "gpu", &v) && v.p)
+			snprintf(on, sizeof on, "%s", v.p);
+		str_free(&v);
+	}
 	/* A round whose environment named the layer, where its variant does not
 	 * put it there itself, runs under it or not at all: a loader that cannot
 	 * load a layer tells nobody, and the round would pass as one with it.
@@ -3684,7 +3704,7 @@ static int one(Env *e)
 			fflush(stdout);
 			stress_ledger(label, g_checks - checks0, g_failed - failed0, 0,
 						  "the layer the environment named is not in the "
-						  "program", NULL);
+						  "program", NULL, on);
 			env_stop(e);
 			return 1;
 		}
@@ -3712,7 +3732,7 @@ static int one(Env *e)
 	printf("%-58s %d checks, %d failed\n", label, c, f);
 	fflush(stdout);
 	if (!g_sig)
-		stress_ledger(label, c, f, g_na - na0, NULL, NULL);
+		stress_ledger(label, c, f, g_na - na0, NULL, NULL, on);
 	env_stop(e);
 	if (env_held_by_hand(e)) {
 		printf("input taken back by hand on %s: the sweep stops\n", label);

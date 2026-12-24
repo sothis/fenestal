@@ -128,10 +128,11 @@ FnlResult create_scene_objects(App *a)
 	VK_TRY(vkCreateDescriptorSetLayout(VK(a)->device, &dlci, NULL, &bsl));
 	VK(a)->blit_set_layout = bsl;
 
-	/* TAAU's resolve reads two images through one set: the scene this frame
-	 * drew and the history it is mixed with. Its own layout rather than the
-	 * fetch's, because the fetch has one sampler and no push range, and both
-	 * of those would be a change to every pipeline that binds it. */
+	/* TAAU's resolve reads four images through one set: the scene this frame
+	 * drew, the history it is mixed with, and the depth of each. Its own
+	 * layout rather than the fetch's, because the fetch has one sampler and
+	 * no push range, and both of those would be a change to every pipeline
+	 * that binds it. */
 	VkDescriptorSetLayoutBinding tb[4] = {
 		{ .binding         = 0,
 		  .descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -238,7 +239,7 @@ FnlResult create_scene_objects(App *a)
 	VK_TRY(vkCreatePipelineLayout(VK(a)->device, &blci, NULL, &bl));
 	VK(a)->blit_layout = bl;
 
-	/* The resolve's own: its two samplers, and the push block it is told the
+	/* The resolve's own: its four samplers, and the push block it is told the
 	 * frame's offset and its history's weight through -- the fetch's layout
 	 * has no push range at all, which is why it cannot be the one. */
 	VkPushConstantRange pr = {
@@ -431,9 +432,10 @@ static void write_taau_sets(App *a)
 		const VkImageView view = VK(a)->taau_hist[i ^ 1].view != VK_NULL_HANDLE
 									 ? VK(a)->taau_hist[i ^ 1].view
 									 : VK(a)->scene.view;
-		/* Where the depth is not -- a device that refused it, which is
-		 * refused the mode as well (scene_ensure_aa()) -- the colour image
-		 * stands in, for a descriptor that names something. */
+		/* Where the depth is not -- under supersampling, whose resolve
+		 * compares none, or on a device that refused it, which is refused
+		 * the mode as well (scene_ensure_aa()) -- the colour image stands
+		 * in, for a descriptor that names something. */
 		const bool have_depth = VK(a)->scene_depth_resident;
 		/* The other slot's depth, beside its colour: the scene stands in
 		 * where its colour does, read at weight nought. */
@@ -694,29 +696,36 @@ static bool create_scene_target(App *a, uint32_t bw, uint32_t bh, uint32_t rw,
 		!create_target_image(
 			a, bw, bh, VK(a)->color_format, VK_SAMPLE_COUNT_1_BIT,
 			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-			false, &VK(a)->scene) ||
-		/* Resident and sampled only where FNL_AA_TAAU is in force without
-		 * supersampling: a transient depth is never stored, so a lazy one
-		 * costs no memory and cannot be read. Every other offscreen frame
-		 * -- FSAA's included, where the single-sampled depth is never
-		 * touched -- gets the lazy one, which is stored by nothing and
-		 * costs no memory. */
-		!create_target_image(a, bw, bh, VK(a)->depth_format,
-							 VK_SAMPLE_COUNT_1_BIT,
-							 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-								 (resident ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
-							 !resident, &VK(a)->scene_depth))
+			false, &VK(a)->scene))
 		return false;
 
-	VkImageView att[2] = { VK(a)->scene.view, VK(a)->scene_depth.view };
-	if (make_framebuffer(a, VK(a)->scene_pass, 2, att, bw, bh,
-						 &VK(a)->scene_fb) != VK_SUCCESS)
-		return false;
+	/* The scene drawn into that image itself, with a depth. Not under
+	 * supersampling, which draws it into the render grid with one of its
+	 * own: a desktop GPU has no lazy memory, and a depth nothing tests
+	 * against would cost it the image's size.
+	 *
+	 * Resident and sampled only where FNL_AA_TAAU is in force: a transient
+	 * depth is never stored, so a lazy one costs no memory where the device
+	 * has such memory, and cannot be read. Every other frame -- FSAA's
+	 * included, where the single-sampled depth is never touched -- gets
+	 * the lazy one. */
+	if (!ss) {
+		if (!create_target_image(
+				a, bw, bh, VK(a)->depth_format, VK_SAMPLE_COUNT_1_BIT,
+				VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+					(resident ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
+				!resident, &VK(a)->scene_depth))
+			return false;
+		VkImageView att[2] = { VK(a)->scene.view, VK(a)->scene_depth.view };
+		if (make_framebuffer(a, VK(a)->scene_pass, 2, att, bw, bh,
+							 &VK(a)->scene_fb) != VK_SUCCESS)
+			return false;
+	}
 
 	write_scene_set(a, VK(a)->blit_set_scene, VK(a)->scene.view);
 	if (ss && !create_scene_ss(a, rw, rh, bw, bh))
 		return false;
-	VK(a)->scene_depth_resident = resident;
+	VK(a)->scene_depth_resident = resident && !ss;
 	const Extent base   = { (int)bw, (int)bh };
 	const Extent render = { (int)rw, (int)rh };
 	a->scene_base   = base;
@@ -861,8 +870,10 @@ void scene_set_size(App *a, int base_w, int base_h, int render_w, int render_h)
 							 (uint32_t)render_w, (uint32_t)render_h, false)) {
 		destroy_scene_target(a);
 		fnl_log(FNL_LOG_WARN,
-				"no room for a %dx%d scene target; drawing the scene at the "
-				"window's own resolution",
+				ss ? "no room for a %dx%d supersampled scene target; "
+					 "supersampling is off at this size"
+				   : "no room for a %dx%d scene target; drawing the scene at "
+					 "the window's own resolution",
 				render_w, render_h);
 	}
 }

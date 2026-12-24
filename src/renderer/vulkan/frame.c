@@ -332,12 +332,13 @@ static void record_taau_pass(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 
 	set_full_viewport(cb, base);
 
+	float mx, my;
+	app_scene_motion(a, ds, &mx, &my);
 	const TaauPush pc = {
 		.jitter = { ds->jitter_x, ds->jitter_y, prev ? TAAU_HISTORY : 0.0f,
 					VK(a)->scene_depth_resident ? TAAU_DEPTH_REJECT : 0.0f },
 		.texel  = { 1.0f / (float)a->scene_base.w,
-					1.0f / (float)a->scene_base.h, ds->motion_x,
-						ds->motion_y },
+					1.0f / (float)a->scene_base.h, mx, my },
 	};
 	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
 					  VK(a)->taau_pipeline);

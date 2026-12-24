@@ -488,6 +488,7 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 				snprintf(said, sizeof said, "%.380s", ln);
 			fclose(f);
 		}
+		said[strcspn(said, "\r\n")] = '\0';
 		snprintf(why, n, "no ssh to %s%s%s", host, said[0] ? ": " : "",
 				 said);
 		agent_close(a);
@@ -629,6 +630,9 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 		return NULL;
 	}
 	a->fd = accept(a->listen_a, NULL, NULL);
+	/* Nor in a program started from here, for agent_let_go_of()'s reason. */
+	if (a->fd >= 0)
+		fcntl(a->fd, F_SETFD, FD_CLOEXEC);
 	close(a->listen_a);
 	a->listen_a = -1;
 	a->fd_out   = a->fd;
@@ -694,6 +698,17 @@ static void relay_write(int fd, const char *p, size_t n)
 		p += w;
 		n -= (size_t)w;
 	}
+}
+
+/* The agent's own connection closed in a relay's process: held there it
+ * would outlive a harness that was killed, and the agent goes by its end
+ * to give the input back and end the program. */
+static void agent_let_go_of(Agent *a)
+{
+	if (a->fd >= 0)
+		close(a->fd);
+	if (a->fd_out >= 0 && a->fd_out != a->fd)
+		close(a->fd_out);
 }
 
 /* The relay's whole life, in its own process: the agent's dial taken on
@@ -789,6 +804,7 @@ bool agent_run(Agent *a, const char *exe, const char *args,
 	 * read off and not written there. */
 	*relay = fork();
 	if (*relay == 0) {
+		agent_let_go_of(a);
 		const int out =
 			open(log_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 		if (out < 0)
@@ -936,8 +952,10 @@ bool agent_run_all(Agent *a, const char *exe, const char *args,
 		b64_str(&call, env[i]);
 	}
 	*relay = fork();
-	if (*relay == 0)
+	if (*relay == 0) {
+		agent_let_go_of(a);
 		_exit(relay_serve(a->listen_r, to_fd, true));
+	}
 	close(a->listen_r);
 	a->listen_r = -1;
 	nap(0.1);
@@ -1162,6 +1180,7 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 				snprintf(said, sizeof said, "%.380s", ln);
 			fclose(f);
 		}
+		said[strcspn(said, "\r\n")] = '\0';
 		snprintf(why, n,
 				 "no ssh to %s%s%s -- is it booted into macOS? "
 				 "build/linux/linux-x86_64-v2/release/power boot <name> macos",
