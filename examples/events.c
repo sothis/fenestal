@@ -155,7 +155,11 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 			 "pointer %.0f,%.0f  clicks %d  scrolled "
 			 "%.1f  %s  %s  %s",
 			 s->x, s->y, s->clicks, s->scrolled,
-			 fnl_key_down(app, FNL_KEY_LSHIFT) ? "shift" : "", s->last,
+			 fnl_key_down(app, FNL_KEY_LSHIFT) ||
+					 fnl_key_down(app, FNL_KEY_RSHIFT)
+				 ? "shift"
+				 : "",
+			 s->last,
 			 fnl_is_shown(app) ? "shown" : "parked");
 	{
 		char posted[32];
@@ -212,6 +216,9 @@ int main(void)
 	FnlApp *app;
 	if (fnl_init(&desc, &app) < 0)
 		return 1;
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(app, false);
 	/* Its own lines are the output, so the library's INFO ones are dropped. */
 	fnl_set_log_level(FNL_LOG_WARN);
 	const char *want = getenv("FNL_QUIT_KEY");

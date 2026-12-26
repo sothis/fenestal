@@ -166,6 +166,20 @@ endif()
 # and every renderer its system has, the platform chosen at fnl_init():
 # DESIGN *One build per operating system*.
 #
+# A setting a caller may name: with -D, in the cache, or by a plain set()
+# before the add_subdirectory() that brings this file in, which
+# set(... CACHE ...) alone would drop at a tree's first configure and honour
+# from its second (CMP0126 is newer than this file's minimum). The plain
+# value goes into the cache, which fnl_add_shaders() reads.
+macro(fnl_setting name type default doc)
+    if(DEFINED ${name} AND NOT DEFINED CACHE{${name}})
+        set(_fnl_given "${${name}}")
+        set(${name} "${_fnl_given}" CACHE ${type} "${doc}")
+    else()
+        set(${name} "${default}" CACHE ${type} "${doc}")
+    endif()
+endmacro()
+
 # The names these options had are refused rather than read: a tree
 # configured with one of them, left at its old default, has it dropped
 # from the cache, and any other value is an error naming the new option.
@@ -201,8 +215,8 @@ else()
     set(_fnl_backend_default linux)
     set(_fnl_backend_says "linux, wayland, x11 or kms")
 endif()
-set(FNL_BACKEND "${_fnl_backend_default}" CACHE STRING
-    "Backend: ${_fnl_backend_says}, win32 or cocoa")
+fnl_setting(FNL_BACKEND STRING "${_fnl_backend_default}"
+            "Backend: ${_fnl_backend_says}, win32 or cocoa")
 set_property(CACHE FNL_BACKEND PROPERTY STRINGS linux freebsd wayland x11 kms
              win32 cocoa)
 if(WIN32)
@@ -248,8 +262,8 @@ elseif(FNL_BACKEND STREQUAL cocoa)
 else()
     set(_fnl_system_renderers vulkan)
 endif()
-set(FNL_RENDERER all CACHE STRING
-    "Renderer: all (every one this system has), vulkan, d3d12 or metal")
+fnl_setting(FNL_RENDERER STRING all
+            "Renderer: all (every one this system has), vulkan, d3d12 or metal")
 set_property(CACHE FNL_RENDERER PROPERTY STRINGS all vulkan d3d12 metal)
 # FNL_RENDERERS is the list the rest of this file reads, and in the cache so
 # that a consumer's directory, which added this one, can read it too: its
@@ -277,10 +291,10 @@ message(STATUS "Fenestal renderers: ${FNL_RENDERERS}")
 # Two variables because they say two things. FNL_GENERATED_DIR is the cross
 # build's, and also means no host tool runs here at all. FNL_FONT_DIR lends
 # the font and nothing else, so verifykeymap still builds and runs.
-set(FNL_GENERATED_DIR "" CACHE PATH
-    "A host build's generated directory, for a cross build")
-set(FNL_FONT_DIR "" CACHE PATH
-    "Another tree's generated directory, to take the baked font from")
+fnl_setting(FNL_GENERATED_DIR PATH ""
+            "A host build's generated directory, for a cross build")
+fnl_setting(FNL_FONT_DIR PATH ""
+            "Another tree's generated directory, to take the baked font from")
 # A consumer that adds this tree for a cross build need name none where this
 # checkout has baked: the shared bake (`./build.sh bake`), else the baseline
 # tree's, each taken as build.sh's font_ready() takes it -- whole, verified
@@ -367,10 +381,10 @@ endif()
 # is the machine doing the build (-march=native), whose binary may not run
 # on an older CPU. DESIGN *Building* has what the choice measured.
 option(FNL_NATIVE_ARCH "Optimize for the host CPU (-march=native)" OFF)
-set(FNL_ARCH "" CACHE STRING
+fnl_setting(FNL_ARCH STRING ""
     "-march for the library when FNL_NATIVE_ARCH is off: empty for the \
 processor's baseline, none for the compiler's default")
-set(FNL_TUNE "" CACHE STRING
+fnl_setting(FNL_TUNE STRING ""
     "-mtune beside FNL_ARCH: empty for the baseline's (cortex-a72 on 64-bit \
 ARM, none on x86-64)")
 
@@ -461,8 +475,8 @@ endmacro()
 # on a Linux build machine. A Mac has none there, so a Mac building the
 # macOS tree names the ones it fetched -- Homebrew's vulkan-headers in
 # .github/workflows/ci.yml.
-set(FNL_HOST_INCLUDE /usr/include CACHE PATH
-    "The build machine's headers, for a cross tree's Vulkan ones")
+fnl_setting(FNL_HOST_INCLUDE PATH /usr/include
+            "The build machine's headers, for a cross tree's Vulkan ones")
 if(NOT vulkan IN_LIST FNL_RENDERERS)
     # Neither the loader nor its headers: Direct3D 12's runtime is d3d12 and
     # dxgi, which mingw-w64 has, and Metal's is the SDK's framework.
@@ -487,8 +501,8 @@ elseif(CMAKE_CROSSCOMPILING)
     # FNL_VULKAN_SCAN is the same for a consumer, whose program calls entry
     # points this tree never names: globs, as a CMake list, set before the
     # add_subdirectory() that brings this file in.
-    set(FNL_VULKAN_SCAN "" CACHE STRING
-        "Globs of consumer sources to scan for Vulkan entry points")
+    fnl_setting(FNL_VULKAN_SCAN STRING ""
+                "Globs of consumer sources to scan for Vulkan entry points")
     file(GLOB_RECURSE _vk_srcs
          ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c
          ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c
@@ -825,7 +839,7 @@ set(FNL_MSL_FLAGS --msl --msl-version 20100 --flip-vert-y
 # build.sh names it here). A tool the build runs, like glslangValidator, and
 # never linked. DESIGN *One shader source*.
 if(d3d12 IN_LIST FNL_RENDERERS)
-    set(FNL_DXC "" CACHE FILEPATH "Microsoft's dxc: dxc --path")
+    fnl_setting(FNL_DXC FILEPATH "" "Microsoft's dxc: dxc --path")
     # Unnamed, the one tools/dxc.c fetched on this host, found where it puts
     # it by the version it pins -- read from it, so there is one pin -- as a
     # consumer adding this tree would otherwise have to ask it.
@@ -2188,7 +2202,7 @@ file(GENERATE OUTPUT ${FNL_GEN_DIR}/fenestal.syms CONTENT "${_syms}\n")
 # binutils' PE ld, for clang's MinGW tree alone: lld's MinGW driver, which
 # llvm-mingw links with, has no -r. build.sh finds it, and the objcopy to
 # match, and passes both.
-set(FNL_MINGW_LD "" CACHE FILEPATH "binutils' PE ld, for clang's MinGW")
+fnl_setting(FNL_MINGW_LD FILEPATH "" "binutils' PE ld, for clang's MinGW")
 if(MSVC)
     # No relocatable link and no objcopy: the archive is the objects
     # themselves, and the internals a consumer could collide with are
@@ -2383,10 +2397,14 @@ set_target_properties(fenestal_shared PROPERTIES
 # rather than through its loader (src/core/dynlib.h) fails here, where the
 # archive would leave it to a program that may link that runtime itself and
 # never notice. ELF only: a DLL is resolved whole by its nature, and ld64
-# has the same rule by default. Not under the sanitizers, whose runtime a
-# shared object leaves to the program.
-if(NOT WIN32 AND NOT APPLE
-   AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize=(address|thread)")
+# has the same rule by default. Not under a sanitizer, whose runtime clang
+# leaves a shared object to take from the program, wherever a consumer named
+# it: in the flags, or as options of the directory that added this one.
+get_directory_property(_fnl_cc_opts COMPILE_OPTIONS)
+get_directory_property(_fnl_ld_opts LINK_OPTIONS)
+set(_fnl_opts "${CMAKE_C_FLAGS};${CMAKE_SHARED_LINKER_FLAGS}")
+list(APPEND _fnl_opts ${_fnl_cc_opts} ${_fnl_ld_opts})
+if(NOT WIN32 AND NOT APPLE AND NOT "${_fnl_opts}" MATCHES "-fsanitize=")
     target_link_options(fenestal_shared PRIVATE "LINKER:--no-undefined")
 endif()
 # Whitelist the exported surface; fenestal.map says why the visibility preset

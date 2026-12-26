@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Janos Sonntag
 #
-# A run on a platform the project has not run on, which TODO.md lists as owed:
-# what worked is as much the report as what did not.
+# A run on a platform the project has not run on, which DESIGN *Compatibility*
+# lists: what worked is as much the report as what did not.
 
 name: Platform report
 description: How Fenestal ran on a platform it has not been tested on
@@ -11,8 +11,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        `TODO.md` lists the platforms not yet tested and the questions left
-        open for them. A report that answers one, working or not, is welcome.
+        `DESIGN.md` *Compatibility* lists the platforms not yet tested, under
+        *Never run on the hardware*. A report on one, working or not, is
+        welcome.
 
   - type: input
     id: version

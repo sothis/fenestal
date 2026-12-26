@@ -46,6 +46,7 @@
 @public
 	App *app;
 	NSTrackingArea *tracking;
+	NSTimeInterval last_move; /* the last mouseMoved:'s time */
 }
 @end
 
@@ -189,6 +190,8 @@ static const uint8_t MAC_KEYS[128] = {
 #define KC_ISO_SECTION 0x0a
 #define KC_GRAVE       0x32
 #define KC_CAPS_LOCK   0x39
+#define KC_TAB         0x30
+#define KC_ESCAPE      0x35
 
 /* The modifiers, which arrive as flagsChanged with the key's code and the
  * flags after it: which side is down is in the device-dependent low bits
@@ -308,7 +311,8 @@ static NSPoint event_pt(const App *a, NSEvent *e)
 }
 
 /* The window server's clock, in milliseconds: what a double click on the bar
- * is measured on. Seconds since boot, so the wrap is decades away. */
+ * is measured on. Since boot, so it wraps after 49 days, which a difference
+ * of two takes no notice of. */
 static uint32_t event_ms(NSEvent *e)
 {
 	return (uint32_t)(uint64_t)(e.timestamp * 1000.0);
@@ -480,6 +484,8 @@ static void hold_floor(App *a)
 	WIN(a->backend_state).minSize = floor_size(a);
 }
 
+static void cocoa_cursor_changed(App *a);
+
 /* ---- pointer capture ------------------------------------------------------
  *
  * The cursor detached from the mouse and hidden: it stays where the click
@@ -497,44 +503,99 @@ static void capture_apply(struct BackendState *p, bool on)
 	else
 		[NSCursor unhide];
 	p->cursor_hidden = on;
+	if (!on)
+		p->warp_dx = p->warp_dy = 0.0;
+}
+
+/* A place on the main display's coordinates, whose origin is its top left,
+ * which is how CoreGraphics is told a cursor's: of a point on AppKit's
+ * screen, and of one in the window. */
+static CGPoint display_pt(NSPoint on_screen)
+{
+	const CGFloat top = NSScreen.screens.firstObject.frame.size.height;
+	return CGPointMake(on_screen.x, top - on_screen.y);
+}
+
+static CGPoint cursor_place(const App *a, double x_pt, double y_pt)
+{
+	const struct BackendState *p = a->backend_state;
+	const NSPoint in_view = NSMakePoint(from_pt(a, x_pt), from_pt(a, y_pt));
+	const NSPoint in_win = [VIEW(p) convertPoint:in_view toView:nil];
+	return display_pt([WIN(p) convertPointToScreen:in_win]);
+}
+
+/* The reticle's place in the window, in the library's points. */
+static void reticle_pt(const App *a, double *x_pt, double *y_pt)
+{
+	int cx, cy;
+	app_content_px_rect(a, &cx, &cy, NULL, NULL);
+	const int s120 = want_s120(a);
+	*x_pt = px_to_ptf(cx + a->cur_px, s120);
+	*y_pt = px_to_ptf(cy + a->cur_py, s120);
+}
+
+/* A captured pointer's cursor is hidden and stands still, and a click goes
+ * to whatever lies under it all the same: one that stands outside the
+ * content -- the focus came back with it over another program, the window
+ * moved or shrank from under it -- is put where the reticle is. The next
+ * move's deltas then have the warp's distance in them, which
+ * pointer_relative() takes out. */
+static void capture_hold(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	@autoreleasepool {
+		const NSPoint m = WIN(p).mouseLocationOutsideOfEventStream;
+		if (NSPointInRect([VIEW(p) convertPoint:m fromView:nil],
+						  VIEW(p).bounds))
+			return;
+		double x_pt, y_pt;
+		reticle_pt(a, &x_pt, &y_pt);
+		const CGPoint from = display_pt(NSEvent.mouseLocation);
+		const CGPoint to   = cursor_place(a, x_pt, y_pt);
+		CGWarpMouseCursorPosition(to);
+		/* Attached again, which ends the moment a warp suppresses the
+		 * mouse's events for, and detached where it was. */
+		CGAssociateMouseAndMouseCursorPosition(true);
+		if (p->cursor_hidden)
+			CGAssociateMouseAndMouseCursorPosition(false);
+		p->warp_dx += to.x - from.x;
+		p->warp_dy += to.y - from.y;
+	}
 }
 
 static void cocoa_capture(App *a)
 {
+	struct BackendState *p = a->backend_state;
 	if (a->pointer_captured)
 		return;
 	app_reticle_start(a);
 	a->pointer_captured = true;
-	capture_apply(a->backend_state, WIN(a->backend_state).keyWindow);
+	if (WIN(p).keyWindow) {
+		capture_hold(a);
+		capture_apply(p, true);
+	}
 	app_reticle_publish(a);
 }
 
-/* The desktop cursor comes back where the reticle is, in the display
- * space's coordinates, whose origin is the top left of the main display. */
+/* The desktop cursor comes back where the reticle is, in the shape it has
+ * there: one set during the capture was not shown. */
 static void cocoa_release(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	if (!a->pointer_captured)
 		return;
 	@autoreleasepool {
-		int cx, cy;
-		app_content_px_rect(a, &cx, &cy, NULL, NULL);
-		const int s120 = want_s120(a);
-		const double x_pt = px_to_ptf(cx + a->cur_px, s120);
-		const double y_pt = px_to_ptf(cy + a->cur_py, s120);
-		const NSPoint in_view = NSMakePoint(from_pt(a, x_pt), from_pt(a, y_pt));
-		const NSPoint in_win = [VIEW(p) convertPoint:in_view toView:nil];
-		const NSPoint on_screen = [WIN(p) convertPointToScreen:in_win];
-		const CGFloat top = NSScreen.screens.firstObject.frame.size.height;
+		double x_pt, y_pt;
+		reticle_pt(a, &x_pt, &y_pt);
 		if (p->cursor_hidden)
-			CGWarpMouseCursorPosition(CGPointMake(on_screen.x,
-												  top - on_screen.y));
+			CGWarpMouseCursorPosition(cursor_place(a, x_pt, y_pt));
 		capture_apply(p, false);
 		a->pointer_captured = false;
 		a->ptr_x = x_pt;
 		a->ptr_y = y_pt;
 		app_reticle_publish(a);
-		[WIN(p) invalidateCursorRectsForView:VIEW(p)];
+		p->cursor_kind = -1;
+		cocoa_cursor_changed(a);
 	}
 }
 
@@ -753,7 +814,10 @@ static void pointer_at(App *a, NSPoint pt)
  * the reticle takes in pixels and the caller in the library's points. */
 static void pointer_relative(App *a, NSEvent *e)
 {
-	const double dx = to_pt(a, e.deltaX), dy = to_pt(a, e.deltaY);
+	struct BackendState *p = a->backend_state;
+	const double dx = to_pt(a, e.deltaX - p->warp_dx);
+	const double dy = to_pt(a, e.deltaY - p->warp_dy);
+	p->warp_dx = p->warp_dy = 0.0;
 	if (dx == 0.0 && dy == 0.0)
 		return;
 	const int s120 = want_s120(a);
@@ -824,7 +888,10 @@ static bool pen_point(NSEvent *e)
 }
 
 /* The reading beside the pointer's call for the same event: AppKit's tilt
- * is -1 to 1 each way, which is the full 90 degrees. */
+ * is -1 to 1 each way, which is the full 90 degrees, and its y counts up as
+ * AppKit's other axes do, away from the hand -- Apple's reference says the
+ * reverse, and tablets do not follow it (DESIGN *Touch and pen*). Taken
+ * from 0, so an upright pen's is not -0. */
 static void pen_report(App *a, NSEvent *e, NSPoint pt)
 {
 	const NSUInteger m = e.buttonMask;
@@ -848,7 +915,7 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 	pen_in  = true;
 	pen_app = a;
 	app_pen(a, pt.x, pt.y, e.pressure, (float)(tilt.x * 90.0),
-			(float)(tilt.y * 90.0), f);
+			(float)(0.0 - tilt.y * 90.0), f);
 }
 
 /* ---- the view --------------------------------------------------------------
@@ -940,23 +1007,46 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 }
 
 /* A move with no button down, so a release kept from the view is owed. A
- * drag is not one: the press it carries is the one a move is handed. */
+ * drag is not one: the press it carries is the one a move is handed.
+ *
+ * A move comes here by two ways, to the tracking area's owner and to the key
+ * window's first responder (acceptsMouseMovedEvents), and this view is both:
+ * each brings what the other does not -- the area a window without the
+ * focus, the window a capture whose cursor stands outside it -- and one that
+ * came by both is one event, whose deltas a captured pointer would turn the
+ * view by twice. */
 - (void)mouseMoved:(NSEvent *)e
 {
-	if (!app)
+	if (!app || (e.timestamp > 0.0 && e.timestamp == last_move))
 		return;
+	last_move = e.timestamp;
+	if (app->pointer_captured) {
+		[self pointer:e];
+		return;
+	}
 	/* The point is only worked out for a release that is owed: a move is
 	 * the commonest event there is, and -pointer: works it out again. */
-	if (!app->pointer_captured && app->backend_state->left_held)
+	if (app->backend_state->left_held)
 		left_release(app, event_pt(app, e));
-	/* The key window's first responder is sent moves from anywhere on the
-	 * screen (acceptsMouseMovedEvents), and one outside the view is no
-	 * motion of the window's: deco_hit() would read it as a resize edge.
-	 * The tracking area's exit has said where the pointer went. */
-	if (!app->pointer_captured &&
-		!NSPointInRect([self convertPoint:e.locationInWindow fromView:nil],
-					   self.bounds))
+	/* The key window is sent moves from anywhere on the screen, and one
+	 * outside the view is no motion of the window's: deco_hit() would read
+	 * it as a resize edge. It is the crossing, though, where the tracking
+	 * area said none: an area is made anew with the window's size, and says
+	 * nothing of a pointer that was over it already or was left outside. */
+	if (!NSPointInRect([self convertPoint:e.locationInWindow fromView:nil],
+					   self.bounds)) {
+		if (app->ptr_in)
+			[self mouseExited:e];
 		return;
+	}
+	/* Nor is a move over another window that lies on top of this one, which
+	 * the window server is asked about after an exit alone. */
+	if (!app->ptr_in) {
+		if ([NSWindow windowNumberAtPoint:NSEvent.mouseLocation
+				belowWindowWithWindowNumber:0] != self.window.windowNumber)
+			return;
+		[self mouseEntered:e];
+	}
 	[self pointer:e];
 }
 
@@ -966,8 +1056,15 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 
 - (void)mouseEntered:(NSEvent *)e
 {
-	if (!app || app->pointer_captured)
+	if (!app)
 		return;
+	/* Under a capture suspended with the focus: kept, at the event's own
+	 * place, and what came of it told as the capture ends. */
+	if (app->pointer_captured) {
+		const NSPoint pt = event_pt(app, e);
+		app_pointer_presence(app, true, pt.x, pt.y);
+		return;
+	}
 	/* A caller should hear where: a hover that waits for the pointer to
 	 * move again is stale for one that enters and stops. The tracking area
 	 * brings both edges, and app_pointer_presence() is what turns them into
@@ -983,11 +1080,25 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 
 - (void)mouseExited:(NSEvent *)e
 {
-	(void)e;
-	if (!app || app->pointer_captured)
+	if (!app)
 		return;
+	if (app->pointer_captured) { /* as in mouseEntered: */
+		const NSPoint pt = event_pt(app, e);
+		app_pointer_presence(app, false, pt.x, pt.y);
+		return;
+	}
 	deco_release(app);              /* the press is someone else's now */
 	app_pointer_presence(app, false, app->ptr_x, app->ptr_y);
+	/* A pen that hovers on to another program's window leaves this one's
+	 * range with the pointer. One pressed keeps its window, as the button
+	 * it is does. */
+	if (pen_in && pen_app == app && !NSEvent.pressedMouseButtons) {
+		pen_in  = false;
+		pen_app = NULL;
+		app_input_age(app, -1.0);
+		app_pen(app, app->ptr_x, app->ptr_y, 0.0f, 0.0f, 0.0f,
+				pen_eraser ? FNL_PEN_ERASER : 0u);
+	}
 }
 
 - (void)button:(FnlButton)b pressed:(bool)down event:(NSEvent *)e
@@ -1062,9 +1173,11 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 		[self pen:e];
 }
 
-/* In notches, positive down and to the right (fenestal.h). A wheel's
- * deltas are its steps already, which the user's natural scrolling has
- * turned or not; a trackpad's are points, at Wayland's ten to the step. */
+/* In notches, positive down and to the right (fenestal.h), whichever way the
+ * user's natural scrolling has turned them. A wheel's click turned slowly is
+ * a tenth of a line, and more the faster it is turned: whole notches of it,
+ * away from zero, so that one click is one. A trackpad's deltas are points,
+ * at Wayland's ten to the step. */
 - (void)scrollWheel:(NSEvent *)e
 {
 	if (!app)
@@ -1073,10 +1186,16 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 	if (e.hasPreciseScrollingDeltas) {
 		dx /= 10.0;
 		dy /= 10.0;
+	} else {
+		dx = dx > 0.0 ? ceil(dx) : floor(dx);
+		dy = dy > 0.0 ? ceil(dy) : floor(dy);
 	}
 	if (dx == 0.0 && dy == 0.0)
 		return;
-	app_pointer_scroll(app, app->ptr_x, app->ptr_y, dx, dy);
+	const NSPoint pt = app->pointer_captured
+						   ? NSMakePoint(app->ptr_x, app->ptr_y)
+						   : event_pt(app, e);
+	app_pointer_scroll(app, pt.x, pt.y, dx, dy);
 }
 
 /* ---- keys ---------------------------------------------------------------- */
@@ -1111,14 +1230,25 @@ static void pen_report(App *a, NSEvent *e, NSPoint pt)
 			app_key(app, k, true);
 		return;
 	}
-	if (e.ARepeat)
-		app_key_repeat(app, k);
-	else
-		app_key(app, k, true);
-	/* The titlebar's spin box is a field of the library's own, and wants
-	 * the character even with the caller's text entry off. */
-	if (app_text_input(app) || ctl_fps_editing(app))
+	if (e.ARepeat ? app_key_repeat(app, k) : app_key(app, k, true))
 		[self interpretKeyEvents:@[ e ]];
+}
+
+/* Ctrl+Tab, Ctrl+Escape and Command+Period, which AppKit answers itself
+ * where nobody claims them here, and never sends to keyDown:. */
+- (BOOL)performKeyEquivalent:(NSEvent *)e
+{
+	const NSEventModifierFlags m = e.modifierFlags;
+	const bool ours =
+		((m & NSEventModifierFlagControl) &&
+		 (e.keyCode == KC_TAB || e.keyCode == KC_ESCAPE)) ||
+		((m & NSEventModifierFlagCommand) &&
+		 [e.charactersIgnoringModifiers isEqualToString:@"."]);
+	if (!app || !ours || e.type != NSEventTypeKeyDown ||
+		!self.window.keyWindow)
+		return [super performKeyEquivalent:e];
+	[self keyDown:e];
+	return YES;
 }
 
 - (void)keyUp:(NSEvent *)e
@@ -1299,7 +1429,30 @@ static void compose_discard(App *a)
 static void fs_settle(App *a);
 static void cocoa_request_size(App *a, int w_pt, int h_pt);
 static void cocoa_set_output(App *a, const char *name);
-static void cocoa_cursor_changed(App *a);
+static void cocoa_apply_size_bounds(App *a);
+
+/* The frame moved, or changed its size, under a captured pointer. */
+static void capture_follow(App *a)
+{
+	if (a->pointer_captured && a->backend_state->cursor_hidden)
+		capture_hold(a);
+}
+
+/* A close under confirm_close is a question the program puts in its window
+ * (fnl_quit()), and one asked by the system's Quit reaches a window in the
+ * Dock or hidden with the program as well, where nothing is drawn to put it
+ * in: brought back first. */
+static void ask_to_close(App *a)
+{
+	struct BackendState *p = a->backend_state;
+	if (a->confirm_close && p && p->window) {
+		if (NSApp.hidden)
+			[NSApp unhide:nil];
+		if (WIN(p).miniaturized)
+			[WIN(p) deminiaturize:nil];
+	}
+	app_close_requested(a);
+}
 
 /* What AppKit tells the window, each turned into the publish it moves. */
 @interface FnlCocoaWindowDelegate : NSObject <NSWindowDelegate>
@@ -1358,6 +1511,11 @@ static void cocoa_cursor_changed(App *a);
 	if (!app)
 		return;
 	publish_size(app);
+	/* Below the floor is where a zoom put back a size older than the floor
+	 * is: every hand's resize holds it, and every size asked for. */
+	if (!app->backend_state->resizing)
+		cocoa_apply_size_bounds(app);
+	capture_follow(app);
 	/* The IME places its candidates in screen coordinates, which a resize
 	 * at the top edge moved: invalidated, it asks again on the next key as
 	 * NSTextInputContext requires whenever the visual coordinates change. */
@@ -1378,6 +1536,7 @@ static void cocoa_cursor_changed(App *a);
 		publish_size(app);
 	else
 		publish_output(app, false);
+	capture_follow(app);
 	if (app_text_input(app))
 		[VIEW(app->backend_state).inputContext
 			invalidateCharacterCoordinates];
@@ -1420,6 +1579,7 @@ static void cocoa_cursor_changed(App *a);
 		return;
 	publish_on_screen(app);
 	publish_size(app);
+	cocoa_apply_size_bounds(app); /* one that rose while it was in the Dock */
 }
 
 - (void)windowDidChangeOcclusionState:(NSNotification *)n
@@ -1449,8 +1609,11 @@ static void cocoa_cursor_changed(App *a);
 	} else {
 		compose_discard(app);
 	}
-	if (app->pointer_captured)
+	if (app->pointer_captured) {
+		if (in)
+			capture_hold(app);
 		capture_apply(p, in);
+	}
 	app_publish_focus(app, in);
 	app_post_focus(app, in);
 }
@@ -1557,12 +1720,20 @@ static void fs_settle(App *a)
 	const int size_w = p->fs_size_w, size_h = p->fs_size_h;
 	p->fs_output[0] = '\0';
 	p->fs_size_w = p->fs_size_h = 0;
-	if (toggling || zoom == 1 || !p->window || a->is_fullscreen)
+	if (toggling)
 		return;
-	if (output[0])
-		cocoa_set_output(a, output);
-	if (size_w > 0 && !a->is_maximized)
+	const bool dock = p->fs_min_owed;
+	p->fs_min_owed  = false;
+	if (!p->window || a->is_fullscreen)
+		return;
+	/* The size first, as the requests are drained: a place on another
+	 * output is worked out for the size the window has there. */
+	if (zoom != 1 && size_w > 0 && !a->is_maximized)
 		cocoa_request_size(a, size_w, size_h);
+	if (zoom != 1 && output[0])
+		cocoa_set_output(a, output);
+	if (dock)
+		[WIN(p) miniaturize:nil];
 }
 
 /* Fullscreen is AppKit's own, a space of its own with the menu bar and the
@@ -1609,6 +1780,7 @@ static void release_held_keys(App *a)
 	release_held_keys(app);
 	[self keysToView];
 	publish_size(app);
+	capture_follow(app);
 	fs_settle(app);
 }
 
@@ -1632,8 +1804,11 @@ static void release_held_keys(App *a)
 	app->backend_state->fs_transition = false;
 	release_held_keys(app);
 	[self keysToView];
-	hold_floor(app); /* minSize stands again, after the fullscreen's 1x1 */
 	publish_size(app);
+	/* minSize stands again, after the fullscreen's 1x1, and a floor that
+	 * rose meanwhile is grown to. */
+	cocoa_apply_size_bounds(app);
+	capture_follow(app);
 	fs_settle(app);
 }
 
@@ -1731,7 +1906,7 @@ static bool session_is_ending(NSAppleEventDescriptor *e)
 			app_close_forced(w);
 		return NSTerminateCancel;
 	}
-	app_close_requested(a);
+	ask_to_close(a);
 	return NSTerminateCancel;
 }
 
@@ -1749,7 +1924,7 @@ static bool session_is_ending(NSAppleEventDescriptor *e)
 	if (!a)
 		return;
 	if (!session_is_ending(e)) {
-		app_close_requested(a);
+		ask_to_close(a);
 		return;
 	}
 	struct BackendHostState *hs = app_backend_host(a);
@@ -1824,9 +1999,16 @@ static bool session_is_ending(NSAppleEventDescriptor *e)
 	(void)n;
 	if (!host)
 		return;
-	for (App *w = host->windows; w; w = w->next)
-		if (w->backend_state)
-			publish_output(w, true);
+	for (App *w = host->windows; w; w = w->next) {
+		if (!w->backend_state)
+			continue;
+		publish_output(w, true);
+		/* isZoomed compares the frame with the room there is, which is
+		 * what changed: windowDidMove: has the same for a move. */
+		if (w->is_maximized !=
+			(!w->is_fullscreen && WIN(w->backend_state).zoomed))
+			publish_size(w);
+	}
 }
 
 @end
@@ -2125,12 +2307,13 @@ static FnlResult cocoa_host_open(App *a)
 			/* The pipe's halves, if any were made, and the host state:
 			 * wake_open() leaves them for wake_close(), which this calls
 			 * while the app is still valid to reach the host through. */
+			const int why = errno;
 			wake_close(a);
 			free(hs);
 			a->host->backend_host = NULL;
-			return fnl_fail(FNL_ERR_NO_DISPLAY,
+			return fnl_fail(FNL_ERR_SYSTEM,
 							"the wakeup pipe could not be made (%s)",
-							strerror(errno));
+							strerror(why));
 		}
 
 		/* One delegate a host, not one a window: NSApp.delegate is the
@@ -2663,6 +2846,8 @@ static void cocoa_update_scale(App *a)
 		if (!(backing > 0.0))
 			backing = 1.0;
 		const bool moved = backing != p->backing;
+		if (p->backing > 0.0)
+			app_reticle_scale(a, backing / p->backing);
 		p->backing = backing;
 		LAYER(p).contentsScale = backing;
 		(void)app_publish_scale(a, resolve_scale120(a, backing));
@@ -2708,16 +2893,15 @@ static void cocoa_set_fullscreen(App *a, bool on)
 		p->fs_owed = on ? 1 : 2;
 		return;
 	}
+	/* A direct ask is the last word, for the state the window has too: an
+	 * owed one from a transition it crossed is let go. */
+	p->fs_owed         = 0;
+	p->fs_settle_tries = 0;
 	@autoreleasepool {
 		NSWindow *w = WIN(p);
 		const bool now = (w.styleMask & NSWindowStyleMaskFullScreen) != 0;
-		if (on != now) {
-			/* A direct ask is the last word: an owed one from a
-			 * transition it crossed is let go. */
-			p->fs_owed          = 0;
-			p->fs_settle_tries  = 0;
+		if (on != now)
 			[w toggleFullScreen:nil];
-		}
 	}
 }
 
@@ -2768,15 +2952,19 @@ static void cocoa_set_output(App *a, const char *name)
 			if (strcmp(names[i], name) == 0)
 				to = screens[i];
 		NSScreen *from = w.screen;
-		if (!to || !from || screen_id(to) == screen_id(from))
+		if (!to || !from)
+			return;
+		/* As cocoa_request_size(), and before the window's own output is
+		 * answered with nothing: it is the last one asked for as well. */
+		if (p->fs_transition && !a->is_fullscreen) {
+			snprintf(p->fs_output, sizeof p->fs_output, "%s", name);
+			return;
+		}
+		if (screen_id(to) == screen_id(from))
 			return;
 		if (a->is_fullscreen) {
 			fnl_log(FNL_LOG_INFO, "a fullscreen window is a Space of its own "
 					"and stays where it is: not moved to %s", name);
-			return;
-		}
-		if (p->fs_transition) { /* as cocoa_request_size() */
-			snprintf(p->fs_output, sizeof p->fs_output, "%s", name);
 			return;
 		}
 		if (w.zoomed) {
@@ -2795,8 +2983,13 @@ static void cocoa_set_output(App *a, const char *name)
 
 static void cocoa_minimize(App *a)
 {
+	struct BackendState *p = a->backend_state;
+	if (p->fs_transition) { /* as cocoa_set_maximized() */
+		p->fs_min_owed = true;
+		return;
+	}
 	@autoreleasepool {
-		[WIN(a->backend_state) miniaturize:nil];
+		[WIN(p) miniaturize:nil];
 	}
 }
 
@@ -2913,7 +3106,10 @@ static void cocoa_apply_size_bounds(App *a)
 	@autoreleasepool {
 		hold_floor(a);
 		NSWindow *w = WIN(a->backend_state);
-		if (a->is_fullscreen || a->is_maximized || w.miniaturized)
+		/* The size it comes back to is looked at then, and one inside
+		 * fullscreen's animation is AppKit's to put there. */
+		if (a->is_fullscreen || a->is_maximized || w.miniaturized ||
+			a->backend_state->fs_transition)
 			return;
 		const NSSize least = floor_size(a);
 		NSRect f = w.frame;
@@ -3018,14 +3214,17 @@ static void cocoa_set_icon(App *a)
 }
 
 /* fnl_set_cursor() moved the shape: put it up now if the pointer is over
- * the window, rather than at its next move. */
+ * the window, rather than at its next move -- and over this one, not over
+ * another window in front of it, whose shape is up. */
 static void cocoa_cursor_changed(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	@autoreleasepool {
 		const NSPoint m = [WIN(p) mouseLocationOutsideOfEventStream];
 		const NSPoint v = [VIEW(p) convertPoint:m fromView:nil];
-		if (!NSPointInRect(v, VIEW(p).bounds))
+		if (!NSPointInRect(v, VIEW(p).bounds) ||
+			[NSWindow windowNumberAtPoint:NSEvent.mouseLocation
+				belowWindowWithWindowNumber:0] != WIN(p).windowNumber)
 			return;
 		Edge edge;
 		const Zone z = deco_hit(a, to_pt(a, v.x), to_pt(a, v.y), &edge);
@@ -3071,6 +3270,7 @@ const FnlBackendVtbl fnl_backend_cocoa = {
 	.window_close       = cocoa_close,
 	.pump               = cocoa_pump,
 	.wakeup             = cocoa_wakeup,
+	.thread_join        = backend_thread_join,
 	.watch_add          = cocoa_watch_add,
 	.watch_set          = cocoa_watch_set,
 	.watch_del          = cocoa_watch_del,

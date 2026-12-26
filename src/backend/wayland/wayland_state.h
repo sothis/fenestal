@@ -198,12 +198,20 @@ struct BackendHostState {
 	uint32_t pointer_serial;
 	/* The shape last set under this enter; 0 is none. */
 	uint32_t current_shape;
+	/* The mouse's own place on `ptr_window`, in surface points: a button
+	 * and a wheel carry none, and App::ptr_x is a finger's or a pen's where
+	 * one has been the pointer since (ptr_place()). And the buttons it holds
+	 * there, by FnlButton's bit, let go for it where the compositor takes
+	 * the pointer with one down (ptr_buttons_end()). Pump thread. */
+	double mouse_x, mouse_y;
+	uint32_t ptr_buttons;
 	/* The touchscreen (DESIGN *Wayland*, *A touch is the pointer*): the
 	 * contacts down, each with its window and where it last was in window
 	 * points, for the up, which says no place; `touch_window` the window
 	 * the first contact went down on as the pointer, NULL while none is or
-	 * once it has been handed to the compositor, and `touch_id` that
-	 * contact's id. `touch_pressing` is set across the contact's press
+	 * once it has been handed to the compositor, `touch_id` that
+	 * contact's id and `touch_x`, `touch_y` its place in surface points,
+	 * for its end. `touch_pressing` is set across the contact's press
 	 * alone, which capture_pointer() then refuses. Pump thread. */
 	struct wl_touch *touch;
 	struct {
@@ -214,6 +222,7 @@ struct BackendHostState {
 	int touch_n;
 	App *touch_window;
 	int32_t touch_id;
+	double touch_x, touch_y;
 	bool touch_pressing;
 	/* Whether anything of wl_touch's came since its last frame: a frame
 	 * with nothing before it is a cancel weston did not forward
@@ -319,20 +328,23 @@ struct BackendHostState {
 	uint32_t repeat_key;    /* evdev code */
 	bool repeat_armed;
 
-	/* zwp_text_input_v3 is the seat's: one object, which entered one surface
-	 * (ti_focus), enabled while the window with the focus wants text (the
-	 * window it was enabled for is ti_enabled_for). The strings are one
-	 * transaction, acted on at `done` for that window. Fixed buffers: a heap
-	 * pointer stored through a listener's `void *` reads as a leak to
-	 * -fanalyzer. */
+	/* zwp_text_input_v3 is the seat's: one object, which entered one
+	 * window's surface (ti_window, NULL while it is on none of ours),
+	 * enabled while that window wants text (the window it was enabled for is
+	 * ti_enabled_for). Its own enter and leave and not the keyboard's:
+	 * mutter up to 47 takes the keyboard away first and then has the input
+	 * method commit what it was composing, which is that window's still. The
+	 * strings are one transaction, acted on at `done` for that window. Fixed
+	 * buffers: a heap pointer stored through a listener's `void *` reads as
+	 * a leak to -fanalyzer. */
 	struct zwp_text_input_manager_v3 *ti_manager;
 	struct zwp_text_input_v3 *ti;
-	bool ti_focus;
+	App *ti_window;
 	bool ti_enabled;
 	App *ti_enabled_for;
 	bool ti_has_commit;
 	char ti_commit[4096]; /* the wire's largest string */
-	char ti_preedit[256];
+	char ti_preedit[COMPOSE_MAX];
 
 	/* The clipboard's manager and the one data device made from it: the
 	 * selection is the seat's, so the offer is the program's. `clip_owner` is
@@ -346,7 +358,8 @@ struct BackendHostState {
 	 * one mime type at a time and only then named as the selection, so the one
 	 * being described is kept apart from the one in force; `*_kind` indexes
 	 * CLIP_MIME. clip_fd is a paste's pipe, in the set until end of file
-	 * and -1 otherwise; `clip` is what has arrived of it (clip_linux.h).
+	 * and -1 otherwise, `clip_kind` what it was asked for as, and `clip`
+	 * what has arrived of it (clip_linux.h).
 	 * `clip_sync` is outstanding from a set until the compositor has answered
 	 * it, while `offer_sel` is still the selection before. */
 	struct wl_data_device_manager *ddm;
@@ -363,6 +376,7 @@ struct BackendHostState {
 	bool offer_new_ours;
 	bool offer_sel_ours;
 	int clip_fd;
+	int clip_kind;
 	ClipIn clip;
 	/* The newest input serial: set_selection wants one from a real event. */
 	uint32_t input_serial;
@@ -483,6 +497,9 @@ struct BackendState {
 	 * xdg_surface.configure applies them. A size of 0 is "pick your own". */
 	int32_t cfg_w, cfg_h;
 	bool cfg_fullscreen, cfg_maximized, cfg_activated;
+	/* Fullscreen asked for and no configure since: an output asked for in
+	 * the same turn is that request's (wl_set_output()). */
+	bool fs_asked;
 	/* A size the application asked for. The compositor answers with a
 	 * configure echoing the size it still has, so the request stands against
 	 * those, identified by req_from_* -- every one until the buffer of the

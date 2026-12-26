@@ -166,6 +166,10 @@ void mt_pixels_record(App *a, const FnlFrame *fr)
 										  (NSUInteger)g->scene_h_now }];
 	[enc setDepthStencilState:p->no_depth];
 	[enc setCullMode:MTLCullModeNone];
+	/* Encoder state here, where the other renderers' pipelines hold it: a
+	 * program that drew lines would have the picture drawn as its three
+	 * edges, all of them outside it. */
+	[enc setTriangleFillMode:MTLTriangleFillModeFill];
 	[enc setFragmentBytes:&push length:sizeof push atIndex:0];
 	[enc setFragmentBuffer:s->buffer offset:0 atIndex:1];
 	[enc setRenderPipelineState:p->pipeline[fr->target]];

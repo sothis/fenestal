@@ -278,12 +278,16 @@ bool rpc(Port *p, const char *method, const char *params, Str *reply)
 	/* The line that answers this call. A call that gave up leaves its answer
 	 * to come, and an id below this one's is that; what follows a newline is
 	 * kept, since a chunk may hold the end of one line and the next. */
-	bool got = false;
+	bool   got  = false;
+	size_t seen = 0; /* of the buffer, searched already: a capture's line is
+					  * megabytes, and comes in pieces */
 	const double end = now_s() + (double)g_timeout_s *
 									  (p->next_id > 1 ? 3.0 : 1.0);
 	while (!got) {
-		char *nl = p->buf.p && p->buf.n ? memchr(p->buf.p, '\n', p->buf.n)
-										: NULL;
+		char *nl = p->buf.p && p->buf.n > seen
+					   ? memchr(p->buf.p + seen, '\n', p->buf.n - seen)
+					   : NULL;
+		seen     = nl ? 0 : p->buf.n;
 		if (nl) {
 			const size_t len = (size_t)(nl - p->buf.p);
 			*nl = '\0';
@@ -311,7 +315,7 @@ bool rpc(Port *p, const char *method, const char *params, Str *reply)
 		}
 		if (pr == 0)
 			return false;
-		char chunk[4096];
+		char chunk[65536];
 		long n = io_read(p->rfd, chunk, sizeof chunk);
 		if (n <= 0) {
 #if !defined(_WIN32)
@@ -418,7 +422,7 @@ const char *mcp_call(Port *p, const char *tool, const char *args_json)
 	return p->err ? NULL : p->text.p;
 }
 
-/* `call` with the arguments object written from a format. */
+/* mcp_call() with the arguments object written from a format. */
 const char *ask(Port *p, const char *tool, const char *fmt, ...)
 {
 	char    args[512];
@@ -429,9 +433,9 @@ const char *ask(Port *p, const char *tool, const char *fmt, ...)
 	return mcp_call(p, tool, n > 0 ? args : "{}");
 }
 
-/* The words of `text`, split on spaces, into `out`: what execvp() wants from
- * one string. `buf` is the caller's copy, which is what the pointers point
- * into -- the words are not copied twice. */
+/* The words of `buf`, split on spaces, into `out`: what execvp() wants from
+ * one string. It is cut in place, so it is the caller's own copy and the
+ * pointers point into it. */
 int words(char *buf, char **out, int max)
 {
 	int n = 0;
@@ -454,16 +458,15 @@ int words(char *buf, char **out, int max)
 /* A whole number from a word, or `dflt` where it is not one. */
 int whole(const char *word, int dflt)
 {
+	if (!word || !*word)
+		return dflt;
 	char *end = NULL;
 	const long v = strtol(word, &end, 10);
-	if (!word || *word == '\0' || (end && *end != '\0') || v < 0 ||
-		v > 3600)
-		return dflt;
-	return (int)v;
+	return *end || v < 0 || v > 3600 ? dflt : (int)v;
 }
 
-/* A command run for what it says: its standard output, whole, into `out`.
- * False where it could not be run; `*status` is the exit status or -1. */
+/* A line on stderr where FNL_ROUND_DEBUG is set: each command run or
+ * started. */
 void dbg(const char *fmt, ...)
 {
 	if (!getenv("FNL_ROUND_DEBUG"))
@@ -480,6 +483,8 @@ void dbg(const char *fmt, ...)
  * socat are how another machine is reached, and Windows reaches one as a
  * socket it starts itself (prog_start), never through these. */
 #if !defined(_WIN32)
+/* The standard output, whole, into `out`. False where the command could not
+ * be run; `*status` is the exit status or -1. */
 bool sh_run(const char *cmd, Str *out, int *status)
 {
 	dbg("run: %s", cmd);

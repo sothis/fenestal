@@ -554,9 +554,13 @@ static void *watch_run(void *arg)
 	FnlAudio *s = arg;
 	struct AudioWatch *w = s->watch;
 	const double rate = (double)s->info.rate;
-	const uint32_t frames =
+	/* PipeWire's period is the one the program wished for, which may be a
+	 * frame: no shorter here than the null stream's. */
+	const uint32_t least = (uint32_t)(NULL_PERIOD_MIN_S * rate + 0.5);
+	const uint32_t own =
 		s->info.period ? s->info.period : (uint32_t)(NULL_PERIOD_S * rate);
-	const double period = (double)frames / rate;
+	const uint32_t frames = own > least ? own : least;
+	const double period   = (double)frames / rate;
 	const char *const name = BACKEND_NAMES[s->info.backend];
 	const double quiet =
 		4.0 * period > WATCH_QUIET_S ? 4.0 * period : WATCH_QUIET_S;

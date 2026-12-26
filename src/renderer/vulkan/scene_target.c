@@ -143,7 +143,7 @@ FnlResult create_scene_objects(App *a)
 		  .descriptorCount = 1,
 		  .stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT },
 		/* The scene's depth, which the resolve compares the history
-		 * against and carries out in its alpha. */
+		 * against and writes to an image beside its own. */
 		{ .binding         = 2,
 		  .descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 		  .descriptorCount = 1,
@@ -300,11 +300,14 @@ FnlResult create_scene_objects(App *a)
 	make_overlay_pipeline(a, &VK(a)->mlaa_win_pipeline, "window's MLAA",
 						  VK(a)->render_pass, vert, mlaa, VK(a)->blit_layout, 0,
 						  NULL, 0, OVERLAY_BLEND_NONE);
-	/* The supersample resolve, against the filter's pass: it reads the
-	 * render grid's image and writes the base scene image in one draw. */
+	/* The supersample resolve, twice likewise: it reads the render grid's
+	 * image and writes the base scene image in one draw, or the window's. */
 	make_overlay_pipeline(a, &VK(a)->ssaa_pipeline, "SSAA", VK(a)->post_pass,
 						  vert, ssaa, VK(a)->ssaa_layout, 0, NULL, 0,
 						  OVERLAY_BLEND_NONE);
+	make_overlay_pipeline(a, &VK(a)->ssaa_win_pipeline, "window's SSAA",
+						  VK(a)->render_pass, vert, ssaa, VK(a)->ssaa_layout, 0,
+						  NULL, 0, OVERLAY_BLEND_NONE);
 	/* The resolve, against the filter's pass with a second attachment: it
 	 * writes every pixel of its colour and its depth and reads four images,
 	 * so it needs neither a clear nor a depth attachment. */
@@ -1052,6 +1055,7 @@ void destroy_scene_objects(App *a)
 	VK(a)->encode_written = false;
 	vkDestroyPipeline(VK(a)->device, VK(a)->mlaa_win_pipeline, NULL);
 	vkDestroyPipeline(VK(a)->device, VK(a)->mlaa_pipeline, NULL);
+	vkDestroyPipeline(VK(a)->device, VK(a)->ssaa_win_pipeline, NULL);
 	vkDestroyPipeline(VK(a)->device, VK(a)->ssaa_pipeline, NULL);
 	vkDestroyPipelineLayout(VK(a)->device, VK(a)->ssaa_layout, NULL);
 	vkDestroyPipeline(VK(a)->device, VK(a)->blit_pipeline, NULL);
@@ -1067,6 +1071,7 @@ void destroy_scene_objects(App *a)
 	vkDestroyRenderPass(VK(a)->device, VK(a)->scene_pass, NULL);
 	VK(a)->mlaa_win_pipeline = VK_NULL_HANDLE;
 	VK(a)->mlaa_pipeline = VK_NULL_HANDLE;
+	VK(a)->ssaa_win_pipeline = VK_NULL_HANDLE;
 	VK(a)->ssaa_pipeline = VK_NULL_HANDLE;
 	VK(a)->ssaa_layout = VK_NULL_HANDLE;
 	VK(a)->blit_set_ss = VK_NULL_HANDLE;
@@ -1084,5 +1089,6 @@ void destroy_scene_objects(App *a)
 	VK(a)->post_pass = VK_NULL_HANDLE;
 	VK(a)->taau_pass = VK_NULL_HANDLE;
 	VK(a)->scene_pass_ms = VK_NULL_HANDLE;
+	VK(a)->scene_pass_lazy = VK_NULL_HANDLE;
 	VK(a)->scene_pass = VK_NULL_HANDLE;
 }

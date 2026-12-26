@@ -242,7 +242,7 @@ typedef enum {
 } OverlayBlend;
 
 /* The most of each a device's pipelines are made of: text's one, the
- * overlay's three and the scene's seven, with the shader modules they read,
+ * overlay's three and the scene's eight, with the shader modules they read,
  * and a pipeline's attributes. */
 #define PIPELINE_JOBS_MAX    12
 #define PIPELINE_MODULES_MAX 16
@@ -606,5 +606,8 @@ void vk_overlay_replay(App *a, bool retain);
 void vk_pixels_created(App *a);
 void vk_pixels_lost(App *a);
 void vk_pixels_record(App *a, const FnlFrame *f);
+/* Whether a scene's pixels can be copied into an image of format `f`, and
+ * then whether blue comes first. */
+bool vk_copy_order(VkFormat f, bool *bgra);
 
 #endif  /* FNL_VK_INTERNAL_H */

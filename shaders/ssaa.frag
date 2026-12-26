@@ -16,6 +16,10 @@
  * _SRGB image to linear on every read, as every resolve here is in linear
  * light (DESIGN *Colour*).
  *
+ * Two neighbours an axis are one fetch between their centres, placed at the
+ * ratio of their weights: the sampler's blend is then their weighted mean,
+ * to its eight-bit fraction, for one fetch where there were four.
+ *
  * The source's extent comes from the image and the destination's from the
  * push block, so the factors each axis need not be whole numbers: percent is
  * linear, and rounding a size to an integer leaves the two axes differing by
@@ -39,6 +43,12 @@ layout(location = 0) out vec4 out_color;
  * the loop stops at the real edge. */
 const int MAX_TAPS = 8;
 
+/* How much of texel `t` lies in [lo, hi) on one axis. */
+float overlap(int t, float lo, float hi)
+{
+	return max(min(float(t + 1), hi) - max(float(t), lo), 0.0);
+}
+
 void main()
 {
 	const ivec2 src = textureSize(u_scene, 0);
@@ -53,31 +63,29 @@ void main()
 	const ivec2 t0 = ivec2(floor(a));
 	const ivec2 t1 = ivec2(ceil(b));
 
+	/* A pair's second texel may be past the footprint, or past the image:
+	 * its weight is then nought, and the fetch the first one's centre. */
 	vec3  sum  = vec3(0.0);
 	float wsum = 0.0;
-	for (int y = 0; y < MAX_TAPS; y++) {
+	for (int y = 0; y < MAX_TAPS; y += 2) {
 		const int ty = t0.y + y;
 		if (ty >= t1.y)
 			break;
-		if (ty < 0 || ty >= src.y)
-			continue;
-		const float wy = min(float(ty + 1), b.y) - max(float(ty), a.y);
+		const float y1 = overlap(ty + 1, a.y, b.y);
+		const float wy = overlap(ty, a.y, b.y) + y1;
 		if (wy <= 0.0)
 			continue;
-		for (int x = 0; x < MAX_TAPS; x++) {
+		const float v = (float(ty) + 0.5 + y1 / wy) / float(src.y);
+		for (int x = 0; x < MAX_TAPS; x += 2) {
 			const int tx = t0.x + x;
 			if (tx >= t1.x)
 				break;
-			if (tx < 0 || tx >= src.x)
-				continue;
-			const float wx =
-				min(float(tx + 1), b.x) - max(float(tx), a.x);
+			const float x1 = overlap(tx + 1, a.x, b.x);
+			const float wx = overlap(tx, a.x, b.x) + x1;
 			if (wx <= 0.0)
 				continue;
-			/* The texel's centre, where the linear sampler returns the
-			 * texel itself, decoded to linear on an _SRGB view. */
-			const vec2 uv = (vec2(tx, ty) + 0.5) / vec2(src);
-			sum += textureLod(u_scene, uv, 0.0).rgb * (wx * wy);
+			const float u = (float(tx) + 0.5 + x1 / wx) / float(src.x);
+			sum += textureLod(u_scene, vec2(u, v), 0.0).rgb * (wx * wy);
 			wsum += wx * wy;
 		}
 	}

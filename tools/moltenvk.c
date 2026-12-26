@@ -20,6 +20,7 @@
  */
 #include "fetchlib.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -75,52 +76,48 @@ static void mkdir_parents(const char *path)
 
 /* The two members asked for by name, into a directory of their own: the
  * archive is data. */
-static void extract(const char *archive)
+static bool extract(const char *archive, const char *into)
 {
 	Tar *t = fetch_tar_open(archive, TAR_PLAIN);
-	if (!t) {
-		fprintf(stderr, "moltenvk: %s: cannot open it\n", archive);
-		exit(1);
-	}
-	while (fetch_tar_next(t)) {
+	if (!t)
+		return false;
+	bool ok = true;
+	while (ok && fetch_tar_next(t)) {
 		const char *name = fetch_tar_name(t);
 		if (strcmp(name, DYLIB_MEMBER) && strcmp(name, LICENCE_MEMBER))
 			continue;
 		if (!fetch_tar_isreg(t))
 			continue;
 		bool  under = false;
-		char *dest  = fetch_dest_raw(unpacked, name, &under);
+		char *dest  = fetch_dest_raw(into, name, &under);
 		if (!under || !dest) {
 			fprintf(stderr,
 					"moltenvk: %s names a path outside %s\n", name,
-					unpacked);
-			fetch_tar_close(t);
-			exit(1);
+					into);
+			free(dest);
+			ok = false;
+			break;
 		}
 		mkdir_parents(dest);
 		FILE *f = fopen(dest, "wb");
-		if (!f || !fetch_tar_to_file(t, f)) {
-			fprintf(stderr, "moltenvk: %s: cannot unpack it\n",
-					archive);
-			if (f)
-				fclose(f);
-			free(dest);
-			fetch_tar_close(t);
-			exit(1);
+		ok      = f && fetch_tar_to_file(t, f);
+		if (f) {
+			fchmod(fileno(f), fetch_tar_mode(t));
+			if (fclose(f) != 0)
+				ok = false;
 		}
-		fchmod(fileno(f), fetch_tar_mode(t));
-		fclose(f);
 		free(dest);
 	}
-	if (!fetch_tar_close(t)) {
-		fprintf(stderr, "moltenvk: %s: cannot unpack it\n", archive);
-		exit(1);
-	}
+	if (!fetch_tar_close(t))
+		ok = false;
+	return ok;
 }
 
+/* Unpacked beside its place and moved there whole, as tools/dxc.c does:
+ * ready() asks only whether the two files are there, and a dylib cut short
+ * would go into every tree and every bundle after it. */
 static void fetch(void)
 {
-	fetch_mkdir_p(unpacked);
 	char archive[4096];
 	snprintf(archive, sizeof archive, "%s/%s", home, ARCHIVE);
 	char got[65] = "";
@@ -145,8 +142,33 @@ static void fetch(void)
 				ARCHIVE, got, SHA256);
 		exit(1);
 	}
-	extract(archive);
+	char part[4096 + 8];
+	snprintf(part, sizeof part, "%s.part", unpacked);
+	fetch_rm_rf(part);
+	fetch_mkdir_p(part);
+	if (!extract(archive, part)) {
+		fprintf(stderr, "moltenvk: %s: cannot unpack it\n", archive);
+		fetch_rm_rf(part);
+		exit(1);
+	}
+	fetch_rm_rf(unpacked);
+	if (rename(part, unpacked) != 0) {
+		fprintf(stderr, "moltenvk: cannot move %s to %s: %s\n", part,
+				unpacked, strerror(errno));
+		exit(1);
+	}
 	printf("MoltenVK %s: %s\n", VERSION, dylib);
+}
+
+/* Fetched where `always`, or where it is not there once no other build is at
+ * it. */
+static void fetch_alone(bool always)
+{
+	const int lock = fetch_lock(home);
+	if (always || !ready())
+		fetch();
+	if (lock >= 0)
+		close(lock);
 }
 
 /* A plain copy of the bytes, as shutil.copyfile: the mode is the new
@@ -184,7 +206,7 @@ static bool copyfile(const char *src, const char *dst)
 static void into(const char *tree)
 {
 	if (!ready())
-		fetch();
+		fetch_alone(false);
 	const char *srcs[2] = { dylib, licence };
 	const char *names[2] = { "libMoltenVK.dylib",
 							 "MoltenVK-LICENSE.txt" };
@@ -240,7 +262,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (want_fetch) {
-		fetch();
+		fetch_alone(true);
 		return 0;
 	}
 	printf("MoltenVK %s: %s\n", VERSION,

@@ -32,7 +32,8 @@
  * the table of it below was read out of the Unicode Character Database over
  * these marks and the letters below U+2000 at the tool's making: a Unicode
  * version's recomposition moves a few times a decade, as keysymdef does
- * not, so it is a table here and not an algorithm.
+ * not, so it is a table here and not an algorithm. What a dead key makes of
+ * a space, or of itself, is X11's Compose file's (DEAD, below).
  */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -287,39 +288,49 @@ static void row_add(Rows *rs, const char *name, unsigned sym, unsigned ucs)
 
 /* ---- dead keys ----------------------------------------------------------- */
 
-/* The dead keys, their combining marks, and what each types alone. */
+/* The dead keys, their combining marks, and what each types with no letter
+ * to go on: pressed twice, and before a space. Those two are the rows of
+ * X11's Compose file for en_US.UTF-8, which most UTF-8 locales take whole,
+ * and so what the rest of a desk types: an apostrophe for an acute and a
+ * space. A mark there where Unicode has no spacing form, 0 where the file
+ * has no row. The last four have no mark: what they make of a letter (an o
+ * with a stroke, the euro) is no canonical composition. */
 static const struct {
 	const char *name;
-	unsigned    mark, alone;
+	unsigned    mark, twice, space;
 } DEAD[] = {
-	{ "dead_grave", 0x0300, 0x0060 },
-	{ "dead_acute", 0x0301, 0x00b4 },
-	{ "dead_circumflex", 0x0302, 0x005e },
-	{ "dead_tilde", 0x0303, 0x007e },
-	{ "dead_macron", 0x0304, 0x00af },
-	{ "dead_breve", 0x0306, 0x02d8 },
-	{ "dead_abovedot", 0x0307, 0x02d9 },
-	{ "dead_diaeresis", 0x0308, 0x00a8 },
-	{ "dead_abovering", 0x030a, 0x02da },
-	{ "dead_doubleacute", 0x030b, 0x02dd },
-	{ "dead_caron", 0x030c, 0x02c7 },
-	{ "dead_cedilla", 0x0327, 0x00b8 },
-	{ "dead_ogonek", 0x0328, 0x02db },
-	{ "dead_iota", 0x0345, 0 },
-	{ "dead_belowdot", 0x0323, 0 },
-	{ "dead_hook", 0x0309, 0 },
-	{ "dead_horn", 0x031b, 0 },
-	{ "dead_abovecomma", 0x0313, 0 },
-	{ "dead_abovereversedcomma", 0x0314, 0 },
-	{ "dead_doublegrave", 0x030f, 0 },
-	{ "dead_belowring", 0x0325, 0 },
-	{ "dead_belowmacron", 0x0331, 0 },
-	{ "dead_belowcircumflex", 0x032d, 0 },
-	{ "dead_belowtilde", 0x0330, 0 },
-	{ "dead_belowbreve", 0x032e, 0 },
-	{ "dead_belowdiaeresis", 0x0324, 0 },
-	{ "dead_invertedbreve", 0x0311, 0 },
-	{ "dead_belowcomma", 0x0326, 0 },
+	{ "dead_grave", 0x0300, 0x0060, 0x0060 },
+	{ "dead_acute", 0x0301, 0x00b4, 0x0027 },
+	{ "dead_circumflex", 0x0302, 0x005e, 0x005e },
+	{ "dead_tilde", 0x0303, 0x007e, 0x007e },
+	{ "dead_macron", 0x0304, 0x00af, 0x00af },
+	{ "dead_breve", 0x0306, 0x02d8, 0x02d8 },
+	{ "dead_abovedot", 0x0307, 0x02d9, 0x02d9 },
+	{ "dead_diaeresis", 0x0308, 0x00a8, 0x0022 },
+	{ "dead_abovering", 0x030a, 0x00b0, 0x00b0 },
+	{ "dead_doubleacute", 0x030b, 0x02dd, 0x02dd },
+	{ "dead_caron", 0x030c, 0x02c7, 0x02c7 },
+	{ "dead_cedilla", 0x0327, 0x00b8, 0x00b8 },
+	{ "dead_ogonek", 0x0328, 0x02db, 0x02db },
+	{ "dead_iota", 0x0345, 0x037a, 0x037a },
+	{ "dead_belowdot", 0x0323, 0x0323, 0x0323 },
+	{ "dead_hook", 0x0309, 0x0309, 0x0309 },
+	{ "dead_horn", 0x031b, 0x031b, 0x031b },
+	{ "dead_abovecomma", 0x0313, 0, 0 },
+	{ "dead_abovereversedcomma", 0x0314, 0, 0 },
+	{ "dead_doublegrave", 0x030f, 0, 0 },
+	{ "dead_belowring", 0x0325, 0, 0 },
+	{ "dead_belowmacron", 0x0331, 0, 0 },
+	{ "dead_belowcircumflex", 0x032d, 0, 0 },
+	{ "dead_belowtilde", 0x0330, 0, 0 },
+	{ "dead_belowbreve", 0x032e, 0, 0 },
+	{ "dead_belowdiaeresis", 0x0324, 0, 0 },
+	{ "dead_invertedbreve", 0x0311, 0, 0 },
+	{ "dead_belowcomma", 0x0326, 0x002c, 0x002c },
+	{ "dead_stroke", 0, 0x002f, 0x002f },
+	{ "dead_currency", 0, 0x00a4, 0x00a4 },
+	{ "dead_greek", 0, 0x00b5, 0x00b5 },
+	{ "dead_hamza", 0, 0x0621, 0x0621 },
 };
 #define DEAD_N (sizeof DEAD / sizeof DEAD[0])
 
@@ -1526,7 +1537,7 @@ int main(int argc, char **argv)
 
 	/* The pool: three digits of octal escape, so a name beginning with a
 	 * digit is not read into the escape before it. */
-	unsigned *offsets = malloc((size_t)(name_n ? name_n : 1) * sizeof *by_value);
+	unsigned *offsets = malloc((size_t)(name_n ? name_n : 1) * sizeof *offsets);
 	if (!offsets)
 		fatal("mkkeysyms: out of memory");
 	size_t pool_at = 0;
@@ -1661,40 +1672,41 @@ int main(int argc, char **argv)
 	}
 	out_line(&out, "};");
 	out_line(&out, "");
-	out_line(&out, "/* What a dead key types alone: pressed twice, or before "
-				   "a space. */");
-	out_line(&out, "static const uint16_t DEAD_SPACING[][2] = {");
-	/* (keysym, spacing form), by keysym. */
+	out_line(&out, "/* What a dead key types with no letter to go on: "
+				   "pressed twice, and before");
+	out_line(&out, " * a space. */");
+	out_line(&out, "static const uint16_t DEAD_SPACING[][3] = {");
+	/* By keysym. */
 	typedef struct {
-		unsigned sym, alone;
+		unsigned sym, twice, space;
 	} SRow;
 	SRow *spacing = malloc(DEAD_N * sizeof *spacing);
 	int nsp = 0;
 	if (!spacing)
 		fatal("mkkeysyms: out of memory");
 	for (size_t d = 0; d < DEAD_N; d++)
-		if (DEAD[d].alone) {
+		if (DEAD[d].twice || DEAD[d].space) {
 			spacing[nsp].sym   = dead_sym[d];
-			spacing[nsp].alone = DEAD[d].alone;
+			spacing[nsp].twice = DEAD[d].twice;
+			spacing[nsp].space = DEAD[d].space;
 			nsp++;
 		}
 	for (int i = 1; i < nsp; i++) {
 		SRow t = spacing[i];
 		int  j = i - 1;
-		while (j >= 0 && (spacing[j].sym > t.sym ||
-						  (spacing[j].sym == t.sym &&
-						   spacing[j].alone > t.alone))) {
+		while (j >= 0 && spacing[j].sym > t.sym) {
 			spacing[j + 1] = spacing[j];
 			j--;
 		}
 		spacing[j + 1] = t;
 	}
 	for (int i = 0; i < nsp; i++) {
-		if (spacing[i].sym > 0xffff || spacing[i].alone > 0xffff)
+		if (spacing[i].sym > 0xffff || spacing[i].twice > 0xffff ||
+			spacing[i].space > 0xffff)
 			fatal("mkkeysyms: a spacing row outgrew sixteen bits");
 		char l2[128];
-		snprintf(l2, sizeof l2, "\t{ 0x%04x, 0x%04x },",
-				 spacing[i].sym, spacing[i].alone);
+		snprintf(l2, sizeof l2, "\t{ 0x%04x, 0x%04x, 0x%04x },",
+				 spacing[i].sym, spacing[i].twice, spacing[i].space);
 		out_line(&out, l2);
 	}
 	out_line(&out, "};");

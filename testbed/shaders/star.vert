@@ -31,8 +31,9 @@ layout(push_constant) uniform Push {
 	float time_bias; /* this window's own phase, for its own scene */
 	uint  srgb;      /* nonzero when the surface blends in linear light */
 	uint  content;   /* 0: the pattern; nonzero: the other scene */
-	/* The scene's two colour figures; the star reads neither, and the block
-	 * is declared whole in every stage that declares it. */
+	/* The scene's two colour figures: the star reads x, the target's unit
+	 * for SDR white, and not y; the block is declared whole in every stage
+	 * that declares it. */
 	vec4  colour;
 } pc;
 
@@ -79,10 +80,11 @@ void main()
 	if (vert == 1) p = mid + R * vec2(cos(a0), sin(a0));
 	if (vert == 2) p = mid + R * vec2(cos(a1), sin(a1));
 
-	/* The wedges take the window's tint exactly as scene.frag's pattern
-	 * does: a multiplier on the *linear* value, encoded on the way out only
-	 * when the surface will not. The tint is flat here, so the whole star is
-	 * one colour -- hence one value, computed once a vertex. */
+	/* The wedges take the window's tint as a brightness, where scene.frag's
+	 * pattern takes its colour: the mean of its channels, a multiplier on
+	 * the *linear* value, encoded on the way out only when the surface will
+	 * not. Flat, so the whole star is one grey -- hence one value, computed
+	 * once a vertex. */
 	float avg = (pc.tint.r + pc.tint.g + pc.tint.b) / 3.0;
 	/* pc.colour.x is the target's unit for SDR white (FnlOutputColor); it is
 	 * 1.0 on every output but a scRGB one. */

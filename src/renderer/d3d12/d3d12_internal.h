@@ -87,14 +87,26 @@ void d3d_drain_messages(App *a);
 /* The swapchain for the window, flip model, D3D_BUFFERS buffers at
  * App::extent, its frame-latency object set. `recolour` resolves the output's
  * colour again -- the device build's, where the pipelines are built after it;
- * a remake at a new vsync keeps the colour it has. */
-FNL_MUST_USE FnlResult d3d_bridge_swapchain(App *a, bool recolour);
-UINT d3d_swapchain_flags(const App *a);
+ * a remake at a new vsync keeps the colour it has. `vsync` is the caller's
+ * one reading of App::vsync, handed on so that the flags and what is decided
+ * beside them come from the same answer. */
+FNL_MUST_USE FnlResult d3d_bridge_swapchain(App *a, bool recolour, bool vsync);
+/* Whether the window's monitor wants another build: in another space than
+ * the device was built for, or with SDR white at another level, which the
+ * palette is converted for. Another monitor than it was, or the same one
+ * after a change of the displays -- the user's HDR switch is one. Asked once
+ * a frame, and only of a window that asked for HDR and named no space of its
+ * own. A peak that alone is another is published and the build stands. */
+bool d3d_bridge_colour_moved(App *a);
+UINT d3d_swapchain_flags(const App *a, bool vsync);
 /* The swapchain made again at the flags that policy asks, the old one let go:
  * the one way a live fnl_set_vsync() moves ALLOW_TEARING. */
-FNL_MUST_USE FnlResult d3d_swapchain_remake(App *a);
+FNL_MUST_USE FnlResult d3d_swapchain_remake(App *a, bool vsync);
 
 /* ---- target.c ------------------------------------------------------------ */
+/* The largest texture Direct3D 12 promises at feature level 11_0, which is
+ * the ceiling the scale is resolved against. */
+#define D3D_MAX_EXTENT D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
 D3D12_CPU_DESCRIPTOR_HANDLE d3d_rtv(App *a, int slot);
 D3D12_CPU_DESCRIPTOR_HANDLE d3d_dsv(App *a, int slot);
 D3D12_GPU_DESCRIPTOR_HANDLE d3d_srv_gpu(App *a, int slot);
@@ -104,7 +116,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE d3d_smp_gpu(App *a, int slot);
  * once the queue is done with it. */
 void d3d_srv_null(App *a, int slot);
 /* One shader-visible-or-not heap of `n` descriptors of `type`, with its
- * descriptor stride. The overlay's images take one of their own. */
+ * descriptor stride. A caller's images share the srv heap (d3d12_state.h). */
 FNL_MUST_USE FnlResult d3d_make_heap(App *a, D3D12_DESCRIPTOR_HEAP_TYPE type,
 									 UINT n, bool visible,
 									 ID3D12DescriptorHeap **out, UINT *inc);
@@ -127,9 +139,6 @@ void d3d_barrier(App *a, ID3D12Resource *r, D3D12_RESOURCE_STATES from,
 FNL_MUST_USE FnlResult d3d_create_overlay(App *a);
 /* shaders/fullscreen.vert's DXIL, defined in overlay.c alone. */
 void d3d_fullscreen_vs(const void **code, size_t *bytes);
-/* Whether `dev` builds the library's pipeline states, asked of a device
- * made for the question: the adapter lists (device.c) leave out one that
- * does not. Any thread. */
 void d3d_destroy_overlay(App *a);
 FNL_MUST_USE FnlResult d3d_text_set_scale(App *a, int s120);
 /* The library's own state on the open list: root signature, heaps,
@@ -139,8 +148,8 @@ void d3d_own_state(App *a);
 /* The fetch or the filter, one covering triangle reading `srv` at
  * `pso`. */
 void d3d_fetch(App *a, ID3D12PipelineState *pso, int srv);
-/* TAAU's resolve: the same triangle with two consecutive descriptors read --
- * the pair `srv` names the first of -- at the offset and weight `pc` names. */
+/* TAAU's resolve: the same triangle with four consecutive descriptors read --
+ * the run `srv` names the first of -- at the offset and weight `pc` names. */
 void d3d_fetch2(App *a, ID3D12PipelineState *pso, int srv, const TaauPush *pc);
 /* The supersample resolve: the same triangle reading one image at `srv` and
  * handed the destination's extent in the push block `pc`. */

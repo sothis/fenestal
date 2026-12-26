@@ -12,7 +12,7 @@
  *
  * Shows: fnl_pixels_present fnl_pixels_set_filter fnl_pixels_set_fit
  *        fnl_pixels_at fnl_content_origin_px fnl_content_size_px
- *        fnl_poll_event fnl_overlay_text fnl_quit
+ *        fnl_content_rect_pt fnl_poll_event fnl_overlay_text fnl_quit
  */
 
 #include <fenestal/fenestal.h>
@@ -26,7 +26,8 @@
 typedef struct {
 	uint8_t pixels[PIC_W * PIC_H];
 	FnlColor palette[256];
-	uint32_t tick;
+	bool palette_given; /* the library has it */
+	uint32_t tick;      /* sixtieths of a second */
 	FnlPictureFilter filter;
 	FnlPictureFit fit;
 	int at_x, at_y; /* the picture's pixel under the pointer, or -1 */
@@ -49,8 +50,9 @@ static void make_palette(FnlColor *pal)
 	}
 }
 
-/* Diagonal bands that move a step a frame, and a square that follows the
- * pointer: what a program of pixels draws is its own business. */
+/* Diagonal bands that move a step each sixtieth of a second, and a square
+ * that follows the pointer: what a program of pixels draws is its own
+ * business. */
 static void draw(State *s)
 {
 	for (int y = 0; y < PIC_H; y++)
@@ -68,7 +70,6 @@ static void draw(State *s)
 static void on_record(void *ud, FnlApp *app, const FnlFrame *frame)
 {
 	State *s = ud;
-	(void)frame;
 
 	FnlEvent ev;
 	while (fnl_poll_event(app, &ev)) {
@@ -99,7 +100,9 @@ static void on_record(void *ud, FnlApp *app, const FnlFrame *frame)
 		}
 	}
 
-	s->tick++;
+	/* By the clock and not by counting frames: a window is drawn at its
+	 * display's rate, whatever that is. */
+	s->tick = (uint32_t)(frame->time * 60.0);
 	draw(s);
 	FnlPicture pic;
 	memset(&pic, 0, sizeof pic);
@@ -108,12 +111,13 @@ static void on_record(void *ud, FnlApp *app, const FnlFrame *frame)
 	pic.width   = PIC_W;
 	pic.height  = PIC_H;
 	pic.format  = FNL_PIXELS_INDEXED8;
-	/* The palette once is enough; NULL after keeps it. */
-	pic.palette = s->tick == 1 ? s->palette : NULL;
+	/* The palette once is enough, once it was taken; NULL after keeps it. */
+	pic.palette = s->palette_given ? NULL : s->palette;
 	/* Copied here: the buffer is ours again on return. Handed over from
 	 * on_record it asks for no frame -- this one draws it -- so the next
 	 * frame, which makes the next picture, is asked for here. */
-	fnl_pixels_present(app, &pic);
+	if (fnl_pixels_present(app, &pic))
+		s->palette_given = true;
 	fnl_invalidate(app);
 }
 
@@ -127,7 +131,11 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	snprintf(line, sizeof line, "f: filter (%s)   g: fit (%s)   q: quit",
 			 filters[s->filter], fits[s->fit]);
 	const FnlColor ink = { 1.0f, 1.0f, 1.0f, 1.0f };
-	fnl_overlay_text(app, 12, 12, FNL_TEXT_UI, ink, line);
+	/* Placed in the content: the overlay's points are the window's, and its
+	 * first ones are the titlebar's. */
+	int cx, cy, cw, ch;
+	fnl_content_rect_pt(app, &cx, &cy, &cw, &ch);
+	fnl_overlay_text(app, cx + 12, cy + 12, FNL_TEXT_UI, ink, line);
 
 	/* The area the picture is fitted into, in the window's pixels: what a
 	 * capture of the window is measured in, the titlebar's edge where the
@@ -136,7 +144,7 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	fnl_content_origin_px(app, &ox, &oy);
 	fnl_content_size_px(app, &ow, &oh);
 	snprintf(line, sizeof line, "area %dx%d px at %d,%d", ow, oh, ox, oy);
-	fnl_overlay_text(app, 12, 32, FNL_TEXT_UI, ink, line);
+	fnl_overlay_text(app, cx + 12, cy + 32, FNL_TEXT_UI, ink, line);
 }
 
 int main(void)

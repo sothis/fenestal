@@ -559,12 +559,19 @@ static void skip(const char *what, const char *why)
 }
 
 /* The events up to the first line that holds `until`, and those the same
- * frame posted with it. */
+ * frame posted with it. The port's word that it did not come is cut off: it
+ * quotes the text waited for, and would be counted as the event. */
 static void events_until(Conn *c, const char *until, Str *t)
 {
 	char args[160];
-	snprintf(args, sizeof args, "{\"wait_ms\":1500,\"until\":\"%s\"}", until);
+	snprintf(args, sizeof args, "{\"wait_ms\":3000,\"until\":\"%s\"}", until);
 	text_json(c, "events", args, t);
+	for (char *at = t->p; at && (at = strstr(at, "(no event with '")); at++)
+		if (at == t->p || at[-1] == '\n') {
+			*at  = '\0';
+			t->n = (size_t)(at - t->p);
+			break;
+		}
 }
 
 /* The events until `n` lines hold `needle`, or 3 s: `events` answers with
@@ -1105,8 +1112,7 @@ static void run_checks(Conn *c, bool gpu, bool fullscreen)
 		check("and off", !s.fullscreen, "");
 	}
 	text_json(c, "window", "{\"antialias\":\"taau\"}", &t);
-	text_json(c, "events",
-			  "{\"wait_ms\":3000,\"until\":\"antialias taau\"}", &t);
+	events_until(c, "antialias taau", &t);
 	check("events waits for a line that holds a text",
 		  strstr(t.p ? t.p : "", "antialias taau") != NULL, "");
 	text_json(c, "window", "{\"antialias\":\"none\"}", &t);

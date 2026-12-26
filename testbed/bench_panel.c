@@ -42,6 +42,10 @@ static const FnlColor COL_BAD    = { 1.00f, 0.38f, 0.35f, 1.0f };
 #define PANEL_W    620
 #define ROWS_MAX   16
 #define BUTTONS    3
+/* The lines kept for an option's help, which the longest fills at PANEL_W,
+ * and for a result's reasons and for its notes. More than fits is cut. */
+#define HELP_LINES 5
+#define NOTE_LINES 3
 
 typedef struct { int x, y, w, h; } Rect;
 
@@ -70,6 +74,27 @@ static int row_h(void)
 
 /* The results' rows, each a name and a figure. */
 #define RESULT_ROWS 15
+
+void bench_panel_init(BenchPanel *p, BenchConfig *c, const BenchResult *result,
+					  const char *written)
+{
+	memset(p, 0, sizeof *p);
+	p->config       = c;
+	p->result       = result;
+	p->written      = written;
+	p->hover        = -1;
+	p->hover_button = -1;
+	if (!result)
+		return;
+	p->interval_ms   = bench_dist(&result->interval_ms);
+	p->gpu_ms        = bench_dist(&result->gpu_ms);
+	p->cpu_ms        = bench_dist(&result->cpu_ms);
+	p->rss_mib       = bench_dist(&result->rss_mib);
+	p->vram_mib      = bench_dist(&result->vram_mib);
+	p->input_ms      = bench_dist(&result->input_ms);
+	p->low_1pct_fps  = bench_low_fps(&result->interval_ms, 0.01);
+	p->low_01pct_fps = bench_low_fps(&result->interval_ms, 0.001);
+}
 
 static int longest_page(void)
 {
@@ -123,13 +148,13 @@ static void layout(FnlApp *app, const BenchPanel *p, Layout *l)
 		 * the buttons stay where they are when the page changes. */
 		y += longest_page() * (rh + ROW_GAP) + PAD;
 		l->help_y = y;
-		y += 2 * line + PAD;
+		y += HELP_LINES * line + PAD;
 		l->button_count = 2;
 		l->button_names = SETUP_BUTTONS;
 	} else {
 		y += RESULT_ROWS * line + PAD;
 		l->help_y = y;
-		y += 3 * line + PAD;
+		y += (2 * NOTE_LINES + 1) * line + PAD;
 		l->button_count = 3;
 		l->button_names = RESULT_BUTTONS;
 	}
@@ -312,9 +337,22 @@ static void on_event(BenchPanel *p, FnlApp *app, const Layout *l,
 			if (!inside(&l->rows[i], ev->scroll.x, ev->scroll.y) ||
 				BENCH_OPTIONS[id].kind == BENCH_TEXT || ev->scroll.dy == 0.0)
 				continue;
-			p->row = i;
-			bench_opt_step(p->config, (BenchOptId)id,
-						   ev->scroll.dy < 0.0 ? 1 : -1);
+			/* A step for each whole notch: a touchpad sends fractions of
+			 * one, summed while the pointer stays on the row, and what a
+			 * jump of several has over one step is let go, as the
+			 * library's own box does with a flick's tail. */
+			if (p->row != i) {
+				p->row   = i;
+				p->wheel = 0.0;
+			}
+			p->wheel += ev->scroll.dy;
+			if (p->wheel < 1.0 && p->wheel > -1.0)
+				continue;
+			const int dir = p->wheel < 0.0 ? 1 : -1;
+			p->wheel += dir;
+			if (p->wheel >= 1.0 || p->wheel <= -1.0)
+				p->wheel = 0.0;
+			bench_opt_step(p->config, (BenchOptId)id, dir);
 		}
 		break;
 	case FNL_EVENT_KEY:
@@ -335,6 +373,33 @@ static void on_event(BenchPanel *p, FnlApp *app, const Layout *l,
 static void text_at(FnlApp *app, int x, int y, FnlColor c, const char *s)
 {
 	fnl_overlay_text(app, x, y, FNL_TEXT_BODY, c, s);
+}
+
+/* `s` from `y` down in lines of `w` points, `most` of them at most and the
+ * last cut with "..." where there is more: the y under the last. */
+static int text_lines(FnlApp *app, int x, int y, int w, int most, FnlColor c,
+					  const char *s)
+{
+	char buf[640];
+	fnl_text_wrap(buf, sizeof buf, s, w, FNL_TEXT_BODY);
+	char *at = buf;
+	for (int i = 0; i < most && *at; i++, y += fnl_text_line(FNL_TEXT_BODY)) {
+		char *nl = strchr(at, '\n');
+		if (nl && i + 1 == most) {
+			/* Joined to the next, a line is too long again. */
+			*nl = ' ';
+			fnl_text_elide(at, sizeof buf - (size_t)(at - buf), at, w,
+						   FNL_TEXT_BODY);
+			nl = NULL;
+		}
+		if (nl)
+			*nl = '\0';
+		text_at(app, x, y, c, at);
+		if (!nl)
+			return y + fnl_text_line(FNL_TEXT_BODY);
+		at = nl + 1;
+	}
+	return y;
 }
 
 /* The setup: tabs, the page's rows, the hovered or chosen row's help. */
@@ -399,22 +464,10 @@ static void draw_setup(BenchPanel *p, FnlApp *app, const Layout *l)
 														   : p->row;
 	if (focus < l->count) {
 		const BenchOption *o = &BENCH_OPTIONS[l->ids[focus]];
-		char help[320];
+		char help[512];
 		snprintf(help, sizeof help, "--bench-%s: %s", o->key, o->help);
-		/* Two lines at most, broken at a space. */
-		const int room = l->panel.w - 2 * PAD;
-		char first[320];
-		snprintf(first, sizeof first, "%s", help);
-		const char *rest = "";
-		while (fnl_text_width(first, FNL_TEXT_BODY) > room) {
-			char *sp = strrchr(first, ' ');
-			if (!sp)
-				break;
-			*sp = '\0';
-			rest = help + (sp - first) + 1;
-		}
-		text_at(app, l->panel.x + PAD, l->help_y, COL_DESC, first);
-		text_at(app, l->panel.x + PAD, l->help_y + line, COL_DESC, rest);
+		text_lines(app, l->panel.x + PAD, l->help_y, l->panel.w - 2 * PAD,
+				   HELP_LINES, COL_DESC, help);
 	}
 }
 
@@ -439,12 +492,7 @@ static void draw_results(BenchPanel *p, FnlApp *app, const Layout *l)
 	const int vx = x + 18 * fnl_text_advance(FNL_TEXT_BODY);
 	int y = l->panel.y + PAD + fnl_text_line(FNL_TEXT_LARGE) + PAD;
 
-	const BenchDist iv = bench_dist(&r->interval_ms);
-	const BenchDist gpu = bench_dist(&r->gpu_ms);
-	const BenchDist cpu = bench_dist(&r->cpu_ms);
-	const BenchDist rss = bench_dist(&r->rss_mib);
-	const BenchDist vram = bench_dist(&r->vram_mib);
-	const BenchDist in = bench_dist(&r->input_ms);
+	const BenchDist *iv = &p->interval_ms;
 	char v[RESULT_ROWS][400];
 	snprintf(v[0], sizeof v[0], "%s, run %d of %d", r->status,
 			 r->repeat + 1, r->repeats);
@@ -455,17 +503,23 @@ static void draw_results(BenchPanel *p, FnlApp *app, const Layout *l)
 	figure(v[3], sizeof v[3], r->measure_s > 0
 							  ? (double)r->frames / r->measure_s : BENCH_NAN,
 		   "fps");
-	snprintf(v[4], sizeof v[4], "p50 %.2f  p95 %.2f  p99 %.2f  max %.2f ms",
-			 iv.p50, iv.p95, iv.p99, iv.max);
-	snprintf(v[5], sizeof v[5], "1%% %.1f  0.1%% %.1f fps",
-			 bench_low_fps(&r->interval_ms, 0.01),
-			 bench_low_fps(&r->interval_ms, 0.001));
-	figure(v[6], sizeof v[6], gpu.mean, "ms");
-	figure(v[7], sizeof v[7], cpu.mean, "ms");
+	/* None, where the run was stopped before its measure. */
+	if (iv->n) {
+		snprintf(v[4], sizeof v[4],
+				 "p50 %.2f  p95 %.2f  p99 %.2f  max %.2f ms", iv->p50,
+				 iv->p95, iv->p99, iv->max);
+		snprintf(v[5], sizeof v[5], "1%% %.1f  0.1%% %.1f fps",
+				 p->low_1pct_fps, p->low_01pct_fps);
+	} else {
+		snprintf(v[4], sizeof v[4], "-");
+		snprintf(v[5], sizeof v[5], "-");
+	}
+	figure(v[6], sizeof v[6], p->gpu_ms.mean, "ms");
+	figure(v[7], sizeof v[7], p->cpu_ms.mean, "ms");
 	figure(v[8], sizeof v[8], r->cpu_pct_mean, "%");
-	figure(v[9], sizeof v[9], rss.mean, "MiB");
-	figure(v[10], sizeof v[10], vram.mean, "MiB");
-	figure(v[11], sizeof v[11], in.mean, "ms");
+	figure(v[9], sizeof v[9], p->rss_mib.mean, "MiB");
+	figure(v[10], sizeof v[10], p->vram_mib.mean, "MiB");
+	figure(v[11], sizeof v[11], p->input_ms.mean, "ms");
 	snprintf(v[12], sizeof v[12], "%s", r->present_mode);
 	/* The scene's own size where it is pinned, beside the area's. */
 	char sc[24] = "";
@@ -503,24 +557,22 @@ static void draw_results(BenchPanel *p, FnlApp *app, const Layout *l)
 	}
 	y = l->help_y;
 	char t[640];
+	const int w = l->panel.w - 2 * PAD;
 	if (r->invalid[0]) {
 		snprintf(t, sizeof t, "Invalid: %s", r->invalid);
-		text_at(app, x, y, COL_BAD, t);
+		y = text_lines(app, x, y, w, NOTE_LINES, COL_BAD, t);
 	}
-	y += line;
 	if (r->notes[0]) {
 		snprintf(t, sizeof t, "Notes: %s", r->notes);
-		text_at(app, x, y, COL_DESC, t);
+		y = text_lines(app, x, y, w, NOTE_LINES, COL_DESC, t);
 	}
-	y += line;
 	/* The file's name: the directory is the option's, or the state
 	 * directory's, and the name is what tells two runs apart. */
 	const char *path = p->written && p->written[0] ? p->written : "-";
 	for (const char *s = path; *s; s++)
 		if ((*s == '/' || *s == '\\') && s[1])
 			path = s + 1;
-	const int room = l->panel.w - 2 * PAD - fnl_text_width("Written ",
-														   FNL_TEXT_BODY);
+	const int room = w - fnl_text_width("Written ", FNL_TEXT_BODY);
 	while (*path && fnl_text_width(path, FNL_TEXT_BODY) > room)
 		path++;
 	snprintf(t, sizeof t, "Written %s", path);

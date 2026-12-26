@@ -57,10 +57,13 @@ FnlResult create_render_pass(App *a)
 	if (VK(a)->render_pass == VK_NULL_HANDLE)
 		return FNL_ERR_SYSTEM;
 	/* Its loading twin, where the scene may be copied in: a program that
-	 * offers it, on a device that rasterises on the CPU, in SDR. One the
+	 * offers it, on a device that rasterises on the CPU, in SDR, into a
+	 * window whose pixels are the four bytes fnl_vulkan.h promises. One the
 	 * driver refuses leaves the scene drawn (record_scene_transfer()). */
+	bool bgra;
 	VK(a)->render_pass_load = VK_NULL_HANDLE;
 	if (a->scene_transfer && VK(a)->phys_software && !VK(a)->hdr &&
+		vk_copy_order(VK(a)->color_format, &bgra) &&
 		!FNL_FAULT("no-transfer-pass")) {
 		PassDesc l = d;
 		l.load     = true;
@@ -712,8 +715,7 @@ static uint32_t depth_side(uint32_t want, uint32_t max)
 	return side > max && max >= want ? max : side;
 }
 
-static FnlResult depth_ensure(App *a, VkExtent2D e,
-							  const VkSurfaceCapabilitiesKHR *caps)
+static FnlResult depth_ensure(App *a, VkExtent2D e)
 {
 	if (VK(a)->depth.image != VK_NULL_HANDLE && e.width <= VK(a)->depth_w &&
 		e.height <= VK(a)->depth_h)
@@ -741,8 +743,10 @@ static FnlResult depth_ensure(App *a, VkExtent2D e,
 	/* Transient where the device has such memory: the pass clears it and
 	 * never stores it, and its external dependency orders each frame's
 	 * clear after the last frame's depth writes (see make_render_pass). */
-	const uint32_t w = depth_side(e.width, caps->maxImageExtent.width);
-	const uint32_t h = depth_side(e.height, caps->maxImageExtent.height);
+	/* Bounded by the device and not by the surface: X11's and Win32's say
+	 * the window's own size is the most, which would leave no step. */
+	const uint32_t w = depth_side(e.width, VK(a)->max_target_side);
+	const uint32_t h = depth_side(e.height, VK(a)->max_target_side);
 	if (!create_target_image(
 			a, w, h, VK(a)->depth_format, VK_SAMPLE_COUNT_1_BIT,
 			VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, true, &VK(a)->depth)) {
@@ -810,15 +814,17 @@ static bool scale_one_to_one(const VkSurfacePresentScalingCapabilitiesKHR *sc)
  * room_side() returns the window when the scaled max is smaller than it, and
  * that window may lie outside the range. */
 static VkExtent2D scale_extent(App *a, VkExtent2D e, VkExtent2D b,
-							   const VkSurfaceCapabilitiesKHR *caps,
 							   const VkSurfacePresentScalingCapabilitiesKHR *sc,
 							   bool *scale)
 {
 	*scale = false;
 	if (!sc || !scale_one_to_one(sc))
 		return b;
-	uint32_t mx = caps->maxImageExtent.width;
-	uint32_t my = caps->maxImageExtent.height;
+	/* The scaled range and the device's, and not the surface's
+	 * maxImageExtent: that is the range of an image that is not scaled,
+	 * which on X11 is the window's own size and would leave no room. */
+	uint32_t mx = VK(a)->max_target_side;
+	uint32_t my = VK(a)->max_target_side;
 	if (sc->maxScaledImageExtent.width < mx)
 		mx = sc->maxScaledImageExtent.width;
 	if (sc->maxScaledImageExtent.height < my)
@@ -926,7 +932,7 @@ FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain)
 	const bool may_scale = sc_had && VK(a)->present_scale &&
 						   !a->buffer_crops && !VK(a)->present_copy;
 	bool scale = false;
-	const VkExtent2D b = scale_extent(a, e, buffer_extent(a, e, &caps), &caps,
+	const VkExtent2D b = scale_extent(a, e, buffer_extent(a, e, &caps),
 									  may_scale ? &sc : NULL, &scale);
 	VK(a)->sc_extent = b;
 	const Extent buffer = { (int)b.width, (int)b.height };
@@ -964,7 +970,7 @@ FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain)
 	if (!VK(a)->scan_direct)
 		FNL_TRY(ensure_readback(a));
 
-	FNL_TRY(depth_ensure(a, e, &caps));
+	FNL_TRY(depth_ensure(a, e));
 	return create_framebuffers(a, true);
 }
 
@@ -1146,7 +1152,7 @@ void reap_stop(App *a)
 	VK(a)->reap_quit = true;
 	fnl_mutex_unlock(&VK(a)->reap_lock);
 	fnl_cond_signal(&VK(a)->reap_cond);
-	fnl_thread_join(VK(a)->reap_thread);
+	BACKEND(a)->thread_join(a, VK(a)->reap_thread);
 	fnl_cond_destroy(&VK(a)->reap_cond);
 	fnl_mutex_destroy(&VK(a)->reap_lock);
 	VK(a)->reap_started = false;
@@ -1195,14 +1201,17 @@ static void retired_destroy(App *a, RetiredSwapchain *r, bool may_defer)
 	 * and it goes with the swapchain. */
 	present_settle(VK(a)->device, r->present_fence);
 	r->present_fence = VK_NULL_HANDLE;
+	/* None where the entry is a resize inside the swapchain's images
+	 * (resize_in_place()): the serial is another window's to be in. */
+	if (r->swapchain == VK_NULL_HANDLE)
+		return;
 	const double t0 = now_seconds();
 	fnl_mutex_lock(&g_swapchain_serial);
 	vkDestroySwapchainKHR(VK(a)->device, r->swapchain, NULL);
 	fnl_mutex_unlock(&g_swapchain_serial);
 	/* Asked of the one retired mid-run alone: at teardown nobody is waiting
 	 * for the frame this would have held up. */
-	if (may_defer && r->swapchain != VK_NULL_HANDLE &&
-		now_seconds() - t0 > REAP_SLOW)
+	if (may_defer && now_seconds() - t0 > REAP_SLOW)
 		VK(a)->reap_async = true;
 }
 
@@ -1393,7 +1402,7 @@ static int resize_in_place(App *a)
 	const Extent chosen = { (int)e.width, (int)e.height };
 	a->extent = chosen;
 	image_frames_reset(a);
-	if (image_cmds_make(a) < 0 || depth_ensure(a, e, &caps) < 0 ||
+	if (image_cmds_make(a) < 0 || depth_ensure(a, e) < 0 ||
 		create_framebuffers(a, false) < 0)
 		return -1;
 	return 1;

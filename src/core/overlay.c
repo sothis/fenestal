@@ -120,6 +120,7 @@ void overlay_begin(App *a, uint32_t img)
 	/* Nothing is narrowed at the top of a recording: the command buffer's
 	 * scissor was set to the whole framebuffer when the pass began. */
 	a->overlay_clipped = false;
+	a->overlay_void    = false;
 }
 
 /* Called once the frame's three draws have been issued: an append arriving
@@ -204,8 +205,9 @@ bool overlay_clip(const App *a, int x, int y, int w, int h, FnlRect *out)
 void overlay_rect(App *a, int x, int y, int w, int h, const float color[4])
 {
 	FnlRect r;
-	if (!a->overlay_open || a->rect_count >= OVERLAY_MAX_RECTS ||
-		!a->ovl_map[a->ovl_img] || !overlay_clip(a, x, y, w, h, &r))
+	if (!a->overlay_open || a->overlay_void ||
+		a->rect_count >= OVERLAY_MAX_RECTS || !a->ovl_map[a->ovl_img] ||
+		!overlay_clip(a, x, y, w, h, &r))
 		return;
 
 	overlay_ink(a, (float)r.x, (float)r.y, (float)(r.x + r.w),
@@ -248,8 +250,8 @@ static void shape_put(App *a, float p0x, float p0y, float p1x, float p1y,
 					  float radius, const float color[4], const float color2[4],
 					  float kind)
 {
-	if (!a->overlay_open || a->shape_count >= OVERLAY_MAX_SHAPES ||
-		!a->ovl_map[a->ovl_img] ||
+	if (!a->overlay_open || a->overlay_void ||
+		a->shape_count >= OVERLAY_MAX_SHAPES || !a->ovl_map[a->ovl_img] ||
 		px_outside(a, p0x, p0y, p1x, p1y, STROKE_FEATHER_PX))
 		return;
 
@@ -259,10 +261,8 @@ static void shape_put(App *a, float p0x, float p0y, float p1x, float p1y,
 	 * argument was and only the radius is converted. */
 	const float half_w =
 		kind == SHAPE_GRADIENT ? radius : radius * (float)s120 / 120.0f;
-	/* Inked as far as shape.vert grows the quad, which is as far as it can
-	 * draw: the radius, the falloff and a pixel, but for the gradient. */
-	const float pad =
-		kind == SHAPE_GRADIENT ? 0.0f : half_w + STROKE_FEATHER_PX + 1.0f;
+	/* Inked as far as its quad goes, which is as far as it can draw. */
+	const float pad = shape_reach(kind, half_w, STROKE_FEATHER_PX);
 	overlay_ink(a, (p0x < p1x ? p0x : p1x) - pad, (p0y < p1y ? p0y : p1y) - pad,
 				(p0x < p1x ? p1x : p0x) + pad, (p0y < p1y ? p1y : p0y) + pad);
 	ShapeInstance *o =
@@ -351,8 +351,8 @@ void overlay_gradient(App *a, int x, int y, int w, int h, float angle,
 void overlay_elbow(App *a, float x0, float y0, float x1, float y1, float x2,
 				   float y2, float width, const float color[4])
 {
-	if (!a->overlay_open || a->shape_count >= OVERLAY_MAX_SHAPES ||
-		!a->ovl_map[a->ovl_img])
+	if (!a->overlay_open || a->overlay_void ||
+		a->shape_count >= OVERLAY_MAX_SHAPES || !a->ovl_map[a->ovl_img])
 		return;
 
 	const int s120 = scale120(a);
@@ -368,7 +368,7 @@ void overlay_elbow(App *a, float x0, float y0, float x1, float y1, float x2,
 				   mx1 > q2x ? mx1 : q2x, my1 > q2y ? my1 : q2y,
 				   half + STROKE_FEATHER_PX))
 		return;
-	const float pad = half + STROKE_FEATHER_PX + 1.0f; /* shape.vert's */
+	const float pad = shape_reach(SHAPE_STROKE, half, STROKE_FEATHER_PX);
 	overlay_ink(a, (mx0 < q2x ? mx0 : q2x) - pad, (my0 < q2y ? my0 : q2y) - pad,
 				(mx1 > q2x ? mx1 : q2x) + pad, (my1 > q2y ? my1 : q2y) + pad);
 	ShapeInstance *o =
@@ -471,6 +471,12 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 	const int max_i =
 		adv > 0 ? (OVERLAY_COORD_MAX - x) / adv : OVERLAY_COORD_MAX;
 
+	/* The box of the glyphs put in, inked once for the string: a glyph at a
+	 * time takes a box each until App::ink has none left, and from there on
+	 * widens whatever box is nearest over the scene between. */
+	const uint32_t first = a->text_count;
+	float ix0 = 0.0f, iy0 = 0.0f, ix1 = 0.0f, iy1 = 0.0f;
+
 	for (int i = 0; *s; i++) {
 		if (i > max_i)
 			break;
@@ -522,7 +528,11 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 		if (px_outside(a, gx, gy, gx + gw, gy + gh, 0.0f))
 			continue;
 
-		overlay_ink(a, gx, gy, gx + gw, gy + gh);
+		const bool none = a->text_count == first;
+		ix0 = none || gx < ix0 ? gx : ix0;
+		iy0 = none || gy < iy0 ? gy : iy0;
+		ix1 = none || gx + gw > ix1 ? gx + gw : ix1;
+		iy1 = none || gy + gh > iy1 ? gy + gh : iy1;
 		GlyphInstance *o = &out[a->text_count++];
 		o->rect[0]       = gx;
 		o->rect[1]       = gy;
@@ -540,6 +550,8 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 		 * the whole palette once, when the format was resolved. */
 		memcpy(o->color, color, sizeof o->color);
 	}
+	if (a->text_count > first)
+		overlay_ink(a, ix0, iy0, ix1, iy1);
 }
 
 /* The draws themselves are the running renderer's. */

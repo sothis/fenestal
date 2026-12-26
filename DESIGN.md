@@ -560,7 +560,10 @@ both -- the trees `macos-x86_64` and `macos-arm64`, each of which a command
 can also name alone -- and joins every library and program with `lipo` into
 `build/macos/macos-universal/<variant>` (`tools/macos_universal.c`): the
 archive's one object is joined and the archive remade where lipo cannot
-fatten an archive directly, and MoltenVK, already universal, is copied.
+fatten an archive directly, and MoltenVK, already universal, is copied. A join
+is made again only where a slice's library, program or snippet, or a tool, an
+icon or a text that goes in, is newer than the last one that ended whole
+(`joined_fresh()` in `build.sh`).
 `macos-universal` is the tree the harness drives on the one Intel Mac here,
 whose x86-64 slice it runs. Its release tree holds each program as an app
 bundle too, one with a Vulkan scene carrying MoltenVK in its
@@ -1328,6 +1331,10 @@ for shader model 6.0 (`FNL_HLSL_MODEL`) and compiled to DXIL by
 Microsoft's `dxc` for Linux (`tools/dxc.c`, one release pinned by
 SHA-256, fetched once; `build.sh` names it with `FNL_DXC`, as a Windows host's
 build names its own), into `generated/dxil/<stem>.<stage>.h` as a byte array.
+Every such fetch takes its directory of the state directory for itself while it
+downloads and unpacks (`fetch_lock()` in `tools/fetchlib.c`), so two builds that
+want one thing at once wait for each other, and is ended by a stalled transfer
+and not by a slow one.
 Direct3D 12 loads only DXIL a validator has signed, outside developer mode, and
 the Linux release carries the validator (`libdxil.so`): measured, the
 rectangle shader's container passed `dxv` with a non-zero hash, and
@@ -1353,18 +1360,20 @@ target_link_libraries(my_program PRIVATE fenestal::static)
 ```
 
 `fenestal::static` is the archive and `fenestal::fenestal` the shared object.
-Either carries its own link line — the system's libraries and nothing
-else, every runtime that is not the system's being opened at run time
-(*One build per operating system*) — so nothing else is named, and a
-caller whose own scene calls Vulkan links nothing for it either: it asks
-`FnlVulkanGpu::get_instance_proc_addr` for its entries, and the Vulkan
-headers come with the library. `FNL_RENDERER` is the
-one cache variable a consumer normally sets, to one renderer or `all`;
-`FNL_BACKEND` names one Linux or FreeBSD backend for a build of that one alone,
-and a build with Direct3D 12 in it is told its `dxc` (`FNL_DXC`) where
-`tools/dxc.c` has fetched none on the host. A build
-that is not CMake's has `fenestal.pc` in the Linux and FreeBSD build trees,
-which writes the include path and the link line down and installs nothing.
+Either carries its own link line — the system's libraries and nothing else,
+every runtime that is not the system's being opened at run time (*One build per
+operating system*) — so nothing else is named, and a caller whose own scene
+calls Vulkan links nothing for it either: it asks
+`FnlVulkanGpu::get_instance_proc_addr` for its entries, and the Vulkan headers
+come with the library. `FNL_RENDERER` is the one setting a consumer normally
+names, one renderer or `all`: with `-D`, in the cache, or by a plain `set()`
+before the `add_subdirectory()`, which every setting of this tree's takes
+(`fnl_setting()` in `CMakeLists.txt`); `FNL_BACKEND` names one Linux or FreeBSD
+backend for a build of that one alone, and a build with Direct3D 12 in it is
+told its `dxc` (`FNL_DXC`) where `tools/dxc.c` has fetched none on the host. A
+build that is not CMake's has `fenestal.pc` in the Linux and FreeBSD build
+trees, which writes the include path and the link line down and installs
+nothing.
 
 **What a consumer names, and what it is spared.** A program with a scene
 compiles its shaders as the library does, and every demo carried the same
@@ -1439,7 +1448,10 @@ What a consumer has to know beyond the build:
   cached and the library cannot see a camera, so whatever is moving asks for
   the next frame from the current one, and stops asking when it stops.
   `FnlFrame::scene_time` is the library's scene clock, behind `F2` and
-  `fnl_set_scene_motion()`, running until one stops it.
+  `fnl_set_scene_motion()`, running until one stops it -- and a frame for as
+  long as it runs, so a program whose picture is still, or moves at a rate of
+  its own (`fnl_invalidate_in()`), stops it before the first frame, as the
+  examples that draw no scene do.
 - **Per-draw data is push constants.** They live in the recording, so there is
   no buffer for a cached command buffer to name after its contents have moved
   on. 128 bytes is all a device must offer: one matrix and a light, not two
@@ -1447,14 +1459,15 @@ What a consumer has to know beyond the build:
 - **Uploads go through the library's queue from `on_gpu_created`**, which runs
   either before the render thread exists or on it. With two windows open the
   other's render thread submits too, and a submit there goes through
-  `fnl_vulkan_queue_submit()`, which takes the library's lock. No other thread
-  may submit: that call refuses there, and a lock of the caller's orders nothing
-  against the library's own submits. A worker hands its upload to `fnl_post()`,
-  which runs it on the render thread.
+  `fnl_vulkan_queue_submit()`, which takes the library's lock. A
+  `fnl_scene_prepare()` job may submit through it too; no other thread may: the
+  call refuses there, and a lock of the caller's orders nothing against the
+  library's own submits. A worker of the program's own hands its upload to
+  `fnl_post()`, which runs it on the render thread.
 
-Still the caller's problem, and stated rather than solved: `Escape`, `F2`,
-`F9` and `F11` are bound by the library and cannot be rebound; and the
-testbed and the demos are the only programs this API has met.
+Still the caller's problem: the library's own keys -- `Escape`, `Tab`, `F2`,
+`F5`, `F9` and `F11` -- act until `fnl_set_binding()` or
+`FnlInitDesc::bindings` says otherwise (*The library's keys are bindings*).
 
 ### The API reference
 
@@ -1473,8 +1486,12 @@ compiling fails the build rather than its reader. Whole programs are the
 demos.
 
 The same pass is a check, and fails the build: every exported function has
-a comment, a thread tag (`[main]`, `[any]`, `[overlay]`, or `on_record`), and
-a caller somewhere the build compiles.
+a comment, a thread tag (`[main]`, `[any]`, `[overlay]`, `[render]` or
+`on_record`), and a caller somewhere the build compiles. The tag is the
+function's own, on its last line or in its text. The comment may be the one
+above it where that is plainly its: the function is its section's first,
+follows the type it fills, or stands on the line under another declaration;
+past a blank line it wants one of its own.
 
 ### Compatibility
 
@@ -1580,13 +1597,17 @@ versions in every native one: a cross build has no tool to run):
 - **The export list.** The archive's globals and the DLL's exports are the
   `FNL_API` prototypes, read out of the headers; the shared object's symbols
   are versioned by the release that added them -- `FENESTAL_1_0` for 1.0's,
-  each later minor that adds getting a node of its own, with no wildcard and
-  an explicit list (`fenestal.map`). `tools/check-version-map.c` checks the
-  map against the headers, and after each native ELF link that every exported
+  each later minor that adds getting a node of its own, with no wildcard and an
+  explicit list (`fenestal.map`). `tools/check-version-map.c` checks the map
+  against the headers, and after each native ELF link that every exported
   `fnl_*` carries the node the map gives it, and that every name the tree's
-  generated map lists is exported. Windows and macOS have no versions, and
-  for them and for a static build `fnl_init()` accepts a header whose minor
-  is not above the library's.
+  generated map lists is exported. A released node is closed: the tool holds
+  its count and a hash of its names (`CLOSED`), and a node followed by another
+  with no row there fails the build, printing the row to add -- so a name
+  slipped into a release's node, which its loader would then promise and not
+  have, is caught here. Windows and macOS have no versions, and for them and
+  for a static build `fnl_init()` accepts a header whose minor is not above the
+  library's.
 - **The headers alone**, compiled as C11 and as C++11 through C++20, pedantic
   and warning-free (`tools/headercheck.c`).
 
@@ -1732,7 +1753,7 @@ out of both means -- the GPU's by the frame's index, since its time is read
 frames later (`App::gpu_uncounted`), and the CPU's at the present -- while the
 frame-stats totals and the ring's rows keep every frame. So at rest the frame
 rate and the two costs are the last drawn frames', as they are with the panel
-hidden, and the process's share of a core is the window's at rest and at most
+hidden, and the process's CPU share is the window's at rest and at most
 two frames a second. Such a frame is drawn with the window left at rest
 (`rest_owed()`), as a sampled one is: woken, the next turn would run the pacing
 for a frame it does not draw, and on X11 the display hold would read each of
@@ -1772,9 +1793,9 @@ background covers the caller's glyphs as well, and under the library's
 drop-downs, whose lists open over the same corner. Its colours are the
 controls' box, line and dim, with the headings amber, the frame's slower
 half red and the rate yellow (`COL_MET_*`) and the faster half the controls'
-green (`COL_CTL_LIVE`). In the testbed it sits beside F1's keybindings, 316
+green (`COL_CTL_LIVE`). In the testbed it sits beside F1's keybindings, 364
 points across against their 236, so the two meet only in a window narrower than
-576 points, where F5's panel covers the right of F1's.
+628 points, where F5's panel covers the right of F1's.
 
 GPU memory is the API's own figure -- Vulkan's memory
 budget, Direct3D 12's `QueryVideoMemoryInfo`, Metal's
@@ -1826,18 +1847,19 @@ cost. The cost figures are published with the counter's window, so the three
 move in one re-record.
 
 **The CPU share on Windows is measured over a second.** `GetProcessTimes()`
-counts in the scheduler's 15.6 ms ticks, so over the panel's half second the
-share moves in steps of some 3 %; over a second, 1.6, which is
-`MET_CPU_SPAN` there and nothing elsewhere, where the time is exact.
+counts in the scheduler's 15.6 ms ticks, so over the panel's half second a
+tick is some 3 % of a core; over a second, 1.6, which is `MET_CPU_SPAN` there
+and nothing elsewhere, where the time is exact.
 
-**The shares are of a core, and the frame's rows of a thread.** Several busy
-threads take the process past 100 % of a core, and do: the testbed's scene
-moving flat out on this desktop reads 119 to 126 % in the row beside
-`/proc`'s own 116 to 124 %, a render thread at a core and Mesa's WSI thread
-beside it. The frame's CPU row is the render thread alone, so a driver's
-threads or a software device's rasterisers are in the process's and not in it --
-the caption under the columns says so, one line, since a figure above 100
-reads as a defect until it says what it is a share of.
+**The process's share is of the machine, and the frame's rows of a thread.**
+The process's CPU time over the span, divided by the processors the system has
+online (`proc_cores()`): a program at 100 % has the whole machine, and one busy
+thread on this desktop's eight processors reads 12.5 %. As a share of one core
+it went past 100 with two busy threads -- the testbed's scene moving flat out
+read 119 to 126 % -- which reads as a defect until it says what it is a share
+of; the port's `process` still answers so, for a caller comparing with `/proc`.
+The frame's CPU row is the render thread alone, so a driver's threads or a
+software device's rasterisers are in the process's and not in it.
 
 **The threads figure counts the program's, not the process's.** It is the
 library's own threads, counted where each begins and ends, plus the
@@ -1872,11 +1894,11 @@ over, and averages to `Get-Process`'s.
 | `--late-latch=<ms>` | hold the delay at `<ms>` rather than sizing it per frame |
 | `--scale=<n>` | run at surface scale `<n>`, 1 to 8, instead of the desktop's |
 | `--colour=<space>` | present in `srgb` (the default), `linear` or `pq` where the output offers it; a request, where `FNL_COLOR` in the environment names one that is taken or fails |
-| `--gpu=<n>` | run on device `<n>`, one-based over the devices that can present, in the order the driver enumerates them — the numbering the startup log prints |
+| `--gpu=<n>` | run on device `<n>`, one-based over the devices that can present, in the order the driver enumerates them — the numbering the startup log prints for the renderer the window starts with, whose GPUs lead the list; another renderer's are counted where `FNL_RENDERER` names it |
 | `--gpu=<name>` | the same by any part of the device's name, letter case aside (`--gpu=intel`); `FNL_GPU` in the environment is read the same way by every program of the library's |
 | `--layout=<spec>` | on KMS, type through this layout instead of the console's: `de(nodeadkeys)`, `de,us` for two groups, the XKB options after a space; `FNL_KMS_LAYOUT` in the environment is the same, and is KMS's alone — see *KMS: no window server* |
 | `--aspect=<how>`, `--overscan=<how>`, `--rates=<which>` | on KMS, how a mode of another shape than the panel's is shown, whether a TV timing's overscan is undone, and which refreshes are listed; `FNL_KMS_ASPECT`, `FNL_KMS_OVERSCAN` and `FNL_KMS_RATES` in the environment are the same |
-| `--gpu-driver=<d>` | on KMS, offer a move of an NVIDIA GPU between nouveau and NVIDIA's driver with the window open, an entry in the GPU box for each renderer; `nouveau` or `nvidia` binds that one before the first frame, `switch` leaves it as it is; `FNL_GPU_DRIVER` in the environment is the same — see *Another kernel driver, with the window open* |
+| `--gpu-driver=<d>` | on KMS, offer a move of an NVIDIA GPU between nouveau and NVIDIA's driver with the window open, an entry in the GPU box for each renderer; `nouveau` or `nvidia` binds that one before the first frame, `switch` binds neither, a GPU on nouveau moved to NVIDIA's driver and back once where that module is not loaded yet; `FNL_GPU_DRIVER` in the environment is the same — see *Another kernel driver, with the window open* |
 | `--gpu-rank=<r>` | the GPU box ranked by each entry's measured frame rate, kept in the user's cache, best first, every start opened on the first, and measured only where it is asked for; `calibrate` measures every entry on this display, as the box's last row does, `keep` uses it and never measures, `order` orders the box by it and starts as without, `off` uses none; `FNL_GPU_RANK` in the environment is the same — see *Ranked by measured frame rate* |
 | `--transition=<ms>` | how long the first frames after a move to another GPU, renderer or kernel driver dissolve from the last frame before it; the library's own is 250, and 0 is a cut — see *The veil, and what the screen shows across a move* |
 | `--custom-titlebar` | draw the titlebar in the testbed instead of the library — see *Replacing the titlebar* |
@@ -1898,7 +1920,7 @@ over, and averages to `Get-Process`'s.
 | `--text-input` | text entry on at startup: with `--echo-events` each character a key types is a line of its own, a held key repeats, and Escape no longer closes the window, so close it from the titlebar — see *Text entry* |
 | `--pads` | read gamepads and joysticks (`FnlInitDesc::pads`), each that joins, its buttons and its sticks said on stderr — see *Gamepads and joysticks* |
 | `--no-touch-pointer` | a touchscreen's first contact is not also the pointer (`FnlInitDesc::no_touch_pointer`) |
-| `--footprint-log` | this process's CPU, RAM and VRAM, the metrics panel's figures, on stderr twice a second as `footprint: ...`, for a harness that cannot read the screen — see *The metrics panel*. It asks for cost sampling, which counts the frames the panel draws at rest |
+| `--footprint-log` | this process's CPU, RAM and VRAM, the metrics panel's figures but for the CPU's, which is a share of one core here, on stderr twice a second as `footprint: ...`, for a harness that cannot read the screen — see *The metrics panel*. It asks for cost sampling, which counts the frames the panel draws at rest |
 | `--frame-cpu-log` | the per-frame CPU figure (`fnl_frame_cpu_ms()`) on stderr twice a second as `frame cpu: ...`, without asking for cost sampling: the panel's own figures at rest — see *The metrics panel* |
 | `--frame-stats-log` | the frame loop's totals (`fnl_frame_stats()`) and the rows they are made of (`fnl_frame_samples()`) on stderr twice a second as `frame stats: ...`, with the two figures the means are kept from; turns frame-stats counting on — see *The metrics panel* |
 | `--reserve-log` | `fnl_titlebar_reserve()`'s answer for a caller's run, with the window's width, on stderr twice a second as `reserve: ...` |
@@ -1934,11 +1956,11 @@ The testbed's own options that a row sets in another way (`--scale`,
 `--second-window`) and those that change it and have no row (`--app-id=`,
 `--bare-titlebar`, `--echo-events`) are refused beside `--bench` (`CLASH`,
 `main.c`): a record that did not say what it ran under would not be one.
-`--gpu-rank=`, `--gpu-driver=` and `--layout=` are taken: each sets a variable
-the record's `platform.env` holds. The exit status is the worst of every series
-the program ran: 1 for a usage error, a run or a panel that could not start, a
-panel whose loop failed or a record not written, else 2 for a run that did not
-complete, else 0.
+`--gpu-rank=`, `--gpu-driver=`, `--layout=`, `--aspect=`, `--overscan=` and
+`--rates=` are taken: each sets a variable the record's `platform.env` holds.
+The exit status is the worst of every series the program ran: 1 for a usage
+error, a run or a panel that could not start, a panel whose loop failed or a
+record not written, else 2 for a run that did not complete, else 0.
 
 **What is measured, and where.** A run's clock is a thread of the
 program's, as `pace.c`'s is: it holds the settle (4 s: the pacing's
@@ -1956,25 +1978,26 @@ Under `redraw=every-frame` the overlay asks for the next frame from inside
 the frame (`fnl_invalidate()`), so the window never rests; `at-rest` asks
 for none and reads the cost sampling's five frames a second.
 
-**What makes a run invalid, and what is only noted.** A run is `invalid`,
-with each reason named, when something changed what was being measured
-under it during the warm-up or the measure: the focus lost, a resize, a
-scale, a window state or an output that was not asked for, a monitor plugged in
-or out, a move to another GPU, the antialiasing mode, the scene's resolution or
-the output's colour changed, a device lost, the present mode changing, a gap of
-more than three intervals between two rows, or the GPU ranking measuring the
-devices (fenestal.h, `FnlInitDesc::gpu_name`) -- which the run waits out when it
-starts during the settle, and restarts the settle after. Events dropped count
-whenever they are, and the scene's motion toggled by `F2` from the window's
-start, since the measure inherits it. A run that drew no frame or took no row
-while measuring is `invalid` too. One that did not reach its end is `aborted`:
-Escape, a closed window, or a frame loop that ended in an error, which its
-reasons name. What is only noted: no input during the measure
-(so no latency), GPU memory the system will not say, a vsync the
-present mode does not show, asked on or off, a ranking waited out before the
-settle, and a series that reached its cap (`BENCH_SAMPLES_MAX` values; the frame
-loop's rows, twelve a frame, reach it after some 87,000 frames) or ran out of
-memory, whose figures then cover only the measure's start.
+**What makes a run invalid, and what is only noted.** A run is `invalid`, with
+each reason named, when something changed what was being measured under it
+during the warm-up or the measure: the focus lost, a resize, a scale, a window
+state or an output that was not asked for, a monitor plugged in or out, a move
+to another GPU, the antialiasing mode, the scene's resolution or the output's
+colour changed, a device lost, the present mode changing, the vsync or the
+frame-rate cap changed by a hand on the titlebar, a gap of more than three
+intervals between two rows, or the GPU ranking measuring the devices
+(fenestal.h, `FnlInitDesc::gpu_name`) -- which the run waits out when it starts
+during the settle, and restarts the settle after. Events dropped count whenever
+they are, and the scene's motion toggled by `F2` from the window's start, since
+the measure inherits it. A run that drew no frame or took no row while
+measuring is `invalid` too, and so is one whose frame loop ended in an error,
+with that as its reason. One that was stopped before its end, by Escape or a
+closed window, is `aborted`. What is only noted: no input during the measure
+(so no latency), GPU memory the system will not say, a vsync the present mode
+does not show, asked on or off, a ranking waited out before the settle, and a
+series that reached its cap (`BENCH_SAMPLES_MAX` values; the frame loop's rows,
+twelve a frame, reach it after some 87,000 frames) or ran out of memory, whose
+figures then cover only the measure's start.
 
 **The record**, `fenestal-bench/1`: keys end in their unit, a metric is
 `{"value": x}` or the seven-figure distribution `{n, mean, min, p50, p95,
@@ -2002,15 +2025,17 @@ and the CPUs and nice of the whole program, set on the main thread before
 `fnl_init()` so that every thread the library starts inherits them. The
 record's `conditions` object is what was got, read back -- a nice below the
 process's wants a privilege a desktop session seldom has, and a refusal is a
-note, not a failure -- as is a raised nice the run cannot set back after,
-which the runs after it in the same process then keep. On schenker, flat out
-on Xorg (1445 fps, p99 0.81 ms, 1 % low 1184 alone): eight threads of load on
-its eight CPUs leave the rate at 1424 and take the tail to p99 2.91 ms and
-a 1 % low of 317; the same load at nice 19 gives 1572, 0.87 ms and 571; and
-the load on CPUs 0-3 with the program on 4-7 gives 1627, 0.68 ms and 1398 --
-faster than with no load at all, the busy cores plausibly keeping the package
-out of its deep idle states. A load is not only a cost, which is why it is an
-option and not a fixture.
+note, not a failure -- as is a raised nice the run cannot set back after, which
+the runs after it in the same process then keep. The load's threads are this
+process's, so the process's CPU is theirs and the program's together:
+`conditions.load_cpu_pct`, a load thread's share of one core, times
+`load_threads_n` is their part of it. On schenker, flat out on Xorg (1445 fps,
+p99 0.81 ms, 1 % low 1184 alone): eight threads of load on its eight CPUs leave
+the rate at 1424 and take the tail to p99 2.91 ms and a 1 % low of 317; the
+same load at nice 19 gives 1572, 0.87 ms and 571; and the load on CPUs 0-3 with
+the program on 4-7 gives 1627, 0.68 ms and 1398 -- faster than with no load at
+all, the busy cores plausibly keeping the package out of its deep idle states.
+A load is not only a cost, which is why it is an option and not a fixture.
 
 **Each system sets what it has.** Windows has a mask of CPUs and a
 priority class for the process, and a mask and a priority level for a
@@ -2034,7 +2059,7 @@ API version and the PCI ids. Direct3D 12's is DXGI's: the adapter's
 description, which names the device and not the driver ("NVIDIA GeForce
 GTX 1050 Ti", "Microsoft Basic Render Driver" for WARP), the user-mode
 driver's version (32.0.15.8278), which `CheckInterfaceSupport` answers for
-`IDXGIDevice` alone, the highest feature level of 11_0 to 12_1 the device
+`IDXGIDevice` alone, the highest feature level of 11_0 to 12_2 the device
 reaches and the PCI ids. Metal's driver is the system's and has no version of
 its own, so it is the device's name, macOS's version and build (26.7.1,
 25G241), whether its GPU family is Metal 3's (else the common family 3), and
@@ -2416,10 +2441,10 @@ size the images want (`d3d_window_buffer()`), and the first
 `d3d_window_images()` skips the resize when the two agree.
 
 **The overlay's states are built side by side.** A cold shader cache is 10
-to 60 ms a state (MLAA's the longest) and 120 ms for the eight on Intel;
-the states read their arguments and nothing else, and a device is
-free-threaded, so seven go to threads and the eighth is the caller's.
-Metal does the same for its twelve MSL stages and then its eight states
+to 60 ms a state (MLAA's the longest) and was 120 ms for the eight there were
+on Intel; the states read their arguments and nothing else, and a device is
+free-threaded, so all but one go to threads and that one is the caller's.
+Metal does the same for its MSL stages and then its states
 (`mt_functions_warm()`); a first launch there went from 170 to 147 ms.
 
 **What is left, and not the library's.** The first lifetime on Windows is
@@ -2451,8 +2476,10 @@ is opened as before). Twenty-four nodes became twelve. The whole of
 and `properties` beside `ev` -- so it is now asked there first
 (`input_sysfs_kind()`), and a node with keys but no letters is left unopened
 as well: on elitebook the rfkill and Video Bus nodes, 5.5 and 7.2 ms to close,
-and the four nodes opened are the four read. A 32-bit program on a 64-bit
-kernel would read the kernel's words in halves, so it opens every node.
+and the four nodes opened are the four read. One with a speaker key is opened
+(`KMS_KEYS`), since a USB keyboard's and a headset's come from no other. A
+32-bit program on a 64-bit kernel would read the kernel's words in halves, so
+it opens every node.
 The window's exit closed the rest one after another, and that is a probe
 of each device in turn: twelve of them from three threads and the closing
 one at once (`inputs_close_begin()`), which is a few of those 4 to 8 ms a thread
@@ -2619,6 +2646,8 @@ src/core/      every platform's. Names no window server and no graphics API,
   thread.h       mutex, condvar with a bounded wait, one thread, the clock
   backend.h      the backend seam: what the core asks of a window server,
                  and the entries a backend with nothing to do there may name
+  binding.c      the keys the library itself acts on, and a caller's choice
+                 of them
   renderer.h     the renderer seam: what the core asks of a graphics API
   app.c          library lifetime: fnl_init/run/shutdown, the key bindings,
                  and what every backend publishes the same way -- size, focus,
@@ -2634,6 +2663,7 @@ src/core/      every platform's. Names no window server and no graphics API,
                  left press, a drag and a release do in it
   controls.c     the titlebar's two checkboxes, its frame-rate spin box and its
                  antialiasing, output, GPU and size drop-downs
+  icon.c         a caller's icon made to the sizes a window server takes
   overlay.c      every primitive, appended, and the palette
   text_measure.c UTF-8, the glyph table, the width of a string
   text_atlas.c   the glyph atlas decoded ahead of the renderer that wants it
@@ -2656,6 +2686,8 @@ src/core/      every platform's. Names no window server and no graphics API,
   pixels.c       the pixel scene: a picture handed over from any thread,
                  where it goes, and its make on the CPU for a copy target;
                  pixels.h, what the renderers read of it
+  prepare.c      the scene's own preparation on a thread, and what is drawn
+                 in its place meanwhile
 
 src/audio/     the audio streams, no window's: audio.c (the descriptor,
                the choice, the null stream and the watch over a service
@@ -2829,7 +2861,8 @@ tools/probe/          what a machine was asked, kept as sources and most
                       built by hand, each one file; a Windows one by
                       `x86_64-w64-mingw32-gcc -O2 f.c -lgdi32 -luser32`.
                       The build makes bare_run, bare_checks, native_run,
-                      native_nap, xkbdiff, screen_means and dissolve_means
+                      native_nap, xkbdiff, screen_means, dissolve_means,
+                      heldpresent_run and driverkill
 tools/probe/waittest.c  how late a timed wait returns, by kind of wait
 tools/probe/vmcost.c    what a clock read and a thread hand-off cost
 tools/probe/cpubench.c  raw float throughput by thread count
@@ -3557,18 +3590,29 @@ focus itself where no EWMH manager runs, the first window with the launcher's
 `DESKTOP_STARTUP_ID` put on it as `_NET_STARTUP_ID` before it maps and the
 time at that id's end as the activation's (`launch_id()`; left in the
 environment, as Wayland's token is); Win32 calls `SetForegroundWindow()`
-after the window is shown; Wayland asks through `xdg_activation_v1`, with a
-token naming the app and the surface (`protocols/xdg-activation-v1.xml`), and
-for the first window with the launcher's `XDG_ACTIVATION_TOKEN` as well, the
-one token that carries the click that launched the program (it is left in the
-environment, which another thread may be reading: a token spent is refused,
-not harmful); Cocoa already made the window key and activated the
-application, and takes the keyboard on activation where a launch left no
-window key.
+after the window is shown; Wayland asks through `xdg_activation_v1`
+(`protocols/xdg-activation-v1.xml`), below; Cocoa already made the window key
+and activated the application, and takes the keyboard on activation where a
+launch left no window key.
 
-The Wayland request goes out after the first configure, which does not map
-the surface: its first frame's buffer does. Whether a compositor holds an
-activation for a surface not yet mapped, or passes over it, is not yet seen
+**On Wayland the token has to carry an action of the user's**, and there are
+two. The first window's is the launcher's `XDG_ACTIVATION_TOKEN`, which
+carries the click that launched the program (it is left in the environment,
+which another thread may be reading: a token spent is refused, not harmful),
+and it goes alone: KWin from 6.5 keeps one token for a window not yet mapped,
+the last it was given, so a token of the window's own sent beside it would put
+the good one out. A window opened without one -- a second window -- asks with
+a token of the program's, which names the window that has the keyboard and the
+serial of its last input. Where no window of the program has the keyboard
+there is nothing to ask with, and nothing is asked: mutter refuses a token
+without a seat always, and KWin while another window is active. (Read in both
+compositors' sources, not seen refused: at their defaults both give a new
+window the keyboard unasked.)
+
+The request goes out after the first configure, which does not map the
+surface: its first frame's buffer does. By their sources mutter from 47 and
+KWin from 6.5 hold an activation for a surface not yet mapped until it is, and
+mutter 46 passes it over; the launch from a menu is still to be seen
 (`TODO.md`).
 
 **The decision stays the window server's.** A launch that carries no user
@@ -3630,37 +3674,37 @@ Beside the four window buttons the bar carries two checkboxes — `VSync` and
 `Fs Upsample` (two buttons, and no `Fs Upsample`, where the window is the
 output) — a frame-rate spin box, an antialiasing drop-down, an output
 drop-down, a GPU drop-down and a size drop-down. The three antialiasing modes
-are one drop-down because they
-exclude each other, `No AA` is its first row and the way out of the others,
-and a mode the renderer cannot draw (FSAA without a sample count worth having,
-TAAU without a resolve) is a row left out; without the offscreen target the
-box is dim and inert. Vsync is `fnl_set_vsync()`, the tick drawn from the knob
-itself. They are the library's, drawn in `src/core/controls.c`, and the
-test for whether a control belongs there is simple: **it turns a knob the
-library already owns.** All of them do — `fnl_set_antialias()`,
+are one drop-down because they exclude each other, `No AA` is its first row and
+the way out of the others, and a mode that would not be drawn (FSAA without a
+sample count worth having, TAAU without a resolve, MLAA while supersampling
+stands in for it) is a row left out; without the offscreen target the box is
+dim and inert. Vsync is `fnl_set_vsync()`, the tick drawn from the knob itself.
+They are the library's, drawn in `src/core/controls.c`, and the test for
+whether a control belongs there is simple: **it turns a knob the library
+already owns.** All of them do — `fnl_set_antialias()`,
 `fnl_set_scene_size_px()`, `fnl_request_size_pt()` (`fnl_request_mode()` where
 the window is the output), `fnl_request_output()`, `fnl_request_gpu()` — so
 every application that wanted them would otherwise write the same code against
-the same public calls. The frame-rate cap is the one knob with no public call:
-the box writes `App::fps_cap_mhz`, the figure *The cap* gives the render thread.
+the same public calls. The frame-rate box writes `App::fps_cap_mhz` itself, the
+figure `fnl_set_max_fps()` sets and *The cap* gives the render thread: the call
+ends an edit open in the box, which each digit typed there is part of.
 
-They act through exactly those public calls -- all but the spin box and the GPU
-list's *Recalibrate* row (*Ranked by measured frame rate*), which have none to
-make -- and that is worth stating because it is what keeps the
-arrangement honest: a control here has no privileged route into the library.
-What follows a click is the ordinary
-`FNL_EVENT_ANTIALIAS`, `FNL_EVENT_SCENE_SIZE`, `FNL_EVENT_RESIZE`,
-`FNL_EVENT_OUTPUT` or `FNL_EVENT_GPU`, produced by the frame's own
-diff (see *The event queue*) rather than posted by the control. So a change made
-by the bar and one made by the application arrive identically, and neither can
-be missed by a control forgetting to announce itself. The other way round
-holds too: the antialiasing box names the mode the frame latched, and the
-vsync box is drawn from the knob, so a mode or a vsync the application set
-with `fnl_set_antialias()` or `fnl_set_vsync()` shows as it is.
-The scaling box keeps a tick of its own, since the size it holds is the
-drop-down's pick, which nothing else records. The spin box draws from
-`App::fps_cap_mhz` for the same reason: the cap has no event and no other
-recorder.
+They act through exactly those public calls -- all but the spin box, for that
+reason, and the GPU list's *Recalibrate* row (*Ranked by measured frame rate*),
+which has none to make -- and that is worth stating because it is what keeps
+the arrangement honest: a control here has no privileged route into the
+library. What follows a click is the ordinary `FNL_EVENT_ANTIALIAS`,
+`FNL_EVENT_SCENE_SIZE`, `FNL_EVENT_RESIZE`, `FNL_EVENT_OUTPUT` or
+`FNL_EVENT_GPU`, produced by the frame's own diff (see *The event queue*)
+rather than posted by the control. So a change made by the bar and one made by
+the application arrive identically, and neither can be missed by a control
+forgetting to announce itself. The other way round holds too: the antialiasing
+box names the mode the frame latched, and the vsync box is drawn from the knob,
+so a mode or a vsync the application set with `fnl_set_antialias()` or
+`fnl_set_vsync()` shows as it is. The scaling box keeps a tick of its own,
+since the size it holds is the drop-down's pick, which nothing else records.
+The spin box draws from `App::fps_cap_mhz` for the same reason: the cap has no
+event and no other recorder.
 
 **The frame-rate spin box types an integer, 0 for no cap.** It stands after
 the checkboxes, before the antialiasing box, so the cap and the `VSync` box
@@ -4270,7 +4314,12 @@ another output's and stand for nothing: mutter sends the work area of the
 monitor a window's saved, unmaximized place is on, so a window fullscreened
 onto HDMI-1 from DP-1, maximized and taken out of fullscreen was told DP-1's
 3773x2134 while it filled HDMI-1's 1920x1166 (2026-12-02). The mode stands in
-for those, as for none.
+for those, as for none. Larger is measured with the rounding allowed for: the
+scale is sent in 120ths and the size in points rounded besides, so an
+output's own bounds may come a point or two past its mode over the scale --
+1707 against 1706 on KWin at 150 % of 2560, 1104 against 1102 on mutter 46 at
+175 % of 1920 -- and refused for that, the room reported is the whole monitor,
+under the panel. At most 0.4 % is allowed, at any scale but 100 %.
 
 X11 monitor names and rectangles come from RandR 1.5 `RRGetMonitors` — the
 connector, `HDMI-1`, the same string `wl_output` reports. A server without it
@@ -4333,6 +4382,14 @@ is tried again at that manager's keyboard ungrab and at the next motion over the
 window, and the deltas start from where the grab found the pointer, not from
 where it was left. A release while suspended puts nothing back: the pointer is
 the user's, elsewhere.
+
+**Where the pointer went meanwhile is told at the end.** A captured pointer is
+nowhere, so nothing is said of the window's edge while it lasts; but one whose
+confinement went with the focus does leave the window, and comes back or does
+not. The crossings are kept (`App::ptr_in`) and what they came to is told as
+the capture ends (`app_reticle_publish()`), or a caller's hover would outlive a
+pointer that is long gone, and the next `FNL_EVENT_ENTER` be the second in a
+row.
 
 There is deliberately no `fnl_warp_pointer()`: Wayland's core has no such
 request, and `wp_pointer_warp_v1` is one the compositor may not offer and may
@@ -4427,7 +4484,11 @@ back when the capture ends, and the reticle a user is looking at is the
 caller's, moved by the same deltas from its own copy. Moving one and not the
 other makes them disagree: the caller's reticle stays where it was and the mouse
 pointer reappears in the middle of the window. Only while captured; with the
-pointer free the desktop owns the cursor.
+pointer free the desktop owns the cursor. A density that moves -- a captured
+window sent by a shortcut to a monitor of twice the scale -- gives the same
+points twice the pixels, and the reticle its place among them first
+(`app_reticle_scale()`): not on X11, where the window keeps its pixels, nor of
+a window that fills its monitor on Win32.
 
 A caller keeping a reticle of its own has the matching problem one level up,
 and it is told in time: `FNL_EVENT_RESIZE` is posted ahead of the callbacks of
@@ -4522,9 +4583,11 @@ slots, one kept free), which is many frames of everything that does not
 coalesce. A diffed
 notification is never in that count: one that finds no room, or a gap not yet
 reported, is not dropped -- its diff stands and a later frame posts it
-(`state_push()`). A clipboard's answer and `FNL_EVENT_IMAGE_LOST` are counted
-and still come, after the report (`App::ev_clip_owed`, `ev_image_owed`): nothing
-re-asks for either.
+(`state_push()`). A clipboard's answer, `FNL_EVENT_IMAGE_LOST` and a pad that
+came or went are counted and still come, after the report
+(`App::ev_clip_owed`, `ev_image_owed`, `ev_pads_come`, `ev_pads_gone`): nothing
+says any of them again. The pads' come ahead of what the ring has taken since,
+which may be a button of a pad the program has not heard of.
 
 The queue has a mutex of its own rather than sharing `App::lock`. That one is
 held across the frame's whole latch, and an input burst waiting on it would put
@@ -4593,9 +4656,10 @@ Wayland and KMS; X11's pen drivers, Windows and macOS map them as their
 systems do (below, and the header). So a program that reads the mouse works
 with a pen, and one that wants the pressure reads `ev.pen` beside it; a pen
 is the pointer whatever `no_touch_pointer` says. Leaving range is one
-reading without `FNL_PEN_IN_RANGE`. Tilt is degrees from upright, -90 to 90
-each way, 0 where the device does not say; pressure 0 to 1, 0 off the
-surface.
+reading without `FNL_PEN_IN_RANGE`, and so is hovering off the window: the
+pen is another program's then. Tilt is degrees from upright, -90 to 90 each
+way, positive to the right and down, 0 where the device does not say; pressure
+0 to 1, 0 off the surface.
 
 **Win32: Windows makes the first finger's mouse, and the backend reads
 `WM_POINTER*` beside it.** The window handles them without
@@ -4628,8 +4692,17 @@ a reading alone. Proximity, its own event or a mouse event's subtype, is
 read in the pump before AppKit routes it (`pen_proximity()`), since one with
 no window reaches no view: it says eraser or puck (a puck is a mouse and no
 pen), and leaving is one reading without `FNL_PEN_IN_RANGE` on the window
-the pen last reported to. One pen is followed at a time. A Mac has no
-touchscreen.
+the pen last reported to. A pen that hovers on to another program's window
+stays in proximity, and is taken out of range with the pointer's exit, with no
+button down: one pressed keeps its window. One pen is followed at a time. A
+Mac has no touchscreen. The tilt's y is turned round. Apple's reference has
+it negative "to the top" and positive "to the bottom", which is the way
+`FnlPenEvent` counts, but tablets send the reverse: Godot turned it for an
+Apple Pencil (Sidecar), and a Wacom Intuos Pro M was found to need the same
+(its pull request 70498). Qt, GTK 3, Chromium, SDL and Blender turn it too;
+Firefox passes it through. AppKit changes nothing on the way: `NSEvent.tilt`
+is the `CGEvent`'s two fields as the driver set them (macOS 26, 2026-12-26).
+No tablet in the lab has been asked.
 
 **X11: XInput 2.2, beside the core events.** The window selects XI2 touch on
 every master device (`x11_ext.c`, asked beside the other opening replies so
@@ -5073,12 +5146,19 @@ the window, because it is what a text field cancels with. It is a mode rather
 than a stream that is always there for those last two: both are right for a
 field and wrong for a game, and only the caller knows which it is showing.
 
-A flag first. All three effects are decisions the pump takes per key, read
-from it, so the mode applies from the next key on — which is why the key that
-opens a field does not also type into it. The change is forwarded as well
+A flag first. All three effects are decisions the pump takes per key, read from
+it, so the mode applies from the next key on — which is why the key that
+opens a field does not also type into it. `app_key()` reads it before it queues
+the key's event and tells the backend whether the key types, because asked
+afterwards the flag may be the answer to that very event: the render thread
+drains the queue at the next frame, which with no vsync is a few milliseconds
+off, and on Windows the character is a message of its own behind the key's. A
+key is held to the answer its press got (`App::keys_typeless`), so one held
+down since before the field opened — W, walking, as a click opens the chat
+— does not repeat into it either. The change is forwarded as well
 (`text_input_changed`), for what the backend holds: the compositor's input
-method turned on or off on Wayland, a composition still up cancelled on
-Win32 and macOS, a held accent dropped where the library composes.
+method turned on or off on Wayland, a composition still up cancelled on Win32
+and macOS, a held accent dropped where the library composes.
 
 **Windows and macOS do the work and the other three do not.** `WM_CHAR`
 arrives with the layout, the dead keys and AltGr already applied; the backend's
@@ -5112,18 +5192,42 @@ entry needs, once for all three:
   names `SSHARP` and `rightsingleanglequotemark` where Debian's 2025.1
   does not; a name the header lacks reads as nothing, so the newer header
   is the one to generate from.
-- **Which level** is the X11 core protocol's rule plus the two things XKB added
-  that a real layout cannot be typed without: a second pair of levels behind
-  AltGr, and groups. A key's XKB *type* is read for its level count and,
-  for a group key, the modifier that selects its second level -- nothing
-  else. The four levels are
-  taken to be plain, Shift, AltGr and AltGr+Shift; Caps Lock inverts Shift for
-  a pair that is one letter in two cases and touches nothing else; Num Lock
-  picks the keypad's digit.
-- **The keymap itself** comes three ways. X11's is the keysyms of
-  `XkbGetMap`, by group and level (`x11_keymap_take()`), with the group in
-  bits 13 and 14 of each key event, and `GetModifierMapping` from the core
-  protocol for which bit is AltGr, Num Lock or the group switch. The core
+- **Which level** is the X11 core protocol's rule plus what XKB added that a
+  real layout cannot be typed without: a second pair of levels behind AltGr,
+  groups, and what a key's *type* makes of Caps Lock. The type is read for
+  that, for its level count and, for a group key, for the modifier that
+  selects its second level -- by its name, from the ones xkeyboard-config
+  has (`TYPES` in `keymap_xkb.c`), but on X11, whose server has the types
+  themselves. The four levels are taken to be plain, Shift, AltGr and
+  AltGr+Shift.
+- **Caps Lock** turns Shift round where the type says so: a letter's pair, and
+  French's bépo's digits, whose type is a letter's. Under a type that does not
+  name it the level is Shift's alone and the character is typed as its capital
+  -- French's `é` over the 2 is `É`, German's `ß` under the question mark is
+  `ẞ`, and a digit or a mark is itself -- which is what XKB asks for a Lock
+  no level consumed, and what libX11 and libxkbcommon do. Two types do neither:
+  under one the digraphs of Croatian and Serbian are the capital alone, and the
+  small letters with Shift, and under Neo's the Greek on AltGr's pair stays
+  small. A key with no type named has the one the compiler would give it, by
+  its symbols: turned round where the pair is one letter in two cases, and
+  AltGr's pair only where the plain one is too. The key of a modifier asks the
+  same: `shift:both_capslock_cancel` puts the lock on the second level of a
+  Shift with a letter's type, so two Shifts set it and one gives it back.
+- **Num Lock** picks the keypad's digit. The keypad's keys are known by their
+  *first* keysym, a move: the second is a digit on ten of them and a plain
+  `period` on the decimal key of French, Belgian and ten layouts more, which
+  typed nothing while it was asked to be a keypad's too. Shift takes the digit
+  back under Num Lock and picks none without it, unless the key has AltGr's
+  levels as well, as XKB's `KEYPAD` and `FOUR_LEVEL_MIXED_KEYPAD` types say:
+  Shift and the keypad's Home select a line. And a group key on a printing
+  key's second level is not Shift's to type: `grp:win_space_toggle` puts
+  `ISO_Next_Group` over the space bar for Super, and Shift+Space is a space.
+- **The keymap itself** comes three ways. X11's is the keysyms and the key
+  types of `XkbGetMap`, by group and level (`x11_keymap_take()`), with the
+  group in bits 13 and 14 of each key event, and `GetModifierMapping` from
+  the core protocol for which bit is AltGr, Num Lock or the group switch. A
+  type is read there for what it is rather than its name: which level each
+  mix of Shift, Lock and AltGr's modifier maps to (`type_caps()`). The core
   keysym table is read only where the server has no XKB: an XKB server
   flattens each key into it by that key's own count of groups and levels,
   which the columns do not carry, so under two layouts the AltGr level of a
@@ -5148,18 +5252,28 @@ read with `fnl_compose_text()`, and ends as ordinary `FNL_EVENT_TEXT`.
   dead keys, Compose sequences and CJK entry, with the composition reported as
   it grows. It is enabled only while text entry is on *and* the protocol says
   the surface has its focus — left on for a game it would be composing the
-  movement keys. It does not replace the key path and the two never overlap:
+  movement keys. That focus is the text input's own enter and leave and not
+  the keyboard's (`ti_window`): mutter up to 47 takes the keyboard away first
+  and has the input method commit what it was composing after, and that text is
+  the window's it was typed in. It does not replace the key path and the two
+  never overlap:
   a key the input method has no use for arrives as `wl_keyboard.key` and is
   typed through the layout as before; one it takes is never delivered as a key
   at all. So nothing is typed twice and nothing is reconciled. Its *release*
   may still be delivered, which is the one oddity a caller can see.
   `fnl_set_text_rect_pt()` says where the caret is, for the candidate list.
 - **Otherwise, the library's own composer**, for dead keys only. An accent key
-  is held in a `KeyCompose` and joined to the letter that follows; a space, or
-  the accent again, types the accent itself; a letter it does not go on
-  arrives bare. The table is Unicode's canonical compositions, by way of
-  `tools/mkkeysyms.c`, which carries them — not a Compose file's, which is a
-  list per locale with no derivation. This is all of composing on X11 and
+  is held in a `KeyCompose` and joined to the letter that follows; the accent
+  again types the accent itself, and a space the mark a keyboard has for it,
+  an apostrophe for an acute and a double quote for a diaeresis; a letter it
+  does not go on arrives bare. The letters are Unicode's canonical
+  compositions, by way of `tools/mkkeysyms.c`, which carries them — not a
+  Compose file's, which is a list per locale with no derivation. The two
+  with no letter have none in Unicode either, and are the rows of X11's
+  Compose file for `en_US.UTF-8`, which most UTF-8 locales take whole: what
+  the input method beside it on a desk types, and every toolkit. An accent
+  with no spacing form is typed as its combining mark there, and shown as
+  nothing while it is held. This is all of composing on X11 and
   KMS, and on Wayland it is the fallback for a compositor with no input method.
   `FNL_NO_INPUT_METHOD=1` in the environment makes any compositor one of
   those: the protocol is left unbound, and text is typed through the layout
@@ -5185,21 +5299,41 @@ What that leaves out, stated rather than hidden:
 
 - **No Compose key and no input method on X11 or KMS.** Dead keys are composed;
   the multi-key sequences are not, and there is no XIM.
-- **X11 reaches two layouts, not four.** The core table has columns for two
-  groups; a key typed under a third falls back to the first.
+- **An X server without XKB reaches two layouts, not four.** The core table it
+  is read by has columns for two groups; a key typed under a third falls back
+  to the first. Which of the two is typed in is then the modifier `Mode_switch`
+  is on, read for that table alone (`BackendState::keymap_core`): a server with
+  XKB says the group in the event, and xkeyboard-config up to 2.36 gives its
+  keymaps a `Mode_switch` no key reaches on AltGr's own modifier, by which
+  AltGr under `de,us` typed from the second layout on 42 keys.
 - **Which bit is AltGr or Num Lock on Wayland is a convention**, `Mod5` and
   `Mod2`, which is xkeyboard-config's and is what every desktop's layouts are
   written to. X11 finds both by looking for the keysym among the modifier keys.
-- **Caps Lock knows Latin, Greek and Cyrillic**, Turkish's two i's included.
-  A script outside those types correctly and ignores it.
+- **Caps Lock's capitals are a table** (`CASES` in `keymap.c`): the small
+  letters xkeyboard-config's layouts have, Latin with Vietnamese and the
+  African letters, Greek, Cyrillic, Armenian and Vithkuqi, by Unicode's simple
+  mapping, with `ẞ` for the sharp s as libX11 and libxkbcommon have it. Two
+  are left out of it on purpose: the micro sign, a unit whose capital would be
+  Greek's M, and Georgian, whose capitals few fonts draw and whose keys have
+  Latin ones under Shift. A script missing from it types correctly and ignores
+  the lock.
+- **Four levels are kept**, so the fifth that `FOUR_LEVEL_PLUS_LOCK` has for
+  Caps Lock alone is not. German's is the `ẞ` that is the capital of its
+  first; Arabic's `mac-phonetic`, which has ASCII's digits there, and French's
+  `dvorak` have another character, and Caps Lock does not reach it.
+- **A type is what its name says, on Wayland and KMS.** `caps:internal` and the
+  `_nocancel` options rewrite the types and leave their names, so under
+  `caps:shift_nocancel` Shift still takes the lock back there. X11 has the
+  types from its server, and follows them.
 
 **The rules are checked on every native Linux and FreeBSD build** -- and on the
 Pi for the ARM tree (`tools/probe/bare_checks.c`) -- by `tools/verifykeymap`:
-the layout code against a keymap written to have every case in it — the four
-levels, Caps and Num Lock, groups, a level left empty, every dead-key outcome —
-and then its parser against that keymap truncated at each byte and damaged four
-thousand ways, and the readers of xkeyboard-config's files against damaged
-copies of those. It is the in-build check `verifyfont` is for the atlas, and
+the layout code against keymaps written to have every case in them — the four
+levels, Num Lock, what each kind of type makes of Caps Lock, groups, a level
+left empty, every dead-key outcome — and then its parser against one of them
+truncated at each byte and damaged four thousand ways, and the readers of
+xkeyboard-config's files against damaged copies of those. It is the in-build
+check `verifyfont` is for the atlas, and
 for the same reason: no round can ask these from outside, since a round types
 on the desk it is given. Three of its cases are rules a round cannot reach: a
 keysym *name* with no row in the table reads as an empty level where the keymap
@@ -5217,32 +5351,31 @@ driven by switching the window itself to a layout that has a
 dead key: the agent loads United States-International, which no Windows has
 to have installed, and posts the window `WM_INPUTLANGCHANGEREQUEST`, as the
 language bar would (the Mac's agent selects its US International - PC). Seen in
-both Windows guests: the window follows it from another process and follows
-it back — the key right of the semicolon typed `ä` under the layout the
-guests started with, nothing after the switch, and `ä` again — and what arrives
-is the layout's rules and not the library's: `é` after the accent and `ü`
-after Shift's, but the accent and a space type U+0027 and never U+00B4, and
-a letter it does not go on arrives *behind* the accent, U+0027 U+0078, where
-the library's composer would have typed it bare. No composition is reported
-between the two keys.
+both Windows guests: the window follows it from another process and follows it
+back — the key right of the semicolon typed `ä` under the layout the guests
+started with, nothing after the switch, and `ä` again — and what arrives is
+the layout's rules and not the library's: `é` after the accent, `ü` after
+Shift's and U+0027 after a space, but a letter it does not go on arrives
+*behind* the accent, U+0027 U+0078, where the library's composer would have
+typed it bare. No composition is reported between the two keys.
 
-A real dead key from a real layout is driven wherever the window types
-through this desktop's: the round switches GNOME's input source to German
-with its dead keys under the running window (`CAP_DESK_LAYOUT`), types, and
-switches back. On Wayland that is the compositor's input method, on X11 the
-library's composer: both type nothing for the accent, `é` after it and `ù`
-after Shift's, and the key is `´` again once the layout is back. Where
-they differ is theirs to — the accent and a space are U+0027 through the
-input method and U+00B4 from the library — so the check takes either.
+A real dead key from a real layout is driven wherever the window types through
+this desktop's: the round switches GNOME's input source to German with its dead
+keys under the running window (`CAP_DESK_LAYOUT`), types, and switches back. On
+Wayland that is the compositor's input method, on X11 the library's composer:
+both type nothing for the accent, `é` after it and `ù` after Shift's, and the
+key is `´` again once the layout is back. The accent and a space are U+0027
+from both; the library's is the in-build check's word, since no round has typed
+it.
 
-The composer as Wayland's fallback is typed through in a window as well:
-GNOME always has an input method, so the round is started with it left
-unbound, `FNL_NO_INPUT_METHOD=1 build/linux/linux-x86_64-v2/release/stress
+The composer as Wayland's fallback is typed through in a window as well: GNOME
+always has an input method, so the round is started with it left unbound,
+`FNL_NO_INPUT_METHOD=1 build/linux/linux-x86_64-v2/release/stress
 wayland-vulkan`. The desk's dead key is then held by the library, `composing
-['´']`, the letter after it arrives accented, and an accent and a space type
-U+00B4 where the input method types an apostrophe -- which is the check that
-says whose composer answered. 50 checks, none failed, against the 53 with it
-bound: the input method's own section was the one skipped.
+['´']`, and the letter after it arrives accented. What is typed is the same
+either way, so whose composer answered is read from the program's log, which
+says the input method was left unbound. 50 checks, none failed, against the 53
+with it bound: the input method's own section was the one skipped.
 
 **On Win32 the composition is the caller's to draw**, as on Wayland and
 macOS: `WM_IME_SETCONTEXT` is answered without
@@ -5253,12 +5386,12 @@ commit is never typed again as `WM_IME_CHAR`. Text entry switched off
 cancels a composition still up. The caret (`fnl_set_text_rect_pt()`) is
 handed over in client pixels each time it moves and again at
 `WM_IME_STARTCOMPOSITION` (`imm_place()`): the candidate list is told to
-keep off it (`ImmSetCandidateWindow`, `CFS_EXCLUDE`), in screen coordinates,
-where other programs give that form the client's (unsettled; TODO.md) -- and the
-composition window, never shown, is put at it as well
-(`ImmSetCompositionWindow`), in client pixels, since an IME may place its
-candidates by that one. `imm32.dll` is opened at run time (`imm_load()`), off
-the link line.
+keep off it (`ImmSetCandidateWindow`, `CFS_EXCLUDE`), and the composition
+window, never shown, is put at it as well (`ImmSetCompositionWindow`), since
+an IME may place its candidates by that one. Both forms are in the client's
+pixels, and are given again when the window moves, for an IME that turns them
+into the screen's as they are set. `imm32.dll` is opened at run time
+(`imm_load()`), off the link line.
 
 **Not driven:** an input method's composition on Windows itself, where a
 dead key is the layout's and composes nothing, and so where its candidate
@@ -5279,7 +5412,10 @@ hang, or die between two pieces, and neither sends anything; each piece that
 arrives renews the wait and silence ends it. An answer cut short that way —
 or past 64 MiB, or not text — is reported as an empty clipboard and not as
 the part that arrived, which may end inside a character and is not what was
-copied. Requests made while one is in flight share its answer. The assembled
+copied. Nor is one offered as `text/plain` alone that is not UTF-8, which that
+name does not say: mutter offers an X11 program's Latin-1 `STRING` so, on
+Wayland, and X11's own half never asks for it.
+Requests made while one is in flight share its answer. The assembled
 paste is handed to the core as it is (`app_clipboard_take()`), not copied a
 second time.
 
@@ -5574,10 +5710,11 @@ the last `on_gpu_lost` delivered — and answers `FNL_SKIPPED` only once every
 window on the host has; with several windows the run goes on, and the window
 that closed stays registered until `fnl_shutdown()`. The event queue cannot
 carry that news: `FNL_EVENT_CLOSE` is drained on the window's render thread,
-which is the thread the close stops, so a caller that reaps only from the
-event misses it and leaves the window on screen with its last frame.
+which is the thread the close stops, so a caller that reaps only from the event
+misses it and leaves the window on screen with its last frame.
 `fnl_is_closing(app)` is the question asked between two turns instead; it is
-true from the request until the app is given back.
+true from the request -- under `confirm_close` from the program's own
+`fnl_quit()` -- until the app is given back.
 
 **A close can be a question.** Under `confirm_close` (`FnlInitDesc`,
 `FnlWindowDesc`) the close button, the close key and the window manager's
@@ -5861,7 +5998,8 @@ desktop says so: one window has the keyboard, one program owns the selection,
 one pointer is captured. The host routes them; each window's `FNL_EVENT_FOCUS`
 says whose turn it is, and the held-key set moves with it. The device is not
 one of these, but on Vulkan it is the host's (below): a window's own device is
-what the other renderers still build, and what Vulkan built until a driver said
+what the other renderers still ask for -- on Direct3D 12 Windows answers with
+the one it keeps for the adapter -- and what Vulkan built until a driver said
 otherwise.
 
 **Built: Cocoa's second window.** The split was already the design's and the
@@ -5922,6 +6060,17 @@ device a window does not own costs three things:
   none is still on the old one (`create_device_objects()` waits, bounded),
   because two devices on the GPU for however short a time is the fault above.
   The device made next is a new generation, which is what ends the loss.
+  A window whose own build failed on the device -- a swapchain refused, no
+  memory -- is not a loss and records none (`built`, `loss_heard` in
+  `vk_state.h`): it lets go, tries again, and the others draw on.
+  A window closed and not yet given back has no render thread to read it --
+  under `fnl_run()` that is every closed window until the run is over -- so
+  the pump lets go of its objects (`fnl_pump()`), woken by the window that
+  recorded the loss; without that the others would wait for it, 5 s an attempt,
+  to the end of the run. And the device is picked again by the wish it was
+  picked by before, which it keeps (`VkHost::gpu_want`, `gpu_index`) and gives
+  each window that attaches: the window that gets there first makes the next
+  one, whichever it is, and its own wish may be another GPU, or none.
 - **The queue is one.** `vkQueueSubmit()`, `vkQueuePresentKHR()` and
   `vkQueueWaitIdle()` are externally synchronised per queue, and
   `vkDeviceWaitIdle()` is every queue's, so no file calls them directly:
@@ -5941,6 +6090,13 @@ device a window does not own costs three things:
   Refused where the wish is spent (`gpu_switch_owed()`), so that
   `fnl_request_gpu()` and the titlebar's box both take it, with one line said.
   While one is opening the wish stands, to be refused or made once it has.
+  Both are asked for again once the move has raised `Host::renderer_moving`,
+  which `fnl_window_create()` reads (`host_shared()`): the opening before the
+  count, as a window is counted before it is done opening, so that one created
+  whole between two looks is still seen. It stays raised past a move that
+  failed both ways, until a later turn has built the renderer again
+  (`renderer_owed_retry()`): a window made meanwhile would be built on what
+  each try makes and frees.
 
 And one thing it costs the checker: Mesa's per-device caches — the pipeline
 cache's and `vk_meta`'s — are reached from two render threads at once for the
@@ -5956,9 +6112,21 @@ harness's pointer sweep of a slow build and not on a check of the library's.
 Wayland's was driven by hand (above). The check is `round_second()` now
 (`tools/drive/round.c`): each window by a port of its own, in a round that
 starts its program here; the round `stress` runs, over a program already
-started, has none. Direct3D 12 and Metal still build a device a window, measured
-green on the same Intel GPU; if a driver is found to want them shared,
+started, has none. Direct3D 12 and Metal still ask for a device a window,
+measured green on the same Intel GPU; if a driver is found to want them shared,
 `VkHost`'s shape is the one to follow.
+
+**On Direct3D 12 a device removed is every window's all the same.**
+`D3D12CreateDevice()` answers with the process's one device for the adapter,
+by its documentation, and where that one was removed it fails until nothing
+holds it any more. A window that draws finds the removal by a call that fails;
+one at rest or minimized makes none, and would keep the GPU from the window
+that rebuilds, which then goes to the laptop's other GPU or to WARP. So
+`d3d_is_lost()` asks the device itself each turn, the pump lets go for a window
+closed and not given back as on Vulkan, and the 0.2 s a rebuild waits for the
+driver is the others' to let go in. `FNL_FAULT=device-lost` cannot show it, the
+device it names being alive and handed back: `d3d12-removed` calls
+`ID3D12Device5::RemoveDevice()`. Not yet run.
 
 **A calibration is the window's, the figures are the program's.** The ranking
 file is one per backend per program (`gpu-rank-<prog>-<backend>.txt`), so two
@@ -6617,25 +6785,29 @@ by, two seconds at 60 Hz, and only ordinary frames are delayed — a rebuild is
 answering the compositor and goes out at once.
 
 **The quantising is the compositor's, though, and not every one keeps it.**
-weston holding a late commit for a FIFO barrier or a commit time -- as
-NVIDIA's WSI asks, with both, of a FIFO swapchain, which a vsynced one was
-when measured and still is where the surface has no `MAILBOX` -- answers it
-a little late instead: on schenker's GTX 1050 Ti (580.178.04, 2026-10-19),
-with `WAYLAND_DEBUG` beside `wp_presentation`'s own times, the screen's gaps
-stayed 16.7 and 33.3 ms while the invitations' slid, 17.3, 18, 20, and 24 to
-27 for a missed cycle, about the 1.5 periods a miss is read at. Averaged in,
-the slide raised the period and the cap with the hold, which walked past the
-period itself (17.7 ms) and drew `pace_sweep.c`'s draw row at 40 fps; a pinned
-8 ms or no hold drew 60. So the gaps are also read as the measured
-controller reads its turns: averaged (`App::late_turn`, the same weight)
-against the period, longer by `LATE_SLIDE` and the hold is cut under its
-ceiling. Only gaps inside that margin teach the period, and a longer one is
-adopted only when nothing over `LATE_HOLD_MIN` is held, so a slower display
-is still learnt. The margin is 3%, not `LATE_OVERRUN`'s tenth: a gap is
-the frame rate, where a turn is not, and at a tenth the same row sawed
-between 48 and 60. At 3% it held 59.6 and 59.8 fps in two 30 s runs, the hold at
-10 to 12 ms; GNOME's draw row stayed at 60, its hold cut once from 14.3 ms
-after a 58 fps half-second and creeping back.
+weston holding a late commit for a FIFO barrier or a commit time -- as NVIDIA's
+WSI asks, with both, of a FIFO swapchain, which a vsynced one was when measured
+and still is where the surface has no `MAILBOX` -- answers it a little late
+instead: on schenker's GTX 1050 Ti (580.178.04, 2026-10-19), with
+`WAYLAND_DEBUG` beside `wp_presentation`'s own times, the screen's gaps stayed
+16.7 and 33.3 ms while the invitations' slid, 17.3, 18, 20, and 24 to 27 for a
+missed cycle, about the 1.5 periods a miss is read at. Averaged in, the slide
+raised the period and the cap with the hold, which walked past the period
+itself (17.7 ms) and drew `pace_sweep.c`'s draw row at 40 fps; a pinned 8 ms or
+no hold drew 60. So the gaps are also read as the measured controller reads its
+turns: averaged (`App::late_turn`, the same weight) against the period, longer
+by `LATE_SLIDE` and the hold is cut under its ceiling. Only gaps inside that
+margin teach the period, and a longer one is adopted only when nothing over
+`LATE_HOLD_MIN` is held, so a display a little slower is still learnt. One half
+again slower or more is not, from the gaps: each reads as a missed cycle, and
+the hold was cut at every second one for as long as the window stayed there --
+120 Hz to 60, or 60 to a television's 30. So a refresh that moves
+(`App::want_out_mhz`) puts the period to the one reported, and the hold keeps
+the time it left a frame (`period_moved()`). The margin is 3%, not
+`LATE_OVERRUN`'s tenth: a gap is the frame rate, where a turn is not, and at a
+tenth the same row sawed between 48 and 60. At 3% it held 59.6 and 59.8 fps in
+two 30 s runs, the hold at 10 to 12 ms; GNOME's draw row stayed at 60, its hold
+cut once from 14.3 ms after a 58 fps half-second and creeping back.
 
 **Where they are not (every backend but Wayland), the block is measured.** With
 no invitation to wait on, the loop runs straight into `vkAcquireNextImageKHR`,
@@ -7787,7 +7959,7 @@ job ends before, however still the scene is.
 called beside its own job would have to guard every field the two share;
 not called, what the job wrote is the scene's from the join on, the join
 the fence. on_overlay still drains input -- Escape still closes -- and
-draws over the panel's black.
+draws over the cleared area, under the panel, which is drawn last.
 
 **The library waits for the job before every on_gpu_lost**
 (`app_prepare_wait()`, at the top of `deliver_gpu_lost()` and
@@ -8137,10 +8309,10 @@ skipped round), puts the program on it with `FNL_GPU=nvidia` and offers the
 move back with `FNL_GPU_DRIVER=switch` -- not under tsan, which skips a round
 named for NVIDIA's own driver and moves no window there -- the sweep's words
 and the machine's line in `bare-hosts` naming another over them; the round
-checks the GPU's name says the driver (`--kernel-driver`). The GPU is left on
-that driver after the round. The rounds measured here were made the same way
-by hand: the GPU moved first, drawn on by `FNL_GPU`, `FNL_GPU_DRIVER=switch`
-sent.
+checks the GPU's name says the driver (`--kernel-driver`). The GPU goes back
+after the round to the driver it had (`driver_back`, in `env_stop()`). The
+rounds measured here were made the same way by hand: the GPU moved first, drawn
+on by `FNL_GPU`, `FNL_GPU_DRIVER=switch` sent.
 Run on schenker (2026-10-23, release): `:nouveau` 59 checks and `:nvidia` 62,
 none failed, each rebinding first and drawing on that driver, the GPU box's walk
 over every entry and back included, and, the move offered, the
@@ -8261,77 +8433,82 @@ the move once the rescue let go of the lock -- NVIDIA's to nouveau, 0.5 s
 ### Ranked by measured frame rate
 
 **A GPU whose frames must be copied is ranked below one whose frames are not,
-whatever it measures.** On KMS the window is an output, and only the device that
-owns that output draws straight into what the display scans out; any other draws
-offscreen and hands every frame to another device's scanout buffer
-(`GpuEntry::direct`, set by the renderer that lists it). A frame rate cannot say
-that, because both reach the panel's rate at any scene a laptop manages, and the
-copy is a cost of the *path* rather than of a frame: on schenker's HDMI monitor,
-the HD 630 that drives it at 60.0 fps with present 0.22 ms and 6.5 % of a core,
-the GTX 1050 Ti that cannot at 58.4 to 60.1 with present 6.9 to 12.8 ms and 17 %
-of a core, and a frame of 33 ms now and then as a copy overruns a vblank. So the
-sort takes those two keys in that order -- direct first, then the measured rate
--- and breaks a tie between two entries of one renderer by the order that
-renderer's pick takes its GPUs in (Vulkan's kind, an NVK GPU before Turing one
-step below an integrated one), never by the order they were enumerated in,
-which is the ICD manifests' and nothing the machine chose: a KMS window goes to
-the GPU that owns its output without being told. (A start with a ranking kept
-opens on the best figure first, which `ranked_id()` picks by the rate alone, and
-moves once the list is whole.) A GPU named (`FNL_GPU`, `--gpu`) is not the
-ranking's to refuse: a calibration measures every entry and comes back to the
-one named (`aim()`, below), and the copy path stays reachable by naming it.
+whatever it measures.** On KMS the window is an output, and only the device
+that owns that output draws straight into what the display scans out; any other
+draws offscreen and hands every frame to another device's scanout buffer
+(`GpuEntry::direct`, set by the renderer that lists it). A frame rate cannot
+say that, because both reach the panel's rate at any scene a laptop manages,
+and the copy is a cost of the *path* rather than of a frame: on schenker's HDMI
+monitor, the HD 630 that drives it at 60.0 fps with present 0.22 ms and 6.5 %
+of a core, the GTX 1050 Ti that cannot at 58.4 to 60.1 with present 6.9 to 12.8
+ms and 17 % of a core, and a frame of 33 ms now and then as a copy overruns a
+vblank. So the sort takes those two keys in that order -- direct first, then
+the measured rate -- and breaks a tie between two entries of one renderer by
+the order that renderer's pick takes its GPUs in (Vulkan's kind, an NVK GPU
+before Turing one step below an integrated one), never by the order they were
+enumerated in, which is the ICD manifests' and nothing the machine chose: a KMS
+window goes to the GPU that owns its output without being told. (A start with a
+ranking kept opens on its first in the same order, which `ranked_id()` takes
+from the figures and their `#copy` marks before there is a list.) A GPU named
+(`FNL_GPU`, `--gpu`) is not the ranking's to refuse: a calibration measures
+every entry and comes back to the one named (`aim()`, below), and the copy path
+stays reachable by naming it.
 
-Which entry of the GPU list draws a program fastest is not a property any driver
-reports. It is the program's scene's and the machine's: on schenker the GTX 1050
-Ti under NVIDIA's driver against the same GPU under NVK at its boot clocks.
-The kind a driver gives (discrete, integrated)
-orders GPUs and says nothing of the rest; and a display's size and rate are part
-of what a frame costs. So the list's order is measured (`src/core/rank.c`),
-entry by entry and display by display -- and only where the caller asks for it:
-`FNL_GPU_RANK=calibrate`, the testbed's `--gpu-rank=calibrate`, or the GPU box's
-last row. A program that only opens a window measures nothing: a display with no
-figures kept for it is ordered by each entry's best on any other, and with none
-kept at all the window opens on the automatic pick. Measuring as soon as the
-window was up was a benchmark's trade rather than a program's -- some four
-seconds an entry, the window saying so and taking no input meanwhile -- and the
-first program built on this library turned it off before it had a line of its
-own. Asked for, the calibration takes every entry on the display the window is
-on, once the list is whole -- every renderer listed since the last move to
-another kernel driver, nothing moving -- and under `FNL_GPU_RANK=calibrate`
-again, for the entries with no figure kept there, whenever the window is on
-another display or the list has an entry it had not (`check_missing()`): a
-display new to the program measures every entry on it, the first time the window
-is there -- the window is never moved to another display to be measured; a GPU
-new to it measures that GPU's entries. A GPU or a display taken away keeps its
-figures, so nothing is measured when it comes back; an entry that would not draw
-is kept at 0, or it would be tried again at every visit. The figures are a fixed
-table (`RANK_MAX`), and a display key is minted per output and mode, so a
-machine that changes modes or work areas over its life would fill it: a new
-figure when it is full evicts the row of the display with the fewest figures
-other than the one being written, so a lone stale key goes before any part of a
-display still known by several, and the figure being measured is never the one
-dropped. The window taken to another display while it is measured -- its own
-unplugged, which on KMS moves it (*Monitors come and go*) -- ends the
-calibration with what was measured where it was, the display it is on is asked
-about afresh, and the window goes to that display's first entry, not left on the
-one it was measuring. `FNL_GPU_RANK=calibrate` measures every entry on this
-display again once, `keep` never measures, `order` orders the list and moves
-nothing, and `off` reads no ranking, as unset does under
-`FnlInitDesc::no_gpu_ranking`. The calibration visits the entries by the request
-`fnl_request_gpu()` makes, the entries on the driver the GPU is on first and
-then the moves, so the GPU moves once and back once; within each, the likeliest
-to win first -- hardware before software, then by what each is known to do here
-or elsewhere (`order_plan()`). On each it draws with the scene moving (F2's
-clock, run by `App::calibrating` beside the caller's own setting and never
-stored into it, so that an F2 or a `fnl_set_scene_motion()` made meanwhile is
-not undone at the end), so a switch is measured as a frame in flight would meet
-it, until the figure holds still: watched in quarter-second spans, it is settled
-once two in a row agree within 5 % (the clocks have risen and the means caught
-up), after 0.5 s and by 1.5 s whatever the spans say; and then sampled until the
-running mean moves less than 3 % in a span, after 0.5 s and by 2 s. One settled
-under half of the best measured on the display is kept at its steady span's
-figure and not sampled: it decides nothing at the top of the list, and the
-figure is low at worst for an entry that loses either way.
+Which entry of the GPU list draws a program fastest is not a property any
+driver reports. It is the program's scene's and the machine's: on schenker the
+GTX 1050 Ti under NVIDIA's driver against the same GPU under NVK at its boot
+clocks. The kind a driver gives (discrete, integrated) orders GPUs and says
+nothing of the rest; and a display's size and rate are part of what a frame
+costs. So the list's order is measured (`src/core/rank.c`), entry by entry and
+display by display -- and only where the caller asks for it:
+`FNL_GPU_RANK=calibrate`, the testbed's `--gpu-rank=calibrate`, or the GPU
+box's last row. A program that only opens a window measures nothing: a display
+with no figures kept for it is ordered by each entry's best on any other, and
+with none kept at all the window opens on the automatic pick. Measuring as soon
+as the window was up was a benchmark's trade rather than a program's -- some
+four seconds an entry, the window saying so and taking no input meanwhile --
+and the first program built on this library turned it off before it had a line
+of its own. Asked for, the calibration takes every entry on the display the
+window is on, once the list is whole -- every renderer listed since the last
+move to another kernel driver, nothing moving -- and under
+`FNL_GPU_RANK=calibrate` again, for the entries with no figure kept there,
+whenever the window is on another display or the list has an entry it had not
+(`check_missing()`): a display new to the program measures every entry on it,
+the first time the window is there -- the window is never moved to another
+display to be measured; a GPU new to it measures that GPU's entries. A GPU or a
+display taken away keeps its figures, so nothing is measured when it comes
+back; an entry that would not draw is kept at 0, or it would be tried again at
+every visit. The figures are a fixed table (`RANK_MAX`), and a display key is
+minted per output and mode, so a machine that changes modes or work areas over
+its life would fill it: a new figure when it is full evicts the row of the
+display with the fewest figures other than the one being written, so a lone
+stale key goes before any part of a display still known by several, and the
+figure being measured is never the one dropped. The window taken to another
+display while it is measured -- its own unplugged, which on KMS moves it
+(*Monitors come and go*) -- ends the calibration with what was measured where
+it was, the display it is on is asked about afresh, and the window goes to that
+display's first entry, not left on the one it was measuring. What it left
+unmeasured is owed, in every mode, and taken up when the window is on that
+display again (`cut_short()`): the box's recalibration dropped the figures
+there before, and an entry with none ranks after every one that has.
+`FNL_GPU_RANK=calibrate` measures every entry on this display again once,
+`keep` never measures, `order` orders the list and moves nothing, and `off`
+reads no ranking, as unset does under `FnlInitDesc::no_gpu_ranking`. The
+calibration visits the entries by the request `fnl_request_gpu()` makes, the
+entries on the driver the GPU is on first and then the moves, so the GPU moves
+once and back once; within each, the likeliest to win first -- hardware before
+software, then by what each is known to do here or elsewhere (`order_plan()`).
+On each it draws with the scene moving (F2's clock, run by `App::calibrating`
+beside the caller's own setting and never stored into it, so that an F2 or a
+`fnl_set_scene_motion()` made meanwhile is not undone at the end), so a switch
+is measured as a frame in flight would meet it, until the figure holds still:
+watched in quarter-second spans, it is settled once two in a row agree within 5
+% (the clocks have risen and the means caught up), after 0.5 s and by 1.5 s
+whatever the spans say; and then sampled until the running mean moves less than
+3 % in a span, after 0.5 s and by 2 s. One settled under half of the best
+measured on the display is kept at its steady span's figure and not sampled: it
+decides nothing at the top of the list, and the figure is low at worst for an
+entry that loses either way.
 
 Every entry took the whole 1.5 and 2 s before (2026-11-01), which on this
 desktop was 11 s for `texture`'s three entries. Logged a figure a frame over 4 s
@@ -8368,8 +8545,14 @@ measured, a key could close it. Presses, motion, scroll, characters and
 repeats are dropped and no binding acts; a release goes only for a key or
 a button whose press went, so one held before the calibration began is not
 left held and none pressed during it reaches the caller as a release
-alone. A contact that goes down in one is none of the caller's to its end,
-and one from before it still ends, as the pointer's leaving is told. A window
+alone. What was held back is remembered past the calibration's end
+(`App::keys_quiet`, `buttons_quiet`, `touch_quiet`), since a key let go of
+after it would otherwise be that release. A contact that goes down in one is
+none of the caller's to its end, and one from before it still ends. A
+gamepad's buttons are held back the same way, and its axes are not: one
+dropped would leave the caller a stale value until the stick next moved. The
+pointer's coming and going are told, neither moving the window off the entry
+and an arrival dropped being one nothing says later. A window
 server's own close still closes it.
 
 The figure is the frame's cost, 1000 / the larger of the GPU's
@@ -8386,21 +8569,23 @@ for that scene it is.
 The figures are kept per program and backend, in the user's cache
 (`$XDG_CACHE_HOME/fenestal/gpu-rank-<program>-<backend>.txt`, under
 `~/Library/Caches` on macOS and `%LOCALAPPDATA%` on Windows), one line a
-figure, `<fps> <display> <entry>`, read at every start, and written
-beside itself under a name with the process's id and renamed over: two
-instances of a program share the file. A figure whose frames were copied
-onto the display (KMS's copy path) is followed by `#copy <display>
-<entry>`, a comment to a reader from before it, so the order taken at the
-start puts the direct entries first, as the list does once it is whole;
-by the rate alone a KMS start would open on the copy path's GPU and
-move. A display is the output the window is on as the backend names it
-and the mode it shows, `HDMI-A-1 3840x2160@30` -- KMS's mode, or a window
-server's output size and rate as published: a frame's cost is its size's
-(the copy path at 4K is four times 1080p's), and a monitor swapped on a
-cable is the same connector at another mode, which the connector alone
-would have given the old monitor's figures. So another mode, picked from the
-titlebar or a monitor's own, is measured once, and a monitor swapped for
-one at the same mode keeps the figures, which still hold.
+figure, `<fps> <display> <entry>`, read at every start, and written beside
+itself under a name with the process's id and renamed over: two instances of a
+program share the file. Each writes all of it, so the displays another has
+measured since are read back and taken in first (`rank_take_in()`), but for one
+whose figures this instance dropped to measure again. A figure whose frames
+were copied onto the display (KMS's copy path) is followed by `#copy <display>
+<entry>`, a comment to a reader from before it, so the order taken at the start
+puts the direct entries first, as the list does once it is whole; by the rate
+alone a KMS start would open on the copy path's GPU and move. A display is the
+output the window is on as the backend names it and the mode it shows,
+`HDMI-A-1 3840x2160@30` -- KMS's mode, or a window server's output size and
+rate as published: a frame's cost is its size's (the copy path at 4K is four
+times 1080p's), and a monitor swapped on a cable is the same connector at
+another mode, which the connector alone would have given the old monitor's
+figures. So another mode, picked from the titlebar or a monitor's own, is
+measured once, and a monitor swapped for one at the same mode keeps the
+figures, which still hold.
 
 On a window server the display is named the same way, from what the
 backend publishes for its status line cut to the output it follows: the
@@ -8420,35 +8605,32 @@ an output, and it then goes to that display's first entry. The window,
 not the display, is what is drawn there, so a figure is the window's size's on
 that display -- 1280x720 on both of schenker's below.
 
-Driven on schenker on 2026-10-26, nothing named, on its bare Xorg (no
-window manager) and bare weston: the first start measured every entry on
-the panel, `eDP-1 1920x1080@60`, and opened on the first, NVIDIA's Vulkan
-(3621 and 3200 fps). The window dragged to the 4K HDMI monitor measured every
-entry there, the NVIDIA entries read lower across to the Intel-driven output
-(Vulkan's 967 and 883 fps); back on the panel the window returned to NVIDIA's
-Vulkan, nothing measured either way; a window straddling the two measured
-nothing. A second start on each opened on the first with nothing
-measured. The GPU box listed the ranked entries with their figures and
-the Recalibrate row. The GPU box
-offers the calibration by hand too, an unnumbered row after the GPUs
-("Recalibrate"), so a row is still its place in the list: every entry
-on this display measured again now, and the figures of every other
-display connected dropped, to be measured when the window is there -- under
-`FNL_GPU_RANK=calibrate`, since with it unset nothing is measured unasked, and
-the row is picked again there; a display not connected keeps its own
-(`app_rank_recalibrate()`). Not where the ranking is kept or ordered alone or
-off (`keep`, `order`, `off`), as a harness round's is, which would otherwise
-click it as a GPU, nor with a second window open: under `keep`
-on schenker's KMS the box lists its GPUs, ranked, and nothing after
-them. Driven there by hand: eDP-1 measured once under
-`eDP-1 1920x1080@60`, HDMI's 3840x2160@30 and 1920x1080@60 once each;
-Recalibrate dropping the 24 figures of the connected displays, measuring
-HDMI's again and eDP-1's at its next visit. An entry is keyed by its
-renderer and its name cut to the GPU's (`app_gpu_short()`) -- a
-software rasteriser by its kind alone -- and for the
+Driven on schenker on 2026-10-26, nothing named, on its bare Xorg (no window
+manager) and bare weston: the first start measured every entry on the panel,
+`eDP-1 1920x1080@60`, and opened on the first, NVIDIA's Vulkan (3621 and 3200
+fps). The window dragged to the 4K HDMI monitor measured every entry there, the
+NVIDIA entries read lower across to the Intel-driven output (Vulkan's 967 and
+883 fps); back on the panel the window returned to NVIDIA's Vulkan, nothing
+measured either way; a window straddling the two measured nothing. A second
+start on each opened on the first with nothing measured. The GPU box listed the
+ranked entries with their figures and the Recalibrate row. The GPU box offers
+the calibration by hand too, an unnumbered row after the GPUs ("Recalibrate"),
+so a row is still its place in the list: every entry on this display measured
+again now, and the figures of every other display connected dropped, to be
+measured when the window is next there, with `FNL_GPU_RANK` unset too
+(`App::rank_owed`): the row picked is what asked for them; a display not
+connected keeps its own (`app_rank_recalibrate()`). Not where the ranking is
+kept or ordered alone or off (`keep`, `order`, `off`), as a harness round's is,
+which would otherwise click it as a GPU, nor with a second window open: under
+`keep` on schenker's KMS the box lists its GPUs, ranked, and nothing after
+them. Driven there by hand: eDP-1 measured once under `eDP-1 1920x1080@60`,
+HDMI's 3840x2160@30 and 1920x1080@60 once each; Recalibrate dropping the 24
+figures of the connected displays, measuring HDMI's again and eDP-1's at its
+next visit. An entry is keyed by its renderer and its name cut to the GPU's
+(`app_gpu_short()`) -- a software rasteriser by its kind alone -- and for the
 GPU that can move to another kernel driver by the name it keeps on either
-driver and the driver -- `vulkan|NVIDIA GeForce GTX 1050 Ti on nvidia` -- so
-a key holds across the moves and NVK's names. Without FNL_GPU_DRIVER the list
+driver and the driver -- `vulkan|NVIDIA GeForce GTX 1050 Ti on nvidia` -- so a
+key holds across the moves and NVK's names. Without FNL_GPU_DRIVER the list
 names no driver, and that GPU's rows go by their own names: a ranking measured
 with the moves offered has no figure for them, and one measured without keeps
 one figure for the GPU, whichever driver it was on, the names alike once cut.
@@ -8495,53 +8677,52 @@ hair (397 against the GTX 960M's 394), and the 960M's Vulkan first under
 Xorg and weston (1950, 1625);
 thinkpad, on LVDS-1 at 1366x768, lavapipe alone on KMS, Xorg and weston.
 
-With a ranking the list is sorted by the figures for the window's display
-in `gpu_merge()` (`app_rank_sort()`), the measured entries first, the copied
-of them after every direct one, and the rest after them all in the same two and
+With a ranking the list is sorted by the figures for the window's display in
+`gpu_merge()` (`app_rank_sort()`), the measured entries first, the copied of
+them after every direct one, and the rest after them all in the same two and
 the list's own order, one renderer's in its pick's -- an entry with no figure,
-one that would not draw among them, is nothing to put the window on; each row of
-the GPU box says its figure; a move to another display sorts it again, and
-puts the window on that display's first entry -- where FNL_GPU_RANK is unset, or
-a calibration has just ended there: under `keep`, which is for a run
-whose moves between displays are checked as moves of the display alone, and
-under `calibrate` on a display with nothing left to measure, it stays. The keys
-hold across the moves to another driver, so the
-order does too, and every entry keeps its number across them. A window that
-names no GPU opens on the first entry it can make (`open_on()`): its renderer
-tried first, its GPU asked for by the name its key holds -- which
-`app_name_has()` matches with the vendors' "(R)" and "(TM)" in the driver's name
-or left out, as the key leaves them -- and its kernel driver bound before any
-renderer is built, where it names one the GPU is not on. A key it can make
-(`makeable()`) names a kernel driver only with a move offered, and one of the
-GPU's two, and is then not that GPU's key with none, kept by a run without the
-moves: read the other way, either names a GPU no renderer lists, and the window
-opens where the window server's pick puts it. Where the pick went elsewhere all
-the same -- a software rasteriser's key names no GPU -- the window moves to the
-first entry once the list is whole, by the request a click makes. An index
-(`gpu_index`, a number in `FNL_GPU`) counts the ranked list the same way; a name
-is matched as before. Both stand for the window's life (`App::rank_asked_name`,
-`rank_asked_index`, kept apart from `gpu_want` and `gpu_index`, which
-every move spends): a calibration's end, or the window on another
-display, aims it again (`aim()`) -- at the first entry where nothing was
-asked for, at the index's entry of the ranked list, and for a name back
-to the entry it was on when the calibration began (`App::rank_land`, by
-its key), never at the first, which the calibration's own moves would
+one that would not draw among them, is nothing to put the window on; each row
+of the GPU box says its figure; a move to another display sorts it again, and
+puts the window on that display's first entry -- where FNL_GPU_RANK is unset
+and a figure is kept for that display, or under `calibrate`, once what is
+missing there is measured. Under `keep`, which is for a run whose moves between
+displays are checked as moves of the display alone, it stays, and so it does
+where nothing was ever measured, whose list has no first to go to. The keys
+hold across the moves to another driver, so the order does too, and every entry
+keeps its number across them. A window that names no GPU opens on the first
+entry it can make (`open_on()`): its renderer tried first, its GPU asked for by
+the name its key holds -- which `app_name_has()` matches with the vendors'
+"(R)" and "(TM)" in the driver's name or left out, as the key leaves them --
+and its kernel driver bound before any renderer is built, where it names one
+the GPU is not on. A key it can make (`makeable()`) names a kernel driver only
+with a move offered, and one of the GPU's two, and is then not that GPU's key
+with none, kept by a run without the moves: read the other way, either names a
+GPU no renderer lists, and the window opens where the window server's pick puts
+it. Where the pick went elsewhere all the same -- a software rasteriser's key
+names no GPU -- the window moves to the first entry once the list is whole, by
+the request a click makes. An index (`gpu_index`, a number in `FNL_GPU`) counts
+the ranked list the same way; a name is matched as before. Both stand for the
+window's life (`App::rank_asked_name`, `rank_asked_index`, kept apart from
+`gpu_want` and `gpu_index`, which every move spends): a calibration's end, or
+the window on another display, aims it again (`aim()`) -- at the first entry
+where nothing was asked for, at the index's entry of the ranked list, and for a
+name back to the entry it was on when the calibration began (`App::rank_land`,
+by its key), never at the first, which the calibration's own moves would
 otherwise have made the window's. A renderer named (`FNL_RENDERER`,
 `FnlInitDesc::renderer`) narrows both to its own entries
 (`App::renderer_named`): the first entry of the whole list may be another
-renderer's, and a move there would draw with one nobody asked for, which
-the name promises never happens. The pick's
-inventory lines are held until the list is merged and
-said with its numbers (`app_gpu_inventory()`), and once the other
-renderers have listed theirs the whole list is said again, the moves
-included (`GPU 4: <GPU>, on nouveau (discrete, Vulkan)`): a part joining
-may move the entries said before it, which the numbers a harness clicks by
-must follow. The harness sets `FNL_GPU_RANK=off` for every program it
-starts, a round on a kernel driver's included: a round names the renderer it
-tests, and the GPU where the machine's line gives one, and naming the renderer
-is what tests each renderer's start. `order` -- the list ordered and
-nothing moved, the window where the run's FNL_GPU puts it -- is for walking the
-list as it is used, from every row to every other; the round has no such walk.
+renderer's, and a move there would draw with one nobody asked for, which the
+name promises never happens. The pick's inventory lines are held until the list
+is merged and said with its numbers (`app_gpu_inventory()`), and once the other
+renderers have listed theirs the whole list is said again, the moves included
+(`GPU 4: <GPU>, on nouveau (discrete, Vulkan)`): a part joining may move the
+entries said before it, which the numbers a harness clicks by must follow. The
+harness sets `FNL_GPU_RANK=off` for every program it starts, a round on a
+kernel driver's included: a round names the renderer it tests, and the GPU
+where the machine's line gives one, and naming the renderer is what tests each
+renderer's start. `order` -- the list ordered and nothing moved, the window
+where the run's FNL_GPU puts it -- is for walking the list as it is used, from
+every row to every other; the round has no such walk.
 
 Under Windows, where no driver moves (2026-10-31, `1d987ac`,
 `FNL_GPU_RANK=calibrate`): five entries in 21 and 22 s, each Vulkan entry
@@ -9603,17 +9784,26 @@ each published figure once, by the publish's count and not its value):
   missing the display -- and after two readings over 1.15 times it;
 - up only after six readings under 0.75 times it, two seconds, which a
   burst of cost comes and goes inside, by at most 1.25 a step;
-- each step by the square root of the ratio, the cost following the area,
-  no more than a quarter down -- or, a reading over twice the budget, by
-  as much as 0.35 at once: the estimate errs large, never small, since some of a
-  frame's cost is not the scene's, and a 4K window opened native on a slow
-  GPU otherwise took six steps, four or five seconds of frames too long,
-  to find its size; then 0.75 s before the next reading counts, the
-  readings published in it passed over;
+- each step by the square root of the ratio, the cost following the area, no
+  more than a quarter down -- or, a reading over twice the budget, to as little
+  as 0.35 of itself at once: the estimate errs large, never small, since some
+  of a frame's cost is not the scene's, and a 4K window opened native on a slow
+  GPU otherwise took six steps, four or five seconds of frames too long, to
+  find its size; then 0.75 s before the next reading counts, the readings
+  published in it passed over;
 - begun once the GPU gives a figure, from the native size, and begun again
   each time it is turned on; where no figure comes the scene, and a
   caller's pin, stay as they are;
-- even sizes, so the jitter's half pixel stays where it was.
+- not while a GPU calibration runs, whose entries are compared at one size:
+  native from its start, and begun again after it;
+- the fraction is what is kept, and the size is made from the area each
+  frame has (`scene_resolve()`), or a drag would be drawn in the shape of the
+  size before it, bars at its edges;
+- even sizes, so the jitter's half pixel stays where it was. The shape is
+  then a pixel off the area's, and `scene_dst_rect()` fills the area where a
+  rounding of the scene's own pixels is all that parts the two -- a black
+  line of a pixel to six stood at an edge at nearly every fraction, and one
+  beside a pinned 1280x720 in 1366x768.
 
 A new size restarts what TAAU has gathered and shows as a moment's blur,
 which is why it moves reluctantly and why up is slower than down. An
@@ -9767,6 +9957,14 @@ blur of up to half a texel, averaged into the result. That is rejected for
 the same reason a Gaussian over the 3x3 (Karis's reconstruction filter) is
 not taken: either softens the one thing the mode exists to sharpen.
 
+Where nothing gathers the sample it is the other way round. A frame with no
+history -- the first after a rest, the border a pan uncovers -- and a pixel
+whose history is something else's (below) would show the raw sample, which is
+the picture shifted by this frame's offset, and by another at the next. There
+the read at the centre is what is shown: one frame's softness for none of the
+shift. `app_taau_push()` hands the offset over in the pixels of the image the
+resolve reads, which under supersampling is not the grid it was drawn on.
+
 **The history is read by a cubic where the scene moved.** The motion vector
 puts the history's lookup between texels, and a bilinear read there blurs it
 once a frame, a blur that compounds over every frame the history lives -- at
@@ -9794,8 +9992,10 @@ this resolve's. TODO, *This desk*, owes them again.
 
 **Where the scene's depth is kept**, the clip has a second input: a
 history sample whose *eye depth* is further from the pixel's own than
-`TAAU_DEPTH_REJECT`, relative to it, is dropped as having moved across
-a discontinuity. The eye depth is the reciprocal of the buffer's value,
+`TAAU_DEPTH_REJECT`, relative to it, is something else's -- an outline lies
+between the two -- and is held close to what this frame shows (*An outline
+the jitter crosses*, below). The eye depth is the reciprocal of the buffer's
+value,
 which on a reverse-Z buffer is proportional to distance, so that the step
 is one in metres; on the standard [0,1] depth the tree's own scenes use it
 falls with distance and saturates far away, where the step is the coarser
@@ -9837,23 +10037,27 @@ XeSS's upscalers are opaque vendor binaries, which the link invariant refuses.
 
 Three of its consequences are frame-policy decisions and not details. The
 jitter is in `FnlDrawState`, so a moving frame is *never* a cached recording
-(*Recording*): the accumulation's whole input is new each frame. It
-advances only while the scene moves, since a jitter that moved on a still frame
-would be a draw state that always differs -- a window that never rests, which
-*At rest* spends a whole section preventing. And while the scene moves the
-history is mixed in only where `App::presents` moved by exactly one
+(*Recording*): the accumulation's whole input is new each frame. It advances
+only while the scene moves, since a jitter that moved on a still frame would be
+a draw state that always differs -- a window that never rests, which *At rest*
+spends a whole section preventing -- and for 24 frames after (`TAAU_SETTLE`):
+the scene's clock stops at nought, another pose from the one the history holds,
+and a window that rested at once stood with up to 0.85 of the old one in every
+edge and no samples of its own to antialias it. The same 24 are drawn where the
+mode is taken up over a scene at rest. And while the scene moves the history is
+mixed in only where `App::presents` moved by exactly one
 (`app_taau_follows()`), so a pause whose frames were presented from their
 recordings, a dropped present and a rebuilt device each start the accumulation
-again rather than blending across the gap. The count does not move while nothing
-is presented, so the turns a window is not seen in -- minimized, covered, left
-uninvited -- are counted beside it (`app_frame_seq()`) and end the run as well;
-a window at rest that is seen is not one of them, and goes on with the history
-it had. A still scene's is mixed in whatever the count, since a window redrawn
-for its figures would otherwise throw away the image it had converged on --
-but not past a change of antialiasing mode, which starts the accumulation
-again (`App::taau_void`). `fnl_invalidate()` does not: it cannot tell an
-overlay's change from the scene's, and voided, a still image would lose its
-convergence each time a panel redrew; a scene that changes says so by its
+again rather than blending across the gap. The count does not move while
+nothing is presented, so the turns a window is not seen in -- minimized,
+covered, left uninvited -- are counted beside it (`app_frame_seq()`) and end
+the run as well; a window at rest that is seen is not one of them, and goes on
+with the history it had. A still scene's is mixed in whatever the count, since
+a window redrawn for its figures would otherwise throw away the image it had
+converged on -- but not past a change of antialiasing mode, which starts the
+accumulation again (`App::taau_void`). `fnl_invalidate()` does not: it cannot
+tell an overlay's change from the scene's, and voided, a still image would lose
+its convergence each time a panel redrew; a scene that changes says so by its
 motion.
 
 The resolve is two images, one a frame slot, and the pass writes its slot's
@@ -9954,11 +10158,51 @@ this scene. The cube's faces are flat and every tree draws them alike, so
 nothing here says what a tighter threshold costs on a surface at a grazing
 angle, whose neighbouring pixels differ in depth by a good part of the figure:
 0.005 reads cleaner on the cube and is not taken for that reason. The
-constant stays at 0.02. What the table also says is that on content moving
+constant stays at 0.02, and such a surface has its own slope allowed on top
+(next). What the table also says is that on content moving
 this much TAAU's edges are no nearer the supersampled picture than a plain
 stretch of the small scene is: the mode gathers detail in the interior and in
 what holds still, and what moves is resolved at the scene's own resolution
 (*the clip*, above).
+
+**An outline the jitter crosses.** The jitter puts a pixel's sample on one
+side of an outline in some frames and on the other in the rest, so its depth
+steps by the whole of the outline with nothing moving. The comparison alone
+cannot tell that from an outline that went by: a history dropped there for
+the sample as it was drawn makes the pixel always one side's colour, blinking
+between the two in a still scene, which is worse than no antialiasing. So
+neither is taken whole. The read at the pixel's centre leads, which is steady
+under the jitter, and the history is clipped to within `CROSSED_HOLD`, a tenth
+of the neighbourhood's spread, of it. And a depth step that the surface itself
+makes in a pixel is no outline: a plane's stored depth is linear on the
+screen, so the step to the next pixel is its slope, and the comparison allows
+for it. On a reverse-Z floor, whose depth goes as the rows below the horizon,
+the bare threshold fires on the last forty of them.
+
+The figures are a model's and not a renderer's (2026-12-26): the shader's
+arithmetic in C over the demo's cube and a chequered floor, ray-cast at
+480x300 on the jittered grid, scored by the largest channel's difference, of
+255, from each pixel's 36-ray average over three pixels round every edge
+(*error*), and by how much that moves from a frame to the next (*change*):
+
+| at an outline | still cube: error, change | turning, 128 and 512 frames a turn: error | still floor, reverse-Z: error, change |
+|---|---|---|---|
+| no comparison | 1.5, 0.5 | 13.0, 10.6 | 4.0, 2.0 |
+| dropped, for the sample as drawn | 4.5, 4.0 | 9.0, 7.1 | 6.4, 4.2 |
+| dropped, for the read at the centre | 2.1, 1.3 | 8.5, 6.6 | 4.5, 2.3 |
+| **held within 0.1 of it** | 1.8, 0.9 | 9.1, 7.1 | 4.4, 2.1 |
+| held within 0.25 | 1.5, 0.5 | 9.9, 8.0 | 4.3, 2.0 |
+
+A pixel on the still cube's outline swung by 204 where the history was dropped
+for the raw sample; one in a hundred of the band swings by more than 52 as it
+is taken and by more than 27 with no comparison. A tenth is the most that
+costs a moving outline nothing against dropping it. Two other answers were
+modelled and left out: accepting any history whose depth is somewhere in the
+3x3 is the comparison switched off, since an outline that moves less than a
+pixel a frame is in it on both sides; and asking whether the last frame's
+sample point lay across the outline in this one's grid is exact on a still
+scene and as bad as no comparison under a slow turn. The table above wants
+taking again with this resolve (TODO).
 
 **What it looks like, on the demo** (2026-11-22): `demos/motion` at a scene
 pinned to half the window (960x600 over 1920x1200), drifting under F2 with TAAU
@@ -10095,13 +10339,14 @@ mode competing with the three: `fnl_set_supersample()` takes a linear percent
 (100 off, 150 renders 150% each way, 2.25 times the pixels; held to 100..400),
 and the render grid is that percent of whatever base size the scene already
 has. The base is the presentable area, a size pinned with
-`fnl_set_scene_size_px()`, or the render scale TAAU and `fnl_set_scene_budget_ms()`
-choose, and it is the size of the scene image everything downstream reads.
-Rounding each axis to the nearest pixel keeps the aspect ratio; a factor above
-100 never rounds back down to the base. `fnl_supersample()` reports the
-requested percent, and `FnlFrame::scene_w_px` and fnl_scene_size_px() report the
-render grid, which is what the scene callback rasterises into and what
-`jitter_x` and `jitter_y` are measured in.
+`fnl_set_scene_size_px()`, or the one `fnl_set_scene_budget_ms()` chooses --
+TAAU brings none of its own, unlike the upscalers it is likened to -- and it is
+the size of the scene image everything downstream reads. Rounding each axis to
+the nearest pixel keeps the aspect ratio; a factor above 100 never rounds back
+down to the base. `fnl_supersample()` reports the requested percent, and
+`FnlFrame::scene_w_px` and fnl_scene_size_px() report the render grid, which is
+what the scene callback rasterises into and what `jitter_x` and `jitter_y` are
+measured in.
 
 The pipeline is the same on all three renderers and adds one image and one
 pass:
@@ -10110,22 +10355,37 @@ pass:
 scene geometry -> render target at the render grid (render_w x render_h)
                -> [MSAA resolve at the render grid, under FSAA]
                -> SSAA resolve: area filter, render grid -> base image
-               -> MLAA / TAAU / stretch from the base image (unchanged)
+                  (or straight into the window: base = area, no TAAU)
+               -> TAAU / stretch from the base image (unchanged)
                -> overlay at native pixels (never supersampled)
 ```
 
 The renderer stores both extents: `App::scene_extent` is the render grid and
 `App::scene_base` the image it resolves into (`scene_supersampled()` is the
-predicate that they differ). The SSAA pass is `shaders/ssaa.frag`, built once
-with the device against the post-process pass: it reads the render grid's
-image through the linear sampler and writes the base image. Each destination
-pixel takes the exact overlap of every source texel with its footprint, so no
-source texel is skipped and fractional factors work; the sampler decodes an
-`_SRGB` image on every read, so the average is in linear light and the result
-is encoded once on write. It is the box/area filter the design called for:
-integer factors average an exact 2x2 or 4x4, fractional factors integrate the
-partial texels at the edges. A plain bilinear fetch of the larger image would
-read a weighted 2x2 subset of the footprint and leave the edges aliased.
+predicate that they differ). The SSAA pass is `shaders/ssaa.frag`: it reads the
+render grid's image through the linear sampler and writes the base image -- or,
+with the base the size of the area it lands on and no TAAU to read it, which is
+the usual case, the window's own pixels (`scene_ss_direct()`), as MLAA's filter
+does at native size and for its reason: the fetch would take the base image
+back texel for texel. So a pipeline for each of the two passes, but on Direct3D
+12, whose states name no depth. That trip, a write and a read of the whole
+area, is 0.127 ms at 2560x1440 on the RX 590 (*Antialiasing*); the direct route
+was written on 2026-12-26 and is not run.
+
+Each destination pixel takes the exact overlap of every source texel with its
+footprint, so no source texel is skipped and fractional factors work; the
+sampler decodes an `_SRGB` image on every read, so the average is in linear
+light and the result is encoded once on write. It is the box/area filter the
+design called for: integer factors average an exact 2x2 or 4x4, fractional
+factors integrate the partial texels at the edges. A plain bilinear fetch of
+the larger image would read a weighted 2x2 subset of the footprint and leave
+the edges aliased. Two neighbours an axis are one bilinear fetch, placed
+between them at their weights' ratio, so 150% and 200% take one fetch a pixel
+where the texels are four, and 400% four where they are sixteen. A sampler
+places it to eight bits: in a model of the filter over random colours that is
+within half an 8-bit step of the texels taken one by one at 125%, 150% and from
+175% up, none at the whole factors, and up to three steps in the darkest pixels
+at 101% (2026-12-26).
 
 #### With the antialiasing modes
 
@@ -10164,17 +10424,16 @@ to, the area filter makes each frame an antialiased base image, and TAAU's
 resolve mixes that with its history; at a base of the area's own size the two
 together are temporal supersampling. With a base below the area -- a pinned
 render scale or the budget's -- the factor multiplies the jittered grid as it
-does any other base, so 50% x 150% renders 75% of the area, filters it to
-the base and lets TAAU reconstruct the rest from history; a factor that brings
-the grid to or above the area turns TAAU into pure temporal AA, and one that
-brings it back to exactly the area degenerates to TAAU as it was. The budget
-keeps owning the base and simply observes the higher cost, settling at a lower
-scale while the product stays under the target; the caller's pin stays the
-caller's. The SSAA resolve stays ahead of TAAU's resolve, which continues to
-work at the base size and its history at the base size; the render grid's
-depth is never read under SS, so TAAU runs with its depth comparison off
-(`TAAU_DEPTH_REJECT` at nought) and bounds its history by the colour
-neighbourhood alone.
+does any other base, so 50% x 150% renders 75% of the area and filters it to
+the base: a better antialiased base image, stretched over the window as it was
+without it. It buys no resolution at any factor, the base being what TAAU
+resolves at and what is stretched; raising the pin does. The budget keeps
+owning the base and simply observes the higher cost, settling at a lower scale
+while the product stays under the target; the caller's pin stays the caller's.
+The SSAA resolve stays ahead of TAAU's resolve, which continues to work at the
+base size and its history at the base size; the render grid's depth is never
+read under SS, so TAAU runs with its depth comparison off (`TAAU_DEPTH_REJECT`
+at nought) and bounds its history by the colour neighbourhood alone.
 
 The overlay, the client titlebar and its controls are never supersampled:
 they are drawn into the window at its own pixels after the scene's chain, so
@@ -10534,14 +10793,16 @@ whose source rows' hashes changed since the slot's buffer was made are made
 again, and those bands are what is copied and reported as damage.
 
 **Placement is the library's, so the pointer can be mapped back.** The fit
-(`fnl_pixels_set_fit()`) and the shape it takes -- 4:3 for a 320x200
-picture of its day -- are applied with `fnl_pixel_aspect()`, so a KMS mode
-the monitor stretches still shows the shape meant. The rectangle drawn is
-noted each frame, and `fnl_pixels_at()` maps a window point through the
-presentable area -- and through the letterbox, where the scene is drawn
-offscreen at a size of another shape and fitted (`scene_dst_rect()`) --
-into the picture's own pixels: the one thing a game cannot work out for
-itself without knowing where the library put the picture.
+(`fnl_pixels_set_fit()`) and the shape it takes -- 4:3 for a 320x200 picture of
+its day -- are applied with `fnl_pixel_aspect()`, so a KMS mode the monitor
+stretches still shows the shape meant. The rectangle drawn is noted each frame,
+and `fnl_pixels_at()` maps a window point through the presentable area -- and
+through the letterbox, where the scene is drawn offscreen at a size of another
+shape and fitted (`scene_dst_rect()`) -- into the picture's own pixels: the one
+thing a game cannot work out for itself without knowing where the library put
+the picture. Under supersampling the picture is placed in the image the grid
+resolves into and drawn that many times larger, so a whole multiple is whole on
+the screen and not in the grid.
 
 Not yet measured: no round has run a pixel scene. The figures of *The
 scene as pixels, on a software device* are hourglass's own make, of which
@@ -10668,9 +10929,23 @@ path and the pair it chooses itself, and the backend scans the readback out
 in `XRGB2101010` with the connector told BT.2020, PQ and the peak (*KMS: no
 window server*). Wayland has it only where the compositor's colour management
 reaches Vulkan's WSI (Mesa's). The veil's snapshot is 8-bit and is
-declined under HDR, so a move fades through black. What a display's HDR
-state does mid-run — the user's switch in Windows' settings — is not
-followed until the device is rebuilt. What is owed is in `TODO.md`.
+declined under HDR, so a move fades through black.
+
+**A window that asked for HDR is asked again where it goes.** The formats,
+the pipelines and the palette are the output's it was built on, so another
+output that answers otherwise is a rebuild by the loss path, said as none
+(`App::surface_remake`). On KMS the backend knows and asks
+(`vk_remake_surface()`). On Direct3D 12 the frame looks: another monitor than
+the one the colour was read from, or a factory DXGI says is no longer
+current, which is a monitor plugged in and the user's switch in Windows'
+settings alike (`d3d_bridge_colour_moved()`). On Metal it is the first screen
+with headroom that a window built in SDR comes to (`mt_colour_moved()`); one
+built in extended range stays in it, since such a layer shows an SDR screen
+what that can show. Vulkan's PQ swapchain is the window server's to map, on
+whatever it stands. A space the program *named* is refused or kept, never
+moved, and what is not followed is the slider Windows has for SDR white,
+which changes no display. No monitor here has HDR, so none of it has been
+run (*Never run on the hardware*).
 
 The testbed's continuous ramp shows it (*The test pattern*).
 
@@ -10695,10 +10970,11 @@ A second window may draw another picture instead, the demos' lit cube
 It **moves** by default and `F2` stops it. A still window is the one whose
 draw state does not change, so it re-records nothing and comes to rest (*At
 rest*); the animation clock lives in `FnlDrawState`, so stopping it is what
-restores that comparison and starting it is what breaks it. `scene_time == 0`
-is the one instant reproducible across runs and machines, which is what makes a
-captured frame something a later capture can be compared against -- `F2` stops
-the clock there.
+restores that comparison and starting it is what breaks it. `scene_time == 0`,
+where `F2` stops the clock, is reproducible across runs and machines, and so is
+any other instant `fnl_set_scene_time_frozen()` or `FNL_FREEZE_TIME` holds it
+at, which is what makes a captured frame something a later capture can be
+compared against.
 
 ## Audio
 
@@ -10754,7 +11030,9 @@ A game's clock that follows the stream keeps running, which is what a
 silent machine wants; `no_fallback` asks for the failure instead. A WASAPI
 device that goes away mid-stream is the same: the clock goes on from when its
 buffer ran dry, half a second at a time while the default device is looked
-for again, less the time the next device takes to open. PipeWire and Core
+for again, each round and each open from where the last left it
+(`WaStream::gone_at`, `dry_carry`), so that no try gains or loses a period.
+What a try failed with is said once a loss. PipeWire and Core
 Audio move a stream to the next device themselves, but while no
 output is left at all -- or the service itself has gone -- they call
 nothing, and a clock that follows the stream would wait with them. A watch
@@ -10838,9 +11116,8 @@ asking on a timer:
   plays on the default, as one gone does, until a notification moves
   the stream again. A move to another device counts the time it took, up
   to a second, as skipped at the new one's first fill, from when the old
-  one's buffer ran dry, as an underrun is counted; a longer one, or a
-  device that will not open at the first try, loses the rest, as an
-  underrun past a second does. Listing
+  one's buffer ran dry, as an underrun is counted; an open that takes longer
+  loses the time, as an underrun past a second does. Listing
   runs on a thread of its own, whose COM apartment is the library's choice
   whatever the caller's thread has.
 - *Core Audio's* default output unit follows the default itself; a named
@@ -10982,7 +11259,8 @@ with every voice busy it takes the voice of lowest priority no higher
 than the new play's, the quietest among equals by the level the audio
 thread last published, which is how a game's important sounds keep
 their voices when a hundred unimportant ones are asked for. A voice
-whose play the audio thread has not taken yet, or which waits for its
+whose play the audio thread has not measured yet -- not taken, or taken
+while the stream is paused -- or which waits for its
 frame, counts as the loudest: its level is the sound it cut, or none
 yet, and three plays in one period would otherwise each take the same
 quiet voice and only the last be heard.
@@ -11092,8 +11370,11 @@ Simper's trapezoidal state-variable filter, chosen over a biquad because
 its cutoff can move every period -- a source walking behind a wall --
 without the biquad's bursts. The cutoff is the least of the voice's
 `lowpass`, the air's (20 kHz over 1 + air (d/ref - 1)/10), and the head
-model's behind-cue; above 0.45 of the rate the filter is not run, and its
-state starts empty when it comes back.
+model's behind-cue; above 0.45 of the rate the filter is not run. One that
+comes on is mixed in over the period and one that goes off mixed out, or the
+wall that comes between would be a click; and it starts settled on its input
+(`Lowpass::starts`), as a filter from empty takes up to a millisecond to rise
+to it, longer than a short period's mix hides.
 
 The second is the occlusion's (`direct_lowpass`, with `direct_gain`): run
 after the sends are taken and before the voice is placed, so it dulls
@@ -11179,12 +11460,22 @@ place has been round it, so a reader running the place on across the
 seam takes it round where the mixer did.
 
 **Glides, not steps.** Every gain from a voice to a channel, its reverb
-sends, the head model's delays and gain, and each bus's gain move linearly
+sends, the head model's delays and gain, how much of it a filter that comes
+on or goes off has, a room's return, and each bus's gain move linearly
 across the period (the bus's across each block), so a source moved each
 frame is heard moving and not stepping; a voice started begins at its
 aim, and a voice stopped or paused fades to silence over the period that
 takes it -- a paused one playing on through that period, which it does
-not get back -- and its send with it. A cut by the next play on the same
+not get back -- and its send with it. One that starts from silence part way
+into a period, on a frame of `fnl_audio_play_at()`'s, glides from that frame:
+the line to its aim is drawn back to the period's start, where nothing of it
+is heard (`voice_enter()`). Two changes put what takes a voice's gains under
+them, and the gains reached are restated for it (`voice_carry()`): a voice
+moved to another bus starts there as loud as it was by the last -- one moved
+to a muted bus fades on the one it leaves -- and a two-channel sound turned
+`positional`, whose one set of gains is on the mean of the two, has both
+channels mixed for the period that turns it, or turns it back, the mean being
+half of each. A cut by the next play on the same
 voice is not faded: the new sound starts where the old is dropped, as it
 does where FNL_AUDIO_VOICE_ANY takes a voice that is heard, which is the
 quietest of its priority. Nor is a change between the head model and the
@@ -11195,7 +11486,11 @@ or `pitch` over that many seconds rather than over the period -- an
 engine revving, music ducked by hand -- a straight line per voice
 counted in frames, which a later change of the same figure restarts from
 where the glide has got to, and one that leaves the figure alone does
-not touch. `fade_in` starts a play from silence over its seconds, and
+not touch. The slot keeps the seconds of the change that moved each figure
+(`Slot::gain_glide`), not of the latest: a program that places its voices
+every frame makes several changes in one of PipeWire's 21 ms periods, and the
+glide was lost to the second. `fade_in` starts a play from silence over its
+seconds, and
 `fnl_audio_voice_fade_out()` takes it to silence over its own and then
 stops it: an envelope beside the gain, so a fade and a glide of the gain
 run at once and neither cuts the other. A fade out is posted to the
@@ -11217,7 +11512,8 @@ makes nobody hear and through `skipped` frames, without making a sample,
 so a sound ends when it would have been heard to and a game's clock and
 its sounds stay together. Frames skipped before a play was taken are not
 that play's: played at once, it begins on the first frame of the period that
-takes it. While the stream is paused, voices hold their
+takes it. Nor are they a seek's, which goes to the place asked, nor those of a
+voice paused until then. While the stream is paused, voices hold their
 place, as the program's own `fill` is not called. A pause fades the
 stream to silence over a period, 5 ms at the least, as the close does
 (`level_apply()` in `audio.c`), the mixer and `fill` running on through
@@ -11364,7 +11660,9 @@ window, and a program with two windows has one set of pads, so the
 subsystem is the host's (`Host::pads`), opened with the first window and
 closed with the last, as the audio stream is the program's. Its events go to
 one queue: the window with the keyboard's focus (`app_post_focus()` is the
-one place every backend reports it, so it retargets there), and while no
+one place every backend reports it, so it retargets there; on a Wayland seat
+with no keyboard, which enters no window, the active one has it,
+`focus_by_active()`), and while no
 window has the focus, none -- a game in the background should not be played
 by the pad on the desk -- unless `pads_in_background` says to give them to
 the first window. A window the events start going to is told of every pad
@@ -11408,17 +11706,26 @@ kernel's own gamepad codes (`Documentation/input/gamepad.rst`), which xpad,
 hid-playstation, hid-sony and hid-nintendo report -- with one difference
 between them: `BTN_X` and `BTN_Y` are the same codes as `BTN_NORTH` and
 `BTN_WEST`, and xpad and hid-steam send an Xbox pad's X, on the left, as the
-first, where Sony's and Nintendo's drivers send the button at the top. So the
-two change places on a pad of any other maker (`Dev::lettered`); XInput's
-pads by
-construction; GameController's extended profile. Anything else is a joystick,
+first, where the drivers of Sony's and Nintendo's pads send the button at the
+top. So the two change places on Linux but where the driver names the place
+(`Dev::lettered`), which the maker does not tell: hid-nintendo serves pads of
+HORI's and PDP's and hid-sony one of Nyko's, whose others are xpad's. The input
+id's version does, its top bit set by hid-playstation, hid-sony and
+hid-nintendo for just this; hid-wiimote sets none and is told by its vendor.
+FreeBSD's drivers name the place, xb360gp's Xbox pads included, so there none
+changes. XInput's pads are mapped by construction, and GameController's by its
+extended profile, whose letters are places but on a Nintendo pad: there it
+gives A for the button printed so, on the right (SDL and Unity's input system
+both turn that pad's four round; none is here, `pad_lettered()`). Anything else
+is a joystick,
 its buttons and axes as the device numbers them, with `FNL_PAD_RAW`. SDL's
 mapping database would map more pads, and is a file of thousands of lines to
 carry, update and trust; the kernel's layout covers the pads people own.
 
 **evdev, on Linux and FreeBSD.** A node is a pad where it has a joystick's
 or a gamepad's buttons (`BTN_JOYSTICK` to `BTN_DIGI`), which a mouse, a
-touchscreen and a tablet have none of, and a stick or a hat; a pad's motion
+touchscreen and a tablet have none of, and a stick -- a right one alone being
+the right Joy-Con's -- or a hat; a pad's motion
 sensors are a node of their own with no buttons and are passed over, and a
 tablet's pad, whose ExpressKeys past ten are `BTN_A` and on, is told apart
 by the `BTN_STYLUS` it carries for old readers. A node with a keyboard's
@@ -11451,7 +11758,8 @@ the same bits connected or not, so nothing on the node tells them apart,
 and it is listed as a pad.
 
 It is mapped where it follows `gamepad.rst` -- `BTN_SOUTH` and `BTN_EAST`,
-no `BTN_C`, and a right stick on `ABS_RX` and `ABS_RY` where it has Z and
+no `BTN_C`, a left stick or a hat, and a right stick on `ABS_RX` and `ABS_RY`
+where it has Z and
 RZ: hid-generic numbers a HID gamepad's buttons from `BTN_GAMEPAD` whatever
 they are, so one with three has `BTN_C` (not `BTN_Z`, which hid-nintendo
 gives the Switch pads' Capture button), and a DirectInput pad's right stick
@@ -11465,11 +11773,16 @@ then from `BTN_MISC`, then the keys a pad has of its own below `BTN_MISC`
 last so a pad without them numbers its buttons as before; its axes in code
 order, the multi-touch codes of a pad's touchpad left out. A `SYN_DROPPED`
 resyncs every key and axis by ioctl at the next report, so a release among
-the dropped events is posted. Rumble is one `FF_RUMBLE` effect, its id kept,
+the dropped events is posted. A hat is one by its range as well as its code:
+hid-steam reports where a thumb rests on a trackpad by the hats' codes, -32767
+to 32767, its d-pad being keys, and read as a hat a thumb at rest held a
+direction. Rumble is one `FF_RUMBLE` effect, its id kept,
 rewritten by each call and played, on a node opened for writing where the
 user may. The device entries are published whole under the reader's lock:
 rumble reads them from the caller's thread, and an entry is built aside and
-published only once its descriptor is open.
+published only once its descriptor is open -- the lock taken before the slot
+is asked for, which posts the pad's arrival, or a program that shakes a pad
+on that event would be told it has no motors. XInput's slots are taken so too.
 
 **XInput, on Windows.** Opened at run time (`xinput1_4.dll`, else
 `xinput9_1_0.dll`) and read on the pads' own thread. XInput has no events, so
@@ -11569,9 +11882,13 @@ grayscale answer without a branch for it.
 
 `tools/verifyfont` reproduces the bake and compares it texel by texel. The
 two share the rasteriser — `tools/font_raster.h`, FreeType in and coverage
-out, where they must agree to the bit — and nothing after it: where a cell
-sits, which ranges a size carries and what borrows from what are worked out
-twice, since a check that shared that arithmetic would prove nothing.
+out, where they must agree to the bit — and none of the arithmetic after it,
+which a check that shared it would prove nothing about: a cell's extent, pen
+offsets and advance, and the metrics, are worked out again from the faces.
+Where a cell sits, which code points a size carries and what borrows from what
+are read back from the generated files and held to the faces and to each other.
+The sets themselves are `mkfont`'s word (`SIZE_RANGES`): a range left out of
+one there is, to the check, absent by design.
 
 Every cell in the table is accounted for as one of four things — compared,
 blank, absent by design, or failed — and the check fails on a glyph a size is
@@ -11724,13 +12041,14 @@ the wrong one: the type is not guaranteed to exist, it is the slower side for
 the device's own read during the copy.
 
 The cell table goes through the same codec. It is a `GlyphCell` per (scale,
-size, glyph), and only `TEXT_UI` has absent ones, all past its Latin set — 7,416
-of 29,178 cells on the six-scale bake — because the other two sizes bake
-everything their face carries. As a braced initialiser that bake's was 399 KB of
-`.rodata` no compressor ever sees, and coded it was 81 KB; the seven scales make
-them 465 and 95. `text_load_cells()` in `src/core/text_measure.c` decodes it
-once at startup, before the window exists — the decoration layout measures the
-title while handling the first configure.
+size, glyph), and only `TEXT_UI` has absent ones, all past its Latin set but
+for the one control character the monospaced face maps — 7,416 of 29,178
+cells on the six-scale bake — because the other two sizes bake everything
+their face carries. As a braced initialiser that bake's was 399 KB of `.rodata`
+no compressor ever sees, and coded it was 81 KB; the seven scales make them 465
+and 95. `text_load_cells()` in `src/core/text_measure.c` decodes it once at
+startup, before the window exists — the decoration layout measures the title
+while handling the first configure.
 
 ### Three tables decide the cost
 
@@ -11771,7 +12089,7 @@ from `TEXT_BODY`.
   box-drawing and braille blocks included. The 1,621 code points at the two
   sizes and every rung of the ladder are most of the raw atlas (23.36 MB over
   the seven rungs), `TEXT_LARGE`'s the larger part.
-* `TEXT_UI` is baked for U+0000–017F, U+2000–218F and U+FFFD only — Latin,
+* `TEXT_UI` is baked for U+0020–017F, U+2000–218F and U+FFFD only — Latin,
   punctuation and the replacement character — and **borrows the rest**. Beside
   the calibration panel's own English, the one string the library sets in it
   is the window title, which is `FnlInitDesc::title` and therefore a caller's,
@@ -12073,7 +12391,10 @@ mouse. The rules, each for a reason:
   release, and a button left held keeps every finger from being the pointer.
 - The window is told the pointer entered and left with the contact only
   where the mouse is not inside it: inside, the mouse's own enter and leave
-  are in force, and its next motion puts its position back.
+  are in force, and its next event puts its position back (`ptr_place()`).
+  Any event, since a button and a wheel carry no position: the mouse's own is
+  kept beside `App::ptr_x`, or a click after a tap would land on what was
+  tapped.
 - The contacts are kept in a table of the host's, each with its window and
   its last place, since `wl_touch.up` says neither; a cancel, and a seat that
   loses the capability, cancel every one (`touch_cancel_all()`), since no
@@ -12099,6 +12420,14 @@ mouse. The rules, each for a reason:
 - `touch_pressing` makes `capture_pointer()` refuse during the contact's
   press, beside the core's own rule (*Touch and pen*): the lock is the
   `wl_pointer`'s, so it would take the mouse, which nobody pressed.
+
+A button of the mouse's held as the compositor takes the pointer away -- its
+switcher, its overview, its lock screen; an ordinary press keeps the pointer
+where it was made, wherever it is dragged -- is released on the way out, ahead
+of `FNL_EVENT_LEAVE` (`ptr_buttons_end()`). The release goes to the grab that
+took the pointer, and Xwayland, a client in the same place, says as much of its
+own; without it the button stays held for the caller, and no finger is the
+pointer in that window until it is clicked there again.
 
 No machine here has a touchscreen. A uinput one under weston (pi4, the
 elitebook) and sway (fpbox) is the check (`section_touch()` in
@@ -12157,7 +12486,8 @@ line. Two things follow, and both are paid rather than avoided.
 interface the generated bindings are themselves written against
 (`x11_ext.c`): RandR's `QueryVersion`, `SelectInput`, `GetMonitors`,
 `GetScreenResourcesCurrent` and `GetCrtcInfo`; XKB's `UseExtension`,
-`SelectEvents`, `GetNames` and `PerClientFlags`; SYNC's counter, for
+`SelectEvents`, `GetMap`, `GetNames` and `PerClientFlags`; XInput 2's version,
+its devices and its selection, for touch and pens; SYNC's counter, for
 `_NET_WM_SYNC_REQUEST`; Present's `QueryVersion` and `SelectInput`,
 with the Generic Event Extension's version its events need; and RENDER's five
 for a caller's image as the cursor (*The pointer as an image*).
@@ -12167,7 +12497,8 @@ answers an error and no reply, and both come back as a NULL that switches the
 feature off and leaves a documented fallback in place. The worst a mis-encoded
 request can do is cost what it was for: the monitors, which the whole screen
 then stands in for, their changes or their refresh rates; the keyboard's key
-names, its layout changes or its detectable auto-repeat; the manager's wait for
+names, its layouts past the second, its layout changes or its detectable
+auto-repeat; touch and pens, which are then the pointer; the manager's wait for
 a frame; a shown stamp and what waits on one; the caller's picture, where its
 shape is shown instead. Two ICCCM structures, `WM_NORMAL_HINTS` and `WM_HINTS`,
 are laid out by hand for the same reason, and they are arrays of `CARD32` in the
@@ -12194,6 +12525,12 @@ if the manager declines.
 A press on a resize edge, or a drag on the caption past `DECO_DRAG_SLOP`, is
 handed to the manager as `_NET_WM_MOVERESIZE`. That buys the manager's own drag,
 snap and edge resistance, which is worth having and is not worth reimplementing.
+The manager runs it until the button comes up, so it is asked only while the
+server's own events have the button down (`BackendState::left_held`): a click
+over before the request was reached, or a press of the MCP port's, starts none.
+Where the release comes here after the request, the manager had no grab yet and
+would go on dragging until the next click, so it is told
+`_NET_WM_MOVERESIZE_CANCEL`, as EWMH asks.
 
 Where there is no EWMH manager at all — `_NET_SUPPORTING_WM_CHECK` unset, which
 is a bare X server — there is nobody to hand it to, and the backend runs the
@@ -12208,7 +12545,11 @@ and back, and the keyboard focus, which with nobody to give it is the server's
 PointerRoot. Maximize and fullscreen share one saved rectangle, the window with
 neither on, so the geometry after either changes is whichever is still on and
 the rectangle comes back only when neither is; restored as soon as one went off,
-a maximized window left fullscreen at its restored size. Every edge and
+a maximized window left fullscreen at its restored size. A maximized window
+taken by its caption leaves the state as the move starts, with the pointer as
+far along the bar as it was (`unmanaged_restore_at()`), as every manager has it:
+moved as it was, it stayed maximized somewhere it was not, with no edge to size
+it by. Every edge and
 corner has been dragged there, two steps in and two out: the edges not
 dragged hold, the dragged ones follow the pointer, and the width moves in
 the steps below.
@@ -12233,7 +12574,10 @@ from (1686, 163) to (43, 7) on the panel at 1280x754, one
 `FNL_EVENT_OUTPUT` naming `LVDS1`, one log line; fullscreen, from the
 Samsung's 1920x1080 to the panel's 1366x768, still fullscreen. A monitor that
 stays and changes its mode has made another rectangle of its own, which a
-fullscreen or maximized window on it takes by the same call.
+fullscreen or maximized window on it takes by the same call. The monitor is
+found by its name and not by the window's place, which is the old mode's: the
+panel gone from 1920 to 1366 wide moves the Samsung up beside it, and the
+middle of a window still 1920 wide is then the Samsung's.
 
 **Keys are named by XKB's key names**, read with one hand-encoded
 `XkbGetNames` (`x11_key_names_ask()`), and not by the evdev code plus 8
@@ -12502,7 +12846,10 @@ publish from then until the counter has reached it, since a publish without a
 serial clears a pending one -- so the loop draws that size even at rest; acked
 by the frame that answers it, which clears the pending serial as Win32's and
 Wayland's acks do; and the counter set by the flush after that frame's present,
-never before, so the manager cannot see it first. Two first versions were wrong,
+never before, so the manager cannot see it first. A request is unanswered
+whatever number it carries: openbox puts the counter back to 0 at each drag and
+asks for 1 again, and compared with the last value set, the second drag's first
+request read as answered already. Two first versions were wrong,
 and the round said so: one dropped the value when the request and its configure
 fell in different turns, and mutter waited out its own timeout on every step of
 a drag (a 160x120 drag grew the window 26x19); the other left the serial pending
@@ -12738,9 +13085,14 @@ output now, or on the copy path on one no other output holds, so a monitor the
 window has passed over keeps a picture, the console's, as it does at the
 window's close. Where the open found the output dark, where the console will
 not come back -- the kernel refuses the set, logged -- or where the card has
-fewer CRTCs than outputs and the console would hold the one the window now
-wants, it goes dark instead, so the monitor says it has no picture rather
+fewer CRTCs than outputs there now (`crtcs_spare()`: a slot is never given
+back, and one gone wants no CRTC) and the console would hold the one the window
+now wants, it goes dark instead, so the monitor says it has no picture rather
 than holding the last frame. `FNL_FAULT=kms-console-back` forces the dark.
+An output left while the display path's frame is still on it, a switch to the
+copy path not yet landed, is given up by that path's next frame as well, though
+the frame there is no pair of the backend's: the driver's swapchain goes once
+the copy path's set is made, and would take the output dark with it.
 Dark on the copy path, its CRTC is switched off -- by the atomic commit,
 or by `SETCRTC` with no framebuffer -- which also frees it for the next,
 unless another window's frame is on it by then (`scan_shows_ours()`). On
@@ -13214,7 +13566,14 @@ the other two are tried in turn:
   kernel completes only once every flip before it has
   (`events_drain()`). A lease gives the driver a descriptor with a queue of
   its own and closes the sharing for good, so the drains are the `dup`'s
-  alone: a card with no atomic support, or a lease refused. The display is
+  alone: a card with no atomic support, or a lease refused -- on FreeBSD every
+  one, drm-kmod's lease calls being stubs that answer `EINVAL`. A switch from
+  the display path drains nothing while the driver's swapchain is set aside
+  (`BackendState::set_quiet`): its thread reads the queue still, the descriptor
+  blocks, and of two that see the last completion and go for it one waits in
+  `read()` for an event that never comes -- the render thread, or Mesa's with
+  the mutex `vkReleaseDisplayEXT` wants. The first set drains instead, its
+  commit having waited for that completion. The display is
   for a window alone: a host with a second draws by the copy path (*A second
   window*), and while the window that has it holds the `dup`, another
   window's copy path skips its frames, neither flipping nor setting a mode,
@@ -13296,9 +13655,29 @@ set of a change of colourimetry or of metadata from none to some, so as many as
 three resyncs of the monitor could come before the one the set is. A commit
 refused with them is made once more without, the statement written alone
 first, so a property the driver will not take is not a timing or a squeeze
-refused; the legacy set writes them alone. A window's close takes the statement
-away before the console is put back, not after it on a console already shown
-under BT.2020 and PQ. Not yet run on an HDR panel.
+refused; the legacy set writes them alone. A window's close, and its move to
+another output, take the statement away before the console is put back
+(`kms_output_off()`), not after it on a console already shown under BT.2020
+and PQ -- a move that ends on the display path makes no set of the backend's to
+do it later. A statement found on a connector this window has said nothing to is
+another program's, a desktop in HDR on another VT, which the kernel keeps over
+the change of master: it is cleared before the first plain frame, on either
+path (`hdr_found()`, `kms_output_plain()`). Which outputs take HDR, and their
+peak, is read with the slot and again whenever a probe finds the monitor with
+the modes it had (`output_hdr_look()`): HDR switched in the monitor's own menu
+is another EDID and often the same modes, and a hotplug names its connector.
+It is one atomic word, the one thing of a published slot that is written
+again (`KmsOutput::hdr`), and where it moved the window has its mode set and
+its surface made again, which asks the renderer's HDR question afresh. An EDID
+of fewer blocks than the output has given before is not believed at once: a
+monitor waking gives one whose extension does not read (below), and the kernel
+then takes the block out and puts the count and the checksum right
+(`edid_filter_invalid_blocks()`), so that it is whole by every check and says
+no HDR. A monitor that drops a block with its HDR gives the same one and goes
+on giving it, so the pump asks that connector alone once more after
+`KMS_AWAY_S` and believes what it says then (`BackendHostState::hdr_short`).
+The rescan and the pump have run so over a kernel made up for them
+(2026-12-26), and none of it on an HDR panel.
 The peak is published with the window, before any renderer settles, and again
 wherever its mode or output changes (`publish_mode()`), so a
 scene tone-maps to the panel rather than to the 1000-nit default.
@@ -13322,8 +13701,16 @@ legacy `SETCRTC` and `PAGE_FLIP` this section describes, and a mode set or a
 flip the atomic commit refuses is tried once more by the legacy call before it
 is taken as refused.
 
-The connector's other properties stay legacy sets: the PQ statement's three
-(`scan_hdr_apply()`), and the display path's darkening of an output by setting
+A set also takes the CRTC's `GAMMA_LUT`, `DEGAMMA_LUT` and `CTM` off, where it
+has them. The kernel keeps them over a change of master and its console's set
+leaves them, so a program started on a text VT beside a desktop with its night
+light on was drawn through that table -- by the copy path alone, Mesa's display
+path taking the same three off, so the tint went at the first switch to vsync
+on. The legacy set has each written by itself (`kms_colour_clear()`). By the
+sources (Linux 7.0, Mesa 26.0) and not seen: `kms_grab` reads the framebuffer,
+so no picture of the harness's could show it.
+
+One property stays a legacy set: the display path darkens an output by setting
 the connector's DPMS off, which keeps the connector bound to its CRTC, because
 Mesa takes a bound connector's CRTC and the primary plane it chose first
 (`kms_output_off()`); the atomic unbind lets the connector go with the CRTC.
@@ -13341,8 +13728,8 @@ the output. A CRTC with no cursor plane is the legacy `DRM_IOCTL_MODE_CURSOR`'s,
 and so is a commit the kernel refuses, that once: a refusal can be a race with
 the render thread's mode set, and `EBUSY`, a flip or a cursor commit still
 pending on the CRTC, is no word about the plane. Three refused with none taken
-between make the legacy ioctl the window's for its life (`cursor_legacy`), one
-log line saying so.
+between make the legacy ioctl the window's for as long as the cursor is on that
+CRTC (`cursor_legacy`), one log line saying so; another CRTC is asked afresh.
 
 **A move is the legacy ioctl's (2026-11-27).** On the display path the
 commit is made synchronous, so that none of ours is left pending for Mesa's
@@ -13500,7 +13887,9 @@ program_formatter_reset_dig_resync_fifo` at a mode set, which the
 console's own mode set at boot logs as well.
 
 **Input is evdev, read by the backend.** Every `/dev/input/event*` the user
-may open is classified by what it says it reports: a keyboard has the letters,
+may open is classified by what it says it reports: a keyboard has the letters
+-- or, not grabbed, mute or a volume key, which a USB keyboard sends on a node
+of their own, its HID consumer page --
 a mouse relative X and Y and a left button, a touchpad absolute axes and
 a finger tool, and anything else absolute with a button is a pen, a
 touchscreen (direct) or a tablet, mapped onto the output, or onto every window's side by side
@@ -13530,7 +13919,12 @@ a pad's or a tablet's axes with `EVIOCGABS`. Each device's buttons are its
 own (`KmsInput::buttons`): a resync or an unplug releases what that device
 held and nothing another still holds, a button two devices hold is one press
 until both let go, and the kernel's repeat of a held button (value 2, on a
-node that is a keyboard too) is no press. A press holds the pointer on its
+node that is a keyboard too) is no press. The keys are each keyboard's own
+too (`KmsInput::keys`), by the same rule, which is a compositor's for its
+seat; and `EVIOCGKEY` is asked of the device that dropped its events alone,
+since the kernel answers it by emptying that reader's queue of keys: asked of
+every keyboard at an unplug, it took a key typed on another while the first
+one closed. A press holds the pointer on its
 window until the last button is up, as a window server's implicit grab does:
 followed onto the next output mid-press, the release went to a window that
 never saw the press and the first kept it for good. A window that loses the
@@ -13596,17 +13990,24 @@ is empty; a `NoSymbol` leaves its level as it was under either, which is
 how `eurosign(e)` adds a third level and keeps the two below; `replace`
 starts a key over; `VoidSymbol` (`none`) fills a level with nothing, so
 that what the base had there stays covered, where `NoSymbol` (`any`)
-leaves it, and so does an `XF86*` media key, whose names are another
-header's and type nothing; and `:2` on a piece puts it in the second
-group. Of a key's type only the level count is read --
-`type[Group1]="TWO_LEVEL"` on the key, or a section's `key.type` default -- and
-only to cut the levels a type with fewer than four has no room for, which is
-what the compiler does with them. A type named for a group is that group's alone
-and the unindexed one every other group's, so a key can be two levels in one
-group and four in the next; and a piece's types reach only its own
-groups, never below the `:2` it was included at; the types, compat and geometry
-files are not read at all, since a key's type decides nothing else here (*Text
-entry*). Bounds, though the files are root's: fifteen levels of include
+leaves it, and so does an `XF86*` media key, whose names are another header's
+and type nothing; and `:2` on a piece puts it in the second group. A key's type
+-- `type[Group1]="TWO_LEVEL"` on the key, or a section's `key.type` default --
+is merged as its levels are: a later statement's takes the place of the one
+before, `augment` gives one only where there is none, and a statement that
+names none leaves the key the one it has. A type named for a group is that
+group's alone and the unindexed one every other group's, so a key can be two
+levels in one group and four in the next. What it does is done once, after the
+last piece (`types_apply()`): the levels a type with fewer than four has no
+room for are cut then and not as each piece is read, since a later one may name
+a longer type, and one that only adds a level, as `eurosign:e` does, leaves a
+two-level key at two. A piece's types reach its own groups and never below the
+`:2` it was included at, and there the reader parts from libxkbcommon, whose
+unindexed type reaches the first layout's key as well: under
+`de,ua(winkeysenhanced)` that takes AltGr and `<`, the bar, from the German
+half. The types, compat and geometry files are not read at all, a type's name
+being enough for all it decides here (*Text entry*). Bounds, though the files
+are root's: fifteen levels of include
 (libxkbcommon's own), 256 pieces and 32 files a parse, a megabyte a file and
 four in all, and a name that would leave the root refused. A cycle is a depth
 that runs out; a file or section not there contributes nothing and is
@@ -13673,10 +14074,10 @@ gives way: xkeyboard-config's `grp:` options put `ISO_Next_Group` on a
 key's second level under another modifier than Shift --
 `grp:alt_shift_toggle` writes Left Shift as `[Shift_L, ISO_Next_Group]`
 of type `PC_ALT_LEVEL2`, so Shift alone is Shift and Alt+Shift switches --
-and read by the four-level rule, Shift alone would switch. So the parser
-keeps one thing of a key's type besides its level count: which modifier
-selects its second level, Alt, Ctrl or Super for the three `PC_*_LEVEL2`
-types and Shift for every other; and that is read for a group key alone.
+and read by the four-level rule, Shift alone would switch. So the parser keeps
+of a key's type which modifier selects its second level as well, Alt, Ctrl or
+Super for the three `PC_*_LEVEL2` types and Shift for every other; and that is
+read for what a press does, never for what it types (`keymap_pressed_sym()`).
 `ISO_Group_Shift` and `Mode_switch`, which latch only while held, are not
 acted on. The round's KMS environments start the program with the
 console's layout, `us` and `grp:alt_shift_toggle` where the console's is one
@@ -13695,10 +14096,10 @@ default one, a cycle, a missing file, a key redefined by the includer,
 the three merges, `:2`, rules with a `$set`, indexed columns and options
 -- and resolves names against it, against the data of the machine it
 builds on where that is there, and against damaged copies of both.
-`tools/probe/keymapdump.c` prints the keymap for a layout either way,
-from the files or from a compiled keymap's text, and `xkbdiff.c` runs
-every layout and variant `rules/evdev.lst` names through both and prints
-each key the two type differently. Run on 2026-10-24 on schenker
+`tools/probe/keymapdump.c` prints the keymap for a layout either way, from the
+files or from a compiled keymap's text, and `xkbdiff.c` runs every layout and
+variant `rules/evdev.lst` names through both and prints each key the two type
+differently, plain or under Caps Lock. Run on 2026-10-24 on schenker
 (xkeyboard-config 2.48, libxkbcommon 1.13.2's `xkbcli`): 598 pairs, none
 differ, after the four defects the first run found -- the name table's
 missing deprecated aliases, `VoidSymbol` read as a level left out, the
@@ -13707,7 +14108,19 @@ short spelling `U458` refused, and no cut to a type's levels -- each a
 pairs still differ, every one `xkbcomp` cutting a merged key to the
 levels the overriding file wrote where libxkbcommon keeps the base's, so
 `xkbcli` is the reference and `xkbcomp` the stand-in where it is not
-installed. The same day the three laptops' KMS rounds typed German's 23
+installed. On 2026-12-26, with the types merged and Caps Lock compared, 594
+pairs against libxkbcommon 1.13.1's text here (xkeyboard-config 2.46): none
+differ. That holds one reader to the other. What the text makes a key type
+was asked of libxkbcommon itself the same day, every key of those 594 under
+each mix of Shift, Caps Lock, Num Lock and AltGr: under Caps Lock alone 208
+of 146,718 differ, 191 of them Georgian's letters and the micro sign, which
+are left out on purpose, ten the ASCII digits of Arabic's `mac-phonetic`,
+and under AltGr the levels a layout leaves empty, where the plain one is
+typed instead of nothing. The X11 reader gave the same answers against
+libxkbcommon's X11 half, on an X server of its own with each layout set in
+turn; and which keysym a press of a modifier, a lock or a group key selects
+was the same under each of the 217 options `evdev.lst` has, on four layouts.
+The same day in October the three laptops' KMS rounds typed German's 23
 sequences through the files, every check passing, and the override and
 its refusals were seen in the log on two of them; and this desktop's own
 console boot (amdgpu, `de` `nodeadkeys` in `/etc/default/keyboard`, the
@@ -13717,9 +14130,10 @@ driven as a bare machine of the harness's. The round
 types the console's layout where it has a table for it
 (`known-layout`, `known_layout()` in `stress.c`): for `de`, seventeen keys
 and chords -- y and z swapped, ß, the umlauts, the 102nd key's `<>|`,
-AltGr's `@€{\`, Shift's `§/°` -- and six dead-key sequences, the acute
-and grave on one key, the circumflex, an accent alone by Space or by the
-same key twice, and a letter it does not go on. All 23 typed as the
+AltGr's `@€{\`, Shift's `§/°` -- six under Caps Lock, and seven dead-key
+sequences, the acute and grave on one key, the circumflex, an accent and a
+space, an accent twice, and a letter it does not go on. The 23 there were
+before Caps Lock's six and the acute twice typed as the
 legend says on all three of the thinkpad's servers: KMS; weston, which
 shares the composer and gets the layout through `weston.ini`; and Xorg,
 through `x11_keys.c`'s own XKB reading. A device there keeps the keymap it was
@@ -14846,10 +15260,37 @@ below. What driving it found:
 * **What a minimized window is asked for.** Windows moves and restyles the
   stub, not the window it comes back as: a fullscreen style saved from one
   carries `WS_MINIMIZE`, and written back over a visible window it reads as
-  minimized and stops being drawn. So a size, an output or a fullscreen
-  change asked for then is kept and spent once the window is back
-  (`iconic_settle()`), on a turn of its own rather than inside the restore.
+  minimized and stops being drawn. And `ShowWindow()` with a maximize or a
+  restore brings the window back, to the front, which is the desktop's to do.
+  So a size, an output, a maximize or a fullscreen change asked for then is
+  kept and spent once the window is back (`iconic_settle()`), on a turn of its
+  own rather than inside the restore. A size asked for in the same turn as the
+  state it leaves is core's to hold (`drain_size()`), whose second for an
+  answer begins at the restore too.
   By reading; it has not been driven.
+* **Where fullscreen is left for.** The rectangle saved at the entry is in
+  pixels, of a monitor that may since have another density or have gone:
+  `saved_rect_now()` scales the size by the density's move and brings the
+  rectangle to the monitor the window is on where no monitor has it any more,
+  since `SetWindowPos()` takes any place and Windows moves a stranded window
+  only as the display changes. A move to another monitor
+  (`win32_set_output()`) places the window twice for a like reason: it is
+  resized for the new density as it lands (`WM_DPICHANGED`), which can carry
+  its far edge past the room it was placed in. So does the opening, whose fit
+  is worked out once more where the place asked for is on a monitor of another
+  density than the one the window was created on.
+* **A key let go where nobody hears it.** The loops Windows runs for a move, a
+  size and the system menu take a key's release and hand it to no one, and
+  the shell keeps the Windows key's own after some of its shortcuts (Win+Space,
+  Win+V) with no focus moving. Either left a key held for good: the binding
+  that asks for no modifier acts no more, and a game walks on. After such a
+  loop every key held is asked of the keyboard (`release_lost_keys()`); the
+  Windows key at the next key, press, move or wheel, by the state the message
+  itself leaves (`super_let_go()`), so a release still in the queue is not
+  said twice.
+* **A wheel is at its message's place.** Over the drag strip and the edges the
+  moves are `WM_NCMOUSEMOVE`, which is Windows', so the last place the pointer
+  was heard at lies elsewhere and a scroll was given there.
 * Print Screen arrives as a release with no press.
 * **A timed wait.** Windows expires a timeout on the scheduler's tick, 15.6 ms
   unless the process raises it, which made every late-latch hold a missed
@@ -14939,7 +15380,19 @@ turn after the press that made it, which is long enough for a tap to be over.
 macOS, with `FNL_EVENT_CLOSE` and no asking. Windows ends the process some
 time after the last window has answered, and nothing here holds it: unlike
 macOS, where the quit waits for the teardown, a program that must save does it
-on the event and not after `fnl_run()`.
+on the event and not after `fnl_run()` alone. The close wakes the pump
+(`app_close_forced()`), so `fnl_run()` returns at once, which is what a
+minimized window is left with: it draws no frame to hear an event in.
+
+**A wait for one of the library's threads answers the window's messages**
+(`FnlBackendVtbl::thread_join`). A driver may send the window one from inside
+the call that makes, presents, acquires from or destroys a swapchain, and come
+back only once it is answered -- the Vulkan specification says so beside
+`VkWin32SurfaceCreateInfoKHR` -- and those calls are the render thread's and
+the reaper's, which the window's thread waits for as it closes.
+`win32_thread_join()` dispatches what is sent and takes nothing off the queue,
+as `size_await()` does; a plain join there is a window that never closes. Not
+seen: by reading the specification.
 
 What it does not reach is `fnl_quit()`: `should_close` is tested at
 `fnl_pump()`'s next turn, and ending an inner loop needs it to give up rather
@@ -15640,10 +16093,12 @@ settled from the did, or from a transition that failed, where the
 window is not already so (`BackendState::fs_owed`, `fs_settle()`) -- asked 0.25
 s later and not in the notification, which is still inside the animation, and
 again every half second until the window is so, some two dozen times at most
-(`fsSettleLater:`). A maximize asked for inside it is kept the same way
-(`fs_max_owed`), and so are a size and an output asked for on the way out
-(`fs_size_w`, `fs_output`): the state is left at the will, so core passes them
-on, and AppKit puts the window's old frame back after it.
+(`fsSettleLater:`). The last state asked for is the one that stands, the state
+the window has among them. A maximize asked for inside it is kept the same way
+(`fs_max_owed`), as is a minimize (`fs_min_owed`), and so are a size and an
+output asked for on the way out (`fs_size_w`, `fs_output`): the state is left at
+the will, so core passes them on, and AppKit puts the window's old frame back
+after it. They are asked in the drain's order, the size and then the output.
 
 **Through AppKit's fullscreen transition the window server drops every
 frame.** Between `windowWillEnterFullScreen` and `windowDidEnterFullScreen`
@@ -15718,7 +16173,11 @@ that Carbon stays off the link line). A modifier is a `flagsChanged`, its side
 in the flags' device-dependent bits, and Caps Lock reports the lock and not the
 key, so each change is one press. AppKit sends no key release while Command
 is held; a local monitor hands those to the window, for a key whose press the
-view delivered. **Text is AppKit's**: in text entry the key goes through
+view delivered. Three chords it answers itself where nobody claims them, and
+sends no view a press of -- Ctrl+Tab, Ctrl+Escape and Command+Period (GLFW, Qt
+and sokol each found it) -- so the view claims them (`performKeyEquivalent:`)
+and hands each to `keyDown:`. **Text is AppKit's**: in text entry the key goes
+through
 `interpretKeyEvents`, whose `NSTextInputClient` answers are the composition
 (marked text, which a dead key starts) and the committed text, and outside it a
 key types nothing but in the titlebar's frame-rate box. The
@@ -15742,11 +16201,43 @@ which find the view by where they land, went on arriving.
 (`CGAssociateMouseAndMouseCursorPosition`) and hides it, and the events'
 deltas are the movement; it is handed back while the window is not key, as
 Win32's clip is, and the cursor is put back where the reticle is when it
-ends. A click into the content takes the pointer, as everywhere: the first
+ends. A press goes to what lies under the cursor, hidden and still as it is, so
+one that stands off the content -- Command-Tab back with it over another
+program, a window that moved or shrank from under it -- is put at the reticle
+too (`capture_hold()`), or the next click would be the other program's; the
+warp's distance comes in the next move's deltas and is taken out of them. A
+click into the content takes the pointer, as everywhere: the first
 click on a window that is not in front is accepted only where it would not --
 over the bar, a resize edge, an open list, what the caller claimed
 (`fnl_claim()`) or all of a `content_is_ui` window -- so that bringing the
 window forward does not capture.
+
+**A move reaches the view by two ways**, as the owner of the tracking area and
+as the first responder of a window that accepts moves, and each brings what the
+other does not: the area a window without the focus, the window a capture whose
+cursor stands outside it. One that came by both is one event, told by its
+timestamp (`last_move`; WebKit found the pair with a view that is both), because
+a captured pointer adds the deltas up and would turn the caller's view twice as
+far with no button held as with one. The key window is also sent the moves from
+outside it and those over a window on top of it, and a new area says nothing of
+a pointer that was over it already or was left outside as the window shrank. So
+the first move beyond the view's edge is the exit where none came, and the first
+within it the enter, asked of the window server (`windowNumberAtPoint:`), since
+it may be another window's. Not seen on the Mac yet: TODO.md.
+
+**A wheel's click is a whole notch.** AppKit gives one turned slowly 0.1 of a
+line and more the faster it goes (`hasPreciseScrollingDeltas` clear), so the
+figure is taken to the next whole number away from zero; a trackpad's points
+are ten to the notch, as on Wayland.
+
+**A close from outside the window wakes the pump.** The Dock's Quit and a
+session's end are Apple events, which AppKit dispatches inside
+`nextEventMatchingMask:` without returning from it, so what they set would wait
+for the next event to come along; `app_close_forced()` and
+`app_close_requested()` end with the wakeup, which Win32's sent messages want
+for the same reason (*Win32*). Under `confirm_close` a window in
+the Dock, or hidden with the program, is brought back first: one that draws
+nothing cannot ask.
 
 **The scale is the backing store's**, 1 or 2, so a library point is an AppKit
 point unless `--scale` overrides it -- and then, as on Win32, the window's
@@ -16010,7 +16501,7 @@ driver, as it is not to start on it: the window landed there
 draws on NVIDIA's Vulkan driver, and the process died in TSan's
 allocator (a SEGV, then "nested bug"): NVIDIA's own driver is checked by
 ASan and not by TSan, below.
-The harness keeps no round off it (`TODO.md`).
+The harness moves no `tsan` window to it (`nvidia_own()` in `round.c`).
 
 **NVIDIA's own driver is checked by ASan and not by TSan.** Its ICD is
 closed, so there is no debug info to fetch and an entry can key only on
@@ -16028,9 +16519,9 @@ driver at all: the driver's core library does not import `pthread_create` but
 looks it up with `dlsym` on `libpthread.so.0`, which finds libc's and not
 TSan's interceptor, so TSan has no state for the driver's threads, and
 the first `calloc` on one is a SEGV inside TSan's allocator (gdb: the
-thread's cache at `0x8`). The harness does not skip such a round (`TODO.md`);
-`FNL_GPU=intel` on the same boot, the driver still loaded,
-passes `tsan` on Xorg and weston.
+thread's cache at `0x8`). The harness skips such a round (`tsan_on_nvidia()`
+in `env.c`); `FNL_GPU=intel` on the same boot, the driver still loaded, passes
+`tsan` on Xorg and weston.
 
 **And NVK leaves 32 bytes at each device it builds.** A round's GPU moves
 build two on it -- the move to it, and the rebuild after the loss -- and
@@ -16039,9 +16530,9 @@ offsets into Ubuntu's mesa-vulkan-drivers 26.0.8 libvulkan_nouveau.so
 (BuildId c1f467b9eaf3), which has no debug info here, and read as an
 unknown module until the driver was preloaded: the symbolizer's module
 list is read before the loader opens it. `lsan.supp` keys on the module, which
-wants the driver preloaded, beside lavapipe; this desktop's rounds preload
-nothing (`start_local()` in `env.c`). A `/proc/<pid>/maps` snapshot of the run
-named it first.
+wants the driver preloaded, beside lavapipe; this desktop's rounds are given
+its own GPUs' drivers by the same script (`start_local()` in `env.c`). A
+`/proc/<pid>/maps` snapshot of the run named it first.
 
 `build.sh` sets each sanitizer on the compile *and* on both linker variables:
 the project links an archive and a shared object, and instrumenting only the
@@ -16117,9 +16608,11 @@ FNL_FAULT=scene-ms FNL_BACKEND=x11 \
 
 `fenestal-dev lifecycle` is the program for the scene targets: its lifetimes
 cycle through the four antialiasing modes and pin the scene size every other
-time, so FSAA and TAAU come pinned and MLAA never does. The scaled MLAA image,
-which only a scene smaller than its area has, is the one it does not reach: the
-testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
+time, the other half on the next round of the four, so that every mode comes
+both ways. FSAA and TAAU come pinned first; MLAA, whose scaled image only a
+scene smaller than its area has, is pinned in the seventh lifetime, and the
+testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes that
+image as well.
 
 | Path | Force it with | Expect |
 |---|---|---|
@@ -16163,14 +16656,16 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | text past the baked ladder | `--scale=3` | glyphs the size the layout wants, resampled and soft |
 | device-loss recovery | `FNL_FAULT=device-lost%300` | `device lost -- rebuilding`, then `rebuilt on …`, frames resume |
 | surface-loss recovery | `FNL_FAULT=surface-lost%300` | as above, and the `VkSurfaceKHR` is replaced |
+| a Direct3D 12 device removed under two windows | `FNL_FAULT=d3d12-removed@300`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree on Windows, `FNL_RENDERER=d3d12`, the testbed's second window (F10) opened and minimized | `device lost -- rebuilding` for both windows, then `rebuilt on …` twice, naming the GPU they were on and not another. Not yet run |
 | a frame whose recording fails (Vulkan) | `FNL_FAULT=frame-record%200`, a Debug tree | the frame dropped through `frame_bail()`: the swapchain made again, the window drawing on, no validation message. Run 2026-11-28: `fenestal-dev pace 0 8 --settle 1 --draw --no-vsync` on `x11-vulkan`, `asan`, under the layer, both sites armed: 5,288 presents with both sites firing (21 refused submits among them), the process clean |
 | a frame whose submit is refused (Vulkan) | `FNL_FAULT=frame-submit%250`, a Debug tree | as above, from the far side of `vkResetFences`: the bail carries the fence, no fence wait left hanging |
 | a rebuild that fails *after* the surface came back | `FNL_FAULT=surface-lost@60,recover-objects@1` | `device lost -- rebuilding` again next turn, until it takes |
+| a rebuild that fails part way, on the new device (Vulkan) | `FNL_FAULT=device-lost@60,vk-before-scene@2`, a Debug tree | `device lost -- rebuilding` again next turn, then `rebuilt on …`: the second teardown is of a device with its text and overlay pipelines and none of the scene's objects, and the validation layer has nothing to say of it. Not yet run |
 | a `create_surface()` that refuses | `FNL_FAULT=surface-lost@60,create-surface*3` | `surface lost -- rebuilding` *n* more times, then `rebuilt on …` |
 | the handle that call leaves behind | as above, and write a junk `VkSurfaceKHR` into `VK(a)->vk_surface` before failing — which is what the spec permits a driver to leave there | SIGSEGV inside `libvulkan` from `recover_from_loss`, on the retry's `vkDestroySurfaceKHR`. Which is why every bridge (`surface_*.c`) builds into a local and assigns only on success |
 | the retired-swapchain early flush | `a->resized = true` every frame, `submitted = false` after `draw_frame()` | `retired_count` reaches `MAX_RETIRED` and `free_all_retired()` runs |
 | a half-built retired entry | `FNL_FAULT=framebuffers@2`, and a resize | the next turn rebuilds again, and two submitted frames later `vk_retire_tick()` tears the entry down and the loop carries on |
-| an offscreen target the device refuses | `FNL_FAULT=scene-target`, `scene-ms` or `scene-taau`, under `fenestal-dev lifecycle 6`; `scene-mlaa` under the testbed, as above | the first drops the whole target, or under supersampling the grid, the scene's own size tried after it; `scene-ms` costs FSAA alone, `scene-taau` TAAU alone and `scene-mlaa` MLAA alone. One line through the log sink, once per target |
+| an offscreen target the device refuses | `FNL_FAULT=scene-target`, `scene-ms` or `scene-taau`, under `fenestal-dev lifecycle 6`; `scene-mlaa` under `lifecycle 7` or the testbed, as above | the first drops the whole target, or under supersampling the grid, the scene's own size tried after it; `scene-ms` costs FSAA alone, `scene-taau` TAAU alone and `scene-mlaa` MLAA alone. One line through the log sink, once per target |
 | a touch cancel the compositor did not forward (Wayland) | `FNL_FAULT=wl-touch-cancel-dropped`, a Debug tree on Wayland, a palm of `uinput-hands`' touchscreen where the compositor sends a frame after its cancel; or a release tree on weston, whose cancel never comes | `Wayland: a touch frame with nothing in it, read as a cancel the compositor did not forward`, once; the contact cancelled and the pointer's press released. Run 2026-12-16 on weston 15.0.1 (aspire, release tree): the line once, the round's palm a cancel and a release, its 79 checks clean; the fault on sway not yet run |
 | no buffer for the caller's cursor image (Wayland) | `FNL_FAULT=wl-no-cursor-image`, a Debug tree on Wayland, the testbed's `--cursor-image` | `cursor image: no buffer for it; the shape instead`, and the shape over the content |
 | no RENDER cursor for the caller's cursor image (X11) | `FNL_FAULT=x11-no-cursor-image`, a Debug tree, `FNL_BACKEND=x11`, the testbed's `--cursor-image` | `X11: no RENDER cursor; a cursor image is shown as the shape`, once |
@@ -16180,7 +16675,7 @@ testbed's `--bench-run --bench-antialias=mlaa --bench-scene-scale=2` makes it.
 | the renderer says the window is not shown | `FNL_FAULT=occluded`, any Debug tree, under `fenestal-dev pace 0 6 --settle 1 --draw --no-vsync` | after the first frame nothing is drawn and the loop parks in `FRAME_WAIT_S` turns: 0.08 s of CPU in 7 s against 7.3 without, on this desktop's X11. Run |
 | Direct3D 12 failed on a window with its swapchain on it | `FNL_FAULT=d3d12-after-swapchain@1`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree, no renderer named and Direct3D 12 first | `renderer: Vulkan; passed over Direct3D 12: FNL_FAULT: after the swapchain`, and Vulkan's frames on the same window. Seen on aspire's HD 530 and GTX 960M (2026-10-31, `FNL_GPU_RANK=off`); a later move to the 960M's Direct3D 12 lands on that window too, and back to Vulkan, no sample black |
 | Metal failed on a window with its layer given the device | `FNL_FAULT=metal-after-layer@1`, the `macos gc` tree, no renderer named | `renderer: Vulkan; passed over Metal: FNL_FAULT: after the layer`, MoltenVK drawing the same NSWindow (schenker, 2026-11-01) |
-| a frame's Metal command buffer failed, the GPU still there | `FNL_FAULT=metal-cb-failed%120`, the `macos gc` tree, `FNL_RENDERER=metal` | `a frame's command buffer failed: FNL_FAULT`, once in the run, and every frame drawn as before: no loss, no rebuild. Run 2026-12-03 on schenker's HD 630 under macOS 26.7.1: the line once in twenty firings, about 130 frames a second through them, nothing lost or rebuilt. Most buffers are let go by `mt_gpu_time_poll()`, not `wait_slot()`, so both ask `mt_cb_lost()`: asked by the second alone, the site was never reached |
+| a frame's Metal command buffer failed, the GPU still there | `FNL_FAULT=metal-cb-failed%120`, the `macos gc` tree, `FNL_RENDERER=metal` | `a frame's command buffer failed: FNL_FAULT`, once in the run, and every frame drawn as before: no loss, no rebuild. Run 2026-12-03 on schenker's HD 630 under macOS 26.7.1: the line once in twenty firings, about 130 frames a second through them, nothing lost or rebuilt. Most buffers are let go by `mt_gpu_time_poll()`, not `wait_slot()`, so both ask `mt_cb_lost()`: asked by the second alone, the site was never reached. A window at rest draws one frame more after a failed one, which had been shown (`App::present_retry`); not run yet |
 | input stamped by the tick alone on Windows (Win32) | `FNL_FAULT=win32-no-raw-thread`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree on Windows, with `--frame-times` | `no raw input thread (FNL_FAULT); input latency is read in the tick's steps`, once; no `raw input:` tally at close, a key's `input` figure 0 or about 16 ms over one, and a capture registered on the window as before. Run 2026-11-03: `win64-vulkan-vm` on win10 and win11, `gc`, the line once and 91 checks otherwise clean each |
 | no input method composition reported (Win32) | `FNL_FAULT=win32-no-imm32`, a Debug `win64-gcc-ucrt` or `win64-clang-ucrt` tree, a dead key typed | `no input method composition (FNL_FAULT): the system shows it in a window of its own`, once, and no `FNL_EVENT_COMPOSE`; the letter after it typed accented as before |
 | no sound service (audio) | `FNL_FAULT=no-audio-service`, a Debug tree, after `fnl_init()` has read the variable, and `fnl_audio_open()` with `FNL_AUDIO_AUTO` | `audio: <service> would not open; the sound is dropped` and the null stream: the callback called with no buffer at the period's pace, and `fnl_audio_frames()` counting; with `no_fallback`, `FNL_ERR_UNSUPPORTED` |
@@ -16297,13 +16792,15 @@ user leaves in a shared directory is not an answer. A request before
 | tool | what it is |
 |---|---|
 | `process` | the process's own figures: the CPU share of one core since the last call (tenths of a percent, sampled at most once a `METRICS_WINDOW`, -1 on the first and where the system will not say), its resident memory, and the frames the window has presented. A round that measures rather than watches reads these instead of a second program's `/proc` |
-| `state` | the public getters, as one JSON object: backend, renderer, GPU, the present mode, whether the validation layer is in the process, how many windows the program has, the window, the content's rectangle and the titlebar in points, the content and the scene in pixels, scale, output, the flags, the keys held, where the pointer is (a device's motion as well as the port's), the title, the clipboard and the composition, the GPUs, outputs and modes the drop-downs list, frame rate and costs (`live` keeps them measured) |
+| `state` | the public getters, as one JSON object: backend, renderer, GPU, the present mode, whether the validation layer is in the process, how many windows the program has, the window, the content's rectangle and the titlebar in points, the content and the scene in pixels, scale, output, the flags, the keys held, where the pointer is (a device's motion as well as the port's), the title, the clipboard and the composition, the GPUs, outputs and modes the drop-downs list, frame rate and costs (`live` keeps them measured, by a switch of the port's own: a client that goes leaves `fnl_set_cost_sampling()` as the program had it) |
 | `events` | the event echo's lines (`src/core/echo.c`) for what the program polled since the last call: the newest 256, the older counted, none from before the client connected; `wait_ms` waits for the first line and then for its frame's batch, `until` for the first line that holds a text |
 | `key` | a key by name (the schema lists them, aliases such as `Esc`, `Return`, `Ctrl` are taken): tap, press, release or `repeat`, with `modifiers` held round it |
 | `text` | up to 4095 bytes of committed characters, paced to the queue's room, and the reply says how many arrived |
+| `touch` | a touchscreen's contacts, handed in where a backend's are: down, move, up, cancel, `tap` and `drag` (to_x, to_y, in steps), several at once by `id` (*Touch and pen*) |
+| `pad` | a gamepad the port plugs in, in a slot of its own: connect, press, release, `axis`, disconnect, where the program opened pads (*Gamepads and joysticks*) |
 | `pointer` | move, press, release, click (`count` 2 or 3), scroll, `drag` (to_x, to_y, in steps), `relative` (a captured pointer's only motion), with `modifiers` |
-| `capture` | the next frame presented, read back from the GPU, as a PNG shrunk to `max_width` after a `region` crop; a move to another GPU is waited out. `time` holds the frame clock (`FNL_FRAME_TIME`) at that many seconds first, a negative one lets it run |
-| `record` | frames stepped one at a time, `dt` apart from `time`, each written to `path` as raw RGB24, `region` cropping it: a picture that does not follow the wall, for an encoder reading a FIFO. Refused on a TCP port, whose client is not known to be this account's. The FIFO is opened and written without blocking, since the window's close waits for this thread, and a client that hangs up ends it. A size that changes under it is an error, the frames having none of their own; the clock is left at the last frame |
+| `capture` | the next frame presented, read back from the GPU, as a PNG shrunk to `max_width` after a `region` crop; a move to another GPU is waited out. `time` holds the frame clock (`FNL_FRAME_TIME`) at that many seconds first, a negative one lets it run, and the client's going puts it back as it was: the program has no call that would |
+| `record` | frames stepped one at a time, `dt` apart from `time`, each written to `path` as raw RGB24, `region` cropping it: a picture that does not follow the wall, for an encoder reading a FIFO. Refused on a TCP port, whose client is not known to be this account's. The FIFO is opened and written without blocking, since the window's close waits for this thread, and a client that hangs up ends it; Windows' own, a named pipe, has no such write, and only a file on a disk is taken there. A size that changes under it is an error, the frames having none of their own; the clock is left at the last frame while the client stays |
 | `controls` | the library's titlebar controls and window buttons as rectangles in points, with a box's tick or the frame-rate box's number, and the rows of an open drop-down: what to click |
 | `log` | the warnings and errors the library has logged, newest first, with the level the sink was handed: `count` of every one written and the last eight's `{level, text}`. A round reads this to know its log was clean, which the text on stderr cannot say -- a level is not in it, so a harness would have to know every line a good round prints by its text and call the rest a complaint |
 | `window` | the knobs the titlebar and a caller have: fullscreen, maximized, minimize, antialias, supersample, title, vsync, the frame-rate cap, the scene's clock held, metrics panel, text entry, GPU, output, mode, how a mode is shown (aspect, overscan) and which refreshes are listed, size, release the pointer, close |
@@ -16317,27 +16814,28 @@ with no consent dialog and no question of focus, and a fault is armed at
 the moment it is wanted rather than at start. An agent driving the testbed
 needs nothing beside the program.
 
-What it is not: the window server's side. Input put in where the backend
-would put it never passed through the compositor, its focus or its keymap
--- `key` makes no character, which is the layout's and the backend's, and a
-titlebar drag asks the window server for a move with no real press behind
-it, which it may refuse -- and the picture is the frame as drawn, not as
-composited, and has no cursor plane in it (`tools/drive/kms_grab.c` is the
-scanout, run as root there). Only the KMS backend keeps a pointer of its own
-that the port can move (`FnlBackendVtbl::pointer_warp`): there the cursor
-follows. Under a window server the pointer is a person's, and the program is
-told of a position the cursor does not show -- unless `FNL_MCP_WARP=1`, which
-puts the real cursor there too (`xcb_warp_pointer`, `SetCursorPos`,
-`CGWarpMouseCursorPosition`; read back on Windows and macOS by the agents'
-`ptr`) and so is for a desktop nobody is using. Wayland has a request
-for it only where the compositor offers `wp_pointer_warp_v1` (mutter and KWin
-do, weston does not), and the compositor decides, under the enter's serial,
-with the pointer inside the window and the point inside its surface. GNOME 50
-ignored it for a window that had had no input, and honoured it -- the pointer
-read back where it was put -- once the window had been clicked. KWin 6.8.3,
-on schenker through a uinput mouse, answered at once with a `wl_pointer.motion`
-at the surface point asked for (the window point and the grab ring), input or
-none.
+What it is not: the window server's side. Input put in where the backend would
+put it never passed through the compositor, its focus or its keymap -- `key`
+makes no character, which is the layout's and the backend's, and a drag of the
+titlebar or of an edge moves and sizes nothing: a window server runs those from
+a press of its own, so X11, Win32 and Cocoa are asked for none without a button
+really held, a compositor refuses one that names an old press, and on KMS there
+is nothing to move -- and the picture is the frame as drawn, not as composited,
+and has no cursor plane in it (`tools/drive/kms_grab.c` is the scanout, run as
+root there). Only the KMS backend keeps a pointer of its own that the port can
+move (`FnlBackendVtbl::pointer_warp`): there the cursor follows. Under a window
+server the pointer is a person's, and the program is told of a position the
+cursor does not show -- unless `FNL_MCP_WARP=1`, which puts the real cursor
+there too (`xcb_warp_pointer`, `SetCursorPos`, `CGWarpMouseCursorPosition`;
+read back on Windows and macOS by the agents' `ptr`) and so is for a desktop
+nobody is using. Wayland has a request for it only where the compositor offers
+`wp_pointer_warp_v1` (mutter and KWin do, weston does not), and the compositor
+decides, under the enter's serial, with the pointer inside the window and the
+point inside its surface. GNOME 50 ignored it for a window that had had no
+input, and honoured it -- the pointer read back where it was put -- once the
+window had been clicked. KWin 6.8.3, on schenker through a uinput mouse,
+answered at once with a `wl_pointer.motion` at the surface point asked for (the
+window point and the grab ring), input or none.
 
 **The program opens the port and adds tools to it.** `FNL_MCP` is a fixture
 from outside, which a harness sets; a program whose own tests drive it by
@@ -16493,7 +16991,10 @@ Windows one is a scheduled task the laptop's user registers; the master ssh
 forwards two loopback ports, the agent dials back and the program's stderr
 comes down the second. The Mac's is the last command of a held ssh
 connection, its stdin and stdout the line; the program itself is ssh's, as
-round's `--ssh` starts one. `win64-vulkan-native` and
+round's `--ssh` starts one. It greets in 0.06 s, a copy just made as soon as
+one that has run and one written over a running agent as soon as either, and
+a connection from its ssh to its close takes half a second (macOS 26,
+2026-12-26). `win64-vulkan-native` and
 `win64-d3d12-native` pass 55 checks each, `macos-metal-native` and
 `macos-vulkan-native` 55 each. Three things the laptops taught: a Mac's
 pointer moves by absolute CGEvents, a relative nudge carrying only a
@@ -16608,8 +17109,8 @@ the stored form was 8 MB.
 
 `tools/drive/mcp_check.c` is the check: run against a program started with
 `FNL_MCP=1 --text-input`, over the socket or through `fenestal-mcp` over ssh,
-it drives it as an agent would and says PASS or FAIL for each of twenty-three
-things and two more for each GPU it can move to, and writes the ledger a line.
+it drives it as an agent would and says PASS or FAIL for each thing it asks,
+two more for each GPU it can move to among them, and writes the ledger a line.
 It has passed on schenker's KDE Wayland, KMS, Xorg and weston, on Windows 11
 with Vulkan and Direct3D 12, and on macOS with Metal and Vulkan (MoltenVK).
 
@@ -16708,7 +17209,10 @@ named has the reason.
 * **`src/core/` names no window server, no DRM or evdev, and no graphics
   API**, not one file excused; `tools/check-layering.c` checks it — see
   *Source layout*. A backend's or a renderer's state lives behind
-  `App::backend_state` or `App::renderer_state`, never in `App`.
+  `App::backend_state` or `App::renderer_state`, never in `App`; and its
+  headers are its own directory's to include, but for a bridge
+  (`surface_*`), which sees a backend's, and for `src/backend/`'s own, which
+  the backends and `src/pad/` share. The same tool checks that.
 * **What the backends do alike is written once, in `src/core/`**:
   the hit test, the press, the drag, the reticle, the size gate. A backend
   translates; it does not decide — see *Two dispatch tables*.

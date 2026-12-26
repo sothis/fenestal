@@ -54,9 +54,8 @@ static const char *const LOADER_NAMES[] = {
  * listing thread's for vk_list_gpus()'s while another renderer draws. A
  * plain static remembers the answer, refusal included, because no two run
  * at once: the first two are one thread at a time, and the listing makes
- * its instance only while Vulkan is not drawing and publishes Vulkan's
- * entries, which a move to Vulkan is made from, only once that instance
- * is gone (vk_list_gpus()). */
+ * its instance only while Vulkan is not drawing and is over before
+ * another renderer is built (renderer_swap()). */
 FnlResult vk_load_global(void)
 {
 	static int  state;      /* 0 untried, 1 loaded, -1 refused */

@@ -8,8 +8,8 @@
  * their primary planes are read once at open, with each plane's FB_ID,
  * CRTC_ID and the rest of its placement by name -- the kernel gives no id for
  * them any other way -- and every commit then names the CRTC (ACTIVE,
- * MODE_ID), the connector (CRTC_ID) and the plane (CRTC_ID, FB_ID, SRC_* and
- * CRTC_*), one transaction for all of them.
+ * MODE_ID and its colour tables), the connector (CRTC_ID) and the plane
+ * (CRTC_ID, FB_ID, SRC_* and CRTC_*), one transaction for all of them.
  *
  * A mode travels as a property blob (DRM_IOCTL_MODE_CREATEPROPBLOB), freed
  * once its commit is issued: the kernel has copied it by then, and nothing
@@ -48,11 +48,22 @@
  * names no state type. */
 #define AT_MAX_CONNS  32
 
+/* What a CRTC does to the colours it scans out, set to none with every mode:
+ * the kernel keeps them over a change of master and its own console's set
+ * leaves them, so a desktop's night light or profile, on another VT, would
+ * tint every frame here. Mesa's display path takes the same three off a
+ * CRTC it sets. */
+#define AT_COLOUR 3
+static const char *const COLOUR_PROPS[AT_COLOUR] = {
+	"GAMMA_LUT", "DEGAMMA_LUT", "CTM",
+};
+
 /* One CRTC, the primary plane that drives it and the cursor plane over it. */
 typedef struct {
 	uint32_t crtc_id, plane_id;
 	uint32_t active;   /* the CRTC's ACTIVE */
 	uint32_t mode_id;  /* the CRTC's MODE_ID */
+	uint32_t colour[AT_COLOUR]; /* COLOUR_PROPS, 0 for one it has not */
 	uint32_t p_crtc_id, p_fb_id;
 	uint32_t p_src_x, p_src_y, p_src_w, p_src_h;
 	uint32_t p_crtc_x, p_crtc_y, p_crtc_w, p_crtc_h;
@@ -244,6 +255,8 @@ static bool at_crtc_read(int fd, AtCrtc *c, const uint32_t *planes,
 	static const char *const CRTC_PROPS[2] = { "ACTIVE", "MODE_ID" };
 	uint32_t cp[2], pp[10];
 	at_props(fd, c->crtc_id, DRM_MODE_OBJECT_CRTC, CRTC_PROPS, 2, cp, NULL);
+	at_props(fd, c->crtc_id, DRM_MODE_OBJECT_CRTC, COLOUR_PROPS, AT_COLOUR,
+			 c->colour, NULL);
 	c->active  = cp[0];
 	c->mode_id = cp[1];
 	if (!c->active || !c->mode_id || !at_plane_props(fd, c->plane_id, pp))
@@ -447,10 +460,27 @@ bool kms_atomic_set_src(struct KmsAtomic *at, uint32_t connector,
 	return kms_atomic_set_many(at, &part, 1, how, stamp);
 }
 
+void kms_colour_clear(int fd, uint32_t crtc)
+{
+	uint32_t ids[AT_COLOUR];
+	uint64_t now[AT_COLOUR] = { 0 };
+	at_props(fd, crtc, DRM_MODE_OBJECT_CRTC, COLOUR_PROPS, AT_COLOUR, ids,
+			 now);
+	for (int k = 0; k < AT_COLOUR; k++) {
+		struct drm_mode_obj_set_property none = {
+			.prop_id  = ids[k],
+			.obj_id   = crtc,
+			.obj_type = DRM_MODE_OBJECT_CRTC,
+		};
+		if (ids[k] && now[k])
+			(void)at_ioctl(fd, DRM_IOCTL_MODE_OBJ_SETPROPERTY, &none);
+	}
+}
+
 /* Each part's objects: its CRTC, its connector and its primary plane, and
  * its cursor plane where KMS_COMMIT_NO_CURSOR asks. */
 #define AT_SET_OBJS  4
-#define AT_SET_PROPS (16 + KMS_SET_CONN_PROPS)
+#define AT_SET_PROPS (16 + AT_COLOUR + KMS_SET_CONN_PROPS)
 
 bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
 						 unsigned how, uint64_t stamp)
@@ -504,9 +534,12 @@ bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
 		const uint64_t w  = (uint64_t)s->mode->hdisplay;
 		const uint64_t h  = (uint64_t)s->mode->vdisplay;
 		const uint64_t sw = (uint64_t)s->src_w, sh = (uint64_t)s->src_h;
+		uint32_t colour = 0;
+		for (int q = 0; q < AT_COLOUR; q++)
+			colour += c->colour[q] != 0;
 		const uint32_t o[3] = { s->crtc, s->connector, c->plane_id };
 		const uint32_t k[3] = {
-			2, (link ? 2u : 1u) + (uint32_t)s->conn_n, 10
+			2 + colour, (link ? 2u : 1u) + (uint32_t)s->conn_n, 10
 		};
 		const uint32_t pr[13] = {
 			c->active, c->mode_id,
@@ -529,6 +562,12 @@ bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
 		for (int j = 0; j < 13; j++, np++) {
 			props[np] = pr[j];
 			vals[np]  = va[j];
+			/* The CRTC's others, in its place after its MODE_ID. */
+			for (int q = 0; j == 1 && q < AT_COLOUR; q++)
+				if (c->colour[q]) {
+					props[++np] = c->colour[q];
+					vals[np]    = 0;
+				}
 			/* The connector's others, in its place after its CRTC_ID. */
 			if (j == 2 && link) {
 				props[++np] = link;

@@ -260,6 +260,37 @@ bad:
 	return NULL;
 }
 
+static const char *digits_end(const char *p)
+{
+	while (isdigit((unsigned char)*p))
+		p++;
+	return p;
+}
+
+/* Where the grammar's number at `p` ends, `p` itself where it has none:
+ * strtod() takes hex, inf, a leading '+' or '.', "5." and "01" as well. */
+static const char *number_end(const char *p)
+{
+	const char *q = p + (*p == '-'), *d = digits_end(q);
+	if (d == q)
+		return p;
+	q = *q == '0' ? q + 1 : d;
+	if (*q == '.') {
+		d = digits_end(q + 1);
+		if (d == q + 1)
+			return p;
+		q = d;
+	}
+	if (*q == 'e' || *q == 'E') {
+		q += q[1] == '+' || q[1] == '-' ? 2 : 1;
+		d = digits_end(q);
+		if (d == q)
+			return p;
+		q = d;
+	}
+	return q;
+}
+
 static JVal *number(P *s, char *err, size_t en)
 {
 	const char *at = s->p;
@@ -269,9 +300,7 @@ static JVal *number(P *s, char *err, size_t en)
 		fail(err, en, "expected a value");
 		return NULL;
 	}
-	/* What strtod takes and JSON does not: hex, inf, a leading '+'. */
-	if (*at == '+' || (at[0] == '0' && at[1] == 'x') ||
-		(at[0] == '0' && at[1] == 'X') || !isfinite(v)) {
+	if (end != number_end(at) || !isfinite(v)) {
 		fail(err, en, "a number JSON does not have");
 		return NULL;
 	}
@@ -332,6 +361,17 @@ static JVal *value(P *s, char *err, size_t en)
 	return v;
 }
 
+/* Where the reader stopped, put to what it said. */
+static void fail_place(const char *text, const P *s, char *err, size_t en)
+{
+	const size_t said = en ? strlen(err) : 0, len = strlen(text);
+	size_t       at   = (size_t)(s->p - text);
+	if (at > len)
+		at = len; /* an escape cut short is read up to its end */
+	if (said < en)
+		snprintf(err + said, en - said, ", at byte %zu", at);
+}
+
 JVal *json_parse(const char *text, char *err, size_t en)
 {
 	P s = { text, 0 };
@@ -340,15 +380,15 @@ JVal *json_parse(const char *text, char *err, size_t en)
 		return NULL;
 	}
 	JVal *v = value(&s, err, en);
-	if (!v)
-		return NULL;
-	skip_ws(&s);
-	if (*s.p) {
+	if (v) {
+		skip_ws(&s);
+		if (!*s.p)
+			return v;
 		json_free(v);
 		fail(err, en, "something after the value");
-		return NULL;
 	}
-	return v;
+	fail_place(text, &s, err, en);
+	return NULL;
 }
 
 void json_free(JVal *v)

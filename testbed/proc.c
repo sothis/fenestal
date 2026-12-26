@@ -10,8 +10,9 @@
  * and /proc/self/statm on Linux, getrusage() and the task's basic info on
  * macOS, GetProcessTimes() and K32GetProcessMemoryInfo() -- kernel32's, so
  * nothing more is linked -- on Windows. The library's metrics panel reads
- * the same figures the same way (src/core/metrics.c) for its own drawing;
- * these are the program's, for a line a harness reads and for the record.
+ * the same figures the same way (src/core/metrics.c) for its own drawing,
+ * the CPU's spread over the machine's cores there; these are the program's,
+ * for a line a harness reads and for the record.
  *
  * And for the benchmark's record (bench.h): the CPU split into user and
  * system time, the peak resident set, the thread count, and the machine

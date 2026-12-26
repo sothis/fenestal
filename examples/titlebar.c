@@ -77,7 +77,8 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 		if (ev.button.x < GRIP_W) {
 			/* A drag of our own choosing, from the press still held: the
 			 * window by the grip, or its corner with Shift down. */
-			if (fnl_key_down(app, FNL_KEY_LSHIFT))
+			if (fnl_key_down(app, FNL_KEY_LSHIFT) ||
+				fnl_key_down(app, FNL_KEY_RSHIFT))
 				fnl_begin_resize(app, FNL_EDGE_TOP_LEFT);
 			else
 				fnl_begin_move(app);
@@ -104,6 +105,9 @@ int main(void)
 	FnlApp *app;
 	if (fnl_init(&desc, &app) < 0)
 		return 1;
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(app, false);
 	/* Before fnl_run(): the bar is ours from the first frame. With the
 	 * library's own bar, fnl_titlebar_reserve() would lend a run of it.
 	 * The floor is measured for the title and the strip together, so the

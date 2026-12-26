@@ -13,7 +13,7 @@
  * Objective-C under ARC, which Metal needs.
  *
  * Shows: fnl_metal_gpu fnl_metal_scene_layout fnl_metal_scene
- *        fnl_renderer fnl_gpu_name
+ *        fnl_renderer fnl_gpu_name fnl_scene_failed
  */
 
 #include <fenestal/fnl_metal.h>
@@ -42,18 +42,22 @@ typedef struct {
 
 /* The device and the layouts belong to one device generation: asked again
  * after every loss, which may land on another GPU. A pipeline state per
- * target that has a layout. */
+ * target that has a layout. What cannot be built is told to the library,
+ * which closes the window with the reason rather than show it black. */
 static void on_gpu_created(void *ud, FnlApp *app)
 {
 	Scene *s = (Scene *)ud;
 	FnlMetalGpu gpu;
-	if (!fnl_metal_gpu(app, &gpu))
+	if (!fnl_metal_gpu(app, &gpu)) {
+		fnl_scene_failed(app, "no Metal device to build on");
 		return;
+	}
 	NSError *err = nil;
 	id<MTLLibrary> lib = [gpu.device
 		newLibraryWithSource:@(FILL_MSL) options:nil error:&err];
 	if (!lib) {
 		fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+		fnl_scene_failed(app, "the scene's shaders do not compile");
 		return;
 	}
 	MTLDepthStencilDescriptor *dd = [[MTLDepthStencilDescriptor alloc] init];
@@ -72,6 +76,11 @@ static void on_gpu_created(void *ud, FnlApp *app)
 			(MTLPixelFormat)s->layout[t].depth_format;
 		s->pso[t] = [gpu.device newRenderPipelineStateWithDescriptor:d
 															   error:&err];
+		if (!s->pso[t]) {
+			fprintf(stderr, "%s\n", err.localizedDescription.UTF8String);
+			fnl_scene_failed(app, "the device refused the scene's pipeline");
+			return;
+		}
 	}
 }
 

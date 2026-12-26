@@ -22,11 +22,13 @@
  * entry of the list.
  *
  * FNL_GPU_DRIVER turns it on: a driver's name binds that one before the
- * window first draws, and anything else ("switch") leaves the GPU as it is.
- * Off by default, since the entries are moves a round over the list would
- * otherwise make. The KMS backend's alone, where the program is the only
- * display client and so the only thing that can hold the GPU open; under a
- * window server the other driver's boot entry is the way.
+ * window first draws, and anything else ("switch") binds none: a GPU on
+ * nouveau whose NVIDIA module is not loaded is only moved there and back once,
+ * to load it (app_gpu_drivers_start()). Off by default, since the entries are
+ * moves a round over the list would otherwise make. The KMS backend's alone,
+ * where the program is the only display client and so the only thing that can
+ * hold the GPU open; under a window server the other driver's boot entry is
+ * the way.
  */
 #include "core/app.h"
 
@@ -609,8 +611,7 @@ void app_gpu_hotplug_poll(App *a)
 	 * window draws with and one opening is being built on -- and the
 	 * hotplug is every window's, so each would rebuild it under the
 	 * other. Owed until the host is one window again. */
-	if (fnl_atomic_load_u32(&a->host->window_count) > 1 ||
-		fnl_atomic_load_u32(&a->host->opening) > 0) {
+	if (host_shared(a->host)) {
 		/* The gate takes turns, and a window that opens during them stops
 		 * it being asked again: a veil this poll began would stay down
 		 * for as long as the rebuild is owed. Only this poll's -- one a
@@ -625,12 +626,12 @@ void app_gpu_hotplug_poll(App *a)
 	if (!app_veil_gate(a))
 		return;
 	a->gpu_hotplug_veiled = false;
-	/* Stored before the openers are counted again, as a move's is, so the
+	/* Stored before the windows are counted again, as a move's is, so the
 	 * two sees are sequenced; renderer_swap() clears it. A window that
-	 * began opening while the veil came down defers the rebuild, and the
-	 * veil that came down for it lifts. */
+	 * began opening while the veil came down, or has opened, defers the
+	 * rebuild, and the veil that came down for it lifts. */
 	fnl_atomic_store_u32(&a->host->renderer_moving, 1);
-	if (fnl_atomic_load_u32(&a->host->opening) > 0) {
+	if (host_shared(a->host)) {
 		fnl_atomic_store_u32(&a->host->renderer_moving, 0);
 		app_veil_lift(a);
 		return;

@@ -73,7 +73,5 @@ const Ctl   *ctl_by_label(const Ctl *c, int n, const char *name,
 						  const char *label);
 void         click_at(Port *p, double x, double y);
 void         click_ctl(Port *p, const Ctl *c);
-void         tap(Port *p, const char *key);
-const char  *events_text(Port *p, int wait_ms, const char *want);
 
 #endif /* FNL_DRIVE_HARNESS_H */

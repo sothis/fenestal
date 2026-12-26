@@ -69,10 +69,11 @@ static int cmp(const void *a, const void *b)
 	return (x > y) - (x < y);
 }
 
+/* By nearest rank, as the benchmark's figures are. */
 static double median(double *v, int n)
 {
 	qsort(v, (size_t)n, sizeof *v, cmp);
-	return v[n / 2];
+	return v[(n - 1) / 2];
 }
 
 int open_main(int argc, char **argv)

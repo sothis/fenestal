@@ -221,26 +221,10 @@ static bool str_eq(const JVal *v, const char *s)
 
 /* ---- where a record was taken ------------------------------------------- */
 
-/* place(): the host, the renderer and backend, and the GPU in the driver's
- * short name where it has one. */
+/* place(): the host, the renderer and backend, and the GPU as its driver
+ * names it, which tells NVK's from NVIDIA's own where the short name does
+ * not. */
 static void place(const Rec *r, char *out, size_t n)
-{
-	const char *host = "?";
-	str_at(json_get(r->doc, "machine"), "host", &host);
-	const JVal *p     = json_get(r->doc, "platform");
-	const char *rend = "";
-	const char *back = "";
-	const char *gpu  = "";
-	str_at(p, "renderer", &rend);
-	str_at(p, "backend", &back);
-	if (!str_at(p, "gpu_short", &gpu))
-		str_at(p, "gpu", &gpu);
-	snprintf(out, n, "%s, %s on %s, %s", host, rend, back, gpu);
-}
-
-/* full_place(): the GPU as its driver names it, which tells NVK's from
- * NVIDIA's own where the short name does not. */
-static void full_place(const Rec *r, char *out, size_t n)
 {
 	const char *host = "?";
 	str_at(json_get(r->doc, "machine"), "host", &host);
@@ -1092,11 +1076,14 @@ static double mean_of(Rec *const runs[], int n, const char *group,
 
 static void side(const char *name, Rec *const runs[], int n, Str *out)
 {
-	char where[400], under[400];
+	char where[400], under[400], size[64];
+	bool has = false;
 	place(runs[0], where, sizeof where);
 	conditions(runs[0], under, sizeof under);
-	str_addf(out, "%s: %s, %s (%d run%s)", name, where, under, n,
-			 n == 1 ? "" : "s");
+	/* The presented size with them: two runs compare only at one. */
+	size_px(runs[0], size, sizeof size, &has);
+	str_addf(out, "%s: %s, %s, %s (%d run%s)", name, where,
+			 has ? size : "size unknown", under, n, n == 1 ? "" : "s");
 }
 
 static void compare(Rec *const ra[], int na, Rec *const rb[], int nb)
@@ -1248,7 +1235,7 @@ static bool fit_apart(const char *key)
 static void group_key(const Rec *r, char *out, size_t n)
 {
 	char place_s[400];
-	full_place(r, place_s, sizeof place_s);
+	place(r, place_s, sizeof place_s);
 	const JVal *opts = json_get(r->doc, "options");
 	/* The keys sorted; each "key=value". */
 	char  keys[128][80];
@@ -1327,7 +1314,7 @@ static void fits_markdown(void)
 	int nsing = 0;
 	for (int g = 0; g < ngroups; g++) {
 		char where[400], under[400];
-		full_place(&docs[first[g]], where, sizeof where);
+		place(&docs[first[g]], where, sizeof where);
 		conditions(&docs[first[g]], under, sizeof under);
 		int n = 0;
 		for (int i = first[g]; i < ndocs; i++) {
@@ -2466,8 +2453,8 @@ static void page_add(const char *title, const Str *body)
 	str_free(&v);
 }
 
-/* A table: `rows` are (anchor or NULL, cells); the first `first_text`
- * columns are words and the rest figures. */
+/* A table of `nrows` rows, each its anchor, or NULL, and its `ncells` cells;
+ * the first `first_text` columns are words and the rest figures. */
 static void html_table_add(Str *out, const char *const *head, int nhead,
 						   const char *const *anchors, char *cells,
 						   int cell_stride, int nrows, int ncells,

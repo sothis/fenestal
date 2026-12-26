@@ -146,6 +146,9 @@ static void on_record(void *ud, FnlApp *app, const FnlFrame *frame)
 static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 {
 	(void)ud;
+	/* Whether the library sizes the scene (B): kept here, as nothing says
+	 * that a size of the caller's own (S) turned it off. */
+	static bool budget;
 	FnlEvent ev;
 	while (fnl_poll_event(app, &ev)) {
 		if (ev.type != FNL_EVENT_KEY || !ev.key.pressed || ev.key.repeat)
@@ -162,15 +165,15 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 		if (ev.key.key == FNL_KEY_D && fnl_offscreen_supported(app))
 			fnl_set_supersample(app, fnl_supersample(app) > 100 ? 100
 															   : 150);
-		if (ev.key.key == FNL_KEY_S)
+		if (ev.key.key == FNL_KEY_S) {
 			fnl_set_scene_size_px(app, frame->scene_w_px >= frame->area_w_px
 									   ? frame->area_w_px / 2 : 0,
 									   frame->scene_w_px >= frame->area_w_px
 									   ? frame->area_h_px / 2 : 0);
-		/* Or the library sizes it, to a GPU time a frame: a toggle here,
-		 * which a size of the caller's own (S) turns off. */
+			budget = false;
+		}
+		/* Or the library sizes it, to a GPU time a frame. */
 		if (ev.key.key == FNL_KEY_B) {
-			static bool budget;
 			budget = !budget;
 			fnl_set_scene_budget_ms(app, budget ? 2.0 : 0.0);
 		}

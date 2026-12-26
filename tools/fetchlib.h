@@ -42,6 +42,12 @@ bool fetch_sha256(const char *path, char out[65]);
  * the host has. False when it did not arrive. */
 bool fetch_download(const char *url, const char *path);
 
+/* `dir`, made, and this process alone at work in it until the descriptor is
+ * closed or the process ends: two builds want the same thing at once and would
+ * share its `.part`, so the second waits here, and then asks again whether it
+ * is there. -1 where the file system keeps no locks, and both go on. */
+int fetch_lock(const char *dir);
+
 /* argv, its stdio the caller's, waited: its status, or 127 for an exec
  * that failed. The _in forms run it in `cwd`. */
 int fetch_run(const char *const *argv);

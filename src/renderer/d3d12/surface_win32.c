@@ -101,24 +101,40 @@ static IDXGIOutput *output_showing(IDXGIAdapter *ad, HMONITOR mon)
 	}
 }
 
+static HMONITOR window_monitor(const App *a)
+{
+	return MonitorFromWindow(win32_present_hwnd(a->backend_state),
+							 MONITOR_DEFAULTTOPRIMARY);
+}
+
 /* Whether the window's output is in an advanced colour mode, with the figures
- * read on the way: `true` leaves the output in `*out` for the caller to
- * release, the SDR white scale in `*scale` and the peak in `*peak`, both in
- * scRGB's units. False leaves nothing held.
+ * read on the way: the SDR white scale in `*scale` and the peak in `*peak`,
+ * both in scRGB's units, which false leaves as they were.
  *
  * The output is looked for on the drawing adapter first and then on every
  * other: on a hybrid laptop the panel is wired to the integrated GPU, and
  * the discrete one that draws lists no output, its frames shown through the
  * other's. The colour mode and the peak are the monitor's, whichever
- * adapter lists it. */
-static bool colour_probe(App *a, IDXGIOutput **out, float *scale, float *peak)
+ * adapter lists it.
+ *
+ * What an adapter lists is as it stood when its factory was made, so where
+ * the displays have changed since, another factory takes that one's place
+ * and its adapters are asked: ours is the old one's, as the swapchain is,
+ * and each keeps the factory it came from. */
+static bool colour_probe(App *a, float *scale, float *peak)
 {
 	struct RendererState *g = D3D(a);
-	*out                    = NULL;
-	const HMONITOR mon =
-		MonitorFromWindow(win32_present_hwnd(a->backend_state),
-						  MONITOR_DEFAULTTOPRIMARY);
-	IDXGIOutput *o = output_showing((IDXGIAdapter *)(void *)g->adapter, mon);
+	const HMONITOR mon      = window_monitor(a);
+	g->colour_of            = mon;
+	IDXGIFactory4 *fresh    = NULL;
+	IDXGIOutput *o          = NULL;
+	if (IDXGIFactory4_IsCurrent(g->factory)) {
+		o = output_showing((IDXGIAdapter *)(void *)g->adapter, mon);
+	} else if (SUCCEEDED(CreateDXGIFactory2(0, &IID_IDXGIFactory4,
+											(void **)&fresh))) {
+		D3D_RELEASE(g->factory);
+		g->factory = fresh;
+	}
 	for (UINT32 i = 0; !o; i++) {
 		IDXGIAdapter1 *other = NULL;
 		if (FAILED(IDXGIFactory4_EnumAdapters1(g->factory, i, &other)) ||
@@ -160,11 +176,27 @@ static bool colour_probe(App *a, IDXGIOutput **out, float *scale, float *peak)
 		IDXGIOutput_Release(o);
 		return false;
 	}
+	IDXGIOutput_Release(o);
 	const float white = 80.0f * s;
 	*scale            = s;
 	*peak = d1.MaxLuminance > white ? d1.MaxLuminance / white : 1.0f;
-	*out              = o;
 	return true;
+}
+
+bool d3d_bridge_colour_moved(App *a)
+{
+	struct RendererState *g = D3D(a);
+	if (!app_color_is_hdr(a->want_color) || a->color_named ||
+		(window_monitor(a) == g->colour_of &&
+		 IDXGIFactory4_IsCurrent(g->factory)))
+		return false;
+	float scale = 1.0f, peak = 1.0f;
+	const bool hdr = colour_probe(a, &scale, &peak);
+	if (hdr != g->hdr || scale != g->sdr_scale)
+		return true;
+	g->peak = peak;
+	app_publish_peak(a, peak);
+	return false;
 }
 
 /* The swapchain itself, in the format `g` was resolved to. Flip discard, the
@@ -223,9 +255,9 @@ static FnlResult swapchain_create(App *a)
  * aspire's 960M a refresh (DESIGN, measured), so it is not carried for
  * nothing -- and since DXGI refuses a resize that adds or removes it, a
  * vsync change makes the swapchain again (d3d_swapchain_remake()). */
-UINT d3d_swapchain_flags(const App *a)
+UINT d3d_swapchain_flags(const App *a, bool vsync)
 {
-	const bool tear = D3D(a)->tearing && !fnl_atomic_load_bool(&a->vsync);
+	const bool tear = D3D(a)->tearing && !vsync;
 	return DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT |
 		   (tear ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
 }
@@ -238,7 +270,7 @@ UINT d3d_swapchain_flags(const App *a)
  * interval are the new swapchain's. The size is the buffer room's, as at any
  * build, so the resize after it has nothing to do. `recolour` is no: the
  * output's colour is not resolved again. */
-FnlResult d3d_swapchain_remake(App *a)
+FnlResult d3d_swapchain_remake(App *a, bool vsync)
 {
 	struct RendererState *g = D3D(a);
 	/* The frame-latency object is the old swapchain's, and the bridge's
@@ -249,15 +281,14 @@ FnlResult d3d_swapchain_remake(App *a)
 		g->frame_wait = NULL;
 	}
 	D3D_RELEASE(g->swapchain);
-	return d3d_bridge_swapchain(a, false);
+	return d3d_bridge_swapchain(a, false, vsync);
 }
 
-FnlResult d3d_bridge_swapchain(App *a, bool recolour)
+FnlResult d3d_bridge_swapchain(App *a, bool recolour, bool vsync)
 {
 	struct RendererState *g = D3D(a);
-	g->sc_flags             = d3d_swapchain_flags(a);
+	g->sc_flags             = d3d_swapchain_flags(a, vsync);
 
-	IDXGIOutput *out = NULL;
 	if (recolour) {
 		/* The SDR answer until the output says otherwise. */
 		g->back_format  = D3D_BACK_FORMAT;
@@ -267,13 +298,8 @@ FnlResult d3d_bridge_swapchain(App *a, bool recolour)
 		g->peak         = 1.0f;
 
 		const bool asked = app_color_is_hdr(a->want_color);
-		if (asked) {
-			g->hdr = colour_probe(a, &out, &g->sdr_scale, &g->peak);
-			/* The probe's output is its own reference, and nothing below
-			 * uses it: released here so the swapchain's failure paths
-			 * cannot leak it. */
-			D3D_RELEASE(out);
-		}
+		if (asked)
+			g->hdr = colour_probe(a, &g->sdr_scale, &g->peak);
 		if (asked && !g->hdr)
 			fnl_log(FNL_LOG_INFO,
 					"this output is not in an advanced colour mode; "

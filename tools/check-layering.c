@@ -17,9 +17,11 @@
  * into it. So this counts the references and prints a table.
  *
  * Comments are stripped first, since the tree's prose names the APIs it
- * forbids, and includes with them: backend.h names every backend.
- * Objective-C is read as C is: its comments are C's, and its #imports are
- * includes of another spelling.
+ * forbids. An include is looked at apart and by its path, being how one layer
+ * reaches into another that no name of an API's shows: a header below a
+ * backend's or a renderer's directory is that directory's alone, bar a
+ * renderer's bridges, the surface_* files. Objective-C is read as C is: its
+ * comments are C's, and its #imports are includes of another spelling.
  *
  * Two prefixes are ambiguous and are not silently resolved: VK_ is Vulkan's
  * constants and also Win32's virtual keys, and WM_ is Win32's window
@@ -93,11 +95,58 @@ static char *read_file(const char *path)
 	return p;
 }
 
+/* An include of a header that is another layer's own, by the file that has
+ * it. */
+typedef struct {
+	char dir[256];
+	char file[256];
+	char path[256];
+} Crossing;
+static Crossing crossings[256];
+static int      ncross;
+
+/* One #include line's path against the layers. A state header is what
+ * completes App's opaque pointers, and what is read through one is spelled
+ * like anything of core's, so the names below never show it. src/backend's
+ * own files are the backends' together, and the pads' evdev reader's. */
+static void include_seen(const char *dir, const char *file, const char *line,
+						 size_t len)
+{
+	const char *q = memchr(line, '"', len);
+	const char *e =
+		q ? memchr(q + 1, '"', len - (size_t)(q + 1 - line)) : NULL;
+	if (!e)
+		return;
+	char path[256], owner[256];
+	snprintf(path, sizeof path, "src/%.*s", (int)(e - q - 1), q + 1);
+	const bool backend = !strncmp(path, "src/backend/", 12);
+	if (!backend && strncmp(path, "src/renderer/", 13) != 0)
+		return;
+	snprintf(owner, sizeof owner, "%s", path);
+	*strrchr(owner, '/') = '\0';
+	if (!strcmp(owner, dir))
+		return;
+	if (!strcmp(owner, "src/backend") &&
+		(!strncmp(dir, "src/backend/", 12) || !strcmp(dir, "src/pad")))
+		return;
+	if (backend && !strncmp(dir, "src/renderer/", 13) &&
+		!strncmp(file, "surface_", 8))
+		return;
+	if (ncross < (int)(sizeof crossings / sizeof crossings[0])) {
+		snprintf(crossings[ncross].dir, sizeof crossings[0].dir, "%s", dir);
+		snprintf(crossings[ncross].file, sizeof crossings[0].file, "%s",
+				 file);
+		snprintf(crossings[ncross].path, sizeof crossings[0].path, "%s",
+				 path);
+	}
+	ncross++;
+}
+
 /* Comments out, string and character literals kept whole, the #include and
- * #import lines removed. A literal is copied as it is because several say
- * what a shader file is called and the slash-star a pair of them makes
- * would open a comment. */
-static char *strip(const char *text)
+ * #import lines removed once include_seen() has read them. A literal is
+ * copied as it is because several say what a shader file is called and the
+ * slash-star a pair of them makes would open a comment. */
+static char *strip(const char *text, const char *dir, const char *file)
 {
 	const size_t n   = strlen(text);
 	char        *out = malloc(n + 1);
@@ -150,6 +199,8 @@ static char *strip(const char *text)
 				(k + 6 <= start + len && !strncmp(out + k, "import", 6)))
 				directive = true;
 		}
+		if (directive)
+			include_seen(dir, file, out + start, len);
 		if (!directive && len) {
 			memmove(out + w, out + start, len);
 			w += len;
@@ -466,7 +517,7 @@ static void walk(const char *rel)
 				char *text = read_file(file);
 				if (text) {
 					nread++;
-					char *clean = strip(text);
+					char *clean = strip(text, rel, names[i]);
 					free(text);
 					if (clean) {
 						count_into(owner, ALLOWED[owner].dir, names[i],
@@ -516,9 +567,9 @@ int main(int argc, char **argv)
 				root);
 		return 1;
 	}
-	if (!nfail && !nunmapped) {
-		printf("layering holds: no directory names an API it should "
-			   "not.\n");
+	if (!nfail && !nunmapped && !ncross) {
+		printf("layering holds: no directory names an API it should not, or "
+			   "includes a header that is another's own.\n");
 		return 0;
 	}
 	printf("LAYERING VIOLATIONS\n");
@@ -529,5 +580,9 @@ int main(int argc, char **argv)
 		printf("  %s/%s: %d %s reference%s\n", failures[i].dir,
 			   failures[i].file, failures[i].n, APIS[failures[i].api].name,
 			   failures[i].n > 1 ? "s" : "");
+	for (int i = 0;
+		 i < ncross && i < (int)(sizeof crossings / sizeof crossings[0]); i++)
+		printf("  %s/%s: includes %s, which is another layer's own\n",
+			   crossings[i].dir, crossings[i].file, crossings[i].path);
 	return 1;
 }

@@ -88,6 +88,9 @@ int main(void)
 				fnl_last_error());
 		return 1;
 	}
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(app, false);
 
 	/* The sizes a titlebar, a taskbar and a switcher want at 100% and
 	 * 200%. Set after fnl_init(), from any thread; the copy is the

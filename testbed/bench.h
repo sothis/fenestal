@@ -113,8 +113,8 @@ typedef enum {
 enum { REDRAW_EVERY_FRAME, REDRAW_AT_REST };
 enum { LATE_AUTO, LATE_OFF, LATE_FIXED };
 enum { AA_DEFAULT, AA_NONE, AA_MSAA, AA_MLAA, AA_TAAU };
-enum { BACKEND_AUTO };     /* then the names, BENCH_BACKENDS */
-enum { RENDERER_AUTO };    /* then the names, BENCH_RENDERERS */
+enum { BACKEND_AUTO };     /* then the names, bench_options.c's BACKENDS */
+enum { RENDERER_AUTO };    /* then the names, its RENDERERS */
 enum { SCALE_DESKTOP };    /* then the factors, bench_opt_scale120() */
 
 #define BENCH_TEXT_MAX 256
@@ -316,7 +316,7 @@ typedef struct {
 	double peak_rss_mib;
 	int    threads;
 	/* series: one row per interval */
-	BenchSeries rows;                    /* SERIES_COLUMNS values a row */
+	BenchSeries rows;              /* BENCH_SERIES_COLUMNS values a row */
 	/* the library's log while the window was open */
 	char  *log;
 	size_t log_len;
@@ -352,12 +352,21 @@ typedef struct {
 	const BenchResult *result;
 	const char        *written;          /* the file, or "" */
 	BenchAction        action;
+	/* The result's figures, worked out as the panel opens: each is a sort
+	 * of a series, up to BENCH_SAMPLES_MAX values, and the panel is drawn
+	 * every frame. */
+	BenchDist interval_ms, gpu_ms, cpu_ms, rss_mib, vram_mib, input_ms;
+	double    low_1pct_fps, low_01pct_fps;
 	/* the panel's own state */
-	int  page, row, hover, hover_button;
-	bool editing;
-	char edit[BENCH_TEXT_MAX];
+	int    page, row, hover, hover_button;
+	double wheel;                        /* a notch's part, on `row` */
+	bool   editing;
+	char   edit[BENCH_TEXT_MAX];
 } BenchPanel;
 
+/* A panel on `c`, and on `result` where there is one. */
+void bench_panel_init(BenchPanel *p, BenchConfig *c, const BenchResult *result,
+					  const char *written);
 void bench_panel_overlay(void *ud, FnlApp *app, const FnlFrame *frame);
 
 /* ---- proc.c: this process and this machine, for the record --------------- */

@@ -273,11 +273,12 @@ int main(int argc, char **argv)
 		printf("no record: the program said none (rc %d)\n", pr.rc);
 		ledger_failed(env, variant, "no record came back");
 		bad = 1;
-	} else if (pr.rc != 0) {
+	} else if (pr.rc != 0 && pr.rc != 2) {
 		/* A record and then a failed exit -- a sanitizer report at the
 		 * end, a rejected shutdown -- is no successful run, however
 		 * complete the record reads: none is kept, as the sweep keeps
-		 * none. */
+		 * none. But 2 is the testbed's own word for a run that was
+		 * invalid or aborted, whose record says why. */
 		char why[64];
 		snprintf(why, sizeof why, "the program exited %d", pr.rc);
 		fprintf(stderr, "bench: %s; its %d record(s) are not kept\n", why,

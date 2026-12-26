@@ -210,8 +210,9 @@ void main()
 	 * testbed/shaders/star.vert), so that FSAA has something to
 	 * sample.
 	 *
-	 * The hub is flat: at the very centre the wedges are thinner than a pixel
-	 * and would alias into noise whatever any filter does. */
+	 * The hub is a lighter grey than the field: the wedges meet in a point
+	 * over it, thinner than a pixel there, and alias whatever any filter
+	 * does; against this grey less of that shows. */
 	vec2  d = p - mid;
 	float r = length(d);
 	float R = minside * 0.28;

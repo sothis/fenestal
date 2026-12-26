@@ -7,8 +7,9 @@
  * its own directory and the log's. Every tool here is one program on both
  * systems, and only these differ -- Windows' names (closesocket,
  * TerminateProcess, WaitForSingleObject, GetModuleFileName), POSIX's
- * (close, kill/waitpid, readlink). `mcp_client.h` carries Sock and ProcId,
- * which both systems spell their own way.
+ * (close, kill/waitpid), and a program's own path, which each system has a
+ * call for. `mcp_client.h` carries Sock and ProcId, which both systems spell
+ * their own way.
  *
  * Static inline, so each tool that includes it gets the one copy it uses and
  * nothing is exported: these are not the library's, and the tools link
@@ -37,6 +38,12 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#elif defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
 #endif
 
 #include "mcp_client.h"
@@ -129,7 +136,9 @@ static inline int pf_proc_wait(ProcId pid)
 #endif
 }
 
-/* Whether a program has ended, and its status. */
+/* Whether a program this one started has ended, and its status. The ask that
+ * finds it ended reaps it on POSIX: it is asked no more after that. Never of
+ * a pid below 1, which waitpid() takes for a question about any child. */
 static inline bool pf_proc_ended(ProcId pid, int *rc)
 {
 #if defined(_WIN32)
@@ -158,33 +167,41 @@ static inline bool pf_proc_ended(ProcId pid, int *rc)
 
 /* ---- this program's own directory, and a directory it writes ------------ */
 
+/* Each system names a running program its own way: macOS has no /proc, and
+ * FreeBSD mounts none by default. */
 static inline bool pf_self_dir(char *out, size_t n)
 {
-#if defined(_WIN32)
 	char self[1024];
-	if (!GetModuleFileNameA(NULL, self, sizeof self))
+#if defined(_WIN32)
+	const DWORD sl = GetModuleFileNameA(NULL, self, sizeof self);
+	if (!sl || sl >= sizeof self)
 		return false;
-	char *slash = strrchr(self, '\\');
-	if (!slash)
-		slash = strrchr(self, '/');
-	if (!slash)
+#elif defined(__APPLE__)
+	uint32_t cap = sizeof self;
+	if (_NSGetExecutablePath(self, &cap) != 0)
 		return false;
-	*slash = '\0';
-	snprintf(out, n, "%s", self);
-	return true;
+#elif defined(__FreeBSD__)
+	int    mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+	size_t cap    = sizeof self;
+	if (sysctl(mib, 4, self, &cap, NULL, 0) != 0 || !self[0])
+		return false;
 #else
-	char          self[1024];
 	const ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
 	if (sl <= 0)
 		return false;
-	self[sl]    = '\0';
+	self[sl] = '\0';
+#endif
 	char *slash = strrchr(self, '/');
+#if defined(_WIN32)
+	char *back = strrchr(self, '\\');
+	if (!slash || (back && back > slash))
+		slash = back;
+#endif
 	if (!slash)
 		return false;
 	*slash = '\0';
-	snprintf(out, n, "%s", self);
-	return true;
-#endif
+	/* A path cut short is another directory. */
+	return (size_t)snprintf(out, n, "%s", self) < n;
 }
 
 /* The separator this system joins a directory and a name with. */

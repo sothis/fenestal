@@ -238,7 +238,7 @@ static void render_thread_stop(App *a)
 	a->quit = true;
 	fnl_cond_signal(&a->cond);
 	fnl_mutex_unlock(&a->lock);
-	fnl_thread_join(a->render_thread);
+	BACKEND(a)->thread_join(a, a->render_thread);
 	fnl_atomic_store_bool(&a->render_thread_started, false);
 	/* A move under way is waited for to its end: stopped halfway it would
 	 * leave the GPU with no driver. */
@@ -398,8 +398,12 @@ static void drain_size(App *a, const PendingReq *r)
 						  (r->maximized && r->maximized_val);
 	if (entering)
 		a->size_leave_at = 0.0;
+	/* A minimized window leaves nothing until it is back, whenever that is:
+	 * the wait is timed from there (Win32's iconic_settle()). */
+	const bool away = !BACKEND(a)->window_on_screen(a);
 	const bool leaving =
-		a->size_leave_at > 0.0 && now - a->size_leave_at <= SIZE_OWED_S;
+		a->size_leave_at > 0.0 &&
+		(away || now - a->size_leave_at <= SIZE_OWED_S);
 	if (r->size || entering)
 		a->size_owed = false;
 	if (r->size && leaving && (a->is_fullscreen || a->is_maximized)) {
@@ -417,7 +421,7 @@ static void drain_size(App *a, const PendingReq *r)
 		return;
 	/* The deadline first: a state left later is the user's, by the
 	 * titlebar or the server, and no answer to this ask. */
-	if (now - a->size_owed_at > SIZE_OWED_S) {
+	if (!away && now - a->size_owed_at > SIZE_OWED_S) {
 		a->size_owed = false;
 	} else if (!a->is_fullscreen && !a->is_maximized) {
 		a->size_owed = false;
@@ -601,6 +605,41 @@ static bool key_held_get(const App *a, FnlKey k)
 	return (fnl_atomic_load_u32(&a->keys_held[(unsigned)k / 32u]) >>
 			((unsigned)k % 32u)) &
 		   1u;
+}
+
+/* The keys whose press a calibration held back (App::keys_quiet), the input
+ * thread's alone. */
+static void key_quiet_set(App *a, FnlKey k, bool quiet)
+{
+	if (!key_tracked(k))
+		return;
+	const uint32_t bit = 1u << ((unsigned)k % 32u);
+	uint32_t *w        = &a->keys_quiet[(unsigned)k / 32u];
+	*w                 = quiet ? *w | bit : *w & ~bit;
+}
+
+static bool key_quiet_get(const App *a, FnlKey k)
+{
+	return key_tracked(k) &&
+		   ((a->keys_quiet[(unsigned)k / 32u] >> ((unsigned)k % 32u)) & 1u);
+}
+
+/* The keys whose press found text entry off (App::keys_typeless). A key the
+ * table does not name has no bit, and its repeats are judged by the mode. */
+static void key_typeless_set(App *a, FnlKey k, bool typeless)
+{
+	if (!key_tracked(k))
+		return;
+	const uint32_t bit = 1u << ((unsigned)k % 32u);
+	uint32_t *w        = &a->keys_typeless[(unsigned)k / 32u];
+	*w                 = typeless ? *w | bit : *w & ~bit;
+}
+
+static bool key_typeless_get(const App *a, FnlKey k)
+{
+	return key_tracked(k) && ((a->keys_typeless[(unsigned)k / 32u] >>
+							   ((unsigned)k % 32u)) &
+							  1u);
 }
 
 /* Tab or Shift+Tab: move the focus to the next or previous claim that asked
@@ -1044,16 +1083,30 @@ void app_content_px_rect(const App *a, int *x, int *y, int *w, int *h)
 		*h = ph;
 }
 
+/* The caller told whether the pointer is over the window, and where it
+ * crossed, as the backend last said it (app_pointer_presence()). */
+static void presence_tell(App *a)
+{
+	FnlEvent ev    = { .type = a->ptr_in ? FNL_EVENT_ENTER : FNL_EVENT_LEAVE };
+	ev.presence.x  = a->ptr_in_x;
+	ev.presence.y  = a->ptr_in_y;
+	a->ptr_in_told = a->ptr_in;
+	app_event(a, &ev);
+}
+
 /* Where the reticle is, and whether there is one, published only on a
  * change. Only a captured pointer has one: its position published the rest
  * of the time would re-record the frame for nothing. A capture beginning or
- * ending is answered at once where nothing invites a frame. */
+ * ending is answered at once where nothing invites a frame, and one ending
+ * tells the crossing it held back. */
 void app_reticle_publish(App *a)
 {
 	const int x   = (int)(a->cur_px + 0.5);
 	const int y   = (int)(a->cur_py + 0.5);
 	const bool on = a->pointer_captured;
 
+	if (!on && a->ptr_in != a->ptr_in_told)
+		presence_tell(a);
 	if (!on && !a->want_captured)
 		return;
 	if (a->want_captured == on && a->want_cursor_x == x &&
@@ -1111,6 +1164,16 @@ void app_reticle_move(App *a, double dx_px, double dy_px)
 	a->cur_py += dy_px;
 	reticle_bound(a, cw, ch);
 	app_reticle_publish(a);
+}
+
+/* The same place on a window of `by` times the pixels. Neither bounded nor
+ * published: the area it is bounded by is the one about to be. */
+void app_reticle_scale(App *a, double by)
+{
+	if (!a->pointer_captured)
+		return;
+	a->cur_px *= by;
+	a->cur_py *= by;
 }
 
 /* For an area that changed under the reticle. Clamped and not re-centred:
@@ -1558,8 +1621,10 @@ static FnlResult renderer_build(App *a, const FnlRendererVtbl *g,
 								bool may_fault)
 {
 	renderer_set(a, g);
-	a->device_lost = a->surface_lost = false;
-	double t                         = now_seconds();
+	/* With the third of them, which says why the surface was given up: a
+	 * renderer that went before it answered leaves it for the next loss. */
+	a->device_lost = a->surface_lost = a->surface_remake = false;
+	double t = now_seconds();
 	FnlResult rc =
 		may_fault && FNL_FAULT("renderer-refused")
 			? fnl_fail(FNL_ERR_NO_DEVICE, "%s refused (FNL_FAULT)", g->name)
@@ -1719,10 +1784,14 @@ void renderer_swap(App *a)
 	const FnlRendererVtbl *from = a->renderer;
 	const FnlRendererVtbl *to   = a->renderer_next;
 	a->renderer_next            = NULL;
-	/* With the moves offered, the listing ends first: a listing still
-	 * running rewrites what the next turn reads, and the listing after it
-	 * is started over this one's handle, which nothing would join then. */
-	if ((a->gpu_drivers_on || a->gpu_hotplug_relist) && a->lister_started) {
+	/* The listing ends first. One still running asks the renderer moved to
+	 * for its GPUs, and Vulkan's entries are one table for the process that
+	 * each instance made fills again (vk_load.c); with the moves offered it
+	 * rewrites what the next turn reads, and the listing after it is
+	 * started over this one's handle, which nothing would join then. A move
+	 * made from the list finds it over; a scene that would not build, and
+	 * goes to the renderer after, need not. */
+	if (a->lister_started) {
 		fnl_thread_join(a->lister);
 		a->lister_started = false;
 	}
@@ -1828,9 +1897,11 @@ void renderer_swap(App *a)
 	if (renderer_build_here(a, from) < 0) {
 		a->renderer      = NULL;
 		a->renderer_owed = from;
+		/* Not over: each turn builds it again (renderer_owed_retry()), and
+		 * a window created meanwhile would be built on what the host keeps
+		 * of the renderer, which each try makes and frees. */
+		return;
 	}
-	/* The move is over either way: landed on the one before, or owed a
-	 * rebuild of it. */
 	fnl_atomic_store_u32(&a->host->renderer_moving, 0);
 }
 
@@ -1842,6 +1913,7 @@ bool renderer_owed_retry(App *a)
 		return false;
 	}
 	a->renderer_owed = NULL;
+	fnl_atomic_store_u32(&a->host->renderer_moving, 0);
 	return true;
 }
 
@@ -2071,16 +2143,16 @@ FnlResult renderer_choose_and_build(App *a, const FnlInitDesc *d)
 	 * memory, a GPU gone), and there is no other to step to: every window on
 	 * the host shares the one renderer, by DESIGN *A second window*. */
 	/* A window created as a move lands would be built on the renderer the
-	 * host is leaving: refused, and the move's FNL_EVENT_GPU is the
-	 * caller's cue to open it again. Asked before the renderer is loaded
+	 * host is leaving: refused, for the caller to try again -- on the
+	 * move's FNL_EVENT_GPU, or without one, since a move gone back from
+	 * posts none. Asked before the renderer is loaded
 	 * and not after: renderer_swap() publishes the new renderer and then
 	 * clears the flag, so a load that finds the flag clear finds the new
 	 * renderer -- in that order, and not in the other. */
 	if (fnl_atomic_load_u32(&a->host->renderer_moving))
 		return fnl_fail(FNL_ERR_NO_DEVICE,
-						"a move to another GPU is landing; "
-						"fnl_window_create() once its FNL_EVENT_GPU "
-						"has come");
+						"a move to another GPU is being made; "
+						"fnl_window_create() again once it is over");
 	const FnlRendererVtbl *host_g =
 		(const FnlRendererVtbl *)fnl_atomic_load_ptr(&a->host->renderer);
 	if (host_g) {
@@ -2190,6 +2262,12 @@ uint32_t backend_noop_buffer_granularity(const App *a, int s120)
 	(void)a;
 	(void)s120;
 	return 1;
+}
+
+void backend_thread_join(App *a, FnlThread t)
+{
+	(void)a;
+	fnl_thread_join(t);
 }
 
 int backend_noop_modes(const App *a, FnlMode *out, int max, int *current)
@@ -2310,6 +2388,7 @@ void app_keys_clear(App *a)
 	for (int i = 0; i < KEY_HELD_WORDS; i++) {
 		held |= fnl_atomic_load_u32(&a->keys_held[i]);
 		fnl_atomic_store_u32(&a->keys_held[i], 0);
+		a->keys_quiet[i] = 0;
 	}
 	if (held)
 		fnl_invalidate(a);
@@ -2455,19 +2534,25 @@ void app_post_drain(App *a)
 }
 
 /* The pointer arriving at the window, and leaving it. A captured pointer has
- * no position to leave or arrive at, and a calibration holds an arrival back
- * as it does motion, but not a leave, as it lets a release go; the hover the
- * bar keeps is dropped on the way out, or a button stays lit over a window
- * the pointer has left. */
+ * no position to leave or arrive at, but the focus takes it away and brings
+ * it back all the same, so what is said then is kept, and the caller is told
+ * when the capture ends if it still stands (app_reticle_publish()): one that
+ * ends after the pointer has gone would otherwise leave it over the window
+ * for the caller's life. A calibration holds neither back: nothing in them
+ * moves the window off the entry it measures, and an arrival dropped is one
+ * nothing says later. The hover the bar keeps goes with the pointer, or a
+ * button stays lit over a window it has left. */
 void app_pointer_presence(App *a, bool entered, double x_pt, double y_pt)
 {
-	if (a->pointer_captured || (entered && app_rank_holds_input(a)))
-		return;
-	FnlEvent ev   = { .type = entered ? FNL_EVENT_ENTER : FNL_EVENT_LEAVE };
-	ev.presence.x = x_pt;
-	ev.presence.y = y_pt;
-	if (!pointer_quiet(a))
-		app_event(a, &ev);
+	if (!pointer_quiet(a)) {
+		a->ptr_in   = entered;
+		a->ptr_in_x = x_pt;
+		a->ptr_in_y = y_pt;
+		/* A crossing a backend hears of twice, by two of its window
+		 * server's ways of saying so, is told once. */
+		if (!a->pointer_captured && a->ptr_in != a->ptr_in_told)
+			presence_tell(a);
+	}
 	if (!entered) {
 		deco_publish_hover(a, ZONE_CONTENT);
 		/* And an open list's lit row, which is the controls' own hover. */
@@ -2521,7 +2606,9 @@ static int event_button_clicks(App *a, FnlButton b, double x_pt, double y_pt,
 	int *run     = &a->click[(unsigned)b].run;
 	double *x    = &a->click[(unsigned)b].x;
 	double *y    = &a->click[(unsigned)b].y;
-	if (*run > 0 && time_ms >= *at && time_ms - *at <= DECO_DBLCLICK_MS &&
+	/* The difference alone, as deco_press() takes it: the stamp wraps, and
+	 * one that went back is a difference past any double-click. */
+	if (*run > 0 && time_ms - *at <= DECO_DBLCLICK_MS &&
 		fabs(x_pt - *x) <= DECO_DRAG_SLOP && fabs(y_pt - *y) <= DECO_DRAG_SLOP)
 		(*run)++;
 	else
@@ -2537,9 +2624,19 @@ void app_pointer_button(App *a, FnlButton b, bool pressed, double x_pt,
 {
 	/* A calibration's: a press would move the window off the GPU it
 	 * measures. A release goes only for a press that went, before it --
-	 * one whose press was held back would be noise to the caller. */
+	 * one whose press was held back would be noise to the caller, and is
+	 * held back too where it comes after the calibration's end. */
 	const uint32_t bit = (unsigned)b < 32 ? 1u << (unsigned)b : 0;
-	if (app_rank_holds_input(a) && (pressed || !(a->buttons_down & bit)))
+	const bool quiet   = (a->buttons_quiet & bit) != 0;
+	if (app_rank_holds_input(a) && (pressed || !(a->buttons_down & bit))) {
+		if (pressed)
+			a->buttons_quiet |= bit & ~a->buttons_down;
+		else
+			a->buttons_quiet &= ~bit;
+		return;
+	}
+	a->buttons_quiet &= ~bit;
+	if (quiet && !pressed)
 		return;
 	if (pressed)
 		a->buttons_down |= bit;
@@ -2607,14 +2704,19 @@ void app_close_requested(App *a)
 	}
 	fnl_atomic_store_bool(&a->should_close, true);
 	app_event(a, &ev);
+	app_wakeup(a); /* the pump reads it between waits, as below */
 }
 
-/* A close no one may refuse: the session ending under the window. */
+/* A close no one may refuse: the session ending under the window. The pump
+ * is woken for it, as fnl_quit() wakes it: a request some systems deliver
+ * inside the pump's own wait -- a message sent and not posted on Win32, an
+ * Apple event -- ends that wait with nothing. */
 void app_close_forced(App *a)
 {
 	fnl_atomic_store_bool(&a->should_close, true);
 	FnlEvent ev = { .type = FNL_EVENT_CLOSE };
 	app_event(a, &ev);
+	app_wakeup(a);
 }
 
 bool app_key_repeats(FnlKey k)
@@ -2636,20 +2738,27 @@ bool app_key_repeats(FnlKey k)
 	}
 }
 
-void app_key_repeat(App *a, FnlKey k)
+bool app_key_repeat(App *a, FnlKey k)
 {
-	if (app_rank_holds_input(a))
-		return;
+	/* Nor of a key whose press a calibration held back, once it is over. */
+	if (app_rank_holds_input(a) || key_quiet_get(a, k))
+		return false;
 	/* The spin box's own repeat: a held Backspace or arrow -- digits repeat
 	 * as characters through app_text(). Nothing of the caller's was typed
 	 * into, so no repeat event is owed. */
-	if (ctl_fps_editing(a) && ctl_fps_key(a, k))
-		return;
+	const bool field = ctl_fps_editing(a);
+	if (field && ctl_fps_key(a, k))
+		return true;
+	/* The mode is the next press's: W held to walk while a click opens the
+	 * chat goes on walking, and writes nothing into it. */
+	if (!app_text_input(a) || key_typeless_get(a, k))
+		return field;
 	/* A held modifier is held, not typed again: Win32 auto-repeats Shift and
 	 * Ctrl, and X11 does whatever the server's per-key setting says, so the
-	 * filter is here and not in the one backend that times its own. */
-	if (!app_text_input(a) || !app_key_repeats(k))
-		return;
+	 * filter is here and not in the one backend that times its own. What the
+	 * layout has on such a key is still the backend's to type. */
+	if (!app_key_repeats(k))
+		return true;
 	/* Straight to the queue. app_key() is where the bindings are, and a
 	 * repeat must reach none of them: the held set already has the key, and
 	 * a held F11 is still one request for fullscreen. */
@@ -2658,6 +2767,7 @@ void app_key_repeat(App *a, FnlKey k)
 	ev.key.pressed = true;
 	ev.key.repeat  = true;
 	app_event(a, &ev);
+	return true;
 }
 
 void app_text(App *a, uint32_t cp)
@@ -2829,13 +2939,25 @@ size_t fnl_clipboard_text(const FnlApp *app, char *buf, size_t size)
  * key does. What a key does is the action it is bound to (FnlAction,
  * binding.c), which the caller may move or unbind; the event is posted
  * alongside the library acting, not instead of it, as it always was. */
-void app_key(App *a, FnlKey k, bool pressed)
+bool app_key(App *a, FnlKey k, bool pressed)
 {
 	/* A calibration's, as a press of the pointer is (app_pointer_button()):
 	 * no binding acts and nothing is posted. A release goes only for a key
-	 * the caller was told went down. */
-	if (app_rank_holds_input(a) && (pressed || !key_held_get(a, k)))
-		return;
+	 * the caller was told went down, whenever it comes. */
+	const bool quiet = key_quiet_get(a, k);
+	if (app_rank_holds_input(a) && (pressed || !key_held_get(a, k))) {
+		key_quiet_set(a, k, pressed && !key_held_get(a, k));
+		return false;
+	}
+	key_quiet_set(a, k, false);
+	if (quiet && !pressed)
+		return false;
+	/* The mode this press types under, read before its event goes: the
+	 * render thread may have drained that and answered it with
+	 * fnl_set_text_input() before this function is back. */
+	const bool text = app_text_input(a);
+	if (pressed)
+		key_typeless_set(a, k, !text);
 	FnlEvent ev    = { .type = FNL_EVENT_KEY };
 	ev.key.key     = k;
 	ev.key.pressed = pressed;
@@ -2855,7 +2977,7 @@ void app_key(App *a, FnlKey k, bool pressed)
 		/* No binding acts on a release, but the caller still gets it: a chord
 		 * or a press-and-hold of its own needs both edges. */
 		app_event(a, &ev);
-		return;
+		return false;
 	}
 
 	/* Every action the key is bound to acts, in this order, so one key
@@ -2877,7 +2999,7 @@ void app_key(App *a, FnlKey k, bool pressed)
 	 * field is cancelled. The event below still goes. */
 	/* Under confirm_close the key asks, as the close button does. */
 	if (binding_acts(a, FNL_ACTION_CLOSE, k, NULL) &&
-		!(k == FNL_KEY_ESCAPE && (app_text_input(a) || field)))
+		!(k == FNL_KEY_ESCAPE && (text || field)))
 		a->confirm_close ? app_close_requested(a)
 						 : fnl_atomic_store_bool(&a->should_close, true);
 
@@ -2897,6 +3019,8 @@ void app_key(App *a, FnlKey k, bool pressed)
 		BACKEND(a)->set_fullscreen(a, !a->is_fullscreen);
 
 	app_event(a, &ev);
+	/* The field as the key left it: its Enter and its Escape settle it. */
+	return text || ctl_fps_editing(a);
 }
 
 /* ---- public entry points ------------------------------------------------ */
@@ -3279,7 +3403,7 @@ void app_cost_publish(App *a, double now, bool window)
 	 * move as the counter does; at rest without sampling it does not, and
 	 * the time since the last publish stands in. */
 	const bool due =
-		window || (a->resting && !fnl_atomic_load_bool(&a->cost_sampling) &&
+		window || (a->resting && !app_cost_sampling(a) &&
 				   now - a->cost_published_at >= COST_WINDOW);
 	const bool gpu_new = a->gpu_cost > 0.0 &&
 						 fnl_atomic_load_u32(&a->cost_gpu_us) == COST_UNKNOWN;
@@ -4373,9 +4497,9 @@ fail:
 	return rc;
 }
 
-/* Null-tolerant, like every public entry point: a caller holding a handle
- * past fnl_shutdown(), or one fnl_init() never gave it, gets nothing done
- * rather than a fault. */
+/* Null-tolerant, like every public entry point: a caller fnl_init() never
+ * gave a handle gets nothing done rather than a fault. One past
+ * fnl_shutdown() is freed memory, and the caller's fault. */
 void fnl_quit(App *a)
 {
 	if (!a)
@@ -4612,16 +4736,12 @@ FnlResult fnl_start(App *a, const FnlCallbacks *cb)
 			continue;
 		FnlResult rc = window_start(w);
 		if (rc < 0) {
-			/* This window would not start; the ones before it did. Stop them
-			 * -- this one included, since window_start() sets in_run before it
-			 * tries the thread -- rather than leave any drawing a run that
-			 * has ended. The run never began, so the host is not marked
-			 * running. */
-			for (App *v = h->windows; v; v = v->next) {
+			/* This window would not start, and window_start() has undone
+			 * what it had done; the ones before it did, and are stopped
+			 * rather than left drawing a run that never began, for which
+			 * the host is not marked running. */
+			for (App *v = h->windows; v != w; v = v->next)
 				window_stop(v);
-				if (v == w)
-					break;
-			}
 			return rc;
 		}
 	}
@@ -4678,6 +4798,16 @@ FnlResult fnl_pump(App *a, int timeout_ms)
 	for (App *w = h->windows; w; w = w->next)
 		if (w->in_run && fnl_atomic_load_bool(&w->should_close))
 			window_stop(w);
+	/* A device lost may be every window's, as Vulkan's and Direct3D 12's
+	 * are, and none is made again while a window still has objects on the
+	 * old one. A window stopped has no render thread to let go of its own,
+	 * and keeps them until the caller gives it back, which under fnl_run()
+	 * is when the run is over: the ones still drawing would wait for it
+	 * until then. */
+	for (App *w = h->windows; w; w = w->next)
+		if (!w->in_run && fnl_atomic_load_bool(&w->should_close) &&
+			w->renderer && w->renderer_ready && RENDERER(w)->lost(w))
+			RENDERER(w)->destroy_device_objects(w, false);
 	/* Every window on the host is closing: the run is over, and this turn
 	 * returns the cue without pumping -- there is no window server left to
 	 * wait on, and blocking here is the single-window loop that used to

@@ -123,6 +123,34 @@ static State st_of(Env *e)
 	return s;
 }
 
+/* How many of the units env_rect() and env_work_area() answer in are one
+ * point, which is what the library's own sizes and the port's knob are in: a
+ * server's pixels, but for a Mac's agent, which answers in points. */
+static double server_per_pt(const Env *e, const State *s)
+{
+	if (e->agent && !agent_windows_p(e->agent))
+		return 1.0;
+	return s->scale120 > 0.0 ? s->scale120 / 120.0 : 1.0;
+}
+
+/* Whether the window is on the output `name`: 1, 0 on another, and -1 where
+ * the port did not say, which is neither. */
+static int output_on(Env *e, const char *name)
+{
+	const char *t  = mcp_call(env_port(e), "state", "{}");
+	Str         v  = { 0 };
+	int         on = -1;
+	if (t && json_str_at(t, "output", &v) && v.p)
+		on = output_name_is(v.p, strlen(v.p), name);
+	str_free(&v);
+	return on;
+}
+
+static bool output_named(Env *e, const char *name)
+{
+	return output_on(e, name) == 1;
+}
+
 /* The process's share of one core since the last call, in tenths of a per
  * cent: -1 where the system will not say. */
 static int cpu_pm(Env *e)
@@ -283,14 +311,15 @@ static void section_opening(Env *e)
 		unsigned wwid = 0, whid = 0;
 		if (env_has(e, CAP_SERVER_RECT) &&
 			env_work_area(e, &wx, &wy, &wwid, &whid)) {
-			if ((double)wwid < ww)
-				ww = (double)wwid;
-			if ((double)whid - BAR_H < hh)
-				hh = (double)whid - BAR_H;
+			const double k = server_per_pt(e, &s);
+			ww             = fmin(ww, (double)wwid / k);
+			hh             = fmin(hh, (double)whid / k - BAR_H);
 		}
+		char info[96];
+		snprintf(info, sizeof info, "%.0fx%.0f, %.0fx%.0f wanted",
+				 s.content_w, s.content_h, ww, hh);
 		check("opens at the default area",
-			  near1(s.content_w, ww) && near1(s.content_h, hh),
-			  "area");
+			  near1(s.content_w, ww) && near1(s.content_h, hh), info);
 	} else {
 		check("opens at the size of its output",
 			  near1(s.content_w, s.out_w) &&
@@ -374,9 +403,22 @@ static void section_fullscreen(Env *e)
 	 * running it at 2).
 	 * So a window the list is not the server of is compared by its points
 	 * at each whole multiple, and not by its pixels. */
-	Mon m;
-	if (env_monitor(e, &m) && m.w > 100) {
-		const bool xwayland = !env_has(e, CAP_SERVER_RECT);
+	Mon        m;
+	const bool xwayland = !env_has(e, CAP_SERVER_RECT);
+	bool       on_one   = env_monitor(e, &m);
+	if (xwayland) {
+		/* No rectangle places such a window, and the compositor opened it
+		 * where it liked: the library names its output, by the name
+		 * XWayland's list has too. */
+		Mon       mons[16];
+		const int n = env_monitors(e, mons, 16);
+		for (int i = 0; i < n; i++)
+			if (output_named(e, mons[i].name)) {
+				m      = mons[i];
+				on_one = true;
+			}
+	}
+	if (on_one && m.w > 100) {
 		bool same = near1(s.width, (double)m.w) && near1(s.height, (double)m.h);
 		for (int k = 1; xwayland && !same && k <= 4; k++)
 			same = near1(s.content_w * k, (double)m.w) &&
@@ -427,8 +469,13 @@ static bool drag_at(Env *e, double x0, double y0, double x1, double y1,
 	if (!env_move_to(e, x0, y0))
 		return false;
 	env_pointer(e, &ax, &ay);
-	if (!env_press(e, true))
+	/* Let go whatever fails from here, a press that was only answered late
+	 * included: a button left down holds the window server's drag through
+	 * every section after this one. */
+	if (!env_press(e, true)) {
+		(void)env_press(e, false);
 		return false;
+	}
 	nap(0.05);
 	const double sx = (x1 - x0) * k / steps, sy = (y1 - y0) * k / steps;
 	for (int i = 1; i <= steps; i++) {
@@ -436,8 +483,6 @@ static bool drag_at(Env *e, double x0, double y0, double x1, double y1,
 		const double mx = physical ? round(i * sx) - round((i - 1) * sx) : sx;
 		const double my = physical ? round(i * sy) - round((i - 1) * sy) : sy;
 		if (!env_rel(e, mx, my)) {
-			/* Let go: a button left down holds the window server's drag
-			 * through every section after this one. */
 			(void)env_press(e, false);
 			return false;
 		}
@@ -558,17 +603,19 @@ static void resize_fill(Env *e, bool warped)
 {
 	if (!env_has(e, CAP_READ_PIXELS))
 		return;
+	/* Ending on a growth, which is what an old frame does not cover: after
+	 * a shrink every earlier one is as large as the window or larger. */
 	for (int i = 0; i < 8; i++) {
-		corner_by(e, warped, i % 2 ? -40 : 40);
+		corner_by(e, warped, i % 2 ? 40 : -40);
 		env_quiet(e, 0.15, 1.0);
 	}
 	env_quiet(e, PAUSE, 2.0 * patience());
 	check("alive after eight resizes", env_alive(e), "");
 	const State  s   = st_of(e);
 	const double g   = s.scale120 / 120.0;
-	const double blk = env_black_pct(e, (int)(BAR_H * g) + 2);
+	const double blk = env_black_pct(e, (int)(BAR_H * g) + 2, (int)(40 * g));
 	char         info[64];
-	snprintf(info, sizeof info, "%.0f%% black", blk);
+	snprintf(info, sizeof info, "%.0f%% of what it grew by is black", blk);
 	if (blk < 0.0)
 		na("the frame fills the window after a resize",
 		   "the window's pixels could not be read");
@@ -654,14 +701,13 @@ static void section_drag(Env *e)
 		bool         took  = false;
 		int          wx = 0, wy = 0;
 		unsigned     waw = 0, wah = 0;
+		const double per = server_per_pt(e, &sized);
 		if (env_work_area(e, &wx, &wy, &waw, &wah) &&
-			((double)ww + 200.0 > (double)waw ||
-			 (double)hh + 150.0 > (double)wah)) {
-			double nw = 800.0, nh = 600.0;
-			if (nw > (double)waw - 200.0)
-				nw = (double)waw - 200.0;
-			if (nh > (double)wah - 150.0)
-				nh = (double)wah - 150.0;
+			(((double)ww + 200.0 * per > (double)waw) ||
+			 ((double)hh + 150.0 * per > (double)wah))) {
+			/* In points, as the knob takes them and the corner is carried. */
+			double nw = fmin(800.0, (double)waw / per - 200.0);
+			double nh = fmin(600.0, (double)wah / per - 150.0);
 			if (nw < 686.0)
 				nw = 686.0;
 			if (nh < 200.0)
@@ -923,13 +969,9 @@ static void section_minimize(Env *e)
 	if (env_unminimize(e)) {
 		check("and it comes back when activated", !env_minimized(e),
 			  "shown");
-		double      end3 = mono() + 4.0 * patience();
-		State       t    = st_of(e);
-		while (mono() < end3 && t.fps < 5.0) {
-			nap(0.1);
-			t = st_of(e);
-		}
-		check("and draws again", t.fps >= 5.0, "fps");
+		char info[64];
+		const bool drawn = draws_on(e, info, sizeof info);
+		check("and draws again", drawn, info);
 	} else {
 		check("and it comes back when activated", false, "not back");
 	}
@@ -980,7 +1022,7 @@ static void typed_wait(Env *e, long mark)
 	unsigned     got[8];
 	const double end = mono() + 3.0 * patience();
 	while (!typed_since(e, mark, got, 8) && mono() < end)
-		nap(0.05);
+		env_events(e, 50, NULL);
 	env_quiet(e, PAUSE * patience(), 2.0 * patience());
 }
 
@@ -1117,9 +1159,22 @@ static const KCase DE_DEAD[] = {
 	{ NULL, "Equal", NULL, "E", { 0xE9 }, 1 },
 	{ "LShift", "Equal", NULL, "A", { 0xE0 }, 1 },
 	{ NULL, "Grave", NULL, "O", { 0xF4 }, 1 },
-	{ NULL, "Equal", NULL, "Space", { 0xB4 }, 1 },
+	{ NULL, "Equal", NULL, "Space", { 0x27 }, 1 },
+	{ NULL, "Equal", NULL, "Equal", { 0xB4 }, 1 },
 	{ NULL, "Grave", NULL, "Grave", { 0x5E }, 1 },
 	{ NULL, "Grave", NULL, "X", { 0x78 }, 1 },
+};
+
+/* Under Caps Lock, both layouts alike: a letter's capital, the sharp s's
+ * over its question mark included, the small letter with Shift, and a digit
+ * and its mark as they are. */
+static const KCase DE_CAPS[] = {
+	{ NULL, "Y", NULL, NULL, { 0x5A }, 1 },
+	{ NULL, "Semicolon", NULL, NULL, { 0xD6 }, 1 },
+	{ "LShift", "Semicolon", NULL, NULL, { 0xF6 }, 1 },
+	{ NULL, "Minus", NULL, NULL, { 0x1E9E }, 1 },
+	{ NULL, "3", NULL, NULL, { 0x33 }, 1 },
+	{ "LShift", "3", NULL, NULL, { 0xA7 }, 1 },
 };
 
 /* The same keyboard with the accents as spacing characters: the acute and
@@ -1182,106 +1237,75 @@ static const char *case_name(const KCase *c, char *buf, size_t n)
 	return buf;
 }
 
-/* Every key of the table for the layout the
- * window types through, under text entry -- AltGr and the 102nd key's
- * included, and the dead keys composed by the library's table. A dead key
- * left held by a failure is let go with Escape, which takes an accent
- * back. */
+/* Every case of a table, those that typed anything else named in `info` with
+ * what was wanted, and else how many there were. A dead key left held by a
+ * failure is let go with Escape, which takes an accent back. */
+static bool cases_typed(Env *e, const KCase *c, int count, char *info,
+						size_t n)
+{
+	size_t at    = 0;
+	int    wrong = 0;
+	for (int i = 0; i < count && at < n; i++) {
+		unsigned got[2];
+		int      typed = 0;
+		bool     ok    = case_typed(e, &c[i], got, &typed);
+		for (int k = 0; ok && k < typed; k++)
+			ok = got[k] == c[i].want[k];
+		if (ok)
+			continue;
+		char name[64], want[24] = "";
+		case_name(&c[i], name, sizeof name);
+		show_cps(c[i].want, c[i].nwant, want, sizeof want);
+		at += (size_t)snprintf(info + at, n - at,
+							   "%s%s typed wrongly, wanted %s",
+							   wrong++ ? "; " : "", name, want);
+		env_tap(e, "Escape");
+		env_quiet(e, PAUSE, 2.0);
+	}
+	if (!wrong)
+		snprintf(info, n, "%d sequences", count);
+	return !wrong;
+}
+
+#define CASES(t) (t), (int)(sizeof(t) / sizeof((t)[0]))
+
+/* Every key of the table for the layout the window types through, under text
+ * entry -- AltGr and the 102nd key's included -- and again under Caps Lock,
+ * and the dead keys composed by the library's table. */
 static void known_layout(Env *e)
 {
 	char layout[64], lvar[64], options[64];
 	env_console_keyboard(e, layout, lvar, options);
-	const KCase *keys = NULL, *dead = NULL;
-	int          nk = 0, nd = 0;
-	if (!strcmp(layout, "de") && !lvar[0]) {
-		keys = DE_KEYS;
-		nk   = (int)(sizeof DE_KEYS / sizeof *DE_KEYS);
-		dead = DE_DEAD;
-		nd   = (int)(sizeof DE_DEAD / sizeof *DE_DEAD);
-	} else if (!strcmp(layout, "de") && !strcmp(lvar, "nodeadkeys")) {
-		keys = DENODEAD_KEYS;
-		nk   = (int)(sizeof DENODEAD_KEYS / sizeof *DENODEAD_KEYS);
-		dead = NULL;
-		nd   = 0;
-	} else {
+	const bool german = !strcmp(layout, "de");
+	const bool dead   = german && !lvar[0];
+	if (!dead && !(german && !strcmp(lvar, "nodeadkeys"))) {
 		na("the machine's layout types what its keys say",
 		   "no table for the layout it has");
 		return;
 	}
-	char label[160];
+	char label[160], title[240], info[2048];
 	snprintf(label, sizeof label, "%s%s%s%s", layout, lvar[0] ? "(" : "",
 			 lvar, lvar[0] ? ")" : "");
-	char title[240];
 	snprintf(title, sizeof title, "the %s layout types what its keys say",
 			 label);
-	char buf[2048];
-	size_t at = 0;
-	buf[0]    = '\0';
-	unsigned got[2];
-	int      wrong = 0;
-	for (int i = 0; i < nk; i++) {
-		int n = 0;
-		case_typed(e, &keys[i], got, &n);
-		bool ok = n == keys[i].nwant;
-		for (int k = 0; ok && k < n; k++)
-			if (got[k] != keys[i].want[k])
-				ok = false;
-		if (!ok) {
-			char name[64], want[24] = "";
-			case_name(&keys[i], name, sizeof name);
-			show_cps(keys[i].want, keys[i].nwant, want, sizeof want);
-			at += (size_t)snprintf(buf + at,
-								   at < sizeof buf ? sizeof buf - at : 0,
-								   "%s%s typed wrongly, wanted %s",
-								   wrong ? "; " : "", name, want);
-			wrong++;
-			env_tap(e, "Escape");
-			env_quiet(e, PAUSE, 2.0);
-			if (at >= sizeof buf)
-				break;
-		}
-	}
-	char info[2100];
-	if (wrong)
-		snprintf(info, sizeof info, "%s", buf);
-	else
-		snprintf(info, sizeof info, "%d sequences", nk);
-	check(title, wrong == 0, info);
-	if (!nd) {
+	bool ok = dead ? cases_typed(e, CASES(DE_KEYS), info, sizeof info)
+				   : cases_typed(e, CASES(DENODEAD_KEYS), info, sizeof info);
+	check(title, ok, info);
+
+	env_tap(e, "CapsLock");
+	env_quiet(e, PAUSE * patience(), 2.0 * patience());
+	ok = cases_typed(e, CASES(DE_CAPS), info, sizeof info);
+	env_tap(e, "CapsLock");
+	env_quiet(e, PAUSE * patience(), 2.0 * patience());
+	check("and its capitals under Caps Lock", ok, info);
+
+	if (!dead) {
 		na("and its dead keys compose",
 		   "the layout has no dead keys");
 		return;
 	}
-	at    = 0;
-	buf[0] = '\0';
-	wrong = 0;
-	for (int i = 0; i < nd; i++) {
-		int n = 0;
-		case_typed(e, &dead[i], got, &n);
-		bool ok = n == dead[i].nwant;
-		for (int k = 0; ok && k < n; k++)
-			if (got[k] != dead[i].want[k])
-				ok = false;
-		if (!ok) {
-			char name[64], want[24] = "";
-			case_name(&dead[i], name, sizeof name);
-			show_cps(dead[i].want, dead[i].nwant, want, sizeof want);
-			at += (size_t)snprintf(buf + at,
-								   at < sizeof buf ? sizeof buf - at : 0,
-								   "%s%s typed wrongly, wanted %s",
-								   wrong ? "; " : "", name, want);
-			wrong++;
-			env_tap(e, "Escape");
-			env_quiet(e, PAUSE, 2.0);
-			if (at >= sizeof buf)
-				break;
-		}
-	}
-	if (wrong)
-		snprintf(info, sizeof info, "%s", buf);
-	else
-		snprintf(info, sizeof info, "%d sequences", nd);
-	check("and its dead keys compose", wrong == 0, info);
+	ok = cases_typed(e, CASES(DE_DEAD), info, sizeof info);
+	check("and its dead keys compose", ok, info);
 }
 
 /* ---- the desk's own layout, switched through GNOME's settings ------------ */
@@ -1536,7 +1560,17 @@ static void section_text(Env *e)
 			env_quiet(e, PAUSE * patience(), 2.0 * patience());
 			type_key(e, "Space");
 			int ns = typed_since(e, m, got, 8);
-			check("a dead key and a space type the accent itself",
+			check("a dead key and a space type an apostrophe",
+				  ns == 1 && got[0] == 0x27,
+				  show_cps(got, ns, info, sizeof info));
+
+			m = env_mark(e);
+			env_tap_code(e, 89);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			env_tap_code(e, 89);
+			env_quiet(e, PAUSE * patience(), 2.0 * patience());
+			ns = typed_since(e, m, got, 8);
+			check("and the dead key twice the accent itself",
 				  ns == 1 && got[0] == 0xB4,
 				  show_cps(got, ns, info, sizeof info));
 
@@ -1566,8 +1600,8 @@ static void section_text(Env *e)
 		env_quiet(e, PAUSE * patience(), 2.0 * patience());
 		int  plain_n = typed_since(e, m, got, 8);
 		bool ready   = plain_n > 0 && env_layout_get(e, was, sizeof was);
-		/* Loaded, it is taken away again whatever became of the switch: an
-		 * agent undoes no layout when it goes. */
+		/* Loaded, it is taken away again whatever became of the switch;
+		 * the agent does that only for a harness that went first. */
 		bool loaded = false;
 		if (plain_n <= 0) {
 			na("a layout switched under the window is typed through",
@@ -1594,7 +1628,6 @@ static void section_text(Env *e)
 				if (typed_since(e, m, got, 8) == 0)
 					break;
 			}
-			m = env_mark(e);
 			env_tap(e, "Space");
 			env_quiet(e, PAUSE * patience(), 2.0 * patience());
 			m = env_mark(e);
@@ -1689,7 +1722,6 @@ static void section_text(Env *e)
 					if (typed_since(e, m, got, 8) == 0)
 						break;
 				}
-				m = env_mark(e);
 				env_tap(e, "Space");
 				env_quiet(e, PAUSE * patience(), 2.0 * patience());
 				m = env_mark(e);
@@ -1724,13 +1756,18 @@ static void section_text(Env *e)
 				env_quiet(e, PAUSE * patience(), 2.0 * patience());
 				type_key(e, "Space");
 				ndk = typed_since(e, m, got, 8);
-				check("a dead key and a space type one accent",
-					  ndk == 1 && (got[0] == 0xB4 || got[0] == 0x27),
+				check("a dead key and a space type an apostrophe",
+					  ndk == 1 && got[0] == 0x27,
 					  show_cps(got, ndk, info, sizeof info));
-				if (env_has(e, CAP_INPUT_METHOD) && UNBOUND()[0])
+				if (env_has(e, CAP_INPUT_METHOD) && UNBOUND()[0]) {
+					/* What is typed is the same either way. */
+					Str lg = { 0 };
 					check("and it is the library's composer that typed it",
-						  ndk == 1 && got[0] == 0xB4,
-						  show_cps(got, ndk, info, sizeof info));
+						  env_log(e, &lg) && lg.p &&
+							  strstr(lg.p, "input method left unbound"),
+						  "by the program's log");
+					str_free(&lg);
+				}
 
 				desk_restore();
 				free(was);
@@ -1770,7 +1807,7 @@ static void section_text(Env *e)
 		env_key(e, "LCtrl", false);
 		const double im_end = mono() + 1.0;
 		while (mono() < im_end && !compose_events(e, m))
-			nap(0.05);
+			env_events(e, 50, NULL);
 		if (!compose_events(e, m)) {
 			env_tap(e, "Escape");
 			env_quiet(e, PAUSE, 2.0);
@@ -1783,7 +1820,7 @@ static void section_text(Env *e)
 			env_tap(e, "9");
 			const double grow_end = mono() + 2.0 * patience();
 			while (mono() < grow_end && compose_events(e, m) < 3)
-				nap(0.05);
+				env_events(e, 50, NULL);
 			env_quiet(e, PAUSE * patience(), 2.0 * patience());
 			const int grown = compose_events(e, m);
 			const int nty   = typed_since(e, m, got, 8);
@@ -1794,7 +1831,7 @@ static void section_text(Env *e)
 			env_tap(e, "Space");
 			const double done_end = mono() + 2.0 * patience();
 			while (mono() < done_end && !typed_since(e, m, got, 8))
-				nap(0.05);
+				env_events(e, 50, NULL);
 			env_quiet(e, PAUSE * patience(), 2.0 * patience());
 			const int ndk = typed_since(e, m, got, 8);
 			check("the input method composes a character",
@@ -1922,37 +1959,15 @@ static void section_text(Env *e)
 
 /* ---- a display mode, and an output, for the window that is its output ---- */
 
-/* The program's log since a byte offset, malloc'd: the machine's fetched,
- * this desk's read off the file. */
+/* The program's log since a byte offset, the caller's to free, or NULL where
+ * nothing has come: the waits below ask it many times a second, so a
+ * machine's is fetched from there on and not whole. */
 static char *log_after(Env *e, long at)
 {
 	Str s = { 0 };
-	if (!env_log(e, &s))
-		return NULL;
-	const size_t off = at >= 0 && (size_t)at <= s.n ? (size_t)at : s.n;
-	char        *p   = malloc(s.n - off + 1);
-	if (p)
-		memcpy(p, s.p + off, s.n - off + 1);
-	str_free(&s);
-	return p;
-}
-
-static long log_len(Env *e)
-{
-	Str s = { 0 };
-	const long n = env_log(e, &s) ? (long)s.n : 0;
-	str_free(&s);
-	return n;
-}
-
-static bool output_named(Env *e, const char *name)
-{
-	const char *t = mcp_call(env_port(e), "state", "{}");
-	Str         v = { 0 };
-	const bool  ok = t && json_str_at(t, "output", &v) && v.p &&
-					output_name_is(v.p, strlen(v.p), name);
-	str_free(&v);
-	return ok;
+	if (!env_log_from(e, at, &s))
+		str_free(&s);
+	return s.p;
 }
 
 /* An output event since `mark` whose last word is `name`: the library's own
@@ -1987,32 +2002,63 @@ static bool output_event_named(Env *e, long mark, const char *name)
 	return false;
 }
 
-/* A titlebar list opened and one of its rows clicked: the mark taken before
- * the row's click. Rows are aimed through the port's own control rectangles
- * -- the same functions as the draw -- and not at fixed offsets. */
-static long pick_row(Env *e, const char *box, int row)
+/* A titlebar list opened, and the controls the port then lists, its rows
+ * among them: they are aimed through the port's own rectangles -- the same
+ * functions as the draw -- and not at fixed offsets. */
+static int list_open(Env *e, const char *box, Ctl *c)
 {
-	Ctl c[CTL_MAX];
-	int n = controls_get(env_port(e), c, CTL_MAX);
+	const int  n = controls_get(env_port(e), c, CTL_MAX);
 	const Ctl *b = ctl_by_name(c, n, box);
 	if (!b)
-		return -1;
+		return 0;
 	click_ctl(env_port(e), b);
 	nap(0.6); /* not a double-click on the box */
-	n = controls_get(env_port(e), c, CTL_MAX);
-	const char *rowname = !strcmp(box, "size") ? "size_row"
-						  : !strcmp(box, "output") ? "output_row"
-												   : "gpu_row";
-	int k = 0;
-	const Ctl *want = NULL;
-	for (int i = 0; i < n; i++)
-		if (!strcmp(c[i].name, rowname) && k++ == row)
-			want = &c[i];
-	if (!want)
-		return -1;
-	const long m = env_mark(e);
-	click_ctl(env_port(e), want);
-	return m;
+	return controls_get(env_port(e), c, CTL_MAX);
+}
+
+/* The size list's row `row` clicked; false where it has none. */
+static bool pick_size(Env *e, int row)
+{
+	Ctl       c[CTL_MAX];
+	const int n = list_open(e, "size", c);
+	for (int i = 0, k = 0; i < n; i++)
+		if (!strcmp(c[i].name, "size_row") && k++ == row) {
+			click_ctl(env_port(e), &c[i]);
+			return true;
+		}
+	return false;
+}
+
+/* The output list opened and one of its rows clicked -- `home`'s, or with
+ * `away` one the window is not on -- and the window's output waited for. An
+ * output row's label is the output's name, and the one in force is ticked.
+ * A name spelt as `home` is goes before one it only begins: a Mac calls two
+ * monitors of one model "X" and "X (2)". */
+static bool pick_output(Env *e, const char *home, bool away)
+{
+	Ctl        c[CTL_MAX];
+	const int  n   = list_open(e, "output", c);
+	const Ctl *row = NULL;
+	for (int pass = 0; pass < 2 && !row; pass++)
+		for (int i = 0; i < n && !row; i++) {
+			if (strcmp(c[i].name, "output_row") != 0)
+				continue;
+			const char *said = c[i].label;
+			if (away ? !c[i].on
+					 : pass ? output_name_is(said, strlen(said), home)
+							: !strcmp(said, home))
+				row = &c[i];
+		}
+	if (!row)
+		return false;
+	click_ctl(env_port(e), row);
+	const double end = mono() + 10.0 * patience();
+	while (mono() < end) {
+		env_events(e, 100, NULL);
+		if (output_on(e, home) == (away ? 0 : 1))
+			return true;
+	}
+	return false;
 }
 
 /* The mode a `KMS: <name> at <w>x<h>, ...` line names, waited for after a
@@ -2077,7 +2123,6 @@ static void hotplug(Env *e, const char *home, const char *other,
 	/* The force first, listened for: where the kernel sends nothing for it,
 	 * nothing tells the program either, and the section is the kernel's to
 	 * say so, not the library's. */
-	long lg = log_len(e);
 	if (!env_force_output_heard(e, home, "off", 1.5)) {
 		env_force_output(e, home, "detect");
 		na("an unplugged output sends the window to another",
@@ -2095,10 +2140,12 @@ static void hotplug(Env *e, const char *home, const char *other,
 	snprintf(info, sizeof info, "%dx%d", (int)st.content_w, (int)st.content_h);
 	check("an unplugged output sends the window to another",
 		  moved && env_alive(e), info);
-	lg = log_len(e);
+	const long lg = env_log_size(e);
 	env_force_output(e, home, "detect");
+	/* `again` is the library having found the place it had: without it the
+	 * monitor is a new one, and what was asked of the old one is lost. */
 	char needle[96];
-	snprintf(needle, sizeof needle, "KMS: %s plugged in", home);
+	snprintf(needle, sizeof needle, "KMS: %s plugged in again", home);
 	const bool back = log_wait(e, lg, needle, 10.0);
 	check("and plugged back it is listed again, as the one it was", back, "");
 	check("without the window moving", output_named(e, other), "");
@@ -2195,8 +2242,8 @@ static void section_modes(Env *e)
 	if (modes < 2) {
 		na("a display mode picked from the titlebar", "one mode");
 	} else {
-		long before = log_len(e);
-		if (pick_row(e, "size", 1) < 0) {
+		long before = env_log_size(e);
+		if (!pick_size(e, 1)) {
 			check("the second row sets that mode", false, "no list");
 		} else {
 			char needle[96];
@@ -2208,12 +2255,11 @@ static void section_modes(Env *e)
 			char said[96];
 			snprintf(said, sizeof said, "%dx%d", mw, mh);
 			check("the second row sets that mode", set, said);
-			s = st_of(e);
 			check("and the window is still the output's",
 				  output_named(e, home) && env_alive(e), home);
 
-			before = log_len(e);
-			if (pick_row(e, "size", 0) < 0) {
+			before = env_log_size(e);
+			if (!pick_size(e, 0)) {
 				check("the first row sets the largest", false, "no list");
 			} else {
 				const bool set0 = log_wait(e, before, needle, 10.0);
@@ -2237,61 +2283,19 @@ static void section_modes(Env *e)
 		   "one output connected");
 		return;
 	}
-	/* The rows are the card's order, which the line does not give: the row
-	 * that is not the one the window is on is found by trying. One row an
-	 * output, the window's own among them, which `others` leaves out. */
-	int      rows = 2;
-	for (const char *p = others; *p; p++)
-		if (*p == ',')
-			rows++;
-	int moved = -1;
-	for (int row = 0; row < rows; row++) {
-		if (pick_row(e, "output", row) < 0)
-			break;
-		const double end = mono() + 10.0 * patience();
-		bool         ok  = false;
-		while (mono() < end) {
-			env_events(e, 100, NULL);
-			if (!output_named(e, home)) {
-				ok = true;
-				break;
-			}
-		}
-		if (ok) {
-			moved = row;
-			break;
-		}
-		nap(0.6);
-	}
+	const bool moved = pick_output(e, home, true);
 	snprintf(info, sizeof info, "%.100s", others);
-	check("the output list moves the window", moved >= 0, info);
-	if (moved < 0)
+	check("the output list moves the window", moved, info);
+	if (!moved)
 		return;
 	nap(2.0 * patience());
-	check("and it is drawn there", draws_on(e, info, sizeof info), info);
-	int back = -1;
-	for (int row = 0; row < rows; row++) {
-		if (pick_row(e, "output", row) < 0)
-			break;
-		const double end = mono() + 10.0 * patience();
-		bool         ok  = false;
-		while (mono() < end) {
-			env_events(e, 100, NULL);
-			if (output_named(e, home)) {
-				ok = true;
-				break;
-			}
-		}
-		if (ok) {
-			back = row;
-			break;
-		}
-		nap(0.6);
-	}
+	const bool drawn = draws_on(e, info, sizeof info);
+	check("and it is drawn there", drawn, info);
+	const bool back = pick_output(e, home, false);
 	nap(2.0 * patience());
 	s = st_of(e);
 	check("and goes back",
-		  back >= 0 && output_named(e, home) && near1(s.content_w, area0w) &&
+		  back && output_named(e, home) && near1(s.content_w, area0w) &&
 			  near1(s.content_h, area0h),
 		  home);
 	char other[64];
@@ -2319,25 +2323,6 @@ static bool on_output_within(Env *e, const char *name, double seconds)
 			return true;
 	}
 	return output_named(e, name);
-}
-
-/* The output list's rows tried in turn until the window is on another than
- * `home` (`away`) or on `home` again: the rows are the backend's order, which
- * nothing tells the round. False where no row took it there. */
-static bool pick_output(Env *e, int rows, const char *home, bool away)
-{
-	for (int row = 0; row < rows; row++) {
-		if (pick_row(e, "output", row) < 0)
-			return false;
-		const double end = mono() + 4.0 * patience();
-		while (mono() < end) {
-			env_events(e, 100, NULL);
-			if (output_named(e, home) != away)
-				return true;
-		}
-		nap(0.6); /* the window's own row shut the list: not a double-click */
-	}
-	return false;
 }
 
 /* The window taken to the other monitor by the window server and back: what
@@ -2461,13 +2446,12 @@ static void section_monitors(Env *e)
 		   "one output in the program's list");
 		return;
 	}
-	const bool moved = pick_output(e, rows, here, true);
+	const bool moved = pick_output(e, here, true);
 	check("the output list moves the window", moved, here);
 	if (!moved)
 		return;
 	nap(2.0 * patience());
-	check("and the list puts it back", pick_output(e, rows, here, false),
-		  here);
+	check("and the list puts it back", pick_output(e, here, false), here);
 	nap(2.0 * patience());
 }
 
@@ -2579,7 +2563,7 @@ static void section_second(Env *e)
 		return;
 	section("a second window");
 	Port      *p  = env_port(e);
-	const long lg = log_len(e);
+	const long lg = env_log_size(e);
 	ask(p, "key", "{\"key\":\"F10\"}");
 	const bool two = windows_within(e, 2, 6.0);
 	if (!two) {
@@ -2962,8 +2946,9 @@ static void section_touch(Env *e)
 
 /* The hands' gamepad's buttons, by evdev code (linux/input.h, which this
  * file does not include: it builds where the window server is), and the
- * name the echo gives each. BTN_X, 307, is the left one and BTN_Y the top:
- * the pad is neither Sony's nor Nintendo's, so it goes by its letters. */
+ * name the echo gives each. BTN_X, 307, is the left one and BTN_Y the top on
+ * Linux, where a driver that says nothing else goes by its letters; on
+ * FreeBSD each names its place (pad_press_name()). */
 static const struct {
 	int         code;
 	const char *name;
@@ -2997,19 +2982,16 @@ static bool pad_sticks(Env *e, int slot, long from, double v[6])
 	snprintf(want, sizeof want, "pad %d: left ", slot);
 	const double end = mono() + 3.0 * patience();
 	for (;;) {
-		Str  log = { 0 };
-		bool got = false;
-		if (env_log(e, &log) && log.p && (long)log.n > from) {
-			const char *last = NULL;
-			for (const char *p = log.p + from; (p = strstr(p, want));
-				 p += strlen(want))
-				last = p;
-			got = last &&
-				  sscanf(last + strlen(want),
-						 "%lf %lf right %lf %lf triggers %lf %lf", &v[0],
-						 &v[1], &v[2], &v[3], &v[4], &v[5]) == 6;
-		}
-		str_free(&log);
+		char       *log  = log_after(e, from);
+		const char *last = NULL;
+		for (const char *p = log; p && (p = strstr(p, want));
+			 p += strlen(want))
+			last = p;
+		const bool got =
+			last && sscanf(last + strlen(want),
+						   "%lf %lf right %lf %lf triggers %lf %lf", &v[0],
+						   &v[1], &v[2], &v[3], &v[4], &v[5]) == 6;
+		free(log);
 		if (got)
 			return true;
 		if (mono() >= end)
@@ -3039,13 +3021,28 @@ static int pad_edges(const char *t, int slot, const char *name, char *missed,
 	return got;
 }
 
-/* The program's log as long as it is now: where pad_sticks() reads from. */
-static long log_length(Env *e)
+/* What the program calls PAD_PRESSES[i]. */
+static const char *pad_press_name(const Env *e, size_t i)
 {
-	Str        log = { 0 };
-	const long n   = env_log(e, &log) ? (long)log.n : 0;
-	str_free(&log);
-	return n;
+	const int code = PAD_PRESSES[i].code;
+	if (e->freebsd && (code == 307 || code == 308))
+		return code == 307 ? "north" : "west";
+	return PAD_PRESSES[i].name;
+}
+
+/* The two edges of a control driven there and back since mark `m`, looked
+ * for before the next is driven: two controls exchanged would pass a look at
+ * all of them together. The release alone is waited for, and no silence
+ * after it, which nothing here asks and seventeen controls would each pay. */
+static int pad_driven(Env *e, int slot, const char *name, long m, char *missed,
+					  size_t n)
+{
+	char want[96];
+	snprintf(want, sizeof want, "EV pad button %d %s release", slot, name);
+	const double end = mono() + 3.0 * patience();
+	while (mono() < end && !strstr(env_since(e, m), want))
+		env_events(e, 100, want);
+	return pad_edges(env_since(e, m), slot, name, missed, n);
 }
 
 /* uinput-hands' gamepad, read by the library's own evdev reader
@@ -3091,20 +3088,19 @@ static void section_pad(Env *e)
 
 	/* Every mapped button, and none of them a key or a click: the window
 	 * server and KMS leave the device to the pads. */
-	m = env_mark(e);
+	const long all   = env_mark(e);
+	int  edges       = 0;
+	char missed[200] = "";
 	for (size_t i = 0; i < sizeof PAD_PRESSES / sizeof PAD_PRESSES[0]; i++) {
+		m = env_mark(e);
 		env_pad_button(e, PAD_PRESSES[i].code, true);
 		nap(0.03);
 		env_pad_button(e, PAD_PRESSES[i].code, false);
-		nap(0.03);
+		edges += pad_driven(e, slot, pad_press_name(e, i), m, missed,
+							sizeof missed);
 	}
 	snprintf(want, sizeof want, "EV pad button %d right-stick release", slot);
-	t                = said_since(e, m, want);
-	int  edges       = 0;
-	char missed[200] = "";
-	for (size_t i = 0; i < sizeof PAD_PRESSES / sizeof PAD_PRESSES[0]; i++)
-		edges += pad_edges(t, slot, PAD_PRESSES[i].name, missed,
-						   sizeof missed);
+	t = said_since(e, all, want);
 	check("every mapped button's press and release arrive",
 		  edges == 2 * (int)(sizeof PAD_PRESSES / sizeof PAD_PRESSES[0]),
 		  missed);
@@ -3114,20 +3110,16 @@ static void section_pad(Env *e)
 		  !strstr(t, "EV key ") && !strstr(t, "EV button "), info);
 
 	/* The hat and the triggers: an axis is a button too. */
-	m = env_mark(e);
+	edges     = 0;
+	missed[0] = '\0';
 	for (size_t i = 0; i < sizeof PAD_PULLS / sizeof PAD_PULLS[0]; i++) {
+		m = env_mark(e);
 		env_pad_axis(e, PAD_PULLS[i].code, PAD_PULLS[i].v);
 		nap(0.03);
 		env_pad_axis(e, PAD_PULLS[i].code, 0.0);
-		nap(0.03);
+		edges += pad_driven(e, slot, PAD_PULLS[i].name, m, missed,
+							sizeof missed);
 	}
-	snprintf(want, sizeof want, "EV pad button %d right-trigger release",
-			 slot);
-	t         = said_since(e, m, want);
-	edges     = 0;
-	missed[0] = '\0';
-	for (size_t i = 0; i < sizeof PAD_PULLS / sizeof PAD_PULLS[0]; i++)
-		edges += pad_edges(t, slot, PAD_PULLS[i].name, missed, sizeof missed);
 	check("the hat is the d-pad and a trigger pulled its button",
 		  edges == 2 * (int)(sizeof PAD_PULLS / sizeof PAD_PULLS[0]),
 		  missed);
@@ -3144,7 +3136,7 @@ static void section_pad(Env *e)
 	for (size_t i = 0; i < sizeof HELD / sizeof HELD[0]; i++)
 		env_pad_axis(e, HELD[i].code, HELD[i].v);
 	nap(0.1);
-	const long from = log_length(e);
+	const long from = env_log_size(e);
 	env_pad_button(e, 310, true);
 	nap(0.05);
 	env_pad_button(e, 310, false);
@@ -3252,9 +3244,11 @@ static void scene_set(Env *e, bool on)
 		nap(0.05);
 }
 
-/* The RGB box a 12 by 19 arrow covers at `at`, as rows of a picture. */
-static bool shot_box(Env *e, double atx, double aty, double sc,
-					 unsigned char *out, int *n)
+/* One picture, and the RGB box a 12 by 19 arrow covers at each of two points
+ * of it, as rows. */
+#define ARROW_PX (12 * 19)
+static bool shot_boxes(Env *e, const double at[2][2], double sc,
+					   unsigned char out[2][ARROW_PX * 3])
 {
 	char path[1200];
 	snprintf(path, sizeof path, "%s/%s-ptr.png", g_dir, env_name(e));
@@ -3263,19 +3257,20 @@ static bool shot_box(Env *e, double atx, double aty, double sc,
 	Pic pic;
 	if (!pic_load(path, &pic))
 		return false;
-	const int x0 = (int)(atx * sc), y0 = (int)(aty * sc);
-	int       k = 0;
-	for (int y = y0; y < y0 + 19; y++)
-		for (int x = x0; x < x0 + 12; x++) {
-			const unsigned char *q = NULL;
-			if (x >= 0 && y >= 0 && x < pic.w && y < pic.h)
-				q = pic.p + ((size_t)y * (size_t)pic.w + (size_t)x) * 3;
-			out[k * 3]     = q ? q[0] : 0;
-			out[k * 3 + 1] = q ? q[1] : 0;
-			out[k * 3 + 2] = q ? q[2] : 0;
-			k++;
-		}
-	*n = k;
+	for (int b = 0; b < 2; b++) {
+		const int      x0 = (int)(at[b][0] * sc), y0 = (int)(at[b][1] * sc);
+		unsigned char *o  = out[b];
+		for (int y = y0; y < y0 + 19; y++)
+			for (int x = x0; x < x0 + 12; x++, o += 3) {
+				const unsigned char *q = NULL;
+				if (x >= 0 && y >= 0 && x < pic.w && y < pic.h)
+					q = pic.p +
+						((size_t)y * (size_t)pic.w + (size_t)x) * 3;
+				o[0] = q ? q[0] : 0;
+				o[1] = q ? q[1] : 0;
+				o[2] = q ? q[2] : 0;
+			}
+	}
 	pic_free(&pic);
 	return true;
 }
@@ -3297,39 +3292,26 @@ static void section_drawn(Env *e)
 	const bool   moving = scene_moving(e);
 	if (moving)
 		scene_set(e, false);
-	unsigned char base[2][12 * 19 * 3];
-	int           nb    = 0;
+	unsigned char base[2][ARROW_PX * 3], im[2][ARROW_PX * 3];
 	bool          ok    = false;
 	bool          moved = env_move_to(e, 4, BAR_H + 4);
 	const double  spots[2][2] = { { ax, y }, { bx, y } };
 	int           diff[2][2] = { { 0, 0 }, { 0, 0 } };
 	if (moved) {
 		env_quiet(e, PAUSE * patience(), 2.0 * patience());
-		ok = shot_box(e, ax, y, sc, base[0], &nb) &&
-			 shot_box(e, bx, y, sc, base[1], &nb);
+		ok = shot_boxes(e, spots, sc, base);
 	}
 	for (int i = 0; i < 2 && ok; i++) {
-		unsigned char im[12 * 19 * 3];
 		if (!env_move_to(e, spots[i][0], spots[i][1])) {
 			moved = false;
 			ok    = false;
 			break;
 		}
 		env_quiet(e, PAUSE * patience(), 2.0 * patience());
-		if (!shot_box(e, ax, y, sc, im, &nb)) {
-			ok = false;
-			break;
-		}
-		for (int k = 0; k < nb; k++)
-			if (memcmp(im + k * 3, base[0] + k * 3, 3) != 0)
-				diff[i][0]++;
-		if (!shot_box(e, bx, y, sc, im, &nb)) {
-			ok = false;
-			break;
-		}
-		for (int k = 0; k < nb; k++)
-			if (memcmp(im + k * 3, base[1] + k * 3, 3) != 0)
-				diff[i][1]++;
+		ok = shot_boxes(e, spots, sc, im);
+		for (int b = 0; b < 2 && ok; b++)
+			for (int k = 0; k < ARROW_PX; k++)
+				diff[i][b] += memcmp(im[b] + k * 3, base[b] + k * 3, 3) != 0;
 	}
 	if (moving)
 		scene_set(e, true);

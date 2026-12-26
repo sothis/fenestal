@@ -92,6 +92,9 @@ typedef struct Env {
 	const char *penv;      /* KEY=VALUE words, space-separated */
 	bool        need_hands;
 	bool        facts_said; /* the machine's facts, once */
+	/* The variant the machine was last set up for, by a start that came up:
+	 * a sweep starts its program at every rate, and finds it so. */
+	char        staged[16];
 
 	/* A started round. */
 	bool   started;
@@ -235,10 +238,12 @@ bool env_capture(Env *e, const char *path);
 /* The frame the library read back, as a PNG at `path`: the port's capture,
  * for a picture no screenshot can take (KMS) and for every picture check. */
 bool env_shot(Env *e, const char *path);
-/* The share of black, in per cent, across five rows of the window's own
- * pixels below `top` pixels: an X window's (CAP_READ_PIXELS), -1 elsewhere.
- * What a frame that does not fill the window after a resize leaves. */
-double env_black_pct(Env *e, int top);
+/* The share of black, in per cent, in the `edge` pixels along the right of
+ * the window and in those along its bottom, whichever has more, below `top`
+ * pixels: what a frame smaller than the window leaves of it. An X window's
+ * own pixels (CAP_READ_PIXELS); -1 elsewhere, and where they could not be
+ * read. */
+double env_black_pct(Env *e, int top, int edge);
 bool env_frame_extents(Env *e, int out[4]);
 bool env_reparented(Env *e, bool *framed, unsigned *fw, unsigned *fh);
 bool env_wm_class(Env *e, char *instance, size_t n, char *cls, size_t m);
@@ -265,6 +270,9 @@ bool env_log(Env *e, Str *out);
 /* The same from byte `from` on, for a log followed as it is written: a
  * seek in the file here, `tail -c` on the machine. */
 bool env_log_from(Env *e, long from, Str *out);
+/* Its length so far, which is a mark for env_log_from(): 0 where it cannot be
+ * asked. */
+long env_log_size(Env *e);
 
 /* What the display scans out, as a PPM at `path`, where there is no
  * compositor to ask (a bare machine's KMS): read by root there by the
@@ -300,7 +308,7 @@ bool env_drag(Env *e, double x0, double y0, double x1, double y1, int steps);
  * `seconds`, then let go: a hand that stays on a border. `tick` is asked
  * between steps for what the program is saying meanwhile, and false from
  * it ends the gesture early, the button still released. Returns the legs,
- * or -1 where the hands failed. */
+ * or -1 where the hands failed or the window was not under them. */
 int env_scrub(Env *e, double x0, double y0, double dx, double dy,
 			  double seconds, int steps, bool (*tick)(void *), void *ctx);
 bool env_scroll(Env *e, int axis, int steps);

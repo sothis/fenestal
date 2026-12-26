@@ -60,6 +60,7 @@ const char PAD_SYS_NAME[] = "GameController";
 	 * queued finds it false rather than a slot that is another pad's. The
 	 * handler queue's, but for its first value, set before the handler. */
 	bool live;
+	bool lettered; /* pad_lettered() */
 }
 @end
 
@@ -111,12 +112,12 @@ static void axis(Pads *p, int slot, int a, float v)
  * between two handlers from standing for ever. The triggers are axes alone,
  * pad.c making their buttons of them; GameController's y is up, the
  * library's down. */
-static void report(Pads *p, int s, GCExtendedGamepad *g)
+static void report(Pads *p, int s, GCExtendedGamepad *g, bool lettered)
 {
-	button(p, s, FNL_PAD_SOUTH, g.buttonA);
-	button(p, s, FNL_PAD_EAST, g.buttonB);
-	button(p, s, FNL_PAD_WEST, g.buttonX);
-	button(p, s, FNL_PAD_NORTH, g.buttonY);
+	button(p, s, FNL_PAD_SOUTH, lettered ? g.buttonB : g.buttonA);
+	button(p, s, FNL_PAD_EAST, lettered ? g.buttonA : g.buttonB);
+	button(p, s, FNL_PAD_WEST, lettered ? g.buttonY : g.buttonX);
+	button(p, s, FNL_PAD_NORTH, lettered ? g.buttonX : g.buttonY);
 	button(p, s, FNL_PAD_LEFT_SHOULDER, g.leftShoulder);
 	button(p, s, FNL_PAD_RIGHT_SHOULDER, g.rightShoulder);
 	button(p, s, FNL_PAD_BACK, g.buttonOptions);
@@ -138,6 +139,19 @@ static void report(Pads *p, int s, GCExtendedGamepad *g)
 }
 
 /* ---- the controllers, on the main thread --------------------------------- */
+
+/* Whether GameController names this pad's face buttons by their letters: a
+ * Nintendo pad's, whose A is on the right and X at the top, where the
+ * profile draws every pad's A at the bottom. Told by the product category,
+ * the pair of Joy-Cons under both spellings other programs match. DESIGN
+ * *Gamepads and joysticks*: no such pad is here. */
+static bool pad_lettered(GCController *c)
+{
+	NSString *kind = c.productCategory;
+	return [kind isEqualToString:@"Switch Pro Controller"] ||
+		   [kind isEqualToString:@"Nintendo Switch Joy-Con (L/R)"] ||
+		   [kind isEqualToString:@"Nintendo Switch JoyCon (L/R)"];
+}
 
 static void attach(FnlPadReader *r, GCController *c)
 {
@@ -163,6 +177,7 @@ static void attach(FnlPadReader *r, GCController *c)
 		return;
 	}
 	const int slot = pad_attach(r->p, name, 0, 0, true, 0, 0);
+	pad_attach_say(slot, name, 0, 0, true);
 	if (slot < 0) {
 		r->refused = true;
 		return;
@@ -171,18 +186,19 @@ static void attach(FnlPadReader *r, GCController *c)
 	l->p          = r->p;
 	l->slot       = slot;
 	l->live       = true;
+	l->lettered   = pad_lettered(c);
 	r->link[slot] = l;
 	c.handlerQueue = r->queue;
 	g.valueChangedHandler = ^(GCExtendedGamepad *gp, GCControllerElement *el) {
 		(void)el;
 		if (l->live)
-			report(l->p, l->slot, gp);
+			report(l->p, l->slot, gp, l->lettered);
 	};
 	/* Where it stands as it arrives, on the queue the reports take: a stick
 	 * held over, a button down. */
 	dispatch_async(r->queue, ^{
 		if (l->live)
-			report(l->p, l->slot, g);
+			report(l->p, l->slot, g, l->lettered);
 	});
 }
 

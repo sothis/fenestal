@@ -133,7 +133,6 @@ static bool extract(const char *archive, const char *into)
  * can have left truncated. */
 static void fetch(void)
 {
-	fetch_mkdir_p(home);
 	char archive[4096];
 	snprintf(archive, sizeof archive, "%s/%s", home, ARCHIVE);
 	char got[65] = "";
@@ -196,8 +195,13 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (want_fetch || (want_path && !ready()))
-		fetch();
+	if (want_fetch || (want_path && !ready())) {
+		const int lock = fetch_lock(home);
+		if (want_fetch || !ready())
+			fetch();
+		if (lock >= 0)
+			close(lock);
+	}
 	if (want_path) {
 		printf("%s\n", dxc_path);
 		return 0;

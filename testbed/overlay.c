@@ -86,10 +86,8 @@ static void reticle_set(double x, double y)
  * resolve is reprojecting by can be read off the screen. Held here and not
  * read back, because the API says what was *set* and the resolve reads what
  * the frame latched: the two differ while a change is in flight, and it is
- * the frame's half the resolve uses. g_motion is that second half, the
- * scene's clock, read from fnl_scene_motion() as the event drain passes. */
+ * the frame's half the resolve uses. */
 static _Atomic float g_motion_x, g_motion_y;
-static _Atomic bool  g_motion;
 /* The window F8 last set the vector on: it is the window that has it in
  * force, and another window's status line must not print it as its own. */
 static _Atomic(FnlApp *) g_motion_app;
@@ -235,8 +233,9 @@ static bool help_panel_fits(FnlApp *app, bool status_shown)
 }
 
 /* Whether the footprint -- this process's CPU, RAM and VRAM, the figures
- * the library's metrics panel shows -- is said on stderr (--footprint-log),
- * for a harness that cannot read the panel. */
+ * the library's metrics panel shows, but the CPU as a share of one core
+ * where the panel spreads it over the machine's -- is said on stderr
+ * (--footprint-log), for a harness that cannot read the panel. */
 static bool g_footprint_log;
 
 void testbed_overlay_footprint_log(void)
@@ -397,7 +396,7 @@ static void draw_status(FnlApp *app, const FnlFrame *f)
 		snprintf(mo, sizeof mo, "Motion %g, %g%s   ",
 				 mine ? (double)atomic_load(&g_motion_x) : 0.0,
 				 mine ? (double)atomic_load(&g_motion_y) : 0.0,
-				 atomic_load(&g_motion) ? "" : "  (F2 for the jitter)");
+				 fnl_scene_motion(app) ? "" : "  (F2 for the jitter)");
 	}
 
 	/* The output's refresh beside the size, to the hundredth: a mode list
@@ -718,7 +717,7 @@ static void footprint_log(FnlApp *app, double now)
 	const int fps    = fnl_fps(app);
 	const double gpu = ms >= 0.0 && fps >= 0 ? ms * fps / 10.0 : -1.0;
 	fprintf(stderr,
-			"footprint: CPU %.1f %%, RAM %.0f MiB, VRAM %.0f MiB, "
+			"footprint: CPU %.1f %% of a core, RAM %.0f MiB, VRAM %.0f MiB, "
 			"frame CPU %.2f ms, GPU %.1f %%, on %s with %s\n",
 			cpu, ram, vram, fnl_frame_cpu_ms(app), gpu, fnl_gpu_name(app),
 			fnl_renderer_name(app));
@@ -830,23 +829,45 @@ void testbed_overlay_draw(FnlApp *app, const FnlFrame *f)
 	draw_reticle(app);
 }
 
-/* From the event drain in main.c. The library has already acted on whatever
- * it binds; this adds the testbed's own. */
+/* The window's output is the list's own name for it, but on Wayland, where
+ * it is the connector and then the model in brackets. The whole name first,
+ * over all of the list: on macOS the second monitor of a model is the
+ * first's name and " (2)", which the shorter match alone would take for the
+ * first. */
+int testbed_output_index(FnlApp *app)
+{
+	const int n = fnl_output_count(app);
+	char on[160];
+	snprintf(on, sizeof on, "%s", fnl_output_name(app));
+	for (int i = 0; i < n; i++)
+		if (on[0] && strcmp(on, fnl_output_name_at(app, i)) == 0)
+			return i;
+	for (int i = 0; i < n; i++) {
+		const char *name = fnl_output_name_at(app, i);
+		const size_t len = strlen(name);
+		if (len > 0 && strncmp(on, name, len) == 0 && on[len] == ' ')
+			return i;
+	}
+	return -1;
+}
+
 /* The scene's motion, echoed when it changes: F2 is the library's binding,
  * which has acted by the time the key's event comes, so the state is read
  * back and not toggled, and a harness driving to a still window has nothing
- * else to tell it the state. -1 until the first event. */
-static _Atomic int g_motion_echo = -1;
+ * else to tell it the state. -1 until the first event. The window's own, as
+ * the clock is: one figure between two whose clocks differ would echo at
+ * every turn from one to the other. */
+static TESTBED_TLS int g_motion_echo = -1;
 
+/* From the event drain in main.c. The library has already acted on whatever
+ * it binds; this adds the testbed's own. */
 void testbed_overlay_event(FnlApp *app, const FnlEvent *ev)
 {
-	const bool moving = fnl_scene_motion(app);
-	/* The exchange is what makes two windows' drains echo it once: the one
-	 * that found the old value different printed it. */
-	const int echo = moving ? 1 : 0;
-	if (atomic_exchange(&g_motion_echo, echo) != echo)
+	const int moving = fnl_scene_motion(app) ? 1 : 0;
+	if (g_motion_echo != moving) {
+		g_motion_echo = moving;
 		fprintf(stderr, "scene motion: %s\n", moving ? "on" : "off");
-	atomic_store(&g_motion, moving);
+	}
 	switch (ev->type) {
 	case FNL_EVENT_KEY:
 		/* F1 toggles a panel the library cannot see, so nothing in what it
@@ -893,18 +914,8 @@ void testbed_overlay_event(FnlApp *app, const FnlEvent *ev)
 		 * bar the output box is on: a harness's way to move a fullscreen
 		 * window. */
 		if (ev->key.pressed && !ev->key.repeat && ev->key.key == FNL_KEY_F7) {
-			const int n     = fnl_output_count(app);
-			const char *cur = fnl_output_name(app);
-			int idx         = -1;
-			for (int i = 0; i < n && idx < 0; i++) {
-				const char *name = fnl_output_name_at(app, i);
-				const size_t len = strlen(name);
-				/* The list is by connector; the window's output is that and,
-				 * on Wayland, the model after it. */
-				if (len > 0 && strncmp(cur, name, len) == 0 &&
-					(cur[len] == '\0' || cur[len] == ' '))
-					idx = i;
-			}
+			const int n   = fnl_output_count(app);
+			const int idx = testbed_output_index(app);
 			if (n > 0)
 				fnl_request_output(app, fnl_output_name_at(app, (idx + 1) % n));
 		}

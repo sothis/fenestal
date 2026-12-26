@@ -8,8 +8,8 @@
  * for what a real scene waits on: the driver compiling its pipelines the
  * first time, with no cache to take them from. A Vulkan scene reads the
  * device and every target's layout in on_gpu_created, hands them to the
- * job, and the job calls vkCreateGraphicsPipelines for each -- the same
- * shape (demos/ and nachhall's scenes).
+ * job, and the job calls vkCreateGraphicsPipelines for each: the same
+ * shape.
  *
  * Shows: fnl_scene_prepare fnl_scene_prepare_progress fnl_scene_preparing
  */
@@ -100,8 +100,8 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	FnlEvent ev;
 	while (fnl_poll_event(app, &ev))
 		;
-	/* Called while the job runs too, over the library's panel: what is
-	 * drawn here must not read what the job is writing. */
+	/* Called while the job runs too, its drawing under the library's panel:
+	 * what is drawn here must not read what the job is writing. */
 	if (fnl_scene_preparing(app) || !s->ready)
 		return;
 	char line[96];

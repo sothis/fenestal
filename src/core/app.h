@@ -555,6 +555,11 @@ _Static_assert(CLAIMS_MAX == 64,
  * fnl_set_title(). */
 #define TITLE_MAX 128
 
+/* The composition kept, with its terminator: fenestal.h states 4095 bytes at
+ * FnlLengthEvent. The largest string Wayland's wire carries, so nothing is
+ * cut there; a sentence of kana not yet converted passes 255. */
+#define COMPOSE_MAX 4096
+
 /* Copy a title into `dst`, "Fenestal" for NULL or empty, cut at a character's
  * start rather than inside one where it is longer than TITLE_MAX - 1. */
 void app_title_copy(char dst[TITLE_MAX], const char *utf8); /* app.c */
@@ -1070,20 +1075,22 @@ static inline bool fnl_draw_state_eq(const FnlDrawState *x,
 #define FRAME_CAP_HZ 360.0
 
 /* How far a history sample may be from this frame in eye depth, either way
- * and relative to the pixel's own, before FNL_AA_TAAU drops it as having moved
- * across a depth discontinuity (TaauPush::jitter.w). Zero where the renderer
- * has no depth to compare. */
+ * and relative to it, before FNL_AA_TAAU takes it for something else's -- an
+ * outline between the two -- and holds it to what this frame shows
+ * (TaauPush::jitter.w). Zero where the renderer has no depth to compare. */
 #define TAAU_DEPTH_REJECT 0.02f
 
 /* FNL_AA_TAAU's `Push` block (shaders/taau.frag): the subpixel offset this
- * frame's scene was rasterised at, in scene pixels, the weight the history is
- * mixed in at, and one scene texel in normalised units. Here rather than in a
+ * frame's scene was rasterised at, in the scene image's pixels, the weight the
+ * history is mixed in at, the depth comparison's threshold, and one scene
+ * texel in normalised units. Here rather than in a
  * renderer's header because every one draws it, and each binds the same bytes:
  * std430 push constants on Vulkan, a cbuffer on
  * Direct3D 12 and `constant Push&` on Metal. Two vec4s so every one of those
  * puts the same field at the same offset, which the asserts pin. */
 typedef struct {
-	float jitter[4]; /* xy: offset in scene pixels, z: history weight */
+	float jitter[4]; /* xy: offset in scene pixels, z: history weight, w:
+					  * TAAU_DEPTH_REJECT, or 0 with no depth */
 	float texel[4];  /* xy: 1 / the scene's extent, zw: its motion in pixels */
 } TaauPush;
 
@@ -1115,6 +1122,9 @@ _Static_assert(sizeof(SsaaPush) == 16, "SsaaPush must match ssaa.frag");
  * image it had converged on. Renderers hold the two numbers; the rule is one
  * function, in frame.c, so it reads the same on all three. */
 bool app_taau_follows(const App *a, uint64_t last, bool written);
+/* The resolve's push block, the same on all three: `prev` is the rule's
+ * answer, and `depth` whether the scene's depth can be read. */
+TaauPush app_taau_push(App *a, const FnlDrawState *ds, bool prev, bool depth);
 /* What a renderer keeps of the frame that wrote the history, for `last`: one
  * more at the next present, and further on where the window went unseen
  * between. */
@@ -1219,6 +1229,18 @@ _Static_assert(offsetof(ShapeInstance, color2) == 48,
 			   "ShapeInstance layout drifted");
 _Static_assert(offsetof(ShapeInstance, shape_kind) == 64,
 			   "ShapeInstance layout drifted");
+
+/* How far past its points an instance draws, in pixels: shape.vert's `pad`,
+ * which the two must agree on. A stroke reaches its half-width; a filled
+ * box's radius is its corners', inside the box, and a gradient's half_w is an
+ * angle. All but the gradient, whose box is the whole of it, fall off over
+ * the feather and are given a pixel more. */
+static inline float shape_reach(float kind, float half_w, float feather)
+{
+	if (kind == (float)SHAPE_GRADIENT)
+		return 0.0f;
+	return (kind == (float)SHAPE_STROKE ? half_w : 0.0f) + feather + 1.0f;
+}
 
 typedef struct {
 	float rect[4];  /* x, y, w, h -- physical pixels                     */
@@ -1378,7 +1400,8 @@ struct Host {
 	const FnlBackendVtbl *backend;
 
 	/* The backend's own state for the host: the connection, its one pump and
-	 * what the connection owns. Allocated by backend->host_open() and freed
+	 * what the connection owns -- on X11 the pump alone, each window having
+	 * a connection of its own. Allocated by backend->host_open() and freed
 	 * by host_close(); a window's BackendState points back at it through its
 	 * host, and reaches the connection through Host::backend_host. NULL for a
 	 * backend that owns nothing process-wide. */
@@ -1452,10 +1475,12 @@ struct Host {
 	FnlAtomicU32 opening;
 	/* A move to another GPU is landing: decided by the render thread
 	 * (gpu_switch_owed()) and not yet published or reverted, by
-	 * renderer_swap() or, where the renderer stays, device_recover(). A
+	 * renderer_swap() -- or renderer_owed_retry() after one that failed both
+	 * ways -- or, where the renderer stays, device_recover(). A
 	 * window created in the interval would read the renderer or the device
 	 * the host is leaving, so fnl_window_create() is refused until
-	 * it clears -- the move's FNL_EVENT_GPU is the caller's cue. */
+	 * it clears -- which the move's FNL_EVENT_GPU says where it landed, and
+	 * nothing does where it was gone back from. */
 	FnlAtomicU32 renderer_moving;
 
 	/* ---- the one renderer -------------------------------------------
@@ -1504,6 +1529,17 @@ struct Host {
 	const void *renderer_setup;
 };
 
+/* Whether another window is on the host, or is being opened on it: what a
+ * move asks before it rebuilds the device they share, and again once it has
+ * raised renderer_moving. `opening` first, since fnl_window_create() counts
+ * its window before it lowers that: a reader that finds none opening finds
+ * the one that was in the count. */
+static inline bool host_shared(const Host *h)
+{
+	return fnl_atomic_load_u32(&h->opening) > 0 ||
+		   fnl_atomic_load_u32(&h->window_count) > 1;
+}
+
 /* Tagged `FnlApp` and typedef'd `App`: `FnlApp` is what the installed header
  * declares and never defines, `App` the spelling used inside. */
 struct FnlApp {
@@ -1521,11 +1557,11 @@ struct FnlApp {
 	 * Written by fnl_init() or fnl_run() before the render thread exists,
 	 * and only read after, by either thread. */
 
-	/* The backend's own state for this window: its connection to the server,
-	 * the window handle, its surface, its geometry and its clipboard.
-	 * Allocated by backend->window_open() and freed by window_close(). The
-	 * event loop that serves every window's connection is the host's, in
-	 * Host::backend_host; each window's connection is its own. */
+	/* The backend's own state for this window: the window handle, its
+	 * surface, its geometry and its clipboard. Allocated by
+	 * backend->window_open() and freed by window_close(). The connection to
+	 * the server and the event loop are the host's, in Host::backend_host --
+	 * but for X11, where each window has a connection of its own, here. */
 	struct BackendState *backend_state;
 
 	/* The exception to "set once": a move to another renderer's GPU
@@ -1695,6 +1731,11 @@ struct FnlApp {
 	 * again tells the new one. */
 	AppIcon *icon;
 	double ptr_x, ptr_y;
+	/* Whether the pointer is over the window, as the backend last said it
+	 * and with where it crossed, and as the caller was last told: apart only
+	 * where a capture held a crossing back (app_pointer_presence()). */
+	double ptr_in_x, ptr_in_y;
+	bool ptr_in, ptr_in_told;
 	uint32_t last_titlebar_click_ms;
 	/* The click count app_pointer_button() reports in FnlButtonEvent::clicks:
 	 * one per button, the last press's stamp and how deep in its run it was,
@@ -1857,7 +1898,11 @@ struct FnlApp {
 	 * its present, spent by the loop, and slept past by none of the loop's
 	 * waits. Render thread. */
 	double present_due_at;
-	/* A skipped copy owes a frame before rest, not a new recording. */
+	/* A frame that did not reach the screen as it was drawn owes another
+	 * before the window rests, or what stands there is not the last one: a
+	 * copy skipped (KMS), a command buffer that failed though its drawable was
+	 * shown (Metal). Not a new recording. present_final is that frame drawn
+	 * for nothing else, which is not skipped in its turn. */
 	bool present_retry;
 	bool present_final;
 	/* The frame loop's hold on the queue ahead of the screen
@@ -1984,7 +2029,8 @@ struct FnlApp {
 	double disp_period;
 	/* The period a new window is spaced by until it has settled: the run of
 	 * early samples that agree, how many there are, and whether disp_period
-	 * is still that run's and not yet a settled window's. See
+	 * is still that run's and not yet a settled window's -- or another
+	 * display's, the refresh having moved since (period_moved()). See
 	 * disp_period_early(). */
 	double disp_try;
 	int disp_try_n;
@@ -2122,9 +2168,10 @@ struct FnlApp {
 	bool rank_dirty;
 	bool rank_forced;
 	/* The displays a recalibration from the GPU box dropped the figures of
-	 * and did not measure, by name: the window is not on them. Each is
-	 * measured when the window is next there, whatever the mode, as the
-	 * box's row says (rank.c's check_missing()). Render thread's. */
+	 * and did not measure, by name: the window is not on them, or left one
+	 * with entries unmeasured (rank.c's cut_short()). Each is measured when
+	 * the window is next there, whatever the mode, as the box's row says
+	 * (check_missing()). Render thread's. */
 	char rank_owed[OUTPUTS_MAX][OUTPUT_NAME_MAX];
 	int rank_owed_n;
 	char rank_display[RANK_DISPLAY_MAX];
@@ -2192,6 +2239,17 @@ struct FnlApp {
 	/* The buttons whose press was posted, by FnlButton bit: a release
 	 * during a calibration goes for those alone. The input thread's. */
 	uint32_t buttons_down;
+	/* The buttons, by the same bit, and the keys, a bit each as in
+	 * keys_held, whose press a calibration held back: their repeats and
+	 * their release are held back too, whichever side of its end they fall
+	 * on (app_pointer_button(), app_key()). The input thread's. */
+	uint32_t buttons_quiet;
+	uint32_t keys_quiet[KEY_HELD_WORDS];
+	/* The keys whose last press found text entry off: neither it nor its
+	 * repeats type, however soon the caller turns the mode on (app_key(),
+	 * app_key_repeat()). Read of a held key alone, so a release leaves its
+	 * bit. The input thread's. */
+	uint32_t keys_typeless[KEY_HELD_WORDS];
 	/* The FnlPenFlags of the last pen reading posted: one during a
 	 * calibration goes where it clears one of them -- the tip lifted, the
 	 * pen out of range. The input thread's. */
@@ -2313,9 +2371,12 @@ struct FnlApp {
 	 * `record` set it, for a picture that does not depend on the wall's
 	 * time. Any thread sets it; the render thread reads it. */
 	FnlAtomicU64 frame_pin;
-	/* Where FNL_AA_TAAU's subpixel sequence stands (draw_state_update() in
-	 * frame.c). Render thread's. */
+	/* Where FNL_AA_TAAU's subpixel sequence stands, the frames it runs on
+	 * for over a scene now still, and whether the mode was in force a turn
+	 * ago (draw_state_update() in frame.c). Render thread's. */
 	uint32_t jitter_n;
+	int      taau_settle;
+	bool     taau_on;
 	/* The frame (app_frame_seq()) before which no temporal history is
 	 * mixed (app_taau_follows()): set where the antialiasing mode changes,
 	 * from the mode last latched. Render thread's. */
@@ -2545,8 +2606,9 @@ struct FnlApp {
 	bool device_lost;
 	bool surface_lost;
 	/* Raised with surface_lost when the surface is replaced because the
-	 * backend asked (FnlRendererVtbl::remake_surface) and not because it
-	 * went: the same rebuild, said as what it is and not as an error. */
+	 * backend asked (FnlRendererVtbl::remake_surface), or because the window
+	 * went to an output of another colour, and not because it went: the same
+	 * rebuild, said as what it is and not as an error. */
 	bool surface_remake;
 
 	/* The swapchain's size, and the scene's -- zero when the scene is drawn
@@ -2624,6 +2686,11 @@ struct FnlApp {
 	 * back. A clip is command state and would reach every later draw of the
 	 * frame, so draw_overlay() takes it back when on_overlay returns. */
 	bool overlay_clipped;
+	/* Whether the clip in force lies wholly off the image, so that nothing
+	 * under it can show: every appender a clip reaches refuses while it is
+	 * set. A flag and not a scissor of no size, which each renderer would
+	 * have to be trusted with. Taken back where the clip is. */
+	bool overlay_void;
 
 	int font_si; /* baked scale index, or -1 */
 	int font_atlas_w, font_atlas_h;
@@ -2724,7 +2791,9 @@ struct FnlApp {
 	/* The scene size fnl_set_scene_size_px() asked for. The render thread
 	 * turns the pair into draw_scene_* once it knows the area it has to fit
 	 * (see scene_pin_applies). Under the lock rather than two atomics: a
-	 * width latched with a stale height is an image nobody asked for. */
+	 * width latched with a stale height is an image nobody asked for. Not
+	 * the budget's size, which the render thread makes from the area it
+	 * latched and bud_scale; the pair is put to 0 as the budget begins. */
 	int want_scene_w, want_scene_h;
 	/* The scene's motion since the frame before it, in pixels of the scene, as
 	 * fnl_set_scene_motion_px() set it. Under the lock and as a pair, for the
@@ -2738,8 +2807,8 @@ struct FnlApp {
 	float motion_sx, motion_sy;
 	bool motion_recorded;
 	/* Bumped by fnl_invalidate(), latched into FnlDrawState::user_gen. Under
-	 * the lock because the shim has no atomic add, and a lost bump is a
-	 * stale frame. */
+	 * the lock with want_draw_at, which a bump spends, and rest_waiting,
+	 * which says whether to signal: a lost bump is a stale frame. */
 	uint32_t want_user_gen;
 	/* Bumped by every publish that can change the display the window is on:
 	 * a size, a mode, an output, or a refresh rate. What app_rank_tick() reads
@@ -2849,7 +2918,7 @@ struct FnlApp {
 	uint64_t pub_presents;
 
 	/* What the caller claimed, in a bar of its own or in the presentable
-	 * area, published for the input thread's hit test (claim_at() in
+	 * area, published for the input thread's hit test (deco_claim_at() in
 	 * decor.c). Swapped in under the lock each frame from the list
 	 * on_overlay declared, so a control is hit-testable exactly where the
 	 * frame that declared it drew it. */
@@ -3027,8 +3096,11 @@ struct FnlApp {
 	FnlAtomicU64 fps_cap_mhz;
 	double cap_at;
 	/* fnl_set_cost_sampling()'s: a window at rest draws a frame every
-	 * COST_WINDOW, to keep the cost figures measured. */
+	 * COST_WINDOW, to keep the cost figures measured. And the MCP port's own
+	 * (`state`'s `live`), a switch apart so that a client going leaves the
+	 * program's as it was. Read together (app_cost_sampling()). */
 	FnlAtomicBool cost_sampling;
+	FnlAtomicBool cost_sampling_mcp;
 	/* fnl_set_metrics_panel()'s. */
 	FnlAtomicBool metrics_shown;
 	/* What each FnlAction is bound to, one word apiece: the key in the low
@@ -3071,8 +3143,9 @@ struct FnlApp {
 	 * the pump when it learns, read by the call on any thread. */
 	FnlAtomicBool cursor_image_ok;
 	/* fnl_set_text_rect_pt(), as four words and a flag saying they were ever
-	 * written. Torn across a write it is a rectangle one caret-move stale in
-	 * one coordinate, for one commit, as a hint to somebody else's popup. */
+	 * written. Read and written under text_lock, all four at once: a
+	 * rectangle made of two calls would put somebody else's popup nowhere
+	 * the caret has been. */
 	FnlAtomicU32 text_rect[4];
 	FnlAtomicBool text_rect_set;
 	/* Whether the scene's animation clock runs. On by default; stopped by
@@ -3171,6 +3244,9 @@ struct FnlApp {
 	bool ev_clip_owed;
 	/* FNL_EVENT_IMAGE_LOST likewise: one, however many were dropped. */
 	bool ev_image_owed;
+	/* And the pads that came or went in a gap, a bit a slot: nothing else
+	 * says so again (pads_owed_next()). */
+	uint32_t ev_pads_come, ev_pads_gone;
 	FnlEvent ev_ring[EVENT_QUEUE_MAX];
 	/* Each slot's inputs as fnl_input_latency_ms() counts them: how many
 	 * the event carries -- more than one where motion coalesced, none for
@@ -3193,7 +3269,7 @@ struct FnlApp {
 	 *   compose   the composition, as last reported
 	 *   clip_in   the last answer a clipboard request got */
 	FnlMutex text_lock;
-	char compose[256];
+	char compose[COMPOSE_MAX];
 	char *clip_in;
 	size_t clip_in_len;
 };
@@ -3335,10 +3411,13 @@ static inline int scale120(const App *a)
 	return a->draw_scale120 > 0 ? a->draw_scale120 : 120;
 }
 
-/* Logical point -> physical pixel. */
+/* Logical point -> physical pixel, the nearest. Floored, where C's division
+ * cuts toward nought: a point left of the window's edge would land a pixel
+ * right of its own, and a picture over the edge come out a pixel narrow. */
 static inline int scale_pt(int v, int s120)
 {
-	return (v * s120 + 60) / 120;
+	const int n = v * s120 + 60;
+	return (n >= 0 ? n : n - 119) / 120;
 }
 
 /* The presentable area in physical pixels, for a window of this size at this
@@ -3474,8 +3553,14 @@ static inline float srgb_to_linear(float c)
 
 /* One key event, already translated. The backend calls this and the library's
  * own bindings live behind it, so every backend inherits them by translating
- * its codes. */
-void app_key(App *a, FnlKey k, bool pressed);
+ * its codes.
+ *
+ * True for a press that types: the caller's text entry was on as it came, or
+ * the titlebar's own field has the keyboard. A backend applies the layout on
+ * that answer and never on app_text_input() asked afterwards: the render
+ * thread has the event by then, and one that opens a field on it would find
+ * the key typed into the field. */
+bool app_key(App *a, FnlKey k, bool pressed);
 /* A key that is already down as focus arrives: the held set only, no binding
  * and no event. Asks for a frame when the set moved, since nothing else says
  * it did. Every backend seeds through this; see app.c. */
@@ -3486,8 +3571,9 @@ void app_key_seed(App *a, FnlKey k);
 void app_keys_clear(App *a);
 /* A held key coming round again. An event and nothing else -- no binding acts
  * on a repeat -- and only while text entry is on, so a backend may call this
- * for every repeat it sees without asking first. */
-void app_key_repeat(App *a, FnlKey k);
+ * for every repeat it sees without asking first. True where the repeat types,
+ * as app_key() has it: a key held since before text entry went on does not. */
+bool app_key_repeat(App *a, FnlKey k);
 /* The window was asked to close -- by the window server or by the library's
  * own close button. The caller is told (FNL_EVENT_CLOSE); the run ends,
  * unless FnlInitDesc::confirm_close leaves the answer to fnl_quit(). Pump
@@ -3574,8 +3660,10 @@ void pad_retarget(Host *h);
 /* A window is going: its events go elsewhere from here, and none of the
  * pads' threads holds it after this returns. */
 void pad_window_gone(Host *h, App *a);
-/* Whether text entry is on. What a backend asks before doing work that only
- * text entry wants: translating a key through the layout, arming a repeat. */
+/* Whether text entry is on. What a backend asks of what no key brings: an
+ * input method to enable, a composition to keep, a repeat's timer to let run
+ * on. Whether a key types is app_key()'s answer, given before the caller has
+ * heard of it. */
 bool app_text_input(const App *a);
 /* A whole string of committed text, one FNL_EVENT_TEXT per code point. What an
  * input method hands over; a malformed sequence, over-long forms included,
@@ -3694,9 +3782,16 @@ void app_content_px_rect(const App *a, int *x, int *y, int *w, int *h);
 /* The captured pointer's reticle, App::cur_px/cur_py: put it where the click
  * landed, move it by a delta in pixels, keep it inside an area that changed,
  * and publish it -- and App::pointer_captured -- when either moved. Move and
- * clamp publish for themselves. */
+ * clamp publish for themselves.
+ *
+ * app_reticle_scale() keeps its place where the density moved and the
+ * window's pixels with it, to `by` times as many: Wayland's and Cocoa's
+ * windows are so many points, Win32's is resized to the monitor's. Said
+ * ahead of the publish, whose clamp bounds it. Not X11's to say, where a
+ * scale leaves the window the pixels it had. */
 void app_reticle_start(App *a);
 void app_reticle_move(App *a, double dx_px, double dy_px);
+void app_reticle_scale(App *a, double by);
 void app_reticle_clamp(App *a);
 void app_reticle_publish(App *a);
 /* Wait FRAME_WAIT_S for anything that could bring a window back -- a quit,
@@ -4091,15 +4186,12 @@ bool overlay_clip(const App *a, int x, int y, int w, int h, FnlRect *out);
 /* A logical-point rectangle, clipped to the framebuffer. Solid: the pipeline
  * does not blend, so this writes exactly what it is given. */
 void overlay_rect(App *a, int x, int y, int w, int h, const float color[4]);
-/* A logical-point rectangle, clipped to the framebuffer. Solid: the pipeline
- * does not blend, so this writes exactly what it is given. The four below are
- * the shape stream's box form, so they all blend and all are one draw with
- * the strokes: the same rectangle washed over what is under it (a colour with
- * alpha is a wash and not the hole an opaque write leaves, DESIGN
- * *Recording*), the same with rounded corners of `radius` points, a filled
- * disc at a centre a hand put between pixels, and a two-colour linear
- * gradient across a rectangle, `angle` degrees clockwise from its own x
- * axis. */
+/* The shape stream's box form, so these four blend and are one draw with the
+ * strokes: a rectangle washed over what is under it (a colour with alpha is a
+ * wash and not the hole an opaque write leaves, DESIGN *Recording*), the same
+ * with rounded corners of `radius` points, a filled disc at a centre a hand
+ * put between pixels, and a two-colour linear gradient across a rectangle,
+ * `angle` degrees clockwise from its own x axis. */
 void overlay_rect_blend(App *a, int x, int y, int w, int h,
 						const float color[4]);
 void overlay_rect_round(App *a, int x, int y, int w, int h, float radius,
@@ -4135,18 +4227,17 @@ void app_images_free(App *a);
 AppIcon *app_icon_ref(AppIcon *ic);
 void app_icon_unref(AppIcon *ic);
 /* The picture of `ic` for a box w by h pixels, written to `out` as w * h
- * RGBA pixels with straight alpha: the smallest picture at least as large
- * as the box on both sides, or the largest, scaled by area to fit it and
- * centred, the rest transparent. What every backend and the bar make their
- * own of, so that each place chooses alike. */
+ * RGBA pixels with straight alpha: the smallest picture that need not be
+ * made larger -- one side at least the box's -- or the largest, scaled by
+ * area to fit it and centred, the rest transparent. What every backend and
+ * the bar make their own of, so that each place chooses alike. */
 void app_icon_fit(const AppIcon *ic, int w, int h, uint8_t *out);
 /* The bar's icon, drawn at (x, y) in points DECO_ICON a side, its image
  * made again where the scale moved (render thread, inside the overlay). */
 void deco_icon_draw(App *a, const FnlDrawState *ds, int x, int y);
 
 /* Restrict what the *next* flush touches to this rectangle, or to the whole
- * framebuffer when it is NULL. What fnl_overlay_clip() reaches; nothing the
- * library draws for itself uses one. */
+ * framebuffer when it is NULL. fnl_overlay_clip()'s, and the veil's. */
 void overlay_scissor(App *a, const FnlRect *r);
 
 /* ---- draw.c ---------------------------------------------------------------
@@ -4173,6 +4264,7 @@ bool app_buffer_room_fits(const App *a, Extent e, Extent room);
 bool app_buffer_at_rest(const App *a);
 void scene_dst_rect(int scene_w, int scene_h, int area_w, int area_h, int *x,
 					int *y, int *w, int *h);
+bool scene_at_area(const App *a, const FnlDrawState *ds);
 
 /* The whole overlay in one call, in the order the flush invariant requires.
  * The renderer sets where the drawing lands before calling and clears it
@@ -4238,6 +4330,14 @@ static inline double app_frame_time(const App *a)
 {
 	double d;
 	return app_frame_pinned(a, &d) ? d : now_seconds() - a->started_at;
+}
+
+/* Whether a window at rest keeps its cost figures measured, for the program
+ * or for a client of the MCP port. */
+static inline bool app_cost_sampling(const App *a)
+{
+	return fnl_atomic_load_bool(&a->cost_sampling) ||
+		   fnl_atomic_load_bool(&a->cost_sampling_mcp);
 }
 
 /* fopen() of a path in UTF-8, which every string at the API and the MCP port

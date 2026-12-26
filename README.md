@@ -219,9 +219,10 @@ one, as CI's does, and elsewhere by `rcodesign`, fetched once and pinned
 `freebsd-x86_64` is native, with the base system's clang, Wayland, X11 and KMS
 drawn with Vulkan. FreeBSD's evdev is the input, libdrm the
 DRM headers, and the event loop is `poll()` rather than epoll. It has no
-kernel uevent socket or inotify, so monitors and input devices are found
-by rescanning on a deadline. `DESIGN.md` *Compatibility*, *Never run on the
-hardware*, records what has not been.
+kernel uevent socket or inotify: on KMS `devd` says when monitors, keyboards
+and mice come and go, and where it does not answer they are looked for every
+two seconds, as gamepads always are. `DESIGN.md` *Compatibility*, *Never run
+on the hardware*, records what has not been.
 
 A Linux release tree, x86-64 at each level or `linux-arm64`, also holds the
 testbed and each demo three more ways beside the program, each one file to
@@ -272,29 +273,29 @@ target_link_libraries(my_program PRIVATE fenestal::static)
 Each carries its own link line, the system's libraries and nothing else: every
 runtime that is not the system's -- the Vulkan loader, `wayland-client`, `xcb`,
 `libpipewire-0.3` -- is opened at run time, so a machine missing one still runs
-the program on what it has; so are the system's own sound and gamepad
-libraries (WASAPI's `ole32` and `avrt`, XInput, AudioToolbox, CoreAudio and
-GameController), which add nothing to the link line. A program whose own
-scene calls Vulkan need not link the loader either:
-`FnlVulkanGpu::get_instance_proc_addr` is the one the library opened,
-and `demos/motion/scene_vulkan.c` asks it for every entry, with
-`VK_NO_PROTOTYPES` defined so that a call it did not ask for fails to compile.
-The Vulkan headers come with either. A Linux or FreeBSD build has Wayland, X11
-and KMS, and the program opens the first the session has: Wayland where
-`WAYLAND_DISPLAY` is set, X11 where `DISPLAY` is, KMS where neither is;
-`FNL_BACKEND=x11` in a program's environment opens that one or fails, and
-`FNL_RENDERER=vulkan` draws with that renderer or fails. The same two names are
-cache variables at configure, where they choose what is built: `FNL_RENDERER`
-(`vulkan`; `d3d12` on Windows, `metal` on macOS; or `all`, the default, for
-every one the system has) is the one a consumer normally sets, and a build of
-several renderers wants `FnlInitDesc::renderers` to say which the program has a
-scene for; `FNL_BACKEND` (`wayland`, `x11` or `kms`; `linux`, the default on
-Linux, for all three, and `freebsd` on FreeBSD) builds one backend alone. A
-program that links the loader anyway (`Vulkan::Vulkan`) gets, in a cross build,
-a library to link synthesised from the sources (MoltenVK's stub on macOS), and
-`FNL_VULKAN_SCAN` lists globs over the consumer's own so that it has the entry
-points they call. A build that is not CMake's has `fenestal.pc` in a Linux or
-FreeBSD build tree.
+the program on what it has; so are the system's own sound and gamepad libraries
+(WASAPI's `ole32` and `avrt`, XInput, AudioToolbox, CoreAudio and
+GameController), which add nothing to the link line. A program whose own scene
+calls Vulkan need not link the loader either:
+`FnlVulkanGpu::get_instance_proc_addr` is the one the library opened, and
+`demos/motion/scene_vulkan.c` asks it for every entry, with `VK_NO_PROTOTYPES`
+defined so that a call it did not ask for fails to compile. The Vulkan headers
+come with either. A Linux or FreeBSD build has Wayland, X11 and KMS, and the
+program opens the first the session has: Wayland where `WAYLAND_DISPLAY` is
+set, X11 where `DISPLAY` is, KMS where neither is; `FNL_BACKEND=x11` in a
+program's environment opens that one or fails, and `FNL_RENDERER=vulkan` draws
+with that renderer or fails. The same two names are settings at configure
+(`-D`, or a `set()` before the `add_subdirectory()`), where they choose what is
+built: `FNL_RENDERER` (`vulkan`; `d3d12` on Windows, `metal` on macOS; or
+`all`, the default, for every one the system has) is the one a consumer
+normally sets, and a build of several renderers wants `FnlInitDesc::renderers`
+to say which the program has a scene for; `FNL_BACKEND` (`wayland`, `x11` or
+`kms`; `linux`, the default on Linux, for all three, and `freebsd` on FreeBSD)
+builds one backend alone. A program that links the loader anyway
+(`Vulkan::Vulkan`) gets, in a cross build, a library to link synthesised from
+the sources (MoltenVK's stub on macOS), and `FNL_VULKAN_SCAN` lists globs over
+the consumer's own so that it has the entry points they call. A build that is
+not CMake's has `fenestal.pc` in a Linux or FreeBSD build tree.
 
 A program with a scene compiles its shaders as the library does, for each
 renderer it has a scene for, with the function the library defines:
@@ -370,8 +371,9 @@ What a caller has to know beyond the API reference:
 - **Uploads go through the library's queue from `on_gpu_created`.** On Vulkan
   by `fnl_vulkan_queue_submit()`, which takes the lock the library's own submits
   take, since every window's thread submits on the one queue, and refuses any
-  thread but the one the window's callbacks run on. A worker hands its upload
-  to that thread with `fnl_post()`.
+  thread but the one the window's callbacks run on and its
+  `fnl_scene_prepare()` job's. A worker of your own hands its upload to the
+  first with `fnl_post()`.
 - **The main thread has a loop of its own, and yours can join it.** A socket,
   a pipe or a child's output waits in the pump with `fnl_watch()`, and
   another thread reaches the main thread with `fnl_post_main()`; both run
@@ -397,7 +399,7 @@ The library reads these in every program's environment.
 |---|---|
 | `FNL_BACKEND` | Linux and FreeBSD: `wayland`, `x11` or `kms` opens that backend or fails |
 | `FNL_RENDERER` | `vulkan`, `d3d12` or `metal` draws with that renderer or fails |
-| `FNL_GPU` | the device, by its number in the startup log or by part of its name |
+| `FNL_GPU` | the device, by part of its name, or by its number in the startup log among the GPUs of the renderer the window starts with (`FNL_RENDERER` names another) |
 | `FNL_COLOR` | `srgb`, `linear` or `pq`: the colour to present in, where the output offers it, or the window fails (the testbed's `--colour` only asks) |
 | `FNL_SCALE120` | a test fixture: run at this surface scale in 120ths (120 is 100%) instead of the desktop's, for every window of the program |
 | `FNL_LATE_LATCH_MS` | a tuning fixture: hold the late-latch delay at this many milliseconds instead of tuning it |
@@ -541,13 +543,16 @@ NVIDIA's own driver with the window open, an entry in the GPU box for each.
 On FreeBSD the same backends are there, but the devices want a devfs rule
 or the `video` and operator groups rather than Linux's `video`/`input`.
 Gamepads and joysticks (`FnlInitDesc::pads`) are read from
-`/dev/input/event*` there as KMS's keyboards are, which are root's until a
+`/dev/input/event*` there as KMS's keyboards are. A pad's node is the group
+`games`'s from its driver (`hgame(4)`, `xb360gp(4)`, `ps4dshock(4)`), so being
+in that group is enough; the other nodes are root's until a
 rule in the system's ruleset gives them to a group of the user's, such as
-`add path 'input/*' mode 0660 group input` (`devfs.rules(5)`); on Linux
+`add path 'input/*' mode 0660 group input` (`devfs.rules(5)`), which moves the
+pads off `games` too. On Linux
 the session's ACL gives a pad to its user. FreeBSD has no console layout
-files, so the layout is US unless `FNL_KMS_LAYOUT` names one. Monitors and
-keyboards are found by rescanning on a deadline, FreeBSD having no kernel
-uevent socket or inotify; the NVIDIA/nouveau move is Linux's alone.
+files, so the layout is US unless `FNL_KMS_LAYOUT` names one. `devd` says when
+monitors, keyboards and mice come and go, and they are looked for every two
+seconds where it does not answer; the NVIDIA/nouveau move is Linux's alone.
 
 ## The testbed
 
@@ -598,7 +603,7 @@ Its options, beside the environment variables above:
 |---|---|
 | `--scale=<n>` | surface scale 1 to 8 instead of the desktop's |
 | `--colour=<space>` | present in `srgb` (the default), `linear` (an extended-range HDR output) or `pq` (BT.2020 and ST 2084) where the output offers it; a request, and `FNL_COLOR` in the environment names one that is taken or fails |
-| `--gpu=<n>` / `--gpu=<name>` | the device by its number in the startup log, or by part of its name (also `FNL_GPU`) |
+| `--gpu=<n>` / `--gpu=<name>` | the device by its number in the startup log among the GPUs of the renderer it starts with, or by part of its name (also `FNL_GPU`) |
 | `--layout=<spec>` | KMS: type through this layout instead of the console's, `de(nodeadkeys)`, `de,us` for two groups, XKB options after a space (also `FNL_KMS_LAYOUT`; KMS's alone) |
 | `--aspect=<how>`, `--overscan=<how>` | KMS: a mode of another shape than the panel's squeezed (the default), left out or stretched; a TV timing an HDMI monitor overscans set at a computer's timing (the default), left out or kept (also `FNL_KMS_ASPECT`, `FNL_KMS_OVERSCAN`) |
 | `--rates=<which>` | KMS: the panel's own refresh alone (`native`, the default), or every refresh the monitor lists (`all`; also `FNL_KMS_RATES`) |
@@ -628,7 +633,7 @@ Its options, beside the environment variables above:
 | `--text-input` | text entry on at startup: with `--echo-events` each character a key types is a line of its own, and Escape no longer closes the window, so close it from the titlebar |
 | `--pads` | read gamepads and joysticks (`FnlInitDesc::pads`): each that joins, its buttons and its sticks are lines on stderr, and the south button shakes it |
 | `--no-touch-pointer` | a touchscreen's first contact is not also the pointer; the touch events alone reach the scene (`no_touch_pointer`) |
-| `--footprint-log` | this process's CPU, RAM and VRAM -- the metrics panel's figures -- on stderr twice a second, for a harness that cannot read the screen |
+| `--footprint-log` | this process's CPU, RAM and VRAM -- the metrics panel's figures, but the CPU as a share of one core -- on stderr twice a second, for a harness that cannot read the screen |
 | `--bench` | the benchmark mode: a panel of options worked with the mouse, a run in a window of its own, and a `fenestal-bench/1` record of it; `--bench-run` starts at once, `--bench-<key>=<value>` sets an option, `--bench-replay=<record>` takes a record's, `--bench-list` names them (DESIGN *Benchmarking*) |
 | `--licence` (`--license`) | the baked font's name, notice and licence |
 | `-h`, `--help` | usage |

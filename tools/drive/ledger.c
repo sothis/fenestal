@@ -19,44 +19,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#if defined(_WIN32)
-/* Before windows.h, whose winsock2.h it must come first (mcp_client.h's). */
-#include <winsock2.h>
-#include <windows.h>
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 #include "ledger.h"
 #include "mcp_client.h"
+#include "platform.h"
 #include "tree.h"
-
-/* This program's own directory: GetModuleFileName on Windows, the
- * /proc link elsewhere. */
-static bool self_dir(char *out, size_t n)
-{
-	char self[1024];
-#if defined(_WIN32)
-	if (!GetModuleFileNameA(NULL, self, sizeof self))
-		return false;
-#else
-	const ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
-	if (sl <= 0)
-		return false;
-	self[sl] = '\0';
-#endif
-	char *slash = strrchr(self, '/');
-#if defined(_WIN32)
-	if (!slash)
-		slash = strrchr(self, '\\');
-#endif
-	if (!slash)
-		return false;
-	*slash = '\0';
-	snprintf(out, n, "%.*s", (int)(n - 1), self);
-	return true;
-}
 
 /* Whether the environment this run is in asked for the validation layer --
  * the library's way (FNL_VK_VALIDATION=1, which puts it in the library's own
@@ -165,7 +132,7 @@ bool ledger_append(const char *instrument, const char *env, const char *variant,
 	{
 		char self[900], root[1024], cmd[1300];
 		root[0] = '\0';
-		if (self_dir(self, sizeof self))
+		if (pf_self_dir(self, sizeof self))
 			snprintf(root, sizeof root, "%s" TREE_UP, self);
 		Str o  = { 0 };
 		int st = -1;

@@ -255,10 +255,11 @@ static void shown_report(void)
 		return;
 	}
 	qsort(age, (size_t)n, sizeof age[0], by_value);
+	/* Nearest rank, as the benchmark's figures are. */
 	fprintf(stderr, "pace: shown %d of %d presents, latch to shown median "
 			"%.1f ms, p95 %.1f, min %.1f, max %.1f (%d stamps matched no "
-			"frame)\n", n, g_drawn_n, age[n / 2], age[(n * 95) / 100],
-			age[0], age[n - 1], unmatched);
+			"frame)\n", n, g_drawn_n, age[(n - 1) / 2],
+			age[(n * 95 + 99) / 100 - 1], age[0], age[n - 1], unmatched);
 }
 
 /* How often --draw asks: well past any display's rate, so a frame is always

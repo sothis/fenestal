@@ -60,17 +60,12 @@ static bool scene_msaa(const App *a, const FnlDrawState *ds)
 
 /* MLAA reads the scene image, so it needs the offscreen path under it, and it
  * runs in one of two places. When the scene is already the size of the
- * rectangle it lands on, the filter writes straight into the window's pass:
- * an image of its own would be fetched back texel for texel into the same
- * format, and that copy would change nothing. */
+ * rectangle it lands on, the filter writes straight into the window's pass
+ * (scene_at_area()). */
 static bool scene_mlaa_direct(const App *a, const FnlDrawState *ds)
 {
-	int ax, ay, aw, ah;
-
-	if (ds->aa != FNL_AA_MLAA || !scene_offscreen(a, ds))
-		return false;
-	content_px(a, ds, &ax, &ay, &aw, &ah);
-	return a->scene_base.w == aw && a->scene_base.h == ah;
+	return ds->aa == FNL_AA_MLAA && scene_offscreen(a, ds) &&
+		   scene_at_area(a, ds);
 }
 
 /* Otherwise -- a scene pinned smaller than its area -- the filter has a pass
@@ -88,6 +83,16 @@ static bool scene_taau(const App *a, const FnlDrawState *ds)
 {
 	return ds->aa == FNL_AA_TAAU && scene_offscreen(a, ds) &&
 		   VK(a)->taau_fb[0] != VK_NULL_HANDLE;
+}
+
+/* The supersample resolve straight into the window's pass, as MLAA's filter
+ * is and for its reason, where it is the last over the scene: TAAU's resolve
+ * reads the image it would otherwise write. */
+static bool scene_ss_direct(const App *a, const FnlDrawState *ds)
+{
+	return scene_supersampled(a) && scene_offscreen(a, ds) &&
+		   ds->aa != FNL_AA_MLAA && !scene_taau(a, ds) &&
+		   scene_at_area(a, ds);
 }
 
 /* Whether this frame's resolve may mix the frame before it in: the other
@@ -243,10 +248,25 @@ static void record_scene_pass(App *a, VkCommandBuffer cb,
 	vkCmdEndRenderPass(cb);
 }
 
-/* The supersampled render grid filtered down into the scene image, in
- * linear light (shaders/ssaa.frag): the pass MLAA, TAAU and the fetch read
- * the scene through afterwards. It writes every pixel of the base image, so
- * it needs no clear and has no depth of its own. */
+/* The supersampled render grid filtered down in linear light
+ * (shaders/ssaa.frag), over the viewport set: the base image's, or in the
+ * window's pass the area's, which is then its size. */
+static void draw_ss_resolve(App *a, VkCommandBuffer cb, VkPipeline pipeline)
+{
+	const SsaaPush pc = { .dst = { (float)a->scene_base.w,
+								   (float)a->scene_base.h, 0.0f, 0.0f } };
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+							VK(a)->ssaa_layout, 0, 1, &VK(a)->blit_set_ss, 0,
+							NULL);
+	vkCmdPushConstants(cb, VK(a)->ssaa_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+					   sizeof pc, &pc);
+	vkCmdDraw(cb, 3, 1, 0, 0);
+}
+
+/* That, into the scene image: the pass TAAU and the fetch read the scene
+ * through afterwards. It writes every pixel of the base image, so it needs
+ * no clear and has no depth of its own. */
 static void record_ss_pass(App *a, VkCommandBuffer cb)
 {
 	const VkExtent2D base = base_vk_extent(a);
@@ -259,17 +279,7 @@ static void record_ss_pass(App *a, VkCommandBuffer cb)
 	vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
 	set_full_viewport(cb, base);
-
-	const SsaaPush pc = { .dst = { (float)a->scene_base.w,
-								   (float)a->scene_base.h, 0.0f, 0.0f } };
-	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
-					  VK(a)->ssaa_pipeline);
-	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
-							VK(a)->ssaa_layout, 0, 1, &VK(a)->blit_set_ss, 0,
-							NULL);
-	vkCmdPushConstants(cb, VK(a)->ssaa_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-					   sizeof pc, &pc);
-	vkCmdDraw(cb, 3, 1, 0, 0);
+	draw_ss_resolve(a, cb, VK(a)->ssaa_pipeline);
 
 	vkCmdEndRenderPass(cb);
 }
@@ -332,14 +342,8 @@ static void record_taau_pass(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 
 	set_full_viewport(cb, base);
 
-	float mx, my;
-	app_scene_motion(a, ds, &mx, &my);
-	const TaauPush pc = {
-		.jitter = { ds->jitter_x, ds->jitter_y, prev ? TAAU_HISTORY : 0.0f,
-					VK(a)->scene_depth_resident ? TAAU_DEPTH_REJECT : 0.0f },
-		.texel  = { 1.0f / (float)a->scene_base.w,
-					1.0f / (float)a->scene_base.h, mx, my },
-	};
+	const TaauPush pc =
+		app_taau_push(a, ds, prev, VK(a)->scene_depth_resident);
 	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
 					  VK(a)->taau_pipeline);
 	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -581,7 +585,9 @@ static void draw_scene(App *a, VkCommandBuffer cb, const FnlDrawState *ds)
 	vkCmdSetViewport(cb, 0, 1, &vp);
 	vkCmdSetScissor(cb, 0, 1, &sc);
 
-	if (offscreen) {
+	if (offscreen && scene_ss_direct(a, ds)) {
+		draw_ss_resolve(a, cb, VK(a)->ssaa_win_pipeline);
+	} else if (offscreen) {
 		/* The fetch, reading whichever image the chain ended in -- or the
 		 * filter itself reading the scene, with the viewport exactly the
 		 * scene's size so its uv steps a texel a pixel. Two sets rather than
@@ -987,7 +993,7 @@ static bool record_command_buffer(App *a, VkCommandBuffer cb, uint32_t img,
 		kept = record_scene_transfer(a, cb, ds, img, was_kept);
 	if (scene_offscreen(a, ds)) {
 		record_scene_pass(a, cb, ds);
-		if (scene_supersampled(a))
+		if (scene_supersampled(a) && !scene_ss_direct(a, ds))
 			record_ss_pass(a, cb);
 		if (scene_mlaa(a, ds))
 			record_mlaa_pass(a, cb);
@@ -1451,9 +1457,14 @@ static void gpu_time_read(App *a, uint32_t img)
 	const VkFence f = VK(a)->images_in_flight[img];
 	if (!VK(a)->ts_pool || !VK(a)->ts_unread[img] || f == VK_NULL_HANDLE)
 		return;
-	if (VK(a)->img_serial[img] > VK(a)->done_serial &&
-		vkGetFenceStatus(VK(a)->device, f) != VK_SUCCESS)
-		return;
+	if (VK(a)->img_serial[img] > VK(a)->done_serial) {
+		/* A loss among the answers: a window at rest asks its device nothing
+		 * else, and would hear of a GPU gone under its last frame only at the
+		 * next change. */
+		const VkResult fr = vkGetFenceStatus(VK(a)->device, f);
+		if (vk_lost(a, fr) || fr != VK_SUCCESS)
+			return;
+	}
 	uint64_t r[4];
 	if (vkGetQueryPoolResults(VK(a)->device, VK(a)->ts_pool, 2 * img, 2,
 							  sizeof r, r, 2 * sizeof r[0],
@@ -2195,6 +2206,8 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 								  VK_TRUE, UINT64_MAX);
 	if (vk_lost(a, wr))
 		return false;
+	if (wr != VK_SUCCESS)
+		frame_skip(a, frame);
 	VK_TRY_FALSE(wr);
 	if (VK(a)->slot_serial[frame] > VK(a)->done_serial)
 		VK(a)->done_serial = VK(a)->slot_serial[frame];
@@ -2245,8 +2258,10 @@ bool draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	 * driver may say so only on acquire. */
 	if (r == VK_SUBOPTIMAL_KHR)
 		a->resized = VK(a)->swap_spent = true;
-	else if (r != VK_SUCCESS)
+	else if (r != VK_SUCCESS) {
+		frame_skip(a, frame);
 		VK_TRY_FALSE(r);
+	}
 	swap_stale_note(a, false);
 
 	/* An image is in hand, so from here every failure hands the acquire's

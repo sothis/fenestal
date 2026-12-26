@@ -239,22 +239,22 @@ static ID3D12PipelineState *make_pso(ID3D12Device *dev,
 void scene_d3d12_on_gpu_created(void *ud, FnlApp *app)
 {
 	(void)ud;
+	/* What cannot be built is told to the library, as scene_vulkan.c's is;
+	 * the on_gpu_lost it answers with lets go of the rest. */
 	Scene *s = scene_open(app);
 	if (!s) {
-		fprintf(stderr, "more scene windows than the testbed draws; "
-						"no scene will be drawn\n");
+		fnl_scene_failed(app, "more scene windows than the testbed draws");
 		return;
 	}
 
 	FnlD3D12Gpu gpu;
 	if (fnl_renderer(app) != FNL_RENDERER_D3D12 || !fnl_d3d12_gpu(app, &gpu)) {
-		fprintf(stderr, "the running renderer is not Direct3D 12; "
-						"no scene will be drawn\n");
+		fnl_scene_failed(app, "the running renderer is not Direct3D 12");
 		return;
 	}
 	s->root = make_root(gpu.device);
 	if (!s->root) {
-		fprintf(stderr, "the scene's root signature was refused\n");
+		fnl_scene_failed(app, "could not build the scene's root signature");
 		return;
 	}
 	for (int t = 0; t < FNL_TARGET_COUNT; t++) {
@@ -267,8 +267,11 @@ void scene_d3d12_on_gpu_created(void *ud, FnlApp *app)
 		s->star[t]    = make_pso(gpu.device, s->root, &layout, star_vert_dxil,
 								 sizeof star_vert_dxil, star_frag_dxil,
 								 sizeof star_frag_dxil);
-		if (!s->pattern[t] || !s->star[t])
-			fprintf(stderr, "a scene pipeline state was refused\n");
+		if (!s->pattern[t] || !s->star[t]) {
+			fnl_scene_failed(app, "the driver would not build the scene's "
+								  "pipeline states");
+			return;
+		}
 	}
 }
 

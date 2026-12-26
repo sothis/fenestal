@@ -13,9 +13,9 @@
  * ld64.lld against Apple's SDK: the headers and the .tbd stubs of the
  * system's libraries and frameworks, no code. Apple ships it with the
  * Command Line Tools, which only run on a Mac, so it is copied once from
- * one -- the machine that runs the programs, by default (FNL_DRIVE_MAC,
- * else schenker-mac) -- and kept under ~/.local/state/fenestal, which
- * survives `rm -rf build`.
+ * one -- the machine that runs the programs, by default (the first that
+ * FNL_DRIVE_MAC names, else schenker-mac) -- and kept under
+ * ~/.local/state/fenestal, which survives `rm -rf build`.
  *
  * One version, pinned: the SDK the tree is known to build against. A Mac
  * whose tools carry another is refused rather than copied, and a new SDK
@@ -150,11 +150,10 @@ static void fetch(const char *host)
 		} else if (fetch_tar_isreg(t)) {
 			mkdir_parents(dest);
 			FILE *f = fopen(dest, "wb");
-			if (!f || !fetch_tar_to_file(t, f)) {
+			if (!f || !fetch_tar_to_file(t, f))
 				ok = false;
-			}
-			if (f)
-				fclose(f);
+			if (f && fclose(f) != 0)
+				ok = false;
 			if (ok)
 				chmod(dest, fetch_tar_mode(t));
 		}
@@ -223,10 +222,19 @@ int main(int argc, char **argv)
 	}
 	if (fetching) {
 		if (!*host || host[0] == '-') {
+			/* The first of the Macs a round drives: the harness reads the
+			 * variable as a list (tools/drive/agent.c). */
+			static char first[256];
 			const char *env = getenv("FNL_DRIVE_MAC");
-			host = env && *env ? env : "schenker-mac";
+			env             = env ? env + strspn(env, ", \t\r\n") : "";
+			snprintf(first, sizeof first, "%.*s",
+					 (int)strcspn(env, ", \t\r\n"), env);
+			host = *first ? first : "schenker-mac";
 		}
+		const int lock = fetch_lock(home);
 		fetch(host);
+		if (lock >= 0)
+			close(lock);
 		return 0;
 	}
 	if (want_path) {

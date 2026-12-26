@@ -33,6 +33,7 @@ bool mt_cb_lost(App *a, id<MTLCommandBuffer> cb)
 		/* Asked after the real status, so a GPU truly removed still wins. */
 		why = "FNL_FAULT";
 	} else {
+		MT(a)->cb_retried = false;
 		return false;
 	}
 	/* Any other failure -- NotPermitted among them, which is a permission
@@ -41,6 +42,12 @@ bool mt_cb_lost(App *a, id<MTLCommandBuffer> cb)
 	if (!MT(a)->cb_failed_said)
 		fnl_log(FNL_LOG_WARN, "a frame's command buffer failed: %s", why);
 	MT(a)->cb_failed_said = true;
+	/* It was shown all the same, a present going by the buffer's schedule,
+	 * and a window at rest would keep it: one frame more, and not a second
+	 * where that one fails too. */
+	if (!MT(a)->cb_retried)
+		a->present_retry = true;
+	MT(a)->cb_retried = true;
 	return false;
 }
 
@@ -64,9 +71,6 @@ void mt_wait_idle(App *a)
 	}
 }
 
-/* One stage, from MSL text: its own library, since spirv-cross names every
- * entry main0. Metal keeps what it has compiled in the system's shader
- * cache, so a second start costs a lookup. */
 /* Every MSL stage built for one device's overlay, kept by the source it came
  * from: the overlay asks for more stages than it has -- the fullscreen
  * vertex stage and the blit fragment are shared -- and a compile is tens
@@ -85,8 +89,10 @@ void mt_functions_forget(App *a)
 	g->fn_n = 0;
 }
 
-/* The stage's own library and its entry, nil with the compiler's words in
- * `err`. A device's methods may be called from any thread. */
+/* One stage, from MSL text: its own library, since spirv-cross names every
+ * entry main0, and nil with the compiler's words in `err`. Metal keeps what
+ * it has compiled in the system's shader cache, so a second start costs a
+ * lookup. A device's methods may be called from any thread. */
 static id<MTLFunction> compile_stage(id<MTLDevice> device, const char *msl,
 									 NSError **err)
 {
@@ -280,9 +286,27 @@ static void choose_samples(App *a)
  * so the library's unit is the target's and sdr_scale is 1. The screen is
  * AppKit's and the render thread may not touch it, so the backend publishes
  * the headroom (app_publish_peak, at open and whenever the window's screen
- * changes) and this reads it back. The layer's colours space and EDR flag are
+ * changes) and this reads it back. The layer's colour space and EDR flag are
  * this file's, since the drawables and every pipeline are.
  */
+static float screen_peak(App *a)
+{
+	fnl_mutex_lock(&a->lock);
+	const float peak = a->display_peak;
+	fnl_mutex_unlock(&a->lock);
+	return peak;
+}
+
+/* A window that opened on a screen with no headroom is on one that has it, so
+ * the space it asked for can be granted: the drawables and the pipelines are
+ * SDR's, and are built again. Nothing is owed the other way -- a float layer
+ * shows an SDR screen what it can show, at the peak the frames are told. */
+bool mt_colour_moved(App *a)
+{
+	return !MT(a)->hdr && app_color_is_hdr(a->want_color) &&
+		   !a->color_named && screen_peak(a) > 1.0f;
+}
+
 static FnlResult choose_colour(App *a)
 {
 	struct RendererState *g = MT(a);
@@ -296,11 +320,7 @@ static FnlResult choose_colour(App *a)
 		CGColorSpaceRelease(srgb);
 	}
 
-	float peak = 1.0f;
-	fnl_mutex_lock(&a->lock);
-	peak = a->display_peak;
-	fnl_mutex_unlock(&a->lock);
-	if (app_color_is_hdr(a->want_color) && peak > 1.0f) {
+	if (app_color_is_hdr(a->want_color) && screen_peak(a) > 1.0f) {
 		g->hdr          = true;
 		g->color_format = MTLPixelFormatRGBA16Float;
 		g->layer.pixelFormat = g->color_format;

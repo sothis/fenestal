@@ -58,7 +58,8 @@ const char *vk_result_str(VkResult r)
 bool vk_lost(App *a, VkResult r)
 {
 	if (r == VK_ERROR_DEVICE_LOST) {
-		a->device_lost = true;
+		a->device_lost    = true;
+		VK(a)->loss_heard = true;
 		return true;
 	}
 	if (r == VK_ERROR_SURFACE_LOST_KHR) {
@@ -602,8 +603,8 @@ static FnlResult make_instance_locked(App *a, struct VkHost *g)
 	/* Kept for the MCP port's `state`, which says whether a checker round's
 	 * layer is in the instance: the process's own mappings are not a
 	 * question a client on another machine can ask. */
-	fnl_atomic_store_bool(&a->vk_layer,
-						  made == VK_SUCCESS && ci.enabledLayerCount > 0);
+	g->layer = made == VK_SUCCESS && ci.enabledLayerCount > 0;
+	fnl_atomic_store_bool(&a->vk_layer, g->layer);
 	if (made == VK_ERROR_INCOMPATIBLE_DRIVER) {
 		static FnlAtomicBool said;
 		if (fnl_atomic_load_bool(&said))
@@ -697,6 +698,7 @@ static FnlResult create_instance(App *a)
 		VK(a)->get_features2  = h->get_features2;
 		VK(a)->get_memory2    = h->get_memory2;
 		VK(a)->surface_caps2  = h->surface_caps2;
+		fnl_atomic_store_bool(&a->vk_layer, h->layer);
 	}
 	fnl_mutex_unlock(&h->lock);
 	if (rc < 0) {
@@ -1017,8 +1019,8 @@ static bool listed_without_surface(App *a, const struct VkHost *g,
  * renderer's own, never App::renderer_state, which is the other one's and
  * in use. The instance-level entry points it loads are this renderer's
  * alone, unused while another draws, and loaded again by the next
- * instance; the list is published only once this one is destroyed, so no
- * move to Vulkan can start meanwhile. */
+ * instance; a move to Vulkan joins this thread before it makes one
+ * (renderer_swap()). */
 static int vk_list_gpus(App *a, GpuEntry *out, int max)
 {
 	struct VkHost *g = calloc(1, sizeof *g);
@@ -1721,11 +1723,10 @@ static void surfaceless_format(App *a)
 	VK(a)->surf_format = sf;
 }
 
-/* Whether the surface offers the HDR pair this renderer takes -- 10-bit PQ,
- * which a surface lists only with VK_EXT_swapchain_colorspace on the
- * instance -- on a
- * window the library may draw it into: not the copy path, whose readback is
- * 8-bit; not the renderer's own images. */
+/* Whether the window can be drawn in the HDR pair this renderer takes, 10-bit
+ * PQ: where the surface lists it, which one does only with
+ * VK_EXT_swapchain_colorspace on the instance, and on KMS's copy path in the
+ * renderer's own images, read back at ten bits. */
 static bool hdr_available(App *a, const VkSurfaceFormatKHR *formats, uint32_t n,
 						  VkSurfaceFormatKHR *out)
 {
@@ -1993,6 +1994,8 @@ static void host_publish_device(App *a)
 	fnl_mutex_lock(&a->lock);
 	snprintf(h->gpu_name, sizeof h->gpu_name, "%s", a->gpu_name);
 	fnl_mutex_unlock(&a->lock);
+	memcpy(h->gpu_want, a->gpu_want, sizeof h->gpu_want);
+	h->gpu_index    = a->gpu_index;
 	h->msaa_samples = fnl_atomic_load_u32(&a->msaa_samples);
 	memcpy(h->pick_list, VK(a)->pick_list, sizeof h->pick_list);
 	h->pick_n       = VK(a)->pick_n;
@@ -2002,6 +2005,7 @@ static void host_publish_device(App *a)
 	 * reads; the loss (VkHost::lost_gen) is behind it. */
 	h->generation++;
 	VK(a)->generation = h->generation;
+	VK(a)->loss_heard = false;
 }
 
 /* The window that is not the first: the host's device is its device too, and
@@ -2010,12 +2014,19 @@ static FnlResult attach_device(App *a, struct VkHost *h)
 {
 	/* A window on the host's device is on the host's GPU: a name that is
 	 * not the one drawing is not used, and one line says so rather than
-	 * leave a caller thinking the window opened where it asked. */
-	if (a->gpu_want[0] && !app_name_has(h->gpu_name, a->gpu_want))
+	 * leave a caller thinking the window opened where it asked. Where it
+	 * did: a name can be the ranking's too (rank.c's open_on()). */
+	if ((a->rank_asked_name || a->rank_asked_index > 0) && a->gpu_want[0] &&
+		!app_name_has(h->gpu_name, a->gpu_want))
 		fnl_log(FNL_LOG_WARN,
 				"a second window draws on the host's device (%s); %s, the "
 				"GPU asked for, is not used",
 				h->gpu_name, a->gpu_want);
+	/* The wish is the device's from here: this window may be the one that
+	 * makes it again after a loss, or the one left when the other closes,
+	 * and the program is to come back on the GPU it was on. */
+	memcpy(a->gpu_want, h->gpu_want, sizeof a->gpu_want);
+	a->gpu_index = h->gpu_index;
 	/* The host's queue family was chosen for the first window's surface, and
 	 * presentation support is asked of a surface: ask it of this one rather
 	 * than assume the answer carries. A window the shared device cannot
@@ -2034,6 +2045,7 @@ static FnlResult attach_device(App *a, struct VkHost *h)
 	VK(a)->phys_software    = h->phys_software;
 	VK(a)->phys_vram_unkept = h->phys_vram_unkept;
 	VK(a)->generation       = h->generation;
+	VK(a)->loss_heard       = false;
 	/* The host's list: the GPU is the host's, and a move is refused while a
 	 * second window is open (gpu_switch_owed()), but the window left when
 	 * the other closes must be able to make one. */
@@ -2061,8 +2073,10 @@ static FnlResult create_device_objects(App *a)
 	struct VkHost *h = VKH(a);
 	FnlResult rc;
 	fnl_mutex_lock(&h->lock);
-	/* Bounded: a window that never lets go is a run already ending. Giving
-	 * up here leaves the loss raised, and the loop comes back next turn.
+	/* Bounded: a window drawing lets go on its own recovery, and one whose
+	 * run is over has the pump do it (fnl_pump()), so what never lets go is
+	 * a program that has stopped pumping. Giving up here leaves the loss
+	 * raised, and the loop comes back next turn.
 	 *
 	 * A device whose generation is the lost one is no device to join, even
 	 * while it is not NULL: the window still on it destroys it on its own
@@ -2130,6 +2144,12 @@ static FnlResult create_device_objects(App *a)
 	FnlResult brc       = create_text_pipeline(a);
 	if (brc >= 0)
 		brc = create_overlay_pipelines(a);
+	/* A prefix with a device and without the scene's objects, which the
+	 * teardown below has to be safe on: what a GPU reset again as it is
+	 * recovered leaves. */
+	if (brc >= 0 && FNL_FAULT("vk-before-scene"))
+		brc = fnl_fail(FNL_ERR_SYSTEM, "FNL_FAULT: before the scene's "
+									   "objects");
 	/* After the render pass: the scene's passes reuse its depth format. The
 	 * images come and go with the scene resolution (see scene_set_size). */
 	if (brc >= 0)
@@ -2144,6 +2164,7 @@ static FnlResult create_device_objects(App *a)
 	 * handle is VK_NULL_HANDLE until the call that fills it succeeded. */
 	FNL_TRY(create_swapchain(a, VK_NULL_HANDLE));
 	FNL_TRY(create_sync(a));
+	VK(a)->built = true;
 	return FNL_OK;
 }
 
@@ -2172,6 +2193,7 @@ static void destroy_device_objects(App *a, bool save_cache)
 	if (VK(a)->device == VK_NULL_HANDLE)
 		return;
 	struct VkHost *h = VKH(a);
+	VK(a)->built     = false;
 
 	/* A device the drain finds lost has no cache worth keeping, whatever
 	 * the caller expected of it. */
@@ -2384,17 +2406,23 @@ static void recover_from_loss(App *a)
 	 * it through lost() and destroys its own objects, so that the last one
 	 * out can destroy the device (destroy_device_objects()) before any
 	 * window makes the next (create_device_objects()). Signalled once; the
-	 * rebuild ends it by giving the device a new generation. */
+	 * rebuild ends it by giving the device a new generation. Not by a window
+	 * whose own build failed on it, a swapchain refused or no memory: it
+	 * lets go and joins it again, and the others draw on. */
 	struct VkHost *h = VKH(a);
 	fnl_mutex_lock(&h->lock);
 	const int users = h->users;
 	fnl_mutex_unlock(&h->lock);
 	if (users > 1) {
 		const uint32_t gen = VK(a)->generation;
-		if (fnl_atomic_load_u32(&h->lost_gen) != gen) {
+		if ((VK(a)->built || VK(a)->loss_heard) &&
+			fnl_atomic_load_u32(&h->lost_gen) != gen) {
 			fnl_atomic_store_u32(&h->lost_gen, gen);
 			fnl_log(FNL_LOG_ERROR,
 					"the device is every window's -- all %d rebuild", users);
+			/* A window closed and not yet given back has no render thread to
+			 * find it: the pump lets go of its objects (fnl_pump()). */
+			app_wakeup(a);
 		}
 		a->device_lost = true;
 	}
@@ -2629,6 +2657,11 @@ static void vk_remake_surface(App *a)
 		return;
 	a->surface_lost = true;
 	a->surface_remake = true;
+	/* Off an output in HDR the frames may go by the display path again,
+	 * which is a move between KMS's two paths and wants what one does. */
+	if (hdr_moved && b->path_stale &&
+		b->path_stale(a, fnl_atomic_load_bool(&a->vsync)))
+		VK(a)->path_switch = true;
 }
 
 static const char *vk_device_name(const App *app)

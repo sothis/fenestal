@@ -253,7 +253,7 @@ int main(int argc, char **argv)
 	str_free(&out);
 
 	/* The checkers' known reports and, where a runtime was sent, the
-	 * library path they are in: run_argv()'s environment. */
+	 * library path they are in: what a round gives the testbed there. */
 	char envword[3800];
 	snprintf(envword, sizeof envword,
 			 "LSAN_OPTIONS='suppressions=%s/lsan.supp' "

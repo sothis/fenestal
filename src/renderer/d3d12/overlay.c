@@ -81,8 +81,8 @@ _Static_assert(offsetof(D3dImagePush, screen) == 16,
 _Static_assert(offsetof(D3dImagePush, scale) == 24,
 			   "D3dImagePush layout drifted");
 
-/* The device object behind FnlImage::gpu: the texture, and which descriptor
- * of the image heap its view sits in, freed by d3d_image_free(). Here and
+/* The device object behind FnlImage::gpu: the texture, and which of the srv
+ * heap's image slots its view sits in, freed by d3d_image_free(). Here and
  * not with the rest of the images because d3d_destroy_overlay(), above them
  * in this file, lets every one of them go. */
 typedef struct D3dImageObj {
@@ -114,7 +114,7 @@ enum { ROOT_PUSH = 0, ROOT_SRV, ROOT_SAMPLER, ROOT_COUNT };
 /* ---- the root signature -------------------------------------------------- */
 
 /* One for everything the library draws: the push words visible to both
- * stages, and one image and one sampler for the pixel stage. Serialised at
+ * stages, and four images and four samplers for the pixel stage. Serialised at
  * run time rather than embedded in the DXIL, so the shaders stay what
  * spirv-cross wrote. Of `dev`. */
 static HRESULT root_make(ID3D12Device *dev, ID3D12RootSignature **out)
@@ -652,8 +652,8 @@ FnlResult d3d_create_overlay(App *a)
 void d3d_destroy_overlay(App *a)
 {
 	struct RendererState *g = D3D(a);
-	/* The caller's images first: their textures are this device's, and the
-	 * heap below is what holds their views. Each is left with a null gpu, so
+	/* The caller's images first: their textures are this device's, and so is
+	 * the heap that holds their views. Each is left with a null gpu, so
 	 * a rebuilt device -- and a swap to another renderer -- uploads the copy
 	 * again rather than handing the next renderer's image_free() an object
 	 * that is not its. The queue was drained before this
@@ -934,8 +934,8 @@ out:
 	return ok;
 }
 
-/* The cover over the window at `alpha`: the fetch at the cover's pipeline
- * state, its weight the blend factor. Uploaded once per snapshot
+/* The cover over the window at `alpha`: a picture drawn at the cover's
+ * pipeline state, its weight the blend factor. Uploaded once per snapshot
  * (App::snap_gen) and tried once. */
 bool d3d_overlay_cover(App *a, float alpha)
 {
@@ -953,7 +953,7 @@ bool d3d_overlay_cover(App *a, float alpha)
 	if (!g->cover_live || !g->cover_tex)
 		return false;
 	/* All four: the colour blend reads the factor's colour channels, not
-	 * its alpha (make_pso()). With the weight in the alpha alone the cover
+	 * its alpha (pso_make()). With the weight in the alpha alone the cover
 	 * drew nothing, on both laptops and on WARP, and every move cut. */
 	const FLOAT k[4] = { alpha, alpha, alpha, alpha };
 	ID3D12GraphicsCommandList *l = g->list;
@@ -1041,10 +1041,10 @@ FnlResult d3d_text_end(App *a)
  * recording, which is what lets it take no lock (fenestal.h says so where
  * the calls are declared). The copy is what a rebuild uploads again from.
  *
- * The upload's own list is submitted and waited for on the spot, as
- * cover_upload()'s is: Direct3D 12 keeps nothing alive for a list in
- * flight, so a texture a frame is about to read may not be filled by one
- * still going.
+ * The upload has a list of its own, submitted ahead of the frame's and not
+ * waited for. Direct3D 12 keeps nothing alive for a list in flight, so that
+ * list, its allocator and the staging buffer are kept until the fence has
+ * passed the copy (d3d_images_retire()).
  */
 
 /* The lowest image descriptor nothing holds, or -1 where every one is
@@ -1121,12 +1121,16 @@ static int upload_submit(App *a, ID3D12GraphicsCommandList *l,
 }
 
 /* One image's texture, from the copy the library kept, and the view of it in
- * a descriptor of the image heap. False where anything failed, with
+ * one of the srv heap's image slots. False where anything failed, with
  * img->gpu left null: the draw is skipped and the caller's picture does not
- * appear, which is what fnl_image_supported() promised. */
+ * appear, which is what fnl_image_supported() promised. One past the largest
+ * texture is refused here and not by the device, which a Debug tree's layer
+ * would log at every frame that tries it. */
 static bool image_upload(App *a, FnlImage *img)
 {
 	struct RendererState *g = D3D(a);
+	if (img->w > D3D_MAX_EXTENT || img->h > D3D_MAX_EXTENT)
+		return false;
 	D3dImageObj *o          = calloc(1, sizeof *o);
 	if (!o)
 		return false;

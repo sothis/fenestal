@@ -45,11 +45,14 @@
 
 /* Where the shaders' resources are bound (DESIGN *One shader source*):
  * `Push` at buffer 0 in both stages, the instance stream at buffer 1, and
- * the one image and its sampler at 0. */
+ * the one image and its sampler at 0 -- TAAU's four at 0 to 3. */
 #define MT_BUF_PUSH 0
 #define MT_BUF_INSTANCE 1
 
 /* ---- device.m ------------------------------------------------------------ */
+/* The window asked for HDR, was built in SDR and stands on a screen with
+ * headroom by now: a build owed, asked once a frame. */
+bool mt_colour_moved(App *a);
 /* Whether a command buffer that finished says the device has gone, which
  * raises App::device_lost; and whether the device says so of itself. */
 bool mt_cb_lost(App *a, id<MTLCommandBuffer> cb);

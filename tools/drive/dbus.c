@@ -15,6 +15,7 @@
 #include "dbus.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -266,6 +267,9 @@ static int bus_connect(char *path_out, size_t n)
 	const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0)
 		return -1;
+	/* This process's alone: a portal's session ends with its connection,
+	 * which a recorder started from here would hold open past us. */
+	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 	struct sockaddr_un sa;
 	memset(&sa, 0, sizeof sa);
 	sa.sun_family = AF_UNIX;
@@ -475,7 +479,7 @@ bool dbus_read_message(Dbus *b, DBuf *out, DMsg *m)
 		at += (size_t)slen + 1;
 		if (type == 'g') {
 			if (code == FIELD_SIGNATURE)
-				m->sig = base + at;
+				m->sig = base + at + 1; /* past its length byte */
 			if (at >= fields_end)
 				break;
 			at += 1u + (size_t)(unsigned char)base[at] + 1u;
@@ -601,9 +605,8 @@ static bool header_write(DBuf *out, unsigned char type, unsigned char flags,
 	put_u32(out, serial);
 
 	/* The field array: its length, padding to the first element's eight,
-	 * then the elements. The length reaches that padding: it is the array
-	 * including the eight-alignment the first element needs, and the body
-	 * begins eight-aligned after it. */
+	 * then the elements. The length is the elements' alone, without that
+	 * padding, and the body begins eight-aligned after them. */
 	const size_t len_at = out->n;
 	put_u32(out, 0);
 	align_to(out, 8);
@@ -913,7 +916,7 @@ bool dcur_sig(DCur *c, char *out, size_t n)
 /* A variant: its signature, then its value where that type's alignment puts
  * it. `val` is left on the value, for the reader of that type; `c` is left
  * after the value only where the type's length is known here -- the value
- * readers move `val`, and c is moved by the caller's `dcur_skip()`. */
+ * readers move `val`, and c is moved by the caller's dcur_skip_value(). */
 bool dcur_variant(DCur *c, char *sig, size_t sig_n, DCur *val)
 {
 	if (!dcur_sig(c, sig, sig_n) || !sig[0])
@@ -1155,16 +1158,4 @@ bool dbus_reply_string(Dbus *b, char *out, size_t n)
 		return false;
 	return string_at((const char *)b->last.raw + b->last.body_at,
 					 b->last.raw_n - b->last.body_at, out, n);
-}
-
-/* A boolean is four bytes on the wire, nought or one. */
-bool dbus_reply_bool(Dbus *b, bool *v)
-{
-	if (!b || !b->has || !b->last.raw || b->last.body_at + 4 > b->last.raw_n)
-		return false;
-	const unsigned char *p = b->last.raw + b->last.body_at;
-	const uint32_t       n = (uint32_t)p[0] | (uint32_t)p[1] << 8 |
-							 (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-	*v = n != 0;
-	return true;
 }

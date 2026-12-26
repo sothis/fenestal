@@ -198,20 +198,3 @@ void click_ctl(Port *p, const Ctl *c)
 		return;
 	click_at(p, c->x + c->w / 2.0, c->y + c->h / 2.0);
 }
-
-void tap(Port *p, const char *key)
-{
-	ask(p, "key", "{\"key\":\"%s\"}", key);
-}
-
-const char *events_text(Port *p, int wait_ms, const char *want)
-{
-	char args[256];
-	if (want)
-		snprintf(args, sizeof args, "{\"wait_ms\":%d,\"until\":\"%s\"}",
-				 wait_ms, want);
-	else
-		snprintf(args, sizeof args, "{\"wait_ms\":%d}", wait_ms);
-	const char *t = ask(p, "events", "%s", args);
-	return t ? t : "";
-}

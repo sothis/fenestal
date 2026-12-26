@@ -83,6 +83,40 @@ static void queue_drop(App *a, const FnlEvent *ev) FNL_REQUIRES(a->ev_lock)
 	a->ev_lost++;
 	a->ev_clip_owed |= ev->type == FNL_EVENT_CLIPBOARD;
 	a->ev_image_owed |= ev->type == FNL_EVENT_IMAGE_LOST;
+	/* A pad that came and went in the gap is not told of; one that went and
+	 * another that took its slot are both. */
+	if (ev->type == FNL_EVENT_PAD_ADDED) {
+		a->ev_pads_come |= 1u << (unsigned)ev->pad.pad;
+	} else if (ev->type == FNL_EVENT_PAD_REMOVED) {
+		const uint32_t bit = 1u << (unsigned)ev->pad.pad;
+		if (a->ev_pads_come & bit)
+			a->ev_pads_come &= ~bit;
+		else
+			a->ev_pads_gone |= bit;
+	}
+}
+
+/* A pad that came or went in a gap, once the gap is reported: false where
+ * none is owed. Ahead of what the ring has taken since, which may be a
+ * button of a pad the caller has not heard of; those that went first, their
+ * slots being the ones another may have taken. */
+static bool pads_owed_next(App *a, FnlEvent *out) FNL_REQUIRES(a->ev_lock)
+{
+	if (a->ev_lost || !(a->ev_pads_gone | a->ev_pads_come))
+		return false;
+	const bool gone = a->ev_pads_gone != 0;
+	uint32_t *owed  = gone ? &a->ev_pads_gone : &a->ev_pads_come;
+	int slot        = 0;
+	while (!((*owed >> (unsigned)slot) & 1u))
+		slot++;
+	*owed &= ~(1u << (unsigned)slot);
+	FnlEvent ev = {
+		.type = gone ? FNL_EVENT_PAD_REMOVED : FNL_EVENT_PAD_ADDED,
+		.time = now_seconds() - a->started_at,
+	};
+	ev.pad.pad = slot;
+	*out       = ev;
+	return true;
 }
 
 /* Whether an event is a position and nothing else -- what a newer reading of
@@ -609,7 +643,8 @@ bool events_pending(App *a)
 {
 	fnl_mutex_lock(&a->ev_lock);
 	const bool any = !queue_empty(a) || a->ev_lost > 0 ||
-					 a->ev_clip_owed || a->ev_image_owed;
+					 a->ev_clip_owed || a->ev_image_owed ||
+					 (a->ev_pads_come | a->ev_pads_gone) != 0;
 	fnl_mutex_unlock(&a->ev_lock);
 	return any;
 }
@@ -623,6 +658,12 @@ bool fnl_poll_event(App *a, FnlEvent *out)
 
 	fnl_mutex_lock(&a->ev_lock);
 
+	if (pads_owed_next(a, out)) {
+		fnl_mutex_unlock(&a->ev_lock);
+		if (a->echo_events || a->mcp)
+			echo_event(a, out);
+		return true;
+	}
 	if (queue_empty(a)) {
 		/* The loss report, last: it is the newest that is dropped (see
 		 * queue_push), so the gap is at the end of the run, and a caller that

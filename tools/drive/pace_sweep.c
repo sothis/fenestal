@@ -277,6 +277,7 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 	}
 	/* The settle, then the window the CPU is sampled over, both inside the
 	 * drive. */
+	const double over = mono() + settle + seconds;
 	if (!settle_for(settle + 1.0)) {
 		env_stop(e);
 		snprintf(c->why, sizeof c->why, "stopped");
@@ -293,11 +294,15 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 	const double cpu = json_num_at(pr, "cpu_pm", -1) / 10.0;
 	if (!c->device[0])
 		device_ask(p, c->device, sizeof c->device);
-	/* The program drives for its seconds and ends itself; give it that.
-	 * Asked once at the loop's end: a second ask would reap a child the
-	 * first already had. */
+	/* The program drives for its seconds and ends itself; give it that, and
+	 * do not ask before it can have: on a bare machine an ask is an ssh
+	 * session and a login shell there, in the seconds being counted. Asked
+	 * once at the loop's end: a second ask would reap a child the first
+	 * already had. */
 	const double end = mono() + seconds + 30.0;
 	bool alive = true;
+	if (cpu >= 0)
+		(void)settle_for(over - mono());
 	while (mono() < end && !g_sig && (alive = env_alive(e)))
 		nap(0.1);
 	if (g_sig) {
@@ -308,8 +313,7 @@ static bool cell(Col *c, const char *variant, int rate, double seconds,
 	Str log = { 0 };
 	(void)env_log(e, &log);
 	/* Before the stop, which forgets the program: one that printed its count
-	 * and then exited on a leak or a race is no cell. Known for this desk's
-	 * program, the one this process reaped. */
+	 * and then exited on a leak or a race is no cell. */
 	int rc = 0;
 	const bool known = !alive && env_exit_status(e, &rc);
 	env_stop(e);
@@ -454,8 +458,10 @@ static bool border_cell(Col *c, const char *variant, double seconds,
 	e->need_hands = true;
 	if (!env_start(e, variant)) {
 		snprintf(c->bwhy, sizeof c->bwhy, "%s", env_skip(e));
-		c->unheld        = true;
-		c->border_failed = false;
+		c->unheld = true;
+		/* As a cell tells them apart: launched and not come up is a row
+		 * that broke. */
+		c->border_failed = env_start_failed(e);
 		env_stop(e);
 		return false;
 	}
@@ -506,8 +512,13 @@ static bool border_cell(Col *c, const char *variant, double seconds,
 	 * gesture's: a window that rests through most of a press is a finding,
 	 * and says so here rather than as a rate. */
 	if (legs <= 0 || span < seconds / 2.0) {
-		snprintf(c->bwhy, sizeof c->bwhy,
-				 "frame lines over %.1f s of a %.0f s drag", span, seconds);
+		if (legs < 0)
+			snprintf(c->bwhy, sizeof c->bwhy,
+					 "the hands could not hold the window's corner");
+		else
+			snprintf(c->bwhy, sizeof c->bwhy,
+					 "frame lines over %.1f s of a %.0f s drag", span,
+					 seconds);
 		c->unheld        = true;
 		c->border_failed = true;
 		return false;
@@ -519,6 +530,15 @@ static bool border_cell(Col *c, const char *variant, double seconds,
 
 /* ---- the table ---------------------------------------------------------- */
 
+/* One cell's value: the rate, and the CPU, null where it is not known. */
+static void cell_json(Str *s, double fps, double cpu)
+{
+	if (cpu < 0)
+		str_addf(s, "[%.1f, null]", fps);
+	else
+		str_addf(s, "[%.1f, %.1f]", fps, cpu);
+}
+
 /* The cells a column measured as the ledger has them:
  * {"0": [fps, cpu], "draw": [...], "border": [fps, cpu]}. */
 static void cells_json(const Col *c, Str *s)
@@ -528,16 +548,16 @@ static void cells_json(const Col *c, Str *s)
 		if (i)
 			str_adds(s, ", ");
 		if (c->rate[i] == DRIVE_ROW)
-			str_adds(s, "\"draw\": [");
+			str_adds(s, "\"draw\": ");
 		else
-			str_addf(s, "\"%d\": [", c->rate[i]);
-		str_addf(s, "%.1f, %.1f]", c->fps[i], c->cpu[i]);
+			str_addf(s, "\"%d\": ", c->rate[i]);
+		cell_json(s, c->fps[i], c->cpu[i]);
 	}
 	if (c->has_border) {
 		if (c->n)
 			str_adds(s, ", ");
-		str_addf(s, "\"border\": [%.1f, %.1f]", c->border_fps,
-				 c->border_cpu);
+		str_adds(s, "\"border\": ");
+		cell_json(s, c->border_fps, c->border_cpu);
 	}
 	str_addc(s, '}');
 }
@@ -760,9 +780,16 @@ int main(int argc, char **argv)
 		const Env *e = c->e;
 		Str        ex = { 0 };
 		bool       first = true;
+		/* One that started and then broke is not one that was skipped. */
 		if (c->skipped) {
-			str_adds(&ex, "\"skipped\": ");
+			str_adds(&ex, c->failed ? "\"status\": \"failed\", \"why\": "
+									: "\"skipped\": ");
 			ledger_json(&ex, c->why);
+			first = false;
+		}
+		if (c->unheld && c->border_failed) {
+			str_addf(&ex, "%s\"border_failed\": ", first ? "" : ", ");
+			ledger_json(&ex, c->bwhy);
 			first = false;
 		}
 		if (c->n || c->has_border) {

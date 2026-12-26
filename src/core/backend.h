@@ -31,7 +31,9 @@
  * apply_scale, present_pixels, present_window_renew, present_window_hold,
  * present_due and flush are the render thread's, which has been joined
  * before window_close(), and buffer_granularity is asked by whichever thread
- * is building a swapchain. update_scale is called twice from fnl_init() as
+ * is building a swapchain. The pump asks window_on_screen as well
+ * (app_drain_requests(), of a size owed to a minimized window), so it answers
+ * from what either may read. update_scale is called twice from fnl_init() as
  * well, ahead of the first pump turn, so a backend that queues requests
  * flushes for itself there.
  */
@@ -172,7 +174,8 @@ typedef struct FnlBackendVtbl {
 	 * The host's two and the window's two. host_open() connects to the
 	 * window server and puts what the connection owns in Host::backend_host;
 	 * window_open() makes a window on that connection and puts what the
-	 * window owns in App::backend_state. */
+	 * window owns in App::backend_state. X11's windows connect each on its
+	 * own, so there it is window_open() that finds no server. */
 
 	/* Connect, bind the globals, and put the connection's own state in
 	 * Host::backend_host. Everything this allocates is released by
@@ -193,7 +196,8 @@ typedef struct FnlBackendVtbl {
 	 * has configured it. Everything this allocates is released by
 	 * window_close(), which must be safe on a partly-opened window because
 	 * this is also the failure path out of fnl_window_create(). The host's
-	 * connection stays open across it. */
+	 * connection stays open across it. FNL_ERR_NO_DISPLAY is stepped past
+	 * from here as from host_open(), once both are closed. */
 	FNL_MUST_USE FnlResult (*window_open)(App *a);
 	void (*window_close)(App *a);
 
@@ -209,6 +213,14 @@ typedef struct FnlBackendVtbl {
 	void (*pump)(App *a, int timeout_ms);
 	/* Break a blocked pump() from another thread. */
 	void (*wakeup)(App *a);
+	/* Wait for one of the library's own threads to end, where the one that
+	 * waits may be the window's and the one waited for inside a graphics
+	 * driver. On Win32 a call that makes, presents, acquires from or destroys
+	 * a swapchain may send the window a message and come back once its thread
+	 * has answered it (the Vulkan specification says which, at
+	 * VkWin32SurfaceCreateInfoKHR), so a plain join could wait for ever;
+	 * elsewhere it is backend_thread_join(), which is one. */
+	void (*thread_join)(App *a, FnlThread t);
 	/* Non-zero once the connection has failed, with the reason recorded. The
 	 * loop ends on it. */
 	FNL_MUST_USE FnlResult (*check_error)(App *a);
@@ -543,6 +555,8 @@ int      backend_published_outputs(const App *a,
 								   int *current);
 void     backend_noop_set_title(App *a, const char *utf8);
 void     backend_noop_pointer_warp(App *a, double x_pt, double y_pt);
+/* thread_join where no driver asks anything of the window's thread. */
+void     backend_thread_join(App *a, FnlThread t);
 FNL_MUST_USE FnlResult backend_noop_check_error(App *a);
 bool     backend_frame_wait_shown(App *a, bool break_on_urgent);
 /* absent() where there is nothing to choose: NULL. */

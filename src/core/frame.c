@@ -271,8 +271,9 @@ static void late_latch_feedback(App *a, double displayed)
 	 * raised the cap with the hold. Read the gaps as the measured
 	 * controller reads its turns instead: an average LATE_SLIDE longer
 	 * than the period is the hold lengthening them, unless nothing is held
-	 * that could, when it is a slower display. Only gaps inside that margin
-	 * teach the period. */
+	 * that could, when it is a slower display -- one under half again
+	 * slower, a longer gap having gone as a miss above (period_moved()).
+	 * Only gaps inside that margin teach the period. */
 	a->late_turn += (gap - a->late_turn) * LATE_TURN_WEIGHT;
 	if (a->late_turn > a->late_period * LATE_SLIDE) {
 		if (a->late_delay > LATE_HOLD_MIN) {
@@ -332,6 +333,31 @@ static void inst_sample(App *a, double displayed)
 		return;
 	}
 	a->inst_period = a->inst_period * 0.98 + gap * 0.02;
+}
+
+/* The refresh the output reports has moved: another display, or this one at
+ * another rate. The periods learnt are of the one before, and one half again
+ * longer is never learnt from the gaps, each of which reads as a missed
+ * cycle, and the hold is cut at every second one until there is none. So
+ * they start from the figure reported, which the gaps then correct. Not a
+ * period no gap has taught yet: what a compositor invites at is not always
+ * what the output reports. The hold keeps what it left a frame, which costs
+ * what it did: shorter by what a faster display's period is. */
+static void period_moved(App *a, unsigned mhz)
+{
+	const double period = mhz > 0 ? 1000.0 / mhz : 0.0;
+	if (BACKEND(a)->invites && a->late_period > 0.0) {
+		if (period > 0.0 && period < a->late_period) {
+			const double hold = a->late_delay - (a->late_period - period);
+			a->late_delay     = hold > 0.0 ? hold : 0.0;
+		}
+		a->late_period = a->late_turn = a->late_ceiling = period;
+		a->late_recent = a->late_cooldown = 0;
+		a->late_short = a->late_stable = 0;
+	}
+	if (a->inst_period > 0.0)
+		a->inst_period = period;
+	a->disp_early = true;
 }
 
 /* The same hold, sized from a measurement: LATE_SLACK_SPEND of what the turn
@@ -1011,107 +1037,6 @@ static int gpu_req_find(const App *a) FNL_REQUIRES(a->lock)
 	return -1;
 }
 
-/* fnl_set_scene_budget_ms(): the scene's size, each way a fraction of the
- * presentable area's, held where the GPU's time a frame
- * (fnl_frame_gpu_ms()) comes under the budget. A new size restarts what
- * TAAU has gathered and shows as a moment's blur, so the size moves
- * reluctantly: down at once only where a frame is near missing the
- * display (BUDGET_LATE), down after two readings over the band, and up
- * only after six under it -- two seconds of the figure's third-of-a-second
- * readings, which a burst of cost comes and goes inside. Near the whole
- * area it is the whole area: a stretch that small blurs and saves little. */
-#define BUDGET_OVER 1.15      /* over the budget by this, a reading counts */
-#define BUDGET_UNDER 0.75     /* under it by this, one counts the other way */
-#define BUDGET_LATE 1.45      /* this far over, the size goes down at once */
-#define BUDGET_MIN 0.17f      /* the least fraction each way */
-#define BUDGET_SNAP 0.92f     /* above this, the whole area */
-#define BUDGET_CLIMB 1.25f    /* the most a step up grows the fraction */
-#define BUDGET_DROP 0.75f     /* the most a step down shrinks it */
-#define BUDGET_FAR 2.0        /* this far over, the step takes the estimate */
-#define BUDGET_DROP_FAR 0.35f /* down to this much at once, then */
-#define BUDGET_SETTLE_S 0.75  /* after a change, the readings it waits out */
-static void scene_budget_step(App *a, double now)
-{
-	const uint32_t budget_us = fnl_atomic_load_u32(&a->budget_us);
-	if (budget_us == 0) {
-		a->bud_on = false;
-		return;
-	}
-	fnl_mutex_lock(&a->lock);
-	const int w = a->pub_area_w_px, h = a->pub_area_h_px;
-	fnl_mutex_unlock(&a->lock);
-	if (w <= 0 || h <= 0)
-		return;
-	const double budget = (double)budget_us * 1e-3;
-	const uint32_t gen = fnl_atomic_load_u32(&a->budget_gen);
-	if (gen != a->bud_gen) {
-		a->bud_gen = gen;
-		a->bud_on  = false;
-	}
-	/* Not begun until the GPU times its frames: without a figure the
-	 * scene stays as it is, a caller's pin with it. */
-	if (!a->bud_on && fnl_atomic_load_u32(&a->cost_gpu_us) == COST_UNKNOWN)
-		return;
-	if (!a->bud_on) {
-		a->bud_scale = 1.0f;
-		a->bud_over = a->bud_under = 0;
-		a->bud_last_pub = a->cost_gpu_pubs;
-	} else if (w == a->bud_w && h == a->bud_h) {
-		const uint32_t us = fnl_atomic_load_u32(&a->cost_gpu_us);
-		if (us == COST_UNKNOWN || a->cost_gpu_pubs == a->bud_last_pub)
-			return;
-		/* Each publish read once: one made while the last size settles is
-		 * the size before's, passed over, not counted at the settle. */
-		a->bud_last_pub = a->cost_gpu_pubs;
-		if (now < a->bud_settle_at)
-			return;
-		const double ms = (double)us * 1e-3;
-		a->bud_over  = ms > budget * BUDGET_OVER ? a->bud_over + 1 : 0;
-		a->bud_under = ms < budget * BUDGET_UNDER ? a->bud_under + 1 : 0;
-		const float f = (float)sqrt(budget / (ms > 1e-3 ? ms : 1e-3));
-		if (ms > budget * BUDGET_LATE || a->bud_over >= 2) {
-			/* The estimate is cost by area, where some of a frame's cost
-			 * is not the scene's: it errs large, never small. Far over --
-			 * a 4K window opened native -- it is taken nearly whole, so
-			 * the size is found in a step or two, not six. */
-			const float most = ms > budget * BUDGET_FAR ? BUDGET_DROP_FAR
-														: BUDGET_DROP;
-			const float s = a->bud_scale * (f > most ? f : most);
-			/* Never down to above the snap, which would snap it up. */
-			a->bud_scale = s < BUDGET_SNAP ? s : BUDGET_SNAP;
-		} else if (a->bud_under >= 6 && a->bud_scale < 1.0f) {
-			a->bud_scale *= f < BUDGET_CLIMB ? f : BUDGET_CLIMB;
-		} else {
-			return;
-		}
-		a->bud_over = a->bud_under = 0;
-	}
-	if (a->bud_scale < BUDGET_MIN)
-		a->bud_scale = BUDGET_MIN;
-	if (a->bud_scale > BUDGET_SNAP)
-		a->bud_scale = 1.0f;
-	a->bud_on        = true;
-	a->bud_w         = w;
-	a->bud_h         = h;
-	a->bud_settle_at = now + BUDGET_SETTLE_S;
-	/* Even sizes, so the jitter's half pixel stays where it was; the whole
-	 * area is the native scene, odd or not. */
-	int sw = 0, sh = 0;
-	if (a->bud_scale < 1.0f) {
-		sw = ((int)((float)w * a->bud_scale) + 1) & ~1;
-		sh = ((int)((float)h * a->bud_scale) + 1) & ~1;
-	}
-	/* Asked again under the lock: fnl_set_scene_size_px() turns the budget
-	 * off before it takes the lock to write its own size, so a step that
-	 * began before that call cannot land after it. */
-	fnl_mutex_lock(&a->lock);
-	if (fnl_atomic_load_u32(&a->budget_us) != 0) {
-		a->want_scene_w = sw;
-		a->want_scene_h = sh;
-	}
-	fnl_mutex_unlock(&a->lock);
-}
-
 /* fnl_scene_failed(): the caller's scene would not build on this renderer.
  * The next one it has a scene for is moved to as a GPU of another renderer
  * is (gpu_switch_owed() below): the device pair ended by device_recover(),
@@ -1147,11 +1072,11 @@ static void scene_failed_owed(App *a)
 		app_wakeup(a);
 		return;
 	}
-	/* Stored before the openers are counted again, as the GPU move's is,
-	 * so the two sees are sequenced; a window that began opening since
-	 * defers it a turn. */
+	/* Stored before the windows are counted again, as the GPU move's is,
+	 * so the two sees are sequenced; a window that began opening since, or
+	 * has opened, defers it a turn, whose first look says which. */
 	fnl_atomic_store_u32(&a->host->renderer_moving, 1);
-	if (fnl_atomic_load_u32(&a->host->opening) > 0) {
+	if (host_shared(a->host)) {
 		fnl_atomic_store_u32(&a->host->renderer_moving, 0);
 		a->scene_tried &= ~FNL_RENDERER_BIT(next->api);
 		a->scene_failed = true;
@@ -1186,6 +1111,12 @@ static void gpu_switch_owed(App *a)
 	 * moved: the wish is kept for the turn after (app_gpu_driver_poll()). */
 	if (RENDERER(a)->lost(a) || a->mover_started || a->gpu_cross_landing)
 		return;
+	/* A window is opening: the device this one may be built on is the
+	 * host's, so a move waits for the turn it ends -- a link then refuses it
+	 * (below), a failed creation lets it be spent as if no window had come.
+	 * Asked before the count, in host_shared()'s order and for its reason. */
+	if (fnl_atomic_load_u32(&a->host->opening) > 0)
+		return;
 	/* Not while a second window is open: the device is every window's
 	 * (DESIGN *A second window*), and a move rebuilds it under the other,
 	 * whose scene is the caller's to lose. Refused where the wish is spent,
@@ -1204,11 +1135,6 @@ static void gpu_switch_owed(App *a)
 		}
 		return;
 	}
-	/* A window is opening: the device this one may be built on is the
-	 * host's, so a move waits for the turn it ends -- a link then refuses it
-	 * (above), a failed creation lets it be spent as if no window had come. */
-	if (fnl_atomic_load_u32(&a->host->opening) > 0)
-		return;
 	/* A wish for nowhere is spent at once; one for another GPU stands
 	 * while the veil comes down over the frames this renderer still draws
 	 * (app_veil_gate()), and is read again then, so the latest wish is
@@ -1241,13 +1167,13 @@ static void gpu_switch_owed(App *a)
 		memcpy(name, a->gpu_list[want].name, sizeof name);
 	fnl_mutex_unlock(&a->lock);
 	if (move >= 0) {
-		/* Stored before the openers are counted again: fnl_window_create()
-		 * counts itself first and reads this after, so the two sees are
-		 * sequenced and cannot both miss each other. A window that began
-		 * opening since the check above defers the move a turn, its wish
-		 * kept. */
+		/* Stored before the windows are counted again: fnl_window_create()
+		 * says it is opening first and reads this after, so the two sees
+		 * are sequenced and cannot both miss each other. A window that
+		 * began opening since the checks above, or has opened, defers the
+		 * move a turn with its wish kept, and they answer it then. */
 		fnl_atomic_store_u32(&a->host->renderer_moving, 1);
-		if (fnl_atomic_load_u32(&a->host->opening) > 0) {
+		if (host_shared(a->host)) {
 			fnl_atomic_store_u32(&a->host->renderer_moving, 0);
 			fnl_mutex_lock(&a->lock);
 			a->gpu_req = (uint32_t)(want + 1);
@@ -1268,10 +1194,10 @@ static void gpu_switch_owed(App *a)
 	/* From here the move is made: a window created while it lands would be
 	 * built on the renderer being left (fnl_window_create()'s guard), and
 	 * renderer_swap() clears it as it publishes or reverts, gpu_move_over()
-	 * where the renderer stays. Stored before the openers are counted again,
+	 * where the renderer stays. Stored before the windows are counted again,
 	 * as the driver move's is, so the two sees are sequenced. */
 	fnl_atomic_store_u32(&a->host->renderer_moving, 1);
-	if (fnl_atomic_load_u32(&a->host->opening) > 0) {
+	if (host_shared(a->host)) {
 		fnl_atomic_store_u32(&a->host->renderer_moving, 0);
 		fnl_mutex_lock(&a->lock);
 		a->gpu_req = (uint32_t)(want + 1);
@@ -1616,6 +1542,7 @@ typedef struct {
 	int ow, oh, curx, cury;
 	unsigned omhz;
 	int pin_w, pin_h;
+	uint32_t budget_us;
 	FnlAntialias aa;
 	int ss;
 	float motion_x, motion_y;
@@ -1650,6 +1577,7 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 	l->cury         = a->want_cursor_y;
 	l->pin_w        = a->want_scene_w;
 	l->pin_h        = a->want_scene_h;
+	l->budget_us    = fnl_atomic_load_u32(&a->budget_us);
 	l->aa           = a->want_aa;
 	l->ss           = (int)fnl_atomic_load_u32(&a->ss_pct);
 	l->motion_x     = a->want_motion_x;
@@ -1688,24 +1616,129 @@ static bool latch_take(App *a, Latch *l, bool *urgent, double *cb_at)
 	return quit;
 }
 
+/* fnl_set_scene_budget_ms(): the scene's size, each way a fraction of the
+ * presentable area's, held where the GPU's time a frame
+ * (fnl_frame_gpu_ms()) comes under the budget. A new size restarts what
+ * TAAU has gathered and shows as a moment's blur, so the size moves
+ * reluctantly: down at once only where a frame is near missing the
+ * display (BUDGET_LATE), down after two readings over the band, and up
+ * only after six under it -- two seconds of the figure's third-of-a-second
+ * readings, which a burst of cost comes and goes inside. Near the whole
+ * area it is the whole area: a stretch that small blurs and saves little. */
+#define BUDGET_OVER 1.15      /* over the budget by this, a reading counts */
+#define BUDGET_UNDER 0.75     /* under it by this, one counts the other way */
+#define BUDGET_LATE 1.45      /* this far over, the size goes down at once */
+#define BUDGET_MIN 0.17f      /* the least fraction each way */
+#define BUDGET_SNAP 0.92f     /* above this, the whole area */
+#define BUDGET_CLIMB 1.25f    /* the most a step up grows the fraction */
+#define BUDGET_DROP 0.75f     /* the most a step down shrinks it */
+#define BUDGET_FAR 2.0        /* this far over, the step takes the estimate */
+#define BUDGET_DROP_FAR 0.35f /* down to this much at once, then */
+#define BUDGET_SETTLE_S 0.75  /* after a change, the readings it waits out */
+static void scene_budget_step(App *a, const Latch *l, int m, double now)
+{
+	/* Not while a calibration runs, whose entries are compared at one size,
+	 * the program's own: begun again from native after it. */
+	if (l->budget_us == 0 || fnl_atomic_load_bool(&a->calibrating)) {
+		a->bud_on = false;
+		return;
+	}
+	int w, h;
+	content_px_for(l->w, l->h, l->s, m, l->bar_h, &w, &h);
+	if (w <= 0 || h <= 0)
+		return;
+	const double budget = (double)l->budget_us * 1e-3;
+	const uint32_t gen = fnl_atomic_load_u32(&a->budget_gen);
+	if (gen != a->bud_gen) {
+		a->bud_gen = gen;
+		a->bud_on  = false;
+	}
+	/* Not begun until the GPU times its frames: without a figure the
+	 * scene stays as it is, a caller's pin with it. */
+	if (!a->bud_on && fnl_atomic_load_u32(&a->cost_gpu_us) == COST_UNKNOWN)
+		return;
+	if (!a->bud_on) {
+		a->bud_scale = 1.0f;
+		a->bud_over = a->bud_under = 0;
+		a->bud_last_pub = a->cost_gpu_pubs;
+		/* A caller's pin goes as it begins, not to be what a calibration or
+		 * the budget's own end would fall back to. Not one set since the
+		 * latch, which turned the budget off under this lock. */
+		fnl_mutex_lock(&a->lock);
+		if (fnl_atomic_load_u32(&a->budget_us) != 0)
+			a->want_scene_w = a->want_scene_h = 0;
+		fnl_mutex_unlock(&a->lock);
+	} else if (w == a->bud_w && h == a->bud_h) {
+		const uint32_t us = fnl_atomic_load_u32(&a->cost_gpu_us);
+		if (us == COST_UNKNOWN || a->cost_gpu_pubs == a->bud_last_pub)
+			return;
+		/* Each publish read once: one made while the last size settles is
+		 * the size before's, passed over, not counted at the settle. */
+		a->bud_last_pub = a->cost_gpu_pubs;
+		if (now < a->bud_settle_at)
+			return;
+		const double ms = (double)us * 1e-3;
+		a->bud_over  = ms > budget * BUDGET_OVER ? a->bud_over + 1 : 0;
+		a->bud_under = ms < budget * BUDGET_UNDER ? a->bud_under + 1 : 0;
+		const float f = (float)sqrt(budget / (ms > 1e-3 ? ms : 1e-3));
+		if (ms > budget * BUDGET_LATE || a->bud_over >= 2) {
+			/* The estimate is cost by area, where some of a frame's cost
+			 * is not the scene's: it errs large, never small. Far over --
+			 * a 4K window opened native -- it is taken nearly whole, so
+			 * the size is found in a step or two, not six. */
+			const float most = ms > budget * BUDGET_FAR ? BUDGET_DROP_FAR
+														: BUDGET_DROP;
+			const float s = a->bud_scale * (f > most ? f : most);
+			/* Never down to above the snap, which would snap it up. */
+			a->bud_scale = s < BUDGET_SNAP ? s : BUDGET_SNAP;
+		} else if (a->bud_under >= 6 && a->bud_scale < 1.0f) {
+			a->bud_scale *= f < BUDGET_CLIMB ? f : BUDGET_CLIMB;
+		} else {
+			return;
+		}
+		a->bud_over = a->bud_under = 0;
+	}
+	if (a->bud_scale < BUDGET_MIN)
+		a->bud_scale = BUDGET_MIN;
+	if (a->bud_scale > BUDGET_SNAP)
+		a->bud_scale = 1.0f;
+	a->bud_on        = true;
+	a->bud_w         = w;
+	a->bud_h         = h;
+	a->bud_settle_at = now + BUDGET_SETTLE_S;
+}
+
 /* What the scene is rendered into and at, and so whether it needs an image
- * of its own: a pin smaller than the area, an antialiasing mode at the
- * area's size, or supersampling enlarging that base into a render grid.
- * From the latched numbers, not the built extent, which this decides. True
- * where the base wants an image without the supersampling: what is asked for
- * again when the device has no room for the grid. */
-static bool scene_resolve(const Latch *l, int m, int *base_w, int *base_h,
-						  int *render_w, int *render_h)
+ * of its own: a pin smaller than the area, the caller's or the budget's, an
+ * antialiasing mode at the area's size, or supersampling enlarging that base
+ * into a render grid. From the latched numbers, not the built extent, which
+ * this decides. True where the base wants an image without the
+ * supersampling: what is asked for again when the device has no room for the
+ * grid. */
+static bool scene_resolve(const App *a, const Latch *l, int m, int *base_w,
+						  int *base_h, int *render_w, int *render_h)
 {
 	int area_w, area_h;
 	content_px_for(l->w, l->h, l->s, m, l->bar_h, &area_w, &area_h);
 
 	int bw = SCENE_NATIVE, bh = SCENE_NATIVE;
+	int pin_w = l->pin_w, pin_h = l->pin_h;
+	/* The budget's from the area this frame has, not the last one's: a drag
+	 * would be drawn in the shape of the size before, bars at its edges. Even
+	 * sizes, so the jitter's half pixel stays where it was; the whole area is
+	 * the native scene, odd or not. */
+	if (l->budget_us != 0 && a->bud_on) {
+		pin_w = pin_h = 0;
+		if (a->bud_scale < 1.0f) {
+			pin_w = ((int)((float)area_w * a->bud_scale) + 1) & ~1;
+			pin_h = ((int)((float)area_h * a->bud_scale) + 1) & ~1;
+		}
+	}
 	const bool pinned =
-		l->pin_w > 0 && scene_pin_applies(l->pin_w, l->pin_h, area_w, area_h);
+		pin_w > 0 && scene_pin_applies(pin_w, pin_h, area_w, area_h);
 	if (pinned) {
-		bw = l->pin_w;
-		bh = l->pin_h;
+		bw = pin_w;
+		bh = pin_h;
 	} else if (l->aa != FNL_AA_NONE || l->ss > FNL_SS_PCT_MIN) {
 		bw = area_w;
 		bh = area_h;
@@ -2037,6 +2070,14 @@ static const float TAAU_JITTER[8][2] = {
 
 #define TAAU_JITTER_STEPS ((int)(sizeof TAAU_JITTER / sizeof TAAU_JITTER[0]))
 
+/* How many frames the sequence runs on over a scene that has just stood
+ * still, its clock stopped or the mode taken up at rest: three times round,
+ * after which TAAU_HISTORY has left a fiftieth of what was there before. The
+ * picture that then stands is the still scene's own. Without them it held the
+ * pose the clock stopped in, at every edge, and none of the samples that
+ * antialias it. */
+#define TAAU_SETTLE (3 * TAAU_JITTER_STEPS)
+
 /* A frame's number for app_taau_follows(): by two a turn unseen, so that no gap
  * and present together read as one present. */
 uint64_t app_frame_seq(const App *a)
@@ -2058,6 +2099,24 @@ bool app_taau_follows(const App *a, uint64_t last, bool written)
 		   (app_frame_seq(a) == last + 1 || !moved);
 }
 
+/* The offset is in pixels of the grid the scene was drawn on, as the caller
+ * put it in its projection; the resolve works on the image that grid was
+ * brought to, which supersampling makes the smaller of the two. */
+TaauPush app_taau_push(App *a, const FnlDrawState *ds, bool prev, bool depth)
+{
+	const float bw = (float)a->scene_base.w, bh = (float)a->scene_base.h;
+	float mx, my;
+	app_scene_motion(a, ds, &mx, &my);
+	const TaauPush pc = {
+		.jitter = { ds->jitter_x * bw / (float)a->scene_extent.w,
+					ds->jitter_y * bh / (float)a->scene_extent.h,
+					prev ? TAAU_HISTORY : 0.0f,
+					depth ? TAAU_DEPTH_REJECT : 0.0f },
+		.texel  = { 1.0f / bw, 1.0f / bh, mx, my },
+	};
+	return pc;
+}
+
 static bool draw_state_update(App *a, const Latch *l, bool *stale)
 {
 	/* A caller image was destroyed inside the frame that recorded it (see
@@ -2073,10 +2132,11 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 	 * an idle window presents the command buffer it has. */
 	float scene_time = 0.0f;
 	/* FNL_AA_TAAU's subpixel offset, zero unless that mode is in force and
-	 * the scene is moving: a jitter on a still frame would make the draw
-	 * state differ every turn, which is a window that never rests. Latched
-	 * with scene_time and for the same reason -- it is what re-records a
-	 * moving frame under the one mode whose recording is never reusable. */
+	 * the scene is moving or was a moment ago (TAAU_SETTLE): a jitter on a
+	 * still frame would make the draw state differ every turn, which is a
+	 * window that never rests. Latched with scene_time and for the same
+	 * reason -- it is what re-records a moving frame under the one mode whose
+	 * recording is never reusable. */
 	float jitter_x = 0.0f, jitter_y = 0.0f;
 	/* The scene's own statement that it animates, read once: the jitter, the
 	 * scene's motion and the clock all hang off it. A calibration runs it
@@ -2089,6 +2149,19 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 	/* As drawn and not as asked: a mode the device refused has no resolve to
 	 * gather the offsets, and the scene would shake by them. */
 	const bool taau = app_aa_in_force(a, l->aa) == FNL_AA_TAAU;
+	if (moving || !taau)
+		a->taau_settle = 0;
+	else if (!a->taau_on || a->scene_motion_t0 != 0.0)
+		a->taau_settle = TAAU_SETTLE;
+	else if (a->taau_settle > 0)
+		a->taau_settle--;
+	a->taau_on = taau;
+	if (taau && (moving || a->taau_settle > 0)) {
+		const int j = (int)(a->jitter_n % (uint32_t)TAAU_JITTER_STEPS);
+		jitter_x    = TAAU_JITTER[j][0];
+		jitter_y    = TAAU_JITTER[j][1];
+		a->jitter_n = (uint32_t)((j + 1) % TAAU_JITTER_STEPS);
+	}
 	if (moving) {
 		if (a->scene_motion_t0 == 0.0)
 			a->scene_motion_t0 = a->latch_time;
@@ -2102,12 +2175,6 @@ static bool draw_state_update(App *a, const Latch *l, bool *stale)
 		double pinned;
 		if (app_frame_pinned(a, &pinned))
 			scene_time = (float)pinned;
-		if (taau) {
-			const int j = (int)(a->jitter_n % (uint32_t)TAAU_JITTER_STEPS);
-			jitter_x    = TAAU_JITTER[j][0];
-			jitter_y    = TAAU_JITTER[j][1];
-			a->jitter_n = (uint32_t)((j + 1) % TAAU_JITTER_STEPS);
-		}
 	} else {
 		a->scene_motion_t0 = 0.0;
 	}
@@ -2719,7 +2786,7 @@ void *render_loop(void *arg)
 		rebuild = swapchain_stale(a, l.w, l.h, l.s, m, asked) || settle;
 
 		int scene_bw, scene_bh, scene_w, scene_h;
-		const bool scene_own = scene_resolve(&l, m, &scene_bw, &scene_bh,
+		const bool scene_own = scene_resolve(a, &l, m, &scene_bw, &scene_bh,
 											 &scene_w, &scene_h);
 		/* Apart from the swapchain's rebuild: this replaces the target. */
 		const bool scene_rebuild =
@@ -2826,7 +2893,7 @@ void *render_loop(void *arg)
 		 * ask alone: the metrics panel shown keeps none, or its own frames
 		 * would be the frames its figures measure (DESIGN *The metrics
 		 * panel*). */
-		const bool sampling = fnl_atomic_load_bool(&a->cost_sampling);
+		const bool sampling = app_cost_sampling(a);
 		const bool window =
 			!a->resting || sampling ? fps_update(a, now, vsync) : false;
 
@@ -2843,6 +2910,8 @@ void *render_loop(void *arg)
 			a->late_prev_disp = a->inst_prev = cb_at;
 			a->late_cb_floor  = 0.0;
 		}
+		if (l.omhz != a->last_draw.out_mhz)
+			period_moved(a, l.omhz);
 		if (inv_live && a->timing && BACKEND(a)->invites && cb_at > 0.0 &&
 			cb_at != a->inst_prev && a->presents > LATE_SETTLE_PRESENTS)
 			inst_sample(a, cb_at);
@@ -2866,7 +2935,7 @@ void *render_loop(void *arg)
 		 * draw state, which latches them. */
 		app_cost_poll(a);
 		app_cost_publish(a, a->latch_time, window);
-		scene_budget_step(a, a->latch_time);
+		scene_budget_step(a, &l, m, a->latch_time);
 		events_latency_publish(a, a->latch_time, window);
 		/* The metrics panel's process figures here only at rest, where no
 		 * hold was run and a sample delays nothing that is paced. A

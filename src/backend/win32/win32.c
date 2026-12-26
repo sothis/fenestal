@@ -256,28 +256,65 @@ static FNL_THREAD_LOCAL bool seed_mapped;
 static FNL_THREAD_LOCAL uint8_t seed_vk_plain[sizeof SC_PLAIN];
 static FNL_THREAD_LOCAL uint8_t seed_vk_ext[sizeof SC_EXTENDED];
 
-static void seed_held_keys(App *a)
+/* The two tables of codes, for the layout the thread has now: 0 for a key
+ * that is none of ours, or has no code of its own (seedable()). */
+static void seed_map(void)
 {
 	const HKL hkl = GetKeyboardLayout(0);
-	const bool remap = !seed_mapped || hkl != seed_hkl;
-	seed_hkl         = hkl;
-	seed_mapped      = true;
+	if (seed_mapped && hkl == seed_hkl)
+		return;
+	seed_hkl    = hkl;
+	seed_mapped = true;
 	for (int ext = 0; ext < 2; ext++) {
 		const uint8_t *t = ext ? SC_EXTENDED : SC_PLAIN;
 		const size_t n   = ext ? sizeof SC_EXTENDED : sizeof SC_PLAIN;
 		uint8_t *vks     = ext ? seed_vk_ext : seed_vk_plain;
 
 		for (size_t sc = 0; sc < n; sc++) {
+			vks[sc] = 0;
 			if (!t[sc] || !seedable(sc, ext != 0))
 				continue;
-			if (remap) {
-				const UINT code = ext ? (SC_EXT_PREFIX | (UINT)sc) : (UINT)sc;
-				const UINT vk   = MapVirtualKeyW(code, MAPVK_VSC_TO_VK_EX);
-				/* A virtual-key code is a byte; anything else is none. */
-				vks[sc] = vk <= 0xffu ? (uint8_t)vk : 0;
-			}
+			const UINT code = ext ? (SC_EXT_PREFIX | (UINT)sc) : (UINT)sc;
+			const UINT vk   = MapVirtualKeyW(code, MAPVK_VSC_TO_VK_EX);
+			/* A virtual-key code is a byte; anything else is none. */
+			vks[sc] = vk <= 0xffu ? (uint8_t)vk : 0;
+		}
+	}
+}
+
+static void seed_held_keys(App *a)
+{
+	seed_map();
+	for (int ext = 0; ext < 2; ext++) {
+		const uint8_t *t   = ext ? SC_EXTENDED : SC_PLAIN;
+		const size_t n     = ext ? sizeof SC_EXTENDED : sizeof SC_PLAIN;
+		const uint8_t *vks = ext ? seed_vk_ext : seed_vk_plain;
+
+		for (size_t sc = 0; sc < n; sc++)
 			if (vks[sc] && (GetAsyncKeyState((int)vks[sc]) & ASYNC_KEY_DOWN))
 				app_key_seed(a, (FnlKey)t[sc]);
+	}
+}
+
+/* The keys the library holds and no hand does, let go: after a loop of
+ * Windows' own, which takes a key's release and hands it to nobody. One with
+ * no code to ask by is let go whatever it is: a press made again costs less
+ * than a key that is down until the focus next leaves. */
+static void release_lost_keys(App *a)
+{
+	seed_map();
+	for (int ext = 0; ext < 2; ext++) {
+		const uint8_t *t   = ext ? SC_EXTENDED : SC_PLAIN;
+		const size_t n     = ext ? sizeof SC_EXTENDED : sizeof SC_PLAIN;
+		const uint8_t *vks = ext ? seed_vk_ext : seed_vk_plain;
+
+		for (size_t sc = 0; sc < n; sc++) {
+			const FnlKey k = (FnlKey)t[sc];
+			if (k == FNL_KEY_UNKNOWN || !fnl_key_down(a, k))
+				continue;
+			if (!vks[sc] ||
+				!(GetAsyncKeyState((int)vks[sc]) & ASYNC_KEY_DOWN))
+				app_key(a, k, false);
 		}
 	}
 }
@@ -1191,6 +1228,43 @@ static void on_size(App *a, HWND hwnd, WPARAM wp);
  * fullscreen is a placement's, in its coordinates. */
 static POINT workspace_origin(void);
 
+static FnlRect rect_of(RECT r)
+{
+	const FnlRect f = { r.left, r.top, r.right - r.left, r.bottom - r.top };
+	return f;
+}
+
+/* The rectangle fullscreen is left for, as it is by now. The window may be
+ * on another monitor than it was, or on the same one at another density: its
+ * size in pixels goes with that. And the monitor it was on may have gone,
+ * where the rectangle is brought to the one the window is on: SetWindowPos()
+ * takes any place, and Windows moves a stranded window only as the display
+ * changes. */
+static RECT saved_rect_now(const struct BackendState *p)
+{
+	RECT to = p->saved_rect;
+	int w = to.right - to.left, h = to.bottom - to.top;
+	if (p->saved_dpi && p->dpi && p->dpi != p->saved_dpi) {
+		w = MulDiv(w, (int)p->dpi, (int)p->saved_dpi);
+		h = MulDiv(h, (int)p->dpi, (int)p->saved_dpi);
+		SetRect(&to, to.left, to.top, to.left + w, to.top + h);
+	}
+	MONITORINFO mi = { .cbSize = sizeof mi };
+	if (MonitorFromRect(&to, MONITOR_DEFAULTTONULL) ||
+		!GetMonitorInfoW(MonitorFromWindow(p->hwnd, MONITOR_DEFAULTTONEAREST),
+						 &mi))
+		return to;
+	const FnlRect room = rect_of(monitor_work(&mi));
+	if (w > room.w)
+		w = room.w;
+	if (h > room.h)
+		h = room.h;
+	int x, y;
+	app_place_on_output(to.left, to.top, w, h, &room, &room, &x, &y);
+	SetRect(&to, x, y, x + w, y + h);
+	return to;
+}
+
 /* Borderless fullscreen: the whole monitor, no frame, back where it was after.
  *
  * The window rectangle is saved, and not a WINDOWPLACEMENT to hand back to
@@ -1228,6 +1302,7 @@ static void win32_set_fullscreen(App *a, bool on)
 		p->saved_style =
 			(DWORD)GetWindowLongPtrW(p->hwnd, GWL_STYLE) & ~(DWORD)WS_MAXIMIZE;
 		p->saved_maximized = a->is_maximized;
+		p->saved_dpi       = p->dpi;
 		/* A maximized window's rectangle is the screen's, which is not what
 		 * it should come back to, so what is saved is the restored one. A
 		 * placement's rectangle is in workspace coordinates, and the
@@ -1270,13 +1345,13 @@ static void win32_set_fullscreen(App *a, bool on)
 					 mi.rcMonitor.bottom - mi.rcMonitor.top,
 					 SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
 	} else {
+		const RECT to = saved_rect_now(p);
 		SetWindowLongPtrW(p->hwnd, GWL_STYLE, (LONG_PTR)p->saved_style);
 		a->is_fullscreen = false;
 		/* FRAMECHANGED with the restored style, so the frame this window does
 		 * not want is recalculated away before the size lands on it. */
-		SetWindowPos(p->hwnd, NULL, p->saved_rect.left, p->saved_rect.top,
-					 p->saved_rect.right - p->saved_rect.left,
-					 p->saved_rect.bottom - p->saved_rect.top,
+		SetWindowPos(p->hwnd, NULL, to.left, to.top, to.right - to.left,
+					 to.bottom - to.top,
 					 SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
 		if (p->saved_maximized)
 			ShowWindow(p->hwnd, SW_MAXIMIZE);
@@ -1496,7 +1571,7 @@ static void on_size(App *a, HWND hwnd, WPARAM wp)
 		/* On a turn of its own and not inside the restore, which is still
 		 * placing the window. */
 		const struct BackendState *p = a->backend_state;
-		if (p->owed_fs || p->owed_size || p->owed_output[0])
+		if (p->owed_fs || p->owed_max || p->owed_size || p->owed_output[0])
 			win32_wakeup(a);
 	}
 	/* The fullscreen move first, where one is owed: a configure applied
@@ -1535,6 +1610,11 @@ static void on_dpi_changed(App *a, HWND hwnd, WPARAM wp, LPARAM lp)
 	 * next drag snaps. */
 	struct BackendState *p = a->backend_state;
 	const uint32_t serial  = p->size_serial;
+	/* By the density and not by the library's scale, which an override
+	 * holds: the rectangle below grows by it either way. A window that
+	 * fills its monitor has that monitor's pixels, at any density. */
+	if (p->dpi && !a->is_fullscreen && !a->is_maximized)
+		app_reticle_scale(a, (double)HIWORD(wp) / p->dpi);
 	p->dpi                = HIWORD(wp);
 	const RECT *sug       = (const RECT *)lp;
 	SetWindowPos(hwnd, NULL, sug->left, sug->top, sug->right - sug->left,
@@ -1563,6 +1643,7 @@ static void on_focus(App *a, bool in)
 	/* Nor does the low half of a pair cut by the move: a later lone one
 	 * must not be joined to this high one. */
 	a->backend_state->char_high = 0;
+	a->backend_state->char_mute = false;
 	/* A composition does not survive it either: the context goes with the
 	 * focus, and a caller drawing the last preedit over an unfocused window
 	 * would draw something gone, as the other backends' leave clears it. */
@@ -1640,6 +1721,21 @@ static void shift_let_go(App *a)
 		}
 }
 
+/* The Windows key's release goes to the shell alone after some of its
+ * shortcuts -- Win+Space, Win+V -- and no focus moves to clear the held set:
+ * the key would read as down, and no binding that asks for the modifiers it
+ * names would act, until it is pressed again. So the next input looks, by the
+ * state its own message leaves (GetKeyState()), which a release still in the
+ * queue is not in yet; SDL and GLFW ask the same at each poll. */
+static void super_let_go(App *a)
+{
+	static const int VK[2] = { VK_LWIN, VK_RWIN };
+	static const FnlKey KEY[2] = { FNL_KEY_LSUPER, FNL_KEY_RSUPER };
+	for (int i = 0; i < 2; i++)
+		if (fnl_key_down(a, KEY[i]) && !(GetKeyState(VK[i]) & 0x8000))
+			app_key(a, KEY[i], false);
+}
+
 /* WM_KEYDOWN and WM_SYSKEYDOWN. A repeat is never a press: it reaches the
  * caller only as the repeat a text field asks for, which app_key_repeat()
  * drops otherwise.
@@ -1653,6 +1749,7 @@ static void on_key_down(App *a, LPARAM lp)
 {
 	const FnlKey k  = key_from_scancode(lp);
 	const uint8_t b = shift_bit(k);
+	super_let_go(a);
 	/* The press after the keypad key: the caller never heard it let go. */
 	if (b && (a->backend_state->shift_hidden & b)) {
 		a->backend_state->shift_hidden =
@@ -1661,10 +1758,8 @@ static void on_key_down(App *a, LPARAM lp)
 	}
 	const bool repeat =
 		b ? fnl_key_down(a, k) : (lp & LPARAM_KEY_REPEAT) != 0;
-	if (!repeat)
-		app_key(a, k, true);
-	else
-		app_key_repeat(a, k);
+	a->backend_state->char_mute =
+		!(repeat ? app_key_repeat(a, k) : app_key(a, k, true));
 }
 
 /* WM_KEYUP and WM_SYSKEYUP. With both Shift keys held Windows sends no
@@ -1675,6 +1770,10 @@ static void on_key_up(App *a, LPARAM lp)
 {
 	const FnlKey k  = key_from_scancode(lp);
 	const uint8_t b = shift_bit(k);
+	/* Every WM_CHAR of a key down came before this: a posted message is
+	 * fetched ahead of input. One that comes after is no key down's --
+	 * another program's, or what Alt and the keypad's digits spelt. */
+	a->backend_state->char_mute = false;
 	if (b && fnl_key_down(a, k) && shift_made_up(a)) {
 		a->backend_state->shift_hidden |= b;
 		return;
@@ -1697,13 +1796,17 @@ static void on_key_up(App *a, LPARAM lp)
  * dead keys, AltGr and an input method's committed string, which
  * DefWindowProc turns into these. TranslateMessage posts it from the
  * WM_KEYDOWN the loop is about to dispatch, so it lands after that key's
- * event -- the order fenestal.h gives -- and once more per repeat.
+ * event -- the order fenestal.h gives -- and once more per repeat. By then
+ * the render thread may have answered the event by opening a field, so what
+ * the key types was settled with the key (char_mute).
  *
  * UTF-16, one unit a message: a high surrogate is held for the low one, and a
  * low one with nothing held types nothing. Control characters come through
  * here too and are app_text()'s to drop. */
 static void on_char(App *a, WPARAM wp)
 {
+	if (a->backend_state->char_mute)
+		return;
 	const uint32_t u = (uint32_t)wp & 0xffffu;
 	if (u >= 0xd800 && u <= 0xdbff) {
 		a->backend_state->char_high = u;
@@ -1809,9 +1912,8 @@ static bool imm_load(void)
 	return true;
 }
 
-/* The composition as UTF-8, empty when there is none. Cut to WCHARs the
- * buffer holds, and then again to what App::compose holds
- * (app_compose_set()); a commit is imm_result()'s. */
+/* The composition as UTF-8, empty when there is none, cut to what the
+ * buffer holds; a commit is imm_result()'s. */
 static void imm_string(HIMC c, DWORD which, char *out, int out_n)
 {
 	WCHAR w[256];
@@ -1848,11 +1950,11 @@ static void imm_string(HIMC c, DWORD which, char *out, int out_n)
 		free(heap);
 		return;
 	}
-	/* What `out` can hold, a character at worst four bytes: a composition
-	 * past that is cut rather than the event emptied, and never between
-	 * the halves of a surrogate pair. */
+	/* What `out` can hold, a unit at worst three bytes -- a pair is four:
+	 * a composition past that is cut rather than the event emptied, and
+	 * never between the halves of a pair. */
 	size_t take = n;
-	const size_t most = out_n > 1 ? (size_t)(out_n - 1) / 4u : 0;
+	const size_t most = (size_t)(out_n - 1) / 3u;
 	if (take > most)
 		take = most;
 	if (take > 0 && take < n && s[take - 1] >= 0xD800 && s[take - 1] <= 0xDBFF)
@@ -1907,7 +2009,7 @@ static bool on_composition(App *a, HWND hwnd, LPARAM lp)
 	const HIMC c = imm.get(hwnd);
 	if (!c)
 		return false;
-	char u[sizeof a->compose * 4];
+	char u[COMPOSE_MAX];
 	/* A message carrying neither string -- GCS_CURSORPOS alone, an IME's
 	 * caret move inside an unchanged composition -- changes nothing; the
 	 * `u` it would hand on clears a composition that is still up. The end
@@ -1995,18 +2097,6 @@ static void win32_text_input_changed(App *a)
 	app_compose_set(a, NULL);
 	a->backend_state->ime_composing = false;
 	imm_associate(a, hwnd);
-}
-
-/* A wheel turn, in WHEEL_DELTA units, as the caller's scroll event. WHEEL_DELTA
- * is one detent, so this is already in notches. Win32 counts a vertical turn
- * up and fenestal.h counts it down. */
-static void wheel_publish(App *a, bool horizontal, int delta)
-{
-	const double d = (double)delta / WHEEL_DELTA;
-	if (horizontal)
-		app_pointer_scroll(a, a->ptr_x, a->ptr_y, d, 0.0);
-	else
-		app_pointer_scroll(a, a->ptr_x, a->ptr_y, 0.0, -d);
 }
 
 /* A captured pointer's raw report: its movement, as the reticle's and the
@@ -2104,6 +2194,7 @@ static bool mouse_from_touch(void)
 static void on_motion(App *a, HWND hwnd, LPARAM lp)
 {
 	struct BackendState *p = a->backend_state;
+	super_let_go(a);
 	if (a->pointer_captured)
 		return;
 
@@ -2142,10 +2233,27 @@ static void on_motion(App *a, HWND hwnd, LPARAM lp)
 	app_pointer_from_touch(a, was);
 }
 
-/* WM_MOUSEWHEEL and WM_MOUSEHWHEEL: the step. */
-static void on_wheel(App *a, UINT msg, WPARAM wp)
+/* WM_MOUSEWHEEL and WM_MOUSEHWHEEL: the turn, in WHEEL_DELTA units. One is a
+ * detent, so this is already in notches; Win32 counts a vertical turn up and
+ * fenestal.h counts it down. At the message's own place, on the screen: over
+ * the drag strip and the edges the moves are WM_NC*, which on_motion() never
+ * hears, and the last one it heard lies elsewhere. */
+static void on_wheel(App *a, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-	wheel_publish(a, msg == WM_MOUSEHWHEEL, GET_WHEEL_DELTA_WPARAM(wp));
+	const double d = (double)GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
+	double x = a->ptr_x, y = a->ptr_y;
+	super_let_go(a);
+	if (!a->pointer_captured) {
+		POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+		ScreenToClient(hwnd, &pt);
+		const int s120 = want_s120(a);
+		x = px_to_ptf(pt.x, s120);
+		y = px_to_ptf(pt.y, s120);
+	}
+	if (msg == WM_MOUSEHWHEEL)
+		app_pointer_scroll(a, x, y, d, 0.0);
+	else
+		app_pointer_scroll(a, x, y, 0.0, -d);
 }
 
 /* The six button messages. The window holds the mouse capture while any
@@ -2157,6 +2265,7 @@ static void on_button(App *a, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	const bool down =
 		msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN;
 	const int s120 = want_s120(a);
+	super_let_go(a);
 	FnlButton b;
 	switch (msg) {
 	case WM_RBUTTONDOWN:
@@ -2966,6 +3075,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			}
 		}
 		publish_output(a, true);
+		/* A change of mode gives the pointer the whole desktop back. */
+		capture_follow(a, hwnd);
 		return 0;
 
 	/* Back from a sleep. AUTOMATIC and not RESUMESUSPEND: the second comes
@@ -3011,11 +3122,23 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_CHAR: on_char(a, wp); return 0;
 
 	/* Alt and a letter is a menu's mnemonic, and with no menu to take it
-	 * DefWindowProc beeps. Alt+Space still opens the system menu. */
-	case WM_SYSCOMMAND:
-		if ((wp & 0xfff0) == SC_KEYMENU && lp != ' ')
+	 * DefWindowProc beeps. Alt+Space still opens the system menu.
+	 *
+	 * The move, the size and the menu are each a message loop that runs
+	 * until it is over, and a key let go meanwhile is one no message says so
+	 * of: SDL found the loop to keep the release. */
+	case WM_SYSCOMMAND: {
+		const WPARAM what = wp & 0xfff0;
+		if (what == SC_KEYMENU && lp != ' ')
 			return 0;
-		break;
+		if (what != SC_MOVE && what != SC_SIZE && what != SC_KEYMENU &&
+			what != SC_MOUSEMENU)
+			break;
+		const LRESULT r = DefWindowProcW(hwnd, msg, wp, lp);
+		a->backend_state->shift_hidden = 0;
+		release_lost_keys(a);
+		return r;
+	}
 
 	/* The input method's composition is the caller's to draw (above
 	 * on_composition()), so the system is told to show none of it. */
@@ -3050,7 +3173,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_MOUSEMOVE: on_motion(a, hwnd, lp); return 0;
 
 	case WM_MOUSEWHEEL:
-	case WM_MOUSEHWHEEL: on_wheel(a, msg, wp); return 0;
+	case WM_MOUSEHWHEEL: on_wheel(a, hwnd, msg, wp, lp); return 0;
 
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONUP:
@@ -3073,11 +3196,25 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_POINTERUP:
 	case WM_POINTERLEAVE: on_pointer(a, hwnd, msg, wp); break;
 
+	/* Over the strip or an edge, which are in the window and not the
+	 * caller's: a pen there has left what the caller has of it. */
+	case WM_NCPOINTERDOWN:
+	case WM_NCPOINTERUPDATE:
+		on_pointer(a, hwnd, WM_POINTERLEAVE, wp);
+		break;
+
 	case WM_POINTERCAPTURECHANGED:
 		on_pointer_lost(a, GET_POINTERID_WPARAM(wp));
 		break;
 
-	case WM_CLOSE: app_close_requested(a); return 0;
+	/* Under confirm_close the program puts a question in its window, and one
+	 * closed from the taskbar while it is minimized draws nothing to put it
+	 * in: brought back first, which the user has as good as asked for. */
+	case WM_CLOSE:
+		if (a->confirm_close && IsIconic(hwnd))
+			ShowWindow(hwnd, SW_RESTORE);
+		app_close_requested(a);
+		return 0;
 
 	/* The session ending, which nobody may refuse by now. Each window hears
 	 * its own; Windows ends the process some time after the last returns,
@@ -3335,9 +3472,7 @@ static FnlResult win32_open(App *a)
 	 * scale, so the caller's override reaches the size the window opens at --
 	 * which is why the test is the scale and not the DPI. Before ShowWindow,
 	 * so it is one window at one size. */
-	const int open_s120 = resolve_scale120(a, p->dpi);
-	deco_default_window_pt(a, open_s120, &w_pt, &h_pt);
-	int w_px = scale_pt(w_pt, open_s120), h_px = scale_pt(h_pt, open_s120);
+	int open_s120 = resolve_scale120(a, p->dpi);
 
 	/* And fitted to the room there is. Nothing on Windows declines a size:
 	 * a window asked for larger than the screen opens larger than the
@@ -3349,48 +3484,63 @@ static FnlResult win32_open(App *a)
 	 * asked for afterwards is the caller's to have filtered. */
 	RECT at = { 0, 0, 0, 0 };
 	GetWindowRect(p->hwnd, &at);
-	int x = at.left, y = at.top;
 	/* Created at 100%, where a point was a pixel (above), so the position the
 	 * caller asked for landed as so many pixels; at the density the window is
 	 * on it is scale_pt() of those points, the same open_s120 the size uses.
 	 * Converted before the fit, so one that now overhangs is brought back in
 	 * by the same clamp. */
-	if (placed) {
-		x = scale_pt(a->init_x_pt, open_s120);
-		y = scale_pt(a->init_y_pt, open_s120);
+	const POINT want = {
+		placed ? scale_pt(a->init_x_pt, open_s120) : at.left,
+		placed ? scale_pt(a->init_y_pt, open_s120) : at.top,
+	};
+	/* That place can be on another monitor than the one the window was
+	 * created on, at another density: the size and the fit once more at
+	 * that one's, the place kept. */
+	for (int turn = 0; turn < 2; turn++) {
+		deco_default_window_pt(a, open_s120, &w_pt, &h_pt);
+		int w_px = scale_pt(w_pt, open_s120);
+		int h_px = scale_pt(h_pt, open_s120);
+		int x = want.x, y = want.y;
+		MONITORINFO mi = { .cbSize = sizeof mi };
+		if (GetMonitorInfoW(
+				placed ? MonitorFromPoint(want, MONITOR_DEFAULTTONEAREST)
+					   : MonitorFromWindow(p->hwnd, MONITOR_DEFAULTTONEAREST),
+				&mi)) {
+			const RECT work = monitor_work(&mi);
+			int min_w, min_h;
+			deco_min_window(a, false, &min_w, &min_h);
+			min_w = scale_pt(min_w, open_s120);
+			min_h = scale_pt(min_h, open_s120);
+			if (w_px > work.right - work.left)
+				w_px = work.right - work.left;
+			if (h_px > work.bottom - work.top)
+				h_px = work.bottom - work.top;
+			if (w_px < min_w)
+				w_px = min_w;
+			if (h_px < min_h)
+				h_px = min_h;
+			if (x + w_px > work.right)
+				x = work.right - w_px;
+			if (y + h_px > work.bottom)
+				y = work.bottom - h_px;
+			if (x < work.left)
+				x = work.left;
+			if (y < work.top)
+				y = work.top;
+		}
+		if (x != at.left || y != at.top || w_px != at.right - at.left ||
+			h_px != at.bottom - at.top)
+			SetWindowPos(p->hwnd, NULL, x, y, w_px, h_px,
+						 SWP_NOZORDER | SWP_NOACTIVATE);
+		const UINT dpi = GetDpiForWindow(p->hwnd);
+		if (dpi)
+			p->dpi = dpi;
+		const int s120 = resolve_scale120(a, p->dpi);
+		if (s120 == open_s120)
+			break;
+		open_s120 = s120;
+		GetWindowRect(p->hwnd, &at);
 	}
-	POINT pt       = { x, y };
-	MONITORINFO mi = { .cbSize = sizeof mi };
-	if (GetMonitorInfoW(placed ? MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
-							   : MonitorFromWindow(p->hwnd,
-												   MONITOR_DEFAULTTONEAREST),
-						&mi)) {
-		const RECT work = monitor_work(&mi);
-		int min_w, min_h;
-		deco_min_window(a, false, &min_w, &min_h);
-		min_w = scale_pt(min_w, open_s120);
-		min_h = scale_pt(min_h, open_s120);
-		if (w_px > work.right - work.left)
-			w_px = work.right - work.left;
-		if (h_px > work.bottom - work.top)
-			h_px = work.bottom - work.top;
-		if (w_px < min_w)
-			w_px = min_w;
-		if (h_px < min_h)
-			h_px = min_h;
-		if (x + w_px > work.right)
-			x = work.right - w_px;
-		if (y + h_px > work.bottom)
-			y = work.bottom - h_px;
-		if (x < work.left)
-			x = work.left;
-		if (y < work.top)
-			y = work.top;
-	}
-	if (x != at.left || y != at.top || w_px != at.right - at.left ||
-		h_px != at.bottom - at.top)
-		SetWindowPos(p->hwnd, NULL, x, y, w_px, h_px,
-					 SWP_NOZORDER | SWP_NOACTIVATE);
 
 	ShowWindow(p->hwnd, SW_SHOWNORMAL);
 	/* Bring it to the foreground: ShowWindow activates a window the process
@@ -3681,12 +3831,22 @@ static void win32_request_size(App *a, int w_pt, int h_pt)
 
 static void win32_set_maximized(App *a, bool on)
 {
+	struct BackendState *p = a->backend_state;
+	/* Either of the two below brings a minimized window back, and to the
+	 * front with it, which is the desktop's to do (fenestal.h). */
+	if (IsIconic(p->hwnd)) {
+		p->owed_max    = true;
+		p->owed_max_on = on;
+		return;
+	}
 	/* The window is the output in fullscreen, and Cocoa refuses there too:
 	 * a maximize would leave the state saying both, and the exit re-applies
-	 * the one it saved at entry. */
-	if (a->is_fullscreen)
+	 * the one it saved at entry. And nothing is asked for the state the
+	 * window has: a restore of an ordinary window activates it, and takes a
+	 * snapped one out of its half of the screen. */
+	if (a->is_fullscreen || on == (IsZoomed(p->hwnd) != 0))
 		return;
-	ShowWindow(a->backend_state->hwnd, on ? SW_MAXIMIZE : SW_RESTORE);
+	ShowWindow(p->hwnd, on ? SW_MAXIMIZE : SW_RESTORE);
 }
 
 /* Where workspace coordinates -- a WINDOWPLACEMENT's -- start on the
@@ -3704,10 +3864,20 @@ static POINT workspace_origin(void)
 	return o;
 }
 
-static FnlRect rect_of(RECT r)
+/* A move to a monitor of another density sizes the window for it as it lands
+ * (WM_DPICHANGED), which can carry its far edge past the room it was just
+ * placed in: placed again, at the size it has there. */
+static void place_within(HWND hwnd, const FnlRect *room)
 {
-	const FnlRect f = { r.left, r.top, r.right - r.left, r.bottom - r.top };
-	return f;
+	RECT wr;
+	if (!GetWindowRect(hwnd, &wr))
+		return;
+	const FnlRect w = rect_of(wr);
+	int nx, ny;
+	app_place_on_output(w.x, w.y, w.w, w.h, room, room, &nx, &ny);
+	if (nx != w.x || ny != w.y)
+		SetWindowPos(hwnd, NULL, nx, ny, 0, 0,
+					 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /* To the monitor of this name, keeping the window's size and state, where
@@ -3768,6 +3938,7 @@ static void win32_set_output(App *a, const char *name)
 			wp.flags   = 0;
 			SetWindowPlacement(p->hwnd, &wp);
 			win32_set_maximized(a, false);
+			place_within(p->hwnd, &tr);
 			win32_set_maximized(a, true);
 		}
 	} else {
@@ -3777,6 +3948,7 @@ static void win32_set_output(App *a, const char *name)
 			app_place_on_output(w.x, w.y, w.w, w.h, &fr, &tr, &nx, &ny);
 			SetWindowPos(p->hwnd, NULL, nx, ny, 0, 0,
 						 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+			place_within(p->hwnd, &tr);
 		}
 	}
 
@@ -3792,10 +3964,19 @@ static void iconic_settle(App *a)
 	struct BackendState *p = a->backend_state;
 	if (IsIconic(p->hwnd))
 		return;
+	const bool left = p->owed_fs || p->owed_max;
 	if (p->owed_fs) {
 		p->owed_fs = false;
 		win32_set_fullscreen(a, p->owed_fs_on);
 	}
+	if (p->owed_max) {
+		p->owed_max = false;
+		win32_set_maximized(a, p->owed_max_on);
+	}
+	/* A size core keeps for the state being left (drain_size()) has waited
+	 * for the restore until now: its time to be answered begins here. */
+	if (left && a->size_owed)
+		a->size_owed_at = now_seconds();
 	if (p->owed_size) {
 		p->owed_size = false;
 		if (!a->is_fullscreen && !a->is_maximized)
@@ -3919,6 +4100,24 @@ static void pump_sent(DWORD ms)
 		MSG m;
 		PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
 	}
+}
+
+/* The window's own thread waits for one of the library's, which may be in a
+ * driver that sends this window a message and comes back once it has been
+ * answered: dispatched meanwhile, as size_await() dispatches them, and the
+ * queue left as it is. The render thread waits for one as well, where a
+ * device is made again, and has no window to answer for. */
+static void win32_thread_join(App *a, FnlThread t)
+{
+	const struct BackendState *p = a->backend_state;
+	if (p && p->hwnd &&
+		GetWindowThreadProcessId(p->hwnd, NULL) == GetCurrentThreadId())
+		while (MsgWaitForMultipleObjectsEx(1, &t, INFINITE, QS_SENDMESSAGE,
+										   0) == WAIT_OBJECT_0 + 1) {
+			MSG m;
+			PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+		}
+	fnl_thread_join(t);
 }
 
 static bool clipboard_open(HWND hwnd)
@@ -4166,6 +4365,7 @@ const FnlBackendVtbl fnl_backend_win32 = {
 	.window_close         = win32_close,
 	.pump                 = win32_pump,
 	.wakeup               = win32_wakeup,
+	.thread_join          = win32_thread_join,
 	.watch_add            = win32_watch_add,
 	.watch_set            = win32_watch_set,
 	.watch_del            = win32_watch_del,

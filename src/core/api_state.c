@@ -291,10 +291,10 @@ bool fnl_titlebar_owned(const FnlApp *app)
 
 /* Everything the caller draws that the library cannot see, as one counter.
  *
- * Under the lock, since compiler.h has no atomic add and a lost bump is a
- * frame that never re-records. Signalled for a loop at rest, where the next
- * frame is not already coming; a hold it lands in waits out what is left of
- * itself (hold_wait()). */
+ * Under the lock, with the time asked for that it spends and the wait it may
+ * have to end: a lost bump is a frame that never re-records. Signalled for a
+ * loop at rest, where the next frame is not already coming; a hold it lands
+ * in waits out what is left of itself (hold_wait()). */
 void fnl_invalidate(FnlApp *app)
 {
 	App *a = (App *)app;
@@ -1114,18 +1114,19 @@ void fnl_set_scene_size_px(FnlApp *app, int w_px, int h_px)
 	App *a = (App *)app;
 	if (!a)
 		return;
-	/* The caller's own size: the budget no longer decides it. */
-	fnl_atomic_store_u32(&a->budget_us, 0);
 	if (w_px < 0)
 		w_px = 0;
 	if (h_px < 0)
 		h_px = 0;
 
 	/* Under the lock and as a pair, for the reason at the top of this file:
-	 * the two halves of a size have to cross to the render thread together.
+	 * the two halves of a size have to cross to the render thread together,
+	 * and with them that it is the caller's own and the budget's no longer.
 	 * Signalled only for a change, as fnl_set_antialias() is. */
 	fnl_mutex_lock(&a->lock);
-	if (a->want_scene_w != w_px || a->want_scene_h != h_px) {
+	const bool budgeted = fnl_atomic_load_u32(&a->budget_us) != 0;
+	fnl_atomic_store_u32(&a->budget_us, 0);
+	if (budgeted || a->want_scene_w != w_px || a->want_scene_h != h_px) {
 		a->want_scene_w = w_px;
 		a->want_scene_h = h_px;
 		fnl_cond_signal(&a->cond);
@@ -1537,9 +1538,10 @@ void fnl_set_scene_budget_ms(FnlApp *app, double ms)
 		 * and turns the budget off (fnl_set_scene_size_px()). */
 		fnl_atomic_store_bool(&a->ctl_check[CTL_CHECK_SCALE], false);
 	}
-	fnl_atomic_store_u32(&a->budget_us, us);
 	if (us == 0 && was != 0)
-		fnl_set_scene_size_px(app, 0, 0);
+		fnl_set_scene_size_px(app, 0, 0); /* which ends the budget */
+	else
+		fnl_atomic_store_u32(&a->budget_us, us);
 	fnl_invalidate(app);
 }
 

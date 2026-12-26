@@ -8,7 +8,7 @@
  * The instrument is fenestal-dev's `pace` mode -- a caller that asks for its
  * own sizes from a thread of its own -- and what this program adds is the
  * reading: the frames it presents and the CPU it takes, asked of the port
- * (the `state` and `process` tools) instead of a second program's /proc.
+ * (the `process` tool) instead of a second program's /proc.
  *
  *   pace [--variant v] [--backend x11|wayland] [--rates 0,60,250]
  *        [--seconds 12] [--settle 4] [--draw] [--no-vsync]
@@ -216,7 +216,13 @@ static bool cell(const char *variant, const char *backend, const char *rate,
 	const double f1   = num(proc, "frames", -1);
 	const double fps  = f0 >= 0 && f1 >= f0 && span > 0 ? (f1 - f0) / span
 														: -1;
-	printf("%-8s %8.1f fps %6.1f %%\n", rate, fps, cpu);
+	/* A program that went in the stretch has no figure to give, and its row
+	 * would read as one. */
+	const bool measured = f0 >= 0 && f1 >= 0;
+	if (measured)
+		printf("%-8s %8.1f fps %6.1f %%\n", rate, fps, cpu);
+	else
+		printf("%-8s the port went during the stretch\n", rate);
 	fflush(stdout);
 
 	port_close(&p);
@@ -229,7 +235,7 @@ static bool cell(const char *variant, const char *backend, const char *rate,
 		pf_proc_end(pr.pid);
 		pf_proc_wait(pr.pid);
 	}
-	return true;
+	return measured;
 }
 
 int main(int argc, char **argv)

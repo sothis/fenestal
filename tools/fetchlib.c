@@ -347,10 +347,13 @@ bool fetch_download(const char *url, const char *path)
 	/* curl first: it is the commonest, and -f is the check that a 404 is
 	 * not saved as the file. A program that is not there at all (127)
 	 * passes to the next. */
-	const char *const curl[] = { "curl", "-fsSL", "--connect-timeout",
-								 "60",   "--max-time", "600",
-								 "-o",   part,         url,
-								 NULL };
+	/* Ended when it stalls and not when it is slow: the largest of these is
+	 * 165 MB, and each try starts from nothing. */
+	const char *const curl[] = { "curl",          "-fsSL",
+								 "--connect-timeout", "60",
+								 "--speed-limit", "1000",
+								 "--speed-time",  "60",
+								 "-o", part, url, NULL };
 	const char *const wget[] = { "wget", "-q", "-O", part, url, NULL };
 	const char *const fetch[] = { "fetch", "-o", part, url, NULL };
 	const char *const *const cands[] = { curl, wget, fetch };
@@ -363,6 +366,34 @@ bool fetch_download(const char *url, const char *path)
 		return rename(part, path) == 0;
 	}
 	return false;
+}
+
+int fetch_lock(const char *dir)
+{
+	fetch_mkdir_p(dir);
+	char path[4096 + 8];
+	snprintf(path, sizeof path, "%s/.lock", dir);
+	const int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+	if (fd < 0)
+		return -1;
+	/* A record lock goes with its process however that ends, and what is
+	 * started under it does not inherit it. */
+	struct flock whole = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+	if (fcntl(fd, F_SETLK, &whole) == 0)
+		return fd;
+	if (errno == EACCES || errno == EAGAIN) {
+		fprintf(stderr, "fetchlib: another build is fetching into %s; "
+						"waiting for it\n", dir);
+		fflush(stderr);
+		int rc;
+		do
+			rc = fcntl(fd, F_SETLKW, &whole);
+		while (rc != 0 && errno == EINTR);
+		if (rc == 0)
+			return fd;
+	}
+	close(fd);
+	return -1;
 }
 
 /* ---- the tar stream ------------------------------------------------------ */

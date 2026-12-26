@@ -50,8 +50,10 @@ struct VkHost {
 	uint32_t     generation;
 	FnlAtomicU32 lost_gen;
 
-	/* The instance, and what make_instance() settled about it. */
+	/* The instance, and what make_instance() settled about it. `layer` is
+	 * Khronos' validation layer in it, each window's App::vk_layer. */
 	VkInstance  instance;
+	bool        layer;
 	const struct VkBridge *bridge;
 	uint32_t    backend_ext_on;
 	bool        surface_maint;
@@ -75,6 +77,11 @@ struct VkHost {
 	VkDevice         device;
 	VkQueue          queue;
 	char             gpu_name[GPU_NAME_MAX];
+	/* The wish it was picked by, App::gpu_want and App::gpu_index of the
+	 * window that made it, given to each that attaches: after a loss the
+	 * first window there makes the next one, whichever it is. */
+	char             gpu_want[GPU_WANT_MAX];
+	int              gpu_index;
 	/* The list the pick drew up (RendererState::pick_list), kept for the
 	 * windows that attach: each lists the same GPUs, so the one left after
 	 * the window that chose closes can move to another of them. */
@@ -311,6 +318,12 @@ struct RendererState {
 	 * were built on: a window still on the generation a loss was reported at
 	 * is drawing on a device that is gone, and rebuilds with every other. */
 	uint32_t              generation;
+	/* The objects on it all built, and the device said lost by a call of
+	 * this window's: a recovery puts the loss to the other windows only
+	 * where one of the two is so. A build that stopped part-way, on a device
+	 * they draw on, is this window's failure alone. */
+	bool                  built;
+	bool                  loss_heard;
 	/* A CPU rasteriser: its present blocks on the frame being drawn, so the
 	 * block is work and App::present_block is left unmeasured. */
 	bool                  phys_software;
@@ -521,9 +534,11 @@ struct RendererState {
 	VkPipeline            mlaa_win_pipeline;
 	/* The supersample resolve (fnl_set_supersample()): the scene rendered
 	 * at the larger render grid into its own image, then filtered down
-	 * into the scene image in linear light (shaders/ssaa.frag). Built once
-	 * with the device, against post_pass, like MLAA's. */
+	 * in linear light (shaders/ssaa.frag). Built twice, as MLAA's is and
+	 * for its reason: into the scene image, and straight into the window's
+	 * pass (scene_ss_direct()). */
 	VkPipeline            ssaa_pipeline;
+	VkPipeline            ssaa_win_pipeline;
 	VkPipelineLayout      ssaa_layout;
 	VkDescriptorSetLayout blit_set_layout;
 	VkDescriptorPool      blit_pool;
@@ -541,8 +556,11 @@ struct RendererState {
 	/* NEAREST, for the TAAU resolve's depth fetch: a depth format need not
 	 * advertise linear filtering (scene_target.c). */
 	VkSampler             depth_sampler;
-	/* What the scene is rendered into at one resolution. The first pair is
-	 * the target and exists whenever scene_extent is non-zero. */
+	/* What the scene is rendered into at one resolution. `scene` is the image
+	 * everything downstream reads, at App::scene_base, and exists whenever
+	 * App::scene_extent is non-zero; `scene_depth` and `scene_fb` only where
+	 * the scene is drawn into it itself, which under supersampling it is not
+	 * (`ss`, below). */
 	TargetImage           scene;
 	TargetImage           scene_depth;
 	/* Whether that image was created resident rather than transient -- the
@@ -857,6 +875,7 @@ struct RendererState {
 	VkPipeline            image_pipeline;
 	VkDescriptorSetLayout image_set_layout;
 	VkDescriptorPool      image_pool;
+	uint32_t              image_sets; /* taken from it and not given back */
 	VkSampler             image_sampler;
 	/* Caller images destroyed, whose draws a command buffer still being
 	 * recorded or still on the queue names: a list through

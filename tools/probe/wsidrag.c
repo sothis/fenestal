@@ -600,7 +600,8 @@ static bool rebuild(Escape how)
 	CK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, surf, &caps));
 	/* The library's draw size, which is the last ConfigureNotify's, and not
 	 * currentExtent (choose_extent()): the two disagree mid-drag. MODE_OOD
-	 * takes currentExtent, as the TODO's alternative does. */
+	 * takes currentExtent, the alternative DESIGN *X11: xcb, not Xlib*
+	 * names. */
 	VkExtent2D e = { (uint32_t)atomic_load(&cfg_w),
 					 (uint32_t)atomic_load(&cfg_h) };
 	if (mode == MODE_OOD && caps.currentExtent.width != 0xFFFFFFFFu)

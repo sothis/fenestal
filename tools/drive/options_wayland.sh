@@ -18,11 +18,43 @@ set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT="$ROOT/build/drive"
 mkdir -p "$OUT"
-export TSAN_OPTIONS="suppressions=$ROOT/tsan.supp"
-# The leaks the tree knows are not the program's, as every checker round has
-# them (env.c): without it a known one reads as this matrix's failure.
+# What a checker's program is given here is what a round's is (env.c, bare.c):
+# without it a report the tree knows is not the program's reads as this
+# matrix's failure. ThreadSanitizer takes one file, so its two are joined.
+{ cat "$ROOT/tsan.supp"; echo; cat "$ROOT/tsan-lavapipe.supp"; } \
+    > "$OUT/tsan.supp"
+export TSAN_OPTIONS="suppressions=$OUT/tsan.supp"
 export LSAN_OPTIONS="suppressions=$ROOT/lsan.supp"
 LIVE=${LIVE:-12}
+
+# The words that keep the Vulkan drivers met here loaded, the sanitizer's
+# runtime ahead of them: bare_checker_env() in env.c, which says why, less
+# what a machine with NVIDIA's own driver wants.
+drivers_kept() {
+    local variant=$1 bin=$2 rt dir so kept
+    rt=$(ldd "$bin" | awk -v n="lib$variant.so" \
+        'index($1, n) == 1 { print $1; exit }')
+    [ -n "$rt" ] || return 0
+    for dir in /usr/lib/x86_64-linux-gnu /usr/lib; do
+        [ -e "$dir/libvulkan_lvp.so" ] && break
+    done
+    kept=$rt
+    if [ "$variant" = tsan ]; then
+        echo GALLIUM_THREAD=0
+        set -- "$dir"/libvulkan_*.so "$dir"/libgallium*.so \
+            "$dir/libEGL_mesa.so.0"
+    else
+        set -- "$dir/libvulkan_lvp.so"
+        grep -qs 0x1002 /sys/bus/pci/devices/*/vendor &&
+            set -- "$@" "$dir/libvulkan_radeon.so"
+        grep -qs 0x8086 /sys/bus/pci/devices/*/vendor &&
+            set -- "$@" "$dir/libvulkan_intel.so"
+    fi
+    for so in "$@"; do
+        [ -e "$so" ] && kept="$kept:$so"
+    done
+    echo "LD_PRELOAD=$kept"
+}
 
 fails=0
 run() {
@@ -32,7 +64,15 @@ run() {
     local log="$OUT/wl-$variant-$tag.log"
     [ -x "$bin" ] || { echo "skip  $variant $tag  not built"; return; }
 
-    FNL_BACKEND=wayland FNL_RENDERER=vulkan "$bin" "$@" > "$log" 2>&1 &
+    # No ranking: a kept one opens on its first entry, and none kept is a
+    # calibration, which moves the window between the GPUs.
+    local -a given=(FNL_BACKEND=wayland FNL_RENDERER=vulkan FNL_GPU_RANK=off)
+    case $variant in
+    asan | tsan)
+        mapfile -t -O "${#given[@]}" given < <(drivers_kept "$variant" "$bin")
+        ;;
+    esac
+    env "${given[@]}" "$bin" "$@" > "$log" 2>&1 &
     local pid=$!
     sleep "$LIVE"
     if ! kill -0 "$pid" 2>/dev/null; then
@@ -50,14 +90,18 @@ run() {
 
     # Everything the testbed prints on a clean run is the backend it opened,
     # the renderer it draws with and the device inventory, one line per device
-    # that can present (see pick_device), the one it took, how long the other
-    # renderers took to list theirs, and the protocols this compositor lacks
-    # (wayland.c). Anything else is a sanitizer or a degradation this wants
-    # to hear about.
+    # that can present (see pick_device), the one it took and one it ranked
+    # below an integrated GPU, how long the other renderers took to list
+    # theirs, the protocols this compositor lacks (wayland.c), the colour space
+    # it got, whether its swapchain survives a resize, and its window's focus.
+    # Anything else is a sanitizer or a degradation this wants to hear about.
     local noise quiet='^backend: Wayland, named by FNL_BACKEND$'
     quiet="$quiet|^renderer: Vulkan, named by FNL_RENDERER\$"
     quiet="$quiet|^GPU in use: |^[^ ].* lists [0-9]+ GPUs? here, in [0-9]+ ms\$"
+    quiet="$quiet|^[^ ].* is ranked below an integrated one: "
     quiet="$quiet|^not bound, so their fallbacks are in use: "
+    quiet="$quiet|^colour: [a-z]+\$|^window [0-9]+: focus [01]\$"
+    quiet="$quiet|^Vulkan: the swapchain presents one to one from its corner"
     noise=$(grep -vE "$quiet|^GPU [0-9]+: |^\$" "$log" | head -6)
     if [ "$rc" -ne 0 ] || [ -n "$noise" ]; then
         echo "FAIL  $variant $tag  rc=$rc cpu=$cpu"

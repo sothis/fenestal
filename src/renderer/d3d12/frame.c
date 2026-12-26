@@ -61,11 +61,8 @@ static bool scene_msaa(const App *a, const FnlDrawState *ds)
  * it lands at; through an image of its own when it is then scaled. */
 static bool scene_mlaa_direct(const App *a, const FnlDrawState *ds)
 {
-	int ax, ay, aw, ah;
-	if (ds->aa != FNL_AA_MLAA || !scene_offscreen(a, ds))
-		return false;
-	content_px(a, ds, &ax, &ay, &aw, &ah);
-	return a->scene_base.w == aw && a->scene_base.h == ah;
+	return ds->aa == FNL_AA_MLAA && scene_offscreen(a, ds) &&
+		   scene_at_area(a, ds);
 }
 
 static bool scene_mlaa(const App *a, const FnlDrawState *ds)
@@ -80,6 +77,16 @@ static bool scene_taau(const App *a, const FnlDrawState *ds)
 {
 	return ds->aa == FNL_AA_TAAU && scene_offscreen(a, ds) &&
 		   D3D(a)->taau_hist[0].color;
+}
+
+/* The supersample resolve straight into the window's image, as MLAA's filter
+ * is and for its reason, where it is the last over the scene: TAAU's resolve
+ * reads the image it would otherwise write. */
+static bool scene_ss_direct(const App *a, const FnlDrawState *ds)
+{
+	return scene_supersampled(a) && scene_offscreen(a, ds) &&
+		   ds->aa != FNL_AA_MLAA && !scene_taau(a, ds) &&
+		   scene_at_area(a, ds);
 }
 
 int d3d_active_samples(const App *a, const FnlDrawState *ds)
@@ -194,11 +201,21 @@ static void record_scene(App *a, const FnlDrawState *ds,
 	g->heaps_bound    = false;
 }
 
+/* The render grid's image, area-filtered down in linear light over the
+ * rectangle set: the base image's, or in the window's the area's, which is
+ * then its size. */
+static void ss_resolve(App *a)
+{
+	const SsaaPush pc = { .dst = { (float)a->scene_base.w,
+								   (float)a->scene_base.h, 0.0f, 0.0f } };
+	d3d_fetch_push(a, D3D(a)->pso_ssaa, SRV_SS, &pc);
+}
+
 /* The offscreen scene: rendered at its own resolution -- the render grid
- * under supersampling, filtered down into the base image by the SSAA pass --
- * resolved where it was multisampled, and filtered into MLAA's image where it
- * is then scaled. Each image ends where the window's pass reads it: a shader
- * resource. */
+ * under supersampling, filtered down into the base image by the SSAA pass
+ * where the window's does not (scene_ss_direct()) -- resolved where it was
+ * multisampled, and filtered into MLAA's image where it is then scaled. Each
+ * image ends where the window's pass reads it: a shader resource. */
 static void scene_pass(App *a, const FnlDrawState *ds)
 {
 	struct RendererState *g = D3D(a);
@@ -231,15 +248,15 @@ static void scene_pass(App *a, const FnlDrawState *ds)
 		ID3D12GraphicsCommandList_ResolveSubresource(
 			g->list, dst->color, 0, g->scene_ms.color, 0, g->color_format);
 	}
-	if (ss) {
+	if (ss)
+		target_to(a, &g->ss, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	if (ss && !scene_ss_direct(a, ds)) {
 		/* The render grid's image, area-filtered down into the base image
 		 * in linear light. The pass writes every pixel, so no clear. */
-		target_to(a, &g->ss, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 		target_to(a, &g->scene, D3D12_RESOURCE_STATE_RENDER_TARGET);
 		const D3D12_CPU_DESCRIPTOR_HANDLE srtv = d3d_rtv(a, RTV_SCENE);
 		begin_target(a, &srtv, NULL, bw, bh, false);
-		const SsaaPush pc = { .dst = { (float)bw, (float)bh, 0.0f, 0.0f } };
-		d3d_fetch_push(a, g->pso_ssaa, SRV_SS, &pc);
+		ss_resolve(a);
 	}
 	target_to(a, &g->scene, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 	if (scene_mlaa(a, ds)) {
@@ -261,13 +278,8 @@ static void scene_pass(App *a, const FnlDrawState *ds)
 	if (scene_taau(a, ds)) {
 		const bool prev = app_taau_follows(a, D3D(a)->taau_present,
 									   D3D(a)->taau_hist_ok[a->frame ^ 1u]);
-		float mx, my;
-		app_scene_motion(a, ds, &mx, &my);
-		const TaauPush pc = {
-			.jitter = { ds->jitter_x, ds->jitter_y, prev ? TAAU_HISTORY : 0.0f,
-						D3D(a)->scene.depth ? TAAU_DEPTH_REJECT : 0.0f },
-			.texel  = { 1.0f / (float)bw, 1.0f / (float)bh, mx, my },
-		};
+		const TaauPush pc =
+			app_taau_push(a, ds, prev, D3D(a)->scene.depth != NULL);
 		/* The colour and, beside it, the depth the next frame compares
 		 * against. */
 		const D3D12_CPU_DESCRIPTOR_HANDLE trtv[2] = {
@@ -336,7 +348,9 @@ static void draw_scene(App *a, const FnlDrawState *ds,
 	 * depth is for a scene drawn straight in; the overlay after binds
 	 * none either (draw()). */
 	ID3D12GraphicsCommandList_OMSetRenderTargets(g->list, 1, &rtv, FALSE, NULL);
-	if (scene_mlaa_direct(a, ds))
+	if (scene_ss_direct(a, ds))
+		ss_resolve(a);
+	else if (scene_mlaa_direct(a, ds))
 		d3d_fetch(a, g->pso_mlaa, SRV_SCENE);
 	else
 		d3d_fetch(a, g->pso_blit,
@@ -868,6 +882,18 @@ static void snapshot_take(App *a, uint32_t slot)
 	ID3D12Resource_Unmap(g->snap_read, 0, &none);
 }
 
+/* FNL_FAULT=d3d12-removed: the device gone for good, where device-lost says
+ * it of one that is alive and that D3D12CreateDevice() would hand back. */
+static void device_remove(struct RendererState *g)
+{
+	ID3D12Device5 *d5 = NULL;
+	if (FAILED(ID3D12Device_QueryInterface(g->device, &IID_ID3D12Device5,
+										   (void **)&d5)))
+		return;
+	ID3D12Device5_RemoveDevice(d5);
+	ID3D12Device5_Release(d5);
+}
+
 bool d3d_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 					uint32_t cfg_serial, bool cfg_pending)
 {
@@ -875,6 +901,13 @@ bool d3d_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	const double t_enter = a->timing ? now_seconds() : 0.0;
 	a->present_block = -1.0;
 	a->present_untimed = g->software;
+
+	/* The formats and the pipelines are the last monitor's: built again as
+	 * for a surface, at the top of the next turn. */
+	if (d3d_bridge_colour_moved(a)) {
+		a->surface_lost = a->surface_remake = true;
+		return false;
+	}
 
 	/* MAX_FRAMES_IN_FLIGHT slots, one a turn: the frame index is the slot,
 	 * and the allocator and the overlay's arenas are the slot's. */
@@ -1108,6 +1141,8 @@ bool d3d_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 		a->device_lost = true;
 	if (FNL_FAULT("surface-lost"))
 		a->surface_lost = true;
+	if (FNL_FAULT("d3d12-removed"))
+		device_remove(g);
 
 	/* Drawn and handed over, whatever the present made of it. */
 	return true;

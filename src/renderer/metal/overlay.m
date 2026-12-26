@@ -130,10 +130,10 @@ static id<MTLRenderPipelineState> make_pso(App *a, const PsoDesc *s)
 	d.vertexFunction = vs;
 	d.fragmentFunction = fs;
 	d.rasterSampleCount = 1;
-	/* The passes the two resolves draw in bind no depth attachment -- TAAU's
-	 * samples the scene's -- and their pipelines must declare none either: a
-	 * pipeline that declares one cannot be used in a pass that has none.
-	 * Unset (MTLPixelFormatInvalid) is that. */
+	/* The passes of their own that the two resolves draw in bind no depth
+	 * attachment -- TAAU's samples the scene's -- and their pipelines must
+	 * declare none either: a pipeline that declares one cannot be used in a
+	 * pass that has none. Unset (MTLPixelFormatInvalid) is that. */
 	if (strcmp(s->name, "TAAU") != 0 && strcmp(s->name, "SSAA") != 0)
 		d.depthAttachmentPixelFormat = MT_DEPTH_FORMAT;
 
@@ -327,7 +327,8 @@ FnlResult mt_create_overlay(App *a)
 	const size_t text[3] = { offsetof(GlyphInstance, rect),
 							 offsetof(GlyphInstance, uv),
 							 offsetof(GlyphInstance, color) };
-	const PsoDesc descs[9] = {
+	enum { N = 10 };
+	const PsoDesc descs[N] = {
 		{ "rectangle", rect_vert_msl, rect_frag_msl, rect, 2,
 		  sizeof(RectInstance), BLEND_NONE, MTLPixelFormatInvalid },
 		{ "stroke", shape_vert_msl, shape_frag_msl, shape, 5,
@@ -348,6 +349,10 @@ FnlResult mt_create_overlay(App *a)
 		 * extent in the push block, and no depth attachment. */
 		{ "SSAA", fullscreen_vert_msl, ssaa_frag_msl, NULL, 0, 0,
 		  BLEND_NONE, MTLPixelFormatInvalid },
+		/* And with the window's, for the pass it draws straight into
+		 * (scene_ss_direct()). */
+		{ "window's SSAA", fullscreen_vert_msl, ssaa_frag_msl, NULL, 0, 0,
+		  BLEND_NONE, MTLPixelFormatInvalid },
 		/* The resolve: the fetch's shaders with four images read (the
 		 * scene, the history and the two depths) and two written, the
 		 * colour and its depth. No depth attachment, as Vulkan's resolve
@@ -360,30 +365,30 @@ FnlResult mt_create_overlay(App *a)
 		{ "cover", fullscreen_vert_msl, blit_frag_msl, NULL, 0, 0,
 		  BLEND_CONSTANT, MTLPixelFormatInvalid },
 	};
-	__strong id<MTLRenderPipelineState> *out[9] = {
+	__strong id<MTLRenderPipelineState> *out[N] = {
 		&g->pso_rect, &g->pso_shape, &g->pso_image, &g->pso_text,
-		&g->pso_blit, &g->pso_mlaa, &g->pso_ssaa, &g->pso_taau,
-		&g->pso_cover,
+		&g->pso_blit, &g->pso_mlaa, &g->pso_ssaa, &g->pso_ssaa_win,
+		&g->pso_taau, &g->pso_cover,
 	};
 	/* The stages compiled side by side, and then the states built from them
 	 * the same way: make_pso() only reads the table and makes its own
 	 * descriptor, and a device is free-threaded. A warm shader cache makes
 	 * both a lookup; a first launch's is most of its open. */
-	const char *stages[18];
-	for (int i = 0; i < 9; i++) {
+	const char *stages[2 * N];
+	for (int i = 0; i < N; i++) {
 		stages[2 * i]     = descs[i].vs;
 		stages[2 * i + 1] = descs[i].fs;
 	}
-	mt_functions_warm(a, stages, 18);
-	__strong id<MTLRenderPipelineState> made[9];
+	mt_functions_warm(a, stages, 2 * N);
+	__strong id<MTLRenderPipelineState> made[N];
 	const PsoDesc *dp = descs;
 	__strong id<MTLRenderPipelineState> *mp = made;
-	dispatch_apply(9, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+	dispatch_apply(N, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
 				   ^(size_t i) {
 					   mp[i] = make_pso(a, &dp[i]);
 				   });
 	bool built = true;
-	for (int i = 0; i < 9; i++) {
+	for (int i = 0; i < N; i++) {
 		*out[i] = made[i];
 		made[i] = nil;
 		built   = built && *out[i];
@@ -427,7 +432,8 @@ void mt_destroy_overlay(App *a)
 	destroy_arenas(g->text_buf, (void **)a->text_map);
 	destroy_arenas(g->ovl_buf, (void **)a->ovl_map);
 	g->pso_rect = g->pso_shape = g->pso_image = g->pso_text = nil;
-	g->pso_blit = g->pso_mlaa = g->pso_ssaa = g->pso_taau = g->pso_cover = nil;
+	g->pso_blit = g->pso_mlaa = g->pso_ssaa = g->pso_ssaa_win = nil;
+	g->pso_taau = g->pso_cover = nil;
 	g->cover_tex = nil;
 	g->cover_gen = 0;
 	g->snap_buf = nil;
@@ -475,9 +481,10 @@ void mt_fetch_push(App *a, id<MTLRenderCommandEncoder> enc,
 			vertexCount:3];
 }
 
-/* TAAU's resolve: the scene at unit 0, the history at unit 1 and the depth at
- * unit 2, and the frame's offset and weight in the `Push` block the shader
- * reads at buffer 0 (shaders/taau.frag, and FNL_MSL_FLAGS's conventions). */
+/* TAAU's resolve: the scene at unit 0, the history at unit 1, the depth at
+ * unit 2 and the history's at unit 3, and the frame's offset and weight in the
+ * `Push` block the shader reads at buffer 0 (shaders/taau.frag, and
+ * FNL_MSL_FLAGS's conventions). */
 void mt_fetch2(App *a, id<MTLRenderCommandEncoder> enc,
 			   id<MTLRenderPipelineState> pso, id<MTLTexture> combined,
 			   id<MTLTexture> history, id<MTLTexture> depth,

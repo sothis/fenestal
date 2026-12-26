@@ -123,6 +123,10 @@ typedef struct {
 bool kms_atomic_set_many(struct KmsAtomic *at, const KmsSetPart *parts, int n,
 						 unsigned how, uint64_t stamp);
 
+/* The colour tables every set above takes off its CRTC, each by a set of its
+ * own: for the legacy mode set, which names no property. */
+void kms_colour_clear(int fd, uint32_t crtc);
+
 /* `fb` onto the CRTC's active primary plane by a page flip, `stamp` the
  * event's user_data, at the vblank: nothing of this library tears (DESIGN
  * *Vsync off holds the newest frame*). The CRTC must already be lit

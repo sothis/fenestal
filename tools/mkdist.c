@@ -34,7 +34,7 @@
  * the language's own parser where there is one -- and a file that fails
  * goes in verbatim: a comment left in is cosmetic, a mangled source is not.
  * The one comment kept is a file's licence lines, put back on top of what
- * the scanner leaves (relicence()).
+ * the scanner leaves (licence_block()).
  *
  * Entries are sorted, stamped with the zip epoch and given the git index's
  * mode -- with --worktree, 644 or 755 by the file's own execute bit -- so
@@ -536,15 +536,13 @@ static bool strip_c(const char *s, size_t n, Buf *out, char *err, size_t en)
 				snprintf(err, en, "unterminated /* comment");
 				return false;
 			}
-			const size_t end = (size_t)(e - s) + 2;
+			/* One space, however many lines it is: with their ends kept, a
+			 * comment inside a directive would cut that in two. */
 			buf_addc(out, ' ');
-			add_nl(out, count_nl(s, i, end));
-			i = end;
+			i = (size_t)(e - s) + 2;
 		} else if (c == '/' && i + 1 < n && s[i + 1] == '/') {
-			const size_t end = line_comment_end(s, n, i);
 			buf_addc(out, ' ');
-			add_nl(out, count_nl(s, i, end));
-			i = end;
+			i = line_comment_end(s, n, i);
 		} else {
 			buf_addc(out, c);
 			i++;
@@ -574,15 +572,15 @@ static bool bracket_at(const char *s, size_t n, size_t i, size_t *eq,
 /* One past the bracket's close, or 0 when it never closes. */
 static size_t bracket_end(const char *s, size_t n, size_t from, size_t eq)
 {
-	char close[8];
-	size_t cl = 0;
-	close[cl++] = ']';
-	for (size_t k = 0; k < eq; k++)
-		close[cl++] = '=';
-	close[cl++] = ']';
-	for (size_t i = from; i + cl <= n; i++)
-		if (!strncmp(s + i, close, cl))
-			return i + cl;
+	for (size_t i = from; i + eq + 1 < n; i++) {
+		if (s[i] != ']')
+			continue;
+		size_t k = 0;
+		while (k < eq && s[i + 1 + k] == '=')
+			k++;
+		if (k == eq && s[i + 1 + eq] == ']')
+			return i + eq + 2;
+	}
 	return 0;
 }
 
@@ -1304,6 +1302,14 @@ static void ents_add(Ents *es, const char *path, size_t pl, unsigned mode)
 	es->n++;
 }
 
+static void ents_free(Ents *es)
+{
+	for (int i = 0; i < es->n; i++)
+		free(es->e[i].path);
+	free(es->e);
+	*es = (Ents){ 0 };
+}
+
 static int ent_cmp(const void *a, const void *b)
 {
 	return strcmp(((const Ent *)a)->path, ((const Ent *)b)->path);
@@ -1317,8 +1323,10 @@ static void ents_sort(Ents *es)
 	/* `sorted(set(...))`: one of each. */
 	int w = 0;
 	for (int i = 0; i < es->n; i++) {
-		if (w > 0 && !strcmp(es->e[w - 1].path, es->e[i].path))
+		if (w > 0 && !strcmp(es->e[w - 1].path, es->e[i].path)) {
+			free(es->e[i].path);
 			continue;
+		}
 		es->e[w++] = es->e[i];
 	}
 	es->n = w;
@@ -1546,6 +1554,7 @@ static void collect(bool worktree, Ents *chosen, Ents *dropped)
 		if (untracked.n)
 			say("--worktree (./build.sh dist) packs the working tree "
 				"as it stands");
+		ents_free(&untracked);
 	}
 
 	verify(chosen);
@@ -1560,6 +1569,8 @@ static void collect(bool worktree, Ents *chosen, Ents *dropped)
 					 strlen(candidates.e[i].path), 0);
 	}
 	ents_sort(dropped);
+	ents_free(&candidates);
+	ents_free(&tracked);
 }
 
 /* ---- the zip ------------------------------------------------------------- */
@@ -1584,7 +1595,7 @@ static void wr32(FILE *f, uint32_t v)
 	fputc((int)((v >> 24) & 0xff), f);
 }
 
-/* The epoch stamp setdown() writes. */
+/* The zip epoch, 1 January 1980: every entry's time and date. */
 #define DOS_TIME 0x0000u
 #define DOS_DATE 0x0021u
 
@@ -1803,9 +1814,11 @@ int main(int argc, char **argv)
 		for (int i = 0; i < dropped.n; i++)
 			printf("  - %s\n", dropped.e[i].path);
 		printf("\nwould write %s\n", out_path);
-		return 0;
+	} else {
+		long files = 0;
+		zip_write(out_path, &chosen, keep, &files);
 	}
-	long files = 0;
-	zip_write(out_path, &chosen, keep, &files);
+	ents_free(&chosen);
+	ents_free(&dropped);
 	return 0;
 }

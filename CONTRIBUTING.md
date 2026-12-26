@@ -49,7 +49,8 @@ The documentation covers most usage questions:
 | What does a function do, and on which thread? | the API reference, `build/api/index.html` after a build, generated from the headers' own comments |
 | What does a working program look like? | [`demos/`](demos/README.md), each a folder that configures on its own, and the snippets in [`examples/`](examples/) |
 | Why does it behave this way? | [`DESIGN.md`](DESIGN.md), the measurements and the alternatives rejected |
-| What is known not to work, or not yet tested? | [`TODO.md`](TODO.md) |
+| What is known not to work, or still to be checked? | [`TODO.md`](TODO.md) |
+| Which platforms has nobody tested? | [`DESIGN.md`](DESIGN.md) *Compatibility*, *Never run on the hardware* |
 
 Otherwise, open an issue. Questions the documentation should have answered are
 treated as documentation bugs.
@@ -85,11 +86,12 @@ email to **fenestal@mail.de**, with the details and a reproducer, and allow
 time for a fix before disclosing.
 
 The library reads bytes it does not control: the keymap a compositor sends as
-text, the clipboard, X properties, xkeyboard-config's files on the console.
-Those parsers are fuzzed (`tools/fuzz/`), and a finding reachable from them is
-handled as a security report. [`SECURITY.md`](SECURITY.md) has the full
-policy: what to include, which versions are supported, and what is in scope
-and what is a property of the design.
+text, the clipboard, X properties, xkeyboard-config's files on the console. Of
+these the keymap, the console's files and UTF-8 text are fuzzed
+(`tools/fuzz/`), and a finding reachable from any of them is handled as a
+security report. [`SECURITY.md`](SECURITY.md) has the full policy: what to
+include, which versions are supported, and what is in scope and what is a
+property of the design.
 
 ## Proposing a Change
 
@@ -252,9 +254,10 @@ alternatives, and the reason behind nearly every constant. A comment's
 `DESIGN *Name*` names a section there, so renaming a section means moving the
 comments that cite it (`grep -rn 'DESIGN \*Name'`); nothing checks it for you.
 
-`TODO.md` is what is owed: platforms not yet tested and questions left open. A
-question it lists is answered in `DESIGN.md`, with the measurement, and taken
-off the list in the same change.
+`TODO.md` is what is owed: defects found by reading, checks the machines here
+can run and questions left open. A question it lists is answered in `DESIGN.md`,
+with the measurement, and taken off the list in the same change. The platforms
+nobody has tested are `DESIGN.md`'s, *Never run on the hardware*.
 
 ## Commit Messages
 

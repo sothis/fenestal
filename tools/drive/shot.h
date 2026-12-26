@@ -29,12 +29,11 @@ typedef struct {
 bool pic_load(const char *path, Pic *pic);
 void pic_free(Pic *pic);
 
-/* The share of row `y` that is white, as white_fraction(): every channel
- * above 235, which no part of the scene is. -1 where the row is not there. */
+/* The share of row `y` that is white: every channel above 235, which no part
+ * of the scene is. -1 where the row is not there. */
 double pic_white_share(const Pic *pic, int y);
-/* How much of the window below `top` is black, per cent, as
- * content_black_pct(): five rows, every seventh pixel. -1 where no pixel was
- * in the picture. */
+/* How much of the window below `top` is black, per cent, by five rows and
+ * every seventh pixel of each. -1 where no pixel was in the picture. */
 double pic_black_pct(const Pic *pic, int top);
 /* `w` pixels of row `y` from `x`, into `out` (RGB); false off an edge. */
 bool pic_row(const Pic *pic, int x, int y, int w, unsigned char *out);

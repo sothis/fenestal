@@ -32,7 +32,7 @@ Keys, the library's own but for the three `motion` and `motion2` add:
 | Input | Action |
 |---|---|
 | `F2` | start or stop the scene's clock; in `motion` and `motion2`, the camera's drift with it |
-| `F3` | `motion`, `motion2`: temporal antialiasing on or off |
+| `F3` | `motion`, `motion2`: temporal antialiasing on or off; look at it with the drift of `F2` on, since a scene whose clock is stopped is soon given no jitter to gather |
 | `F4` | `motion`, `motion2`: the scene at half the window's size, or its own |
 | `F5` | show or hide the metrics panel: frame rate, frame cost, input latency, and the process's CPU, RAM, VRAM and GPU share |
 | `F11` | fullscreen |

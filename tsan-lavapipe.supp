@@ -6,8 +6,9 @@
 # file. A move to another renderer tears a lavapipe device down with its
 # instance on this desktop too (Ubuntu's Mesa 26.0.8: the same two races, in
 # lp_fence_destroy() by the debug info, which GCC's symbolizer does not read
-# from Ubuntu's .dwz-split package, so the frames stay unnamed); its rounds
-# are not handed this file (TODO.md).
+# from Ubuntu's .dwz-split package, so the frames stay unnamed), and its
+# rounds are handed this file too (tools/drive/env.c), with what that hides
+# below.
 #
 # ---- lavapipe's device thread ----------------------------------------------
 # Checked against the x11-vulkan-bare round on Debian 13's Mesa 25.0.7: two

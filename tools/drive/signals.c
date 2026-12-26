@@ -18,9 +18,10 @@
  *
  * A run passes when the program exits within its bound -- with status 0
  * when the handler had been installed, or killed by the signal when it
- * arrived before -- and its log holds no sanitizer report and no failed
- * assertion. Needs a desktop, as the stress round does, but sends no input:
- * no portal, no focus, nothing typed.
+ * arrived before, or when a second one found the dispositions given back by
+ * the teardown the first began -- and its log holds no sanitizer report and
+ * no failed assertion. Needs a desktop, as the stress round does, but sends
+ * no input: no portal, no focus, nothing typed.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -134,6 +135,12 @@ static const char *one(const char *exe, int sig, double delay, double second,
 		const int devnull = open("/dev/null", O_WRONLY);
 		if (devnull >= 0)
 			dup2(devnull, 1);
+		/* nohup, or a script's `&`, leaves one of these ignored, which a
+		 * program started from here inherits and the library then leaves
+		 * so: the signal would do nothing and the run read as hung. */
+		signal(SIGINT, SIG_DFL);
+		signal(SIGTERM, SIG_DFL);
+		signal(SIGHUP, SIG_DFL);
 		execve(exe, (char *const[]){ (char *)exe, NULL }, envp);
 		_exit(127);
 	}
@@ -203,10 +210,16 @@ static const char *one(const char *exe, int sig, double delay, double second,
 	for (size_t i = 0; i < sizeof REPORTS / sizeof REPORTS[0]; i++)
 		if (!why && strstr(text, REPORTS[i]))
 			why = "report";
+	/* The library says its renderer after the handler is in, so a program
+	 * that got as far and still died of the one signal it was sent did not
+	 * have it. A second signal may do that: it can come once the teardown
+	 * has given the dispositions back. */
+	const bool killed = WIFSIGNALED(status) && WTERMSIG(status) == sig;
+	if (!why && killed && second < 0 && strstr(text, "renderer: "))
+		why = "killed, with the handler in";
 	if (!why) {
 		const bool ok =
-			(WIFEXITED(status) && WEXITSTATUS(status) == 0) ||
-			(WIFSIGNALED(status) && WTERMSIG(status) == sig);
+			(WIFEXITED(status) && WEXITSTATUS(status) == 0) || killed;
 		if (!ok) {
 			static char said[32];
 			if (WIFSIGNALED(status))

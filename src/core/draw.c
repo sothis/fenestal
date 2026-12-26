@@ -189,7 +189,10 @@ bool app_buffer_room_fits(const App *a, Extent e, Extent room)
 
 /* Where a scene of scene_w x scene_h lands inside an area_w x area_h
  * presentable area: scaled to fit, centred, aspect kept, in pixels of the
- * area. The letterbox bars are what is left over. */
+ * area. The letterbox bars are what is left over -- but where the scene has
+ * the area's shape as nearly as whole pixels of its own can, each side within
+ * one of them, it fills the area: the budget's even sizes and a 1280x720 in
+ * 1366x768 would leave a black line at an edge for a rounding. */
 void scene_dst_rect(int scene_w, int scene_h, int area_w, int area_h, int *x,
 					int *y, int *w, int *h)
 {
@@ -197,7 +200,11 @@ void scene_dst_rect(int scene_w, int scene_h, int area_w, int area_h, int *x,
 	 * scene_h when height binds, and the other way round when width does. */
 	long long by_w = (long long)scene_h * area_w; /* height if width binds  */
 	long long by_h = (long long)scene_w * area_h; /* width  if height binds */
-	if (by_w <= (long long)scene_w * area_h) {    /* width binds            */
+	const long long off = by_w > by_h ? by_w - by_h : by_h - by_w;
+	if (off <= (long long)area_w + area_h) {
+		*w = area_w;
+		*h = area_h;
+	} else if (by_w <= by_h) {                    /* width binds            */
 		*w = area_w;
 		*h = (int)(by_w / scene_w);
 	} else {
@@ -210,6 +217,17 @@ void scene_dst_rect(int scene_w, int scene_h, int area_w, int area_h, int *x,
 		*h = 1;
 	*x = (area_w - *w) / 2;
 	*y = (area_h - *h) / 2;
+}
+
+/* Whether the scene's image is the size of the area it lands on. The filter
+ * that is last over it may then write the window's own pixels: from an image
+ * between the two the fetch would take them back texel for texel, into the
+ * same format, a write and a read of the whole area that change nothing. */
+bool scene_at_area(const App *a, const FnlDrawState *ds)
+{
+	int ax, ay, aw, ah;
+	content_px(a, ds, &ax, &ay, &aw, &ah);
+	return a->scene_base.w == aw && a->scene_base.h == ah;
 }
 
 /* Publish the window's measurements for the [any]-thread callers; see
@@ -518,6 +536,7 @@ FnlResult draw_overlay(App *a, const FnlDrawState *ds, uint32_t img)
 		overlay_scissor(a, NULL);
 		a->overlay_clipped = false;
 	}
+	a->overlay_void = false;
 
 	/* Published for the input thread's hit test, under the lock the rest of
 	 * the published block takes -- see App::pub_claims. After the callback

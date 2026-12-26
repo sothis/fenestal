@@ -510,6 +510,11 @@ static HKL hkl(const char *hexs)
 	return (HKL)(intptr_t)(int32_t)(uint32_t)v;
 }
 
+/* The layout loaded here that the session did not have: the session's until
+ * the logoff, so let_go() unloads it where a harness went before it asked
+ * for that. */
+static HKL g_layout;
+
 /* Load a layout by its registry name, without making it anybody's: the
  * handle, and whether the session had it already -- which is whether it is
  * this harness's to unload afterwards. Every layout Windows ships can be
@@ -530,6 +535,8 @@ static void layout_load(Buf *r, const char *klid)
 	for (int i = 0; i < n && i < 64; i++)
 		if (had[i] == h)
 			was = 1;
+	if (!was)
+		g_layout = h;
 	buf_adds(r, "ok ");
 	hex(r, h);
 	buf_addf(r, " %d", was);
@@ -803,6 +810,9 @@ static void let_go(void)
 		}
 	g_buttons = 0;
 	LeaveCriticalSection(&g_held);
+	if (g_layout)
+		UnloadKeyboardLayout(g_layout);
+	g_layout = NULL;
 }
 
 static void button(Buf *r, char **a, int n)
@@ -1687,8 +1697,10 @@ static void answer(Buf *r, char **a, int n)
 		return;
 	}
 	if (!strcmp(v, "layoutdrop")) {
-		buf_adds(r, n > 1 && UnloadKeyboardLayout(hkl(a[1])) ? "ok 1"
-															   : "ok 0");
+		const HKL h = n > 1 ? hkl(a[1]) : NULL;
+		if (h && h == g_layout)
+			g_layout = NULL;
+		buf_adds(r, h && UnloadKeyboardLayout(h) ? "ok 1" : "ok 0");
 		return;
 	}
 	if (!strcmp(v, "warp") || !strcmp(v, "nudge") || !strcmp(v, "moveby")) {

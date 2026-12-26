@@ -551,8 +551,8 @@ static uint32_t connector_possible_crtcs(int fd, const KmsOutput *o)
 	return mask;
 }
 
-/* Whether this output can scan out PQ, into KmsOutput::hdr_ok and max_lum
- * (defined with the other connector reads below). */
+/* What this output's EDID says of it, into the slot: whether it can scan
+ * out PQ, and its modes (defined with the other connector reads below). */
 static void output_edid_probe(int fd, KmsOutput *o, uint32_t type);
 
 /* What an output read is beside its modes: its properties, the CRTC that
@@ -1962,6 +1962,19 @@ static int kms_scale120(const App *a)
 	return a->scale_override120 > 0 ? a->scale_override120 : 120;
 }
 
+/* Whether an output can be shown PQ, and the peak it is told and tone-mapped
+ * to: its EDID's, or the 1000-nit master of one that names none. */
+static bool output_shows_pq(const KmsOutput *o)
+{
+	return (fnl_atomic_load_u32(&o->hdr) & KMS_HDR_OK) != 0;
+}
+
+static unsigned output_peak(const KmsOutput *o)
+{
+	const unsigned lum = fnl_atomic_load_u32(&o->hdr) & ~KMS_HDR_OK;
+	return lum ? lum : 1000u;
+}
+
 /* The window is the mode, so its size is said whenever anything is. */
 static void publish_mode(App *a)
 {
@@ -1988,22 +2001,26 @@ static void publish_mode(App *a)
 	 * where every adoption of a selection passes, rather than once at the
 	 * window's open -- a move to an HDR output would otherwise keep the old
 	 * output's figure, or the renderer's 1000-nit default. */
-	float peak = 1.0f;
-	if (o->hdr_ok)
-		peak = (float)(o->max_lum ? o->max_lum : 1000u) / 203.0f;
-	app_publish_peak(a, peak);
+	app_publish_peak(a, output_shows_pq(o)
+							? (float)output_peak(o) / 203.0f : 1.0f);
 }
 
 /* ---- the keyboard -------------------------------------------------------- */
 
-static void held_set(struct BackendState *p, unsigned code, bool on)
+/* A set of keys as EVIOCGKEY gives one: a bit each by evdev code. */
+static bool key_bit(const uint8_t *bits, size_t size, unsigned code)
 {
-	if (code >= 8u * sizeof p->host->down)
+	return code < 8u * size && ((bits[code / 8] >> (code % 8)) & 1u) != 0;
+}
+
+static void key_bit_set(uint8_t *bits, size_t size, unsigned code, bool on)
+{
+	if (code >= 8u * size)
 		return;
 	if (on)
-		p->host->down[code / 8] |= (uint8_t)(1u << (code % 8));
+		bits[code / 8] |= (uint8_t)(1u << (code % 8));
 	else
-		p->host->down[code / 8] &= (uint8_t)~(1u << (code % 8));
+		bits[code / 8] &= (uint8_t)~(1u << (code % 8));
 }
 
 /* The window that has the keyboard and the pointer, or `a` before one does:
@@ -2049,15 +2066,15 @@ static KeyMods kb_mods(const struct BackendState *p)
 	};
 }
 
-/* A group key pressed: the group it moves to, and a line saying so. True
- * when the key was one, which then locks nothing else -- grp:caps_toggle
- * puts ISO_Next_Group where Caps Lock was. */
-static bool group_switch(struct BackendState *p, unsigned code)
+/* A group key pressed under `mods`: the group it moves to, and a line saying
+ * so. True when the key was one, which then locks nothing else --
+ * grp:caps_toggle puts ISO_Next_Group where Caps Lock was. */
+static bool group_switch(struct BackendState *p, unsigned code,
+						 const KeyMods *mods)
 {
 	struct BackendHostState *hs = p->host;
-	const KeyMods mods = kb_mods(p);
 	unsigned to;
-	if (!keymap_group_key(&hs->keymap, code + 8u, &mods, hs->groups, &to))
+	if (!keymap_group_key(&hs->keymap, code + 8u, mods, hs->groups, &to))
 		return false;
 	if (to != hs->group) {
 		hs->group = to;
@@ -2122,10 +2139,21 @@ static void leds_write(struct BackendState *p)
 	leds_write_to(p->host, -1);
 }
 
+/* Whether a keyboard beside `d` holds the key. */
+static bool key_held_beside(const struct BackendHostState *hs,
+							const KmsInput *d, unsigned code)
+{
+	for (int i = 0; i < hs->input_count; i++)
+		if (&hs->inputs[i] != d &&
+			key_bit(hs->inputs[i].keys, sizeof hs->inputs[i].keys, code))
+			return true;
+	return false;
+}
+
 /* The kernel repeats every held key itself, as value 2, modifiers too; a
- * repeat goes through app_key_repeat() and only while text entry is on, and
- * types again where the layout says the key repeats. */
-static void on_key(App *a, unsigned code, int value)
+ * repeat goes through app_key_repeat() where the layout says the key
+ * repeats, and types again where that says it does. */
+static void on_key(App *a, KmsInput *d, unsigned code, int value)
 {
 	a = kms_focus(a);
 	struct BackendState *p = a->backend_state;
@@ -2133,65 +2161,79 @@ static void on_key(App *a, unsigned code, int value)
 	const FnlKey k         = key_from_evdev(code);
 
 	if (value == 2) {
-		/* The titlebar's spin box is a field of the library's own, and
-		 * wants the character even with the caller's text entry off. */
-		if ((app_text_input(a) || ctl_fps_editing(a)) &&
-			keymap_held_repeats(&hs->keymap, code + 8u, k)) {
-			app_key_repeat(a, k);
+		if (keymap_held_repeats(&hs->keymap, code + 8u, k) &&
+			app_key_repeat(a, k))
 			key_type(a, code, true);
-		}
 		return;
 	}
 	const bool pressed = value != 0;
-	/* The group key's level from the modifiers held before it, as XKB
-	 * takes it: counted with its own, Left Alt under grp:alts_toggle (or
-	 * Shift under shifts_toggle) would switch the group at every press. */
-	const bool grouped = pressed && group_switch(p, code);
-	held_set(p, code, pressed);
-	/* By the layout's keysym, as the modifiers are: under ctrl:nocaps the
-	 * Caps Lock key is Control and toggles nothing. */
-	const uint8_t role = key_role(hs, code);
-	if (pressed && !grouped && (role & (ROLE_CAPS | ROLE_NUM))) {
-		if (role & ROLE_CAPS)
-			hs->caps_on = !hs->caps_on;
-		else
-			hs->num_on = !hs->num_on;
-		leds_write(p);
+	/* One press until every keyboard has let the key go, as button_post()
+	 * has the buttons and a compositor its seat: Shift held on two and
+	 * released on one is still held. */
+	key_bit_set(d->keys, sizeof d->keys, code, pressed);
+	if (key_bit(hs->down, sizeof hs->down, code) ==
+		(pressed || key_held_beside(hs, d, code)))
+		return;
+	/* What the key does, from the modifiers held before it, as XKB takes
+	 * it: counted with its own, Left Alt under grp:alts_toggle (or Shift
+	 * under shifts_toggle) would switch the group at every press. */
+	if (pressed) {
+		const KeyMods mods = kb_mods(p);
+		const bool grouped = group_switch(p, code, &mods);
+		/* By the keysym the press selects: under ctrl:nocaps the Caps Lock
+		 * key is Control and toggles nothing, and Caps Lock is Shift's
+		 * level of Escape under caps:escape_shifted_capslock. */
+		const uint32_t sym =
+			keymap_pressed_sym(&hs->keymap, code + 8u, &mods);
+		const uint8_t role = sym ? role_of_keysym(sym) : key_role(hs, code);
+		if (!grouped && (role & (ROLE_CAPS | ROLE_NUM))) {
+			if (role & ROLE_CAPS)
+				hs->caps_on = !hs->caps_on;
+			else
+				hs->num_on = !hs->num_on;
+			leds_write(p);
+		}
 	}
+	key_bit_set(hs->down, sizeof hs->down, code, pressed);
 
 	/* Key first, text second: the order fenestal.h promises. */
-	app_key(a, k, pressed);
-	if (pressed && (app_text_input(a) || ctl_fps_editing(a)))
+	if (app_key(a, k, pressed))
 		key_type(a, code, false);
 }
 
-/* The keys a keyboard says are down, into the held set without acting on
- * them: at open, and after the kernel dropped events and the state has to
- * be read rather than followed. */
-static void keys_seed(App *a, const KmsInput *d)
+/* The keys a keyboard says are down, into its own set: at its open, and
+ * after the kernel dropped events and the state has to be read rather than
+ * followed. Of that keyboard alone: the read empties its queue of the key
+ * events still in it, a press typed meanwhile among them. */
+static void keys_read(KmsInput *d)
 {
-	struct BackendState *p = a->backend_state;
-	struct BackendHostState *hs = p->host;
-	uint8_t bits[sizeof hs->down];
+	uint8_t bits[KEY_CNT / 8];
 	memset(bits, 0, sizeof bits);
 	if (ioctl(d->fd, EVIOCGKEY(sizeof bits), bits) < 0)
 		return;
 	/* Keys alone: a keyboard with a pointer in it -- a wireless pair's
 	 * receiver -- has its buttons in the same bits, and those are the
 	 * pointer's, held by KmsInput::buttons and never typed. */
-	for (unsigned code = 0; code < BTN_MISC && code < 8u * sizeof bits; code++)
-		if ((bits[code / 8] >> (code % 8)) & 1u) {
-			held_set(p, code, true);
+	memcpy(d->keys, bits, sizeof d->keys);
+}
+
+/* And into the held set, without acting on them. */
+static void keys_seed(App *a, const KmsInput *d)
+{
+	struct BackendHostState *hs = app_backend_host(a);
+	for (unsigned code = 0; code < 8u * sizeof d->keys; code++)
+		if (key_bit(d->keys, sizeof d->keys, code)) {
+			key_bit_set(hs->down, sizeof hs->down, code, true);
 			app_key_seed(a, key_from_evdev(code));
 		}
 }
 
-/* The held set read afresh from every keyboard there is: after one dropped
- * events, or went. The kernel keeps each one's keys, so a key held on
- * another stays held -- Control on a laptop's own while a USB keyboard is
- * pulled -- where clearing the set would let it go unseen. Into the
- * focused window's, where typing goes. Nothing is posted: app_keys_clear()
- * and app_key_seed() only say what is held. */
+/* The held set made afresh from what each keyboard there is holds: after
+ * one dropped events, or went. A key held on another stays held -- Control
+ * on a laptop's own while a USB keyboard is pulled -- where clearing the set
+ * would let it go unseen. Into the focused window's, where typing goes.
+ * Nothing is posted: app_keys_clear() and app_key_seed() only say what is
+ * held. */
 static void keys_reseed(App *a)
 {
 	struct BackendHostState *hs = app_backend_host(a);
@@ -2199,8 +2241,7 @@ static void keys_reseed(App *a)
 	App *t = kms_focus(a);
 	app_keys_clear(t);
 	for (int i = 0; i < hs->input_count; i++)
-		if (hs->inputs[i].kind & KMS_KEYBOARD)
-			keys_seed(t, &hs->inputs[i]);
+		keys_seed(t, &hs->inputs[i]);
 }
 
 /* ---- the pointer --------------------------------------------------------- */
@@ -2657,7 +2698,9 @@ static bool test_bit(const unsigned long *bits, unsigned i)
 }
 
 /* What a device is, from what it says it can report. A keyboard has the
- * letters, so a lid switch or a power button is not one. A pen is asked
+ * letters, so a lid switch or a power button is not one; a USB keyboard's
+ * speaker keys come from a node of their own (the HID consumer page), as a
+ * headset's do, and with no desktop nobody else answers them. A pen is asked
  * about first: a tablet's pen node can name BTN_TOOL_FINGER too, and is no
  * touchpad. A touchscreen is told from a tablet by INPUT_PROP_DIRECT, as
  * udev's input_id tells them; one with BTN_LEFT and no BTN_TOUCH, a
@@ -2671,6 +2714,10 @@ static unsigned kind_of(const unsigned long *ev, const unsigned long *key,
 	if (test_bit(ev, EV_KEY) && test_bit(key, KEY_A) && test_bit(key, KEY_Z) &&
 		test_bit(key, KEY_SPACE))
 		kind |= KMS_KEYBOARD;
+	else if (test_bit(ev, EV_KEY) &&
+			 (test_bit(key, KEY_MUTE) || test_bit(key, KEY_VOLUMEDOWN) ||
+			  test_bit(key, KEY_VOLUMEUP)))
+		kind |= KMS_KEYS;
 	if (test_bit(ev, EV_REL) && test_bit(rel, REL_X) && test_bit(rel, REL_Y) &&
 		test_bit(key, BTN_LEFT))
 		kind |= KMS_MOUSE;
@@ -2736,11 +2783,6 @@ static unsigned device_kind(int fd)
  * A pen is a tablet's pointer as it was, its tip a left press and its barrel
  * buttons the right and the middle (on_button()), with app_pen() beside them
  * at the report's end (pen_post()). */
-
-static bool key_bit(const uint8_t *bits, size_t size, unsigned code)
-{
-	return code < 8u * size && ((bits[code / 8] >> (code % 8)) & 1u) != 0;
-}
 
 /* An axis the device names, with its range and value; none where it names
  * no extent. */
@@ -2881,12 +2923,15 @@ static void touch_begin(App *a, KmsInput *d, int s, double tw, double th,
 	t->x_pt = px_to_ptf(clampd(lx, 0.0, q->mode_w - 1.0), s120);
 	t->y_pt = px_to_ptf(clampd(ly, 0.0, q->mode_h - 1.0), s120);
 	/* The first contact down anywhere is the pointer, unless the pointer
-	 * is captured -- a captured pointer takes no press, as deco_press()
-	 * says, and the way out of a capture is the keyboard's -- or another
-	 * device's button holds it on a window (pointer_route_sized()), where
-	 * the finger's press would land in that window and not its own. */
+	 * is captured, by this window or by the one that has it -- a captured
+	 * pointer takes no press, as deco_press() says, and the way out of a
+	 * capture is the keyboard's -- or another device's button holds it on a
+	 * window (pointer_route_sized()), where the finger's press would land
+	 * in that window and not its own. */
+	const struct BackendState *has =
+		hs->focus ? hs->focus->backend_state : NULL;
 	const bool pointer = !touch_any_live(hs) && !w->pointer_captured &&
-						 !q->captured &&
+						 !q->captured && !(has && has->captured) &&
 						 !(hs->focus && hs->focus->buttons_down);
 	t->state = KMS_TOUCH_LIVE;
 	t->win   = w;
@@ -3279,13 +3324,17 @@ static void pen_post(App *a, KmsInput *d, bool moved, uint64_t us)
 	d->pen_said = f;
 	App *w      = kms_focus(a);
 	/* The focus followed the pointer to another output's window: the one
-	 * the pen was over hears it leave, as a window server's would. */
-	if (d->pen_win && d->pen_win != w) {
+	 * the pen was over hears it leave, as a window server's would. And one
+	 * the pen was never over hears of no leave. */
+	const bool over = d->pen_win == w;
+	if (d->pen_win && !over) {
 		app_input_age(d->pen_win, -1.0);
 		app_pen(d->pen_win, d->pen_win->ptr_x, d->pen_win->ptr_y, 0.0f,
 				0.0f, 0.0f, 0u);
 	}
 	d->pen_win = (f & FNL_PEN_IN_RANGE) ? w : NULL;
+	if (!d->pen_win && !over)
+		return;
 	const float pressure =
 		(f & FNL_PEN_TIP) ? axis_unit(&d->pres, d->pres.value, 1.0f) : 0.0f;
 	if (us)
@@ -3543,9 +3592,12 @@ static void input_add(App *a, const char *node)
 			 * kernel set at its connect, and not these. */
 			leds_write_to(hs, fd);
 		}
+	}
+	if (kind & (KMS_KEYBOARD | KMS_KEYS)) {
 		/* The focused window's held set, where typing goes -- not whatever
 		 * window the pump was handed (the SYN_DROPPED path below does the
 		 * same). */
+		keys_read(d);
 		keys_seed(kms_focus(a), d);
 	}
 }
@@ -3600,7 +3652,7 @@ static void inputs_close_end(struct BackendHostState *hs, InputClosers *c)
 /* The pointer's buttons as the kernel has them, at the end of a report it
  * dropped, which can take a release with it: a button nobody can release is
  * a caller's press that never ends. Read by EVIOCGKEY, the same read
- * keys_seed() makes for the keys, against what this device was counted as
+ * keys_read() makes for the keys, against what this device was counted as
  * holding (KmsInput::buttons) -- not the window's, which another device's
  * presses are in too. The kernel's state is ahead of the batch read, so a
  * press met again later in it is already counted and goes no further.
@@ -3678,7 +3730,7 @@ static void buttons_release_all(App *a, KmsInput *d)
 			button_post(a, d, (FnlButton)b, false, ms);
 }
 
-/* A device that has gone. Its keys go with it, and the held set is read
+/* A device that has gone. Its keys go with it, and the held set is made
  * afresh from the keyboards left (keys_reseed()), so a key held on another
  * stays held. Its buttons are released, every one it holds: a device gone
  * sends no release, so one it still held -- the kernel's state read as it
@@ -3686,7 +3738,7 @@ static void buttons_release_all(App *a, KmsInput *d)
 static void input_remove(App *a, KmsInput *d)
 {
 	struct BackendState *p = a->backend_state;
-	const bool keyboard = (d->kind & KMS_KEYBOARD) != 0;
+	const bool keyboard = (d->kind & (KMS_KEYBOARD | KMS_KEYS)) != 0;
 	/* Its contacts cancelled and its pen out of range before its buttons
 	 * go, so that the pointer's release is the contact's own. */
 	if (d->kind & KMS_TOUCH)
@@ -3790,8 +3842,10 @@ static bool input_read(App *a, KmsInput *d)
 				d->touch_owed = false; /* read afresh below, with the rest */
 				d->btn_owed   = 0;
 				d->tool_out   = false; /* its report is among those lost */
-				if (d->kind & KMS_KEYBOARD)
+				if (d->kind & (KMS_KEYBOARD | KMS_KEYS)) {
+					keys_read(d);
 					keys_reseed(a);
+				}
 				if (d->kind & (KMS_MOUSE | KMS_PAD | KMS_TABLET))
 					(void)buttons_resync(a, d);
 				if (d->kind & KMS_PEN) {
@@ -3864,8 +3918,9 @@ static bool input_read(App *a, KmsInput *d)
 				/* A tool out of reach: that report's axes are not its
 				 * place (KmsInput::tool_out). */
 				d->tool_out = true;
-			else if ((d->kind & KMS_KEYBOARD) && e->code < BTN_MISC)
-				on_key(a, e->code, e->value);
+			else if ((d->kind & (KMS_KEYBOARD | KMS_KEYS)) &&
+					 e->code < BTN_MISC)
+				on_key(a, d, e->code, e->value);
 			break;
 		case EV_REL:
 			if (e->code == REL_X)
@@ -4331,7 +4386,10 @@ static bool flip_wait(App *a, int ms)
 	}
 }
 
-/* Read off every event the node holds now, waiting for none. What the
+/* Read off every event the node holds now, waiting for none -- which holds
+ * only where no other reads it: the descriptor blocks, and a driver's
+ * thread that takes the event between the poll and the read leaves this
+ * one waiting for the next (kms_present_window_renew()). What the
  * queue holds is nobody's at two points. Before the descriptor is lent to
  * a driver, once the pending flip is waited out: a flip of ours still
  * queued is read by Mesa's wait thread as one of its own images and its
@@ -4550,10 +4608,6 @@ static double scan_period(const struct BackendState *p)
 	return mhz ? 1000.0 / (double)mhz : 0.0;
 }
 
-/* Whether a flip is still pending, completions read without waiting: one
- * unanswered longer than a vsync wait is given up on, as that wait's is, or
- * a completion that never comes would hold every later frame back for the
- * window's life. */
 /* The pending flip waited out before the buffers or the mode change under
  * it, as long as it may still land (FLIP_LOST_MS): a buffer kept across the
  * change is otherwise written while it is on the screen. */
@@ -4563,6 +4617,10 @@ static void flip_settle(App *a)
 		flip_give_up(a);
 }
 
+/* Whether a flip is still pending, completions read without waiting: one
+ * unanswered as long as one may still land (FLIP_LOST_MS) is given up on,
+ * or a completion that never comes would hold every later frame back for
+ * the window's life. */
 static bool flip_pending_now(App *a)
 {
 	if (flip_wait(a, 0))
@@ -4806,7 +4864,12 @@ static void kms_present_due(App *a)
 {
 	struct BackendState *p = a->backend_state;
 	if (!hold_live(p)) {
+		/* Held for a pair since refused: dropped, and owed the turn that
+		 * tries again, or a window at rest keeps the frame before it. */
+		const bool lost = p->scan_held >= 0 && p->scan_failed;
 		hold_drop(a);
+		if (lost)
+			scan_owe(a);
 		return;
 	}
 	if (flip_pending_now(a)) {
@@ -4893,6 +4956,13 @@ static int scan_begin_once(App *a)
 		p->scan_sel     = show;
 		if (was >= 0 && KMS_SEL_OUT(was) != KMS_SEL_OUT(show))
 			kms_output_off(a, KMS_SEL_OUT(was), show, true);
+		/* The display path's frame still on an output this move leaves
+		 * (set_quiet): no pair of ours, so not given up above, and the
+		 * driver's swapchain goes once the set below is made, which would
+		 * take the output dark with it. */
+		if (p->set_quiet && p->disp_out >= 0 &&
+			p->disp_out != KMS_SEL_OUT(show))
+			kms_output_off(a, p->disp_out, show, false);
 		p->scan_set_owed = true;
 	}
 	/* Said before the frame is drawn, which is the time another window's
@@ -5087,7 +5157,7 @@ static void scan_hdr_apply(App *a, int sel, uint32_t set_conn)
 	hdr_prop(p, connector, set_conn, o->prop[KMS_PROP_COLORSPACE],
 			 KMS_COLORIMETRY_BT2020_RGB);
 
-	unsigned max_lum = o->max_lum ? o->max_lum : 1000;
+	const unsigned peak = output_peak(o);
 
 	struct hdr_output_metadata md;
 	memset(&md, 0, sizeof md);
@@ -5102,7 +5172,7 @@ static void scan_hdr_apply(App *a, int sel, uint32_t set_conn)
 	h->white_point.x = HDR_PRIMARIES[3][0];
 	h->white_point.y = HDR_PRIMARIES[3][1];
 	h->max_display_mastering_luminance =
-		(uint16_t)(max_lum > 65535u ? 65535u : max_lum);
+		(uint16_t)(peak > 65535u ? 65535u : peak);
 	h->min_display_mastering_luminance = 1; /* 0.0001 cd/m² */
 	h->max_cll = h->max_fall = 0;         /* not known from the frame */
 
@@ -5124,10 +5194,11 @@ static void scan_hdr_apply(App *a, int sel, uint32_t set_conn)
 		fnl_log(FNL_LOG_WARN, "KMS: the HDR metadata could not be made (%s)",
 				strerror(errno));
 	}
-	p->hdr_set = true;
-	p->hdr_out = KMS_SEL_OUT(sel);
+	p->hdr_set  = true;
+	p->hdr_out  = KMS_SEL_OUT(sel);
+	p->hdr_peak = peak;
 	fnl_log(FNL_LOG_INFO, "KMS: %s scans out 10-bit PQ, %u cd/m²",
-			kms_name(p, p->scan_sel), max_lum);
+			kms_name(p, p->scan_sel), peak);
 }
 
 /* The output back to no colour statement, which an 8-bit pair wants: the
@@ -5154,6 +5225,33 @@ static void scan_hdr_clear(App *a, uint32_t set_conn)
 	}
 	p->hdr_set = false;
 	p->hdr_out = -1;
+}
+
+/* Whether there is a statement to clear for a window about to show plain
+ * frames on output `out`: its own, or one another program left on the
+ * connector -- a desktop in HDR on another VT -- which is then taken for
+ * this window's. The kernel keeps it over a change of master, as it does a
+ * CRTC's colour tables (kms_atomic.c), and neither the console's set nor
+ * Mesa's display path takes it away. */
+static bool hdr_found(struct BackendState *p, int out)
+{
+	if (!p->hdr_set &&
+		connector_prop_on(p->host->card_fd, &p->host->outputs[out],
+						  KMS_PROP_HDR)) {
+		p->hdr_set = true;
+		p->hdr_out = out;
+	}
+	return p->hdr_set;
+}
+
+void kms_output_plain(App *a, int out)
+{
+	struct BackendState *p = a->backend_state;
+	if (!hdr_found(p, out))
+		return;
+	fnl_mutex_lock(&p->host->crtc_lock);
+	scan_hdr_clear(a, 0);
+	fnl_mutex_unlock(&p->host->crtc_lock);
 }
 
 /* A window's mode set waiting to share a commit (set_join()): its part,
@@ -5643,11 +5741,12 @@ static void kms_scan_show(App *a, int back)
 		 * now takes it in the set's commit (hdr_prop()). */
 		const bool pq = p->scan.fourcc == DRM_FORMAT_XRGB2101010;
 		const uint32_t set_conn = out->connector_id;
-		if (pq && (!p->hdr_set || p->hdr_out != KMS_SEL_OUT(p->scan_sel))) {
+		if (pq && (!p->hdr_set || p->hdr_out != KMS_SEL_OUT(p->scan_sel) ||
+				   p->hdr_peak != output_peak(out))) {
 			if (p->hdr_set)
 				scan_hdr_clear(a, set_conn);
 			scan_hdr_apply(a, p->scan_sel, set_conn);
-		} else if (!pq && p->hdr_set) {
+		} else if (!pq && hdr_found(p, KMS_SEL_OUT(p->scan_sel))) {
 			scan_hdr_clear(a, set_conn);
 		}
 		const bool good = (int)fnl_atomic_load_u32(&p->sel_good) == p->scan_sel;
@@ -5676,8 +5775,10 @@ static void kms_scan_show(App *a, int back)
 			flip_pending_now(a))
 			atomic_err = EBUSY;
 		if (!set_ok && atomic_err != EBUSY && crtc && !forced) {
-			/* The colour statement first, alone: SETCRTC carries none. */
+			/* The colour statement first, alone, and the tables another
+			 * program left: SETCRTC carries neither. */
 			hdr_flush(p);
+			kms_colour_clear(hs->card_fd, crtc);
 			const struct drm_mode_modeinfo *timing =
 				kms_sel_timing(p, p->scan_sel);
 			struct drm_mode_crtc set = {
@@ -5881,8 +5982,10 @@ static int scan_flip(App *a, int back, uint64_t index)
 		 * kernel says is no longer connected (a forced unplug counts as
 		 * gone only after its away time, and flips to it are refused
 		 * meanwhile), with no connector bound, or with the scan's output
-		 * away or in outputs_gone, is that, and the next frame moves the
-		 * window or sets the mode again. */
+		 * away or in outputs_gone, is that. The pump moves the window off
+		 * an output that left; one still there, its CRTC gone dark, has
+		 * the mode set again by the next frame, or each would be refused
+		 * as this one is. */
 		const int e = errno;
 		const int sout = KMS_SEL_OUT(p->scan_sel);
 		bool away = false;
@@ -5901,14 +6004,14 @@ static int scan_flip(App *a, int back, uint64_t index)
 				drm_ioctl(hs->card_fd, DRM_IOCTL_MODE_GETCONNECTOR, &gc) == 0 &&
 				gc.connection != 1; /* DRM_MODE_CONNECTED */
 		}
+		const uint32_t left = fnl_atomic_load_u32(&hs->outputs_away) |
+							  fnl_atomic_load_u32(&hs->outputs_gone);
+		away = away || ((left >> (unsigned)sout) & 1u);
 		if (e == EINVAL &&
-			(away ||
-			 ((fnl_atomic_load_u32(&hs->outputs_away) >> (unsigned)sout) &
-			  1u) ||
-			 !crtc_lit(hs->card_fd, crtc) ||
-			 !connector_live_crtc(hs->card_fd, &hs->outputs[sout]) ||
-			 ((fnl_atomic_load_u32(&hs->outputs_gone) >> (unsigned)sout) &
-			  1u))) {
+			(away || !crtc_lit(hs->card_fd, crtc) ||
+			 !connector_live_crtc(hs->card_fd, &hs->outputs[sout]))) {
+			if (!away)
+				p->scan_set_owed = true;
 			fnl_sleep_seconds(KMS_SCAN_SKIP_S);
 			return -1;
 		}
@@ -6230,9 +6333,10 @@ bool kms_display_hdr(const App *a, unsigned *max_lum)
 {
 	const struct BackendState *p = a->backend_state;
 	const KmsOutput *o           = kms_out(p, kms_sel_to_show(p));
+	const uint32_t hdr           = fnl_atomic_load_u32(&o->hdr);
 	if (max_lum)
-		*max_lum = o->max_lum;
-	return o->hdr_ok;
+		*max_lum = hdr & ~KMS_HDR_OK;
+	return (hdr & KMS_HDR_OK) != 0;
 }
 
 /* ---- the mode and the output -----------------------------------------------
@@ -6693,21 +6797,82 @@ static uint64_t edid_hash(const unsigned char *e, size_t n)
 	return h ? h : 1;
 }
 
-/* Whether this output can scan out PQ: its EDID says so, and the connector
- * has the HDR_OUTPUT_METADATA property to say what is shown in it. And what
- * it does with its modes besides showing them (output_fit_probe()). */
+/* Whether this output can scan out PQ, as KmsOutput::hdr has it: its EDID
+ * says so, and the connector has the HDR_OUTPUT_METADATA property to say
+ * what is shown in it. */
+static uint32_t output_hdr(const KmsOutput *o, const unsigned char *edid,
+						   size_t n)
+{
+	unsigned peak = 0;
+	if (!o->prop[KMS_PROP_HDR] || !edid_hdr_ok(edid, n, &peak))
+		return 0;
+	return KMS_HDR_OK | peak;
+}
+
+/* That, and what it does with its modes besides showing them
+ * (output_fit_probe()). */
 static void output_edid_probe(int fd, KmsOutput *o, uint32_t type)
 {
 	static const unsigned char NONE[128];
 	size_t n                  = 0;
 	unsigned char *read       = edid_read(fd, o, &n);
 	const unsigned char *edid = read ? read : NONE;
-	o->edid_id = edid_hash(read, n);
-	o->hdr_ok = edid_hdr_ok(edid, n, &o->max_lum) &&
-				o->prop[KMS_PROP_HDR] != 0;
+	o->edid_id     = edid_hash(read, n);
+	o->edid_blocks = (uint32_t)(n / 128u);
+	fnl_atomic_store_u32(&o->hdr, output_hdr(o, edid, n));
 	output_fit_probe(o, edid, n, type,
 					 connector_prop_on(fd, o, KMS_PROP_VRR));
 	free(read);
+}
+
+/* [main] A probed monitor with the modes slot `s` has, asked again what it
+ * says of HDR: switched in its own menu, that is another EDID and need not
+ * be other modes. True where the slot now says otherwise. The probe read the
+ * EDID; this is the kernel's copy of it, three ioctls.
+ *
+ * One of fewer blocks than the slot has seen is believed where it still says
+ * so KMS_AWAY_S on (hdr_short). A monitor waking gives an EDID whose
+ * extension does not read, and the kernel takes that block out and puts the
+ * count and the checksum right, so that it looks like the whole EDID of a
+ * monitor with no HDR; one that drops a block with its HDR looks the same,
+ * and goes on doing so. */
+static bool output_hdr_look(struct BackendHostState *hs, int s, double now)
+{
+	KmsOutput *o        = &hs->outputs[s];
+	const uint32_t bit  = 1u << s;
+	const uint32_t was  = fnl_atomic_load_u32(&o->hdr);
+	size_t n            = 0;
+	unsigned char *edid = edid_read(hs->card_fd, o, &n);
+	if (!edid)
+		return false;
+	const uint32_t blocks = (uint32_t)(n / 128u);
+	const uint32_t says   = output_hdr(o, edid, n);
+	const uint64_t id     = edid_hash(edid, n);
+	free(edid);
+	if (blocks < o->edid_blocks) {
+		if (says == was) {
+			hs->hdr_short &= ~bit;
+			return false;
+		}
+		if (!(hs->hdr_short & bit)) {
+			hs->hdr_short |= bit;
+			hs->hdr_ask[s] = now + KMS_AWAY_S;
+		}
+		if (now < hs->hdr_ask[s])
+			return false;
+	}
+	hs->hdr_short &= ~bit;
+	o->edid_id     = id;
+	o->edid_blocks = blocks;
+	if (says == was)
+		return false;
+	fnl_atomic_store_u32(&o->hdr, says);
+	if (says & KMS_HDR_OK)
+		fnl_log(FNL_LOG_INFO, "KMS: %s takes HDR now, %u cd/m²", o->name,
+				output_peak(o));
+	else
+		fnl_log(FNL_LOG_INFO, "KMS: %s takes no HDR now", o->name);
+	return true;
 }
 
 /* Whether `crtc` scans out nothing or one of this window's pairs. The pump
@@ -6775,18 +6940,25 @@ static const KmsCrtcSaved *console_for(const struct BackendHostState *hs,
  * now shown wants (scan_crtc_pick()). */
 static bool crtcs_spare(const struct BackendHostState *hs)
 {
-	const uint32_t n = fnl_atomic_load_u32(&hs->output_count);
-	return hs->crtc_count == 0 || n <= hs->crtc_count;
+	/* A slot is never given back, so each monitor seen has one: those gone
+	 * want no CRTC. */
+	const uint32_t n    = fnl_atomic_load_u32(&hs->output_count);
+	const uint32_t gone = fnl_atomic_load_u32(&hs->outputs_gone);
+	uint32_t live = 0;
+	for (uint32_t s = 0; s < n && s < KMS_MAX_OUTPUTS; s++)
+		live += !((gone >> s) & 1u);
+	return hs->crtc_count == 0 || live <= hs->crtc_count;
 }
 
-/* [render] Put the console back on output `out`, off CRTC `crtc` that the
- * window drove it with: false, with nothing changed but that CRTC perhaps
- * unbound, where the kernel would not. The commit takes the cursor plane of
- * the console's CRTC off, which shows the window's pointer where that CRTC
- * was the window's; the pump sets the pointer on the CRTC it finds next.
- * The output's connector alone, where the open found a console cloned onto
- * two (KmsCrtcSaved::conns): the other may be another window's output now,
- * which crtcs_restore(), the last window's, need not mind. */
+/* [render] Put the console back on the output `s` had it on, off CRTC `crtc`
+ * that the window drove it with and that `conns` are still on: false, with
+ * nothing changed but that CRTC perhaps unbound, where the kernel would not.
+ * The commit takes the cursor plane of the console's CRTC off, which shows the
+ * window's pointer where that CRTC was the window's; the pump sets the pointer
+ * on the CRTC it finds next. The output's connector alone, where the open
+ * found a console cloned onto two (KmsCrtcSaved::conns): the other may be
+ * another window's output now, which crtcs_restore(), the last window's, need
+ * not mind. */
 static bool console_put_back(struct BackendHostState *hs, const KmsCrtcSaved *s,
 							 uint32_t crtc, const uint32_t *conns, int nconn)
 {
@@ -6876,6 +7048,13 @@ void kms_output_off(App *a, int out, int shown, bool unbind)
 	struct BackendState *p   = a->backend_state;
 	struct BackendHostState *hs = p->host;
 	fnl_mutex_lock(&hs->crtc_lock);
+	/* The colour statement first, whatever is done with the CRTC: the
+	 * console would be shown under it, and on the display path, which makes
+	 * no set of the backend's to take it away, for the rest of the run --
+	 * the window's own frames too, where the monitor changed on the one
+	 * connector. */
+	if (p->hdr_set && p->hdr_out == out)
+		scan_hdr_clear(a, 0);
 	const uint32_t crtc = connector_live_crtc(hs->card_fd, &hs->outputs[out]);
 	const uint32_t keep =
 		connector_live_crtc(hs->card_fd, kms_out(p, shown));
@@ -7807,16 +7986,21 @@ static int sel_elsewhere(const struct BackendState *p, uint32_t skip)
 	return -1;
 }
 
-/* The earliest time an output now away counts as gone; 0 with none away. The
- * host's, not one window's: the away set changes on the pump's thread alone,
- * for any output of the card. */
-static double away_next(const struct BackendHostState *hs)
+/* The earliest time the pump has an output to ask after: one now away counts
+ * as gone, or one in doubt over HDR is looked at again (output_hdr_look());
+ * 0 with neither. The host's, not one window's: both sets change on the
+ * pump's thread alone, for any output of the card. */
+static double ask_next(const struct BackendHostState *hs)
 {
-	double next = 0.0;
-	for (int s = 0; s < KMS_MAX_OUTPUTS; s++)
-		if (((fnl_atomic_load_u32(&hs->outputs_away) >> s) & 1u) &&
-			(next == 0.0 || hs->away_until[s] < next))
+	const uint32_t away = fnl_atomic_load_u32(&hs->outputs_away);
+	double next         = 0.0;
+	for (int s = 0; s < KMS_MAX_OUTPUTS; s++) {
+		if (((away >> s) & 1u) && (next == 0.0 || hs->away_until[s] < next))
 			next = hs->away_until[s];
+		if (((hs->hdr_short >> s) & 1u) &&
+			(next == 0.0 || hs->hdr_ask[s] < next))
+			next = hs->hdr_ask[s];
+	}
 	return next;
 }
 
@@ -7991,7 +8175,10 @@ static void windows_rehome(App *a, const App *except)
  * it has been away KMS_AWAY_LIT_S, if the window was on it, or KMS_AWAY_S:
  * a monitor leaves the bus for a moment as it falls asleep and as it wakes.
  * One back with the modes it had is the output it was and was never
- * unplugged, its mode set again if the window is on it. One with others
+ * unplugged, its mode set again if the window is on it; and one that says
+ * otherwise of HDR than it did, away or connected throughout, is that output
+ * still, its window's surface made again (output_hdr_look()), at the end of
+ * KMS_AWAY_S where its EDID is a shorter one than it gave. One with others
  * from the EDID it had -- a link trained down (same_monitor()) -- is that
  * monitor plugged in again at once, away or connected throughout, since the
  * slot's modes, which never change, are ones it no longer offers. One back
@@ -8006,11 +8193,11 @@ static void windows_rehome(App *a, const App *except)
  *
  * A read that probes the monitor is an EDID over DDC, 11 to 20 ms a
  * connected one, on the pump's thread: only the connectors `named` --
- * those a uevent names, CONNECTOR= -- and the away slots' are probed, and
- * the rest read as the kernel last probed them, which no hotplug of theirs
- * has changed since, or it would have named them. `nn` is how many are
- * named, and every one is probed where it is negative: a uevent naming
- * none, several changes or an older kernel. */
+ * those a uevent names, CONNECTOR= -- and those of the slots away or in doubt
+ * over HDR are probed, and the rest read as the kernel last probed them,
+ * which no hotplug of theirs has changed since, or it would have named them.
+ * `nn` is how many are named, and every one is probed where it is negative: a
+ * uevent naming none, several changes or an older kernel. */
 static void outputs_rescan(App *a, const uint32_t *named, int nn)
 {
 	struct BackendState *p = a->backend_state;
@@ -8031,7 +8218,8 @@ static void outputs_rescan(App *a, const uint32_t *named, int nn)
 	uint32_t away           = fnl_atomic_load_u32(&hs->outputs_away);
 	/* Slots that left and came back with the modes they had: the CRTC may
 	 * have gone dark with the monitor, as a gone output's has, so the
-	 * window on one sets its mode again below. */
+	 * window on one sets its mode again below. And those that say otherwise
+	 * of HDR, whose window has its surface made again with it. */
 	uint32_t revived = 0;
 	bool came = false, back = false;
 	/* Slots whose connector was read this pass. */
@@ -8058,7 +8246,8 @@ static void outputs_rescan(App *a, const uint32_t *named, int nn)
 		/* The modes alone: a slot already held is compared by them, and the
 		 * rest of a read is paid for a new slot only, below. */
 		int live   = slot_live(p, ids[i], gone);
-		bool probe = nn < 0 || (live >= 0 && ((away >> live) & 1u));
+		bool probe = nn < 0 ||
+					 (live >= 0 && (((away | hs->hdr_short) >> live) & 1u));
 		for (int k = 0; k < nn && !probe; k++)
 			probe = named[k] == ids[i];
 		const bool on =
@@ -8067,10 +8256,16 @@ static void outputs_rescan(App *a, const uint32_t *named, int nn)
 			continue;
 		if (live >= 0)
 			seen |= 1u << live;
+		const bool alike =
+			live >= 0 && on && modes_alike(&hs->outputs[live], &o);
+		if (alike && probe &&
+			output_hdr_look(hs, live, now)) {
+			revived |= 1u << live;
+			back = true;
+		}
 		if (live >= 0 && on && ((away >> live) & 1u)) {
 			const uint32_t bit   = 1u << live;
 			const bool by_change = (hs->away_changed & bit) != 0;
-			const bool alike = modes_alike(&hs->outputs[live], &o);
 			const bool same =
 				alike || same_monitor(hs->card_fd, &hs->outputs[live], &o);
 			/* Away, and back from another EDID: its time's end says, not a
@@ -8117,7 +8312,7 @@ static void outputs_rescan(App *a, const uint32_t *named, int nn)
 		 * again only at its next hotplug. */
 		if (live >= 0 && on && probe &&
 			connector_prop_on(hs->card_fd, &hs->outputs[live], KMS_PROP_LINK)) {
-			if (modes_alike(&hs->outputs[live], &o)) {
+			if (alike) {
 				revived |= 1u << live;
 				back = true;
 				for (App *w = a->host->windows; w; w = w->next)
@@ -8139,7 +8334,7 @@ static void outputs_rescan(App *a, const uint32_t *named, int nn)
 		/* Connected, with other modes from the EDID the slot was read from: the
 		 * same monitor offering what its link now carries, plugged in again
 		 * now as one back from away so is (above). */
-		if (live >= 0 && on && !modes_alike(&hs->outputs[live], &o) &&
+		if (live >= 0 && on && !alike &&
 			same_monitor(hs->card_fd, &hs->outputs[live], &o)) {
 			gone |= 1u << live;
 			fnl_log(FNL_LOG_INFO,
@@ -8154,8 +8349,7 @@ static void outputs_rescan(App *a, const uint32_t *named, int nn)
 		 * the EDID gone wrong is not another monitor, and the look at the
 		 * away time's end (above) settles it, the output as it was or
 		 * another in a slot of its own. */
-		const bool changed =
-			live >= 0 && on && !modes_alike(&hs->outputs[live], &o);
+		const bool changed = live >= 0 && on && !alike;
 		if (live >= 0 && (!on || changed)) {
 			/* Read gone meanwhile, it is away as one that left is. */
 			if (!on)
@@ -8192,6 +8386,7 @@ static void outputs_rescan(App *a, const uint32_t *named, int nn)
 		const bool again = s >= 0;
 		if (again) {
 			gone &= ~(1u << s);
+			(void)output_hdr_look(hs, s, now);
 			/* The monitor it held, plugged in again: an output refused
 			 * whole was refused for what it was then -- a display the
 			 * driver did not yet list -- and is offered again. Its modes
@@ -8243,6 +8438,12 @@ static void outputs_rescan(App *a, const uint32_t *named, int nn)
 			fnl_log(FNL_LOG_INFO, "KMS: %s unplugged", hs->outputs[s].name);
 		}
 	}
+	/* A doubt over HDR ends with its time, answered or not, or the pump
+	 * would wake for it for ever; and with its output, which is looked at as
+	 * it comes back. */
+	for (int s = 0; s < KMS_MAX_OUTPUTS; s++)
+		if ((((gone | away) >> s) & 1u) || now >= hs->hdr_ask[s])
+			hs->hdr_short &= ~(1u << s);
 	fnl_atomic_store_u32(&hs->outputs_away, away);
 	/* A move owed to an output away: made now it is back, dropped if it is
 	 * gone instead. The window that asked is the one it was owed to. */
@@ -9102,7 +9303,12 @@ static void kms_host_close(App *a)
  * And the node's event queue is handed over empty: the next renderer may
  * lend the descriptor to a driver that reads it (events_drain()), so a
  * flip of ours still pending is waited out first, longer than a frame
- * would. */
+ * would. But from the display path, its swapchain set aside
+ * (BackendState::set_quiet): its driver's thread reads the queue still, no
+ * flip of ours is in it, and of two that go for its last completion one
+ * waits in read() for good -- this thread, or theirs with the lock that
+ * lets go of the display. The first set drains, its commit having waited
+ * for that completion (kms_scan_show()). */
 static void kms_present_window_renew(App *a)
 {
 	struct BackendState *p = a->backend_state;
@@ -9127,7 +9333,8 @@ static void kms_present_window_renew(App *a)
 				"KMS: a flip's event did not come in %d ms; "
 				"a driver lent the node may read it",
 				FLIP_DRAIN_MS);
-	events_drain(a);
+	if (!p->set_quiet)
+		events_drain(a);
 	/* The node is lent to a driver next, which may read a completion still
 	 * owing. So the pending flip goes with the drain; the renew owes a
 	 * mode set (scan_resets), whose path drains again, and a completion
@@ -9169,8 +9376,8 @@ static void kms_pump(App *a, int timeout_ms)
 	if (hs->focus && fnl_atomic_load_bool(&hs->focus->should_close))
 		focus_on_screen(a, NULL, false);
 
-	const double away_at = away_next(hs);
-	int wait_ms          = -1;
+	const double ask_at = ask_next(hs);
+	int wait_ms         = -1;
 	for (App *w = a->host->windows; w; w = w->next) {
 		const struct BackendState *q = w->backend_state;
 		if (q && q->cursor_recheck > 0 &&
@@ -9178,9 +9385,7 @@ static void kms_pump(App *a, int timeout_ms)
 			wait_ms = CURSOR_RECHECK_MS;
 	}
 	const double rescan_at = hs->rescan_due > 0.0 ? hs->rescan_due : -1.0;
-	const int ms =
-		loop_wait_ms(fnl_atomic_load_u32(&hs->outputs_away) ? away_at : -1.0,
-								rescan_at);
+	const int ms = loop_wait_ms(ask_at > 0.0 ? ask_at : -1.0, rescan_at);
 	if (ms >= 0 && (wait_ms < 0 || ms < wait_ms))
 		wait_ms = ms;
 	/* And by the caller's own bound, for a loop that is not fnl_run()'s
@@ -9193,9 +9398,9 @@ static void kms_pump(App *a, int timeout_ms)
 		if (q && q->cursor_recheck > 0)
 			cursor_recheck(w);
 	}
-	/* Only the away outputs' monitors asked: the time ran out, and nothing
-	 * else said a connector changed. */
-	if (fnl_atomic_load_u32(&hs->outputs_away) && now_seconds() >= away_at)
+	/* Only those outputs' monitors asked: the time ran out, and nothing else
+	 * said a connector changed. */
+	if (ask_at > 0.0 && now_seconds() >= ask_at)
 		outputs_rescan(a, NULL, 0);
 	/* No uevent socket and no inotify: a monitor or a keyboard that came or
 	 * went is found by looking again, on the pump's thread -- at this rate
@@ -9517,6 +9722,7 @@ const FnlBackendVtbl fnl_backend_kms = {
 	.window_close         = kms_window_close,
 	.pump                 = kms_pump,
 	.wakeup               = kms_wakeup,
+	.thread_join          = backend_thread_join,
 	.watch_add            = kms_watch_add,
 	.watch_set            = kms_watch_set,
 	.watch_del            = kms_watch_del,

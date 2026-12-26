@@ -119,7 +119,7 @@ void x11_keys_seed(App *a)
 	const xcb_query_keymap_cookie_t ask = xcb_query_keymap(p->conn);
 	xcb_query_keymap_reply_t *r = xcb_query_keymap_reply(p->conn, ask, NULL);
 	p->seed_stage = r ? 1 : 0;
-	p->seed_seq   = (uint16_t)ask.sequence;
+	p->seed_seq   = ask.sequence;
 	if (!r)
 		return;
 
@@ -159,7 +159,12 @@ static bool key_press_seeded(struct BackendState *p,
 {
 	if (!p->seed_stage)
 		return false;
-	if ((int16_t)(uint16_t)(e->sequence - p->seed_seq) >= 0) {
+	/* The sequence libxcb keeps whole behind the event, not the event's own
+	 * sixteen bits: the seed stands until the first repeat of a key held,
+	 * which can be more requests later than those count. */
+	const uint32_t seq =
+		((const xcb_generic_event_t *)(const void *)e)->full_sequence;
+	if ((int32_t)(seq - p->seed_seq) >= 0) {
 		p->seed_stage = 0;
 		return false;
 	}
@@ -174,8 +179,9 @@ static bool key_press_seeded(struct BackendState *p,
 /* ---- the layout -----------------------------------------------------------
  *
  * What a key types, for FNL_EVENT_TEXT. The keysyms are XkbGetMap's, by group
- * and level, with the group in force in bits 13 and 14 of every key event's
- * state; GetModifierMapping says which keys are on which modifier bit. The
+ * and level, and so are the key types, which say what Caps Lock does; the
+ * group in force is in bits 13 and 14 of every key event's state;
+ * GetModifierMapping says which keys are on which modifier bit. The
  * core table an XKB server also keeps is not read there: it flattens each key
  * by that key's own count of groups and levels, which its columns do not say,
  * so a key of one group and one of two cannot be told apart, and it has no
@@ -244,7 +250,8 @@ void x11_keymap_take(struct BackendState *p, X11KeymapAsk ask)
 		xcb_get_keyboard_mapping_reply(p->conn, ask.map, NULL);
 	xcb_get_modifier_mapping_reply_t *m =
 		xcb_get_modifier_mapping_reply(p->conn, ask.mod, NULL);
-	if (!x11_key_syms_take(p, ask.syms)) {
+	const bool core = !x11_key_syms_take(p, ask.syms);
+	if (core) {
 		if (!r) {
 			/* The table already held is kept: a layout one change old types
 			 * better than none. */
@@ -256,6 +263,7 @@ void x11_keymap_take(struct BackendState *p, X11KeymapAsk ask)
 		core_syms_take(p, r, lo, hi);
 	}
 	free(r);
+	p->keymap_core = core;
 	p->mod_num = p->mod_level3 = p->mod_switch = 0;
 
 	/* Eight modifiers, `per_mod` keycodes each, zero where a slot is unused.
@@ -291,7 +299,11 @@ void x11_keymap_take(struct BackendState *p, X11KeymapAsk ask)
 static KeyMods key_mods(const struct BackendState *p, uint16_t state)
 {
 	unsigned group = (state >> STATE_GROUP_SHIFT) & STATE_GROUP_MASK;
-	if (!group && (state & p->mod_switch))
+	/* The core table's alone. A server with XKB says the group itself, and
+	 * its keymaps up to xkeyboard-config 2.36 put a Mode_switch no key
+	 * reaches on AltGr's own modifier: read here, AltGr would type from the
+	 * second layout. */
+	if (!group && p->keymap_core && (state & p->mod_switch))
 		group = 1;
 	/* Alt is Mod1 and Super is Mod4 on every server this has met. Whatever
 	 * was found to be AltGr, Num Lock or the group switch is taken back out,
@@ -309,15 +321,12 @@ static KeyMods key_mods(const struct BackendState *p, uint16_t state)
 	};
 }
 
-/* The state a key event carries is the modifiers as they were just before it,
- * which is the set that applies to it. */
+/* What a key types, for a press or a repeat that app_key() or
+ * app_key_repeat() said does. The state a key event carries is the modifiers
+ * as they were just before it, which is the set that applies to it. */
 static void key_text(App *a, const xcb_key_press_event_t *e, bool repeat)
 {
 	struct BackendState *p = a->backend_state;
-	/* The titlebar's spin box is a field of the library's own, and wants
-	 * the character even with the caller's text entry off. */
-	if (!app_text_input(a) && !ctl_fps_editing(a))
-		return;
 	if (p->keymap_stale)
 		x11_keymap_take(p, x11_keymap_ask(p));
 	const KeyMods mods = key_mods(p, e->state);
@@ -367,16 +376,16 @@ void x11_on_key(App *a, const xcb_key_press_event_t *e, bool pressed)
 			e->time == p->repeat_time) {
 			key_bit_set(p, kc, true);
 			app_key_seed(a, key);
-			app_key_repeat(a, key);
-			key_text(a, e, true);
+			if (app_key_repeat(a, key))
+				key_text(a, e, true);
 			return;
 		}
 		/* Already down: a repeat under detectable auto-repeat, a press with no
 		 * release before it. No binding fires and the held set does not move; a
 		 * text field takes it as a held key. */
 		if (key_bit_get(p, kc) && !key_press_seeded(p, e)) {
-			app_key_repeat(a, key);
-			key_text(a, e, true);
+			if (app_key_repeat(a, key))
+				key_text(a, e, true);
 			return;
 		}
 	} else {
@@ -385,7 +394,6 @@ void x11_on_key(App *a, const xcb_key_press_event_t *e, bool pressed)
 	}
 
 	key_bit_set(p, kc, pressed);
-	app_key(a, key, pressed);
-	if (pressed)
+	if (app_key(a, key, pressed))
 		key_text(a, e, false);
 }

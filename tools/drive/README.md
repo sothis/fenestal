@@ -20,31 +20,32 @@ The tools are the Linux tree's and run from
 
 ## A benchmark run, brought home
 
-`build/linux/linux-x86_64-v2/<variant>/bench
-[--variant v] [--backend x11|wayland]
-[--env name] [--seconds 20] [--label name] [--out dir] [--schema path] [--]
-[--bench-<key>=<value> ...]` runs the testbed's benchmark mode with
+`build/linux/linux-x86_64-v2/<variant>/bench [--variant v] [--backend
+x11|wayland] [--env name] [--seconds 20] [--label name] [--out dir] [--schema
+path] [--] [--bench-<key>=<value> ...]` runs the testbed's benchmark mode with
 `--bench-emit`, so the record arrives on stderr between its two marker lines,
 and keeps each as `bench-sweep` does (`benchkeep.c`): checked against
 `tools/bench/schema.json` (`--schema` names it where the program is not in a
 tree), stamped with the commit, written where `bench_report.c` reads them (the
 state directory's `bench/`, unless `--out` or `FNL_BENCH_OUT` names another),
 and a line in the ledger under `--env`, the backend's name by default. A record
-that fails its check is not kept, nor is any where the program then exits
-non-zero; the program's own copies are in `build/drive/bench/`. The program's
-log is `build/drive/bench-<backend>-<variant>.log`. One environment a run, with
-up to 31 `--bench-*` options passed after `--`; a word too long for its place
-is refused, not cut.
+that fails its check is not kept, nor is any where the program then exits on an
+error; one of a run that was invalid or aborted, which the program ends with 2
+for, is kept with its reason and counted as a failure. The program's own copies
+are in `build/drive/bench/`. The program's log is
+`build/drive/bench-<backend>-<variant>.log`. One environment a run, with up to
+31 `--bench-*` options passed after `--`; a word too long for its place is
+refused, not cut.
 
 ## Pacing, read through the port
 
 `build/linux/linux-x86_64-v2/<variant>/pace
 [--variant v] [--backend x11|wayland]
 [--rates 0,60,250] [--seconds 12] [--settle 4] [--draw] [--no-vsync]` runs
-`fenestal-dev pace` for each rate and asks the window itself what it did:
-`state` for the frames it presented a second, `process` for the share of one
-core it took. One cell of `pace_sweep.c`'s matrix, in the environment it is
-run in.
+`fenestal-dev pace` for each rate and asks the window itself what it did, by
+the port's `process` before and after: the frames it presented a second and the
+share of one core it took. One cell of `pace_sweep.c`'s matrix, in the
+environment it is run in.
 
 ## A round through the port
 
@@ -80,7 +81,12 @@ portal, no consent and no input taken from the desk.
 - `--command` reaches the port of the program it starts through a bridge
   command; `--socket <path>` and `--connect "<cmd>"` join one another program
   started, by its socket or through a command that speaks the port's framing,
-  with `--log` for that program's log and `--keep-alive` to leave it running.
+  with `--log` for that program's log and `--keep-alive` to leave it running;
+  without it the round's last checks ask that program to leave.
+- INT, TERM or HUP ends the program the round started, on another machine
+  too, and exits 130; a program it joined is left alone.
+- `FNL_ROUND_DEBUG=1` prints each command it runs, on this desk and on another
+  machine, and `FNL_DRIVE_AGENT_DEBUG=1` what an agent was asked to start.
 
 It is built in every tree, the Windows one included, where it starts its own
 `.exe` (CreateProcess) and joins its Winsock `AF_UNIX` port.
@@ -136,9 +142,10 @@ through `x11q.c`, a hand through `portal --serve`, pictures from the compositor
 and read by `shot.c`, which runs ImageMagick), and hands the library's own
 checks to `round --keep-alive` against the same window, whose counts are folded
 into this one's. The bare machines are started over ssh with the program staged
-there and driven by `uinput-hands` (`uinput_hands.c`, run there as root), and
-the laptops and the Mac are `agent.c`'s. The port serves one client, so the
-stress round lets go of it before round connects.
+there -- once a variant, where one environment is started many times, as
+`pace-sweep`'s rates are -- and driven by `uinput-hands` (`uinput_hands.c`, run
+there as root), and the laptops and the Mac are `agent.c`'s. The port serves
+one client, so the stress round lets go of it before round connects.
 
 Its sections are the opening, the geometry, fullscreen, a drag by the titlebar
 and one by the corner (with eight resizes back to back, and the window's own
@@ -173,8 +180,8 @@ library. A Wayland client is never told where its window is, so the rectangle
 checks do not apply to it, and it cannot ask to be unminimized, which is why
 the off-screen skip is checked where a window can be brought back. A section
 an environment has not the capability for is left out of its round; a check
-that finds at run time that the place cannot answer passes with the reason
-beside it.
+that finds at run time that the place cannot answer is printed `n/a` with the
+reason beside it and counted apart, never as a pass.
 
 **A checker round runs under the validation layer.** `--variant asan`, `tsan`
 or `gc` hands the program `FNL_VK_VALIDATION=1`, which puts
@@ -230,7 +237,7 @@ machine's kernel sends no uevent for is said and not judged.
 
 **Pictures are opt-in.** `--capture` takes the composited frame: the bar gone
 in fullscreen and back after it, and on KMS the drawn pointer. Without it the
-bar is not looked for and the pointer's check passes with that as its reason.
+bar is not looked for and the pointer's check is `n/a`, that its reason.
 The overlay picture's check needs none of it: it reads the frame the library
 itself read back, over the port.
 
@@ -363,17 +370,18 @@ ubsan and the assertion in the asan tree; tsan and the assertion in the tsan
 tree; the assertion in the gc tree -- and `NOT REPORTED` counted. A tree that is
 not built is a skipped row, and a signal ends the probe program with the test.
 
-`signals [<target>] [--variant tsan] [--runs 40] [--seed 1]` sends INT, TERM
-or HUP at random moments -- mostly while frames run, one run in four before
-the window is up, a second signal into a teardown now and then -- and passes a
-run whose program ends with status 0 or by that signal and whose log holds no
-report. `soak [<target>] [--variant release] [--minutes 60] [--warmup 2]
-[--rate 15]` runs `fenestal-dev pace` for the time asked and samples the
-resident set every ten seconds; after the warm-up it must stay within 5%.
-Under asan or tsan the growth is printed and not judged -- asan's quarantine
-climbs to 256 MiB of its own -- and the checker's reports decide instead; what
-it leaves is a line in the ledger. Both take one of this desktop's own
-environments and send no input.
+`signals [<target>] [--variant tsan] [--runs 40] [--seed 1]` sends INT, TERM or
+HUP at random moments -- mostly while frames run, one run in four before the
+window is up, a second signal into a teardown now and then -- and passes a run
+whose program ends with status 0, or by that signal where it came before the
+handler was in or was the second, and whose log holds no report. `soak
+[<target>] [--variant release] [--minutes 60] [--warmup 2] [--rate 15]` runs
+`fenestal-dev pace` for the time asked, which it must last and then end by
+itself, and samples the resident set every ten seconds; after the warm-up it
+must stay within 5%. Under asan or tsan the growth is printed and not judged --
+asan's quarantine climbs to 256 MiB of its own -- and the checker's reports
+decide instead; what it leaves is a line in the ledger. Both take one of this
+desktop's own environments and send no input.
 
 ## The pacing sweep
 
@@ -659,8 +667,8 @@ command line is an environment and as much of `@machine:device` as narrows it.
 
 **A monitor is named for each machine.** `FNL_DRIVE_OUTPUT` names an output
 of this desktop, as `xrandr --listmonitors` does: an X11 window that opens on
-another is moved there, and it is the monitor a Wayland window's fullscreen is
-compared with. On another machine the round moves the window through the port
+another is moved there (a Wayland one stays where the compositor put it, and
+says where). On another machine the round moves the window through the port
 (the library's own `fnl_request_output()`) to the output
 `FNL_DRIVE_BARE_OUTPUT` names on a bare machine, `FNL_DRIVE_NATIVE_OUTPUT` on a
 laptop or `FNL_DRIVE_MAC_OUTPUT` on a Mac, and waits for the state to name it;
@@ -795,7 +803,10 @@ on -- loads `uinput` now and at every boot, sends the kernel's messages to VT
 12, installs `fenestal-gpu-driver` for the library's own move between kernel
 drivers, fetches the debug info of the installed Vulkan drivers and layers and
 of Mesa's drivers, so that a checker names their frames, and writes the name
-down. `--status`, `--up` and `--down` are the rest; `--down` gives the panel's
+down. On Arch the packages come from the database of the machine's last update
+(`pacman -S`), so none is newer than what it is installed beside; where the
+mirrors have moved on it says to update the machine first, which it leaves to
+you. `--status`, `--up` and `--down` are the rest; `--down` gives the panel's
 VT back with the servers, since a round's VT is a console nothing has written
 to and a panel left on it is black. The distributions are told apart by
 `/etc/os-release`, and `DISTROS` holds what differs between their packages; a
@@ -905,9 +916,9 @@ from a GNOME session would try to take the display GNOME holds.
 
 Kernel drivers written after a machine's address in `bare-hosts` (`schenker
 user@schenker nouveau nvidia`) are a KMS round each,
-`kms-vulkan-bare@schenker:nouveau` -- a name alone: the round runs on the
-driver the machine has, and `round --driver <name> <driver>` moves the GPU
-first. KMS's alone: under Xorg or weston the GPU may be the server's, and those
+`kms-vulkan-bare@schenker:nouveau`: the harness moves the GPU to that driver
+first and back after, as `round --driver <name> <driver>` moves it by hand.
+KMS's alone: under Xorg or weston the GPU may be the server's, and those
 rounds run on the driver the machine booted (DESIGN *Another kernel driver,
 with the window open*).
 

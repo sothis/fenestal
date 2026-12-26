@@ -837,8 +837,19 @@ bool agent_run(Agent *a, const char *exe, const char *args,
 		live   = agent_ssh(a, socktest, &po, &pr) && pr == 0 && po.p &&
 				 strstr(po.p, "up");
 		str_free(&po);
-		if (!live)
-			nap(0.2);
+		if (live)
+			break;
+		/* The relay ends with the program, and one that has ended opens no
+		 * port however long it is waited for. */
+		int st = 0;
+		if (waitpid(*relay, &st, WNOHANG) == *relay) {
+			*relay = 0;
+			fprintf(stderr, "agent: the program ended before it had a port "
+							"(%d)\n",
+					WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+			return false;
+		}
+		nap(0.2);
 	}
 	if (!live)
 		return false;
@@ -1133,22 +1144,10 @@ static bool mac_spawn(Agent *a, const char *host, char *why, size_t n)
 	a->child  = child;
 	a->fd     = to[1];
 	a->fd_out = back[0];
+	/* Nor in a program started from here, for agent_let_go_of()'s reason. */
+	(void)fcntl(a->fd, F_SETFD, FD_CLOEXEC);
+	(void)fcntl(a->fd_out, F_SETFD, FD_CLOEXEC);
 	return true;
-}
-
-/* The agent mac_spawn() started, ended and its pipes closed, for another. */
-static void mac_unspawn(Agent *a)
-{
-	if (a->fd >= 0)
-		close(a->fd);
-	if (a->fd_out >= 0)
-		close(a->fd_out);
-	a->fd = a->fd_out = -1;
-	if (a->child > 0) {
-		kill(a->child, SIGTERM);
-		waitpid(a->child, NULL, 0);
-		a->child = 0;
-	}
 }
 
 /* The Mac's agent, built here, copied over and answering `hello`: what any
@@ -1162,6 +1161,9 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 	if (!a)
 		return NULL;
 	a->fd = a->fd_out = -1;
+	/* A Mac's agent dials nothing back, and its two are -1 all the same:
+	 * left 0, agent_close() closes the harness's own standard input, and the
+	 * next agent's pipe is made there and is gone before ssh reads it. */
 	a->listen_a = a->listen_r = -1;
 	a->timeout_ms     = 30000;
 	snprintf(a->host, sizeof a->host, "%s", host);
@@ -1200,10 +1202,9 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 	agent_ssh(a, mk, &o, &rc);
 	str_free(&o);
 	o = (Str){ 0 };
-	/* Copied beside its place and renamed over it: a copy written in place
-	 * rewrites the file a former round's agent, still ending there, runs
-	 * from, and macOS may refuse the program started from the result; a
-	 * rename leaves that one its own file and this one a whole new one. */
+	/* Copied beside its place and renamed over it, so that an agent still
+	 * ending there keeps the file it runs from, and no copy cut short is
+	 * ever the one started. */
 	char scp[2400];
 	snprintf(scp, sizeof scp,
 			 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.1000s' "
@@ -1227,28 +1228,16 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 		return NULL;
 	}
 	str_free(&o);
-	/* Asked twice: one started straight after another round's end has
-	 * said nothing to its first `hello` and answered the second's agent,
-	 * which the line below says each time it happens. */
-	for (int asked = 0;; asked++) {
-		if (!mac_spawn(a, host, why, n)) {
-			agent_close(a);
-			return NULL;
-		}
-		char said[256];
-		if (agent_ask(a, said, sizeof said, "hello"))
-			return a;
-		if (asked == 1) {
-			snprintf(why, n, "the Mac agent did not greet %s", host);
-			agent_close(a);
-			return NULL;
-		}
-		printf("  the Mac agent did not greet %s at once; started again\n",
-			   host);
-		fflush(stdout);
-		mac_unspawn(a);
-		nap(2.0);
+	if (!mac_spawn(a, host, why, n)) {
+		agent_close(a);
+		return NULL;
 	}
+	if (!agent_ask(a, NULL, 0, "hello")) {
+		snprintf(why, n, "the Mac agent did not greet %s", host);
+		agent_close(a);
+		return NULL;
+	}
+	return a;
 }
 
 Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
@@ -1295,6 +1284,9 @@ Agent *agent_mac(const char *host, const char *source, char *why, size_t n)
 			return NULL;
 		}
 	}
+	/* As on Windows: a round that died left its window behind for this one
+	 * to find, ended only once nobody is found at the machine. */
+	agent_ask(a, NULL, 0, "kill fenestal-testbed fenestal-dev");
 	if (agent_ask(a, said, sizeof said, "iso"))
 		a->iso = strncmp(said + 3, "1", 1) == 0;
 	return a;

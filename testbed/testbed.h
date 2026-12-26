@@ -163,9 +163,10 @@ double testbed_proc_rss_mib(void);
  * Both are called from on_overlay, events first. */
 void testbed_overlay_event(FnlApp *app, const FnlEvent *ev);
 void testbed_overlay_draw(FnlApp *app, const FnlFrame *frame);
-/* --footprint-log: this process's CPU, RAM and VRAM said on stderr twice a
- * second, the figures the library's metrics panel shows. Before
- * fnl_init(). */
+/* --footprint-log: this process's CPU, as a share of one core, RAM and VRAM
+ * said on stderr twice a second: the figures the library's metrics panel
+ * shows, but for the CPU's, which it spreads over the machine's cores.
+ * Before fnl_init(). */
 void testbed_overlay_footprint_log(void);
 
 /* --frame-cpu-log: the per-frame CPU figure (fnl_frame_cpu_ms()) said on
@@ -194,6 +195,8 @@ void testbed_overlay_shapes_on(void);
 /* The GPU memory this process holds on the GPU drawing, in MiB: the
  * scene's API's figure. From on_overlay. */
 bool testbed_vram_mib(FnlApp *app, double *mib);
+/* Which of fnl_output_name_at()'s outputs the window is on, or -1. */
+int testbed_output_index(FnlApp *app);
 
 /* ---- titlebar_custom.c: the bar drawn with --custom-titlebar --------------
  *

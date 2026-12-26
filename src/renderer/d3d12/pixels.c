@@ -308,9 +308,12 @@ void d3d_pixels_record(App *a, const FnlFrame *fr)
 		s->read_in = D3D(a)->lists;
 		read = s->local;
 	}
-	/* The scene's rectangle again: the program's on_record, run first,
-	 * may have left a viewport or scissor of its own (a minimap), and the
-	 * shader reads the scene's pixels off the viewport. */
+	/* The scene's targets and its rectangle again: the program's on_record,
+	 * run first, may have left a target, a viewport or a scissor of its own
+	 * (a shadow map, a minimap), and the shader reads the scene's pixels off
+	 * the viewport. */
+	ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &sc.rtv, FALSE,
+												 &sc.dsv);
 	const D3D12_RECT sr = D3D(a)->scene_rect_now;
 	const D3D12_VIEWPORT vp = { (float)sr.left,
 								(float)sr.top,

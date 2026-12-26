@@ -56,15 +56,17 @@ extern "C" {
  *
  * The library's own device extensions are VK_KHR_swapchain and what it
  * finds offered of present wait and present id, present timing with present
- * id 2 and calibrated timestamps, VK_GOOGLE_display_timing, swapchain
- * maintenance 1, memory budget and the portability subset; its core feature
- * is dual-source blending. Names of these in a list are harmless. So is a
- * feature struct of present id, present wait, present id 2, present timing
- * or swapchain maintenance 1 in feature_chain: the library chains none of
- * its own beside it, and leaves the feature unused where the scene's struct
- * has it off. A scene that relies on none of this passes no setup, and is
- * made at the highest version the loader has, which is what api_version
- * above says it got. */
+ * id 2 and calibrated timestamps, VK_GOOGLE_display_timing, incremental
+ * present, swapchain maintenance 1, memory budget and the portability
+ * subset -- and on KMS, where frames are copied out, external memory by file
+ * descriptor, dma-buf and host pointer and the DRM format modifiers; its
+ * core feature is dual-source blending. Names of these in a list are harmless.
+ * So is a feature struct of present id, present wait, present id 2, present
+ * timing or swapchain maintenance 1 in feature_chain: the library chains none
+ * of its own beside it, and leaves the feature unused where the scene's struct
+ * has it off. A scene that relies on none of this passes no setup, and is made
+ * at the highest version the loader has, which is what api_version above says
+ * it got. */
 #define FNL_VULKAN_SETUP_EXTENSIONS_MAX 32
 typedef struct FnlVulkanSetup {
 	size_t       size;
@@ -120,7 +122,7 @@ typedef struct {
  * loss or a move to another renderer may free what it reads, so anywhere
  * else it returns false and writes nothing. False too where Vulkan does
  * not draw this window. */
-FNL_API bool fnl_vulkan_gpu(FnlApp *app, FnlVulkanGpu *out);
+FNL_API bool fnl_vulkan_gpu(FnlApp *app, FnlVulkanGpu *out); /* [render] */
 
 /* These two return Vulkan's own VkResult, not an FnlResult: they stand where
  * vkQueueSubmit and vkQueueWaitIdle would, and what they say is those calls'.
@@ -138,8 +140,8 @@ FNL_API bool fnl_vulkan_gpu(FnlApp *app, FnlVulkanGpu *out);
  * a fence of the submit's own instead (vkWaitForFences takes no lock). */
 FNL_API VkResult fnl_vulkan_queue_submit(FnlApp *app, uint32_t count,
 										 const VkSubmitInfo *submits,
-										 VkFence fence);
-FNL_API VkResult fnl_vulkan_queue_wait_idle(FnlApp *app);
+										 VkFence fence);  /* [render] */
+FNL_API VkResult fnl_vulkan_queue_wait_idle(FnlApp *app); /* [render] */
 
 /* What a scene pipeline must be built compatible with.
  *
@@ -178,7 +180,7 @@ typedef struct {
  * on_overlay, and not from a fnl_scene_prepare() job, which is handed the
  * layout it builds for. False, writing nothing, on any other thread. */
 FNL_API bool fnl_vulkan_scene_layout(FnlApp *app, FnlSceneTarget target,
-									 FnlVulkanSceneLayout *out);
+									 FnlVulkanSceneLayout *out); /* [render] */
 
 /* The command buffer for this frame's scene. Call it only from inside
  * on_record, on the thread that runs it; anywhere else it returns false, and

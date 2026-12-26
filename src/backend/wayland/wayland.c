@@ -123,7 +123,11 @@ static void surface_set_geometry(App *a, int w, int h, int m)
  * which overstates it by whatever the shell reserves. Bounds larger than the
  * mode are another output's work area: mutter sends the one its saved,
  * unmaximized place is on, which a window maximized onto another monitor
- * has left (the desk: 3773 pt of DP-1's for a window on HDMI-1's 1920). */
+ * has left (the desk: 3773 pt of DP-1's for a window on HDMI-1's 1920).
+ * Larger than rounding makes them, that is: the scale came rounded to a
+ * 120th and the size it gives rounded again, so an output's own bounds can
+ * be a few points past the mode over the scale -- a point on KWin at 150 %
+ * of 2560, two on mutter 46 at 175 % of 1920. */
 static void refresh_size_bounds(App *a)
 {
 	struct BackendState *p = a->backend_state;
@@ -133,7 +137,8 @@ static void refresh_size_bounds(App *a)
 	 * (rank.c). Nothing is spaced by it where frames are invited; a loop
 	 * at rest waits a period of it for a signal instead of a 60 Hz one. */
 	app_publish_refresh(a, cur ? cur->refresh_mhz : 0);
-	int mode_w = 0, mode_h = 0;
+	int mode_w = 0, mode_h = 0; /* the room, at the scale as it was sent */
+	int fit_w = 0, fit_h = 0;   /* the most that rounds to that scale */
 	if (cur && cur->mode_w > 0) {
 		int os = p->preferred_scale120 > 0 ? p->preferred_scale120
 				 : cur->scale > 0          ? cur->scale * 120
@@ -145,10 +150,16 @@ static void refresh_size_bounds(App *a)
 		const int mh = cur->turned ? cur->mode_w : cur->mode_h;
 		mode_w       = mw * 120 / os;
 		mode_h       = mh * 120 / os;
+		fit_w        = mode_w;
+		fit_h        = mode_h;
+		if (os != 120) {
+			fit_w = (mw * 240 + 2 * os - 2) / (2 * os - 1);
+			fit_h = (mh * 240 + 2 * os - 2) / (2 * os - 1);
+		}
 	}
 	const bool fits = p->bounds_w > 0 && p->bounds_h > 0 &&
-					  (!mode_w || (p->bounds_w <= mode_w &&
-								   p->bounds_h <= mode_h));
+					  (!mode_w || (p->bounds_w <= fit_w &&
+								   p->bounds_h <= fit_h));
 	if (fits) {
 		a->out_w_pt = p->bounds_w;
 		a->out_h_pt = p->bounds_h;
@@ -384,7 +395,10 @@ static void update_scale(App *a)
 	 * made. */
 	if (!a->backend_state)
 		return;
-	(void)app_publish_scale(a, resolve_scale120(a));
+	const int s120 = resolve_scale120(a);
+	app_reticle_scale(a, (double)s120 / want_s120(a));
+	if (app_publish_scale(a, s120))
+		app_reticle_clamp(a);
 }
 
 static void outputs_changed(App *a)
@@ -621,8 +635,8 @@ static void key_repeat_fire(struct BackendHostState *hs)
 		key_repeat_stop(hs);
 		return;
 	}
-	app_key_repeat(a, key_from_evdev(hs->repeat_key));
-	key_type(a, hs->repeat_key, true);
+	if (app_key_repeat(a, key_from_evdev(hs->repeat_key)))
+		key_type(a, hs->repeat_key, true);
 	/* From the deadline, not from now: a wake that lands late would stretch
 	 * every period by its lateness. One repeat however late, as above. */
 	const double now = now_seconds();
@@ -657,12 +671,20 @@ static void kb_enter(void *data, struct wl_keyboard *kb, uint32_t serial,
 	uint32_t *k;
 	wl_array_for_each(k, keys) app_key_seed(a, key_from_evdev(*k));
 
-	/* After the seeding, so fnl_key_down() is right when the event is read. */
+	/* After the seeding, so fnl_key_down() is right when the event is read.
+	 * The input method has an enter of its own (ti_enter()). */
 	hs->kb_focused = true;
 	app_post_focus(a, true);
-	/* The input method follows the keyboard: enabled for this window if it
-	 * asked for text, disabled for the one before. */
-	ti_apply(hs);
+}
+
+/* The focus where the seat has no keyboard to enter a window with it: the
+ * window the compositor shows as the active one has it, for a program that
+ * waits for it and for the pads, whose events go by it. */
+static void focus_by_active(App *a)
+{
+	const struct BackendState *p = a->backend_state;
+	if (!p->host->keyboard && a->has_focus != p->cfg_activated)
+		app_post_focus(a, p->cfg_activated);
 }
 
 /* The keyboard has gone, by focus or by capability, and no release will arrive
@@ -695,11 +717,12 @@ static void kb_leave(void *data, struct wl_keyboard *kb, uint32_t serial,
 		return;
 	kb_drop_held(a);
 
-	/* After the drop, for kb_enter()'s reason. */
+	/* After the drop, for kb_enter()'s reason. The input method stays on
+	 * this window until its own leave: what it was composing may be
+	 * committed in between, and is this window's (ti_window). */
 	hs->kb_focused = false;
 	hs->kb_window  = NULL;
 	app_post_focus(a, false);
-	ti_apply(hs);
 }
 static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial,
 				   uint32_t time, uint32_t key, uint32_t state)
@@ -722,22 +745,20 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial,
 	 * so that no binding fires twice on one physical press. The held set is
 	 * the library's, seeded by kb_enter() from the compositor's array. */
 	if (pressed && k != FNL_KEY_UNKNOWN && fnl_key_down(a, k)) {
-		app_key_repeat(a, k);
-		if (app_text_input(a) || ctl_fps_editing(a))
+		if (app_key_repeat(a, k))
 			key_type(a, key, true);
 		return;
 	}
 
 	/* Key first, text second: the order fenestal.h promises. */
-	app_key(a, k, pressed);
+	const bool types = app_key(a, k, pressed);
 
 	if (!pressed) {
 		if (hs->repeat_armed && key == hs->repeat_key)
 			key_repeat_stop(hs);
 		return;
 	}
-	/* The titlebar's own field, as above. */
-	if (!app_text_input(a) && !ctl_fps_editing(a))
+	if (!types)
 		return;
 
 	key_type(a, key, false);
@@ -1230,7 +1251,9 @@ static void wl_cursor_changed(App *a)
 	}
 	if (!hs->pointer || !hs->pointer_inside || hs->ptr_window != a)
 		return;
-	const Zone z = deco_hit(a, win_pt(a, a->ptr_x), win_pt(a, a->ptr_y), &edge);
+	/* Under the mouse, whose cursor it is, wherever a finger is. */
+	const Zone z =
+		deco_hit(a, win_pt(a, hs->mouse_x), win_pt(a, hs->mouse_y), &edge);
 	cursor_update(a, z, edge);
 }
 
@@ -1240,6 +1263,32 @@ static void wl_cursor_changed(App *a)
 static void post_motion(App *a)
 {
 	app_pointer_motion(a, win_pt(a, a->ptr_x), win_pt(a, a->ptr_y));
+}
+
+/* The pointer is the mouse again, where it is: a finger or a pen that has
+ * been the pointer since its last motion left its own place in App::ptr_x,
+ * and a button or a wheel carries none to put in it. */
+static void ptr_place(const struct BackendHostState *hs, App *a)
+{
+	a->ptr_x = hs->mouse_x;
+	a->ptr_y = hs->mouse_y;
+}
+
+/* The pointer gone from the window with buttons of the mouse's held on it:
+ * a press keeps the pointer there, so what took it is a grab of the
+ * compositor's -- its switcher, its lock screen -- and the release goes to
+ * that. Let go here, as buttons_handed_over() lets them go for a move, or
+ * the caller holds the button and no finger is the pointer (touch_down())
+ * until it is next clicked. The mouse's alone: a finger's press and a pen's
+ * are still theirs to end. */
+static void ptr_buttons_end(struct BackendHostState *hs, App *a)
+{
+	const uint32_t held = hs->ptr_buttons;
+	const double x = win_pt(a, hs->mouse_x), y = win_pt(a, hs->mouse_y);
+	hs->ptr_buttons = 0;
+	for (int b = FNL_BUTTON_LEFT; b <= FNL_BUTTON_RIGHT; b++)
+		if (held & (1u << b))
+			app_pointer_button(a, (FnlButton)b, false, x, y, 0);
 }
 
 static void ptr_enter(void *data, struct wl_pointer *wp, uint32_t serial,
@@ -1257,15 +1306,18 @@ static void ptr_enter(void *data, struct wl_pointer *wp, uint32_t serial,
 	if (hs->ptr_window && hs->ptr_window != a) {
 		App *prev = hs->ptr_window;
 		prev->backend_state->left_held = false;
+		ptr_buttons_end(hs, prev);
 		deco_release(prev);
 		app_reticle_publish(prev);
-		app_pointer_presence(prev, false, win_pt(prev, prev->ptr_x),
-							 win_pt(prev, prev->ptr_y));
+		app_pointer_presence(prev, false, win_pt(prev, hs->mouse_x),
+							 win_pt(prev, hs->mouse_y));
 	}
 	hs->ptr_window        = a;
 	hs->pointer_serial    = serial;
-	a->ptr_x              = wl_fixed_to_double(sx);
-	a->ptr_y              = wl_fixed_to_double(sy);
+	hs->ptr_buttons       = 0;
+	hs->mouse_x           = wl_fixed_to_double(sx);
+	hs->mouse_y           = wl_fixed_to_double(sy);
+	ptr_place(hs, a);
 	hs->current_shape     = 0; /* a cursor is set per enter, hidden included */
 	hs->pointer_inside    = true;
 	p->left_held          = false; /* a release elsewhere is never delivered */
@@ -1299,9 +1351,11 @@ static void ptr_leave(void *data, struct wl_pointer *p, uint32_t serial,
 	if (hs->ptr_window == a)
 		hs->ptr_window = NULL;
 	a->backend_state->left_held = false;
+	ptr_buttons_end(hs, a);
 	deco_release(a); /* the press is someone else's problem now */
 	app_reticle_publish(a);
-	app_pointer_presence(a, false, win_pt(a, a->ptr_x), win_pt(a, a->ptr_y));
+	app_pointer_presence(a, false, win_pt(a, hs->mouse_x),
+						 win_pt(a, hs->mouse_y));
 }
 static void ptr_motion(void *data, struct wl_pointer *wp, uint32_t time,
 					   wl_fixed_t sx, wl_fixed_t sy)
@@ -1311,8 +1365,9 @@ static void ptr_motion(void *data, struct wl_pointer *wp, uint32_t time,
 	App *a                      = hs ? hs->ptr_window : NULL;
 	if (!a)
 		return;
-	a->ptr_x = wl_fixed_to_double(sx);
-	a->ptr_y = wl_fixed_to_double(sy);
+	hs->mouse_x = wl_fixed_to_double(sx);
+	hs->mouse_y = wl_fixed_to_double(sy);
+	ptr_place(hs, a);
 	loop_input_ms(a, time);
 	post_motion(a);
 	deco_drag(a, win_pt(a, a->ptr_x), win_pt(a, a->ptr_y));
@@ -1350,6 +1405,12 @@ static void ptr_button(void *data, struct wl_pointer *wp, uint32_t serial,
 		if (pressed)
 			p->left_serial = serial;
 	}
+	/* Before the press: a move it starts lets go of what it finds held. */
+	if (pressed)
+		hs->ptr_buttons |= 1u << b;
+	else
+		hs->ptr_buttons &= ~(1u << b);
+	ptr_place(hs, a);
 	loop_input_ms(a, time);
 	app_pointer_button(a, b, pressed, win_pt(a, a->ptr_x), win_pt(a, a->ptr_y),
 					   time);
@@ -1373,6 +1434,7 @@ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t ax,
 	if (!a)
 		return;
 	const int i = ax == WL_POINTER_AXIS_HORIZONTAL_SCROLL ? 1 : 0;
+	ptr_place(hs, a);
 	loop_input_ms(a, t);
 	if (hs->axis_twin[i]) {
 		/* The count came in this frame's axis_discrete, which has no
@@ -1412,6 +1474,7 @@ static void ptr_frame(void *d, struct wl_pointer *p)
 			const double n = hs->axis_notch[i];
 			if (!hs->axis_twin[i] || (n > -1e-6 && n < 1e-6))
 				continue;
+			ptr_place(hs, a);
 			app_pointer_scroll(a, win_pt(a, a->ptr_x),
 							   win_pt(a, a->ptr_y), i ? n : 0.0,
 							   i ? 0.0 : n);
@@ -1545,7 +1608,9 @@ static void touch_end(struct BackendHostState *hs)
 	const bool was = a->touch_driving;
 	app_pointer_from_touch(a, true);
 	a->backend_state->left_held = false;
-	const double x = win_pt(a, a->ptr_x), y = win_pt(a, a->ptr_y);
+	/* The contact's own place: App::ptr_x is the mouse's where that was
+	 * used beside it. */
+	const double x = win_pt(a, hs->touch_x), y = win_pt(a, hs->touch_y);
 	app_pointer_button(a, FNL_BUTTON_LEFT, false, x, y, 0);
 	if (!touch_mouse_inside(hs, a))
 		app_pointer_presence(a, false, x, y);
@@ -1635,9 +1700,9 @@ static void touch_down(void *data, struct wl_touch *t, uint32_t serial,
 	p->left_serial   = serial;
 	p->left_held     = true;
 	/* Where the pointer is, as far as the window knows: the mouse's next
-	 * motion puts its own back. */
-	a->ptr_x = sxd;
-	a->ptr_y = syd;
+	 * event puts its own back (ptr_place()). */
+	a->ptr_x = hs->touch_x = sxd;
+	a->ptr_y = hs->touch_y = syd;
 	app_pointer_from_touch(a, true);
 	if (!touch_mouse_inside(hs, a))
 		app_pointer_presence(a, true, x, y);
@@ -1685,8 +1750,8 @@ static void touch_motion(void *data, struct wl_touch *t, uint32_t time,
 			  hs->touches[i].y, 1.0f);
 	if (hs->touch_window != a || id != hs->touch_id)
 		return;
-	a->ptr_x = sxd;
-	a->ptr_y = syd;
+	a->ptr_x = hs->touch_x = sxd;
+	a->ptr_y = hs->touch_y = syd;
 	app_pointer_from_touch(a, true);
 	post_motion(a);
 	/* Past the slop on the bar this hands the contact to the compositor
@@ -1869,7 +1934,7 @@ static void tool_post(struct BackendHostState *hs, WlTool *t, uint32_t time)
 	const double x = win_pt(a, t->sx), y = win_pt(a, t->sy);
 	if (t->moved) {
 		/* Where the pointer is, as far as the window knows: the mouse's
-		 * next motion puts its own back. */
+		 * next event puts its own back (ptr_place()). */
 		a->ptr_x = t->told_x = t->sx;
 		a->ptr_y = t->told_y = t->sy;
 		post_motion(a);
@@ -2497,17 +2562,16 @@ static void ti_keep(char *dst, size_t size, const char *text)
 				n);
 }
 
-/* One text input, made from the seat: enabled while the window with the
- * keyboard has asked for text and the compositor has told the input method
- * its surface has the focus. The window it was enabled for is remembered, so
- * the composition it held is wiped from *that* window when it ends, whichever
- * window ends it. */
+/* One text input, made from the seat: enabled while the window its focus is
+ * on, by the compositor's word (ti_window), has asked for text. The window
+ * it was enabled for is remembered, so the composition it held is wiped from
+ * *that* window when it ends, whichever window ends it. */
 static void ti_apply(struct BackendHostState *hs)
 {
 	if (!hs || !hs->ti)
 		return;
-	App *want = hs->kb_window;
-	const bool on = hs->ti_focus && want && app_text_input(want);
+	App *want     = hs->ti_window;
+	const bool on = want && app_text_input(want);
 
 	/* Another window's with no leave between: its composition ends with it,
 	 * and the input is enabled again, which resets what was said for that one.
@@ -2565,7 +2629,7 @@ static void ti_enter(void *data, struct zwp_text_input_v3 *ti,
 	struct BackendHostState *hs = hs_of(data);
 	if (!hs)
 		return;
-	hs->ti_focus = win_for_surface(hs, s) != NULL;
+	hs->ti_window = win_for_surface(hs, s);
 	ti_apply(hs);
 }
 static void ti_leave(void *data, struct zwp_text_input_v3 *ti,
@@ -2576,7 +2640,7 @@ static void ti_leave(void *data, struct zwp_text_input_v3 *ti,
 	struct BackendHostState *hs = hs_of(data);
 	if (!hs)
 		return;
-	hs->ti_focus = false;
+	hs->ti_window = NULL;
 	ti_apply(hs);
 }
 static void ti_preedit(void *data, struct zwp_text_input_v3 *ti,
@@ -2669,6 +2733,7 @@ static void wl_text_input_changed(App *a)
 static const char *const CLIP_MIME[] = { NULL, "text/plain", "UTF8_STRING",
 										 "text/plain;charset=utf-8" };
 #define CLIP_KINDS ((int)(sizeof CLIP_MIME / sizeof CLIP_MIME[0]))
+#define CLIP_KIND_PLAIN 1 /* the one that does not say its encoding */
 #define CLIP_CHUNK ((size_t)65536)
 /* How long a copy's reader is given for the whole string, however it
  * paces its reads; a paste's owner has CLIP_PATIENCE_S (clip_linux.h).
@@ -2700,8 +2765,28 @@ static void clip_answer_all(struct BackendHostState *hs, const char *text,
 		}
 }
 
+/* Whether what arrived is UTF-8, which "text/plain" does not say: the STRING
+ * of an X11 program is Latin-1, and mutter hands it on under that name byte
+ * for byte. */
+static bool clip_is_utf8(ClipIn *c)
+{
+	if (!c->buf)
+		return true;
+	c->buf[c->len]  = '\0'; /* in the room clip_in_room() keeps for it */
+	const char *end = c->buf + c->len;
+	for (const char *s = c->buf; s < end;) {
+		uint32_t cp;
+		bool ok;
+		s = utf8_decode(s, &cp, &ok);
+		if (!ok)
+			return false;
+	}
+	return true;
+}
+
 /* `whole` is whether all of it arrived: a paste cut short may end inside a
- * character, and is reported as no text. The answer is every waiting
+ * character, and is reported as no text, as one in another encoding is --
+ * what the caller is promised is UTF-8. The answer is every waiting
  * window's: the waiter's buffer changes hands, a copy to each other that
  * asked while it was coming. */
 static void clip_finish(struct BackendHostState *hs, bool whole)
@@ -2711,6 +2796,11 @@ static void clip_finish(struct BackendHostState *hs, bool whole)
 		clip_in_free(&hs->clip);
 		clip_answer_all(hs, NULL, 0);
 		return;
+	}
+	if (whole && hs->clip_kind == CLIP_KIND_PLAIN && !clip_is_utf8(&hs->clip)) {
+		fnl_log(FNL_LOG_INFO, "the clipboard is offered as text/plain alone "
+							  "and is not UTF-8; pasted as no text");
+		whole = false;
 	}
 	for (App *w = hs->open_list; w; w = w->backend_state->open_next)
 		if (w != hs->clip_waiter && w->backend_state->clip_waiting) {
@@ -2799,7 +2889,8 @@ static void wl_clipboard_request(App *a)
 		clip_answer_all(hs, NULL, 0);
 		return;
 	}
-	hs->clip_fd = fds[0];
+	hs->clip_fd     = fds[0];
+	hs->clip_kind   = hs->offer_sel_kind;
 	hs->clip_waiter = a;
 	clip_in_renew(&hs->clip);
 }
@@ -3075,8 +3166,16 @@ static void seat_caps(void *data, struct wl_seat *seat, uint32_t caps)
 	bool has_kb = caps & WL_SEAT_CAPABILITY_KEYBOARD;
 	if (has_kb && !hs->keyboard) {
 		hs->keyboard = wl_seat_get_keyboard(seat);
-		if (hs->keyboard)
+		if (hs->keyboard) {
 			wl_keyboard_add_listener(hs->keyboard, &keyboard_listener, data);
+			/* Its enter says from here which window has the focus, and it
+			 * need not be the active one (focus_by_active()). */
+			WL_FOR_EACH_WINDOW(hs, w)
+			{
+				if (w->has_focus)
+					app_post_focus(w, false);
+			}
+		}
 	} else if (!has_kb && hs->keyboard) {
 		release_keyboard(hs->keyboard);
 		hs->keyboard = NULL;
@@ -3090,7 +3189,7 @@ static void seat_caps(void *data, struct wl_seat *seat, uint32_t caps)
 			app_post_focus(hs->kb_window, false);
 		}
 		hs->kb_window = NULL;
-		ti_apply(hs);
+		WL_FOR_EACH_WINDOW(hs, w) focus_by_active(w);
 	}
 	bool has_ptr = caps & WL_SEAT_CAPABILITY_POINTER;
 	if (has_ptr && !hs->pointer) {
@@ -3112,10 +3211,11 @@ static void seat_caps(void *data, struct wl_seat *seat, uint32_t caps)
 		if (in) {
 			hs->current_shape            = 0;
 			in->backend_state->left_held = false;
+			ptr_buttons_end(hs, in);
 			deco_release(in);
 			app_reticle_publish(in);
-			app_pointer_presence(in, false, win_pt(in, in->ptr_x),
-								 win_pt(in, in->ptr_y));
+			app_pointer_presence(in, false, win_pt(in, hs->mouse_x),
+								 win_pt(in, hs->mouse_y));
 		}
 		WL_FOR_EACH_WINDOW(hs, w) release_pointer_capture(w);
 		if (hs->cursor_device) {
@@ -3402,10 +3502,9 @@ static void seat_gone(struct Host *h)
 {
 	struct BackendHostState *hs = hs_of(h);
 	seat_caps(h, hs->seat, 0);
-	/* The keyboard gone, ti_apply() has ended a composition already; the
-	 * object goes with what it entered. */
+	/* The object goes with what it entered, a composition ended first. */
 	if (hs->ti) {
-		hs->ti_focus = false;
+		hs->ti_window = NULL;
 		ti_apply(hs);
 		zwp_text_input_v3_destroy(hs->ti);
 		hs->ti = NULL;
@@ -3606,6 +3705,7 @@ static void xdg_surface_configure(void *data, struct xdg_surface *xs,
 	bool was_fullscreen = a->is_fullscreen;
 	a->is_fullscreen    = p->cfg_fullscreen;
 	a->is_maximized     = p->cfg_maximized;
+	p->fs_asked         = false;
 	/* The caret was reported in surface space, grab ring included, and the
 	 * ring has just come or gone. */
 	if (was_fullscreen != a->is_fullscreen && p->host->ti_enabled_for == a)
@@ -3653,7 +3753,8 @@ static void xdg_surface_configure(void *data, struct xdg_surface *xs,
 	/* After cur_*: the device ceiling bounds this size times this scale.
 	 * Published with the size in one locked update, so the render thread never
 	 * pairs one configure's size with another's scale. */
-	int s120 = resolve_scale120(a);
+	const int s120 = resolve_scale120(a);
+	app_reticle_scale(a, (double)s120 / want_s120(a));
 
 	fnl_mutex_lock(&a->lock);
 	a->want_w        = w;
@@ -3674,6 +3775,7 @@ static void xdg_surface_configure(void *data, struct xdg_surface *xs,
 
 	/* Any configure can shrink the area under the reticle. */
 	app_reticle_clamp(a);
+	focus_by_active(a);
 }
 static const struct xdg_surface_listener xdg_surface_listener = {
 	.configure = xdg_surface_configure,
@@ -4005,6 +4107,7 @@ static void request_window_size(App *a, int w, int h)
  * decide this. */
 static void wl_set_fullscreen(App *a, bool on)
 {
+	a->backend_state->fs_asked = on;
 	if (on)
 		xdg_toplevel_set_fullscreen(a->backend_state->xdg_toplevel, NULL);
 	else
@@ -4024,7 +4127,9 @@ static void wl_set_output(App *a, const char *name)
 		if (!p->host->outputs[i].name[0] ||
 			strcmp(p->host->outputs[i].name, name) != 0)
 			continue;
-		if (a->is_fullscreen)
+		/* Or asked to be, in the same turn and not yet answered: the
+		 * request again, with the output, is the one that stands. */
+		if (a->is_fullscreen || p->fs_asked)
 			xdg_toplevel_set_fullscreen(p->xdg_toplevel,
 										p->host->outputs[i].handle);
 		else
@@ -4051,8 +4156,9 @@ static void wl_minimize(App *a)
 
 /* The optional globals left unbound, said once and only when there are any:
  * each has a fallback, and the log is how a run on a compositor that lacks
- * one knows the fallback is what it drove. Not text input where
- * FNL_NO_INPUT_METHOD declined it. */
+ * one knows the fallback is what it drove. Text input that
+ * FNL_NO_INPUT_METHOD declined has a line of its own, which is how a round
+ * knows whose composer typed. */
 static void log_unbound_globals(struct BackendHostState *hs)
 {
 	const struct {
@@ -4088,6 +4194,9 @@ static void log_unbound_globals(struct BackendHostState *hs)
 	if (used)
 		fnl_log(FNL_LOG_INFO, "not bound, so their fallbacks are in use: %s",
 				list);
+	if (ti_refused())
+		fnl_log(FNL_LOG_INFO, "input method left unbound by "
+				"FNL_NO_INPUT_METHOD: text is composed here");
 }
 
 /* The host's connection: the display, its registry, and the globals bound from
@@ -4124,10 +4233,10 @@ static FNL_MUST_USE FnlResult connect_display(App *a)
 }
 
 /* The token's answer: the compositor names the token to activate with, or
- * never answers. The surface is the window's own. The token is asked for
+ * never answers. The surface is the new window's. The token is asked for
  * after the first configure, before the first frame's buffer maps the
- * surface: a compositor may hold the request until the map, or pass it over
- * (TODO.md). */
+ * surface: mutter from 47 and KWin from 6.5 hold the request until the map,
+ * by their sources, and mutter 46 passes it over. */
 static void activation_done(void *data, struct xdg_activation_token_v1 *token,
 							const char *token_str)
 {
@@ -4144,11 +4253,14 @@ static const struct xdg_activation_token_v1_listener activation_listener = {
 	.done = activation_done,
 };
 
-/* Ask the compositor to activate the new window: the token names the app and
- * the surface, and the compositor decides whether a launch may take focus.
- * Mutter and KWin accept one that carries a user action; a launch from the
- * background is their call, and a refused request is no error -- the window is
- * shown and a click still focuses it. */
+/* Ask the compositor to activate the new window. It decides, by whether the
+ * token carries an action of the user's: a launcher's carries the click that
+ * launched the program, and one of this program's own the last input of the
+ * window that has the keyboard, which a second window is opened from. With
+ * neither there is nothing to ask with: mutter refuses a token without a
+ * seat always, and KWin while another window is active. A launch from the
+ * background is the compositor's call, and a refused request is no error --
+ * the window is shown and a click still focuses it. */
 static void activation_request(App *a)
 {
 	struct BackendState *p = a->backend_state;
@@ -4156,17 +4268,20 @@ static void activation_request(App *a)
 	if (!hs->activation || p->activation_token)
 		return;
 	/* A launcher that activates what it starts -- a desktop's menu, a
-	 * terminal -- hands its token down in the environment, and that one
-	 * carries the click that launched the program, which a token of the
-	 * window's own does not. Left set, not unset: another thread may read
-	 * the environment, and a token spent is refused, not harmful. The
-	 * window's own is asked for as well, for a launcher that left a stale
-	 * one. */
+	 * terminal -- hands its token down in the environment. Left set, not
+	 * unset: another thread may read the environment, and a token spent is
+	 * refused, not harmful. And alone: KWin from 6.5 keeps one token for a
+	 * window not yet mapped, the last it was given, so one of the window's
+	 * own sent after it would put the launcher's out. */
 	const char *launch = getenv("XDG_ACTIVATION_TOKEN");
 	if (launch && launch[0] && !hs->launch_token_spent) {
 		hs->launch_token_spent = true;
 		xdg_activation_v1_activate(hs->activation, launch, p->surface);
+		return;
 	}
+	const App *from = hs->kb_window;
+	if (!from || !hs->seat)
+		return;
 	struct xdg_activation_token_v1 *token =
 		xdg_activation_v1_get_activation_token(hs->activation);
 	if (!token)
@@ -4174,7 +4289,9 @@ static void activation_request(App *a)
 	p->activation_token = token;
 	xdg_activation_token_v1_add_listener(token, &activation_listener, p);
 	xdg_activation_token_v1_set_app_id(token, a->host->app_id);
-	xdg_activation_token_v1_set_surface(token, p->surface);
+	/* The surface that asks, not the one to activate. */
+	xdg_activation_token_v1_set_surface(token, from->backend_state->surface);
+	xdg_activation_token_v1_set_serial(token, hs->input_serial, hs->seat);
 	xdg_activation_token_v1_commit(token);
 }
 
@@ -4614,8 +4731,11 @@ static void wl_flush(App *a)
 		const bool hint = fnl_atomic_load_bool(&p->hint_dirty);
 		uint32_t hint_gen = 0;
 		if (hint) {
-			hint_gen = fnl_atomic_load_u32(&p->hint_gen);
+			/* The flag down before the count is read: a request between the
+			 * two is then in the count, and one after it leaves the flag up
+			 * for the next flush. */
 			fnl_atomic_store_bool(&p->hint_dirty, false);
+			hint_gen = fnl_atomic_load_u32(&p->hint_gen);
 		}
 		if (p->parent_dirty ||
 			(hint && (p->present != p->surface ||
@@ -4920,6 +5040,11 @@ static void wl_window_close(App *a)
 	 * drops it below. */
 	if (hs->ti_enabled_for == a)
 		ti_drop(hs);
+	/* Nor does the input method's: disabled for it here. */
+	if (hs->ti_window == a) {
+		hs->ti_window = NULL;
+		ti_apply(hs);
+	}
 
 	if (hs->kb_window == a) {
 		/* No leave comes with a close: the repeat it may have armed
@@ -4927,7 +5052,6 @@ static void wl_window_close(App *a)
 		key_repeat_stop(hs);
 		hs->kb_window  = NULL;
 		hs->kb_focused = false;
-		ti_apply(hs);
 	}
 	if (hs->ptr_window == a) {
 		hs->ptr_window     = NULL;
@@ -5200,7 +5324,8 @@ static void pen_handed_over(struct BackendHostState *hs, App *a)
  * release the compositor does send later says so again. */
 static void buttons_handed_over(App *a)
 {
-	a->backend_state->left_held = false;
+	a->backend_state->left_held         = false;
+	a->backend_state->host->ptr_buttons = 0;
 	const double x = win_pt(a, a->ptr_x), y = win_pt(a, a->ptr_y);
 	for (int b = FNL_BUTTON_LEFT; b <= FNL_BUTTON_RIGHT; b++)
 		if (a->buttons_down & (1u << b))
@@ -5312,6 +5437,7 @@ const FnlBackendVtbl fnl_backend_wayland = {
 	.window_close            = wl_window_close,
 	.pump                    = wl_pump,
 	.wakeup                  = wl_wakeup,
+	.thread_join             = backend_thread_join,
 	.watch_add               = wl_watch_add,
 	.watch_set               = wl_watch_set,
 	.watch_del               = wl_watch_del,

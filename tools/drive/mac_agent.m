@@ -865,13 +865,24 @@ static bool source_enabled(TISInputSourceRef src)
 	return on && CFBooleanGetValue(on);
 }
 
-static NSString *layout_now(void)
+/* The source the session typed through before the first one selected here,
+ * and the one enabled here that was not: the session's and the user's list's
+ * own, which outlive this agent, so let_go() puts them back where a harness
+ * went before it asked for that. */
+static NSString *g_layout_was, *g_layout_added;
+
+static NSString *layout_id(void)
 {
 	TISInputSourceRef cur = TISCopyCurrentKeyboardInputSource();
 	NSString *sid = [source_id(cur) copy];
 	if (cur)
 		CFRelease(cur);
-	return [@"ok " stringByAppendingString:sid];
+	return sid;
+}
+
+static NSString *layout_now(void)
+{
+	return [@"ok " stringByAppendingString:layout_id()];
 }
 
 /* Enabled, so that it can be selected; "ok <id> <1 if it was already>". */
@@ -886,6 +897,8 @@ static NSString *layout_load(NSString *sid)
 	if (st != noErr)
 		return [NSString stringWithFormat:@"err %@ not enabled: %d", sid,
 				(int)st];
+	if (!had)
+		g_layout_added = [sid copy];
 	return [NSString stringWithFormat:@"ok %@ %d", sid, had];
 }
 
@@ -894,11 +907,14 @@ static NSString *layout_select(NSString *sid)
 	TISInputSourceRef src = source_by_id(sid);
 	if (!src)
 		return [@"err no input source " stringByAppendingString:sid];
+	NSString *was = g_layout_was ?: layout_id();
 	const OSStatus st = TISSelectInputSource(src);
 	CFRelease(src);
-	return st == noErr ? @"ok"
-					   : [NSString stringWithFormat:@"err %@ not selected: "
-						  "%d", sid, (int)st];
+	if (st != noErr)
+		return [NSString stringWithFormat:@"err %@ not selected: %d", sid,
+				(int)st];
+	g_layout_was = [sid isEqualToString:was] ? nil : was;
+	return @"ok";
 }
 
 static NSString *layout_drop(NSString *sid)
@@ -908,6 +924,8 @@ static NSString *layout_drop(NSString *sid)
 		return @"ok";
 	TISDisableInputSource(src);
 	CFRelease(src);
+	if ([sid isEqualToString:g_layout_added])
+		g_layout_added = nil;
 	return @"ok";
 }
 
@@ -1176,9 +1194,14 @@ static NSString *answer(NSArray<NSString *> *a)
 
 /* What a harness that went without saying so left down, let up: a button,
  * a modifier or the repeating key held past the agent would stay down on
- * the Mac's desktop for whoever comes next. */
+ * the Mac's desktop for whoever comes next, and so would a layout it was
+ * switched to. */
 static void let_go(void)
 {
+	if (g_layout_was)
+		(void)layout_select(g_layout_was);
+	if (g_layout_added)
+		(void)layout_drop(g_layout_added);
 	for (int i = 0; i < 3; i++)
 		if (g_buttons & (1 << i))
 			button(i + 1, false);
@@ -1195,6 +1218,10 @@ static void let_go(void)
 
 int main(void)
 {
+	/* A harness that has gone closes its end under an answer: the write
+	 * fails then, the next read ends the loop, and what is held is let go
+	 * below. */
+	signal(SIGPIPE, SIG_IGN);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	/* An AppKit connection, without a Dock icon or a menu: NSScreen and the
 	 * pasteboard want the one, and a round's picture wants neither of the

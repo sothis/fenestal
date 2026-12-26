@@ -688,6 +688,19 @@ static void fetch_appbundle(const Arch *a)
 	unlink(bin);
 }
 
+/* A format's runtime by its fetcher, one build at a time over the directory
+ * it is kept in: each asks first for one with the pinned sum. */
+static void fetch_runtime(const char *kept, void (*fetch)(const Arch *),
+						  const Arch *a)
+{
+	char dir[4096];
+	pathf(dir, sizeof dir, "%s/%s", home, kept);
+	const int lock = fetch_lock(dir);
+	fetch(a);
+	if (lock >= 0)
+		close(lock);
+}
+
 /* The runtime for the program's processor and system, by its ELF header:
  * 64-bit, little-endian, EI_OSABI at byte 7 (9, FreeBSD's, which its
  * toolchain brands every executable with; Linux's are 0 or 3), e_machine
@@ -858,6 +871,40 @@ static void join(const char *out, const Buf *head, const char *image)
 	printf("linuxpack: %s\n", out);
 }
 
+/* Every size of the hicolor tree at icons, as dst's, under the name id:
+ * flatpak exports only what carries the application's ID. */
+static void export_icons(const char *icons, const char *dst, const char *id)
+{
+	DIR *d = opendir(icons);
+	if (!d) {
+		fprintf(stderr, "linuxpack: %s: %s\n", icons, strerror(errno));
+		exit(1);
+	}
+	int            found = 0;
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		static const char *const EXT[] = { "png", "svg" };
+		for (int k = 0; k < 2 && e->d_name[0] != '.'; k++) {
+			char from[4096], to[4096], to_dir[4096];
+			pathf(from, sizeof from, "%s/%s/apps/fenestal.%s", icons,
+				  e->d_name, EXT[k]);
+			if (!fetch_isfile(from))
+				continue;
+			pathf(to_dir, sizeof to_dir, "%s/%s/apps", dst, e->d_name);
+			fetch_mkdir_p(to_dir);
+			pathf(to, sizeof to, "%s/%s.%s", to_dir, id, EXT[k]);
+			copy_file(from, to, 0644);
+			found++;
+		}
+	}
+	closedir(d);
+	if (!found) {
+		fprintf(stderr, "linuxpack: %s: no <size>/apps/fenestal icon\n",
+				icons);
+		exit(1);
+	}
+}
+
 /* The AppDir both runtimes run, as one squashfs image: zstd at pelf's
  * level, which AppImage's runtime reads as well. */
 static void squash(const Job *j, const char *sqfs)
@@ -890,13 +937,8 @@ static void squash(const Job *j, const char *sqfs)
 	write_text(p, desktop, 0644);
 	/* The theme for a desktop that installs the AppImage, and its 256
 	 * pixels at the root, where AppImage's tools look. */
-	pathf(p, sizeof p, "%s/usr/share/icons", dir);
-	fetch_mkdir_p(p);
 	pathf(p, sizeof p, "%s/usr/share/icons/hicolor", dir);
-	if (!fetch_copytree(j->icons, p)) {
-		fprintf(stderr, "linuxpack: %s: cannot copy it\n", j->icons);
-		exit(1);
-	}
+	export_icons(j->icons, p, "fenestal");
 	char from[4096];
 	pathf(from, sizeof from, "%s/256x256/apps/fenestal.png", j->icons);
 	pathf(p, sizeof p, "%s/fenestal.png", dir);
@@ -918,7 +960,7 @@ static void squash(const Job *j, const char *sqfs)
 static void appimage(const Job *j, const char *sqfs)
 {
 	char rt[4096], out[4096];
-	fetch_appimage(j->arch);
+	fetch_runtime("appimage", fetch_appimage, j->arch);
 	appimage_runtime(j->arch, rt, sizeof rt);
 	size_t n;
 	char  *bytes = fetch_read(rt, &n);
@@ -936,7 +978,7 @@ static void appimage(const Job *j, const char *sqfs)
 static void appbundle(const Job *j, const char *sqfs)
 {
 	char rt[4096], out[4096], id[512];
-	fetch_appbundle(j->arch);
+	fetch_runtime("pelf", fetch_appbundle, j->arch);
 	appbundle_runtime(j->arch, rt, sizeof rt);
 
 	/* BLAKE3 of the image, as pelf hashes it; b3sum prints it first. */
@@ -977,40 +1019,6 @@ static void appbundle(const Job *j, const char *sqfs)
 		  j->arch->arch, j->level);
 	join(out, &head, sqfs);
 	free(head.p);
-}
-
-/* Every size of the hicolor tree at icons, as dst's, under the name id:
- * flatpak exports only what carries the application's ID. */
-static void export_icons(const char *icons, const char *dst, const char *id)
-{
-	DIR *d = opendir(icons);
-	if (!d) {
-		fprintf(stderr, "linuxpack: %s: %s\n", icons, strerror(errno));
-		exit(1);
-	}
-	int            found = 0;
-	struct dirent *e;
-	while ((e = readdir(d))) {
-		static const char *const EXT[] = { "png", "svg" };
-		for (int k = 0; k < 2 && e->d_name[0] != '.'; k++) {
-			char from[4096], to[4096], to_dir[4096];
-			pathf(from, sizeof from, "%s/%s/apps/fenestal.%s", icons,
-				  e->d_name, EXT[k]);
-			if (!fetch_isfile(from))
-				continue;
-			pathf(to_dir, sizeof to_dir, "%s/%s/apps", dst, e->d_name);
-			fetch_mkdir_p(to_dir);
-			pathf(to, sizeof to, "%s/%s.%s", to_dir, id, EXT[k]);
-			copy_file(from, to, 0644);
-			found++;
-		}
-	}
-	closedir(d);
-	if (!found) {
-		fprintf(stderr, "linuxpack: %s: no <size>/apps/fenestal icon\n",
-				icons);
-		exit(1);
-	}
 }
 
 /* A build directory as build-init writes one -- metadata, files/ and
@@ -1266,8 +1274,8 @@ static int run(int argc, char **argv, const char **docs, const char **progs)
 	if (want_fetch) {
 		for (size_t i = 0; i < ARCH_COUNT; i++) {
 			if (!ARCHES[i].freebsd)
-				fetch_appimage(&ARCHES[i]);
-			fetch_appbundle(&ARCHES[i]);
+				fetch_runtime("appimage", fetch_appimage, &ARCHES[i]);
+			fetch_runtime("pelf", fetch_appbundle, &ARCHES[i]);
 		}
 	}
 	bool all = true;

@@ -8,12 +8,12 @@
  * the client to, and KMS, which has no server. DESIGN *Text entry* has the
  * reasoning and what is left out.
  *
- * It is not an XKB implementation. A key's *type* is read for two things
- * alone: how many levels it keeps, and, for a group key, which modifier
- * selects its second level (KeySelect). Otherwise the four levels are taken
- * to be plain, Shift, AltGr and AltGr+Shift, and Caps Lock applies to a
- * level pair that is a letter in two cases and to nothing else. Dead keys
- * are composed here; the Compose key's sequences are not.
+ * It is not an XKB implementation. A key's *type* is read for three things
+ * alone: how many levels it keeps, what Caps Lock does on it (KeyCaps), and,
+ * for a group key or a lock, which modifier selects its second level
+ * (KeySelect). Otherwise the four levels are taken to be plain, Shift, AltGr
+ * and AltGr+Shift, and Num Lock to select the keypad's second. Dead keys are
+ * composed here; the Compose key's sequences are not.
  *
  * Indexed by X keycode on all three, which for Wayland and KMS is the evdev
  * code plus 8: an XKB keymap numbers its keys that way wherever it came
@@ -39,17 +39,46 @@
 /* The modifier that selects a key's second level, by its type: Shift for
  * every type but the three xkeyboard-config's group options use to put
  * ISO_Next_Group under another -- Alt+Shift, Ctrl+Shift, Super+Space. Read
- * only for a group key (keymap_group_key()); typing goes by the four-level
- * rule above. Zero is Shift, so an empty map is the rule. */
+ * only for what a press does (keymap_pressed_sym()); typing goes by the
+ * four-level rule above. Zero is Shift, so an empty map is the rule. */
 typedef enum {
 	KEY_SELECT_SHIFT, KEY_SELECT_ALT, KEY_SELECT_CTRL, KEY_SELECT_SUPER,
 } KeySelect;
 
+/* What Caps Lock does on one pair of a key's levels, by the key's type: which
+ * of the two it picks, and whether it then types the capital of what that one
+ * holds -- a pair of bits for Caps Lock alone and, KEY_CAPS_SHIFT up, one for
+ * it with Shift. */
+typedef enum {
+	KEY_CAPS_SECOND = 0x01,     /* the pair's second level, not its first */
+	KEY_CAPS_UPPER  = 0x02,
+	KEY_CAPS_SHIFT  = 2,
+	KEY_CAPS_GIVEN  = 0x10,     /* in every answer, so that none is 0 */
+
+	/* No type named: TURN for a small letter under a capital and CAPITAL
+	 * for all else, which is how the compiler picks a type. */
+	KEY_CAPS_AUTO    = 0,
+	/* The ALPHABETIC types: Shift turned round. Letters' for the most part,
+	 * and bepo's digits', which Caps Lock types as Shift does. */
+	KEY_CAPS_TURN    = KEY_CAPS_GIVEN | KEY_CAPS_SECOND,
+	/* Every type that does not name Lock: the level is Shift's to pick, and
+	 * French has its capital e acute on the key of the 2. */
+	KEY_CAPS_CAPITAL = KEY_CAPS_GIVEN | KEY_CAPS_UPPER |
+					   (KEY_CAPS_SECOND | KEY_CAPS_UPPER) << KEY_CAPS_SHIFT,
+	/* A capital alone and the first level as it is with Shift: the digraphs
+	 * of Serbo-Croatian's Latin, whose second level is their title case. */
+	KEY_CAPS_APART   = KEY_CAPS_GIVEN | KEY_CAPS_UPPER,
+	/* Nothing: the Greek behind Neo's AltGr. */
+	KEY_CAPS_NOTHING = KEY_CAPS_GIVEN | KEY_CAPS_SECOND << KEY_CAPS_SHIFT,
+} KeyCaps;
+
 /* Keysyms, by [keycode][group][level]. Zero is no symbol. And each key's
- * KeySelect, by [keycode][group]. */
+ * KeySelect, by [keycode][group], and KeyCaps, by [keycode][group][pair],
+ * the plain pair and then AltGr's. */
 typedef struct {
 	uint32_t sym[KEYMAP_CODES][KEYMAP_GROUPS][KEYMAP_LEVELS];
 	uint8_t  select[KEYMAP_CODES][KEYMAP_GROUPS];
+	uint8_t  caps[KEYMAP_CODES][KEYMAP_GROUPS][KEYMAP_LEVELS / 2];
 } Keymap;
 
 /* The modifiers in force, reduced to what the lookup asks. Each backend fills
@@ -78,10 +107,12 @@ typedef struct {
  *
  * Dead keys are worked through `kc`: an accent key types nothing and is held,
  * and the next character comes back composed with it, or alone where the two
- * do not compose. A space, or the same accent again, types the accent's own
- * spacing form. Modifiers, shortcuts and a *repeat* of the accent key leave a
- * held accent alone: Shift has to be pressable between an accent and its
- * capital, and a held accent key must not count as pressed twice. */
+ * do not compose. The same accent again types the accent's own spacing form,
+ * and a space what X11's Compose file has for the two: an apostrophe for an
+ * acute, a quote for a diaeresis. Modifiers, shortcuts and a *repeat* of the
+ * accent key leave a held accent alone: Shift has to be pressable between an
+ * accent and its capital, and a held accent key must not count as pressed
+ * twice. */
 uint32_t keymap_type(const Keymap *km, KeyCompose *kc, unsigned code,
 					 const KeyMods *mods, bool repeat);
 
@@ -110,6 +141,13 @@ static inline bool keymap_held_repeats(const Keymap *km, unsigned code,
 /* How many groups the layout fills: one past the highest group any key has
  * a symbol in, and at least one. */
 unsigned keymap_groups(const Keymap *km);
+
+/* The keysym a press of the key at `code` selects under the `mods` held
+ * before it, by its KeySelect, its KeyCaps and AltGr, in group mods->group;
+ * 0 for none. For what a press does rather than types: which lock it is,
+ * which group it moves to. */
+uint32_t keymap_pressed_sym(const Keymap *km, unsigned code,
+							const KeyMods *mods);
 
 /* Whether a press of the key at `code` is a group key -- ISO_Next_Group,
  * ISO_Prev_Group, ISO_First_Group, ISO_Last_Group or a _Lock of one -- on

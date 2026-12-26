@@ -121,8 +121,9 @@ void dbuf_obj(DBuf *b, const char *s);
 void dbuf_i32(DBuf *b, int32_t v);
 void dbuf_u32_arg(DBuf *b, uint32_t v);
 void dbuf_double(DBuf *b, double v);
-/* `a{sv}`: remember `b->n` before dbuf_dict_open(), and hand it to the
- * close, which writes the array's length there. */
+/* `a{sv}`: what the open returns is where the array's length goes, which
+ * the close is handed to write it. Not `b->n` before the open, which
+ * aligns first. */
 size_t dbuf_dict_open(DBuf *b);
 void dbuf_dict_entry(DBuf *b, const char *key, char type, const void *v);
 void dbuf_dict_close(DBuf *b, size_t dict_at);
@@ -162,9 +163,6 @@ bool dcur_dict_find_u32(DCur *c, const char *key, uint32_t *v);
 
 /* The first string (or object path) argument of the last reply. */
 bool dbus_reply_string(Dbus *b, char *out, size_t n);
-
-/* The last reply's first boolean, for a call that answers yes or no. */
-bool dbus_reply_bool(Dbus *b, bool *v);
 
 /* The error name of the last reply, where it was one. */
 bool dbus_error_name(Dbus *b, char *out, size_t n);

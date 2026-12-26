@@ -562,6 +562,10 @@ struct BackendState {
 	double grab_retry_at;
 	int warp_x, warp_y; /* the middle, in window pixels */
 	int last_x, last_y; /* the previous motion's landing */
+	/* The window's place on the root as last_* is measured in it. Apart from
+	 * win_x and win_y, which a request writes ahead of the event that says
+	 * the window has moved (capture_follow()). */
+	int cap_x, cap_y;
 	/* A warp has been sent and its own motion event has not come back: stops
 	 * the events still in flight from asking for the same warp again. */
 	bool warp_pending;
@@ -577,6 +581,13 @@ struct BackendState {
 	/* Where in the window the press landed, which is what keeps a move from
 	 * jumping to put the pointer at the corner. */
 	int drag_off_x, drag_off_y;
+	/* The left button is down by the server's own events: App::buttons_down
+	 * has a press of the MCP port's too, which no manager can run a drag
+	 * from. And the manager was asked for a drag, whose release has not been
+	 * heard here since: it is the manager's where its grab came in time, and
+	 * where it comes here the manager is told (on_button()). */
+	bool left_held;
+	bool wm_drag;
 
 	/* What the window's background tile was last made for, and the focus
 	 * it is coloured by; see background_update(). bg_h is 0 until there is
@@ -596,7 +607,7 @@ struct BackendState {
 	 * the seed and has its event still to come. `seed_stage` 1 waits for the
 	 * notify, 2 has it, 0 is past the query. See x11_on_key(). */
 	uint8_t key_at_focus[32];
-	uint16_t seed_seq;
+	uint32_t seed_seq;
 	int seed_stage;
 
 	/* ---- text entry ----------------------------------------------------
@@ -611,6 +622,10 @@ struct BackendState {
 	uint16_t mod_num;
 	uint16_t mod_level3;
 	uint16_t mod_switch;
+	/* The table is the core one, of a server without XKB: the second layout
+	 * is then read off mod_switch, which with XKB is in the state's group
+	 * bits already (key_mods()). */
+	bool keymap_core;
 	/* The accent a dead key is holding for the next letter. */
 	KeyCompose compose;
 

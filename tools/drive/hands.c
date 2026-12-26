@@ -22,6 +22,7 @@
 struct Hands {
 	int  in;  /* commands to the portal's stdin */
 	int  out; /* its answers */
+	int  owed; /* the answers to commands given up on, still to come */
 	pid_t pid;
 };
 
@@ -104,22 +105,23 @@ static bool read_line(Hands *h, char *buf, size_t n, int ms)
 	return true;
 }
 
-/* One reply: `ok`, or `err ...`, or nothing where the helper went. The
- * session's own calls wait on the bus, so a checker's patience is the
- * timeout, not a poll. */
-static bool reply(Hands *h, char *buf, size_t n, int ms)
-{
-	return read_line(h, buf, n, ms) && !strncmp(buf, "ok", 2);
-}
-
-/* One command and its reply, kept in `buf` for what follows the `ok`. */
+/* One command and its reply, kept in `buf` for what follows the `ok`: `ok`,
+ * or `err ...`, or nothing where the helper went. The session's own calls
+ * wait on the bus, so a checker's patience is the timeout, not a poll. */
 static bool command_reply(Hands *h, const char *line, char *buf, size_t n)
 {
 	const size_t len = strlen(line);
 	if (write(h->in, line, len) != (ssize_t)len ||
 		write(h->in, "\n", 1) != 1)
 		return false;
-	return reply(h, buf, n, 8000);
+	/* One line a command, in order: the answer to one given up on -- ssh may
+	 * be silent for a minute before it gives a connection up, and the
+	 * portal's own calls have ten seconds -- is read here first, and not
+	 * taken for this one's. */
+	for (h->owed++; h->owed > 0; h->owed--)
+		if (!read_line(h, buf, n, 8000))
+			return false;
+	return !strncmp(buf, "ok", 2);
 }
 
 static bool command(Hands *h, const char *line)
@@ -251,12 +253,14 @@ bool hands_scroll(Hands *h, int axis, int steps)
 	return command(h, line);
 }
 
+/* Let go whether or not the press was answered: one that is only late is made
+ * all the same, and the key would repeat through what comes after. */
 bool hands_tap_key(Hands *h, int evdev, double hold)
 {
-	if (!hands_key(h, evdev, true))
-		return false;
-	nap(hold);
-	return hands_key(h, evdev, false);
+	const bool down = hands_key(h, evdev, true);
+	if (down)
+		nap(hold);
+	return hands_key(h, evdev, false) && down;
 }
 
 bool hands_touch(Hands *h, int slot, double fx, double fy)

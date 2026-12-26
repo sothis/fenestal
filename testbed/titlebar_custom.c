@@ -27,7 +27,6 @@
 
 #include "testbed.h"
 
-#include <stdatomic.h>
 #include <stdbool.h>
 
 /* Taller than the library's bar, visibly, to show that the geometry follows. */
@@ -52,12 +51,11 @@ static const FnlColor COL_CLOSE    = { 0.80f, 0.25f, 0.25f, 1.0f };
  * the draw and the hit test index the same list. */
 enum { BTN_CLOSE, BTN_MAX, BTN_MIN, BTN_FULL, BTN_COUNT };
 
-/* Which button the pointer is over, and the window it is over in: a window
- * that did not see the motion has nothing hovered, so the pair is read
- * together and a second window cannot light the first's button. Atomic,
- * since two render threads are looking at it. */
-static _Atomic(FnlApp *) hovered_app;
-static _Atomic int hovered = -1;
+/* Which button the pointer is over in this window, or -1. The window's own,
+ * which its render thread's is: two bars hear of a pointer that goes from
+ * one onto the other on two threads and in either order, and one figure
+ * between them could leave the first its highlight and its hand. */
+static TESTBED_TLS int hovered = -1;
 static bool        enabled = false; /* --custom-titlebar was passed */
 
 void testbed_titlebar_custom_enable(void) { enabled = true; }
@@ -149,13 +147,11 @@ void testbed_titlebar_custom_draw(FnlApp *app, const FnlFrame *f)
 	fnl_overlay_rect(app, 0, 0, win_w, BAR_H, bg);
 	fnl_overlay_rect(app, 0, 0, 3, BAR_H, COL_ACCENT);
 
-	const int lit =
-		atomic_load(&hovered_app) == app ? atomic_load(&hovered) : -1;
 	for (int i = 0; i < BTN_COUNT; i++) {
 		int bx, by, bw, bh;
 		if (!button_rect(win_w, i, &bx, &by, &bw, &bh))
 			continue;
-		if (i == lit)
+		if (i == hovered)
 			fnl_overlay_rect(app, bx, by, bw, bh,
 							 i == BTN_CLOSE ? COL_CLOSE : COL_HOVER);
 		/* Claimed beside the rectangle it was drawn at, so the two cannot
@@ -201,9 +197,8 @@ void testbed_titlebar_custom_event(FnlApp *app, const FnlEvent *ev)
 	 * state: the button that asked for fullscreen was under the pointer, and
 	 * the hand it set would otherwise sit over the whole scene. */
 	if (fnl_is_fullscreen(app)) {
-		if (atomic_load(&hovered_app) == app &&
-			atomic_load(&hovered) >= 0) {
-			atomic_store(&hovered, -1);
+		if (hovered >= 0) {
+			hovered = -1;
 			fnl_set_cursor(app, FNL_CURSOR_DEFAULT);
 		}
 		return;
@@ -213,9 +208,8 @@ void testbed_titlebar_custom_event(FnlApp *app, const FnlEvent *ev)
 	 * hand are this bar's, and neither outlives the pointer over it. */
 	if (ev->type == FNL_EVENT_LEAVE ||
 		(ev->type == FNL_EVENT_FOCUS && !ev->focus.focused)) {
-		if (atomic_load(&hovered_app) == app &&
-			atomic_load(&hovered) >= 0) {
-			atomic_store(&hovered, -1);
+		if (hovered >= 0) {
+			hovered = -1;
 			fnl_set_cursor(app, FNL_CURSOR_DEFAULT);
 			fnl_invalidate(app);
 		}
@@ -224,15 +218,11 @@ void testbed_titlebar_custom_event(FnlApp *app, const FnlEvent *ev)
 
 	if (ev->type == FNL_EVENT_MOTION) {
 		const int now = button_at(app, ev->motion.x, ev->motion.y);
-		const int was = atomic_load(&hovered_app) == app
-							? atomic_load(&hovered)
-							: -1;
-		atomic_store(&hovered, now);
-		atomic_store(&hovered_app, app);
 		/* The library cannot see that this changed, so without the
 		 * invalidate the frame would not re-record and the highlight would
 		 * not appear. */
-		if (now != was) {
+		if (now != hovered) {
+			hovered = now;
 			fnl_invalidate(app);
 			/* A hand over anything that can be pressed, and put back on the
 			 * way off: this bar is the caller's, so its shape is too. */

@@ -86,6 +86,9 @@ int main(void)
 		fprintf(stderr, "fnl_init: %s\n", fnl_last_error());
 		return 1;
 	}
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(app, false);
 
 	State s = { 0, now() };
 	FnlCallbacks cb;

@@ -214,6 +214,7 @@ typedef struct {
 	const char *versions[3]; /* xorg, weston, mesa */
 	const char *packages;
 	const char *install; /* the packages follow */
+	const char *refused; /* what to do where it says no, or empty */
 	const char *xorg;    /* the server's own path there */
 	const char *debuginfod;
 } Distro;
@@ -228,6 +229,7 @@ static const Distro DISTROS[] = {
 	  "xkb-data",
 	  "DEBIAN_FRONTEND=noninteractive apt-get install -y "
 	  "--no-install-recommends",
+	  "",
 	  "/usr/lib/xorg/Xorg",
 	  "https://debuginfod.debian.net" },
 	{ "freebsd",
@@ -238,6 +240,7 @@ static const Distro DISTROS[] = {
 	  "vulkan-loader mesa-dri vulkan-tools vulkan-validation-layers xclip "
 	  "sway xwayland grim seatd libinput drm-kmod drm_info",
 	  "pkg install -y",
+	  "",
 	  "/usr/local/bin/Xorg",
 	  "" },
 	{ "arch",
@@ -247,7 +250,15 @@ static const Distro DISTROS[] = {
 	  "xorg-server xorg-xauth xorg-xrandr xorg-setxkbmap xorg-xkbcomp "
 	  "vulkan-icd-loader vulkan-swrast vulkan-tools vulkan-validation-layers "
 	  "xclip weston xkeyboard-config",
-	  "pacman -Sy --needed --noconfirm",
+	  /* From the package database of the machine's last update, never a
+	   * fresh one (-Sy): that installs a package newer than the libraries
+	   * beside it, a partial upgrade, which Arch does not support. Nor -Syu,
+	   * which can take the running kernel's modules away: when a machine is
+	   * updated is its owner's to say. */
+	  "pacman -S --needed --noconfirm",
+	  "the packages are taken from the machine's last update, and what the "
+	  "mirrors no longer have of it cannot be: update it (pacman -Syu, and a "
+	  "restart where the kernel moved), then ask for the setup again",
 	  "/usr/lib/Xorg",
 	  "https://debuginfod.archlinux.org" },
 };
@@ -1622,6 +1633,14 @@ bool bare_up(const char *name)
 	return true;
 }
 
+bool bare_x_up(const char *name)
+{
+	char dest[256], root[520];
+	bare_dest(name, dest, sizeof dest);
+	root_of(dest, root, sizeof root);
+	return x_running(system_of(dest), root);
+}
+
 bool bare_down(const char *name)
 {
 	char dest[256];
@@ -1642,12 +1661,17 @@ bool bare_down(const char *name)
 		 * sway first, since seatd-launch ends the seatd it made when its
 		 * command exits. */
 		snprintf(script, sizeof script,
-				 XORG_STOP SWAY_STOP,
+				 XORG_STOP SWAY_STOP
+				 "; ! pgrep -x Xorg >/dev/null && ! pgrep -x sway >/dev/null",
 				 q, q);
 		Str o = { 0 };
 		int r = -1;
-		ssh_capture(root, script, &o, &r);
+		const bool down = ssh_capture(root, script, &o, &r) && r == 0;
 		str_free(&o);
+		if (!down) {
+			fprintf(stderr, "down: %s: a server there is still up\n", name);
+			return false;
+		}
 		snprintf(script, sizeof script,
 				 "v=$(cat %s/vt-saved 2>/dev/null); rm -f %s/vt-saved; "
 				 "case $v in ''|*[!0-9]*) ;; *) vidcontrol -s $v < "
@@ -1661,15 +1685,22 @@ bool bare_down(const char *name)
 	}
 	/* One at a time: systemctl refuses the whole transaction when any unit
 	 * it names is not loaded, and stops none of them (measured, schenker,
-	 * 2026-11-29: --down left Xorg running on its VT). */
+	 * 2026-11-29: --down left Xorg running on its VT). And asked afterwards:
+	 * a stop may outlast this ssh, and a server that is still DRM master is
+	 * a KMS round that opens nothing. */
 	char script[1400];
 	snprintf(script, sizeof script,
-			 "for u in %s %s; do systemctl stop $u 2>/dev/null; done; true",
-			 XORG_UNIT, WESTON_UNIT);
+			 "for u in %s %s; do systemctl stop $u 2>/dev/null; done; "
+			 "! systemctl is-active -q %s %s",
+			 XORG_UNIT, WESTON_UNIT, XORG_UNIT, WESTON_UNIT);
 	Str o = { 0 };
 	int r = -1;
-	ssh_capture(root, script, &o, &r);
+	const bool down = ssh_capture(root, script, &o, &r) && r == 0;
 	str_free(&o);
+	if (!down) {
+		fprintf(stderr, "down: %s: a server there is still up\n", name);
+		return false;
+	}
 	/* The VT that was in front given back: a round's VT is a console
 	 * nothing has written to. */
 	char q[700];
@@ -2443,7 +2474,7 @@ bool bare_driver_move(const char *name, const char *driver)
 #define SETUP_GPU_DRIVER \
 	"there=%s\n" \
 	"cat > \"$there.new\" && chmod 755 \"$there.new\" && mv \"$there.new\" " \
-	"\"$there\"\n" \
+	"\"$there\" || exit 1\n" \
 	"groupadd -f -r %s && usermod -a -G %s %s || exit 1\n" \
 	"units=/etc/systemd/system\n" \
 	"cat > \"$units/fenestal-gpu-driver.socket\" <<EOF\n" \
@@ -2636,6 +2667,9 @@ bool bare_setup(const char *name)
 	if (!ok) {
 		fprintf(stderr, "setup: installing there: %s\n",
 				out.p ? out.p : "no answer");
+		/* The package manager's own no: 124 is timeout's, 255 ssh's. */
+		if (*d->refused && rc > 0 && rc < 124)
+			fprintf(stderr, "setup: %s\n", d->refused);
 		str_free(&out);
 		return false;
 	}
@@ -2941,6 +2975,26 @@ bool bare_stage_dest(const char *dest, const char *variant, char *there,
 	return false;
 }
 
+/* A helper a round runs on the machine beside the program, sent where the
+ * tree has built one: a round without it says what it could not do. One that
+ * will not go is said here, where the copy a former round left would
+ * otherwise be run in its place unnoticed. */
+static void stage_helper(const char *name, const char *dest, const char *from,
+						 const char *helper, const char *dst)
+{
+	char src[1300], scp[4400];
+	snprintf(src, sizeof src, "%.1100s/%.60s", from, helper);
+	if (access(src, R_OK) != 0)
+		return;
+	snprintf(scp, sizeof scp, "scp -q %s '%.1200s' '%.500s:%.1100s/'",
+			 ssh_opts(dest), src, dest, dst);
+	Str o  = { 0 };
+	int rc = -1;
+	if (!sh_run(scp, &o, &rc) || rc != 0)
+		fprintf(stderr, "stage: %s: %s was not copied\n", name, helper);
+	str_free(&o);
+}
+
 bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 {
 	char dest[256];
@@ -3044,60 +3098,12 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 		fprintf(stderr, "stage: %s: copying %s failed\n", name, exe);
 		return false;
 	}
-	/* The hands too: uinput devices made there, as root. A tree builds
-	 * one; one that is missing is a stage without hands, and a round there
-	 * says so rather than typing into nothing. */
-	char hands[1300];
-	snprintf(hands, sizeof hands, "%s/build/%.*s/%s/%s/uinput-hands", root,
-			 TREE_PATH(tree), variant);
-	FILE *hf = fopen(hands, "rb");
-	if (hf) {
-		fclose(hf);
-		char hscp[4400];
-		snprintf(hscp, sizeof hscp,
-				 "scp -q %s '%.1200s' "
-				 "'%.500s:%.1100s/'",
-				 ssh_opts(dest), hands, dest, dst);
-		Str ho = { 0 };
-		int hr = -1;
-		sh_run(hscp, &ho, &hr);
-		str_free(&ho);
-	}
-	/* And the hold on the machine's own devices, which the round takes
-	 * before it starts the program. */
-	char hold[1300];
-	snprintf(hold, sizeof hold, "%s/build/%.*s/%s/%s/input-hold", root,
-			 TREE_PATH(tree), variant);
-	FILE *lf = fopen(hold, "rb");
-	if (lf) {
-		fclose(lf);
-		char lscp[4400];
-		snprintf(lscp, sizeof lscp,
-				 "scp -q %s '%.1200s' "
-				 "'%.500s:%.1100s/'",
-				 ssh_opts(dest), hold, dest, dst);
-		Str lo = { 0 };
-		int lr = -1;
-		sh_run(lscp, &lo, &lr);
-		str_free(&lo);
-	}
-	/* And the scanout's reader, for the KMS round's pictures. */
-	char grab[1300];
-	snprintf(grab, sizeof grab, "%s/build/%.*s/%s/%s/kms_grab", root,
-			 TREE_PATH(tree), variant);
-	FILE *gf = fopen(grab, "rb");
-	if (gf) {
-		fclose(gf);
-		char gscp[4400];
-		snprintf(gscp, sizeof gscp,
-				 "scp -q %s '%.1200s' "
-				 "'%.500s:%.1100s/'",
-				 ssh_opts(dest), grab, dest, dst);
-		Str go = { 0 };
-		int gr = -1;
-		sh_run(gscp, &go, &gr);
-		str_free(&go);
-	}
+	/* The hands too, uinput devices made there as root; the hold on the
+	 * machine's own devices, which a round takes before it starts the
+	 * program; and the scanout's reader, for a KMS round's pictures. */
+	stage_helper(name, dest, dir, "uinput-hands", dst);
+	stage_helper(name, dest, dir, "input-hold", dst);
+	stage_helper(name, dest, dir, "kms_grab", dst);
 	snprintf(there, n, "%s/fenestal-testbed", dst);
 
 	/* The suppressions a checker reads, and the runtime it links, this

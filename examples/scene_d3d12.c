@@ -10,7 +10,7 @@
  * pipeline states.
  *
  * Shows: fnl_d3d12_gpu fnl_d3d12_scene_layout fnl_d3d12_scene
- *        fnl_renderer fnl_gpu_name
+ *        fnl_renderer fnl_gpu_name fnl_scene_failed
  */
 
 /* COM's C macros, before the header that brings in <d3d12.h>. */
@@ -35,6 +35,12 @@ static void on_gpu_created(void *ud, FnlApp *app)
 	Scene *s = ud;
 	FnlD3D12Gpu gpu;
 	s->ready = fnl_d3d12_gpu(app, &gpu);
+	if (!s->ready) {
+		/* What the scene cannot draw without: the library closes the window
+		 * with the reason rather than show it black. */
+		fnl_scene_failed(app, "no Direct3D 12 device to build on");
+		return;
+	}
 	for (int t = 0; t < FNL_TARGET_COUNT; t++)
 		s->has[t] = fnl_d3d12_scene_layout(app, (FnlSceneTarget)t,
 										   &s->layout[t]);

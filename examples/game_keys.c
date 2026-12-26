@@ -87,8 +87,11 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	(void)frame;
 	FnlEvent ev;
 	while (fnl_poll_event(app, &ev)) {
-		if (ev.type == FNL_EVENT_FOCUS && !ev.focus.focused)
-			held = 0; /* their releases go to whoever has the focus */
+		/* Their releases go to whoever has the focus, or were among the
+		 * events a full queue dropped. */
+		if (ev.type == FNL_EVENT_LOST ||
+			(ev.type == FNL_EVENT_FOCUS && !ev.focus.focused))
+			held = 0;
 		if (ev.type != FNL_EVENT_KEY || ev.key.repeat)
 			continue;
 		const uint32_t bit = mod_bits(ev.key.key);

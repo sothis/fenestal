@@ -21,11 +21,13 @@
  *
  * The arguments are layout, variant, options and model, each optional
  * after the one before, as the console's file spells them. One line per
- * keysym: "<code> <group> <level> 0x<keysym> 0x<typed>", the code an X
- * keycode and `typed` what the level types through keymap.c -- the code
- * point, or the keysym itself for a dead key and for ISO_Level3_Shift,
- * which the backend acts on, and 0 for one that types nothing. xkbdiff.c
- * compares that column: a modifier spelled two ways is no difference.
+ * keysym: "<code> <group> <level> 0x<keysym> 0x<typed> 0x<locked>", the
+ * code an X keycode and `typed` what the level types through keymap.c --
+ * the code point, or the keysym itself for a dead key and for
+ * ISO_Level3_Shift, which the backend acts on, and 0 for one that types
+ * nothing -- and `locked` what the modifiers that select it type under
+ * Caps Lock, which is the key's type at work. xkbdiff.c compares the last
+ * two: a modifier spelled two ways is no difference.
  * Exit status 1 when no keymap came of it, the reason on stderr.
  */
 #include "core/app.h"
@@ -85,8 +87,17 @@ int main(int argc, char **argv)
 				if (!typed && ((sym >= 0xfe50 && sym <= 0xfe93) ||
 							   sym == 0xfe03))
 					typed = sym;
-				if (sym)
-					printf("%u %u %u 0x%x 0x%x\n", c, g, l, sym, typed);
+				if (!sym)
+					continue;
+				KeyCompose     held = { 0 };
+				const uint32_t locked =
+					keymap_type(&km, &held, c,
+								&(KeyMods){ .shift  = (l & 1) != 0,
+											.lock   = true,
+											.level3 = l >= 2,
+											.group  = g }, false);
+				printf("%u %u %u 0x%x 0x%x 0x%x\n", c, g, l, sym, typed,
+					   locked ? locked : held.dead);
 			}
 	return 0;
 }

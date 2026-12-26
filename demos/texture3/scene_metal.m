@@ -204,8 +204,9 @@ void scene_metal_on_gpu_lost(void *ud, FnlApp *app)
 }
 
 /* Called once at startup and again after every device loss, with a device
- * that shares nothing with the last one. A failure leaves the window open
- * and the scene black. */
+ * that shares nothing with the last one. What cannot be built is told to
+ * the library (fnl_scene_failed()), which moves the window to another
+ * renderer the program has a scene for, or closes it with the reason. */
 void scene_metal_on_gpu_created(void *ud, FnlApp *app)
 {
 	scene_metal_on_gpu_lost(ud, app);
@@ -232,6 +233,12 @@ void scene_metal_on_gpu_created(void *ud, FnlApp *app)
 		if (!fnl_metal_scene_layout(app, (FnlSceneTarget)i, &layout))
 			continue;          /* this window cannot use that target */
 		g_pso[i] = make_pso(gpu.device, &layout, vs, fs);
+		if (!g_pso[i]) {
+			fnl_scene_failed(app, "the device would not build the scene's "
+								  "pipeline states");
+			scene_metal_on_gpu_lost(ud, app);
+			return;
+		}
 	}
 }
 

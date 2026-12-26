@@ -16,10 +16,6 @@
 
 #include "renderer/d3d12/d3d12_internal.h"
 
-/* The largest texture Direct3D 12 promises at feature level 11_0, which is
- * the ceiling the scale is resolved against. */
-#define D3D_MAX_EXTENT D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
-
 static const float BLACK[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 
 /* A heap's first handle, as these two are the one pair whose C spelling the
@@ -178,11 +174,15 @@ void d3d_barrier(App *a, ID3D12Resource *r, D3D12_RESOURCE_STATES from,
 /* A 2D image in the GPU's own memory, made in `state`, with the clear value
  * its kind is cleared to so the clear is the fast one. A depth's clear value
  * is D3D_DEPTH_FORMAT's whatever `fmt` is, which may be its typeless twin.
- * NULL on a refusal. */
+ * NULL on a refusal, the library's own for one past the largest texture:
+ * supersampling asks for a grid past it, and the debug layer would log each
+ * asking as an error of the program's. */
 static ID3D12Resource *make_image(App *a, DXGI_FORMAT fmt, int w, int h,
 								  int samples, bool depth,
 								  D3D12_RESOURCE_STATES state)
 {
+	if (w > D3D_MAX_EXTENT || h > D3D_MAX_EXTENT)
+		return NULL;
 	const D3D12_HEAP_PROPERTIES heap = { .Type = D3D12_HEAP_TYPE_DEFAULT };
 	const D3D12_RESOURCE_DESC d      = {
 			 .Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -314,8 +314,12 @@ FnlResult d3d_window_images(App *a)
 	Extent e;
 	const Extent b     = d3d_window_buffer(a, &e);
 	/* A vsync change moves ALLOW_TEARING, which only a new swapchain can
-	 * carry: a ResizeBuffers that names other flags is refused. */
-	const UINT flags   = d3d_swapchain_flags(a);
+	 * carry: a ResizeBuffers that names other flags is refused. Read once
+	 * for the flags and the interval: a toggle that lands later is an
+	 * interval the loop finds unmatched and rebuilds for, where a second
+	 * read would put it over a swapchain made with the other flags. */
+	const bool vsync   = fnl_atomic_load_bool(&a->vsync);
+	const UINT flags   = d3d_swapchain_flags(a, vsync);
 	const bool flags_moved = g->swapchain && flags != g->sc_flags;
 	/* A remake that failed left no swapchain: the next look makes one
 	 * rather than resizing a null. */
@@ -334,7 +338,7 @@ FnlResult d3d_window_images(App *a)
 		d3d_release_window_images(a);
 		d3d_shown_idle(a);
 		if (flags_moved || missing) {
-			const FnlResult rr = d3d_swapchain_remake(a);
+			const FnlResult rr = d3d_swapchain_remake(a, vsync);
 			if (rr < 0) {
 				/* As a refused ResizeBuffers below: the buffers are gone,
 				 * so the loss is raised and recovery builds it all again
@@ -349,7 +353,7 @@ FnlResult d3d_window_images(App *a)
 		 * room it sized itself by is this one: it asks again after the
 		 * drain, and the room moves with the clock (app_buffer_at_rest()).
 		 * The flags are the ones the swapchain was made with, which a
-		 * remake read for itself and a ResizeBuffers may not change. */
+		 * ResizeBuffers may not change. */
 		const bool at_room = born || ((flags_moved || missing) &&
 									  b.w == g->sc_w && b.h == g->sc_h);
 		const HRESULT hr = at_room
@@ -367,11 +371,6 @@ FnlResult d3d_window_images(App *a)
 				a->device_lost = true;
 			return d3d_fail(FNL_ERR_SYSTEM, "ResizeBuffers", hr);
 		}
-		/* sc_flags stands as the bridge recorded it. `flags` is this
-		 * look's reading of vsync and a remake made its own after the
-		 * drain: written back here, a toggle that landed between the two
-		 * would have the swapchain remembered with a tearing flag it was
-		 * not made with, and every present at interval 0 refused. */
 		/* All of them or none: a rebuild that stopped halfway would leave
 		 * back[0] and the new size in place, the next one would see
 		 * nothing to do, and a frame would clear a depth that is not
@@ -415,7 +414,7 @@ FnlResult d3d_window_images(App *a)
 	const Extent got  = { g->buf_w, g->buf_h };
 	const Extent none = { 0, 0 };
 	a->buffer = g->buf_w != e.w || g->buf_h != e.h ? got : none;
-	g->interval = fnl_atomic_load_bool(&a->vsync) ? 1 : 0;
+	g->interval = vsync ? 1 : 0;
 	fnl_atomic_store_u32(&a->present_mode, (uint32_t)g->interval);
 	return FNL_OK;
 }

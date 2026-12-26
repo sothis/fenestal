@@ -97,6 +97,9 @@ bool bare_mac_loader_dir(char *out, size_t n);
  * its DRIVE_DIR, Xorg as a transient unit on the round's VT, and every output
  * arranged. False where it would not start, with what the unit said. */
 bool bare_up(const char *name);
+/* Whether that server is running, and nothing done about it: what a start
+ * after bare_up()'s own asks. */
+bool bare_x_up(const char *name);
 /* Whether the machine runs FreeBSD: its /dev/uinput, its Xorg and its
  * compositor are the system's own, and the round's checks that lean on
  * Linux's -- sysfs's forced unplug, DRM's Linux ioctl encoding -- are off

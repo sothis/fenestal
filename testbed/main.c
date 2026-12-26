@@ -578,7 +578,8 @@ static void usage(FILE *f, const char *prog)
 		"                     pattern in place of the cube.\n"
 		"\n"
 		"  --footprint-log    print this process's CPU, RAM and VRAM -- the\n"
-		"                     metrics panel's figures -- to stderr twice a\n"
+		"                     metrics panel's figures, but the CPU as a\n"
+		"                     share of one core -- to stderr twice a\n"
 		"                     second, \"footprint: ...\", for a harness that\n"
 		"                     cannot read the screen. It asks for cost\n"
 		"                     sampling, which counts the frames the panel\n"
@@ -1411,6 +1412,15 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
  * message has been copied past fnl_shutdown(). */
 static char g_run_why[512];
 
+/* The output window `app` is on by the list's name for it, which is what
+ * the names here are compared with, or fnl_output_name()'s where the list
+ * has none. Valid until the next call for a name on this thread. */
+static const char *output_on(FnlApp *app)
+{
+	const int at = testbed_output_index(app);
+	return at >= 0 ? fnl_output_name_at(app, at) : fnl_output_name(app);
+}
+
 /* Whether `name` has a window of this program's, or should have none: the
  * first's own output, one another window is on or was opened for (a move
  * there may not be spent yet), or one whose window's own close button
@@ -1421,13 +1431,13 @@ static int  g_declined_n;
 
 static bool output_held(FnlApp *first, const char *name, int skip)
 {
-	if (!strcmp(fnl_output_name(first), name))
+	if (!strcmp(output_on(first), name))
 		return true;
 	for (int k = 0; k < EXTRA_MAX; k++) {
 		if (k == skip || !g_extra[k] || g_extra_hiding[k])
 			continue;
 		if (!strcmp(g_extra_for[k], name) ||
-			!strcmp(fnl_output_name(g_extra[k]), name))
+			!strcmp(output_on(g_extra[k]), name))
 			return true;
 	}
 	for (int i = 0; i < g_declined_n; i++)
@@ -1487,7 +1497,7 @@ static FnlResult extra_open(FnlApp *sibling, int k, const char *output)
 	g_extra_for[k][0] = '\0';
 	if (output && output[0]) {
 		char on[64];
-		snprintf(on, sizeof on, "%.63s", fnl_output_name(g_extra[k]));
+		snprintf(on, sizeof on, "%.63s", output_on(g_extra[k]));
 		if (on[0] && strcmp(on, output) != 0 &&
 			!output_held(sibling, on, k)) {
 			snprintf(g_extra_for[k], sizeof g_extra_for[k], "%.63s", on);
@@ -1680,7 +1690,7 @@ static FnlResult run(FnlApp *app, const FnlCallbacks *cb)
 				 * be until F10 shows the windows again. */
 				const char *on = g_extra_for[k][0]
 									 ? g_extra_for[k]
-									 : fnl_output_name(g_extra[k]);
+									 : output_on(g_extra[k]);
 				if (on[0] && g_declined_n < EXTRA_MAX + 1)
 					snprintf(g_declined[g_declined_n++],
 							 sizeof g_declined[0], "%.63s", on);
@@ -1696,6 +1706,10 @@ static FnlResult run(FnlApp *app, const FnlCallbacks *cb)
 		 * waits for this loop to catch up with it, and a monitor plugged in
 		 * for its window. */
 		rc = fnl_pump(app, 100);
+		/* Copied before anything else here calls the library:
+		 * fnl_last_error() holds only until the next call that does. */
+		if (rc < 0)
+			snprintf(g_run_why, sizeof g_run_why, "%s", fnl_last_error());
 		/* F12's view caught up with, every window, before anything here
 		 * may free one of them: the key was taken by a render thread. */
 		const unsigned gen = atomic_load(&g_view_gen);
@@ -1715,10 +1729,6 @@ static FnlResult run(FnlApp *app, const FnlCallbacks *cb)
 		if (rc != FNL_OK)
 			break;
 	}
-	/* Copied before fnl_stop(), and before any fnl_shutdown() a caller does:
-	 * fnl_last_error() holds only until the next library call. */
-	if (rc < 0)
-		snprintf(g_run_why, sizeof g_run_why, "%s", fnl_last_error());
 	(void)fnl_stop(app);
 	/* A hide asked for on the very last turn, whose pump turn never came: the
 	 * window still holds its app, and fnl_stop() above joined its thread, so

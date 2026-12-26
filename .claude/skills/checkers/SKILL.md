@@ -174,7 +174,7 @@ other two platforms had ever tripped.
 
 What each environment last passed, and how many commits ago, is
 `build/linux/linux-x86_64-v2/release/status`; what the harness's checks do not
-cover is `TODO.md`, *The rounds' checks and verdicts*.
+cover is `TODO.md`, *Checks that can be run here and have not been*.
 
 `src/core/` has a second baseline worth checking when anything moves between
 directories: it must name no Wayland, X11, Win32 or Vulkan symbol at all.

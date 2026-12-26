@@ -22,9 +22,9 @@
  * (fnl_request_gpu()), the output (fnl_request_output()), and where the
  * window is the output its display mode. They call the same public
  * knobs a caller would, so the event that reports a change comes out of the
- * frame's diff (src/core/events.c) either way. The spin box is the one with
- * no public call to make: the cap is the library's own figure (DESIGN *The
- * cap*), so it writes the atomic the render thread paces from.
+ * frame's diff (src/core/events.c) either way. The spin box writes the figure
+ * fnl_set_max_fps() sets, the atomic the render thread paces from, itself:
+ * that call would end the edit the digit is part of.
  *
  * The spin box is the one control typed into rather than clicked: a digit
  * edits it, a wheel notch over it steps it (there are no arrows), and
@@ -780,10 +780,11 @@ static bool ctl_check_enabled(const App *a, int i, int n_sizes)
 }
 
 /* The modes the antialiasing box offers, as FnlAntialias values, in the
- * box's order -- none first -- and how many. Only those the renderer can
- * draw: FSAA needs a sample count worth having and TAAU a renderer that
- * does it. None at all without the offscreen target, which every mode
- * needs, and the box is then dim and inert. `*now` is the row in force. */
+ * box's order -- none first -- and how many. Only those that would be drawn:
+ * FSAA needs a sample count worth having, TAAU a renderer that does it, and
+ * MLAA no supersampling, which stands in for it (aa_resolve()). None at all
+ * without the offscreen target, which every mode needs, and the box is then
+ * dim and inert. `*now` is the row in force. */
 static int ctl_aa_modes(const App *a, FnlAntialias *out, int *now)
 {
 	const FnlRendererVtbl *r = renderer_any(a);
@@ -794,6 +795,9 @@ static int ctl_aa_modes(const App *a, FnlAntialias *out, int *now)
 	const FnlAntialias cur = fnl_antialias(a);
 	for (int m = 0; m < CTL_AA_COUNT; m++) {
 		if (m == (int)FNL_AA_MSAA && r->max_samples(a) <= 1)
+			continue;
+		if (m == (int)FNL_AA_MLAA &&
+			fnl_atomic_load_u32(&a->ss_pct) > (uint32_t)FNL_SS_PCT_MIN)
 			continue;
 		if (m == (int)FNL_AA_TAAU && !r->temporal_upscale)
 			continue;
@@ -1156,8 +1160,16 @@ static bool ctl_list(const App *a, int win_w, CtlList *l)
 			const int cut = l->n - fit;
 			memmove(l->size, l->size + cut, sizeof l->size[0] * (size_t)fit);
 			l->n = fit;
-			if (l->now >= 0)
-				l->now = l->now >= cut ? l->now - cut : -1;
+		}
+		/* The row in force is the mode's where the rows are modes. Under a
+		 * window server it is the size pinned: the box above shows the area
+		 * while the tick is off, so nothing else marks it. */
+		if (!BACKEND(a)->is_output) {
+			l->now = -1;
+			for (int i = 0; i < l->n; i++)
+				if (CTL_PIN_W(a) == l->size[i].w &&
+					CTL_PIN_H(a) == l->size[i].h)
+					l->now = i;
 		}
 	}
 	return l->n > 0;
@@ -1243,12 +1255,7 @@ FnlResult ctl_draw_popup(App *a, const FnlDrawState *ds, int win_w)
 			picked = i == l.now;
 		} else {
 			ctl_size_name(item, sizeof item, &l.size[i]);
-			/* The size already picked, in the live ink: the box above shows
-			 * the *area* while the tick is off, so nothing else marks it.
-			 * Where the rows are modes, the mode in force. */
-			picked = BACKEND(a)->is_output ? i == l.now
-										   : CTL_PIN_W(a) == l.size[i].w &&
-												 CTL_PIN_H(a) == l.size[i].h;
+			picked = i == l.now;
 		}
 		text_draw(a, x + CTL_ITEM_PAD,
 				  iy + (CTL_ITEM_H - text_height(TEXT_BODY)) / 2, TEXT_BODY,

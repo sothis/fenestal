@@ -165,6 +165,15 @@ static void value(BenchJson *j, const char *key, double v)
 	bench_json_end_obj(j);
 }
 
+/* A size or a count that is never 0 where it is known. */
+static void count(BenchJson *j, const char *key, int v)
+{
+	if (v > 0)
+		bench_json_int(j, key, v);
+	else
+		bench_json_null(j, key);
+}
+
 static void dist(BenchJson *j, const char *key, const BenchSeries *s)
 {
 	const BenchDist d = bench_dist(s);
@@ -202,13 +211,17 @@ static void reasons(BenchJson *j, const char *key, const char *list)
 }
 
 /* What the environment said to the library, since a run set some of it
- * and a harness may have set the rest. */
+ * and a harness may have set the rest: each variable that changes what a
+ * run draws or costs and is no option of the bench's. */
 static void environment(BenchJson *j)
 {
 	static const char *const VARS[] = {
 		"FNL_BACKEND", "FNL_RENDERER", "FNL_GPU", "FNL_VSYNC", "FNL_MAX_FPS",
-		"FNL_GPU_RANK", "FNL_GPU_DRIVER", "FNL_KMS_LAYOUT", "FNL_COLOR",
-		"MESA_VK_WSI_DEBUG", "VK_INSTANCE_LAYERS", "DRI_PRIME",
+		"FNL_GPU_RANK", "FNL_GPU_DRIVER", "FNL_KMS_LAYOUT", "FNL_KMS_ASPECT",
+		"FNL_KMS_OVERSCAN", "FNL_KMS_RATES", "FNL_COLOR", "FNL_FREEZE_TIME",
+		"FNL_FRAME_TIME", "FNL_HIDE_DECOR", "FNL_COST_PARTS",
+		"FNL_VK_VALIDATION", "FNL_FAULT", "MESA_VK_WSI_DEBUG",
+		"VK_INSTANCE_LAYERS", "DRI_PRIME",
 	};
 	bench_json_obj(j, "env");
 	for (size_t i = 0; i < sizeof VARS / sizeof VARS[0]; i++) {
@@ -443,10 +456,7 @@ static void document(BenchJson *j, const BenchConfig *c,
 	bench_json_str(j, "host", host[0] ? host : NULL);
 	bench_json_str(j, "os", os[0] ? os : NULL);
 	bench_json_str(j, "cpu", cpu[0] ? cpu : NULL);
-	if (cpus > 0)
-		bench_json_int(j, "cpus_n", cpus);
-	else
-		bench_json_null(j, "cpus_n");
+	count(j, "cpus_n", cpus);
 	bench_json_num(j, "memory_mib", mem > 0 ? floor(mem) : BENCH_NAN);
 	bench_json_end_obj(j);
 
@@ -459,8 +469,8 @@ static void document(BenchJson *j, const BenchConfig *c,
 														: NULL);
 	bench_json_str(j, "present_mode", r->present_mode);
 	bench_json_str(j, "output", r->output[0] ? r->output : NULL);
-	bench_json_int(j, "output_w_pt", r->output_w_pt);
-	bench_json_int(j, "output_h_pt", r->output_h_pt);
+	count(j, "output_w_pt", r->output_w_pt);
+	count(j, "output_h_pt", r->output_h_pt);
 	bench_json_num(j, "refresh_hz", r->refresh_mhz ? r->refresh_mhz / 1000.0
 												   : BENCH_NAN);
 	bench_json_int(j, "scale_120", r->scale120);
@@ -468,13 +478,13 @@ static void document(BenchJson *j, const BenchConfig *c,
 	bench_json_int(j, "window_h_pt", r->window_h_pt);
 	bench_json_int(j, "area_w_px", r->area_w_px);
 	bench_json_int(j, "area_h_px", r->area_h_px);
-	bench_json_int(j, "samples_n", r->samples);
+	count(j, "samples_n", r->samples);
 	bench_json_bool(j, "fullscreen", r->fullscreen);
 	bench_json_bool(j, "scene_motion", r->scene_motion);
 	bench_json_num(j, "scene_motion_px", (double)r->scene_motion_x);
 	bench_json_num(j, "scene_scale", r->scene_scale);
-	bench_json_int(j, "scene_w_px", r->scene_w_px);
-	bench_json_int(j, "scene_h_px", r->scene_h_px);
+	count(j, "scene_w_px", r->scene_w_px);
+	count(j, "scene_h_px", r->scene_h_px);
 	bench_json_obj(j, "driver");
 	bench_json_str(j, "name", r->driver_name[0] ? r->driver_name : NULL);
 	bench_json_str(j, "info", r->driver_info[0] ? r->driver_info : NULL);

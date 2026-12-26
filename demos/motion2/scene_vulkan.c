@@ -174,8 +174,9 @@ void scene_vulkan_on_gpu_lost(void *ud, FnlApp *app)
 }
 
 /* Called once at startup and again after every device loss, with a device
- * that shares nothing with the last one. A failure leaves the window open
- * and the scene black. */
+ * that shares nothing with the last one. What cannot be built is told to
+ * the library (fnl_scene_failed()), which moves the window to another
+ * renderer the program has a scene for, or closes it with the reason. */
 void scene_vulkan_on_gpu_created(void *ud, FnlApp *app)
 {
 	(void)ud;
@@ -210,15 +211,19 @@ void scene_vulkan_on_gpu_created(void *ud, FnlApp *app)
 									  sizeof cube_vert_spv);
 	VkShaderModule frag = make_module(gpu.device, cube_frag_spv,
 									  sizeof cube_frag_spv);
-	if (vert != VK_NULL_HANDLE && frag != VK_NULL_HANDLE)
-		for (int i = 0; i < FNL_TARGET_COUNT; i++) {
-			FnlVulkanSceneLayout layout;
-			if (!fnl_vulkan_scene_layout(app, (FnlSceneTarget)i, &layout))
-				continue;          /* this window cannot use that target */
-			g_dev.pipeline[i] = make_pipeline(&gpu, &layout, vert, frag);
-		}
+	bool built = vert != VK_NULL_HANDLE && frag != VK_NULL_HANDLE;
+	for (int i = 0; built && i < FNL_TARGET_COUNT; i++) {
+		FnlVulkanSceneLayout layout;
+		if (!fnl_vulkan_scene_layout(app, (FnlSceneTarget)i, &layout))
+			continue;              /* this window cannot use that target */
+		g_dev.pipeline[i] = make_pipeline(&gpu, &layout, vert, frag);
+		built = g_dev.pipeline[i] != VK_NULL_HANDLE;
+	}
 	vkDestroyShaderModule(gpu.device, vert, NULL);
 	vkDestroyShaderModule(gpu.device, frag, NULL);
+	if (!built)
+		fnl_scene_failed(app, "the driver would not build the scene's "
+							  "pipelines");
 }
 
 /* The cube, into the command buffer the library is recording -- inside the

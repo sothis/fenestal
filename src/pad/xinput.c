@@ -204,13 +204,16 @@ static void came(XInput *x, int u, const XiState *st)
 	char name[32];
 	/* The slot's number as the pad's ring lights it, 1 to 4. */
 	snprintf(name, sizeof name, "XInput pad %d", u + 1);
-	const int slot = pad_attach(x->p, name, 0, 0, true, XI_BUTTONS, XI_AXES);
-	if (slot < 0)
-		return;
+	/* The lock from before the slot is given, which posts the pad's
+	 * arrival: a rumble asked for on that event finds the slot here. */
 	fnl_mutex_lock(&x->lock);
+	const int slot = pad_attach(x->p, name, 0, 0, true, XI_BUTTONS, XI_AXES);
 	s->slot         = slot;
 	s->rumble_until = 0.0;
 	fnl_mutex_unlock(&x->lock);
+	pad_attach_say(slot, name, 0, 0, true);
+	if (slot < 0)
+		return;
 	/* Where it stands as it arrives: a stick held over, a button down. */
 	memset(&s->last, 0, sizeof s->last);
 	s->packet = st->dwPacketNumber;

@@ -204,7 +204,8 @@ static void fetch_one(size_t i)
 			bool  ok = f && fetch_tar_to_file(t, f);
 			if (f) {
 				fchmod(fileno(f), fetch_tar_mode(t));
-				fclose(f);
+				if (fclose(f) != 0)
+					ok = false;
 			}
 			if (!ok)
 				die("vulkan_macos: %s: cannot unpack it",
@@ -216,7 +217,8 @@ static void fetch_one(size_t i)
 		die("vulkan_macos: %s: cannot unpack it", archive);
 }
 
-/* One project's cmake line, as _cmake() runs it. */
+/* One project configured by the tree's macOS toolchain, which finds what was
+ * made before it in `prefix`, built, and installed there where asked. */
 static void cmake_one(const char *name, const char *const *defs, int ndefs,
 					  const char *const *targets, int ntargets,
 					  bool install)
@@ -299,6 +301,16 @@ static void copy_file(const char *from, const char *to)
 		die("vulkan_macos: %s: cannot copy it", from);
 }
 
+static void write_whole(const char *path, const char *text, size_t n)
+{
+	FILE *f  = fopen(path, "wb");
+	bool  ok = f && fwrite(text, 1, n, f) == n;
+	if (f && fclose(f) != 0)
+		ok = false;
+	if (!ok)
+		die("vulkan_macos: %s: cannot write it", path);
+}
+
 static void build(void)
 {
 	fetch_mkdir_p(src);
@@ -376,10 +388,7 @@ static void build(void)
 		json_write(doc, 4, &said);
 		if (said.n && said.p[said.n - 1] == '\n')
 			said.n--;
-		FILE *f = fopen(to, "wb");
-		if (!f || fwrite(said.p, 1, said.n, f) != said.n)
-			die("vulkan_macos: %s: cannot write it", to);
-		fclose(f);
+		write_whole(to, said.p, said.n);
 		free(said.p);
 		json_free(doc);
 		free(text);
@@ -400,10 +409,7 @@ static void build(void)
 			said.n--;
 		char path[8300];
 		snprintf(path, sizeof path, "%s/%s", out, ICD_JSON);
-		FILE *f = fopen(path, "wb");
-		if (!f || fwrite(said.p, 1, said.n, f) != said.n)
-			die("vulkan_macos: %s: cannot write it", path);
-		fclose(f);
+		write_whole(path, said.p, said.n);
 		free(said.p);
 		json_free(doc);
 	}

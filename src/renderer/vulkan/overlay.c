@@ -201,6 +201,7 @@ void destroy_overlay_pipelines(App *a)
 	VK(a)->image_pipeline   = VK_NULL_HANDLE;
 	VK(a)->image_layout     = VK_NULL_HANDLE;
 	VK(a)->image_pool       = VK_NULL_HANDLE;
+	VK(a)->image_sets       = 0;
 	VK(a)->image_set_layout = VK_NULL_HANDLE;
 	VK(a)->image_sampler    = VK_NULL_HANDLE;
 }
@@ -393,7 +394,7 @@ static VkRect2D rect_meet(VkRect2D p, VkRect2D q)
 }
 
 /* Whether instance `i` of a kind can draw inside `c`: the quad its vertex
- * shader makes, a stroke's grown as shape.vert grows it. */
+ * shader makes. */
 static bool inst_meets(const App *a, uint32_t kind, uint32_t i, VkRect2D c)
 {
 	float x0, y0, x1, y1;
@@ -401,8 +402,7 @@ static bool inst_meets(const App *a, uint32_t kind, uint32_t i, VkRect2D c)
 		const ShapeInstance *k =
 			(const ShapeInstance *)(const void *)(a->ovl_map[a->ovl_img] +
 												  OVERLAY_SHAPE_OFF) + i;
-		const float pad = k->shape_kind == (float)SHAPE_GRADIENT
-							  ? 0.0f : k->half_w + k->feather + 1.0f;
+		const float pad = shape_reach(k->shape_kind, k->half_w, k->feather);
 		x0 = fminf(fminf(k->p0[0], k->p1[0]), k->p2[0]) - pad;
 		y0 = fminf(fminf(k->p0[1], k->p1[1]), k->p2[1]) - pad;
 		x1 = fmaxf(fmaxf(k->p0[0], k->p1[0]), k->p2[0]) + pad;
@@ -458,7 +458,7 @@ static void record_meeting(App *a, const OvlOp *o, VkRect2D c)
 }
 
 /* Solid rectangles as vkCmdClearAttachments where they are whole pixels:
- * the rectangle pipeline writes without blending (overlay_pipelines()), so
+ * the rectangle pipeline writes without blending (OVERLAY_BLEND_NONE), so
  * a clear of the same colour leaves the same pixels, and on lavapipe a
  * clear is a fill where a draw is a pass of the rasteriser over every tile
  * it touches -- the window's three 1-pixel edges cost 0.8 ms a frame drawn
@@ -706,15 +706,61 @@ static FnlResult image_memory_type(App *a, uint32_t bits, uint32_t *out)
 	return find_memory_type(a, bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out);
 }
 
+static void image_obj_destroy(App *a, VkImageObj *o);
+
+/* Whether one of an upload's calls failed, a loss noted where it is one. */
+static bool upload_failed(App *a, VkResult r)
+{
+	if (r == VK_SUCCESS)
+		return false;
+	(void)vk_lost(a, r);
+	return true;
+}
+
+/* Whether the pool has a set for one image more. The images destroyed give
+ * theirs back a few submits on (vk_images_tick()), and a window at rest
+ * makes none: with the pool out and any waiting that no open recording can
+ * name -- one submitted since is behind them -- the queue is waited out and
+ * they are let go here, or the hole a swapped picture left would stay until
+ * something else moved. */
+static bool image_set_left(App *a)
+{
+	if (VK(a)->image_sets < IMAGE_SETS_MAX)
+		return true;
+	bool any = false;
+	for (const VkImageObj *o = VK(a)->img_retire; o; o = o->retire_next)
+		any = any || o->retire_left < IMAGE_RETIRE_FRAMES;
+	if (!any)
+		return false;
+	(void)vk_lost(a, vk_device_wait_idle(a));
+	VkImageObj **pp = (VkImageObj **)&VK(a)->img_retire;
+	while (*pp) {
+		VkImageObj *o = *pp;
+		if (o->retire_left == IMAGE_RETIRE_FRAMES) {
+			pp = &o->retire_next;
+			continue;
+		}
+		*pp = o->retire_next;
+		VK(a)->img_retire_n--;
+		image_obj_destroy(a, o);
+	}
+	return true;
+}
+
 /* One image's device object, from the copy the library kept. False where
  * anything failed, with *out left null: the draw is skipped and the caller's
- * picture does not appear, which is what fnl_image_supported() promised. */
+ * picture does not appear, which is what fnl_image_supported() promised.
+ *
+ * What fails here is asked for again at every recording that draws the
+ * picture, so a refusal is no line of its own (VKR()): image_refused() has
+ * said it once for the picture. And what can be known beforehand is asked
+ * first, ahead of a copy of the pixels made for nothing. */
 static bool image_upload(App *a, FnlImage *img, VkImageObj **out)
 {
 	*out = NULL;
 	/* Past the device's limit is invalid usage and not an error to handle. */
 	if ((uint32_t)img->w > VK(a)->max_image_side ||
-		(uint32_t)img->h > VK(a)->max_image_side)
+		(uint32_t)img->h > VK(a)->max_image_side || !image_set_left(a))
 		return false;
 	VK(a)->ovl_gen++; /* a new image behind a handle an overlay may name */
 	VkImageObj *o = calloc(1, sizeof *o);
@@ -744,7 +790,7 @@ static bool image_upload(App *a, FnlImage *img, VkImageObj **out)
 	/* Made aside and taken on success: the fields are the teardown's, and a
 	 * refused create's out parameter may be anything. */
 	VkImage image = VK_NULL_HANDLE;
-	if (VKR(vkCreateImage(VK(a)->device, &ici, NULL, &image)) < 0)
+	if (upload_failed(a, vkCreateImage(VK(a)->device, &ici, NULL, &image)))
 		goto fail;
 	o->image = image;
 
@@ -759,10 +805,11 @@ static bool image_upload(App *a, FnlImage *img, VkImageObj **out)
 		.memoryTypeIndex = type,
 	};
 	VkDeviceMemory mem = VK_NULL_HANDLE;
-	if (VKR(vkAllocateMemory(VK(a)->device, &mai, NULL, &mem)) < 0)
+	if (upload_failed(a, vkAllocateMemory(VK(a)->device, &mai, NULL, &mem)))
 		goto fail;
 	o->mem = mem;
-	if (VKR(vkBindImageMemory(VK(a)->device, o->image, o->mem, 0)) < 0)
+	if (upload_failed(a, vkBindImageMemory(VK(a)->device, o->image, o->mem,
+										   0)))
 		goto fail;
 
 	/* The staging pair through the same helper the arenas use, kept until
@@ -828,11 +875,13 @@ static bool image_upload(App *a, FnlImage *img, VkImageObj **out)
 		.descriptorSetCount = 1,
 		.pSetLayouts        = &VK(a)->image_set_layout,
 	};
-	if (VKR(vkAllocateDescriptorSets(VK(a)->device, &dai, &o->set)) < 0) {
+	if (upload_failed(a, vkAllocateDescriptorSets(VK(a)->device, &dai,
+												  &o->set))) {
 		vkFreeCommandBuffers(VK(a)->device, VK(a)->cmd_pool, 1, &cb);
 		destroy_instance_buffers(a, 1, &stage, &smem, &smap);
 		goto fail;
 	}
+	VK(a)->image_sets++;
 	VkDescriptorImageInfo ii = {
 		.sampler     = VK(a)->image_sampler,
 		.imageView   = o->view,
@@ -860,6 +909,7 @@ static bool image_upload(App *a, FnlImage *img, VkImageObj **out)
 		vkFreeCommandBuffers(VK(a)->device, VK(a)->cmd_pool, 1, &cb);
 		destroy_instance_buffers(a, 1, &stage, &smem, &smap);
 		vkFreeDescriptorSets(VK(a)->device, VK(a)->image_pool, 1, &o->set);
+		VK(a)->image_sets--;
 		o->set = VK_NULL_HANDLE;
 		goto fail;
 	}
@@ -935,8 +985,10 @@ static void image_obj_destroy(App *a, VkImageObj *o)
 	vkDestroyImageView(VK(a)->device, o->view, NULL);
 	vkDestroyImage(VK(a)->device, o->image, NULL);
 	vkFreeMemory(VK(a)->device, o->mem, NULL);
-	if (o->set)
+	if (o->set) {
 		vkFreeDescriptorSets(VK(a)->device, VK(a)->image_pool, 1, &o->set);
+		VK(a)->image_sets--;
+	}
 	free(o);
 }
 

@@ -156,6 +156,7 @@ struct BackendState {
 	 * remember. A rectangle and a flag rather than a WINDOWPLACEMENT, which
 	 * describes a window that has a frame; see win32_set_fullscreen(). */
 	RECT saved_rect;
+	UINT saved_dpi; /* and the density its pixels are at */
 	bool saved_maximized;
 	DWORD saved_style;
 
@@ -167,6 +168,7 @@ struct BackendState {
 	 * restored (iconic_settle()): Windows moves and restyles a minimized
 	 * window's stub, not the window it comes back as. */
 	bool owed_fs, owed_fs_on;
+	bool owed_max, owed_max_on;
 	bool owed_size;
 	int  owed_w_pt, owed_h_pt;
 	char owed_output[OUTPUT_NAME_MAX];
@@ -195,6 +197,10 @@ struct BackendState {
 	/* The first half of a surrogate pair, held between the two WM_CHAR that
 	 * carry one character outside the basic plane. Zero when none is. */
 	uint32_t char_high;
+	/* The key down last types nothing (app_key(), app_key_repeat()): the
+	 * characters TranslateMessage queued behind it are dropped, until a key
+	 * comes up or the focus moves. Pump thread. */
+	bool char_mute;
 
 	/* The Shift keys whose release Windows made up round a keypad key with
 	 * Num Lock on, and which the caller still holds (win32.c,

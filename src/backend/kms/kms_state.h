@@ -28,9 +28,9 @@ struct KmsAtomic;
 #define KMS_MAX_MODES 32
 /* Slots for the card's outputs: one each connected at open, and one more
  * for each monitor plugged in after it that is not the one a slot already
- * held -- a slot is never written again once published, so both threads
- * may read it without a lock (outputs_rescan()). The width of the refused
- * and gone sets. */
+ * held -- a slot is never written again once published, but for what it says
+ * of HDR (KmsOutput::hdr), so both threads may read it without a lock
+ * (outputs_rescan()). The width of the refused and gone sets. */
 #define KMS_MAX_OUTPUTS 32
 /* The most of a card's CRTCs read: the bit masks that name them are
  * indices into this list. */
@@ -75,6 +75,9 @@ enum {
 	KMS_PROP_COUNT
 };
 
+/* KmsOutput::hdr's word: PQ can be shown, over the peak. */
+#define KMS_HDR_OK 0x80000000u
+
 /* One connected output of the card, read at open: the connector, the CRTC
  * the copy path sets its modes on -- the one that lit the console, else the
  * first an encoder of it can use -- and its modes, largest first and
@@ -88,16 +91,20 @@ typedef struct {
 	char         name[32];          /* the kernel's name, "HDMI-A-1" */
 	struct drm_mode_modeinfo modes[KMS_MAX_MODES];
 	int          mode_count, mode_pref;
-	/* Its EDID's HDR static metadata block says PQ, and the connector has
-	 * the HDR_OUTPUT_METADATA property: what the copy path scans out in
-	 * 10-bit when a program asks for PQ. `max_lum` is the block's desired
-	 * content peak in cd/m², 0 where it names none. */
-	bool         hdr_ok;
-	unsigned     max_lum;
+	/* What it says of HDR: KMS_HDR_OK where its EDID's HDR static metadata
+	 * block says PQ and the connector has the HDR_OUTPUT_METADATA property,
+	 * which is what the copy path scans out in 10-bit when a program asks
+	 * for PQ, and below that bit the block's desired content peak in cd/m²,
+	 * 0 where it names none. [any], and the one thing of a published slot
+	 * the pump writes again: HDR is switched in the monitor's own menu, its
+	 * modes kept (output_hdr_look()). */
+	FnlAtomicU32 hdr;
 	/* The EDID's bytes hashed (FNV-1a), 0 where it gave none: which monitor
 	 * this is where its modes no longer say -- a link trained down offers
-	 * fewer from the same EDID (outputs_rescan()). */
+	 * fewer from the same EDID (outputs_rescan()). And how many blocks it
+	 * had, which says whether a later one is all there. The pump's. */
 	uint64_t     edid_id;
+	uint32_t     edid_blocks;
 	/* What a mode does on this monitor beside being set (output_fit_probe(),
 	 * with the modes), a bit each by mode index: `shape_off`, the modes of
 	 * another shape than the preferred one's, which the monitor stretches
@@ -161,6 +168,7 @@ enum {
 	KMS_TABLET   = 1u << 3,     /* absolute, mapped onto the output */
 	KMS_PEN      = 1u << 4,     /* a tablet with a pen (BTN_TOOL_PEN) */
 	KMS_TOUCH    = 1u << 5,     /* a touchscreen: direct, with BTN_TOUCH */
+	KMS_KEYS     = 1u << 6,     /* the speaker keys, and no letters */
 };
 
 /* A touchscreen's contacts read at once, protocol B's slots by index: ten
@@ -258,6 +266,10 @@ typedef struct {
 	 * the resync and then met again in the same batch, or the kernel's
 	 * repeat of a held button -- is not posted twice. */
 	uint32_t buttons;
+	/* And its keys, a bit each by evdev code, for the same reasons: a key
+	 * held on two keyboards is one press until both let go (on_key()), and
+	 * one going away leaves what the others hold (keys_reseed()). */
+	uint8_t  keys[BTN_MISC / 8];
 	/* A keyboard with lights of its own (EV_LED), the only kind told the
 	 * locks (leds_write_to()). */
 	bool     lights;
@@ -291,7 +303,8 @@ struct BackendHostState {
 	/* The card and its outputs, read at open, and a slot more for each monitor
 	 * plugged in after (outputs_rescan()). [any] after that: the bridge reads
 	 * them on the render thread while building a surface, and a slot published
-	 * is not written again. card_fd is master, and what the bridge
+	 * is not written again but for KmsOutput::hdr. card_fd is master, and what
+	 * the bridge
 	 * lends Vulkan is a lease of the window's output made on it
 	 * (kms_lease_make()), or where none is made a dup of it. */
 	int          card_fd, card_index;
@@ -333,6 +346,12 @@ struct BackendHostState {
 	 * end, and back with their own modes not set again, since nothing went
 	 * dark. */
 	uint32_t     away_changed;
+	/* Outputs whose monitor gave a shorter EDID than it had, which says
+	 * otherwise of HDR, a bit each, and when each is asked again: a setting
+	 * says so still, and a monitor waking no longer (output_hdr_look()). The
+	 * pump's alone. */
+	uint32_t     hdr_short;
+	double       hdr_ask[KMS_MAX_OUTPUTS];
 	int          away_owed;
 	App         *away_owed_app;  /* the window that asked for it */
 	bool         away_said;
@@ -474,9 +493,10 @@ struct BackendHostState {
 	FnlAtomicU32 close_next;
 
 	/* The layout, and the keys down by evdev code: the modifiers are worked
-	 * out from these, since nobody sends them. KEY_MAX is 0x2ff. One
-	 * keyboard, so these are the host's even though what they type goes to
-	 * the window that has the keyboard. */
+	 * out from these, since nobody sends them. KEY_MAX is 0x2ff. Every
+	 * keyboard's keys together (KmsInput::keys), one seat's, so these are
+	 * the host's even though what they type goes to the window that has the
+	 * keyboard. */
 	Keymap       keymap;
 	KeyCompose   compose;
 	uint8_t      down[KEY_CNT / 8]; /* a bit a key, by evdev code */
@@ -714,6 +734,8 @@ struct BackendState {
 	 * the statement's property ids are the slot's cache. */
 	int          hdr_out;
 	bool         hdr_set;
+	/* The peak it named, in cd/m²: made again where the output's moves. */
+	unsigned     hdr_peak;
 	/* The statement's properties owed to the next atomic set of connector
 	 * `hdr_conn` (scan_hdr_apply(), scan_hdr_clear()), which carries them
 	 * in its commit (KmsSetPart::conn_props): set alone, each is a commit
@@ -956,6 +978,9 @@ static inline int kms_sel_to_show(const struct BackendState *p)
 void kms_sel_refused(App *a, int sel, bool whole);
 void kms_sel_shown(App *a, int sel);
 void kms_output_off(App *a, int out, int shown, bool unbind);
+/* [render] No colour statement on output `out`, which the display path is
+ * about to show plain frames on: it makes none and takes none away. */
+void kms_output_plain(App *a, int out);
 void kms_scanout_take(App *a);
 /* [render] A lease of output `out` for a display path's driver, in place of
  * a duplicate of the card's descriptor; the lessee's descriptor, or -1. */
@@ -976,9 +1001,8 @@ bool kms_scan_quiet_owed(const App *a);
 
 /* Whether the output the copy path will scan out can take HDR, and the light
  * it says it has: the EDID's HDR static metadata block and the connector's
- * HDR_OUTPUT_METADATA property, read once with the output's slot (a
- * monitor's EDID changed is another slot). `max_lum` is cd/m², 0 where the
- * EDID names none. */
+ * HDR_OUTPUT_METADATA property, as KmsOutput::hdr has them. `max_lum` is
+ * cd/m², 0 where the EDID names none. */
 bool kms_display_hdr(const App *a, unsigned *max_lum);
 
 /* The copy path's frame written by the device into the scanout buffer it is

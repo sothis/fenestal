@@ -116,34 +116,79 @@ static void place_of(const Env *e, char *out, size_t n)
 		snprintf(out, n, "%s@%s", e->name, e->machine);
 }
 
+/* What a run's length is made of, with the testbed's own defaults. */
+enum { LEN_SETTLE, LEN_WARMUP, LEN_MEASURE, LEN_COOLDOWN, LEN_REPEATS, LENS };
+static const struct {
+	const char *key;
+	int         def;
+} LEN_OPTS[LENS] = {
+	{ "settle-s", 4 },   { "warmup-s", 2 }, { "measure-s", 20 },
+	{ "cooldown-s", 0 }, { "repeats", 1 },
+};
+
+/* The lengths a record to replay holds, put in `len`: the options its run
+ * had, which the testbed reads out of the same file. False where the file
+ * is none that can be read here. */
+static bool replay_lengths(const char *path, double len[LENS])
+{
+	Str   text = { 0 };
+	FILE *f    = fopen(path, "rb");
+	if (!f)
+		return false;
+	char   buf[8192];
+	size_t got;
+	while ((got = fread(buf, 1, sizeof buf, f)) > 0)
+		str_add(&text, buf, got);
+	fclose(f);
+	char        err[64];
+	JVal       *doc  = json_parse(text.p ? text.p : "", err, sizeof err);
+	const JVal *opts = json_get(doc, "options");
+	const bool  is   = opts && opts->kind == JOBJ;
+	for (int k = 0; is && k < LENS; k++) {
+		const JVal *v = json_get(opts, LEN_OPTS[k].key);
+		if (v && v->kind == JNUM)
+			len[k] = v->num;
+	}
+	json_free(doc);
+	str_free(&text);
+	return is;
+}
+
 /* Long enough for every run the arguments ask for, with room for the
  * windows to open and a GPU ranking to be measured first. */
 static int timeout_for(char *const passed[], int np)
 {
-	int per     = 4 + 2 + 20 + 0;
-	int repeats = 1;
+	static const char PREFIX[] = "--bench-", REPLAY[] = "--bench-replay=";
+	double len[LENS];
+	for (int k = 0; k < LENS; k++)
+		len[k] = LEN_OPTS[k].def;
+	/* The replay first, wherever it was given, as the testbed takes it: the
+	 * words win over it. */
+	for (int i = 0; i < np; i++)
+		if (!strncmp(passed[i], REPLAY, sizeof REPLAY - 1) &&
+			!replay_lengths(passed[i] + sizeof REPLAY - 1, len))
+			printf("  %s is no record that can be read here: the run is "
+				   "given the time the other words ask for\n",
+				   passed[i] + sizeof REPLAY - 1);
 	for (int i = 0; i < np; i++) {
-		char        key[64];
 		const char *eq = strchr(passed[i], '=');
-		const size_t kl = eq ? (size_t)(eq - passed[i]) : strlen(passed[i]);
-		snprintf(key, sizeof key, "%.*s", (int)(kl < 63 ? kl : 63),
-				 passed[i]);
-		const double v = eq ? atof(eq + 1) : 0;
-		if (!strcmp(key, "--bench-repeats")) {
-			repeats = (int)v;
-		} else if (!strcmp(key, "--bench-settle-s")) {
-			per += (int)v - 4;
-		} else if (!strcmp(key, "--bench-warmup-s")) {
-			per += (int)v - 2;
-		} else if (!strcmp(key, "--bench-measure-s")) {
-			per += (int)v - 20;
-		} else if (!strcmp(key, "--bench-cooldown-s")) {
-			per += (int)v - 0;
-		}
+		if (!eq || strncmp(passed[i], PREFIX, sizeof PREFIX - 1) != 0)
+			continue;
+		const char  *key = passed[i] + sizeof PREFIX - 1;
+		const size_t kl  = (size_t)(eq - key);
+		for (int k = 0; k < LENS; k++)
+			if (strlen(LEN_OPTS[k].key) == kl &&
+				!strncmp(key, LEN_OPTS[k].key, kl))
+				len[k] = atof(eq + 1);
 	}
-	if (repeats < 1)
-		repeats = 1;
-	return repeats * (per + 30) + 120;
+	double per = 30;
+	for (int k = 0; k < LEN_REPEATS; k++)
+		per += len[k] > 0 ? len[k] : 0;
+	/* The most the testbed takes of each is an hour, and a hundred runs of
+	 * that are inside an int. */
+	const double all =
+		(len[LEN_REPEATS] >= 1 ? len[LEN_REPEATS] : 1) * per + 120;
+	return all < 1e8 ? (int)ceil(all) : (int)1e8;
 }
 
 static void mkdirs(const char *dir)
@@ -324,11 +369,13 @@ static bool run_place(const Place *p, const char *variant,
 	logtail_close(&tail);
 	(void)env_log(e, log);
 	/* Before the stop, which forgets the program: records and then an exit on
-	 * a leak or a race is no run. Known for this desk's program alone. */
+	 * a leak or a race is no run. But 2 is the testbed's own word for a
+	 * run that was invalid or aborted, whose record says why: kept as any
+	 * other, and counted as a failure. */
 	int rc = 0;
 	const bool known = !timed_out && env_exit_status(e, &rc);
 	env_stop(e);
-	if (known && rc != 0) {
+	if (known && rc != 0 && rc != 2) {
 		snprintf(why, wn, "the program exited %d", rc);
 		*failed = true;
 		return false;
@@ -620,5 +667,7 @@ int main(int argc, char **argv)
 		}
 	}
 	benchcheck_free(schema);
-	return bad ? 1 : 0;
+	/* A signal that came while records were being kept ended the loops too,
+	 * with places left that did not run. */
+	return g_sig ? 128 + (int)g_sig : bad ? 1 : 0;
 }

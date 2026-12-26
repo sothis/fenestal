@@ -167,22 +167,23 @@ static void unpack(const char *archive)
 			fetch_tar_close(t);
 			exit(1);
 		}
-		FILE *f = fopen(dest, "wb");
-		if (!f || !fetch_tar_to_file(t, f)) {
-			fprintf(stderr, "msvc_sdk: %s: cannot unpack it\n",
-					archive);
-			if (f)
-				fclose(f);
-			free(dest);
-			fetch_tar_close(t);
-			exit(1);
-		}
 		unsigned mode = fetch_tar_mode(t);
 		if (!strcmp(base, "xwin"))
 			mode |= 0111;
-		fchmod(fileno(f), mode);
-		fclose(f);
+		FILE *f  = fopen(dest, "wb");
+		bool  ok = f && fetch_tar_to_file(t, f);
+		if (f) {
+			fchmod(fileno(f), mode);
+			if (fclose(f) != 0)
+				ok = false;
+		}
 		free(dest);
+		if (!ok) {
+			fprintf(stderr, "msvc_sdk: %s: cannot unpack it\n",
+					archive);
+			fetch_tar_close(t);
+			exit(1);
+		}
 	}
 	if (!fetch_tar_close(t)) {
 		fprintf(stderr, "msvc_sdk: %s: cannot unpack it\n", archive);
@@ -263,8 +264,13 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (want_fetch || (want_path && !ready()))
-		fetch();
+	if (want_fetch || (want_path && !ready())) {
+		const int lock = fetch_lock(home);
+		if (want_fetch || !ready())
+			fetch();
+		if (lock >= 0)
+			close(lock);
+	}
 	if (want_path) {
 		printf("%s\n", root);
 		return 0;

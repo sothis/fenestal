@@ -62,6 +62,7 @@
 
 #include <winsock2.h>
 #include <afunix.h>
+#include <io.h>
 
 typedef SOCKET Sock;
 typedef int SockLen;
@@ -313,11 +314,19 @@ static void sock_down(void) {}
 /* Whether the peer has hung up. For a request whose work is wasted on a
  * client that is gone. Asked of the side written to: a client that has only
  * finished asking -- the bridge at its input's end shuts its writing half
- * and still reads -- reads as end of input here, and is owed its answer. */
+ * and still reads -- reads as end of input here, and is owed its answer.
+ * Winsock says POLLHUP of that one as well as of one that closed, so only a
+ * connection cut off is gone there: one closed in good order is found by the
+ * answer that cannot be sent. */
 static bool sock_gone(Sock s)
 {
+#if defined(_WIN32)
+	const short gone = POLLERR;
+#else
+	const short gone = POLLHUP | POLLERR;
+#endif
 	struct pollfd pf = { .fd = s, .events = POLLOUT };
-	return sock_poll(&pf, 1, 0) > 0 && (pf.revents & (POLLHUP | POLLERR));
+	return sock_poll(&pf, 1, 0) > 0 && (pf.revents & gone);
 }
 
 /* The environment of a program given privileges by its file is its
@@ -422,7 +431,8 @@ typedef struct {
 
 typedef enum {
 	SHOT_IDLE,
-	SHOT_WANT,      /* posted; the next frame drawn reads itself back */
+	SHOT_WANT,      /* posted, and no frame of its own drawn yet */
+	SHOT_ARMED,     /* taken up; the next frame drawn reads itself back */
 	SHOT_DONE,
 	SHOT_NONE,      /* the renderer declined the readback */
 	SHOT_MOVING,    /* a move's veil is up: its frames are not the window's */
@@ -451,6 +461,10 @@ struct Mcp {
 	Sock   cur;             /* the client being served */
 	bool   initialized;     /* it has sent `initialize` */
 	bool   live;            /* it asked for the figures to be kept measured */
+	/* It has held the frame clock or let it run (pin_keep()), and
+	 * App::frame_pin as it was before. */
+	bool     pinned;
+	uint64_t pin_was;
 	bool   warp;            /* FNL_MCP_WARP: the window server's cursor follows */
 	uint32_t key_held[KEY_HELD_WORDS];
 	unsigned button_held;   /* bit per FnlButton */
@@ -539,7 +553,7 @@ void mcp_frame(const App *a, const void *px, int w, int h, size_t pitch,
 	 * neither is to wait behind the copy. The frame is the render thread's
 	 * until it returns, so what is copied is the frame asked about. */
 	fnl_mutex_lock(&m->lock);
-	const bool want = m->shot == SHOT_WANT;
+	const bool want = m->shot == SHOT_ARMED;
 	fnl_mutex_unlock(&m->lock);
 	if (!want)
 		return;
@@ -553,7 +567,7 @@ void mcp_frame(const App *a, const void *px, int w, int h, size_t pitch,
 				   (const unsigned char *)px + (size_t)y * pitch, row);
 
 	fnl_mutex_lock(&m->lock);
-	if (m->shot == SHOT_WANT && copy) {
+	if (m->shot == SHOT_ARMED && copy) {
 		free(m->shot_px);
 		m->shot_px   = copy;
 		m->shot_w    = w;
@@ -561,7 +575,7 @@ void mcp_frame(const App *a, const void *px, int w, int h, size_t pitch,
 		m->shot_bgra = bgra;
 		m->shot      = SHOT_DONE;
 		copy         = NULL;
-	} else if (m->shot == SHOT_WANT) {
+	} else if (m->shot == SHOT_ARMED) {
 		m->shot = SHOT_NONE;
 	}
 	fnl_cond_signal(&m->cond);
@@ -573,7 +587,7 @@ void mcp_frame_declined(const App *a)
 {
 	Mcp *m = a->mcp;
 	fnl_mutex_lock(&m->lock);
-	if (m->shot == SHOT_WANT) {
+	if (m->shot == SHOT_ARMED) {
 		m->shot = SHOT_NONE;
 		fnl_cond_signal(&m->cond);
 	}
@@ -583,22 +597,29 @@ void mcp_frame_declined(const App *a)
 /* Posted (app_post()) by `capture`: the render thread's own flag, set on
  * the render thread. Outside a move, which owns the readback while its veil
  * is up. Through the App and not the port, which a post outliving it could
- * not reach. */
+ * not reach.
+ *
+ * SHOT_ARMED from here, ahead of this turn's latch: a frame already being
+ * drawn, read back for a move of its own, has the clock from before the one
+ * asked for. A post whose asker has given up finds nothing wanted and reads
+ * nothing back. */
 static void shot_arm(void *ud)
 {
 	App *a = ud;
 	Mcp *m = a->mcp;
 	if (!m)
 		return;
-	if (a->veil_phase != VEIL_NONE && a->veil_phase != VEIL_SNAP) {
-		fnl_mutex_lock(&m->lock);
-		if (m->shot == SHOT_WANT) {
-			m->shot = SHOT_MOVING;
-			fnl_cond_signal(&m->cond);
-		}
-		fnl_mutex_unlock(&m->lock);
+	const bool moving =
+		a->veil_phase != VEIL_NONE && a->veil_phase != VEIL_SNAP;
+	fnl_mutex_lock(&m->lock);
+	const bool want = m->shot == SHOT_WANT;
+	if (want)
+		m->shot = moving ? SHOT_MOVING : SHOT_ARMED;
+	if (want && moving)
+		fnl_cond_signal(&m->cond);
+	fnl_mutex_unlock(&m->lock);
+	if (!want || moving)
 		return;
-	}
 	a->snap_owed = true;
 	a->record_gen++;
 }
@@ -842,9 +863,9 @@ static void sb_jstr(Sb *b, const char *s)
 	sb_put(b, "\"", 1);
 }
 
-/* A number, with no help from printf's %f, whose decimal point is the
- * locale's: three places, which is finer than any figure here means. */
-static void sb_num(Sb *b, double v)
+/* A number to `places` decimals, 6 at most, with no help from printf's %f,
+ * whose decimal point is the locale's. */
+static void sb_dec(Sb *b, double v, int places)
 {
 	if (!isfinite(v)) {
 		sb_s(b, "null");
@@ -856,16 +877,25 @@ static void sb_num(Sb *b, double v)
 		sb_f(b, "%.0f", v);
 		return;
 	}
+	int unit = 1;
+	for (int i = 0; i < places; i++)
+		unit *= 10;
 	long long ip  = (long long)av;
-	int       frc = (int)((av - (double)ip) * 1000.0 + 0.5);
-	if (frc >= 1000) {
+	int       frc = (int)((av - (double)ip) * unit + 0.5);
+	if (frc >= unit) {
 		ip++;
-		frc -= 1000;
+		frc -= unit;
 	}
 	if (frc)
-		sb_f(b, "%s%lld.%03d", neg ? "-" : "", ip, frc);
+		sb_f(b, "%s%lld.%0*d", neg ? "-" : "", ip, places, frc);
 	else
 		sb_f(b, "%s%lld", neg && ip ? "-" : "", ip);
+}
+
+/* Three places, which is finer than any figure of the port's means. */
+static void sb_num(Sb *b, double v)
+{
+	sb_dec(b, v, 3);
 }
 
 /* A member's name, after a comma unless it is the object's first. */
@@ -1504,9 +1534,9 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	/* The figures below are the last drawn frame's, kept while nothing is
 	 * drawn (fnl_fps()); sampling draws a frame five times a second at rest
 	 * to keep them current, and is the port's to turn off with the client
-	 * that asked. */
+	 * that asked -- its own switch, the program's staying as it is. */
 	if (live != m->live) {
-		fnl_set_cost_sampling(a, live);
+		fnl_atomic_store_bool(&a->cost_sampling_mcp, live);
 		m->live = live;
 	}
 
@@ -1594,9 +1624,16 @@ static bool tool_state(Mcp *m, const char *args, Sb *c)
 	/* Whether the scene's clock runs: F2's, and fnl_set_scene_motion()'s. */
 	sb_key(&s, "scene_motion");
 	sb_bool(&s, fnl_scene_motion(a));
-	/* Held by fnl_set_scene_time_frozen(), FNL_FREEZE_TIME or `window`. */
+	/* Held by fnl_set_scene_time_frozen(), FNL_FREEZE_TIME or `window`; and
+	 * the frame clock, the scene's with it, by `capture`, `record` or
+	 * FNL_FRAME_TIME, which `window` does not let run. */
+	double pin;
+	const bool pinned = app_frame_pinned(a, &pin);
 	sb_key(&s, "scene_time_held");
-	sb_bool(&s, fnl_atomic_load_u64(&a->scene_frozen) != SCENE_TIME_RUNS);
+	sb_bool(&s, pinned ||
+					fnl_atomic_load_u64(&a->scene_frozen) != SCENE_TIME_RUNS);
+	sb_key(&s, "frame_time_held");
+	sb_bool(&s, pinned);
 	sb_key(&s, "antialias");
 	sb_jstr(&s, (unsigned)aa < 4 ? AA_NAMES[aa] : "?");
 	sb_key(&s, "supersample");
@@ -2000,7 +2037,7 @@ static bool tool_pointer(Mcp *m, const char *args, Sb *c)
 	const char *err;
 	if (drag) {
 		/* A press, the motion in steps a frame apart, a release: what a
-		 * titlebar drag or a resize edge wants to see. */
+		 * program that follows a drag wants to see. */
 		in[n++] = press;
 		if ((err = submit(m, in, n, NULL)))
 			return say(c, "%s", err);
@@ -2226,7 +2263,19 @@ static bool tool_pad(Mcp *m, const char *args, Sb *c)
 
 /* ---- capture ------------------------------------------------------------- */
 
-/* The next frame presented, read back. A move under way is waited out. */
+/* The frame clock as it was before the client moved it, which the end of its
+ * session puts back: the program has no call that would. */
+static void pin_keep(Mcp *m)
+{
+	if (m->pinned)
+		return;
+	m->pinned  = true;
+	m->pin_was = fnl_atomic_load_u64(&m->app->frame_pin);
+}
+
+/* The next frame presented, read back. A move under way is waited out, and
+ * so is a full post queue: a program that posts in bursts empties it a turn
+ * later. */
 static ShotState shot_take(Mcp *m, unsigned char **px, int *w, int *h,
 						   bool *bgra)
 {
@@ -2244,7 +2293,8 @@ static ShotState shot_take(Mcp *m, unsigned char **px, int *w, int *h,
 
 		const double end = now_seconds() + MCP_SHOT_WAIT_S;
 		fnl_mutex_lock(&m->lock);
-		while (posted && m->shot == SHOT_WANT && !stopping(m)) {
+		while (posted && !stopping(m) &&
+			   (m->shot == SHOT_WANT || m->shot == SHOT_ARMED)) {
 			const double left = end - now_seconds();
 			if (left <= 0.0)
 				break;
@@ -2259,13 +2309,12 @@ static ShotState shot_take(Mcp *m, unsigned char **px, int *w, int *h,
 		m->shot    = SHOT_IDLE;
 		fnl_mutex_unlock(&m->lock);
 
-		if (!posted)
-			return SHOT_IDLE;
-		if (st == SHOT_MOVING && now_seconds() < give_up && !stopping(m)) {
-			pause_s(m, 0.1);
+		if ((!posted || st == SHOT_MOVING) && now_seconds() < give_up &&
+			!stopping(m)) {
+			pause_s(m, posted ? 0.1 : 0.005);
 			continue;
 		}
-		return st;
+		return posted ? st : SHOT_IDLE;
 	}
 }
 
@@ -2284,31 +2333,35 @@ static bool tool_capture(Mcp *m, const char *args, Sb *c)
 			   !opt_int(rv, "h", 1, 1 << 20, &rg[3]) || !rg[2] || !rg[3]))
 		return say(c, "region: {x, y, w, h} in frame pixels, w and h at "
 					  "least 1");
-	/* A named time holds the frame clock there for this picture (negative
-	 * lets it run again); the scene's clock and FnlFrame::time both read
-	 * it, so a capture is that moment and not the wall's. */
-	double at;
-	if (json_get(args, "time")) {
-		if (!opt_num(args, "time", &at) || at != at)
-			return say(c, "time: seconds to draw the frame at, or "
-						  "negative for the running clock");
-		if (at < 0.0)
-			app_frame_pin_clear(m->app);
-		else
-			app_frame_pin_set(m->app, at);
-	}
+	double at        = 0.0;
+	const bool timed = json_get(args, "time") != NULL;
+	if (timed && (!opt_num(args, "time", &at) || at != at))
+		return say(c, "time: seconds to draw the frame at, or "
+					  "negative for the running clock");
 
 	/* A client that has hung up asked for nothing: the read-back and the
 	 * encoding are a few hundred milliseconds for no one. */
 	if (m->cur != SOCK_NONE && sock_gone(m->cur))
 		return say(c, "the client has gone");
 
+	/* A named time holds the frame clock there for this picture; the scene's
+	 * clock and FnlFrame::time both read it, so a capture is that moment and
+	 * not the wall's. */
+	if (timed) {
+		pin_keep(m);
+		if (at < 0.0)
+			app_frame_pin_clear(m->app);
+		else
+			app_frame_pin_set(m->app, at);
+	}
+
 	unsigned char *px = NULL;
 	int w = 0, h = 0;
 	bool bgra = false;
 	const ShotState st = shot_take(m, &px, &w, &h, &bgra);
 	if (st == SHOT_IDLE)
-		return say(c, "the frame's post queue is full: ask again");
+		return say(c, "the frame's post queue has been full for %d s: ask "
+					  "again", (int)MCP_MOVE_S);
 	if (st == SHOT_MOVING)
 		return say(c, "the window is still moving to another GPU or "
 					  "renderer after %d s: ask again", (int)MCP_MOVE_S);
@@ -2448,10 +2501,18 @@ static bool tool_log(Mcp *m, const char *args, Sb *c)
 #if defined(_WIN32)
 typedef struct { FILE *f; } RecOut;
 
+/* A file on a disk alone. Windows' FIFO is a named pipe, and a write to one
+ * whose reader has stopped does not come back, nor the close that waits for
+ * this thread. */
 static bool rec_open(Mcp *m, RecOut *o, const char *path)
 {
 	(void)m;
 	o->f = app_fopen(path, "wb");
+	if (o->f && GetFileType((HANDLE)_get_osfhandle(_fileno(o->f))) !=
+					FILE_TYPE_DISK) {
+		fclose(o->f);
+		o->f = NULL;
+	}
 	return o->f != NULL;
 }
 
@@ -2495,10 +2556,14 @@ static bool rec_open(Mcp *m, RecOut *o, const char *path)
 	sigaddset(&only_pipe, SIGPIPE);
 	pthread_sigmask(SIG_BLOCK, &only_pipe, &o->before);
 	o->pending = sigpending(&now) == 0 && sigismember(&now, SIGPIPE);
-	/* A FIFO nobody reads yet refuses a writer that will not wait. */
+	/* A FIFO nobody reads yet refuses a writer that will not wait -- with
+	 * ENXIO, as a socket and a device with no driver do for good. */
+	struct stat st;
 	while ((o->fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK |
 								   O_CLOEXEC, 0666)) < 0 &&
-		   (errno == ENXIO || errno == EINTR) && rec_wanted(m))
+		   (errno == EINTR || (errno == ENXIO && stat(path, &st) == 0 &&
+							   S_ISFIFO(st.st_mode))) &&
+		   rec_wanted(m))
 		pause_s(m, 0.1);
 	if (o->fd >= 0)
 		return true;
@@ -2546,7 +2611,7 @@ static bool tool_record(Mcp *m, const char *args, Sb *c)
 		return say(c, "dt: seconds between frames, positive");
 	if (!opt_num(args, "frames", &frames_d) || frames_d < 1.0 ||
 		frames_d > 1000000.0 || frames_d != floor(frames_d))
-		return say(c, "frames: a whole number of frames, at least 1");
+		return say(c, "frames: a whole number of frames, 1 to 1000000");
 	const int frames = (int)frames_d;
 	int rg[4] = { 0, 0, 0, 0 };
 	const char *rv = json_get(args, "region");
@@ -2562,7 +2627,6 @@ static bool tool_record(Mcp *m, const char *args, Sb *c)
 	int ow = 0, oh = 0;
 	bool bad = false;
 	for (int k = 0; k < frames && !bad; k++) {
-		app_frame_pin_set(m->app, t0 + (double)k * dt);
 		unsigned char *px = NULL;
 		int w = 0, h = 0;
 		bool bgra = false;
@@ -2570,6 +2634,8 @@ static bool tool_record(Mcp *m, const char *args, Sb *c)
 			bad = say(c, "the client has gone");
 			break;
 		}
+		pin_keep(m);
+		app_frame_pin_set(m->app, t0 + (double)k * dt);
 		const ShotState st = shot_take(m, &px, &w, &h, &bgra);
 		if (st != SHOT_DONE || !px) {
 			free(px);
@@ -2621,13 +2687,18 @@ static bool tool_record(Mcp *m, const char *args, Sb *c)
 		bad = say(c, "close failed");
 	if (bad)
 		return true;
-	char done[256];
-	snprintf(done, sizeof done,
-			 "{\"ok\":true,\"frames\":%d,\"width\":%d,\"height\":%d,"
-			 "\"last_time\":%.6f}", frames, ow, oh,
-			 t0 + (double)(frames - 1) * dt);
-	text_item(c, done);
-	return false;
+	Sb s = { 0 };
+	sb_f(&s, "{\"ok\":true,\"frames\":%d,\"width\":%d,\"height\":%d", frames,
+		 ow, oh);
+	/* Six places: where the next take begins is made from it. */
+	sb_key(&s, "last_time");
+	sb_dec(&s, t0 + (double)(frames - 1) * dt, 6);
+	sb_s(&s, "}");
+	const bool oom = s.bad;
+	if (!oom)
+		text_item(c, s.p);
+	free(s.p);
+	return oom ? say(c, "out of memory") : false;
 }
 
 /* ---- the library's own controls ------------------------------------------ */
@@ -2712,7 +2783,7 @@ static bool window_asked(Mcp *m, const char *args, Sb *c, Sb *done)
 		fnl_set_antialias(a, (FnlAntialias)k);
 		sb_s(done, " antialias");
 	}
-	if ((v = json_get(args, "supersample"))) {
+	if (json_get(args, "supersample")) {
 		int ss = 100;
 		if (!opt_int(args, "supersample", 100, 400, &ss))
 			return say(c, "supersample: a whole percentage from 100 to "
@@ -2977,10 +3048,12 @@ static const struct {
 	  "The pointer, in window points, the titlebar included (state has the "
 	  "content's rectangle, controls the bar's controls): move, press, "
 	  "release, click (count 2 is a double-click), scroll (dx, dy in "
-	  "notches), drag (to_x, to_y in steps, the way a titlebar or a resize "
-	  "edge is dragged) or relative (dx, dy in points: the only motion a "
-	  "captured pointer takes). Where the backend draws its own cursor (KMS) "
-	  "it follows. A click that is not a double-click waits out the "
+	  "notches), drag (to_x, to_y in steps, inside the content: the "
+	  "titlebar or an edge dragged so moves and sizes nothing, which is "
+	  "window's output and size) or relative (dx, dy in points: the only "
+	  "motion a captured pointer takes). Where the backend draws its own "
+	  "cursor (KMS) it follows. A click that is not a double-click waits out "
+	  "the "
 	  "double-click interval after the last one. modifiers are held round it.",
 	  "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\","
 	  "\"enum\":[\"move\",\"press\",\"release\",\"click\",\"scroll\",\"drag\","
@@ -3029,9 +3102,9 @@ static const struct {
 	  "any compositor or cursor plane. max_width shrinks it by a whole "
 	  "factor (1024 unless asked; 0 keeps every pixel); region crops first, "
 	  "in frame pixels. time holds the frame clock at that many seconds "
-	  "first, for this frame and those after it; negative lets the clock "
-	  "run again. A frame asked for while the window moves to another GPU "
-	  "waits the move out.",
+	  "first, for this frame and those after it until the client goes; "
+	  "negative lets the clock run again. A frame asked for while the "
+	  "window moves to another GPU waits the move out.",
 	  "{\"type\":\"object\",\"properties\":{\"max_width\":{\"type\":"
 	  "\"integer\",\"minimum\":0},\"time\":{\"type\":\"number\"},"
 	  "\"region\":{\"type\":\"object\","
@@ -3047,19 +3120,24 @@ static const struct {
 	  "frame's seconds, `dt` the step (1/60 unless asked), `frames` how "
 	  "many. Each frame holds the frame clock at its time, so FnlFrame::time "
 	  "and the scene's clock are that frame's and not the wall's; the clock "
-	  "is left at the last frame, which capture's negative `time` ends. "
-	  "`path` may be a FIFO, which waits for a reader to take the bytes. "
+	  "is left at the last frame, which capture's negative `time` ends, or "
+	  "the client's going. "
+	  "`path` may be a FIFO, which waits for a reader to take the bytes; on "
+	  "Windows it is a file on a disk. "
 	  "Not on a tcp: port. For a picture larger than the window, set "
 	  "FNL_SCALE120 and the window's size first: the region is then the "
-	  "content's pixels (state has content_px and content_origin_px). "
+	  "content's pixels (from state's content_origin_px plus "
+	  "grab_margin_px, content_px large). "
 	  "Returns the frames, their size and the last time.",
 	  "{\"type\":\"object\",\"properties\":{"
 	  "\"path\":{\"type\":\"string\"},"
 	  "\"time\":{\"type\":\"number\"},"
 	  "\"dt\":{\"type\":\"number\"},"
-	  "\"frames\":{\"type\":\"integer\",\"minimum\":1},"
+	  "\"frames\":{\"type\":\"integer\",\"minimum\":1,"
+	  "\"maximum\":1000000},"
 	  "\"region\":{\"type\":\"object\",\"properties\":{"
-	  "\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},"
+	  "\"x\":{\"type\":\"integer\",\"minimum\":0},"
+	  "\"y\":{\"type\":\"integer\",\"minimum\":0},"
 	  "\"w\":{\"type\":\"integer\",\"minimum\":1},"
 	  "\"h\":{\"type\":\"integer\",\"minimum\":1}},"
 	  "\"required\":[\"x\",\"y\",\"w\",\"h\"]}},"
@@ -3079,7 +3157,7 @@ static const struct {
 	  "title, vsync, fps_cap "
 	  "(hertz without vsync, 0 for none), scene_time (seconds to hold the "
 	  "scene's clock at, so a capture is one picture; negative lets it "
-	  "run), aspect, "
+	  "run, unless capture's time holds the frame clock), aspect, "
 	  "overscan and rates (how a display mode is shown and which refreshes "
 	  "are offered, where the window is the "
 	  "output), metrics_panel, text_input, gpu (an index into state's gpus "
@@ -3594,7 +3672,6 @@ static void session(Mcp *m, Sock fd, char *line)
 					sock_err());
 			break;
 		}
-		last = now_seconds();
 		const size_t was = n;
 		n += (size_t)got;
 		size_t start = 0;
@@ -3608,6 +3685,9 @@ static void session(Mcp *m, Sock fd, char *line)
 			skipping = false;
 			start    = i + 1;
 		}
+		/* A call's own time is not the client's idleness: a `record` runs for
+		 * minutes, and whoever waits would have the place at its answer. */
+		last = now_seconds();
 		if (!alive)
 			break;
 		memmove(line, line + start, n - start);
@@ -3619,13 +3699,18 @@ static void session(Mcp *m, Sock fd, char *line)
 			n = 0;
 		}
 	}
-	/* What the client left pressed, and the measuring it asked for, go with
-	 * it -- unless the window is going, which no pump is left to tell. */
+	/* What the client left pressed, the measuring it asked for and the clock
+	 * it held go with it -- unless the window is going, which no pump is left
+	 * to tell. */
 	if (!stopping(m)) {
 		release_all(m);
 		if (m->live) {
-			fnl_set_cost_sampling(m->app, false);
+			fnl_atomic_store_bool(&m->app->cost_sampling_mcp, false);
 			m->live = false;
+		}
+		if (m->pinned) {
+			fnl_atomic_store_u64(&m->app->frame_pin, m->pin_was);
+			m->pinned = false;
 		}
 	}
 	m->cur = SOCK_NONE;

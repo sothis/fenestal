@@ -79,6 +79,7 @@
 #define XKB_USE_CORE_KBD              0x0100
 #define XKB_PCF_DETECTABLE_AUTOREPEAT 0x0001
 #define XKB_KEY_NAMES_MASK            (1u << 9)
+#define XKB_KEY_TYPES_MASK            (1u << 0)
 #define XKB_KEY_SYMS_MASK             (1u << 1)
 
 /* xcb_extension_t is mutable by design: libxcb caches the negotiated opcode in
@@ -613,27 +614,83 @@ void x11_key_names_take(struct BackendState *p, unsigned int seq)
 	names_take(p, ext_take(p, seq));
 }
 
-/* The keysyms of every key, by group and level, and nothing else of
- * XkbGetMap. Sent after XkbUseExtension, as names_send() is. */
+/* The key types, and the keysyms of every key by group and level, and nothing
+ * else of XkbGetMap. Sent after XkbUseExtension, as names_send() is. */
 static unsigned int syms_send(struct BackendState *p)
 {
 	struct {
 		uint16_t device_spec, full, partial;
 		uint8_t  ranges[18];
 	} req = {
-		.device_spec = XKB_USE_CORE_KBD, .full = XKB_KEY_SYMS_MASK,
+		.device_spec = XKB_USE_CORE_KBD,
+		.full        = XKB_KEY_TYPES_MASK | XKB_KEY_SYMS_MASK,
 	};
 	_Static_assert(sizeof req == 24, "XkbGetMap payload is 24 bytes");
 	return ext_send(p, &xkb_ext, XKB_GET_MAP, &req, sizeof req, true);
 }
 
-/* The reply: a 40-byte header, then for each of nKeySyms keys (byte 20) from
- * firstKeySym (byte 17) four type indices, the groups' count in groupInfo's
- * low nibble, their width in levels and how many keysyms follow, a group
- * after another. What a group holds past its own levels is NoSymbol. The
- * list is the only one asked for, and a reply that names another is not
- * read. Bounded by the reply's own length throughout; false leaves the
- * table as the caller had it. */
+/* A key type as XkbGetMap writes it: these many bytes, then as many for each
+ * entry of its map and, where it keeps a modifier back, four for each of
+ * those again. A mask of modifiers comes first in all three but the entry,
+ * where one byte says whether it counts. */
+enum { TYPE_HEAD = 8, TYPE_ENTRY = 8, TYPE_KEEPS = 4 };
+
+/* The level a key type picks under `mods`, and in *left whether Caps Lock is
+ * left over to make a capital of what the level holds: where the type does not
+ * ask for it, or keeps it back. */
+static unsigned type_level(const uint8_t *t, unsigned mods, bool *left)
+{
+	const uint8_t *map   = t + TYPE_HEAD;
+	const size_t entries = t[5];
+	*left = !(t[0] & XCB_MOD_MASK_LOCK);
+	for (size_t i = 0; i < entries; i++) {
+		const uint8_t *e = map + i * TYPE_ENTRY;
+		if (!e[0] || e[1] != (mods & t[0]))
+			continue;
+		if (t[6] && (map[entries * TYPE_ENTRY + i * TYPE_KEEPS] &
+					 XCB_MOD_MASK_LOCK))
+			*left = true;
+		return e[2];
+	}
+	return 0;
+}
+
+/* What Caps Lock does on each pair of a type's levels (keymap.h, KeyCaps).
+ * AltGr is whichever modifier picks the third level by itself. */
+static void type_caps(const uint8_t *t, uint8_t caps[KEYMAP_LEVELS / 2])
+{
+	const unsigned shift = XCB_MOD_MASK_SHIFT, lock = XCB_MOD_MASK_LOCK;
+	unsigned held = 0, altgr = 0;
+	for (size_t i = 0; i < t[5] && !altgr; i++) {
+		const uint8_t *e = t + TYPE_HEAD + i * TYPE_ENTRY;
+		if (e[0] && e[2] == 2 && !(e[1] & (shift | lock)))
+			altgr = e[1];
+	}
+	for (unsigned pair = 0; pair < KEYMAP_LEVELS / 2; pair++) {
+		unsigned c = KEY_CAPS_GIVEN;
+		for (unsigned s = 0; s < 2; s++) {
+			bool left;
+			const unsigned level =
+				type_level(t, held | lock | (s ? shift : 0), &left);
+			/* A level past the ones kept is a capital's of its own, as the
+			 * one German has for its sharp s: the first level's stands in. */
+			const unsigned does =
+				(level == pair * 2 + 1 ? KEY_CAPS_SECOND : 0) |
+				(left || level >= KEYMAP_LEVELS ? KEY_CAPS_UPPER : 0);
+			c |= does << (s ? KEY_CAPS_SHIFT : 0);
+		}
+		caps[pair] = (uint8_t)c;
+		held       = altgr;
+	}
+}
+
+/* The reply: a 40-byte header, the nTypes key types (byte 15), then for each
+ * of nKeySyms keys (byte 20) from firstKeySym (byte 17) four type indices, one
+ * a group, the groups' count in groupInfo's low nibble, their width in levels
+ * and how many keysyms follow, a group after another. What a group holds past
+ * its own levels is NoSymbol. The two lists are the only ones asked for, and
+ * a reply that names another is not read. Bounded by the reply's own length
+ * throughout; false leaves the table as the caller had it. */
 static bool syms_take(struct BackendState *p, const uint8_t *r)
 {
 	enum { HEAD = 40, KEY = 8 };
@@ -643,16 +700,32 @@ static bool syms_take(struct BackendState *p, const uint8_t *r)
 	uint16_t present = 0;
 	memcpy(&units, r + 4, sizeof units);
 	memcpy(&present, r + 12, sizeof present);
-	if (present != XKB_KEY_SYMS_MASK || units < (HEAD - 32) / 4)
+	if (present != (XKB_KEY_TYPES_MASK | XKB_KEY_SYMS_MASK) ||
+		units < (HEAD - 32) / 4)
 		return false;
 	const uint8_t *at = r + HEAD;
 	size_t left       = (size_t)units * 4 - (HEAD - 32);
-	const int first = r[17], count = r[20];
+
+	uint8_t caps[256][KEYMAP_LEVELS / 2];
+	const int types = r[15];
+	for (int t = 0; t < types; t++) {
+		if (left < TYPE_HEAD)
+			return false;
+		const size_t entry = at[6] ? TYPE_ENTRY + TYPE_KEEPS : TYPE_ENTRY;
+		const size_t size  = TYPE_HEAD + at[5] * entry;
+		if (size > left)
+			return false;
+		type_caps(at, caps[t]);
+		at   += size;
+		left -= size;
+	}
 
 	Keymap km = { 0 };
+	const int first = r[17], count = r[20];
 	for (int k = 0; k < count && first + k < KEYMAP_CODES; k++) {
 		if (left < KEY)
 			return false;
+		const uint8_t *type = at;
 		const int groups = at[4] & 0x0f, width = at[5];
 		uint16_t syms    = 0;
 		memcpy(&syms, at + 6, sizeof syms);
@@ -660,10 +733,14 @@ static bool syms_take(struct BackendState *p, const uint8_t *r)
 		left -= KEY;
 		if (syms > left / 4 || groups * width > syms)
 			return false;
-		for (int g = 0; g < groups && g < KEYMAP_GROUPS; g++)
+		for (int g = 0; g < groups && g < KEYMAP_GROUPS; g++) {
 			for (int l = 0; l < width && l < KEYMAP_LEVELS; l++)
 				memcpy(&km.sym[first + k][g][l],
 					   at + (size_t)(g * width + l) * 4, 4);
+			if (type[g] < types)
+				memcpy(km.caps[first + k][g], caps[type[g]],
+					   sizeof caps[0]);
+		}
 		at   += (size_t)syms * 4;
 		left -= (size_t)syms * 4;
 	}

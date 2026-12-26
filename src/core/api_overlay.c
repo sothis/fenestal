@@ -415,8 +415,8 @@ void fnl_overlay_image(FnlApp *app, int x, int y, int w, int h,
 	/* Bounded like every other overlay coordinate (clamp_pt): x + w and the
 	 * margin's product must not run past an int. */
 	FnlRect r;
-	if (!overlay_clip(a, clamp_pt(x), clamp_pt(y), clamp_pt(w), clamp_pt(h),
-					  &r))
+	if (a->overlay_void || !overlay_clip(a, clamp_pt(x), clamp_pt(y),
+										 clamp_pt(w), clamp_pt(h), &r))
 		return;
 	/* Drawn at the rectangle as asked and cut by the rasteriser, not at the
 	 * clipped one: the shader spreads the whole picture over whatever it is
@@ -650,11 +650,16 @@ void fnl_overlay_clip(FnlApp *app, int x, int y, int w, int h)
 
 	/* A degenerate rectangle means "all of it", not "none of it": an empty
 	 * clip computed from a collapsed panel must not switch drawing off for
-	 * the rest of the frame. */
+	 * the rest of the frame. One with a size and no pixel on the image is
+	 * another matter -- a panel slid out of the window -- and what it
+	 * confines is all outside too: none of it is drawn
+	 * (App::overlay_void). */
 	FnlRect r;
-	if (w <= 0 || h <= 0 ||
-		!overlay_clip(a, clamp_pt(x), clamp_pt(y), clamp_pt(w), clamp_pt(h),
-					  &r)) {
+	const bool whole = w <= 0 || h <= 0;
+	a->overlay_void =
+		!whole && !overlay_clip(a, clamp_pt(x), clamp_pt(y), clamp_pt(w),
+								clamp_pt(h), &r);
+	if (whole || a->overlay_void) {
 		overlay_scissor(a, NULL);
 		a->overlay_clipped = false;
 		return;
@@ -827,7 +832,7 @@ static bool claim_add(App *a, int x, int y, int w, int h)
 		return false;
 	}
 
-	/* Bounded like everything else a caller passes in points: claim_at()
+	/* Bounded like everything else a caller passes in points: deco_claim_at()
 	 * tests `x < r->x + r->w`, and a corner that overflows an int is a claim
 	 * that swallows presses nowhere near it. */
 	const FnlRect claim = { clamp_pt(x), clamp_pt(y), clamp_pt(w),

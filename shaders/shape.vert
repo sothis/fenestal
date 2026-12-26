@@ -14,6 +14,8 @@
  * The corners come from gl_VertexIndex and the stroke is instance-rate, so
  * every stroke of a frame is one draw call. The box is the stroke's extent
  * grown by its radius plus the antialiasing falloff, so no coverage is clipped.
+ * How far a kind is grown is shape_reach()'s in app.h too, which the overlay's
+ * bookkeeping asks: the two must agree.
  *
  * The attribute block must match ShapeInstance in app.h, which asserts its own
  * offsets.
@@ -47,9 +49,11 @@ void main()
 	 * is the rectangle itself, so the fragment shader's ramp is all that is
 	 * drawn. A stroke's box is grown by its radius plus the antialiasing
 	 * falloff, once more for the ramp's own half-width, so no coverage is
-	 * clipped at the box's border. */
+	 * clipped at the box's border. A filled box's radius is its corners' and
+	 * lies inside it: grown by that, a disc would shade four times its
+	 * area to discard three parts of it. */
 	float pad = (i_kind.x > 2.5 && i_kind.x < 3.5)
-		? 0.0 : i_p2hf.z + i_p2hf.w + 1.0;
+		? 0.0 : (i_kind.x < 0.5 ? i_p2hf.z : 0.0) + i_p2hf.w + 1.0;
 	vec2  lo  = min(min(p0, p1), p2) - pad;
 	vec2  hi  = max(max(p0, p1), p2) + pad;
 

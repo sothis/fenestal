@@ -560,8 +560,8 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   Model Context Protocol server in the program on
   `$XDG_RUNTIME_DIR/fenestal-<pid>.sock` (`socat - UNIX-CONNECT:<path>`
   bridges a stdio client) with `state`, `process`, `events`, `key`, `text`,
-  `pointer`, `touch`, `pad`, `capture`, `controls`, `window`, `log` and,
-  Debug, `fault`.
+  `pointer`, `touch`, `pad`, `capture`, `record`, `controls`, `window`, `log`
+  and, Debug, `fault`.
   Input goes in where the backend's would -- KMS's cursor follows it -- so it is
   no check on the window server's side. One client at a time; what it left
   pressed is released when it goes. Windows too, on Winsock's `AF_UNIX`
@@ -869,9 +869,10 @@ that list is the baseline: a finding not on it is new.
   (the testbed's `--layout=`) names a layout in the console's place there
   and nowhere else -- under a window server the session's layout applies
   and core says so in one line. KMS keeps the layout group itself and
-  switches it on a group key (`keymap_group_key()`), the one place a key's
-  XKB type is read beyond its level count: which modifier selects a group
-  key's second level, so Alt+Shift switches and Shift alone does not.
+  switches it on a group key (`keymap_group_key()`). A key's XKB type is
+  read by its name (`TYPES` in `keymap_xkb.c`, X11 asking the server's own):
+  its level count, what Caps Lock does on it, and which modifier selects a
+  group key's second level, so Alt+Shift switches and Shift alone does not.
   On Wayland the compositor's input method comes first, through
   `zwp_text_input_v3`, and the two never overlap: a key it consumes is never
   delivered as a key. `FNL_NO_INPUT_METHOD=1` leaves it unbound, and a round

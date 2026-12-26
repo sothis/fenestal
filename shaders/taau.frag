@@ -16,7 +16,9 @@
  * frame the same picture, blurred by the read, and leave the accumulation
  * nothing to gather. Mixed over the jitter's eight offsets, the samples are
  * the pixel's area supersampled, which is the antialiased picture and no
- * softer than one.
+ * softer than one. Where there is no history to mix it into it is the other
+ * way round: the sample alone is one point of the pixel, another one every
+ * frame, and what is shown there is the read at the centre.
  *
  * The history is the last frame this pass wrote and is mixed in at
  * pc.jitter.z. Where the scene moved, pc.texel.zw says how far and the
@@ -53,9 +55,9 @@ layout(set = 0, binding = 2) uniform sampler2D u_depth;
 layout(set = 0, binding = 3) uniform sampler2D u_depth_history;
 
 layout(push_constant) uniform Push {
-	vec4 jitter;  /* xy: this frame's offset in scene pixels, unread -- the
-				   * sample is taken as drawn; z: history weight; w: the
-				   * depth test's threshold, 0 for none */
+	vec4 jitter;  /* xy: this frame's offset in the scene image's pixels, for
+				   * the read at the pixel's centre; z: history weight; w:
+				   * the depth test's threshold, 0 for none */
 	vec4 texel;   /* xy: 1 / the scene's extent, zw: the scene's motion in px */
 } pc;
 
@@ -67,6 +69,12 @@ layout(location = 1) out float out_depth;
  * deviations, before it is clipped: 1 is Salvi's figure and flickers on edges
  * that a jitter crosses, much past 1.5 lets ghosts through. */
 const float CLIP_GAMMA = 1.25;
+
+/* How far from the picture at the pixel's centre a history of something else
+ * may still be, in the neighbourhood's own spread. At nought an outline that
+ * stands still shivers by what the centre's read makes of each offset; at a
+ * quarter one that moves trails (DESIGN has the figures). */
+const float CROSSED_HOLD = 0.1;
 
 vec3 to_ycocg(vec3 c)
 {
@@ -133,6 +141,33 @@ vec3 history_cubic(vec2 uv, vec2 t)
 	return max(c, vec3(0.0));
 }
 
+/* Whether the frame before saw something else at this pixel, by depth: its
+ * own further from this frame's than the threshold, relative to it.
+ * |1/h - 1/c| > k / c is |c - h| > k * h for positive c and h: the test in
+ * eye depth with the two reciprocals gone.
+ *
+ * And further than the surface here goes in a pixel. The two samples lie up
+ * to seven eighths of one apart, by the jitter, and a floor seen along it
+ * changes its depth by more than the threshold in that: read as something
+ * else, its last rows would never gather. A plane's depth is linear on the
+ * screen, so its step to the next pixel is its slope; the smaller of the two
+ * on each axis, since the larger is the outline's where there is one. */
+bool crossed(ivec2 px, ivec2 size, vec2 huv, float dep)
+{
+	const float c = max(dep, 1e-5);
+	const float h = max(textureLod(u_depth_history, huv, 0.0).r, 1e-5);
+	const float d = abs(c - h) - pc.jitter.w * h;
+	if (pc.jitter.w <= 0.0 || d <= 0.0)
+		return false;
+	const ivec2 a = max(px - 1, ivec2(0)), b = min(px + 1, size - 1);
+	const vec2 lo = vec2(texelFetch(u_depth, ivec2(a.x, px.y), 0).r,
+						 texelFetch(u_depth, ivec2(px.x, a.y), 0).r);
+	const vec2 hi = vec2(texelFetch(u_depth, ivec2(b.x, px.y), 0).r,
+						 texelFetch(u_depth, ivec2(px.x, b.y), 0).r);
+	const vec2 slope = min(abs(lo - dep), abs(hi - dep));
+	return d > slope.x + slope.y;
+}
+
 void main()
 {
 	const vec2 t = pc.texel.xy;
@@ -173,31 +208,37 @@ void main()
 
 	/* The depth at this pixel, which the resolve carries out for the next
 	 * frame to compare with, read at the pixel the colour is. */
-	const float dep  = texelFetch(u_depth, px, 0).r;
-	const float pdep = textureLod(u_depth_history, huv, 0.0).r;
-	/* A history sample further than the threshold from this frame's depth,
-	 * relative to it either way, is the picture having moved across a
-	 * discontinuity, and is dropped rather than smeared; at nought the
-	 * compare is off, which is every renderer that has no depth to compare.
-	 * |1/h - 1/c| > k / c is |c - h| > k * h for positive c and h: the test
-	 * in eye depth with the two reciprocals gone. */
-	const float ec = max(dep, 1e-5);
-	const float eh = max(pdep, 1e-5);
-	const bool moved_on =
-		pc.jitter.w > 0.0 && abs(ec - eh) > pc.jitter.w * eh;
+	const float dep = texelFetch(u_depth, px, 0).r;
 
 	/* At weight nought the history holds nothing worth having -- a slot's
 	 * image before it is first written, or the frame after a rest -- and is
 	 * not read at all, rather than mixed in where a value from unwritten
-	 * memory would decide the result. */
-	vec3 hist = now;
-	if (pc.jitter.z > 0.0 && !moved_on && !off) {
+	 * memory would decide the result. Nothing gathers this frame's sample
+	 * then, and the picture at the pixel's centre stands for both. */
+	vec3 cur = now, hist = now;
+	if (pc.jitter.z > 0.0 && !off) {
 		const vec3 prev = moved ? history_cubic(huv, t)
 								: texelFetch(u_history, px, 0).rgb;
-		hist = from_ycocg(clip_box(lo, hi, to_ycocg(prev)));
+		vec3 h = clip_box(lo, hi, to_ycocg(prev));
+		/* An outline crossed the pixel, or the jitter crossed a still
+		 * outline: on one frame's word the two are the same. Mixed whole,
+		 * the history of the first is a trail behind it. Dropped for the
+		 * sample as it was drawn, a pixel of the second is always one
+		 * side's colour, and blinks between the two while nothing moves.
+		 * So the read at the centre leads, which is steady under the
+		 * jitter, and the history goes no further from it than a part of
+		 * the neighbourhood's spread. */
+		if (crossed(px, size, huv, dep)) {
+			cur = textureLod(u_scene, v_uv + pc.jitter.xy * t, 0.0).rgb;
+			const vec3 c = to_ycocg(cur), r = CROSSED_HOLD * (hi - lo);
+			h = clip_box(c - r, c + r, h);
+		}
+		hist = from_ycocg(h);
+	} else {
+		cur = hist = textureLod(u_scene, v_uv + pc.jitter.xy * t, 0.0).rgb;
 	}
 
 	/* Opaque: the fetch writes alpha 1 whatever it reads. */
-	out_color = vec4(mix(now, hist, pc.jitter.z), 1.0);
+	out_color = vec4(mix(cur, hist, pc.jitter.z), 1.0);
 	out_depth = dep;
 }

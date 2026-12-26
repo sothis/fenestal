@@ -65,35 +65,14 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <signal.h>
-#include <stdarg.h>
 #include <stdbool.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <afunix.h>
-#include <windows.h>
-#include <direct.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
-#endif
 
 #include "mcp_client.h"
+#include "platform.h"
 #include "bare.h"
 #include "agent.h"
 #include "ledger.h"
@@ -106,121 +85,47 @@
 		exit(2);                                                              \
 	} while (0)
 
-/* ---- the round's own platform ------------------------------------------ */
+/* ---- asked to stop ------------------------------------------------------- */
 
-/* A window's own program: `kill` ends it, `readlink` names this program's
- * directory, and a socket is PF_UNIX on both -- but Windows' names differ
- * and its program is ended by TerminateProcess. The round beyond these is
- * one program on both systems. */
-#if defined(_WIN32)
-static void proc_end(ProcId pid)
+/* The program this round started, which goes with it when a signal ends the
+ * round: one on another machine hears nothing of a Ctrl+C here and would go
+ * on drawing there, and a `kill` of this program reaches neither. */
+static volatile sig_atomic_t g_signalled;
+static ProcId                g_started;        /* here, 0 for none */
+static long                  g_started_remote; /* on g_ssh, 0 for none */
+
+static void remote_kill(const char *host, long pid);
+
+static void on_signal(int sig)
 {
-	HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
-	if (h) {
-		TerminateProcess(h, 1);
-		CloseHandle(h);
-	}
+	(void)sig;
+	g_signalled = 1;
 }
 
-static void proc_wait(ProcId pid)
+/* Asked for once there is a program to end, and no sooner: until then, and
+ * in a round that joined somebody else's program, a signal ends this one as
+ * it ends any. */
+static void signals_hold(void)
 {
-	HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
-	if (h) {
-		WaitForSingleObject(h, 5000);
-		CloseHandle(h);
-	}
-}
-
-/* This program's own path, and the directory it is in: GetModuleFileName
- * where /proc/self/exe is POSIX's. */
-static bool self_dir(char *out, size_t n)
-{
-	char self[1024];
-	if (!GetModuleFileNameA(NULL, self, sizeof self))
-		return false;
-	char *slash = strrchr(self, '\\');
-	if (!slash)
-		slash = strrchr(self, '/');
-	if (!slash)
-		return false;
-	*slash = '\0';
-	snprintf(out, n, "%s", self);
-	return true;
-}
-
-static bool make_dir(const char *path)
-{
-	return _mkdir(path) == 0 || errno == EEXIST;
-}
-
-/* The names the round's body uses, put in Windows' terms: a window ended
- * with TerminateProcess, a socket closed with closesocket, and its port
- * joined with connect() where POSIX has it -- sockaddr_un and AF_UNIX are
- * Winsock's too (Windows 10 1803 and after), so the socket calls are the
- * same names and only close() and the process differ. */
-#define close(fd) closesocket(fd)
-#define sock_bad(s) ((SOCKET)(s) == INVALID_SOCKET)
-#else
-static void proc_end(ProcId pid)
-{
-	kill(pid, SIGTERM);
-}
-
-static void proc_wait(ProcId pid)
-{
-	waitpid(pid, NULL, 0);
-}
-
-static bool self_dir(char *out, size_t n)
-{
-	char          self[1024];
-	const ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
-	if (sl <= 0)
-		return false;
-	self[sl]        = '\0';
-	char *slash     = strrchr(self, '/');
-	if (!slash)
-		return false;
-	*slash = '\0';
-	snprintf(out, n, "%s", self);
-	return true;
-}
-
-static bool make_dir(const char *path)
-{
-	return mkdir(path, S_IRWXU) == 0 || errno == EEXIST;
-}
-#define sock_bad(s) ((s) < 0)
+	signal(SIGINT, on_signal);
+	signal(SIGTERM, on_signal);
+#if defined(SIGHUP)
+	signal(SIGHUP, on_signal);
 #endif
+}
 
-/* Whether a program has ended, and its status: the round's waits ask this
- * while a program is expected to exit. */
-static bool proc_ended(ProcId pid, int *rc)
+/* Where a signal is answered: every check, wait and state read passes here,
+ * and a handler can run no ssh. */
+static void stop_asked(void)
 {
-#if defined(_WIN32)
-	HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-						   FALSE, (DWORD)pid);
-	if (!h)
-		return false;
-	const DWORD w = WaitForSingleObject(h, 0);
-	bool          ended = false;
-	if (w == WAIT_OBJECT_0) {
-		DWORD code = 0;
-		if (GetExitCodeProcess(h, &code) && rc)
-			*rc = (int)code;
-		ended = true;
-	}
-	CloseHandle(h);
-	return ended;
-#else
-	int status = 0;
-	/* The libc's waitpid, not the macro: this asks without reaping. */
-	if (waitpid(pid, &status, WNOHANG) != pid)
-		return false;
-	if (rc)
-		*rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-	return true;
-#endif
+	if (!g_signalled)
+		return;
+	fprintf(stderr, "round: stopped by a signal\n");
+	if (g_started_remote > 0)
+		remote_kill(g_ssh, g_started_remote);
+	if (g_started > 0)
+		pf_proc_end(g_started);
+	exit(130);
 }
 
 /* ---- the checks ---------------------------------------------------------- */
@@ -230,6 +135,7 @@ static Str g_fails;
 
 static bool check(const char *what, bool ok, const char *info)
 {
+	stop_asked();
 	g_checks++;
 	if (!ok) {
 		g_failed++;
@@ -410,6 +316,7 @@ static bool until(bool (*cond)(void *), void *ud, double base)
 {
 	const double end = now_s() + base * patience();
 	while (now_s() < end) {
+		stop_asked();
 		if (cond(ud))
 			return true;
 		sleep_s(0.05);
@@ -515,6 +422,7 @@ static double patience(void)
 
 static const char *state_json(void)
 {
+	stop_asked();
 	const char *t = mcp_call(g_port, "state", "{\"live\":true}");
 	return t ? t : "";
 }
@@ -560,21 +468,29 @@ static bool has_line(Prog *pr, const char *prefix)
 	return false;
 }
 
-/* The state as the round reads it, printed on a failure. */
-
-/* Turning a state field into a predicate takes a closure, which C has not:
- * the few waits the round makes are written out. */
-static bool fps_drawn(void)
+/* The frames `p`'s window has presented, from its port's `process`. */
+static double frames_of(Port *p)
 {
-	State s;
-	state_read(&s, state_json());
-	return s.fps > 0;
+	return json_num_at(ask(p, "process", "{}"), "frames", -1.0);
 }
 
-static bool drawn_is(void *ud)
+/* Turning a figure into a predicate takes a closure, which C has not: the
+ * few waits the round makes are written out. */
+static bool drew_past(void *ud)
 {
-	(void)ud;
-	return fps_drawn();
+	/* A live state each time: a window at rest draws a few frames a second
+	 * while one is asked for, and none otherwise. */
+	(void)state_json();
+	return frames_of(g_port) >= *(const double *)ud + 3.0;
+}
+
+/* Whether the window goes on drawing: its count of frames passes what it is
+ * now. The state's fps does not say it -- that is the last drawn frame's, and
+ * stays where it was in a window that has stopped. */
+static bool draws_on(double base)
+{
+	double from = frames_of(g_port);
+	return from >= 0.0 && until(drew_past, &from, base);
 }
 
 static void section(const char *name)
@@ -666,16 +582,30 @@ static void tap(Port *p, const char *key)
 	ask(p, "key", "{\"key\":\"%s\"}", key);
 }
 
-static const char *events_text(Port *p, int wait_ms, const char *until)
+/* The events of `wait_s` seconds, stretched as every wait is, or of as long
+ * as it takes for a line that holds `until`. The port refuses a wait of more
+ * than 10 s, so a longer one is held to that; and its word that `until` did
+ * not come is cut off, since it quotes the text waited for and would pass
+ * the check that looks for it. */
+static const char *events_text(Port *p, double wait_s, const char *until)
 {
-	char args[256];
+	char      args[256];
+	double    ms   = wait_s * 1000.0 * patience();
+	const int wait = ms > 10000.0 ? 10000 : (int)ms;
 	if (until)
 		snprintf(args, sizeof args, "{\"wait_ms\":%d,\"until\":\"%s\"}",
-				 wait_ms, until);
+				 wait, until);
 	else
-		snprintf(args, sizeof args, "{\"wait_ms\":%d}", wait_ms);
-	const char *t = ask(p, "events", "%s", args);
-	return t ? t : "";
+		snprintf(args, sizeof args, "{\"wait_ms\":%d}", wait);
+	if (!ask(p, "events", "%s", args) || !p->text.p)
+		return "";
+	for (char *at = p->text.p; (at = strstr(at, "(no event with '")); at++)
+		if (at == p->text.p || at[-1] == '\n') {
+			*at       = '\0';
+			p->text.n = (size_t)(at - p->text.p);
+			break;
+		}
+	return p->text.p;
 }
 
 /* ---- the sections -------------------------------------------------------- */
@@ -761,7 +691,7 @@ static void section_opening(Prog *pr, Port *p, const char *backend,
 	check("the window has a size and a content rectangle",
 		  st.window_w > 100 && st.window_h > 100 && st.content_w > 100,
 		  "size read");
-	check("the window draws", until(drawn_is, NULL, 5.0 + wake), "");
+	check("the window draws", draws_on(5.0 + wake), "");
 	const bool checker = !strcmp(variant, "asan") ||
 						 !strcmp(variant, "tsan") || !strcmp(variant, "gc");
 	g_layer_seen = st.validation;
@@ -829,12 +759,42 @@ static bool scene_motion_is(void *ud)
 	return st.scene_motion == *(const bool *)ud;
 }
 
+static bool vsync_is(void *ud)
+{
+	State st;
+	state_read(&st, state_json());
+	return st.vsync == *(const bool *)ud;
+}
+
+static bool antialias_is(void *ud)
+{
+	State st;
+	state_read(&st, state_json());
+	return !strcmp(st.antialias, ud);
+}
+
+static bool title_is(void *ud)
+{
+	State st;
+	state_read(&st, state_json());
+	return !strcmp(st.title, ud);
+}
+
+/* Whether a drop-down is open: `controls` lists its rows, named by `ud`,
+ * from the frame that opens it. */
+static bool rows_listed(void *ud)
+{
+	Ctl       c[CTL_MAX];
+	const int n = controls_get(g_port, c, CTL_MAX);
+	return ctl_by_name(c, n, ud) != NULL;
+}
+
 static void section_keys(Port *p)
 {
 	section("keys");
 	g_port = p;
 	tap(p, "B");
-	const char *ev = events_text(p, 800, "key B release");
+	const char *ev = events_text(p, 0.8, "key B release");
 	check("a key tapped is echoed",
 		  strstr(ev, "key B press") != NULL &&
 			  strstr(ev, "key B release") != NULL,
@@ -851,7 +811,7 @@ static void section_keys(Port *p)
 	tap(p, "F2");
 	check("and F2 again turns it back", until(scene_motion_is, &want, 3.0),
 		  want ? "stays off" : "stays on");
-	(void)events_text(p, 300, "key F2");
+	(void)events_text(p, 0.3, "key F2 release");
 }
 
 static void section_titlebar(Port *p)
@@ -868,21 +828,22 @@ static void section_titlebar(Port *p)
 	if (vs) {
 		State before;
 		state_read(&before, state_json());
+		bool want = !before.vsync;
 		click_ctl(p, vs);
-		sleep_s(0.4);
-		State after;
-		state_read(&after, state_json());
-		check("a click on the vsync box flips it", after.vsync != before.vsync,
-			  after.vsync ? "on" : "off");
+		const bool flipped = until(vsync_is, &want, 3.0);
+		check("a click on the vsync box flips it", flipped,
+			  flipped == want ? "on" : "off");
 		n = controls_get(p, c, CTL_MAX);
 		click_ctl(p, ctl_by_name(c, n, "vsync"));
-		sleep_s(0.3);
+		want = before.vsync;
+		check("and another flips it back", until(vsync_is, &want, 3.0), "");
 	}
 	const Ctl *aa = ctl_by_name(c, n, "aa");
 	if (aa) {
+		static char ROW[] = "aa_row";
 		n = controls_get(p, c, CTL_MAX);
 		click_ctl(p, ctl_by_name(c, n, "aa"));
-		sleep_s(0.3);
+		(void)until(rows_listed, ROW, 3.0);
 		n = controls_get(p, c, CTL_MAX);
 		int rows = 0;
 		for (int i = 0; i < n; i++)
@@ -891,27 +852,22 @@ static void section_titlebar(Port *p)
 		check("the antialiasing box lists its modes", rows >= 3, "");
 		/* Every row, then the way out: a pick, not a toggle. */
 		static const char *const MODE[] = { "FSAA", "MLAA", "TAAU", "No AA" };
-		static const char *const ECHO[] = { "fsaa", "mlaa", "taau", "none" };
-		bool all = true;
-		for (unsigned k = 0; k < 4 && rows; k++) {
+		static char ECHO[][5] = { "fsaa", "mlaa", "taau", "none" };
+		const char *missed    = rows ? NULL : "no row to pick";
+		for (unsigned k = 0; k < 4 && !missed; k++) {
 			n = controls_get(p, c, CTL_MAX);
-			if (!ctl_by_name(c, n, "aa_row"))
+			if (!ctl_by_name(c, n, ROW)) {
 				click_ctl(p, ctl_by_name(c, n, "aa"));
-			sleep_s(0.2);
-			n = controls_get(p, c, CTL_MAX);
-			const Ctl *row = ctl_by_label(c, n, "aa_row", MODE[k]);
-			if (!row) {
-				all = false;
-				break;
+				(void)until(rows_listed, ROW, 3.0);
+				n = controls_get(p, c, CTL_MAX);
 			}
+			const Ctl *row = ctl_by_label(c, n, ROW, MODE[k]);
 			click_ctl(p, row);
-			sleep_s(0.3);
-			State st;
-			state_read(&st, state_json());
-			if (strcmp(st.antialias, ECHO[k]) != 0)
-				all = false;
+			if (!row || !until(antialias_is, ECHO[k], 3.0))
+				missed = MODE[k];
 		}
-		check("each row is a pick the state follows", all, "");
+		check("each row is a pick the state follows", !missed,
+			  missed ? missed : "");
 	}
 }
 
@@ -946,11 +902,12 @@ static void section_window(Port *p)
 {
 	section("window");
 	g_port = p;
-	ask(p, "window", "{\"title\":\"round\"}");
-	sleep_s(0.3);
-	State st;
+	static char title[] = "round";
+	ask(p, "window", "{\"title\":\"%s\"}", title);
+	const bool titled = until(title_is, title, 3.0);
+	State      st;
 	state_read(&st, state_json());
-	check("the title is set", !strcmp(st.title, "round"), st.title);
+	check("the title is set", titled, st.title);
 	/* Waited for, the manager's own transition being an animated one on
 	 * macOS (a second or more) and a round's sleep never enough there. */
 	bool on = true;
@@ -1060,21 +1017,19 @@ static void section_pointer(Port *p)
 	const double x = st.content_x + st.content_w / 2.0;
 	const double y = st.content_y + st.content_h / 2.0;
 	ask(p, "window", "{\"release_pointer\":true}");
-	events_text(p, 100, NULL);
+	(void)events_text(p, 0.1, NULL);
 	click_at(p, x, y);
-	const char *ev = events_text(p, 1500, "capture 1");
+	const char *ev = events_text(p, 1.5, "capture 1");
 	check("a click in the scene captures the pointer",
 		  strstr(ev, "capture 1") != NULL, ev);
-	events_text(p, 100, NULL);
-	char args[128];
-	snprintf(args, sizeof args,
-			 "{\"action\":\"relative\",\"dx\":40,\"dy\":30}");
-	ask(p, "pointer", "%s", args);
-	ev = events_text(p, 1000, "relative");
-	check("captured motion arrives as relative", strstr(ev, "relative") != NULL,
-		  ev);
+	(void)events_text(p, 0.1, NULL);
+	ask(p, "pointer", "{\"action\":\"relative\",\"dx\":40,\"dy\":30}");
+	/* The figures sent, unscaled: a relative motion is in points. */
+	ev = events_text(p, 1.5, "relative 40.0 30.0");
+	check("captured motion arrives as relative",
+		  strstr(ev, "relative 40.0 30.0") != NULL, ev);
 	tap(p, "F9");
-	sleep_s(0.3);
+	(void)events_text(p, 1.0, "capture 0");
 }
 
 static void section_capture(Port *p)
@@ -1126,11 +1081,15 @@ static void section_capture(Port *p)
 	state_read(&st, state_json());
 	const double sc = st.scale120 / 120.0;
 	const double want_w = (double)(int)(st.window_w * sc + 0.5) + 2 * st.margin;
+	const double want_h = (double)(int)(st.window_h * sc + 0.5) + 2 * st.margin;
+	char info[96];
+	snprintf(info, sizeof info, "%ux%u, %.0fx%.0f wanted", w, h, want_w,
+			 want_h);
 	check("capture reads the frame back", true, "");
 	check("it is the window and its grab ring",
-		  (double)w + 3.0 >= want_w && (double)w <= want_w + 3.0,
-		  "image");
-	(void)h;
+		  (double)w + 3.0 >= want_w && (double)w <= want_w + 3.0 &&
+			  (double)h + 3.0 >= want_h && (double)h <= want_h + 3.0,
+		  info);
 }
 
 /* ---- the log, by the level the sink was handed --------------------------- */
@@ -1249,22 +1208,59 @@ static void section_log(Port *p)
 
 /* ---- the leaving --------------------------------------------------------- */
 
+/* Whether the port has stopped answering: the end of a program that is
+ * nobody's child here. */
+static bool port_gone(void *ud)
+{
+	return !ask(ud, "process", "{}");
+}
+
+/* Such a program's last words -- LeakSanitizer's report is written as it
+ * exits -- come after its port has gone, and nothing says when they are
+ * over: its log is read until it has been still for a while. */
+static void log_settled(Prog *pr)
+{
+	size_t       had = 0;
+	double       at  = now_s();
+	const double end = at + 20.0 * patience();
+	while (now_s() < end && now_s() - at < 2.0 * patience()) {
+		sleep_s(0.1);
+		lines_read(pr);
+		if (pr->lines.n != had) {
+			had = pr->lines.n;
+			at  = now_s();
+		}
+	}
+}
+
 static void section_leaving(Prog *pr, Port *p)
 {
 	section("leaving");
 	g_port = p;
 	tap(p, "Escape");
-	const double end = now_s() + 40.0 * patience();
-	while (!pr->ended && now_s() < end) {
-		int rc = 0;
-		if (proc_ended(pr->pid, &rc)) {
-			pr->ended = true;
-			pr->rc    = rc;
-		} else {
-			sleep_s(0.05);
+	/* A program somebody else started has no status for this one to read: its
+	 * going is what can be claimed of it. */
+	if (pr->pid <= 0) {
+		pr->ended = until(port_gone, p, 40.0);
+		check("closes on Escape", pr->ended, pr->ended ? "" : "still there");
+		if (pr->ended)
+			log_settled(pr);
+	} else {
+		const double end = now_s() + 40.0 * patience();
+		while (!pr->ended && now_s() < end) {
+			int rc = 0;
+			if (pf_proc_ended(pr->pid, &rc)) {
+				pr->ended = true;
+				pr->rc    = rc;
+			} else {
+				sleep_s(0.05);
+			}
 		}
+		char info[48] = "still there";
+		if (pr->ended)
+			snprintf(info, sizeof info, "status %d", pr->rc);
+		check("exits on Escape", pr->ended && pr->rc == 0, info);
 	}
-	check("exits on Escape", pr->ended && pr->rc == 0, "");
 	lines_read(pr);
 	const char *bad = pr->lines.p ? sanitizer_report(pr->lines.p) : NULL;
 	check("no sanitizer report in the log", bad == NULL, bad ? bad : "");
@@ -1413,8 +1409,9 @@ static void section_gpus(Port *p, const char *variant)
 		check("the GPU box is in the titlebar", false, "");
 		return;
 	}
+	static char ROW[] = "gpu_row";
 	click_ctl(p, box);
-	sleep_s(0.3);
+	(void)until(rows_listed, ROW, 3.0);
 	cn = controls_get(p, c, CTL_MAX);
 	const Ctl *row = gpu_row(c, cn, other + 1);
 	if (!row) {
@@ -1491,7 +1488,7 @@ static void section_gpus(Port *p, const char *variant)
 		}
 	}
 	check("and back to the one it opened on", back, g[home].name);
-	check("the window still draws", until(drawn_is, NULL, 10.0), "");
+	check("the window still draws", draws_on(10.0), "");
 	(void)variant;
 }
 
@@ -1605,7 +1602,7 @@ static void section_output(Port *p, const char *backend)
 		sleep_s(0.05);
 	}
 	check("and stays there", held, other);
-	check("and draws there", until(drawn_is, NULL, 10.0), "");
+	check("and draws there", draws_on(10.0), "");
 	check("and a frame reads back from it",
 		  ask(p, "capture", "{\"max_width\":200}") && p->image.n > 0, "");
 	snprintf(args, sizeof args, "{\"output\":\"%s\"}", home);
@@ -1704,7 +1701,8 @@ static int modes_walk_list(const Mode *m, int n, const Mode *home, Mode *out)
 		return k;
 	}
 	int refresh = -1, shape = -1, mid = -1;
-	const int small = n - 1;
+	/* Not `small`: rpcndr.h, which <windows.h> brings, defines that. */
+	const int least = n - 1;
 	for (int i = 0; i < n; i++) {
 		if (refresh < 0 && m[i].w == home->w && m[i].h == home->h &&
 			!mode_same(&m[i], home))
@@ -1714,9 +1712,9 @@ static int modes_walk_list(const Mode *m, int n, const Mode *home, Mode *out)
 	}
 	for (int i = n / 2; i < n && mid < 0; i++)
 		if ((m[i].w != home->w || m[i].h != home->h) && i != shape &&
-			i != small)
+			i != least)
 			mid = i;
-	const int pick[] = { refresh, shape, mid, small };
+	const int pick[] = { refresh, shape, mid, least };
 	for (size_t j = 0; j < sizeof pick / sizeof pick[0]; j++) {
 		const int i = pick[j];
 		bool seen   = i < 0 || mode_same(&m[i], home);
@@ -1826,7 +1824,7 @@ static void mode_set_one(Port *p, const Mode *m, const Mode *panel,
 	char what[96], args[160];
 	snprintf(what, sizeof what, "%s %dx%d %.2f Hz%s", out, m->w, m->h, m->hz,
 			 vsync ? ", vsync" : "");
-	(void)events_text(p, 0, NULL);
+	(void)events_text(p, 0.0, NULL);
 	snprintf(args, sizeof args, "{\"mode\":{\"w\":%d,\"h\":%d,\"hz\":%.3f}}",
 			 m->w, m->h, m->hz);
 	ask(p, "window", "%s", args);
@@ -1846,8 +1844,7 @@ static void mode_set_one(Port *p, const Mode *m, const Mode *panel,
 		  fits, fit.seen);
 	if (was && was->w == m->w && was->h == m->h && !mode_same(was, m))
 		check("a refresh alone moved is an output event",
-			  strstr(events_text(p, (int)(3000 * patience()), "output "),
-					 "output ") != NULL,
+			  strstr(events_text(p, 3.0, "output "), "output ") != NULL,
 			  what);
 }
 
@@ -1864,15 +1861,20 @@ static void section_modes(Port *p)
 	g_port = p;
 	Mode m[MODES_MAX];
 	int  n = modes_of(ask(p, "state", "{\"live\":false}"), m, MODES_MAX);
+	State st;
+	state_read(&st, state_json());
 	if (!n) {
-		check("display modes to walk", true,
-			  "none: the window server owns the modes");
+		/* A window server owns the modes of its outputs. On KMS they are the
+		 * window's, and the one in force is listed at the least. */
+		const bool kms = !strcmp(st.backend, "KMS");
+		check("display modes to walk", *st.backend && !kms,
+			  !*st.backend ? "no state"
+			  : kms        ? "none listed"
+						   : "none: the window server owns the modes");
 		return;
 	}
 	char names[8][32], home_out[32];
 	const int outs = outputs_get(p, names, 8, home_out, sizeof home_out);
-	State st;
-	state_read(&st, state_json());
 	const bool vsync_was = st.vsync, fs_was = st.fullscreen;
 	bool on = true;
 	ask(p, "window", "{\"fullscreen\":true}");
@@ -1993,19 +1995,13 @@ static void section_faults(Port *p, Prog *pr, const char *variant)
 		snprintf(args, sizeof args, "{\"spec\":\"-%s\"}", SITE[i]);
 		ask(p, "fault", "%s", args);
 		check("a forced fault is taken", hit, SITE[i]);
-		check("and the window draws on", until(drawn_is, NULL, 10.0), "");
+		check("and the window draws on", draws_on(10.0), "");
 		check("and a frame reads back from it",
 			  ask(p, "capture", "{\"max_width\":200}") && p->image.n > 0, "");
 	}
 }
 
 /* ---- the modes of two windows, each an output ---------------------------- */
-
-/* The frames `p`'s window has presented, from its port's `process`. */
-static double frames_of(Port *p)
-{
-	return json_num_at(ask(p, "process", "{}"), "frames", -1.0);
-}
 
 /* Both windows fullscreen, or both back: the bar off for the walk, as in
  * section_modes(), so the content is the window whole. */
@@ -2043,7 +2039,7 @@ static bool section_modes_two(Port *one, Port *two)
 		Mode m[MODES_MAX];
 		const int n = modes_of(json, m, MODES_MAX);
 		if (!n)
-			return false; /* a window server's: section_modes() said so */
+			return false; /* a window server's, or section_modes() failed */
 		State st;
 		state_read(&st, json);
 		vsync[i] = st.vsync;
@@ -2117,7 +2113,24 @@ static bool section_modes_two(Port *one, Port *two)
 
 /* ---- the second window, through the port of its own ---------------------- */
 
-static int round_second(char *const envp[], const char *log_path)
+/* What the testbed said of a second window it could not open, or NULL: a
+ * machine with one output has no room for one on KMS, where a window is an
+ * output, and the program ends there. */
+static const char *second_refused(Prog *pr)
+{
+	static char why[200];
+	lines_read(pr);
+	const char *at = pr->lines.p ? strstr(pr->lines.p, "second window: ")
+								 : NULL;
+	if (!at || !strncmp(at, "second window: shown", 20))
+		return NULL;
+	at += strlen("second window: ");
+	snprintf(why, sizeof why, "%.*s", (int)strcspn(at, "\n"), at);
+	return why;
+}
+
+static void round_second(char *const envp[], const char *log_path,
+						 const char *backend)
 {
 	section("second window");
 	Prog pr;
@@ -2125,8 +2138,11 @@ static int round_second(char *const envp[], const char *log_path)
 	char *argv[8];
 	int   n = 0;
 	char  self[1024];
-	if (!self_dir(self, sizeof self))
-		return 2;
+	if (!pf_self_dir(self, sizeof self)) {
+		check("the second window has a port of its own", false,
+			  "cannot find this program's directory");
+		return;
+	}
 	static char testbed[1024];
 #if defined(_WIN32)
 	snprintf(testbed, sizeof testbed, "%.900s\\fenestal-testbed.exe", self);
@@ -2140,13 +2156,25 @@ static int round_second(char *const envp[], const char *log_path)
 	argv[n++]                 = frame_times;
 	argv[n]                   = NULL;
 	prog_start(&pr, argv, envp, log_path);
+	g_started = pr.pid;
 	prog_sockets(&pr);
 	if (!prog_wait_socket(&pr, 1, 30.0 * patience()) ||
 		!prog_wait_socket(&pr, 2, 30.0 * patience())) {
-		log_tail(&pr, 10);
-		proc_end(pr.pid);
-		check("the second window has a port of its own", false, "none");
-		return g_failed ? 1 : 0;
+		const char *why = second_refused(&pr);
+		if (why && !strcmp(backend, "kms")) {
+			if (!g_quiet)
+				printf("%-58s skip  %s\n", "a second window", why);
+		} else {
+			log_tail(&pr, 10);
+			check("the second window has a port of its own", false,
+				  why ? why : "none");
+		}
+		if (!pr.ended) {
+			pf_proc_end(pr.pid);
+			(void)pf_proc_wait(pr.pid);
+		}
+		g_started = 0;
+		return;
 	}
 	Port one, two;
 	memset(&one, 0, sizeof one);
@@ -2163,7 +2191,7 @@ static int round_second(char *const envp[], const char *log_path)
 		memset(&addr, 0, sizeof addr);
 		addr.sun_family = AF_UNIX;
 		const size_t pn = strlen(paths[k]);
-		if (sock_bad(fds[k]) || pn >= sizeof addr.sun_path)
+		if (pf_sock_bad(fds[k]) || pn >= sizeof addr.sun_path)
 			break;
 		memcpy(addr.sun_path, paths[k], pn + 1);
 		if (connect(fds[k], (struct sockaddr *)&addr, sizeof addr) != 0)
@@ -2188,8 +2216,11 @@ static int round_second(char *const envp[], const char *log_path)
 	}
 	check("the second window is open", a.windows == 2 && b.windows == 2,
 		  "windows");
-	check("and has a port of its own", b.window_w > 0 && b.window_w != a.window_w,
-		  "size");
+	/* By the title, which the two never share: on KMS each is the size of
+	 * its output, and two monitors may be alike. */
+	check("and has a port of its own",
+		  b.window_w > 0 && *b.title && strcmp(a.title, b.title) != 0,
+		  b.title);
 	/* A click in the second window's content, through its own port: the
 	 * capture is that window's and not the first's. */
 	g_port = &two;
@@ -2198,7 +2229,7 @@ static int round_second(char *const envp[], const char *log_path)
 	tap(&two, "F9");
 	ask(&two, "window", "{\"release_pointer\":true}");
 	click_at(&two, x, y);
-	const char *ev = events_text(&two, 1500, "capture 1");
+	const char *ev = events_text(&two, 1.5, "capture 1");
 	check("a click through the second's port captures there",
 		  strstr(ev, "capture 1") != NULL, ev);
 	State a2;
@@ -2231,20 +2262,26 @@ static int round_second(char *const envp[], const char *log_path)
 	}
 	check("and shows it again", shown, "");
 	if (one.rfd > 0) {
-		close(one.rfd);
+		pf_close(one.rfd);
 		if (one.wfd != one.rfd)
-			close(one.wfd);
+			pf_close(one.wfd);
 	}
 	if (two.rfd > 0) {
-		close(two.rfd);
+		pf_close(two.rfd);
 		if (two.wfd != two.rfd)
-			close(two.wfd);
+			pf_close(two.wfd);
 	}
 	if (!pr.ended) {
-		proc_end(pr.pid);
-		proc_wait(pr.pid);
+		pf_proc_end(pr.pid);
+		(void)pf_proc_wait(pr.pid);
 	}
-	return g_failed ? 1 : 0;
+	g_started = 0;
+	/* This program is the only one of a round with two windows' threads in
+	 * it, so what a checker says of them is in this log alone. */
+	lines_read(&pr);
+	const char *bad = pr.lines.p ? sanitizer_report(pr.lines.p) : NULL;
+	check("no sanitizer report in its log", bad == NULL, bad ? bad : "");
+	str_free(&pr.lines);
 }
 
 /* ---- the ledger ---------------------------------------------------------- */
@@ -2373,7 +2410,7 @@ static int round_one(const char *variant, const char *backend,
 	char *slash = strrchr(dir, '/');
 	if (slash) {
 		*slash = '\0';
-		make_dir(dir);
+		pf_mkdir(dir);
 	}
 	if (g_socket) {
 		/* A program another program started, and its port: the stress
@@ -2389,7 +2426,7 @@ static int round_one(const char *variant, const char *backend,
 		Port p;
 		memset(&p, 0, sizeof p);
 		p.rfd = p.wfd = socket(AF_UNIX, SOCK_STREAM, 0);
-		if (sock_bad(p.rfd))
+		if (pf_sock_bad(p.rfd))
 			DIE("socket: %s", strerror(errno));
 		struct sockaddr_un addr;
 		memset(&addr, 0, sizeof addr);
@@ -2416,9 +2453,9 @@ static int round_one(const char *variant, const char *backend,
 			return 2;
 		}
 		const int rc = sections_over(&pr, &p, backend, variant);
-		close(p.rfd);
+		pf_close(p.rfd);
 		if (p.wfd != p.rfd)
-			close(p.wfd);
+			pf_close(p.wfd);
 		str_free(&p.text);
 		str_free(&p.image);
 		str_free(&p.buf);
@@ -2473,9 +2510,10 @@ static int round_one(const char *variant, const char *backend,
 			fprintf(stderr, "round: %s did not start a program\n", g_ssh);
 			return 2;
 		}
-		pr.pid = -1;
+		pr.pid           = -1;
+		g_started_remote = pid;
+		signals_hold();
 		snprintf(pr.log_path, sizeof pr.log_path, "%.500s", log_path);
-		sleep_s(1.0);
 		Port p;
 		memset(&p, 0, sizeof p);
 		/* The socket named, not left to the bridge's "newest": a program
@@ -2494,23 +2532,32 @@ static int round_one(const char *variant, const char *backend,
 				 rt, pid);
 		/* The window's port is there once the program is: a checker tree
 		 * takes seconds to open one. Asked of the machine, as the local
-		 * round asks the file system. */
+		 * round asks the file system -- and with it whether the program is
+		 * still there, since one that ended opens none however long this
+		 * waits. */
 		{
 			char q[1400];
-			snprintf(q, sizeof q, "%sssh -n %s %.120s 'test -S %.400s'",
+			snprintf(q, sizeof q,
+					 "%sssh -n %s %.120s 'test -S %.400s && exit 0; "
+					 "kill -0 %ld 2>/dev/null || exit 3; exit 1'",
 					 ssh_bound(SSH_BOUND_S), ssh_opts(g_ssh), g_ssh,
-					 sock_path);
+					 sock_path, pid);
 			const double wait_end = now_s() + 60.0 * patience();
 			for (;;) {
+				stop_asked();
 				Str  o = { 0 };
 				int  st = -1;
 				sh_run(q, &o, &st);
 				str_free(&o);
 				if (st == 0)
 					break;
-				if (now_s() >= wait_end) {
-					fprintf(stderr,
-							"round: %s never opened %s\n", g_ssh,
+				if (st == 3 || now_s() >= wait_end) {
+					remote_log(g_ssh, remote_log_path, log_path);
+					log_tail(&pr, 15);
+					fprintf(stderr, "round: the program on %s %s %s\n",
+							g_ssh,
+							st == 3 ? "ended without opening"
+									: "never opened",
 							sock_path);
 					remote_kill(g_ssh, pid);
 					return 2;
@@ -2642,14 +2689,16 @@ static int round_one(const char *variant, const char *backend,
 	Prog pr;
 	memset(&pr, 0, sizeof pr);
 	prog_start(&pr, argv, envp, log_path);
+	g_started = pr.pid;
+	signals_hold();
 	prog_sockets(&pr);
 	if (!prog_wait_socket(&pr, 1, 30.0 * patience())) {
 		log_tail(&pr, 15);
 		fprintf(stderr, "round: no port for pid %ld under %s\n",
 				(long)pr.pid, socket_dir());
 		if (!pr.ended) {
-			proc_end(pr.pid);
-			proc_wait(pr.pid);
+			pf_proc_end(pr.pid);
+			(void)pf_proc_wait(pr.pid);
 		}
 		return 2;
 	}
@@ -2676,7 +2725,7 @@ static int round_one(const char *variant, const char *backend,
 				 "\"clientInfo\":{\"name\":\"round\",\"version\":\"1\"}}",
 				 NULL)) {
 			port_close(&p);
-			proc_end(pr.pid);
+			pf_proc_end(pr.pid);
 			fprintf(stderr, "round: the command did not answer "
 							"initialize\n");
 			return 2;
@@ -2684,8 +2733,8 @@ static int round_one(const char *variant, const char *backend,
 		sections_library(&pr, &p, backend, variant);
 		section_leaving(&pr, &p);
 		if (!pr.ended) {
-			proc_end(pr.pid);
-			proc_wait(pr.pid);
+			pf_proc_end(pr.pid);
+			(void)pf_proc_wait(pr.pid);
 		}
 		port_close(&p);
 		str_free(&p.text);
@@ -2694,7 +2743,7 @@ static int round_one(const char *variant, const char *backend,
 		return g_failed ? 1 : 0;
 	}
 	p.rfd = p.wfd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (sock_bad(p.rfd))
+	if (pf_sock_bad(p.rfd))
 		DIE("socket: %s", strerror(errno));
 	struct sockaddr_un addr;
 	memset(&addr, 0, sizeof addr);
@@ -2703,14 +2752,14 @@ static int round_one(const char *variant, const char *backend,
 	 * refused rather than silently cut. */
 	const size_t sn = strlen(pr.sock);
 	if (sn >= sizeof addr.sun_path) {
-		proc_end(pr.pid);
+		pf_proc_end(pr.pid);
 		fprintf(stderr, "round: %s is longer than a unix socket path\n",
 				pr.sock);
 		return 2;
 	}
 	memcpy(addr.sun_path, pr.sock, sn + 1);
 	if (connect(p.wfd, (struct sockaddr *)&addr, sizeof addr) != 0) {
-		proc_end(pr.pid);
+		pf_proc_end(pr.pid);
 		fprintf(stderr, "round: connect %s: %s\n", pr.sock, strerror(errno));
 		return 2;
 	}
@@ -2718,7 +2767,7 @@ static int round_one(const char *variant, const char *backend,
 			 "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
 			 "\"clientInfo\":{\"name\":\"round\",\"version\":\"1\"}}",
 			 NULL)) {
-		proc_end(pr.pid);
+		pf_proc_end(pr.pid);
 		fprintf(stderr, "round: the port did not answer initialize\n");
 		return 2;
 	}
@@ -2726,12 +2775,13 @@ static int round_one(const char *variant, const char *backend,
 	sections_library(&pr, &p, backend, variant);
 	section_leaving(&pr, &p);
 	if (!pr.ended) {
-		proc_end(pr.pid);
-		proc_wait(pr.pid);
+		pf_proc_end(pr.pid);
+		(void)pf_proc_wait(pr.pid);
 	}
-	close(p.rfd);
+	g_started = 0;
+	pf_close(p.rfd);
 	if (p.wfd != p.rfd)
-		close(p.wfd);
+		pf_close(p.wfd);
 	str_free(&p.text);
 	str_free(&p.image);
 	str_free(&p.buf);
@@ -2740,7 +2790,7 @@ static int round_one(const char *variant, const char *backend,
 	 * what the round asks of one is that window and no other. */
 	char log2[1024];
 	snprintf(log2, sizeof log2, "%.900s-second.log", log_path);
-	round_second(envp, log2);
+	round_second(envp, log2, backend);
 	return g_failed ? 1 : 0;
 }
 
@@ -2902,7 +2952,7 @@ int main(int argc, char **argv)
 	 * build/<group>/<tree>/<variant>/ is where both are built. */
 	static char testbed[1024];
 	static char own_dir[1024];
-	if (!self_dir(own_dir, sizeof own_dir))
+	if (!pf_self_dir(own_dir, sizeof own_dir))
 		own_dir[0] = '\0';
 	if (!program) {
 		if (!own_dir[0])

@@ -14,11 +14,13 @@
  * the files, the way the backend reads them, and on the tool's text --
  * `xkbcli compile-keymap` where it is installed, else `setxkbmap -print`
  * through `xkbcomp -xkb`, which wants a DISPLAY -- and prints one line per
- * pair that differs, "de(nodeadkeys): 3 keys differ", with each key under
- * --verbose as code/group/level, the files' keysym against the tool's.
- * Named pairs alone when any are given. The last line counts the pairs and
- * those that differ; the exit status is 1 when any does. The data root is
- * XKB_CONFIG_ROOT, else /usr/share/X11/xkb.
+ * pair that differs, "de(nodeadkeys): 3 keys differ", by what a level types
+ * or what it types under Caps Lock, with each under --verbose as
+ * code/group/level, the files' keysym and capital against the tool's.
+ * Named pairs alone when any are given. The last line counts the pairs either
+ * side reads and those that differ, one that only one side reads among them;
+ * the exit status is 1 when any does. The data root is XKB_CONFIG_ROOT, else
+ * /usr/share/X11/xkb.
  *
  * A build tool this one runs and never links, by a subprocess's two pipes,
  * as keymapdump is; the comparisons are keymapdump's own table columns.
@@ -294,14 +296,20 @@ static Pair *pairs(const char *lst, int *out)
 	return list;
 }
 
-/* What a keymapdump table says per key: the level's typed value and its
- * keysym, kept where a level types something. An index is
+/* What a keymapdump table says per key: the level's typed value, that under
+ * Caps Lock, and its keysym, kept where a level types something. An index is
  * ((code * 4 + group) * 4 + level), which is the order the keys are sorted
  * in. */
 typedef struct {
 	unsigned typed[256 * 4 * 4];
+	unsigned locked[256 * 4 * 4];
 	unsigned sym[256 * 4 * 4];
 } Table;
+
+static bool level_differs(const Table *a, const Table *b, size_t k)
+{
+	return a->typed[k] != b->typed[k] || a->locked[k] != b->locked[k];
+}
 
 static void table_read(Table *t, const char *text)
 {
@@ -311,20 +319,22 @@ static void table_read(Table *t, const char *text)
 		const char  *nl = strchr(p, '\n');
 		const size_t l  = nl ? (size_t)(nl - p) : strlen(p);
 		unsigned    code = 0, group = 0, level = 0, sym = 0, typed = 0;
+		unsigned    locked = 0;
 		int         used = 0;
-		if (sscanf(p, "%u %u %u %x %x%n", &code, &group, &level, &sym,
-				   &typed, &used) == 5 &&
+		if (sscanf(p, "%u %u %u %x %x %x%n", &code, &group, &level, &sym,
+				   &typed, &locked, &used) == 6 &&
 			(size_t)used <= l && code < 256 && group < 4 && level < 4 &&
 			typed) {
 			const size_t i = ((size_t)code * 4 + group) * 4 + level;
 			t->typed[i]     = typed;
+			t->locked[i]    = locked;
 			t->sym[i]       = sym;
 		}
 		p = nl ? nl + 1 : p + l;
 	}
 }
 
-/* `text` with its line ends and edges' whitespace trimmed. */
+/* `b` with its line ends and edges' whitespace trimmed. */
 static void one_line(char *out, size_t n, const Buf *b)
 {
 	size_t at = 0, end = b->p ? b->n : 0;
@@ -419,7 +429,7 @@ int main(int argc, char **argv)
 		todo = pairs(lst, &ntodo);
 	}
 
-	int differ = 0, compared = 0;
+	int differ = 0, compared = 0, pairs = 0;
 	for (int i = 0; i < ntodo; i++) {
 		char label[160];
 		if (todo[i].variant[0])
@@ -496,9 +506,11 @@ int main(int argc, char **argv)
 			printf("%s: files %s; tool %s\n", label,
 				   oe[0] ? oe : "read",
 				   te[0] ? te : (ref_o.n ? "read" : "no text"));
+			pairs++;
 			differ++;
 		} else {
 			Table a, b;
+			pairs++;
 			table_read(&a, ours_o.p ? ours_o.p : "");
 			table_read(&b, th_o.p ? th_o.p : "");
 			bool anya = false, anyb = false;
@@ -517,20 +529,20 @@ int main(int argc, char **argv)
 				compared++;
 				int keys = 0;
 				for (size_t k = 0; k < 256 * 4 * 4; k++)
-					if (a.typed[k] != b.typed[k])
+					if (level_differs(&a, &b, k))
 						keys++;
 				if (keys) {
 					differ++;
 					printf("%s: %d keys differ\n", label, keys);
 					if (verbose)
 						for (size_t k = 0; k < 256 * 4 * 4; k++)
-							if (a.typed[k] != b.typed[k])
-								printf("  %3d g%d l%d  files 0x%x  "
-									   "tool 0x%x\n",
+							if (level_differs(&a, &b, k))
+								printf("  %3d g%d l%d  files 0x%x, 0x%x "
+									   "locked  tool 0x%x, 0x%x locked\n",
 									   (int)(k / 16),
 									   (int)((k / 4) % 4) + 1,
 									   (int)(k % 4) + 1, a.sym[k],
-									   b.sym[k]);
+									   a.locked[k], b.sym[k], b.locked[k]);
 				}
 			}
 		}
@@ -548,6 +560,6 @@ int main(int argc, char **argv)
 		fprintf(stderr, "xkbdiff: no pair was compared\n");
 		return 1;
 	}
-	printf("%d pairs, %d differ\n", compared, differ);
+	printf("%d pairs, %d differ\n", pairs, differ);
 	return differ ? 1 : 0;
 }

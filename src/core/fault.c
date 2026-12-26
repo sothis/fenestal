@@ -47,11 +47,13 @@ static const char *const SITES[] = {
 	"gpu-driver-leftover",  /* gpu_driver_leftover: no move, none again */
 	"device-lost",          /* draw_frame: the device is lost */
 	"surface-lost",         /* draw_frame: the surface is lost */
+	"d3d12-removed",        /* d3d12 draw_frame: RemoveDevice() on it */
 	"frame-record",         /* vk draw_frame: the recording fails */
 	"frame-submit",         /* vk draw_frame: the submit fails */
 	"vk-present-fence-unsignalled", /* vk: a failed present's, let go */
 	"create-surface",       /* recover_from_loss: create_surface refuses */
 	"recover-objects",      /* recover_from_loss: the rebuild fails */
+	"vk-before-scene",      /* vk create_device_objects: fails part way */
 	"framebuffers",         /* create_framebuffers fails */
 	"scene-target",         /* create_scene_target: no offscreen target */
 	"scene-ms",             /* create_scene_ms: no multisampled pair */

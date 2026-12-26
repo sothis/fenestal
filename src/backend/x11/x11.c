@@ -248,10 +248,10 @@ static void x11_publish_size(App *a)
 		p->warp_pending = true;
 		xcb_warp_pointer(p->conn, XCB_NONE, p->window, 0, 0, 0, 0,
 						 (int16_t)p->warp_x, (int16_t)p->warp_y);
-		/* last_* is deliberately left alone: it follows the window's origin
-		 * (capture_follow()), so window-relative coordinates are continuous
-		 * across a resize and the next delta measured against the old landing
-		 * is still a real one. */
+		/* last_* is deliberately left alone: it has followed the window's
+		 * origin and the server's pull of a pointer left outside
+		 * (capture_follow()), so the next delta measured against it is
+		 * still a real one. */
 	}
 
 	/* After the scale is published: the output is reported in points. */
@@ -260,7 +260,7 @@ static void x11_publish_size(App *a)
 
 /* What the handlers asked for, spent once a pump turn; see
  * BackendState::publish_pending. */
-static void bring_on_screen(App *a);
+static void bring_on_screen(App *a, const char *was);
 static void set_size_hints(App *a);
 static void cursors_rebuild(App *a, int s120);
 static void wm_state_settle(App *a);
@@ -368,6 +368,10 @@ static void outputs_flush(App *a)
 	const bool monitors       = p->outputs_stale;
 	const unsigned int seq    = monitors ? x11_monitors_ask(p) : 0;
 	const X11WorkAreaAsk area = x11_work_area_ask(p);
+	/* The monitor the window is on, by name, before the list is another. */
+	char was[sizeof p->monitors[0].name] = "";
+	if (p->published_monitor >= 0 && p->published_monitor < p->monitor_count)
+		memcpy(was, p->monitors[p->published_monitor].name, sizeof was);
 	if (monitors)
 		x11_monitors_take(p, seq);
 	x11_work_area_take(p, area);
@@ -375,7 +379,7 @@ static void outputs_flush(App *a)
 	if (p->refresh_stale)
 		x11_refresh_read(p);
 	if (monitors && !p->ewmh)
-		bring_on_screen(a);
+		bring_on_screen(a, was);
 	x11_publish_output(a, true);
 }
 
@@ -829,6 +833,8 @@ enum {
 	MOVERESIZE_SIZE_BOTTOMLEFT  = 6,
 	MOVERESIZE_SIZE_LEFT        = 7,
 	MOVERESIZE_MOVE             = 8,
+	/* Of a drag asked for before its button was seen to be up. */
+	MOVERESIZE_CANCEL           = 11,
 };
 
 /* An edge as both vocabularies spell it, side by side so the cursor cannot say
@@ -1125,15 +1131,6 @@ static void unmanaged_state_set(App *a, bool *flag, bool on)
 	app_mark_urgent(a);
 }
 
-/* With no manager, a window whose monitors changed. One fullscreen or
- * maximized takes its monitor's rectangle again, which a new mode has made
- * another. And a window left on an output that has gone -- switched off,
- * which is what a desktop does with one pulled out -- is on no screen at
- * all, and nothing else will move it. So this does what a manager would:
- * onto the primary monitor (or the first), centred in its room, no larger
- * than it. Fullscreen and maximized are the monitor's own rectangle again,
- * on the new one; the rectangle saved for leaving them is brought along,
- * or leaving would put the window back where nobody can see it. */
 static bool on_some_monitor(const struct BackendState *p, int x, int y, int w,
 							int h)
 {
@@ -1156,19 +1153,41 @@ static void fit_into(int rx, int ry, int rw, int rh, int *x, int *y, int *w,
 	*y = ry + (rh - *h) / 2;
 }
 
-static void bring_on_screen(App *a)
+/* With no manager, a window whose monitors changed; `was` is the name of the
+ * one it was on. One fullscreen or maximized takes its monitor's rectangle
+ * again, which a new mode has made another: the monitor by its name, since
+ * the rectangle the window has is the old mode's, and its middle can lie in
+ * a neighbour moved up beside the smaller one. And a window left on an
+ * output that has gone -- switched off, which is what a desktop does with
+ * one pulled out -- is on no screen at all, and nothing else will move it.
+ * So this does what a manager would: onto the primary monitor (or the
+ * first), centred in its room, no larger than it. Fullscreen and maximized
+ * are the monitor's own rectangle again, on the new one. The rectangle saved
+ * for leaving them is brought along either way, or leaving would put the
+ * window back where nobody can see it. */
+static void bring_on_screen(App *a, const char *was)
 {
 	struct BackendState *p = a->backend_state;
 	if (p->monitor_count <= 0 || p->win_w <= 0 || p->win_h <= 0)
 		return;
-	if (on_some_monitor(p, p->win_x, p->win_y, p->win_w, p->win_h)) {
-		if (!a->is_fullscreen && !a->is_maximized)
+	const bool its = a->is_fullscreen || a->is_maximized;
+	int on = -1;
+	for (int i = 0; its && i < p->monitor_count && on < 0; i++)
+		if (strcmp(p->monitors[i].name, was) == 0)
+			on = i;
+	if (on < 0 && on_some_monitor(p, p->win_x, p->win_y, p->win_w, p->win_h))
+		on = x11_monitor_index_for(p, p->win_x, p->win_y, p->win_w, p->win_h);
+	if (on >= 0) {
+		if (!its)
 			return;
 		int x, y, w, h;
-		x11_monitor_room(p,
-						 x11_monitor_index_for(p, p->win_x, p->win_y,
-											   p->win_w, p->win_h),
-						 !a->is_fullscreen, &x, &y, &w, &h);
+		x11_monitor_room(p, on, true, &x, &y, &w, &h);
+		if (p->saved_valid && !on_some_monitor(p, p->saved_x, p->saved_y,
+											   p->saved_w, p->saved_h))
+			fit_into(x, y, w, h, &p->saved_x, &p->saved_y, &p->saved_w,
+					 &p->saved_h);
+		if (a->is_fullscreen)
+			x11_monitor_room(p, on, false, &x, &y, &w, &h);
 		if (x != p->win_x || y != p->win_y || w != p->win_w || h != p->win_h)
 			window_move_resize(p, x, y, w, h);
 		return;
@@ -1241,6 +1260,30 @@ static void fit_opening(App *a, int s120)
 	if (x == p->win_x && y == p->win_y && w == p->win_w && h == p->win_h)
 		return;
 	window_move_resize(p, x, y, w, h);
+	p->win_x = x;
+	p->win_y = y;
+	p->win_w = w;
+	p->win_h = h;
+}
+
+/* With no manager, a maximized window taken by its bar at this place on the
+ * root: out of the state first, as every manager has it, at the size it goes
+ * back to and with the pointer as far along the bar as it was. Moved as it
+ * is, the window would be neither where maximized is nor anything else, and
+ * give no edge to size it by. win_* is written ahead, since the drag's next
+ * step is measured in it. */
+static void unmanaged_restore_at(App *a, int root_x)
+{
+	struct BackendState *p = a->backend_state;
+	if (!a->is_maximized || a->is_fullscreen || !p->saved_valid ||
+		p->win_w <= 0)
+		return;
+	const double along = (double)(root_x - p->win_x) / p->win_w;
+	const int w = p->saved_w, h = p->saved_h;
+	const int x = root_x - (int)lround(along * w), y = p->win_y;
+	p->saved_x = x;
+	p->saved_y = y;
+	unmanaged_state_set(a, &a->is_maximized, false);
 	p->win_x = x;
 	p->win_y = y;
 	p->win_w = w;
@@ -1397,6 +1440,8 @@ static void wm_moveresize(App *a, int root_x, int root_y, uint32_t direction,
 	/* The last word is the source indication: a normal application. */
 	root_message(p, p->atom[FNL_ATOM_NET_WM_MOVERESIZE], (uint32_t)root_x,
 				 (uint32_t)root_y, direction, button, 1u);
+	p->left_held = false;
+	p->wm_drag   = true;
 
 	/* The manager owns the pointer now, so no leave event is coming for the
 	 * button that was lit under it. */
@@ -1622,6 +1667,8 @@ static void x11_capture(App *a)
 	a->pointer_captured = true;
 	p->warp_x           = p->win_w / 2;
 	p->warp_y           = p->win_h / 2;
+	p->cap_x            = p->win_x;
+	p->cap_y            = p->win_y;
 	/* Where the pointer is *now*, not where the warp below is about to put it:
 	 * the first deltas are measured against this, and any motion event that
 	 * beat the warp to us carries a position in the space the click was in. The
@@ -1680,6 +1727,8 @@ static void capture_resume(App *a)
 	 * movement of the user's. A round trip, once per focus-in. */
 	p->warp_x                    = p->win_w / 2;
 	p->warp_y                    = p->win_h / 2;
+	p->cap_x                     = p->win_x;
+	p->cap_y                     = p->win_y;
 	p->last_x                    = p->warp_x;
 	p->last_y                    = p->warp_y;
 	xcb_query_pointer_reply_t *q = xcb_query_pointer_reply(
@@ -2032,20 +2081,34 @@ static void note_normal(App *a, struct BackendState *p)
 
 /* The window's origin moved under a captured pointer -- into fullscreen, by
  * its left or top edge -- which is no movement of the pointer's: the landing
- * the next delta is measured from moves the other way. */
-static void capture_follow(struct BackendState *p, int old_x, int old_y)
+ * the next delta is measured from moves the other way. And a pointer the
+ * window's new rectangle leaves outside is pulled back into it by the server,
+ * confine_to's doing, with a motion event of its own behind the
+ * ConfigureNotify: the landing goes where that puts it, or leaving
+ * fullscreen would turn the view by the distance. Called with the event
+ * alone, whatever wrote win_* ahead of it. */
+static void capture_follow(struct BackendState *p)
 {
 	if (!p->captured || p->grab_suspended)
 		return;
-	p->last_x += old_x - p->win_x;
-	p->last_y += old_y - p->win_y;
+	p->last_x += p->cap_x - p->win_x;
+	p->last_y += p->cap_y - p->win_y;
+	p->cap_x = p->win_x;
+	p->cap_y = p->win_y;
+	if (p->last_x >= p->win_w)
+		p->last_x = p->win_w - 1;
+	if (p->last_y >= p->win_h)
+		p->last_y = p->win_h - 1;
+	if (p->last_x < 0)
+		p->last_x = 0;
+	if (p->last_y < 0)
+		p->last_y = 0;
 }
 
 static void on_configure(App *a, const xcb_configure_notify_event_t *e,
 						 bool synthetic)
 {
 	struct BackendState *p = a->backend_state;
-	const int old_x = p->win_x, old_y = p->win_y;
 
 	if (e->window == p->window) {
 		/* A synthetic ConfigureNotify is the one ICCCM makes the manager send
@@ -2079,7 +2142,7 @@ static void on_configure(App *a, const xcb_configure_notify_event_t *e,
 			e->width != p->win_w || e->height != p->win_h;
 		p->win_w = e->width;
 		p->win_h = e->height;
-		capture_follow(p, old_x, old_y);
+		capture_follow(p);
 		note_normal(a, p);
 		if (resized) {
 			p->sync_configured = true;
@@ -2104,7 +2167,7 @@ static void on_configure(App *a, const xcb_configure_notify_event_t *e,
 		p->parent_y     = p->parent_rel_y + p->nest_y;
 		p->win_x        = p->parent_x + p->child_x;
 		p->win_y        = p->parent_y + p->child_y;
-		capture_follow(p, old_x, old_y);
+		capture_follow(p);
 		note_normal(a, p);
 		/* Only the position moved, so only the output can have changed. Not
 		 * the size, and therefore not the swapchain. */
@@ -2158,6 +2221,7 @@ static void on_reparent(App *a, const xcb_reparent_notify_event_t *e)
 	}
 	p->win_x = p->parent_x + p->child_x;
 	p->win_y = p->parent_y + p->child_y;
+	capture_follow(p);
 	note_normal(a, p);
 	p->publish_pending = true;
 }
@@ -2354,6 +2418,8 @@ static bool touch_drag_start(App *a, Edge edge)
 		return false;
 	X11Touch *c    = &hs->touches[i];
 	c->library     = true;
+	if (!p->ewmh && edge == EDGE_NONE)
+		unmanaged_restore_at(a, (int)lround(c->root_x));
 	p->drag_off_x  = (int)lround(c->root_x) - p->win_x;
 	p->drag_off_y  = (int)lround(c->root_y) - p->win_y;
 	p->manual_drag = (int)edge + 1;
@@ -2704,12 +2770,28 @@ static void on_motion(App *a, const xcb_motion_notify_event_t *e)
 	pointer_update(a, a->ptr_x, a->ptr_y);
 }
 
+/* A crossing under a capture, which there is only while its grab is away
+ * with the focus: kept, and what came of it told as the capture ends
+ * (app_pointer_presence()). At the event's own place, App::ptr_x being where
+ * the capture began. */
+static void crossing_captured(App *a, const xcb_enter_notify_event_t *e,
+							  bool entered)
+{
+	const int s120 = want_s120(a);
+	if (a->backend_state->host->touch_window == a)
+		return; /* the finger's own presence stands; see on_enter() */
+	app_pointer_presence(a, entered, px_to_ptf(e->event_x, s120),
+						 px_to_ptf(e->event_y, s120));
+}
+
 static void on_enter(App *a, const xcb_enter_notify_event_t *e)
 {
 	struct BackendState *p = a->backend_state;
 	p->ptr_inside          = true;
-	if (p->captured)
+	if (p->captured) {
+		crossing_captured(a, e, true);
 		return;
+	}
 	/* The manager may have set its own. */
 	p->cursor_applied = X11_CURSOR_UNKNOWN;
 	/* A finger that is the pointer holds the presence it said
@@ -2731,9 +2813,12 @@ static void on_leave(App *a, const xcb_leave_notify_event_t *e)
 	/* Another client took the pointer -- a manager's drag or menu, a
 	 * locker -- and with it what a finger on the window was doing. The
 	 * touch would still come (the windows it goes to are fixed at its
-	 * begin), but to a window the user is no longer working in. */
-	if (e->mode == XCB_NOTIFY_MODE_GRAB)
+	 * begin), but to a window the user is no longer working in. A button's
+	 * release is the other client's. */
+	if (e->mode == XCB_NOTIFY_MODE_GRAB) {
 		touch_cancel(a, -1);
+		p->left_held = false;
+	}
 	/* A pen pressed keeps its stroke: the press grabbed the pointer, and its
 	 * motion goes on coming here from outside. Not where a grab of another
 	 * client's took it. */
@@ -2743,7 +2828,11 @@ static void on_leave(App *a, const xcb_leave_notify_event_t *e)
 		loop_input_ms(a, e->time);
 		pen_out(a);
 	}
-	if (p->captured || p->host->touch_window == a)
+	if (p->captured) {
+		crossing_captured(a, e, false);
+		return;
+	}
+	if (p->host->touch_window == a)
 		return;
 	deco_release(a); /* the press is someone else's now */
 	app_pointer_presence(a, false, a->ptr_x, a->ptr_y);
@@ -2797,6 +2886,23 @@ static void on_button(App *a, const xcb_button_press_event_t *e, bool pressed)
 	case XCB_BUTTON_INDEX_2: button = FNL_BUTTON_MIDDLE; break;
 	case XCB_BUTTON_INDEX_3: button = FNL_BUTTON_RIGHT; break;
 	default: return;
+	}
+
+	if (button == FNL_BUTTON_LEFT) {
+		if (!pressed && p->wm_drag) {
+			/* The release of a drag the manager was asked for, and it
+			 * came here: the button was up before the manager had its
+			 * grab. Told so, as EWMH asks, or it goes on dragging until
+			 * the next click. The caller has had the release already
+			 * (wm_moveresize()). */
+			p->wm_drag = false;
+			root_message(p, p->atom[FNL_ATOM_NET_WM_MOVERESIZE],
+						 (uint32_t)e->root_x, (uint32_t)e->root_y,
+						 MOVERESIZE_CANCEL, XCB_BUTTON_INDEX_1, 1u);
+			return;
+		}
+		p->left_held = pressed;
+		p->wm_drag   = false;
 	}
 
 	pen_core_button(a, e, pressed);
@@ -2861,6 +2967,14 @@ static void on_client_message(App *a, const xcb_client_message_event_t *e)
 			return;
 		p->sync_lo = e->data.data32[2];
 		fnl_atomic_store_u32(&p->sync_hi, e->data.data32[3]);
+		/* Whatever was set last is not this request's answer, though it be
+		 * the same number: openbox puts the counter back to 0 at each drag
+		 * and asks for 1 again, and a request taken for answered leaves it
+		 * waiting out its timers at the second step. Under the lock the
+		 * release writes it under. */
+		fnl_mutex_lock(&p->sync_lock);
+		fnl_atomic_store_u32(&p->sync_set_lo, p->sync_lo - 1u);
+		fnl_mutex_unlock(&p->sync_lock);
 		p->sync_asked      = true;
 		p->sync_configured = false;
 		p->sync_deadline   = now_seconds() + SYNC_CONFIGURE_WAIT;
@@ -4110,8 +4224,8 @@ static FnlResult x11_window_open(App *a)
 	wait_for_map(a);
 	/* The wait's other way out: the server went, or kills this client,
 	 * before the map. That is no display, which fnl_init() steps past to the
-	 * next backend; a manager that would not map is not, and wait_for_map()
-	 * has drawn anyway. */
+	 * next backend; a manager that has not mapped the window yet is not, and
+	 * on_map() hears of it when it does. */
 	if (xcb_connection_has_error(p->conn))
 		return fnl_fail(FNL_ERR_NO_DISPLAY,
 						"the X11 connection failed while the window waited "
@@ -4191,11 +4305,18 @@ static void x11_begin_move(App *a)
 	/* A finger's press is run here, manager or none (touch_drag_start()). */
 	if (touch_drag_start(a, EDGE_NONE))
 		return;
+	/* The button came up before the request was reached -- a click over
+	 * within one turn, a caller on another thread. A manager handed it now
+	 * waits for a release that has been, with the window on the pointer
+	 * until the next click. */
+	if (!p->left_held)
+		return;
 	if (p->ewmh) {
 		wm_moveresize(a, p->ptr_root_x, p->ptr_root_y, MOVERESIZE_MOVE,
 					  XCB_BUTTON_INDEX_1);
 	} else {
 		/* Run by this backend, a ConfigureWindow per motion. */
+		unmanaged_restore_at(a, p->ptr_root_x);
 		p->drag_off_x  = p->ptr_root_x - p->win_x;
 		p->drag_off_y  = p->ptr_root_y - p->win_y;
 		p->manual_drag = EDGE_NONE + 1;
@@ -4209,6 +4330,8 @@ static void x11_begin_resize(App *a, Edge edge)
 	if (edge <= EDGE_NONE || edge >= EDGE_COUNT)
 		return;
 	if (touch_drag_start(a, edge))
+		return;
+	if (!p->left_held) /* x11_begin_move()'s reason */
 		return;
 	if (p->ewmh)
 		wm_moveresize(a, p->ptr_root_x, p->ptr_root_y,
@@ -4272,6 +4395,7 @@ const FnlBackendVtbl fnl_backend_x11 = {
 	.window_close         = x11_window_close,
 	.pump                 = x11_pump,
 	.wakeup               = x11_wakeup,
+	.thread_join          = backend_thread_join,
 	.watch_add            = x11_watch_add,
 	.watch_set            = x11_watch_set,
 	.watch_del            = x11_watch_del,

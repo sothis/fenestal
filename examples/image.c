@@ -115,7 +115,7 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	fnl_overlay_rect(app, x - 8, y - 8, side + 16, side + 16, panel);
 	if (s->img) {
 		/* Scaled to fit the rectangle: 64 pixels of picture in 128 points,
-		 * which is two pixels a point at scale 1. */
+		 * two of the window's pixels to each of the picture's at scale 1. */
 		fnl_overlay_image(app, x, y, side, side, s->img);
 	} else {
 		fnl_overlay_box(app, (float)x, (float)y, (float)(x + side),
@@ -157,6 +157,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "fnl_init: %s: %s\n", fnl_result_str(rc), why);
 		return 1;
 	}
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(app, false);
 
 	State s;
 	memset(&s, 0, sizeof s);

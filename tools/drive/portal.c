@@ -706,24 +706,33 @@ static int do_probe(void)
 	char name[128] = "";
 	dbus_unique_name(b, name, sizeof name);
 	printf("portal: connected as %s\n", name);
-	/* The names the bus holds: the portal's own, which every call below
-	 * needs, and the three interfaces' destination being one name. */
-	const char *names[] = { PORTAL_BUS, "org.freedesktop.portal.ScreenCast",
-							"org.freedesktop.portal.Screenshot" };
-	int          held   = 0;
-	for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+	/* One name on the bus and one object, the portals being its interfaces:
+	 * each is asked for its version, which every one that is there has. */
+	static const char *const IFACES[] = {
+		IF_RD, "org.freedesktop.portal.ScreenCast", IF_SS
+	};
+	int offered = 0;
+	for (size_t i = 0; i < sizeof IFACES / sizeof IFACES[0]; i++) {
 		DBuf body = { 0 };
-		dbuf_str(&body, names[i]);
-		const bool ok = dbus_call_with(b, "org.freedesktop.DBus",
-									   "/org/freedesktop/DBus",
-									   "org.freedesktop.DBus", "NameHasOwner",
-									   "s", &body);
+		dbuf_str(&body, IFACES[i]);
+		dbuf_str(&body, "version");
+		const bool ok = dbus_call_with(b, PORTAL_BUS, PORTAL_PATH,
+									   "org.freedesktop.DBus.Properties",
+									   "Get", "ss", &body);
 		dbuf_free(&body);
-		bool has = false;
-		if (ok && dbus_reply_bool(b, &has))
-			held += has ? 1 : 0;
-		printf("portal: %-36s %s\n", names[i],
-			   ok && has ? "owned" : "not on the bus");
+		DCur     at = { 0 }, val = { 0 };
+		char     sig[8]  = "";
+		uint32_t version = 0;
+		if (ok)
+			dcur_body(&at, &b->last);
+		if (ok && dcur_variant(&at, sig, sizeof sig, &val) &&
+			!strcmp(sig, "u") && dcur_u32(&val, &version)) {
+			printf("portal: %-36s version %u\n", IFACES[i],
+				   (unsigned)version);
+			offered++;
+		} else {
+			printf("portal: %-36s not offered\n", IFACES[i]);
+		}
 	}
 	/* A session is what proves input is grantable: probed with no prompt,
 	 * so it says nothing about a grant not yet given. */
@@ -736,7 +745,7 @@ static int do_probe(void)
 		printf("portal: no input session without a prompt -- `portal "
 			   "--consent` takes the grant\n");
 	}
-	return held ? 0 : 1;
+	return offered ? 0 : 1;
 }
 
 static int do_status(void)

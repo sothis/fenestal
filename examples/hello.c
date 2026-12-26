@@ -8,7 +8,7 @@
  * Shows: fnl_version fnl_init fnl_run fnl_shutdown fnl_result_str
  *        fnl_last_error fnl_error_copy fnl_overlay_text fnl_overlay_rect
  *        fnl_text_wrap fnl_text_line fnl_window_size_pt fnl_font_notice
- *        fnl_font_licence
+ *        fnl_font_licence fnl_set_scene_motion
  */
 
 #include <fenestal/fenestal.h>
@@ -95,6 +95,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "fnl_init: %s: %s\n", fnl_result_str(rc), why);
 		return 1;
 	}
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(app, false);
 
 	FnlCallbacks cb;
 	memset(&cb, 0, sizeof cb);

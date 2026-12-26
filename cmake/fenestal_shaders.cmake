@@ -12,7 +12,8 @@
 #                                   .vert, .frag or .comp
 #         [TARGETS <target>...]     each given the headers' directory and
 #                                   built after them
-#         [OUTPUT_DIR <dir>]        default ${CMAKE_CURRENT_BINARY_DIR}/<name>
+#         [OUTPUT_DIR <dir>]        default <name>, and where relative, below
+#                                   ${CMAKE_CURRENT_BINARY_DIR}
 #         [RENDERERS <renderer>...] those the program has a scene for, of
 #                                   the library's (FNL_RENDERERS); default
 #                                   all of the library's
@@ -48,10 +49,15 @@ function(fnl_add_shaders name)
     if(NOT A_SHADERS)
         message(FATAL_ERROR "fnl_add_shaders(${name}): no SHADERS")
     endif()
+    # A relative one is the caller's build directory's, as a custom command's
+    # output is; the directory and the include path would else be made below
+    # its sources.
     set(_dir "${A_OUTPUT_DIR}")
     if(NOT _dir)
-        set(_dir ${CMAKE_CURRENT_BINARY_DIR}/${name})
+        set(_dir ${name})
     endif()
+    get_filename_component(_dir "${_dir}" ABSOLUTE
+                           BASE_DIR ${CMAKE_CURRENT_BINARY_DIR})
     # A renderer the library was built without has no scene to be handed,
     # and its tools may not be here: dxc is named only where it draws.
     set(_renderers "${FNL_RENDERERS}")

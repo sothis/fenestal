@@ -1121,20 +1121,15 @@ int main(int argc, char **argv)
 		else if (ncards < 16)
 			cards[ncards++] = argv[i];
 	}
-	char *found[16];
-	int   nfound = 0;
 	if (!ncards) {
 		glob_t g;
 		if (glob("/dev/dri/card[0-9]*", 0, NULL, &g) == 0)
-			for (size_t i = 0; i < g.gl_pathc && nfound < 16; i++) {
-				found[nfound] = strdup(g.gl_pathv[i]);
-				if (found[nfound])
-					ncards++;
-				nfound++;
+			for (size_t i = 0; i < g.gl_pathc && ncards < 16; i++) {
+				const char *card = strdup(g.gl_pathv[i]);
+				if (card)
+					cards[ncards++] = card;
 			}
 		globfree(&g);
-		for (int i = 0; i < ncards; i++)
-			cards[i] = found[i];
 	}
 	/* Two cards can each have a connector of that name, and the one that
 	 * shows something can be the later: why the others did not, for when

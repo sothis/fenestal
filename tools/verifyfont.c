@@ -8,9 +8,12 @@
  *   verifyfont <mono.ttf> <sans.ttf> <build-dir>
  *
  * Runs on the build host, against the generated font_data.h, font_atlas.bin
- * and font_cells.bin. Every number is recomputed from the faces and every
+ * and font_cells.bin. Every measure is recomputed from the faces and every
  * texel compared with a fresh rasterisation. The rasteriser is shared with
- * mkfont (tools/font_raster.h); nothing after it is.
+ * mkfont (tools/font_raster.h), and which code points a size has, whose cells
+ * it borrows and where a cell sits are read back from what was baked and held
+ * to the faces and to each other. The sets themselves are mkfont's word: a
+ * range left out of one there passes here as absent by design.
  *
  *   1. the blob is the size the header's atlases account for, and each
  *      decodes to exactly the extent the header claims

@@ -457,6 +457,7 @@ static void parse_header(const char *text)
 				if (nenums < 1024)
 					snprintf(enums[nenums++], 96, "%.*s", (int)l, s);
 			}
+			free(clean);
 		} else {
 			char *flat = flatten_unions(clean);
 			free(clean);

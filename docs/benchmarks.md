@@ -343,10 +343,10 @@ build/linux/linux-x86_64-v2/release/bench-sweep --hands \
     macos-metal-native macos-vulkan-native
 ```
 
-The two KMS rows of an NVIDIA machine are its two kernel drivers,
-`nouveau` first and `nvidia` second; the record does not carry the
-driver, so only the figures tell them apart. This sweep is one size a
-place: `--sizes 640x360,1280x720` runs each once per area -- on KMS as a
+The two KMS rows of an NVIDIA machine are its two kernel drivers, `nouveau`
+first and `nvidia` second: the table is of a report that named the GPU alone,
+where the record's `platform.driver` has the driver as well. This sweep is one
+size a place: `--sizes 640x360,1280x720` runs each once per area -- on KMS as a
 display mode, its window being the output -- and `bench_report.c --fit` reads
 such records into a frame's fixed cost and its cost a megapixel.
 
@@ -419,27 +419,25 @@ and 1.88 on schenker's (125%), and 0.48 and 1.78 on the Mac, whose
 | jsons-MBP, Metal on Cocoa, Intel(R) HD Graphics 630 | defaults | 0.48, 1.78 | 0.24 ± 0.00 | 1.17 ± 0.00 | 0.22 ± 0.00 | 0.00 ± 0.00 |
 | jsons-MBP, Vulkan on Cocoa, Intel(R) HD Graphics 630 | defaults | 0.48, 1.78 | 0.23 ± 0.00 | 1.16 ± 0.00 | 0.42 ± 0.00 | 0.00 ± 0.00 |
 
-The split is what one size could not show, and the repeats say how well
-each line is pinned. On the Pi the window servers carry a per-frame GPU
-floor that KMS does not: 3.67 ± 0.01 ms on X11 and 4.18 ± 0.17 on
-weston against KMS's 0.27 ± 0.00, whose cost is then all per pixel,
-8.61 ± 0.00 ms/MP, the copy path's readback -- the KMS line the most
-certain in the table. The thinkpad's rasteriser makes the same split
-coarser: 1.86 ± 0.14 against 4.18 ± 0.17. The laptops' servers cost a
-fraction of a millisecond a frame; where their lines are loose --
-schenker's X11 0.32 ± 0.23, Direct3D 12 on its 1050 Ti 0.50 ± 0.21 --
-the scatter is the window server's own. On Windows the fixed parts are
-half a millisecond at most, and Direct3D 12 is the cheaper per pixel of
-the two renderers on both GPUs of both laptops: aspire's HD 530
-0.95 ± 0.00 against Vulkan's 1.56 ± 0.00, its 960M 1.12 ± 0.00 against
-1.61 ± 0.04; schenker's 1050 Ti is the cheapest pair in the set, 0.31 ±
-0.01 under Vulkan and 0.16 ± 0.15 under Direct3D 12. On the Mac Metal
-and MoltenVK cost the same per pixel, 1.17 ± 0.00 and 1.16 ± 0.00 over
-0.24 and 0.23 ms fixed, and differ in the per-frame CPU: Metal 0.22 ms,
-MoltenVK 0.42. The
-CPU figures leave out the waits, so a presenter that blocks longer at a
-bigger window can read less of a frame's CPU there -- the Pi's X11 line
-is -1.96 ± 0.02 ms/MP -- and only the GPU's slope is read as the
+The split is what one size could not show, and the repeats say how well each
+line is pinned. On the Pi X11 carries a per-frame GPU floor that KMS does not:
+3.67 ± 0.01 ms against KMS's 0.27 ± 0.00, whose cost is then all per pixel,
+8.61 ± 0.00 ms/MP, the copy path's readback -- the KMS line the most certain
+in the table. weston's 1.41 ± 0.75 there is too loose to say so of it, and
+three sizes put it at 0.34 (below). The thinkpad's rasteriser makes the same
+split coarser: 1.86 ± 0.14 against 4.18 ± 0.17. The laptops' servers cost a
+fraction of a millisecond a frame; where their lines are loose -- schenker's
+X11 0.32 ± 0.23, Direct3D 12 on its 1050 Ti 0.50 ± 0.21 -- the scatter is the
+window server's own. On Windows the fixed parts are half a millisecond at most,
+and Direct3D 12 is the cheaper per pixel of the two renderers on both GPUs of
+both laptops: aspire's HD 530 0.95 ± 0.00 against Vulkan's 1.56 ± 0.00, its
+960M 1.12 ± 0.00 against 1.61 ± 0.04; schenker's 1050 Ti is the cheapest pair
+in the set, 0.31 ± 0.01 under Vulkan and 0.16 ± 0.15 under Direct3D 12. On
+the Mac Metal and MoltenVK cost the same per pixel, 1.17 ± 0.00 and 1.16 ±
+0.00 over 0.24 and 0.23 ms fixed, and differ in the per-frame CPU: Metal 0.22
+ms, MoltenVK 0.42. The CPU figures leave out the waits, so a presenter that
+blocks longer at a bigger window can read less of a frame's CPU there -- the
+Pi's X11 line is -1.96 ± 0.02 ms/MP -- and only the GPU's slope is read as the
 image's cost.
 
 ## Three sizes, 2026-11-05 at `2c62135` and `6719f7a`

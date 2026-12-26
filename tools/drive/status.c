@@ -75,6 +75,7 @@ typedef struct {
 	bool has_vsync, vsync;
 	char bstatus[64];
 	bool has_bstatus;
+	bool border_failed; /* a pace line whose border row broke */
 	double rate, p99;
 	bool has_rate, has_p99;
 	bool has_cells;
@@ -115,12 +116,13 @@ static bool jstr(const char **p, char *out, size_t n)
 				s += 5;
 				if (v < 0x80) {
 					c = (char)v;
-				} else if (v < 0x800) {
+					break;
+				}
+				if (v < 0x800) {
 					if (o + 2 < n) {
 						out[o++] = (char)(0xC0 | (v >> 6));
 						out[o++] = (char)(0x80 | (v & 0x3F));
 					}
-					continue;
 				} else if (o + 3 < n) {
 					out[o++] = (char)(0xE0 | (v >> 12));
 					out[o++] = (char)(0x80 | ((v >> 6) & 0x3F));
@@ -229,7 +231,19 @@ static bool jbool(const char **p, bool *v)
 	return false;
 }
 
-/* The `cells` object: each key's [fps, cpu]. */
+/* A reason read into the lines said under the row, after `lead`. */
+static bool jreason(const char **p, Line *l, const char *lead)
+{
+	char one[200];
+	if (!jstr(p, one, sizeof one))
+		return false;
+	if (l->nfails < 12)
+		snprintf(l->fails[l->nfails++], sizeof l->fails[0], "%s%.180s", lead,
+				 one);
+	return true;
+}
+
+/* The `cells` object: each key's [fps, cpu], a figure not known null. */
 static bool jcells(const char **p, Line *l)
 {
 	const char *s = *p;
@@ -264,8 +278,13 @@ static bool jcells(const char **p, Line *l)
 					s++;
 					break;
 				}
-				if (!jnum(&s, &v[nv < 2 ? nv : 1]))
+				double *to = &v[nv < 2 ? nv : 1];
+				if (!strncmp(s, "null", 4)) {
+					*to = -1;
+					s  += 4;
+				} else if (!jnum(&s, to)) {
 					return false;
+				}
 				nv++;
 				while (*s == ' ')
 					s++;
@@ -385,7 +404,11 @@ static bool parse(const char *text, Line *l)
 			l->has_vsync = jbool(&s, &l->vsync);
 		} else if (!strcmp(key, "status"))
 			l->has_bstatus = jstr(&s, l->bstatus, sizeof l->bstatus);
-		else if (!strcmp(key, "rate_fps")) {
+		else if (!strcmp(key, "why")) {
+			(void)jreason(&s, l, "");
+		} else if (!strcmp(key, "border_failed")) {
+			l->border_failed = jreason(&s, l, "the border row: ");
+		} else if (!strcmp(key, "rate_fps")) {
 			if (!strncmp(s, "null", 4)) {
 				s += 4;
 			} else {
@@ -759,6 +782,16 @@ static void result_of(const Line *l, char *out, size_t n)
 		at = strlen(out);
 		if (l->has_skip)
 			snprintf(out + at, (at < n ? n - at : 0), ", then stopped");
+		else if (l->has_bstatus)
+			snprintf(out + at, (at < n ? n - at : 0), ", then FAILED");
+		at = strlen(out);
+		if (l->border_failed)
+			snprintf(out + at, (at < n ? n - at : 0), ", border FAILED");
+		return;
+	}
+	/* A sweep's column that broke before it measured anything. */
+	if (l->has_bstatus || l->border_failed) {
+		snprintf(out, n, "FAILED");
 		return;
 	}
 	if (l->failed)

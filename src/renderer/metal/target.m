@@ -68,9 +68,9 @@ FnlResult mt_window_images(App *a)
 	const bool vsync = fnl_atomic_load_bool(&a->vsync);
 	const bool resized = e.w != a->extent.w || e.h != a->extent.h ||
 						 !g->window_depth;
-	/* The depth first: the layer's drawable size is the only state changed
-	 * before it, and a failure there must leave the layer and `a->extent`
-	 * agreeing rather than the size moved and the depth not. */
+	/* The depth first, ahead of the layer's drawable size: a failure must
+	 * leave the layer and `a->extent` agreeing rather than the size moved and
+	 * the depth not. */
 	if (resized) {
 		g->window_depth = make_image(a, MT_DEPTH_FORMAT, e.w, e.h, 1, false);
 		if (!g->window_depth) {

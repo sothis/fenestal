@@ -126,11 +126,12 @@ uint32_t keysym_from_name(const char *name, size_t len)
  * rules write uses. `|` is `augment`, which fills only what is empty.
  * A key's NoSymbol leaves the level it was given alone under either, which
  * is how `eurosign(e)` adds a third level and keeps the two below it. `:2`
- * on a piece puts its keys in the second group. Of a key's type its level
- * count is read, to cut the levels a shorter type drops, and which modifier
- * selects a group key's second level (type_select()); actions and virtual
- * modifiers are skipped as they are in a compositor's text, and the four levels
- * are taken as plain, Shift, AltGr and AltGr+Shift.
+ * on a piece puts its keys in the second group. A key's type is known by its
+ * name (TYPES): its level count, to cut the levels a shorter type drops, what
+ * Caps Lock does under it, and which modifier selects a group key's second
+ * level. Actions and virtual modifiers are skipped as they are in a
+ * compositor's text, and the four levels are taken as plain, Shift, AltGr
+ * and AltGr+Shift.
  *
  * The text is another process's, or root's files read as if they were
  * not: nothing below reads past `end`, no token is assumed terminated, a
@@ -342,10 +343,19 @@ typedef enum { MERGE_OVERRIDE, MERGE_AUGMENT, MERGE_REPLACE } Merge;
 static const char *const KIND_DIR[]  = { "keycodes", "symbols" };
 static const char *const KIND_WORD[] = { "xkb_keycodes", "xkb_symbols" };
 
+/* The types a key has been given so far, each a row of TYPES and 0 for
+ * none: the one named for the group, and behind it the one named for no
+ * group in particular. */
+typedef struct {
+	uint8_t own[KEYMAP_GROUPS];
+	uint8_t any[KEYMAP_GROUPS];
+} KeyTypes;
+
 typedef struct {
 	XkbSource *src;         /* NULL: a compositor's text */
 	XkbNames  *names;
 	Keymap    *km;
+	KeyTypes  *types;       /* by keycode */
 	int        depth;       /* includes open */
 } Parse;
 
@@ -715,89 +725,116 @@ static int group_index(const char *s, size_t n)
 	return g > KEYMAP_GROUPS ? KEYMAP_GROUPS : (int)g - 1;
 }
 
-/* How many levels a key's type gives it, for the types with fewer than
- * four: the compiler cuts a key's merged levels to its type's, so a layout
- * that writes `type[Group1]="TWO_LEVEL"` over a four-level base loses the
- * base's third and fourth, and the key here must too. A type not listed
- * has four or more, which is as many as are kept. */
-static unsigned type_levels(const char *s, size_t n)
+/* What of a key's type decides anything here: how many levels it has, since
+ * the compiler cuts a key's merged levels to its type's -- a layout that
+ * writes `type[Group1]="TWO_LEVEL"` over a four-level base loses the base's
+ * third and fourth, and the key here must too -- the modifier that selects
+ * its second, and what Caps Lock does on it. By name, and never from a types
+ * file: these are xkeyboard-config's, which every layout is written to. */
+enum {
+	TYPE_NONE,              /* none named: no cut, Caps Lock by the symbols */
+	TYPE_OTHER,             /* one not listed: four levels or more, which is
+							 * as many as are kept, and no Lock among its
+							 * modifiers. FOUR_LEVEL_PLUS_LOCK is read as one
+							 * too: the fifth level it has for Caps Lock is
+							 * not kept, and German's, the capital sharp s, is
+							 * the capital of the first */
+};
+#define CAPITAL { KEY_CAPS_CAPITAL, KEY_CAPS_CAPITAL }
+#define TURN    { KEY_CAPS_TURN, KEY_CAPS_TURN }
+static const struct {
+	const char *name;
+	uint8_t     levels;
+	uint8_t     select;                     /* KeySelect */
+	uint8_t     caps[KEYMAP_LEVELS / 2];    /* KeyCaps, by pair */
+} TYPES[] = {
+	[TYPE_NONE]  = { "", KEYMAP_LEVELS, KEY_SELECT_SHIFT,
+					 { KEY_CAPS_AUTO, KEY_CAPS_AUTO } },
+	[TYPE_OTHER] = { "", KEYMAP_LEVELS, KEY_SELECT_SHIFT, CAPITAL },
+	{ "ONE_LEVEL",         1, KEY_SELECT_SHIFT, CAPITAL },
+	{ "TWO_LEVEL",         2, KEY_SELECT_SHIFT, CAPITAL },
+	{ "ALPHABETIC",        2, KEY_SELECT_SHIFT, TURN },
+	{ "KEYPAD",            2, KEY_SELECT_SHIFT, CAPITAL },
+	{ "SHIFT+ALT",         2, KEY_SELECT_SHIFT, CAPITAL },
+	/* The three the group options put ISO_Next_Group under. */
+	{ "PC_ALT_LEVEL2",     2, KEY_SELECT_ALT,   CAPITAL },
+	{ "PC_CONTROL_LEVEL2", 2, KEY_SELECT_CTRL,  CAPITAL },
+	{ "PC_SUPER_LEVEL2",   2, KEY_SELECT_SUPER, CAPITAL },
+	{ "THREE_LEVEL",       3, KEY_SELECT_SHIFT, CAPITAL },
+	{ "FOUR_LEVEL_ALPHABETIC",  4, KEY_SELECT_SHIFT, TURN },
+	{ "EIGHT_LEVEL_ALPHABETIC", 4, KEY_SELECT_SHIFT, TURN },
+	{ "EIGHT_LEVEL_BY_CTRL",    4, KEY_SELECT_SHIFT, TURN },
+	{ "FOUR_LEVEL_SEMIALPHABETIC", 4, KEY_SELECT_SHIFT,
+	  { KEY_CAPS_TURN, KEY_CAPS_CAPITAL } },
+	{ "EIGHT_LEVEL_SEMIALPHABETIC", 4, KEY_SELECT_SHIFT,
+	  { KEY_CAPS_TURN, KEY_CAPS_CAPITAL } },
+	{ "EIGHT_LEVEL_ALPHABETIC_WITH_LEVEL5_LOCK", 4, KEY_SELECT_SHIFT,
+	  { KEY_CAPS_TURN, KEY_CAPS_NOTHING } },
+	{ "SEPARATE_CAPS_AND_SHIFT_ALPHABETIC", 4, KEY_SELECT_SHIFT,
+	  { KEY_CAPS_APART, KEY_CAPS_APART } },
+};
+#undef CAPITAL
+#undef TURN
+
+static uint8_t type_from_name(const char *s, size_t n)
 {
-	static const struct { const char *name; unsigned levels; } TYPES[] = {
-		{ "ONE_LEVEL", 1 },
-		{ "TWO_LEVEL", 2 }, { "ALPHABETIC", 2 }, { "KEYPAD", 2 },
-		{ "PC_SUPER_LEVEL2", 2 }, { "PC_CONTROL_LEVEL2", 2 },
-		{ "PC_ALT_LEVEL2", 2 }, { "SHIFT+ALT", 2 },
-		{ "THREE_LEVEL", 3 },
-	};
-	for (size_t i = 0; i < sizeof TYPES / sizeof TYPES[0]; i++)
+	for (size_t i = TYPE_OTHER + 1; i < sizeof TYPES / sizeof TYPES[0]; i++)
 		if (strlen(TYPES[i].name) == n && !memcmp(TYPES[i].name, s, n))
-			return TYPES[i].levels;
-	return KEYMAP_LEVELS;
+			return (uint8_t)i;
+	return TYPE_OTHER;
 }
 
-/* Which modifier selects a type's second level (keymap.h, KeySelect): the
- * three PC_*_LEVEL2 types group options put ISO_Next_Group under, and Shift
- * for every other. */
-static KeySelect type_select(const char *s, size_t n)
-{
-	static const struct { const char *name; KeySelect sel; } TYPES[] = {
-		{ "PC_ALT_LEVEL2", KEY_SELECT_ALT },
-		{ "PC_CONTROL_LEVEL2", KEY_SELECT_CTRL },
-		{ "PC_SUPER_LEVEL2", KEY_SELECT_SUPER },
-	};
-	for (size_t i = 0; i < sizeof TYPES / sizeof TYPES[0]; i++)
-		if (strlen(TYPES[i].name) == n && !memcmp(TYPES[i].name, s, n))
-			return TYPES[i].sel;
-	return KEY_SELECT_SHIFT;
-}
-
-/* A type: the levels it keeps, and the modifier that selects its second. */
-typedef struct {
-	unsigned  levels;       /* KEYMAP_LEVELS: no cut */
-	KeySelect select;
-} KeyType;
-
-/* The types a key is given, by group counted from its piece's first. A
+/* The types one statement gives, by group counted from its piece's first: a
  * type named for a group is that group's, and the unindexed one is every
- * other group's, in whichever order they are written -- as the compiler
- * reads them, so `type[Group1]="TWO_LEVEL", type[Group2]="FOUR_LEVEL"` is
- * two types and not the last. With none at all it is Shift's with no cut,
- * since the compiler then gives the key one of the Shift types. */
+ * other group's, in whichever order they are written. */
 typedef struct {
-	KeyType   any;
-	KeyType   group[KEYMAP_GROUPS];
-	unsigned  named;        /* bit g: group[g] was named */
-} KeyTypes;
+	uint8_t group[KEYMAP_GROUPS];
+	uint8_t any;
+} StatementTypes;
 
 /* `type[group] = "name"` into `t`: group -1 is the unindexed form, and one
  * past the groups kept (group_index()) is dropped. */
-static void types_set(KeyTypes *t, int group, const char *s, size_t n)
+static void types_set(StatementTypes *t, int group, const char *s, size_t n)
 {
-	const KeyType k = { type_levels(s, n), type_select(s, n) };
-	if (group < 0) {
-		t->any = k;
-	} else if (group < KEYMAP_GROUPS) {
-		t->group[group] = k;
-		t->named |= 1u << group;
+	if (group < 0)
+		t->any = type_from_name(s, n);
+	else if (group < KEYMAP_GROUPS)
+		t->group[group] = type_from_name(s, n);
+}
+
+/* A statement's types onto its key's. A type is merged as a level is: one
+ * named takes the place of the one before it, or under augment only an empty
+ * one's, and a statement that names none leaves the key the type it has.
+ * From the piece's first group on, and never below it: a piece included as
+ * `:2` holds the second group, and the first is another piece's. The
+ * compiler lets an unindexed type through to that one, where it cuts
+ * German's AltGr levels under `de,ua(winkeysenhanced)`. */
+static void types_merge(KeyTypes *k, unsigned base, const StatementTypes *t,
+						Merge merge)
+{
+	for (unsigned g = base; g < KEYMAP_GROUPS; g++) {
+		if (t->group[g - base] &&
+			(merge != MERGE_AUGMENT || !k->own[g]))
+			k->own[g] = t->group[g - base];
+		if (t->any && (merge != MERGE_AUGMENT || !k->any[g]))
+			k->any[g] = t->any;
 	}
 }
 
-/* From the piece's first group on, and never below it: a piece included as
- * `:2` holds the second group, and the first is another piece's. */
-static void key_cut(Keymap *km, int code, unsigned base, const KeyTypes *t,
-					uint32_t keep)
+/* Every key's type, once each statement about it has been read: a later one
+ * may name a longer type, and the levels a shorter one had no room for are
+ * then the key's after all. */
+static void types_apply(Keymap *km, const KeyTypes *types)
 {
-	if (code < 0)
-		return;
-	for (unsigned g = base; g < KEYMAP_GROUPS; g++) {
-		if ((keep >> g) & 1u)
-			continue;
-		const unsigned r = g - base;
-		const KeyType k = (t->named >> r) & 1u ? t->group[r] : t->any;
-		km->select[code][g] = (uint8_t)k.select;
-		for (unsigned level = k.levels; level < KEYMAP_LEVELS; level++)
-			km->sym[code][g][level] = 0;
-	}
+	for (unsigned code = 0; code < KEYMAP_CODES; code++)
+		for (unsigned g = 0; g < KEYMAP_GROUPS; g++) {
+			const KeyTypes *k = &types[code];
+			const uint8_t   t = k->own[g] ? k->own[g] : k->any[g];
+			km->select[code][g] = TYPES[t].select;
+			memcpy(km->caps[code][g], TYPES[t].caps, sizeof TYPES[t].caps);
+			for (unsigned lv = TYPES[t].levels; lv < KEYMAP_LEVELS; lv++)
+				km->sym[code][g][lv] = 0;
+		}
 }
 
 /* One level of one key. NoSymbol is no change: in a chain of files it is
@@ -847,29 +884,16 @@ static void parse_levels(Lex *l, Keymap *km, int code, unsigned group,
 
 /* The inside of one key's braces, left on the brace that closes them. A bare
  * list is the next group in order from `base`; a named one says which. The
- * key's types, group by group its own or else the section's default, cut
- * the levels after. */
-static void parse_key(Lex *l, Keymap *km, int code, unsigned base,
-					  Merge merge, const KeyTypes *deflt)
+ * key's types are its own, group by group, or else the section's default. */
+static void parse_key(Lex *l, Parse *p, int code, unsigned base, Merge merge,
+					  const StatementTypes *deflt)
 {
-	unsigned implicit = 0;
-	KeyTypes types = *deflt;
-	/* An augment fills in what is empty and replaces nothing: a group the
-	 * key already had -- symbols, or a selector of its own -- keeps the type
-	 * it was given, its levels and its selector (key_cut()). */
-	uint32_t keep = 0;
-	if (merge == MERGE_AUGMENT && code >= 0)
-		for (unsigned g = 0; g < KEYMAP_GROUPS; g++) {
-			bool had = km->select[code][g] != KEY_SELECT_SHIFT;
-			for (unsigned v = 0; v < KEYMAP_LEVELS && !had; v++)
-				had = km->sym[code][g][v] != 0;
-			if (had)
-				keep |= 1u << g;
-		}
+	unsigned implicit    = 0;
+	StatementTypes types = *deflt;
 	while (l->kind != TOK_END && !tok_is(l, '}')) {
 		if (tok_is(l, '[')) {
 			lex_next(l);
-			parse_levels(l, km, code, base + implicit++, merge);
+			parse_levels(l, p->km, code, base + implicit++, merge);
 		} else if (l->kind == TOK_IDENT) {
 			const bool symbols = tok_word(l, "symbols");
 			const bool typed = tok_word(l, "type");
@@ -887,7 +911,7 @@ static void parse_key(Lex *l, Keymap *km, int code, unsigned base,
 				lex_next(l);
 			if (symbols && tok_is(l, '[')) {
 				lex_next(l);
-				parse_levels(l, km, code,
+				parse_levels(l, p->km, code,
 							 base + (group >= 0 ? (unsigned)group
 												: implicit++), merge);
 			} else {
@@ -901,7 +925,8 @@ static void parse_key(Lex *l, Keymap *km, int code, unsigned base,
 		if (tok_is(l, ','))
 			lex_next(l);
 	}
-	key_cut(km, code, base, &types, keep);
+	if (code >= 0)
+		types_merge(&p->types[code], base, &types, merge);
 }
 
 static void parse_symbols(Lex *l, Parse *p, unsigned base, Merge merge)
@@ -911,7 +936,7 @@ static void parse_symbols(Lex *l, Parse *p, unsigned base, Merge merge)
 	/* `key.type[Group1] = "THREE_LEVEL";` is the type of every key the
 	 * section defines after it, in each group the key names none of its own
 	 * for. The section's alone: an included file starts with none. */
-	KeyTypes deflt = { .any = { KEYMAP_LEVELS, KEY_SELECT_SHIFT } };
+	StatementTypes deflt = { 0 };
 	while (l->kind != TOK_END && !tok_is(l, '}')) {
 		if (tok_word(l, "replace") || tok_word(l, "override") ||
 			tok_word(l, "augment")) {
@@ -959,9 +984,18 @@ static void parse_symbols(Lex *l, Parse *p, unsigned base, Merge merge)
 			}
 			if (tok_is(l, '{')) {
 				lex_next(l);
-				if (next == MERGE_REPLACE && code >= 0)
-					memset(p->km->sym[code], 0, sizeof p->km->sym[code]);
-				parse_key(l, p->km, code, base,
+				/* The piece's own group and no other: one put in the second
+				 * layout's place says nothing about the first's key, nor an
+				 * option about the second's. A piece may name a group past
+				 * the ones kept. */
+				if (next == MERGE_REPLACE && code >= 0 &&
+					base < KEYMAP_GROUPS) {
+					memset(p->km->sym[code][base], 0,
+						   sizeof p->km->sym[code][base]);
+					p->types[code].own[base] = TYPE_NONE;
+					p->types[code].any[base] = TYPE_NONE;
+				}
+				parse_key(l, p, code, base,
 						  next == MERGE_AUGMENT ? MERGE_AUGMENT
 												: MERGE_OVERRIDE, &deflt);
 				if (tok_is(l, '}'))
@@ -983,7 +1017,8 @@ bool keymap_parse_xkb_from(Keymap *km, const char *text, size_t len,
 	XkbNames names = { .v = calloc(XKB_NAMES_MAX, sizeof(XkbName)) };
 	if (!names.v)
 		return false;
-	Parse p = { .src = src, .names = &names, .km = km };
+	KeyTypes types[KEYMAP_CODES] = { 0 };
+	Parse p = { .src = src, .names = &names, .km = km, .types = types };
 
 	Lex l = { .p = text, .end = text + len };
 	bool any = false;
@@ -1008,6 +1043,7 @@ bool keymap_parse_xkb_from(Keymap *km, const char *text, size_t len,
 		}
 	}
 
+	types_apply(km, types);
 	const bool ok = any && names.n > 0;
 	free(names.v);
 	return ok;

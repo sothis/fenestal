@@ -422,12 +422,19 @@ static void unit_period(CaStream *c, AudioDeviceID dev)
 
 /* The same buffer asked of the default device the system moved the default
  * unit to: the unit goes on running, so its slice, which cannot be set then,
- * stays the open's. */
+ * stays the open's, and a faster device is asked for no more of its own
+ * frames than unit_period() would have made that slice for. */
 static void default_period(CaStream *c, AudioDeviceID dev)
 {
 	const FnlAudio *s = c->s;
-	const UInt32 want =
+	UInt32 want =
 		s->want_period ? device_frames(dev, s->want_period, s->info.rate) : 0;
+	UInt32 most = 0, size = sizeof most;
+	if (want &&
+		ca.get_property(c->unit, kAudioUnitProperty_MaximumFramesPerSlice,
+						kAudioUnitScope_Global, 0, &most, &size) == noErr &&
+		most >= 2u && want > most / 2u)
+		want = most / 2u;
 	if (want)
 		(void)ca.set_property(c->unit, kAudioDevicePropertyBufferFrameSize,
 							  kAudioUnitScope_Global, 0, &want, sizeof want);
@@ -745,7 +752,7 @@ bool audio_open_coreaudio(FnlAudio *s)
 	/* It may have come while the unit was opening, before the list was
 	 * watched: find it again rather than play the default until the next
 	 * change. */
-	if (st == noErr && c->fallen) {
+	if (st == noErr) {
 		fnl_mutex_lock(&c->move);
 		if (c->fallen) {
 			const AudioDeviceID back = find_output(s->want_device);

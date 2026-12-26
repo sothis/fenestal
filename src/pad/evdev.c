@@ -9,15 +9,16 @@
  * of by inotify on Linux and by a rescan every two seconds on FreeBSD, which
  * has no inotify and whose devd socket is KMS's to read.
  *
- * A pad whose driver reports the kernel's gamepad layout -- BTN_SOUTH and
- * the two sticks (Documentation/input/gamepad.rst), which xpad,
- * hid-playstation, hid-sony and hid-nintendo all do -- is mapped by the
- * codes alone, but for the two on the left and at the top: that layout names
- * them by place, as Sony's and Nintendo's drivers report them, and the rest
- * go by the letters BTN_X and BTN_Y, which are its north and west and an
- * Xbox pad's west and north (Dev::lettered). Anything else is a joystick:
- * its buttons from BTN_JOYSTICK up and then BTN_MISC up, its axes in code
- * order, as SDL numbers them.
+ * A pad whose driver reports the kernel's gamepad layout -- BTN_SOUTH and a
+ * stick or a hat (Documentation/input/gamepad.rst), which xpad,
+ * hid-playstation, hid-sony and hid-nintendo all do, and FreeBSD's xb360gp
+ * and ps4dshock -- is mapped by the codes alone, but for the two on the left
+ * and at the top: that layout names them by place, as the drivers of Sony's
+ * and Nintendo's pads and FreeBSD's all report them, and Linux's others go
+ * by the letters BTN_X and BTN_Y, which are its north and west and an Xbox
+ * pad's west and north (Dev::lettered). Anything else is a joystick: its
+ * buttons from BTN_JOYSTICK up and then BTN_MISC up, its axes in code order,
+ * as SDL numbers them.
  *
  * Permission is the system's: logind gives the seat's user its joysticks
  * (udev's uaccess), the KMS account is in group `input`, and a node the user
@@ -146,9 +147,13 @@ static int mapped_axis(int code)
 	}
 }
 
-static bool is_hat(int code)
+/* A hat by its range as well as its code: hid-steam reports a trackpad's
+ * place on the hats' codes, whose d-pad is keys, and a thumb at rest there
+ * would hold a direction. */
+static bool is_hat(const Dev *d, int code)
 {
-	return code >= ABS_HAT0X && code <= ABS_HAT3Y;
+	return code >= ABS_HAT0X && code <= ABS_HAT3Y && d->min[code] >= -1 &&
+		   d->max[code] <= 1;
 }
 
 /* -1 to 1 across the axis's range; a hat is its value. In double before
@@ -156,7 +161,7 @@ static bool is_hat(int code)
  * width int does not hold. */
 static float scaled(const Dev *d, int code, int v)
 {
-	if (is_hat(code))
+	if (is_hat(d, code))
 		return v < 0 ? -1.0f : v > 0 ? 1.0f : 0.0f;
 	if (d->max[code] <= d->min[code])
 		return 0.0f;
@@ -199,7 +204,8 @@ static void on_abs(Evdev *e, Dev *d, int code, int v, double age)
 		return;
 	const int raw   = d->raw_abs[code] == NO_INDEX ? -1 : d->raw_abs[code];
 	const float rv  = scaled(d, code, v);
-	if (d->mapped && (code == ABS_HAT0X || code == ABS_HAT0Y)) {
+	if (d->mapped && (code == ABS_HAT0X || code == ABS_HAT0Y) &&
+		is_hat(d, code)) {
 		/* The d-pad, where the driver reports it as a hat (xpad). */
 		const int neg = code == ABS_HAT0X ? FNL_PAD_DPAD_LEFT
 										  : FNL_PAD_DPAD_UP;
@@ -397,13 +403,15 @@ static void dev_try(Evdev *e, const char *node)
 	ioctl(fd, EVIOCGBIT(EV_KEY, sizeof key_bits), key_bits);
 	ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs_bits), abs_bits);
 	/* A joystick's or a gamepad's buttons, which a mouse, a touchscreen
-	 * and a tablet have none of; and a stick or a hat. A pad's motion
-	 * sensors are a node of their own with no buttons, and are passed. */
+	 * and a tablet have none of; and a stick or a hat, a right stick alone
+	 * being the right Joy-Con's. A pad's motion sensors are a node of their
+	 * own with no buttons, and are passed. */
 	bool buttons = false;
 	for (unsigned c = BTN_JOYSTICK; c < BTN_DIGI; c++)
 		if (bit_set(key_bits, c))
 			buttons = true;
-	const bool stick = bit_set(abs_bits, ABS_X) || bit_set(abs_bits, ABS_HAT0X);
+	const bool stick = bit_set(abs_bits, ABS_X) || bit_set(abs_bits, ABS_RX) ||
+					   bit_set(abs_bits, ABS_HAT0X);
 	/* A tablet's pad -- a Wacom's ExpressKeys past ten are BTN_A and on,
 	 * beside an ABS_X -- carries BTN_STYLUS for old readers, and a pen,
 	 * a touchscreen or a touchpad their tools: none is a pad. */
@@ -443,16 +451,25 @@ static void dev_try(Evdev *e, const char *node)
 	 * a DirectInput pad's right stick is Z and RZ with no RX and RY:
 	 * either is a joystick, its controls as the device numbers them,
 	 * rather than a layout read wrong. Not BTN_Z: hid-nintendo gives it
-	 * the Capture button. */
+	 * the Capture button. A hat serves where there is no left stick, as on
+	 * the Switch's NES, SNES and Mega Drive pads. */
 	const bool zrz    = bit_set(abs_bits, ABS_Z) && bit_set(abs_bits, ABS_RZ);
 	const bool rstick = bit_set(abs_bits, ABS_RX) && bit_set(abs_bits, ABS_RY);
+	const bool lstick = bit_set(abs_bits, ABS_X) && bit_set(abs_bits, ABS_Y);
+	const bool hat    = bit_set(abs_bits, ABS_HAT0X) &&
+					 bit_set(abs_bits, ABS_HAT0Y);
 	b->mapped = bit_set(key_bits, BTN_SOUTH) && bit_set(key_bits, BTN_EAST) &&
-				!bit_set(key_bits, BTN_C) &&
-				bit_set(abs_bits, ABS_X) && bit_set(abs_bits, ABS_Y) &&
+				!bit_set(key_bits, BTN_C) && (lstick || hat) &&
 				(!zrz || rstick);
-	/* xpad's, hid-steam's and what copies them: every maker's but Sony and
-	 * Nintendo, whose own drivers name the place. */
-	b->lettered = b->mapped && id.vendor != 0x054c && id.vendor != 0x057e;
+#if defined(__linux__)
+	/* xpad's, hid-steam's and what copies them. A driver that names the
+	 * place says so by the version's top bit -- hid-playstation, hid-sony
+	 * and hid-nintendo, which serve other makers' pads too, those ones'
+	 * twins on xpad naming the letter -- all but hid-wiimote, which its
+	 * vendor tells. FreeBSD's drivers name the place, every one. */
+	b->lettered = b->mapped && !(id.version & 0x8000) &&
+				  id.vendor != 0x054c && id.vendor != 0x057e;
+#endif
 	b->trigger_axes = b->mapped && zrz;
 	memset(b->raw_key, NO_INDEX, sizeof b->raw_key);
 	memset(b->raw_abs, NO_INDEX, sizeof b->raw_abs);
@@ -491,19 +508,24 @@ static void dev_try(Evdev *e, const char *node)
 	ioctl(fd, EVIOCGNAME(sizeof name - 1), name);
 	name[sizeof name - 1] = '\0';
 
+	/* The lock from before the slot is given, which posts the pad's
+	 * arrival: a rumble asked for on that event finds the entry here. */
+	snprintf(b->node, sizeof b->node, "%s", node);
+	fnl_mutex_lock(&e->lock);
 	const int slot = pad_attach(e->p, name, id.vendor, id.product, b->mapped,
 								nb, na);
+	b->slot = slot;
+	if (slot >= 0) {
+		*d    = nd;
+		d->fd = fd;
+	}
+	fnl_mutex_unlock(&e->lock);
+	pad_attach_say(slot, name, id.vendor, id.product, b->mapped);
 	if (slot < 0) {
 		e->refused = true;
 		close(fd);
 		return;
 	}
-	snprintf(b->node, sizeof b->node, "%s", node);
-	b->slot = slot;
-	fnl_mutex_lock(&e->lock);
-	*d    = nd;
-	d->fd = fd;
-	fnl_mutex_unlock(&e->lock);
 	/* Where it stands as it arrives: a stick held over, a button down. */
 	resync(e, d);
 }

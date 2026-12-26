@@ -701,14 +701,6 @@ fetchtool() {
     build/host/"$ft_name" "$@"
 }
 
-have_fetchtool() {
-    for b in build/*/*/release/"$1" build/*/*/gc/"$1" build/"$1" \
-             build/host/"$1"; do
-        [ -x "$b" ] && return 0
-    done
-    return 1
-}
-
 # ---- the source zip --------------------------------------------------------
 # A function here and not a CMake target, because what goes in is a property
 # of the checkout and not of any one tree: the sweep sets FNL_NO_DIST=1 for
@@ -1144,6 +1136,26 @@ macos_packages() {
         --doc LICENSE --doc THIRD_PARTY_NOTICES.md "$@"
 }
 
+# Whether the joined tree is whole, bundles and all, and newer than what it is
+# made from: the copy, lipo and the signatures would otherwise be paid by every
+# sweep. The slices' libraries, programs and snippets are what is asked, since
+# a configure writes its own files in each every time. .joined is written last
+# and goes with the tree when it is made again.
+joined_fresh() {
+    [ -f "$DIR/.joined" ] || return 1
+    for jf_s in macos-x86_64 macos-arm64; do
+        [ -z "$(find "build/macos/$jf_s/$VARIANT" -maxdepth 1 -type f \
+                    \( -name '*.a' -o -name '*.dylib' -o -perm -u+x \) \
+                    -newer "$DIR/.joined")" ] || return 1
+        [ ! -d "build/macos/$jf_s/$VARIANT/snippets" ] ||
+            [ -z "$(find "build/macos/$jf_s/$VARIANT/snippets" -type f \
+                        -perm -u+x -newer "$DIR/.joined")" ] || return 1
+    done
+    [ -z "$(find tools/macos_universal.c tools/macpack.c tools/fetchlib.c \
+                docs/brand/icon/macos LICENSE THIRD_PARTY_NOTICES.md \
+                CMakeLists.txt build.sh -newer "$DIR/.joined")" ]
+}
+
 if [ "$TARGET" = macos-universal ]; then
     if ! LIPO=$(find_lipo); then
         echo "build.sh: the macOS tree joins both processors' slices and" \
@@ -1154,13 +1166,18 @@ if [ "$TARGET" = macos-universal ]; then
     FNL_NO_DIST=1 "$SELF" macos-x86_64 "$VARIANT" "$@"
     printf '\n==> macos-arm64 %s\n' "$VARIANT"
     FNL_NO_DIST=1 "$SELF" macos-arm64 "$VARIANT" "$@"
-    printf '\n==> macos-universal %s joined\n' "$VARIANT"
-    FNL_LIPO=$LIPO fetchtool macos_universal \
-        --variant "$VARIANT" \
-        --x86 "build/macos/macos-x86_64/$VARIANT" \
-        --arm "build/macos/macos-arm64/$VARIANT" --out "$DIR"
-    if [ "$VARIANT" = release ]; then
-        macos_packages
+    if joined_fresh; then
+        printf '\n==> macos-universal %s, joined already\n' "$VARIANT"
+    else
+        printf '\n==> macos-universal %s joined\n' "$VARIANT"
+        FNL_LIPO=$LIPO fetchtool macos_universal \
+            --variant "$VARIANT" \
+            --x86 "build/macos/macos-x86_64/$VARIANT" \
+            --arm "build/macos/macos-arm64/$VARIANT" --out "$DIR"
+        if [ "$VARIANT" = release ]; then
+            macos_packages
+        fi
+        : > "$DIR/.joined"
     fi
     if [ "${FNL_NO_DIST:-}" != 1 ]; then
         layering

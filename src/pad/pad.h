@@ -82,11 +82,17 @@ extern const char PAD_SYS_NAME[];
 
 /* ---- pad.c's, for the reader --------------------------------------------- */
 
-/* A device came: the slot it takes, or -1 where all are taken (and a line
- * says so). `raw_buttons` and `raw_axes` are how many of each it has, held
- * to the state's arrays. FNL_EVENT_PAD_ADDED is posted. */
+/* A device came: the slot it takes, or -1 where all are taken.
+ * `raw_buttons` and `raw_axes` are how many of each it has, held to the
+ * state's arrays. FNL_EVENT_PAD_ADDED is posted, so a reader that keeps
+ * what a rumble needs under a lock of its own takes that lock first and
+ * lets it go once the slot is written there: the caller may shake the pad
+ * on the event. The line that says it is pad_attach_say()'s, after that
+ * lock, which the log sink may be asking for. */
 int pad_attach(Pads *p, const char *name, uint16_t vendor, uint16_t product,
 			   bool mapped, int raw_buttons, int raw_axes);
+void pad_attach_say(int slot, const char *name, uint16_t vendor,
+					uint16_t product, bool mapped);
 /* It went: FNL_EVENT_PAD_REMOVED, and the slot is free. */
 void pad_detach(Pads *p, int slot);
 /* Whether a slot is free: a device refused for want of one may be tried

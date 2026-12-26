@@ -1399,6 +1399,24 @@ static bool sh_ok(const char *dest, const char *script)
 	return ran && rc == 0;
 }
 
+/* What another machine is asked while a program's port is waited for: whether
+ * the socket is there, and whether the program still is -- one that ended
+ * opens none, however long the wait. port_answer() is 1, -1, or 0 for not
+ * yet. */
+static void port_question(char *q, size_t n, const char *sock, long pid)
+{
+	snprintf(q, n,
+			 "if test -S %.600s; then echo up; "
+			 "elif kill -0 %ld 2>/dev/null; then echo wait; "
+			 "else echo gone; fi",
+			 sock, pid);
+}
+
+static int port_answer(const char *said)
+{
+	return !said ? 0 : strstr(said, "up") ? 1 : strstr(said, "gone") ? -1 : 0;
+}
+
 /* A console login there that is not the round's own:
  * a tty login's idle time under the limit is a hand on
  * the machine, and a skipped round. */
@@ -1605,13 +1623,16 @@ static bool x11_forward(Env *e, const char *dest)
 			over = waitpid(pid, NULL, WNOHANG) == pid;
 			up   = !over && tcp_up(port);
 		}
-		if (over)
+		/* Taken between the look above and ssh's: another's answers now. */
+		if (over && tcp_up(port))
 			continue;
 		if (!up) {
-			/* The machine and not the port: another display would wait as
-			 * long. */
-			kill(pid, SIGTERM);
-			waitpid(pid, NULL, 0);
+			/* The machine and not the port: another display would do no
+			 * better, and wait as long. */
+			if (!over) {
+				kill(pid, SIGTERM);
+				waitpid(pid, NULL, 0);
+			}
 			return false;
 		}
 		char cmd[1800];
@@ -1622,7 +1643,7 @@ static bool x11_forward(Env *e, const char *dest)
 		if (system(cmd) != 0) {
 			kill(pid, SIGTERM);
 			waitpid(pid, NULL, 0);
-			continue;
+			return false;
 		}
 		char disp[32];
 		snprintf(disp, sizeof disp, "127.0.0.1:%d", dno);
@@ -1645,6 +1666,7 @@ static bool x11_forward(Env *e, const char *dest)
 		}
 		kill(pid, SIGTERM);
 		waitpid(pid, NULL, 0);
+		return false;
 	}
 	return false;
 }
@@ -1980,11 +2002,23 @@ static bool bare_start(Env *e, const char *variant)
 	/* KILL too: a program wedged in Mesa's WSI queue takes the TERM and
 	 * stays, and the copy that follows would find the file in use. */
 	(void)sh_ok(dest,
-				"pkill -x fenestal-testbe 2>/dev/null; "
-				"pkill -x fenestal-testbed 2>/dev/null; "
-				"pkill -x fenestal-dev 2>/dev/null; sleep 0.5; "
-				"pkill -9 -x fenestal-testbe 2>/dev/null; "
-				"pkill -9 -x fenestal-testbed 2>/dev/null; true");
+				"n='fenestal-testbe|fenestal-testbed|fenestal-dev'; "
+				"pkill -x \"$n\" 2>/dev/null; i=0; "
+				"while [ $i -lt 5 ] && pgrep -x \"$n\" >/dev/null 2>&1; do "
+				"sleep 0.1; i=$((i+1)); done; "
+				"pkill -9 -x \"$n\" 2>/dev/null; true");
+	/* This variant's program is there already, and what it is started
+	 * beside: a sweep's later rates copy and set up nothing. */
+	const bool staged = !strcmp(e->staged, variant);
+	/* And the helpers of a harness that lost the machine, whose ssh the
+	 * machine may keep for hours: an old hold keeps its devices, old hands
+	 * the keys they had down, and neither file could be copied over. */
+	if (!staged) {
+		char rootd[300];
+		bare_root(dest, rootd, sizeof rootd);
+		(void)sh_ok(rootd, "pkill -x 'uinput-hands|input-hold' "
+						   "2>/dev/null; true");
+	}
 	/* The machine's system, known before its server is started: what it
 	 * cannot answer here is taken off the round's capabilities. */
 	e->freebsd = bare_is_freebsd(dest);
@@ -2003,7 +2037,7 @@ static bool bare_start(Env *e, const char *variant)
 	/* The server this environment is: Xorg, weston, or neither. */
 	bool up = true;
 	if (e->kind == EK_X11_BARE)
-		up = bare_up(name);
+		up = (staged && bare_x_up(name)) || bare_up(name);
 	else if (e->kind == EK_WAYLAND_BARE)
 		up = bare_weston(name);
 	else {
@@ -2018,10 +2052,11 @@ static bool bare_start(Env *e, const char *variant)
 		}
 	}
 	if (!up) {
-		snprintf(e->skip, sizeof e->skip, "the %s server did not start",
-				 e->kind == EK_X11_BARE ? "X"
-				 : e->kind == EK_WAYLAND_BARE ? "weston"
-											  : "bare");
+		snprintf(e->skip, sizeof e->skip, "%s",
+				 e->kind == EK_X11_BARE ? "the X server did not start"
+				 : e->kind == EK_WAYLAND_BARE
+					 ? "the weston server did not start"
+					 : "the servers there did not stop");
 		return false;
 	}
 	/* A KMS round named for a kernel driver is that driver's: the GPU moved
@@ -2071,7 +2106,7 @@ static bool bare_start(Env *e, const char *variant)
 				 "the GPU drawn on has -- FNL_GPU naming another runs it");
 		return false;
 	}
-	if (!bare_stage(name, variant, e->there, sizeof e->there)) {
+	if (!staged && !bare_stage(name, variant, e->there, sizeof e->there)) {
 		snprintf(e->skip, sizeof e->skip, "the tree could not be staged");
 		return false;
 	}
@@ -2264,21 +2299,26 @@ static bool bare_start(Env *e, const char *variant)
 	}
 	snprintf(e->sock, sizeof e->sock, "%.240s/fenestal-%ld.sock", rt, pid);
 	{
-		char q[800];
-		snprintf(q, sizeof q, "test -S %.600s", e->sock);
+		char q[900];
+		port_question(q, sizeof q, e->sock, pid);
 		/* Under tsan the start is slower by its allocator: NVK's device on
 		 * aspire's GTX 960M, 1.4 s a release program, took 103 s (2026-12-02),
 		 * past the 90 a release round is given. */
 		const double end =
 			mono() + (!strcmp(variant, "tsan") ? 270.0 : 90.0);
-		bool         up2 = false;
+		int          up2 = 0;
 		while (mono() < end && !up2) {
-			up2 = sh_ok(dest, q);
+			char *said = NULL;
+			int   prc  = -1;
+			if (bare_sh(dest, q, &said, &prc))
+				up2 = port_answer(said);
+			free(said);
 			if (!up2)
 				nap(0.1);
 		}
-		if (!up2) {
-			snprintf(e->skip, sizeof e->skip, "no port for the program");
+		if (up2 <= 0) {
+			snprintf(e->skip, sizeof e->skip, "no port for the program%s",
+					 up2 < 0 ? ", which ended" : "");
 			return false;
 		}
 	}
@@ -2400,7 +2440,8 @@ static bool agent_start(Env *e, const char *variant)
 	if (!e->facts_said)
 		agent_facts(e->agent);
 	e->facts_said = true;
-	if (!bare_stage_dest(host, variant, e->there, sizeof e->there)) {
+	if (strcmp(e->staged, variant) != 0 &&
+		!bare_stage_dest(host, variant, e->there, sizeof e->there)) {
 		snprintf(e->skip, sizeof e->skip, "the tree could not be staged");
 		return false;
 	}
@@ -2573,21 +2614,22 @@ static bool agent_start(Env *e, const char *variant)
 		snprintf(e->sock, sizeof e->sock, "%.240s/fenestal-%ld.sock", rtd,
 				 pid);
 		char q[900];
-		snprintf(q, sizeof q, "test -S %.600s && echo up", e->sock);
+		port_question(q, sizeof q, e->sock, pid);
 		const double end = mono() + 90.0;
-		bool         up  = false;
+		int          up  = 0;
 		while (mono() < end && !up) {
 			Str o = { 0 };
 			int r = -1;
-			up    = agent_ssh(e->agent, q, &o, &r) && r == 0 && o.p &&
-				 strstr(o.p, "up");
+			if (agent_ssh(e->agent, q, &o, &r))
+				up = port_answer(o.p);
 			str_free(&o);
 			if (!up)
 				nap(0.1);
 		}
-		if (!up) {
+		if (up <= 0) {
 			snprintf(e->skip, sizeof e->skip,
-					 "the program opened no port");
+					 "the program opened no port%s",
+					 up < 0 ? " and ended" : "");
 			return false;
 		}
 		char mcp[1100];
@@ -2604,11 +2646,10 @@ static bool agent_start(Env *e, const char *variant)
 	snprintf(init, sizeof init,
 			 "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
 			 "\"clientInfo\":{\"name\":\"stress\",\"version\":\"1\"}}");
-	/* A Windows program's socket is not waited for, as the Mac's is: the
-	 * agent can say only that the window is up, and the first start of a
-	 * fresh copy has outrun the find (2026-12-01 and 12-02), its bridge
-	 * then finding no socket and going. So the bridge is dialled again
-	 * until the program has had the minute native_nap gives one. */
+	/* Both programs' sockets have been seen by here, a Windows one's by
+	 * agent_run(). A bridge that fails all the same -- a Windows machine's
+	 * first after a fresh copy has (2026-12-01 and 12-02) -- is dialled
+	 * again there until the program has had a minute. */
 	const double init_end = mono() + (win ? 60.0 : 0.0);
 	int          dials    = 0;
 	for (;;) {
@@ -2714,8 +2755,12 @@ bool env_start(Env *e, const char *variant)
 	e->skip[0]      = '\0';
 	snprintf(e->variant, sizeof e->variant, "%s", variant);
 	e->slow = !strcmp(variant, "asan") || !strcmp(variant, "tsan");
-	if (start_any(e, variant))
+	if (start_any(e, variant)) {
+		snprintf(e->staged, sizeof e->staged, "%s", variant);
 		return true;
+	}
+	/* Set up again by the next start: what failed may be the machine's. */
+	e->staged[0]    = '\0';
 	e->start_failed = env_reason_failed(e->skip);
 	return false;
 }
@@ -3033,6 +3078,8 @@ static int monitors_parse(const char *text, Mon *out, int max)
 	int   n = 0;
 	char *copy = strdup(text ? text : "");
 	char *save = NULL;
+	if (!copy)
+		return 0;
 	for (char *line = strtok_r(copy, "\n", &save); line && n < max;
 		 line = strtok_r(NULL, "\n", &save)) {
 		char *tok[4];
@@ -3391,30 +3438,42 @@ bool env_capture(Env *e, const char *path)
 	return rc == 0;
 }
 
-double env_black_pct(Env *e, int top)
+double env_black_pct(Env *e, int top, int edge)
 {
-	if (!e->x11 || !e->win)
+	if (!e->x11 || !e->win || top < 0 || edge < 6)
 		return -1.0;
-	int x = 0, y = 0;
-	unsigned w = 0, h = 0;
-	if (!env_rect(e, &x, &y, &w, &h) || w < 8 || h < (unsigned)top + 8)
-		return 0.0;
-	int black = 0, tot = 0;
-	for (int k = 1; k <= 5; k++) {
-		const unsigned yy =
-			(unsigned)(top + (int)(h - (unsigned)top) * k / 6);
+	const unsigned t = (unsigned)top, g = (unsigned)edge;
+	int            x = 0, y = 0;
+	unsigned       w = 0, h = 0;
+	if (!env_rect(e, &x, &y, &w, &h) || w < g + 8 || h < t + g + 8)
+		return -1.0;
+	/* Five rows through the strip along the right, then three through the
+	 * one along the bottom. */
+	int black[2] = { 0, 0 }, tot[2] = { 0, 0 };
+	for (unsigned k = 0; k < 8; k++) {
+		const int      low = k >= 5;
+		const unsigned yy  = low ? h - g + g * (2 * (k - 5) + 1) / 6
+								 : t + (h - g - t) * (k + 1) / 6;
 		unsigned char *row = NULL;
 		unsigned       n = 0, stride = 0;
 		if (!x11q_row(e->x11, e->win, yy, &row, &n, &stride))
 			return -1.0;
-		for (unsigned i = 0; i + 2 < n; i += stride * 7) {
-			tot++;
-			if (row[i] < 12 && row[i + 1] < 12 && row[i + 2] < 12)
-				black++;
+		/* `n` is pixels and `stride` a pixel's bytes: a 16-bit screen's are
+		 * not a byte a channel, and are not read. */
+		if (stride < 3 || n < g) {
+			free(row);
+			return -1.0;
+		}
+		for (unsigned i = low ? 0 : n - g; i < n; i += low ? 7 : 1) {
+			const unsigned char *q = row + (size_t)i * stride;
+			tot[low]++;
+			black[low] += q[0] < 12 && q[1] < 12 && q[2] < 12;
 		}
 		free(row);
 	}
-	return tot ? 100.0 * (double)black / (double)tot : -1.0;
+	const double right  = 100.0 * black[0] / (double)tot[0];
+	const double bottom = 100.0 * black[1] / (double)tot[1];
+	return right > bottom ? right : bottom;
 }
 
 bool env_frame_extents(Env *e, int out[4])
@@ -3567,6 +3626,27 @@ bool env_log(Env *e, Str *out)
 		str_add(out, buf, got);
 	fclose(f);
 	return out->n > 0;
+}
+
+long env_log_size(Env *e)
+{
+	if (e->remote_log[0] && e->dest[0]) {
+		char cmd[1800], qd[700];
+		sh_word(qd, sizeof qd, e->dest);
+		snprintf(cmd, sizeof cmd,
+				 "%sssh -n %s %s 'wc -c < %.240s' 2>/dev/null",
+				 ssh_bound(SSH_BOUND_S), ssh_opts(e->dest), qd,
+				 e->remote_log);
+		Str        o  = { 0 };
+		int        rc = -1;
+		const long n  = sh_run(cmd, &o, &rc) && rc == 0 && o.p
+							? strtol(o.p, NULL, 10)
+							: 0;
+		str_free(&o);
+		return n > 0 ? n : 0;
+	}
+	struct stat st;
+	return stat(e->log_path, &st) == 0 ? (long)st.st_size : 0;
 }
 
 bool env_log_from(Env *e, long from, Str *out)
@@ -3845,8 +3925,11 @@ static bool aim_at(Env *e, double wx, double wy)
 		if (state_json_of(e, &s))
 			scale120 = json_num_at(s.p ? s.p : "", "scale120", 120);
 		str_free(&s);
-		const double sc = scale120 / 120.0;
-		const int    tx = (int)(x + wx * sc), ty = (int)(y + wy * sc);
+		/* The desktop's pixels on Windows; a Mac's agent answers and warps
+		 * in points, which the aim is in already. */
+		const double sc =
+			agent_windows_p(e->agent) ? scale120 / 120.0 : 1.0;
+		const int tx = (int)(x + wx * sc), ty = (int)(y + wy * sc);
 		if (!agent_warp(e->agent, tx, ty))
 			return false;
 		nap(0.06);
@@ -4044,41 +4127,14 @@ static bool guard(Env *e)
 
 bool env_key(Env *e, const char *name, bool down)
 {
-	if (e->agent) {
-		const int code = hands_evdev(name);
-		if (code < 0)
-			return false;
-		if (down && !guard(e))
-			return false;
-		return agent_key(e->agent, code, down);
-	}
 	const int code = hands_evdev(name);
-	if (code < 0 || !e->hands)
-		return false;
-	if (down && !guard(e))
-		return false;
-	return hands_key(e->hands, code, down);
+	return code >= 0 && env_key_code(e, code, down);
 }
 
 bool env_tap(Env *e, const char *name)
 {
-	if (e->agent) {
-		const int code = hands_evdev(name);
-		if (code < 0)
-			return false;
-		if (!guard(e))
-			return false;
-		if (!agent_key(e->agent, code, true))
-			return false;
-		nap(0.05);
-		return agent_key(e->agent, code, false);
-	}
 	const int code = hands_evdev(name);
-	if (code < 0 || !e->hands)
-		return false;
-	if (!guard(e))
-		return false;
-	return hands_tap_key(e->hands, code, 0.05);
+	return code >= 0 && env_tap_code(e, code);
 }
 
 bool env_key_code(Env *e, int evdev, bool down)
@@ -4097,10 +4153,15 @@ bool env_key_code(Env *e, int evdev, bool down)
 
 bool env_tap_code(Env *e, int evdev)
 {
-	if (!env_key_code(e, evdev, true))
+	if ((!e->agent && !e->hands) || !guard(e))
 		return false;
-	nap(0.05);
-	return env_key_code(e, evdev, false);
+	if (!e->agent)
+		return hands_tap_key(e->hands, evdev, 0.05);
+	/* Let go as hands_tap_key() lets go, whatever became of the press. */
+	const bool down = agent_key(e->agent, evdev, true);
+	if (down)
+		nap(0.05);
+	return agent_key(e->agent, evdev, false) && down;
 }
 
 bool env_button(Env *e, int code, bool down)
@@ -4140,8 +4201,11 @@ bool env_drag(Env *e, double x0, double y0, double x1, double y1, int steps)
 	 * points by a gain. */
 	if (!e->hands || !env_move_to(e, x0, y0))
 		return false;
-	if (!env_button(e, 0x110, true))
+	/* Let go of a press that failed too: it may only be late. */
+	if (!env_button(e, 0x110, true)) {
+		(void)env_button(e, 0x110, false);
 		return false;
+	}
 	nap(0.05);
 	for (int i = 1; i <= steps; i++) {
 		if (!hands_move(e->hands, (x1 - x0) * e->gain / steps,
@@ -4160,11 +4224,9 @@ int env_scrub(Env *e, double x0, double y0, double dx, double dy,
 {
 	if (steps < 1)
 		steps = 1;
-	/* An aim the echo can decline, as a round's drags are: a window that
-	 * cannot be found is a border that will not be held, and the caller
-	 * reads that from the frames that never came. */
-	(void)env_move_to(e, x0, y0);
-	if (!env_press(e, true))
+	/* Nothing is pressed where the aim did not land: a window over the corner
+	 * would be what is dragged about. */
+	if (!env_move_to(e, x0, y0) || !env_press(e, true))
 		return -1;
 	nap(0.08);
 	const double end  = mono() + seconds;
@@ -4176,8 +4238,10 @@ int env_scrub(Env *e, double x0, double y0, double dx, double dy,
 		for (int way = 1; way >= -1 && !stop; way -= 2) {
 			for (int i = 0; i < steps; i++) {
 				if (!env_rel(e, way * dx * e->gain / steps,
-							 way * dy * e->gain / steps))
+							 way * dy * e->gain / steps)) {
+					(void)env_press(e, false);
 					return -1;
+				}
 				nap(0.02);
 				if (tick && !tick(ctx)) {
 					/* The caller's stop: the button comes up and the
@@ -4429,7 +4493,7 @@ bool env_clipboard_put(Env *e, const char *text)
 		/* In the foreground and in the background of the shell, its
 		 * descriptors detached: an xclip that stays to serve the selection
 		 * must not hold the ssh channel open. Its pid comes back, so
-		 * clipboard_done() ends that xclip alone. */
+		 * env_clipboard_done() ends that xclip alone. */
 		char script[1600];
 		snprintf(script, sizeof script,
 				 "f=$(mktemp) && cat >\"$f\" && exec 3<\"$f\" && rm -f "

@@ -87,6 +87,10 @@ struct BackendState {
 	/* Whether this backend hid the cursor and detached it from the mouse:
 	 * NSCursor's hide is a counter, kept balanced through this. */
 	bool cursor_hidden;
+	/* How far a warp under a capture moved the cursor (capture_hold()), in
+	 * AppKit points, y down: a part of the next move's deltas that no hand
+	 * made. */
+	double warp_dx, warp_dy;
 	/* The shape last handed to AppKit. An -[NSCursor set] is a cursor update
 	 * the window server answers, and a pointer crossing the window makes a
 	 * motion event after another, so only a change is sent. -1 is nothing
@@ -127,6 +131,8 @@ struct BackendState {
 	 * and asked as the animation ends. 0 and "" are none. Main thread. */
 	int  fs_size_w, fs_size_h;
 	char fs_output[OUTPUT_NAME_MAX];
+	/* And a minimize asked for inside it. Main thread. */
+	bool fs_min_owed;
 	/* Inside the library's own resize loop (cocoa_begin_resize()), which
 	 * reads the pointer itself. */
 	bool resizing;

@@ -516,11 +516,19 @@ bool fnl_pixels_at(const FnlApp *app, double x_pt, double y_pt, double *px,
 PixPush pixels_push(App *a, const FnlFrame *f, const PixFrame *pf,
 					bool target_linear)
 {
-	const PixRect r = pixels_place(a, f->scene_w_px, f->scene_h_px, pf);
+	/* Placed in the pixels the window is shown from, not in the grid
+	 * supersampling enlarges: a whole multiple there is one on the screen,
+	 * and fnl_pixels_at() maps as the renderers letterbox. */
+	const bool ss    = scene_supersampled(a);
+	const int w      = ss ? a->scene_base.w : f->scene_w_px;
+	const int h      = ss ? a->scene_base.h : f->scene_h_px;
+	const PixRect r  = pixels_place(a, w, h, pf);
+	const float kx   = (float)f->scene_w_px / (float)w;
+	const float ky   = (float)f->scene_h_px / (float)h;
 	const PixPush push = {
 		{ (float)f->scene_w_px, (float)f->scene_h_px },
-		{ (float)r.x, (float)r.y },
-		{ (float)r.w, (float)r.h },
+		{ (float)r.x * kx, (float)r.y * ky },
+		{ (float)r.w * kx, (float)r.h * ky },
 		{ (float)pf->w, (float)pf->h },
 		f->color.sdr_scale > 0.0f ? f->color.sdr_scale : 1.0f,
 		target_linear ? 0u : 1u,

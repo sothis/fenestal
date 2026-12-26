@@ -76,6 +76,20 @@
 /* The devices the example lists. */
 #define DEVICES_SHOWN 16
 
+/* A sound made, or why not, said at once: fnl_last_error()'s text is good
+ * until the next Fenestal call on the thread. */
+static FnlAudioSound *create(const FnlAudioSoundDesc *d, const char *name)
+{
+	FnlAudioSound *s = NULL;
+	const FnlResult rc = fnl_audio_sound_create(d, &s);
+	if (rc < 0) {
+		fprintf(stderr, "the %s: %s: %s\n", name, fnl_result_str(rc),
+				fnl_last_error());
+		return NULL;
+	}
+	return s;
+}
+
 /* One second of a low hum, its partials whole cycles of the second so the
  * loop has no seam. */
 static FnlAudioSound *make_hum(void)
@@ -96,8 +110,7 @@ static FnlAudioSound *make_hum(void)
 	d.channels       = 1;
 	d.data           = samples;
 	d.frames         = RATE;
-	FnlAudioSound *s = NULL;
-	return fnl_audio_sound_create(&d, &s) < 0 ? NULL : s;
+	return create(&d, "hum");
 }
 
 /* A 16-bit blip at 22050 Hz -- a rate of its own, which the voice
@@ -121,8 +134,7 @@ static FnlAudioSound *make_blip(void)
 	d.data           = samples; /* channels 0: one */
 	d.frames         = BLIP_FRAMES;
 	d.max_voices     = BLIPS_AT_ONCE;
-	FnlAudioSound *s = NULL;
-	return fnl_audio_sound_create(&d, &s) < 0 ? NULL : s;
+	return create(&d, "blip");
 }
 
 /* The music's queue, stereo floats, which the example fills as it plays. */
@@ -137,8 +149,7 @@ static FnlAudioSound *make_music(void)
 	d.channels       = 2;
 	d.frames         = MUSIC_QUEUE;
 	d.stream         = true;
-	FnlAudioSound *s = NULL;
-	return fnl_audio_sound_create(&d, &s) < 0 ? NULL : s;
+	return create(&d, "music");
 }
 
 /* A blip in flight: the handle its play gave, 0 for none, and where it
@@ -257,7 +268,10 @@ static void move_blips(State *s, double time)
 
 /* The music kept MUSIC_AHEAD in front of where it plays: an arpeggio of
  * soft notes, each made whole once it is due. On this thread alone, its
- * one writer. */
+ * one writer -- and from the overlay, which a minimised or covered window
+ * is not asked for, so the music falls silent with it once the queue has
+ * played and goes on after. One that is to play on is fed from a thread of
+ * the program's own, as a decoder's is. */
 static void feed_music(State *s)
 {
 	static const double NOTES[8] = { 220.00, 261.63, 329.63, 392.00,
@@ -432,8 +446,8 @@ int main(int argc, char **argv)
 	ad.header_version = FNL_VERSION;
 	ad.sample         = FNL_AUDIO_F32;
 	ad.rate           = RATE;
-	/* 2, 4, 6 or 8 on the command line; any other is refused by the
-	 * open. */
+	/* 1, 2, 4, 6 or 8 on the command line, 0 being 2; any other is refused
+	 * by the open. */
 	ad.channels = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 10) : 2u;
 	/* A device by its id, as listed; the default where it is not there. */
 	ad.device         = argc > 2 ? argv[2] : NULL;
@@ -455,7 +469,6 @@ int main(int argc, char **argv)
 	s.blip  = make_blip();
 	s.music = make_music();
 	if (!s.hum || !s.blip || !s.music) {
-		fprintf(stderr, "fnl_audio_sound_create: %s\n", fnl_last_error());
 		fnl_audio_sound_release(s.hum);
 		fnl_audio_sound_release(s.blip);
 		fnl_audio_sound_release(s.music);

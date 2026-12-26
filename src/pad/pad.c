@@ -133,6 +133,12 @@ int pad_attach(Pads *p, const char *name, uint16_t vendor, uint16_t product,
 		tell(p, s, slot);
 	}
 	fnl_mutex_unlock(&p->lock);
+	return slot;
+}
+
+void pad_attach_say(int slot, const char *name, uint16_t vendor,
+					uint16_t product, bool mapped)
+{
 	if (slot >= 0)
 		fnl_log(FNL_LOG_INFO, "pad %d: %s (%04x:%04x, %s)", slot,
 				name && name[0] ? name : "pad", vendor, product,
@@ -140,7 +146,6 @@ int pad_attach(Pads *p, const char *name, uint16_t vendor, uint16_t product,
 	else
 		fnl_log(FNL_LOG_WARN, "pad: no slot left for %s",
 				name && name[0] ? name : "a pad");
-	return slot;
 }
 
 /* The buttons `was` was told are down, let go to it: the events move off
@@ -193,7 +198,10 @@ bool pad_slot_free(Pads *p)
 	return free_one;
 }
 
-/* The mapped button's edge, where the state moves. */
+/* The mapped button's edge, where the state moves. A calibration holds a
+ * press back as it does a key's (app_rank_holds_input()), and its release
+ * with it, `told_down` having neither. The axes go on: one dropped would
+ * leave the caller a stale value until the stick next moved. */
 static void mapped_edge(Pads *p, PadSlot *s, int slot, int b, bool down,
 						double age) FNL_REQUIRES(p->lock)
 {
@@ -203,7 +211,8 @@ static void mapped_edge(Pads *p, PadSlot *s, int slot, int b, bool down,
 	if (((s->buttons & bit) != 0) == down)
 		return;
 	s->buttons = down ? s->buttons | bit : s->buttons & ~bit;
-	if (down ? !p->target : !(s->told_down & bit))
+	if (down ? !p->target || app_rank_holds_input(p->target)
+			 : !(s->told_down & bit))
 		return;
 	s->told_down = down ? s->told_down | bit : s->told_down & ~bit;
 	post(p, FNL_EVENT_PAD_BUTTON, slot, b, down ? 1.0f : 0.0f, 0, age);
@@ -215,7 +224,8 @@ static void raw_edge(Pads *p, PadSlot *s, int slot, int raw, bool down,
 					 double age) FNL_REQUIRES(p->lock)
 {
 	const uint64_t bit = (uint64_t)1 << (unsigned)raw;
-	if (down ? !p->target : !(s->told_raw_down & bit))
+	if (down ? !p->target || app_rank_holds_input(p->target)
+			 : !(s->told_raw_down & bit))
 		return;
 	s->told_raw_down = down ? s->told_raw_down | bit : s->told_raw_down & ~bit;
 	post(p, FNL_EVENT_PAD_BUTTON, slot, raw, down ? 1.0f : 0.0f, FNL_PAD_RAW,

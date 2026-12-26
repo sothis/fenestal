@@ -50,11 +50,8 @@ static bool scene_msaa(const App *a, const FnlDrawState *ds)
  * it lands at; through an image of its own when it is then scaled. */
 static bool scene_mlaa_direct(const App *a, const FnlDrawState *ds)
 {
-	int ax, ay, aw, ah;
-	if (ds->aa != FNL_AA_MLAA || !scene_offscreen(a, ds))
-		return false;
-	content_px(a, ds, &ax, &ay, &aw, &ah);
-	return a->scene_base.w == aw && a->scene_base.h == ah;
+	return ds->aa == FNL_AA_MLAA && scene_offscreen(a, ds) &&
+		   scene_at_area(a, ds);
 }
 
 static bool scene_mlaa(const App *a, const FnlDrawState *ds)
@@ -68,6 +65,16 @@ static bool scene_taau(const App *a, const FnlDrawState *ds)
 {
 	return ds->aa == FNL_AA_TAAU && scene_offscreen(a, ds) &&
 		   MT(a)->taau_hist[0] != nil;
+}
+
+/* The supersample resolve straight into the window's image, as MLAA's filter
+ * is and for its reason, where it is the last over the scene: TAAU's resolve
+ * reads the image it would otherwise write. */
+static bool scene_ss_direct(const App *a, const FnlDrawState *ds)
+{
+	return scene_supersampled(a) && scene_offscreen(a, ds) &&
+		   ds->aa != FNL_AA_MLAA && !scene_taau(a, ds) &&
+		   scene_at_area(a, ds);
 }
 
 int mt_active_samples(const App *a, const FnlDrawState *ds)
@@ -207,6 +214,18 @@ static void record_scene(App *a, const FnlDrawState *ds,
 	g->scene_cb_now  = nil;
 }
 
+/* The render grid's image, area-filtered down in linear light over the
+ * rectangle set: the base image's, or in the window's the area's, which is
+ * then its size. A state for each, since only the window's pass has a
+ * depth. */
+static void ss_resolve(App *a, id<MTLRenderCommandEncoder> enc,
+					   id<MTLRenderPipelineState> pso)
+{
+	const SsaaPush pc = { .dst = { (float)a->scene_base.w,
+								   (float)a->scene_base.h, 0.0f, 0.0f } };
+	mt_fetch_push(a, enc, pso, MT(a)->ss.color, &pc);
+}
+
 /* The offscreen scene: rendered at its own resolution, resolved where it was
  * multisampled, and filtered into MLAA's image where it is then scaled. The
  * filter's pass takes the scene's depth only so that the one MLAA pipeline
@@ -219,7 +238,6 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 	const bool ss = scene_supersampled(a);
 	const bool ms = scene_msaa(a, ds);
 	const int rw = a->scene_extent.w, rh = a->scene_extent.h;
-	const int bw = a->scene_base.w, bh = a->scene_base.h;
 	/* The depth is stored when the resolve will sample it -- FNL_AA_TAAU
 	 * compares against it (mt_fetch2 takes it at unit 2), and a DontCare
 	 * store leaves it undefined for that read. The mode is exclusive of
@@ -239,15 +257,14 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 				 rw, rh);
 	[enc endEncoding];
 
-	if (ss) {
+	if (ss && !scene_ss_direct(a, ds)) {
 		/* The render grid's image, area-filtered down into the base image
 		 * in linear light; the pass writes every pixel, so no clear. */
 		enc = begin_pass(a, cb, g->scene.color, nil, nil, false, false,
 						 false);
 		if (!enc)
 			return false;
-		const SsaaPush pc = { .dst = { (float)bw, (float)bh, 0.0f, 0.0f } };
-		mt_fetch_push(a, enc, g->pso_ssaa, g->ss.color, &pc);
+		ss_resolve(a, enc, g->pso_ssaa);
 		[enc endEncoding];
 	}
 
@@ -276,15 +293,8 @@ static bool scene_pass(App *a, const FnlDrawState *ds,
 			return false;
 		const bool prev = app_taau_follows(a, g->taau_present,
 									   g->taau_hist_ok[a->frame ^ 1u]);
-		float mx, my;
-		app_scene_motion(a, ds, &mx, &my);
-		const TaauPush pc = {
-			.jitter = { ds->jitter_x, ds->jitter_y,
-						prev ? TAAU_HISTORY : 0.0f,
-						g->scene.depth ? TAAU_DEPTH_REJECT : 0.0f },
-			.texel  = { 1.0f / (float)a->scene_base.w,
-						1.0f / (float)a->scene_base.h, mx, my },
-		};
+		const TaauPush pc =
+			app_taau_push(a, ds, prev, g->scene.depth != nil);
 		/* Under supersampling the base image has no depth of its own; the
 		 * colour stands in at the depth's unit and the comparison is off. */
 		id<MTLTexture> depth = g->scene.depth ? g->scene.depth
@@ -328,7 +338,9 @@ static void draw_scene(App *a, const FnlDrawState *ds,
 					 dh);
 		return;
 	}
-	if (scene_mlaa_direct(a, ds))
+	if (scene_ss_direct(a, ds))
+		ss_resolve(a, enc, g->pso_ssaa_win);
+	else if (scene_mlaa_direct(a, ds))
 		mt_fetch(a, enc, g->pso_mlaa, g->scene.color);
 	else
 		mt_fetch(a, enc, g->pso_blit,
@@ -491,21 +503,21 @@ static bool wait_slot(App *a, uint32_t slot)
 	return !mt_cb_lost(a, cb);
 }
 
-/* Every slot whose buffer has completed: its time read, and the slot let
- * go as wait_slot() would. Only a buffer that completed without error,
- * which has no loss for wait_slot() to report; but most buffers end here
- * rather than there, so mt_cb_lost() is asked of each as well, which is
- * where metal-cb-failed forces a failure. */
+/* Every slot whose buffer has finished: its time read, and the slot let go
+ * as wait_slot() would. One that failed too, and at rest above all: no frame
+ * follows there to find it in wait_slot(), and what it left on the screen, or
+ * a GPU that went with it, would stand until the window next changed. */
 void mt_gpu_time_poll(App *a)
 {
 	struct RendererState *g = MT(a);
 	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
 		id<MTLCommandBuffer> cb = g->slot_cb[i];
-		if (!cb || cb.status != MTLCommandBufferStatusCompleted)
+		if (!cb || cb.status < MTLCommandBufferStatusCompleted)
 			continue;
 		g->slot_cb[i] = nil;
 		(void)mt_cb_lost(a, cb);
-		if (!g->slot_untimed[i] && cb.GPUEndTime > cb.GPUStartTime) {
+		if (cb.status == MTLCommandBufferStatusCompleted &&
+			!g->slot_untimed[i] && cb.GPUEndTime > cb.GPUStartTime) {
 			const double s = cb.GPUEndTime - cb.GPUStartTime;
 			app_gpu_time(a, s, g->slot_index[i]);
 			parts_gpu(a, GPU_SPAN_NAMES, &s, 1);
@@ -564,6 +576,12 @@ bool mt_draw_frame(App *a, uint32_t frame, const FnlDrawState *ds,
 	const double t_enter = a->timing ? now_seconds() : 0.0;
 	a->present_block = -1.0;
 	a->present_untimed = false;
+
+	/* Built again as for a surface, at the top of the next turn. */
+	if (mt_colour_moved(a)) {
+		a->surface_lost = a->surface_remake = true;
+		return false;
+	}
 
 	/* MAX_FRAMES_IN_FLIGHT slots, one a turn: the frame index is the slot,
 	 * and the overlay's arenas are the slot's. */

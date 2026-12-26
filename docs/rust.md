@@ -245,7 +245,8 @@ method inlined behind it. There is no vtable and no `dyn`.
   `post_msg(H::Message)`, uses a preallocated ring in the binding, with
   `fnl_post()` as the doorbell, and allocates nothing. `try_post` hands the
   closure back when the library's 16 slots are full, so nothing is dropped
-  silently.
+  silently. A post still queued when the run stops is not run, so the binding
+  keeps the closures it has posted and drops what is left after `stop`.
 - **Panics.** Each trampoline wraps the call in `catch_unwind`. A panic
   stores its payload, calls `fnl_quit()` and returns, so the library still
   tears down and the last `on_gpu_lost` still runs. `App::run` then

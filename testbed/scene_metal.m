@@ -186,15 +186,18 @@ void scene_metal_on_gpu_created(void *ud, FnlApp *app)
 {
 	(void)ud;
 	/* This window's states alone: another window's device is another
-	 * device's pipelines, and dropping them would stop its scene. */
+	 * device's pipelines, and dropping them would stop its scene. What
+	 * cannot be built is told to the library, as scene_vulkan.c's is; the
+	 * on_gpu_lost it answers with lets go of the rest. */
 	Scene *s = scene_open(app);
-	if (!s)
+	if (!s) {
+		fnl_scene_failed(app, "more scene windows than the testbed draws");
 		return;
+	}
 
 	FnlMetalGpu gpu;
 	if (fnl_renderer(app) != FNL_RENDERER_METAL || !fnl_metal_gpu(app, &gpu)) {
-		fprintf(stderr, "the running renderer is not Metal; "
-						"no scene will be drawn\n");
+		fnl_scene_failed(app, "the running renderer is not Metal");
 		return;
 	}
 	id<MTLFunction> sv = stage(gpu.device, scene_vert_msl);
@@ -211,6 +214,11 @@ void scene_metal_on_gpu_created(void *ud, FnlApp *app)
 			continue;          /* this window cannot use that target */
 		s->pattern[t] = make_pso(gpu.device, &layout, sv, sf);
 		s->star[t] = make_pso(gpu.device, &layout, tv, tf);
+		if (!s->pattern[t] || !s->star[t]) {
+			fnl_scene_failed(app, "the device would not build the scene's "
+								  "pipeline states");
+			return;
+		}
 	}
 }
 

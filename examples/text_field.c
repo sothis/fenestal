@@ -7,7 +7,7 @@
  * composition drawn at the caret, and copy and paste.
  *
  * Shows: fnl_set_text_input fnl_is_text_input fnl_compose_text
- *        fnl_invalidate_in
+ *        fnl_invalidate_in fnl_set_scene_motion
  *        fnl_set_text_rect_pt fnl_clipboard_set fnl_clipboard_request
  *        fnl_clipboard_text fnl_text_advance fnl_set_cursor
  *        fnl_content_rect_pt
@@ -71,7 +71,9 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 				f->text[f->len] = '\0';
 			}
 			/* Shortcuts are keys: with Ctrl down nothing is typed. */
-			if (fnl_key_down(app, FNL_KEY_LCTRL) && !ev.key.repeat) {
+			if ((fnl_key_down(app, FNL_KEY_LCTRL) ||
+				 fnl_key_down(app, FNL_KEY_RCTRL)) &&
+				!ev.key.repeat) {
 				if (ev.key.key == FNL_KEY_C)
 					fnl_clipboard_set(app, f->text);
 				if (ev.key.key == FNL_KEY_V)
@@ -115,8 +117,8 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	char comp[64];
 	if (fnl_compose_text(app, comp, sizeof comp) > 0)
 		fnl_overlay_text(app, caret, fy, FNL_TEXT_BODY, pend, comp);
-	/* A caret on its own clock: half a second a frame, not one per display
-	 * refresh, which is what the text draws nothing for otherwise. */
+	/* A caret on its own clock: a frame each half second, the scene's
+	 * stopped in main(), and none in between unless something is typed. */
 	const bool caret_on = (int)(frame->time * 2.0) % 2 == 0;
 	fnl_overlay_rect(app, caret, fy, 1, line, caret_on ? ink : pend);
 	fnl_set_text_rect_pt(app, caret, fy, 1, line);
@@ -136,6 +138,9 @@ int main(void)
 	FnlApp *app;
 	if (fnl_init(&desc, &app) < 0)
 		return 1;
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(app, false);
 	Field f = { "", 0 };
 	FnlCallbacks cb;
 	memset(&cb, 0, sizeof cb);

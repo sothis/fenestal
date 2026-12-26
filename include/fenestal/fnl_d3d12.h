@@ -64,7 +64,7 @@ typedef struct {
  * loss or a move to another renderer may free what it reads, so anywhere
  * else it returns false and writes nothing. False too where Direct3D 12 does
  * not draw this window. */
-FNL_API bool fnl_d3d12_gpu(FnlApp *app, FnlD3D12Gpu *out);
+FNL_API bool fnl_d3d12_gpu(FnlApp *app, FnlD3D12Gpu *out); /* [render] */
 
 /* What a pipeline state for each target must be built with: the sample
  * count, and the render target's and depth's formats (DXGI_FORMAT values).
@@ -86,7 +86,7 @@ typedef struct {
 } FnlD3D12SceneLayout;
 
 FNL_API bool fnl_d3d12_scene_layout(FnlApp *app, FnlSceneTarget target,
-									FnlD3D12SceneLayout *out);
+									FnlD3D12SceneLayout *out); /* [render] */
 
 /* This frame's scene: the command list it is recorded into, the render
  * target and depth it draws to, and the rectangle of them it is drawn

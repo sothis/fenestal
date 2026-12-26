@@ -213,13 +213,18 @@ struct WaStream {
 	/* The device named is there but would not open (device_open()): the
 	 * pick passes it by for the one open that follows; and that said once. */
 	bool pass_named, refused_said;
-	/* When the device left for another ran dry (WaDevice::dry_at), handed
-	 * to the next one opened: its first fill then counts the time between
-	 * as skipped, so the clock keeps the wall's across the move. */
+	/* What the open failed with, said: the tries after it are two a second
+	 * for as long as there is no device. */
+	bool failed_said;
+	/* When what the clock has counted runs out, handed to the next device
+	 * opened (device_take()): its first fill counts the time between as
+	 * skipped, so the clock keeps the wall's across the move. Handed back by
+	 * one that would not play. */
 	double dry_carry;
-	/* When the device lost ran dry, for count_without() to count from:
-	 * the loss is seen at a wait's end, and the time between is the
-	 * clock's too. */
+	/* The same while there is no device, for count_without() to count from:
+	 * when the device lost ran dry -- the loss is seen at a wait's end, and
+	 * the time between is the clock's too -- and then the end of the last
+	 * period counted. */
 	double gone_at;
 	/* The default changed, from a thread of the system's. */
 	FnlAtomicBool moved;
@@ -495,6 +500,16 @@ static void device_report(WaStream *w, WaDevice *d)
 
 static bool top_up(WaStream *w, WaDevice *d);
 
+/* An open that failed with `hr`: said once, and what it had let go. */
+static bool open_failed(WaStream *w, WaDevice *d, HRESULT hr)
+{
+	if (!w->failed_said)
+		fnl_log(FNL_LOG_WARN, "audio: WASAPI: error 0x%08lx",
+				(unsigned long)hr);
+	device_release(d);
+	return false;
+}
+
 static bool device_open_one(WaStream *w, WaDevice *d)
 {
 	FnlAudio *s = w->s;
@@ -558,12 +573,8 @@ static bool device_open_one(WaStream *w, WaDevice *d)
 									 (void **)&d->render);
 	if (SUCCEEDED(hr))
 		hr = IAudioClient_SetEventHandle(d->client, w->wake);
-	if (FAILED(hr)) {
-		fnl_log(FNL_LOG_WARN, "audio: WASAPI: error 0x%08lx",
-				(unsigned long)hr);
-		device_release(d);
-		return false;
-	}
+	if (FAILED(hr))
+		return open_failed(w, d, hr);
 	if (!period) {
 		REFERENCE_TIME t = 0, least = 0;
 		IAudioClient_GetDevicePeriod(d->client, &t, &least);
@@ -585,16 +596,16 @@ static bool device_open_one(WaStream *w, WaDevice *d)
 	 * plays its first period as silence, and the first fill is a period
 	 * late. A buffer that will not fill is a device already gone. */
 	if (!top_up(w, d)) {
-		fnl_log(FNL_LOG_WARN, "audio: WASAPI: the device would not fill");
+		if (!w->failed_said)
+			fnl_log(FNL_LOG_WARN, "audio: WASAPI: the device would not fill");
+		w->dry_carry = d->dry_at;
 		device_release(d);
 		return false;
 	}
 	hr = IAudioClient_Start(d->client);
 	if (FAILED(hr)) {
-		fnl_log(FNL_LOG_WARN, "audio: WASAPI: error 0x%08lx",
-				(unsigned long)hr);
-		device_release(d);
-		return false;
+		w->dry_carry = d->dry_at;
+		return open_failed(w, d, hr);
 	}
 	if (short_rc > 0)
 		fnl_log(FNL_LOG_INFO, "audio: WASAPI: a %u-frame engine period",
@@ -630,6 +641,19 @@ static bool device_open(WaStream *w, WaDevice *d)
 	return ok;
 }
 
+/* The stream's next device, after one lost or left: the clock has counted
+ * up to `from`, 0 where that is not known, and goes on from there on this
+ * device or, where there is none, in count_without(). */
+static bool device_take(WaStream *w, WaDevice *d, double from)
+{
+	w->dry_carry    = from;
+	const bool live = device_open(w, d);
+	w->gone_at      = live ? 0.0 : w->dry_carry;
+	w->dry_carry    = 0.0;
+	w->failed_said  = !live;
+	return live;
+}
+
 /* The buffer filled to its target. An empty buffer found after it ran dry
  * was an underrun: the engine played silence for the time between, and
  * those frames are reported skipped. False where the device is gone. */
@@ -663,9 +687,9 @@ static bool top_up(WaStream *w, WaDevice *d)
 }
 
 /* No device: the stream's clock kept for the program, a period at a time,
- * for WA_REOPEN_S, as the null stream keeps it -- from when the device lost
- * ran dry (WaStream::gone_at), where that was under a second ago, or will,
- * its frames being counted already. */
+ * for WA_REOPEN_S, as the null stream keeps it -- from where it has been
+ * counted to (WaStream::gone_at), where that was under a second ago or is to
+ * come, its frames being counted already. */
 static void count_without(WaStream *w)
 {
 	FnlAudio *s = w->s;
@@ -677,7 +701,6 @@ static void count_without(WaStream *w)
 	double at = now0;
 	if (w->gone_at > 0.0 && now0 - w->gone_at < 1.0)
 		at = w->gone_at;
-	w->gone_at = 0.0;
 	while (!fnl_atomic_load_bool(&w->stop) && at < until) {
 		const double now = now_seconds();
 		if (at > now) {
@@ -692,6 +715,7 @@ static void count_without(WaStream *w)
 		audio_run(s, NULL, period, 0);
 		at += step;
 	}
+	w->gone_at = at;
 }
 
 static void *wa_run(void *arg)
@@ -722,10 +746,10 @@ static void *wa_run(void *arg)
 			 * open below answers: kept, it would reopen at once the
 			 * device just opened. */
 			fnl_atomic_store_bool(&w->moved, false);
-			if (!fnl_atomic_load_bool(&w->stop) && device_open(w, &d)) {
+			if (!fnl_atomic_load_bool(&w->stop))
+				live = device_take(w, &d, w->gone_at);
+			if (live)
 				fnl_log(FNL_LOG_INFO, "audio: WASAPI: on a device again");
-				live = true;
-			}
 			continue;
 		}
 		/* A wait that ran out tops up too: that is how a device which
@@ -740,14 +764,10 @@ static void *wa_run(void *arg)
 		if (fnl_atomic_load_bool(&w->moved)) {
 			fnl_atomic_store_bool(&w->moved, false);
 			if (w->on_default) {
+				const double dry = d.dry_at;
 				IAudioClient_Stop(d.client);
-				w->dry_carry = d.dry_at;
 				device_release(&d);
-				live = device_open(w, &d);
-				/* Not opened: the time is count_without()'s, from there. */
-				if (!live)
-					w->gone_at = w->dry_carry;
-				w->dry_carry = 0.0;
+				live = device_take(w, &d, dry);
 				if (!live)
 					fnl_log(FNL_LOG_WARN, "audio: WASAPI: the new default "
 										  "would not open");

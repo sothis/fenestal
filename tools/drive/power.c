@@ -528,7 +528,11 @@ static void from_stick(const char *host, const char *target, bool off)
 			&rc, &timed);
 		str_free(&o);
 		str_free(&e);
-		if (rc != 0) {
+		/* `test` says no with a 1; anything else is ssh's own failure, and
+		 * no answer about the firmware. */
+		if (rc != 0 && rc != 1)
+			bad("%s does not answer as root, so nothing was done\n", host);
+		if (rc == 1) {
 			if (strcmp(target, "stick"))
 				bad("%s boots by BIOS; its firmware has no next "
 					"boot to set\n", host);

@@ -17,13 +17,13 @@ minor's node, since 1.2.0 was released without them.
   `fnl_set_supersample()`. No API or behaviour changed.
 - **Supersampling.** `fnl_set_supersample()` renders the scene at a linear
   percent of its base size (100 to 400, 100 off) and filters it back down in
-  linear light with an exact area filter on Vulkan, Direct3D 12 and Metal;
-  `fnl_supersample()` reports the request. It multiplies the area or a pinned
-  size or TAAU's and the budget's render scale, stacks with FSAA and TAAU,
-  supersedes MLAA while it is on (the request returns at 100), and never
-  supersamples the overlay. `FnlFrame::scene_w_px` and `fnl_scene_size_px()`
-  report the render grid. A grid the device has no room for costs the
-  supersampling alone, at that size.
+  linear light with an area filter on Vulkan, Direct3D 12 and Metal;
+  `fnl_supersample()` reports the request. It multiplies the area, a pinned
+  size or the one a budget chose, stacks with FSAA and TAAU, supersedes MLAA
+  while it is on (the request returns at 100), and never supersamples the
+  overlay. `FnlFrame::scene_w_px` and `fnl_scene_size_px()` report the render
+  grid. A grid the device has no room for costs the supersampling alone, at
+  that size.
 - **Audio: a stream's mix kept to a file.** `fnl_audio_capture_start()`
   keeps what a stream plays, after the limiter and its gain, and
   `fnl_audio_capture_stop()` writes it as a 32-bit float WAV;
@@ -33,11 +33,12 @@ minor's node, since 1.2.0 was released without them.
   the MCP port's `capture` takes a `time`, and its new `record` steps the
   clock a frame at a time and writes raw RGB24 to a file or a FIFO.
   `FNL_HIDE_DECOR=1` draws no titlebar and no outline.
-- **Changed: X and Y on a gamepad.** On Linux and FreeBSD a pad that is
-  neither Sony's nor Nintendo's had `FNL_PAD_WEST` and `FNL_PAD_NORTH` the
-  wrong way round: the kernel's Xbox driver reports its buttons by their
-  letters and not by their places. They are places now, as on Windows and
-  macOS. A program that swapped them itself takes that out.
+- **Changed: X and Y on a gamepad.** On Linux a pad read by the kernel's Xbox
+  driver, or its Steam one, had `FNL_PAD_WEST` and `FNL_PAD_NORTH` the wrong
+  way round: those report the two by their letters and not by their places.
+  They are places now, as on every other system. A program that swapped them
+  itself takes that out. On macOS the four face buttons of a Switch pad are
+  turned to their places likewise.
 - **Fixes: drawing.** A motion vector given from `on_record`
   (`fnl_set_scene_motion_px()`) is that frame's own under TAAU, and not the
   next one's. A scene no longer shakes by the jitter where the device
@@ -77,6 +78,94 @@ minor's node, since 1.2.0 was released without them.
   paused or has not begun. On macOS the buffer asked for is asked of the new
   default device as well, and a named device that would not start is tried
   again.
+- **Fixes from a review of the whole tree.** By reading; built for every
+  target, and not run yet.
+  - *Windows.* A close from outside the window (the Dock's Quit, a logout, the
+    end of a Windows session) ends the program at once, wherever the pointer
+    is; under `confirm_close` a minimized window is brought back to ask, on
+    Windows and macOS. A maximize asked of a minimized Windows window waits
+    for its restore; fullscreen left after its monitor went, or on one of
+    another density, comes back at a size and a place on a monitor. On macOS a
+    minimize, a size and an output asked for during fullscreen's animation are
+    done after it. On Wayland the work area at fractional scales, and
+    fullscreen with an output in one turn. On X11 a drag no longer sticks
+    after a quick click, nor a view turn as fullscreen is left.
+  - *Input.* A key let go during a Windows move, size or menu loop, and the
+    Windows key after Win+Space, no longer read as held. A wheel's scroll is
+    where the pointer is on Windows, and one notch a click on macOS. On macOS
+    a captured pointer no longer turns the view twice as far, a click after
+    Command-Tab stays in a captured window, and Ctrl+Tab, Ctrl+Escape and
+    Command+Period reach the program; a pen's `tilt_y` there grows towards the
+    hand, as everywhere else. On KMS a key held on two keyboards, and
+    USB keyboards' speaker keys. Shift+Space and the keypad's decimal type as
+    the layout has them. On Wayland, X11 and KMS Caps Lock gives every letter
+    its capital, the ones over the digits of a French, Belgian or Czech
+    keyboard and the German sharp s too, and does on each key what the layout
+    says it does there; and a dead key and a space type what the rest of the
+    desktop does, an apostrophe for an acute and a double quote for a
+    diaeresis, where the dead key twice types the accent. A press during a
+    calibration gives no lone release. The key that opens a text field never
+    types into it, nor does one held since before it opened. A composition is
+    kept to 4095 bytes, up from 255. On KMS a second layout that replaces a key
+    leaves the first one's alone (German's AltGr under `de,kr(kr104)`).
+  - *Pads and audio.* A pad that came or went while the queue was full is
+    told after `FNL_EVENT_LOST`; a Steam trackpad is no d-pad, and the right
+    Joy-Con and the Switch's retro pads are read. A filter, a bus, a room's
+    gain or a sound turned positional changes with no click; a glide, a seek
+    and a pause land where they were asked. WASAPI with no device keeps its
+    clock and warns once. `fnl_audio_voice_heard()` of a play just begun no
+    longer answers for the one it cut.
+  - *Drawing.* `fnl_overlay_clip()` off the window draws nothing, and points
+    left of or above it round as the others do. On Vulkan a picture past the
+    1024 is refused before its pixels are copied, and one swapped in at rest
+    appears. Under TAAU a still scene's outlines no longer blink where the
+    jitter crosses them, a pinned or supersampled scene's jitter is its
+    own grid's, and a scene whose clock has stopped comes to rest antialiased,
+    with nothing of the pose before it at its edges. The pixel scene is drawn
+    whatever `on_record` before it left bound; under supersampling it is placed
+    in the window's pixels, a whole multiple staying whole, and
+    `fnl_pixels_at()` agrees to the last column. A scene of the window's shape
+    but for a rounding fills it, with no black line at an edge. On macOS a
+    frame the GPU failed is drawn again at rest. On an X server 16 or 30 bits
+    deep, drawn in software, a pixel scene is drawn and no longer black.
+  - *Pacing and the GPU ranking.* On Wayland a window taken to a display half
+    again slower or more keeps the late latch's gain. The scene budget keeps the
+    window's shape through a drag, and stays out of a GPU calibration, whose
+    entries it had compared at different sizes. A recalibration cut short is
+    taken up again when the window is next on that display, and two instances
+    that measure keep each other's figures.
+  - *The MCP port.* A `record` or another long call no longer ends its client
+    where a second one waits. What a client held goes with it, the frame clock
+    of `capture` and `record` included, and `state`'s `live` leaves the
+    program's own cost sampling alone; `frame_time_held` says that clock is
+    held. A `capture` at a time never answers with a frame from before it, and
+    a full post queue is waited out. `record` answers in JSON under any locale,
+    and refuses a named pipe on Windows and a socket on Linux, on which it hung.
+    A client on Windows that had finished asking is answered.
+  - *Devices and outputs.* A device lost with two windows open, one of them
+    closed or at rest, no longer freezes the other, on Vulkan and Direct3D 12,
+    and the program comes back on the GPU it asked for. An HDR request follows
+    the window to another monitor on Direct3D 12 and Metal. On KMS a monitor is
+    not left in HDR, nor a window tinted by another terminal's night light,
+    HDR switched in a monitor's own menu is followed, and a window whose output
+    went dark comes back.
+  - *Building against it.* A plain `set()` of this tree's settings
+    (`FNL_BACKEND`, `FNL_RENDERER` and the rest) ahead of `add_subdirectory()`
+    holds at the first configure as at the later ones. A relative `OUTPUT_DIR`
+    given to `fnl_add_shaders()` is below the build directory. A program built
+    by clang with a sanitizer links the shared object. The API reference gives
+    each function its own comment and thread, and the interop headers name
+    theirs.
+  - *The examples and demos.* The examples with a still picture rest rather
+    than draw every frame. A scene whose pipelines cannot be made says so
+    (`fnl_scene_failed()`), in the demos and the testbed too, where a target of
+    it stayed black. `examples/pixels.c` moves by the clock and not by the
+    frame, and `examples/display_modes.c` finds the next monitor beside a
+    second one of the same model.
+  - *The testbed's benchmark.* A run whose vsync or frame-rate cap changed
+    under it is invalid. In its record a size that is not known is null and
+    not 0, `env` has every variable that changes what a run draws or costs,
+    and the thread count is the measure's and not what was left at the end.
 
 ## 1.2.0
 

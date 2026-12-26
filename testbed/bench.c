@@ -189,6 +189,10 @@ static struct {
 	long long sample_frames, sample_inputs;
 	double sample_cpu;          /* user + system seconds then */
 	char   present_mode[96];
+	/* The pacing the run's rows set, as the library had it once the window
+	 * was open: what a hand on the titlebar would change under the run. */
+	bool     vsync;
+	uint32_t max_fps;
 	bool   seen_measure;
 	atomic_bool closed;         /* the measure's last row taken */
 	bool   primed;              /* the GPU memory asked once already */
@@ -449,6 +453,10 @@ static void take_sample(FnlApp *app, double now)
 
 	if (strcmp(fnl_present_mode(app), R.present_mode) != 0)
 		invalid("the present mode changed");
+	/* Asked beside it: neither is an event, and a cap, or a vsync whose
+	 * other mode has the same name, leaves the mode as it was. */
+	if (fnl_vsync(app) != R.vsync || fnl_max_fps(app) != R.max_fps)
+		invalid("the vsync or the frame-rate cap changed");
 
 	R.sample_t = now;
 	R.sample_frames = r->frames;
@@ -778,9 +786,16 @@ static void run_overlay(void *ud, FnlApp *app, const FnlFrame *f)
 			take_sample(app, now);
 	} else if (R.seen_measure && !atomic_load(&R.closed)) {
 		/* The first frame after the measure: the part interval it ended
-		 * in is a row too, its frames all counted by then. */
-		if (now - R.sample_t > 0.05)
+		 * in is a row too. The time to this frame is the row's, so this
+		 * frame is one of its frames, though none of the measure's: N
+		 * frames over N intervals, as in every other row. */
+		if (now - R.sample_t > 0.05) {
+			R.sample_frames--;
 			take_sample(app, now);
+		}
+		/* While the run's threads are there: the load's, the driver's and
+		 * the library's are joined before the window is gone. */
+		r->threads = testbed_proc_threads();
 		r->stats = R.have_st0 && stats_now(app, &r->st1);
 		drain_frames(app);
 		drain_shown(app, true);
@@ -1060,6 +1075,7 @@ static bool run_once(const FnlInitDesc *base, const FnlCallbacks *scene,
 	LOG_UNLOCK();
 
 	r->user_s = r->sys_s = r->cpu_pct_mean = BENCH_NAN;
+	r->threads = -1; /* read at the measure's end */
 	r->cond.process_nice = r->cond.load_nice = INT_MIN;
 	r->cond.load_cpu_pct = BENCH_NAN;
 	/* Before fnl_init(), so every thread it starts inherits them. */
@@ -1076,7 +1092,9 @@ static bool run_once(const FnlInitDesc *base, const FnlCallbacks *scene,
 		bench_process_restore(&r->cond);
 		return false;
 	}
-	R.app = app;
+	R.app     = app;
+	R.vsync   = fnl_vsync(app);
+	R.max_fps = fnl_max_fps(app);
 	/* No metrics panel in a measured run: one shown by a stray key would
 	 * be drawing the run did not record. */
 	fnl_set_metrics_key(app, FNL_KEY_UNKNOWN);
@@ -1144,7 +1162,6 @@ static bool run_once(const FnlInitDesc *base, const FnlCallbacks *scene,
 		read_platform(app, &f, false);
 	}
 	r->peak_rss_mib = testbed_proc_peak_rss_mib();
-	r->threads = testbed_proc_threads();
 	fnl_shutdown(app);
 	LOG_LOCK();
 	R.logging = false;
@@ -1254,12 +1271,7 @@ static BenchAction panel_once(const FnlInitDesc *base,
 	fnl_set_metrics_key(app, FNL_KEY_UNKNOWN);
 	name_bench_window(app, result ? "results" : "benchmark setup");
 	BenchPanel p;
-	memset(&p, 0, sizeof p);
-	p.config = c;
-	p.result = result;
-	p.written = written;
-	p.hover = -1;
-	p.hover_button = -1;
+	bench_panel_init(&p, c, result, written);
 	FnlCallbacks cb = *scene;
 	cb.ud = &p;
 	cb.on_overlay = bench_panel_overlay;

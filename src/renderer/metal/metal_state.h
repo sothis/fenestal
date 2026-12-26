@@ -53,8 +53,10 @@ struct RendererState {
 	/* ---- the device ---------------------------------------------------- */
 	__strong id<MTLDevice>       device;
 	__strong id<MTLCommandQueue> queue;
-	/* A frame's command buffer failed, and it has been said (mt_cb_lost()). */
+	/* A frame's command buffer failed, and it has been said; and the last to
+	 * finish did, its frame owed again already (mt_cb_lost()). */
 	bool cb_failed_said;
+	bool cb_retried;
 	/* The layer the frame is presented into: the window's, which the
 	 * backend made and keeps, taken by the bridge (surface_cocoa.m). */
 	__strong CAMetalLayer       *layer;
@@ -143,9 +145,12 @@ struct RendererState {
 	__strong id<MTLRenderPipelineState> pso_text;
 	__strong id<MTLRenderPipelineState> pso_blit;
 	__strong id<MTLRenderPipelineState> pso_mlaa;
+	/* The supersample resolve, a state for each pass it draws in: the base
+	 * image's has no depth and the window's has (make_pso()). */
 	__strong id<MTLRenderPipelineState> pso_ssaa;
+	__strong id<MTLRenderPipelineState> pso_ssaa_win;
 	/* The resolve: the fetch's vertex stage and a fragment stage that reads
-	 * two images, so it has a pipeline of its own. */
+	 * four images and writes two, so it has a pipeline of its own. */
 	__strong id<MTLRenderPipelineState> pso_taau;
 	/* The cover: the fetch's shaders blended by a constant, drawing
 	 * App::snap -- the frame read back before a move -- as a texture of

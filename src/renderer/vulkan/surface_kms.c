@@ -167,7 +167,8 @@ static VkResult display_lend(App *a, PFN_vkAcquireDrmDisplayEXT acquire,
  * and the choice is kept until a swapchain on the display goes again. The
  * choice touches nothing of the device, and Mesa takes no lock for it, so
  * the thread is joined before anything else asks of the display: at the
- * switch back, at its release and at the instance's end. A swapchain made
+ * switch back, at its release, before a device is asked whether it can take
+ * the output (direct()) and at the instance's end. A swapchain made
  * on the parked display to hold the choice instead costs the mode's images
  * -- two at black's 4K are 63 MiB -- since Mesa test-commits each at the
  * mode's size. */
@@ -684,9 +685,14 @@ static FnlResult trial_refused(App *a, int show, bool whole, FnlResult rc)
 /* The display surface made last is none now: its selection, and the frames
  * presented since it was made, would read as a selection that showed at
  * the next display surface (create_surface()) -- one from before a copy
- * path, on an output the window may have left meanwhile. */
-static void surf_forget(struct BackendState *p)
+ * path, on an output the window may have left meanwhile. Said to have shown
+ * first, where frames were presented to it: a mode the copy path is refused
+ * next goes back to this one and not to the one before. */
+static void surf_forget(App *a)
 {
+	struct BackendState *p = a->backend_state;
+	if (p->surf_sel >= 0 && a->presents != p->surf_presents)
+		kms_sel_shown(a, p->surf_sel);
 	p->surf_sel     = -1;
 	p->surf_unshown = 0;
 }
@@ -712,7 +718,7 @@ static void let_display_go(App *a)
 		p->disp_out = -1;
 		display_owned(a, false);
 	}
-	surf_forget(p);
+	surf_forget(a);
 	VK(a)->surface_phys   = VK_NULL_HANDLE;
 	VK(a)->present_copy   = false;
 	VK(a)->copy_for_vsync = false;
@@ -734,7 +740,7 @@ static bool display_keep(App *a)
 	VK(a)->kept_phys    = VK(a)->surface_phys;
 	VK(a)->kept_leased  = VK(a)->display_leased;
 	VK(a)->kept_sel     = a->backend_state->surf_sel;
-	surf_forget(a->backend_state);
+	surf_forget(a);
 	VK(a)->vk_display   = VK_NULL_HANDLE;
 	VK(a)->surface_phys = VK_NULL_HANDLE;
 	VK(a)->swapchain_refusal_lost = false;
@@ -749,8 +755,14 @@ static bool display_kept(App *a)
 
 static void display_take(App *a)
 {
+	struct BackendState *p = a->backend_state;
 	kms_scan_quiet(a, false);
+	/* On the output the display is on, which a move asked for since is not:
+	 * the copy path's next frame finds it left and gives its console back. */
+	if (p->disp_out >= 0)
+		p->surf_sel = VK(a)->kept_sel;
 	kms_scanout_take(a);
+	p->surf_sel = -1;
 }
 
 /* The display set aside, its swapchain and surface gone: released
@@ -1039,6 +1051,7 @@ static FnlResult create_surface(App *a)
 						  VKR(d.make(VK(a)->instance, &ci, NULL, &s))));
 	VK(a)->vk_surface = s;
 	VK(a)->display_ci = ci;
+	kms_output_plain(a, KMS_SEL_OUT(show));
 	p->surf_sel = show;
 	p->surf_presents = a->presents;
 	return FNL_OK;
@@ -1046,7 +1059,7 @@ static FnlResult create_surface(App *a)
 
 /* Whether `dev`'s frames reach this window's output without a copy: it must
  * be able to take the output's display, which is the question
- * surface_create() asks and acts on. Asked of the window's output now -- the
+ * create_surface() asks and acts on. Asked of the window's output now -- the
  * one it shows on -- and with no side effect: the display is not acquired,
  * only named (vkGetDrmDisplayEXT), so a device that would take it is not
  * deprived of it by this. */
@@ -1064,6 +1077,10 @@ static bool direct(App *a, VkPhysicalDevice dev)
 	if (dev != VK_NULL_HANDLE && dev == VK(a)->surface_phys &&
 		VK(a)->vk_display != VK_NULL_HANDLE && p->disp_out == KMS_SEL_OUT(sel))
 		return true;
+	/* The connector is the parked display's too, whose thread may be inside
+	 * the driver with it still where a switch of the path ended in the
+	 * device being made again (crtc_ask()). */
+	crtc_ask_join(a);
 	VkDisplayKHR d = VK_NULL_HANDLE;
 	return get_display(dev, p->host->card_fd, kms_connector(p, sel), &d) ==
 			   VK_SUCCESS &&

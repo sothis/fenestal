@@ -171,16 +171,9 @@ static bool sha256_is(const char *path, const char *want)
 
 /* The release's tarball, checked, and the program out of it, checked:
  * true when it is in place. */
-static bool fetch_signer(const Signer *s)
+static bool take_signer(const Signer *s, const char *dir, const char *prog)
 {
-	char prog[4096];
-	signer_path(s, prog, sizeof prog);
-	if (sha256_is(prog, s->program))
-		return true;
-	char dir[4096], tarball[4352], url[512], member[256];
-	pathf(dir, sizeof dir, "%s", prog);
-	*strrchr(dir, '/') = '\0';
-	fetch_mkdir_p(dir);
+	char tarball[4352], url[512], member[256];
 	pathf(tarball, sizeof tarball, "%s/apple-codesign.tar.gz", dir);
 	pathf(url, sizeof url, RCODESIGN_URL "%s.tar.gz", s->triple);
 	fprintf(stderr, "macpack: downloading %s\n", url);
@@ -217,6 +210,23 @@ static bool fetch_signer(const Signer *s)
 		return false;
 	}
 	return true;
+}
+
+static bool fetch_signer(const Signer *s)
+{
+	char prog[4096], dir[4096];
+	signer_path(s, prog, sizeof prog);
+	if (sha256_is(prog, s->program))
+		return true;
+	pathf(dir, sizeof dir, "%s", prog);
+	*strrchr(dir, '/') = '\0';
+	/* Asked again under the lock: another build may have been at it. */
+	const int  lock = fetch_lock(dir);
+	const bool ok   = sha256_is(prog, s->program) ||
+					take_signer(s, dir, prog);
+	if (lock >= 0)
+		close(lock);
+	return ok;
 }
 
 typedef struct {

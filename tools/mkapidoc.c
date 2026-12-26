@@ -22,10 +22,11 @@
  * fnl_poll_event ...").
  *
  * --quiet is what build.sh runs after every build, and it fails on what
- * --check fails on: every FNL_API function has a comment and a thread tag,
- * and every one is called somewhere a build compiles -- an example, a
- * snippet, or a tool that drives the library -- so none is documented and
- * never exercised. A name in a comment is not a call.
+ * --check fails on: every FNL_API function has a comment -- its own, the text
+ * beside it, or the one above it where parse_header() says that is its -- and
+ * a thread tag of its own, and every one is called somewhere a build compiles
+ * -- an example, a snippet, or a tool that drives the library -- so none is
+ * documented and never exercised. A name in a comment is not a call.
  */
 #include <dirent.h>
 #include <stdarg.h>
@@ -45,6 +46,7 @@ static char root[ROOT_MAX];
 #define ITEM_MAX 128
 #define COMMENT_MAX 8192
 #define DECL_MAX 4096
+#define SHOWS_MAX 48
 
 static const char *const HEADERS[HEADER_N] = {
 	"include/fenestal/fenestal.h",
@@ -216,9 +218,11 @@ static Comment g_comments[COMMENT_MAX];
 static int     g_ncomments;
 
 /* Every block comment, its body without the delimiters, each line's
- * leading space-star-one space out, trimmed. */
+ * leading space-star-one space out, trimmed. The scan before's are freed. */
 static void comments_scan(const char *text)
 {
+	for (int i = 0; i < g_ncomments; i++)
+		free(g_comments[i].body);
 	g_ncomments = 0;
 	const char *p = text;
 	for (;;) {
@@ -269,7 +273,7 @@ static void comments_scan(const char *text)
 			s++;
 		g_comments[g_ncomments].a    = (size_t)(a - text);
 		g_comments[g_ncomments].b    = (size_t)(b - text) + 2;
-		g_comments[g_ncomments].body = strdup(s);
+		g_comments[g_ncomments].body = xstrdup(s);
 		g_ncomments++;
 		free(body.p);
 		p = b + 2;
@@ -524,6 +528,30 @@ static void thread_of(const char *s, char *out)
 	}
 }
 
+/* A tail less the thread it names, which the heading shows: what is left is
+ * the function's text, and often nothing is. */
+static void tail_text(char *s)
+{
+	static const char *const TAGS[] = { "[main]", "[any]", "[overlay]",
+										"[render]" };
+	for (size_t i = 0; i < sizeof TAGS / sizeof TAGS[0]; i++) {
+		char *at = strstr(s, TAGS[i]);
+		if (at) {
+			const char *past = at + strlen(TAGS[i]);
+			memmove(at, past, strlen(past) + 1);
+		}
+	}
+	size_t a = 0, n = strlen(s);
+	while (a < n && ws(s[a]))
+		a++;
+	while (n > a && ws(s[n - 1]))
+		n--;
+	memmove(s, s + a, n - a);
+	s[n - a] = '\0';
+	if (!strcmp(s, "on_record"))
+		s[0] = '\0';
+}
+
 /* One header into `out`: its sections, filtered, and how many. */
 static int parse_header(const char *rel, Section *out)
 {
@@ -573,7 +601,9 @@ static int parse_header(const char *rel, Section *out)
 		ev[j + 1] = tmp;
 	}
 
-	int    ns       = 0;
+	int ns = 0;
+	/* The end of the line the last declaration ended on: a comment that
+	 * starts before it is that declaration's own tail. */
 	size_t last_end = 0;
 	{
 		/* The first section is named for the file. */
@@ -609,7 +639,7 @@ static int parse_header(const char *rel, Section *out)
 		for (int i = 0; i < g_ncomments; i++) {
 			SectionMatch m;
 			if (g_comments[i].b <= d->start &&
-				g_comments[i].b >= last_end &&
+				g_comments[i].a >= last_end &&
 				blank_between(text, g_comments[i].b, d->start) &&
 				!section_match(g_comments[i].body, &m))
 				doc = g_comments[i].body;
@@ -641,27 +671,26 @@ static int parse_header(const char *rel, Section *out)
 		it->sig[sb - sa] = '\0';
 		it->doc          = strdup(doc);
 		it->tail         = tail.p ? tail.p : strdup("");
-		it->shared       = false;
-		out[ns - 1].n++;
-		last_end = d->end;
-	}
-	/* Threads, and the documentation a function shares with the one
-	 * before it. */
-	for (int s = 0; s < ns; s++) {
-		const char *last_doc = "";
-		for (int i = 0; i < out[s].n; i++) {
-			Item *it = &out[s].items[i];
-			if (!it->fn)
-				continue;
-			const bool own = it->doc[0] != '\0';
-			if (own)
-				last_doc = it->doc;
-			else if (last_doc[0])
-				it->shared = true;
+		if (!it->doc || !it->tail)
+			die("out of memory\n");
+		/* One with no comment of its own is described by the text above it
+		 * where that is plainly its: its section's first, one that follows
+		 * the type it fills, one on the line under another declaration.
+		 * Past a blank line it is described by nothing. */
+		const int at = out[ns - 1].n;
+		it->shared   = d->fn && !it->doc[0] &&
+					 (!at || !out[ns - 1].items[at - 1].fn ||
+					  d->start == last_end + 1);
+		/* Its own thread always, in its tail or its text: never another's. */
+		it->thread[0] = '\0';
+		if (d->fn) {
 			thread_of(it->tail, it->thread);
 			if (!it->thread[0])
-				thread_of(own ? it->doc : last_doc, it->thread);
+				thread_of(it->doc, it->thread);
 		}
+		tail_text(it->tail);
+		out[ns - 1].n++;
+		last_end = line_end;
 	}
 	free(text);
 	/* The kept sections: those with items or prose. */
@@ -672,10 +701,14 @@ static int parse_header(const char *rel, Section *out)
 		const char *prose = out[i].prose;
 		const bool  keep =
 			out[i].n > 0 || prose[strspn(prose, " \t\n\r\v\f")] != '\0';
-		if (keep && w != i)
+		if (!keep) {
+			free(out[i].prose);
+			out[i].prose = NULL;
+			continue;
+		}
+		if (w != i)
 			out[w] = out[i];
-		if (keep)
-			w++;
+		w++;
 	}
 	return w;
 }
@@ -686,7 +719,7 @@ typedef struct {
 	char  file[256];
 	char *src;
 	char  title[512];
-	char  shows[32][96];
+	char  shows[SHOWS_MAX][96];
 	int   nshows;
 } Snippet;
 
@@ -771,9 +804,12 @@ static int snippets(Snippet *out, int max)
 			if (!stop)
 				die("%s: the Shows: list is not read\n", s->file);
 			const char *q = p;
-			while (q < stop && s->nshows < 32) {
+			while (q < stop) {
 				if (!strncmp(q, "fnl_", 4) &&
 					(q == p || !word_char(q[-1]))) {
+					if (s->nshows == SHOWS_MAX)
+						die("%s: a Shows: list of more than %d names\n",
+							s->file, SHOWS_MAX);
 					size_t k = 0;
 					while (word_char(q[k]))
 						k++;

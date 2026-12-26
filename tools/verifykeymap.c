@@ -22,7 +22,7 @@
  * The last part is the parsers against text that is not what it claims.
  * The text is another process's, need not be terminated, and is parsed on
  * the thread that pumps input. Each damaged copy lives in an allocation of
- * exactly its own length, and this is the one build-time tool the checker
+ * exactly its own length, and this is one of the build-time tools the checker
  * trees instrument, so a read a byte past the end fails the asan build; in
  * the other trees what it proves is that the parser returns.
  */
@@ -91,6 +91,11 @@ static const char KEYMAP[] =
 	"    <AB02> = 53;\n"
 	"    <SPCE> = 65;\n"
 	"    <KP7>  = 79;\n"
+	"    <KPDL> = 91;\n"
+	"    <AD09> = 32;\n"
+	"    <AD12> = 35;\n"
+	"    <AC09> = 46;\n"
+	"    <AC10> = 47;\n"
 	"    <RALT> = 108;\n"
 	"    <I372> = 372;\n"
 	"    alias <LatQ> = <AD01>;\n"
@@ -123,6 +128,13 @@ static const char KEYMAP[] =
 	"    key <AB02> { [ x, X, { a, b }, U20AC ] };\n"
 	"    key <SPCE> { [ space ] };\n"
 	"    key <KP7>  { type= \"KEYPAD\", [ KP_Home, KP_7 ] };\n"
+	"    key <KPDL> { type= \"FOUR_LEVEL_MIXED_KEYPAD\",\n"
+	"                 [ KP_Delete, period, comma, U202F ] };\n"
+	"    key <AD09> { [ ohorn, Ohorn, U0491, U0490 ] };\n"
+	"    key <AD12> { [ U0219, U0218, ssharp, U1E9E ] };\n"
+	"    key <AC09> { [ Greek_finalsmallsigma, Greek_SIGMA,"
+	" U01F5, U01F4 ] };\n"
+	"    key <AC10> { [ ssharp ] };\n"
 	"    key <RALT> {\n"
 	"        type= \"ONE_LEVEL\",\n"
 	"        symbols[Group1]= [ ISO_Level3_Shift ]\n"
@@ -135,7 +147,8 @@ static const char KEYMAP[] =
 enum {
 	K_ESC = 9, K_1 = 10, K_2 = 11, K_BKSP = 22, K_Q = 24, K_E = 26, K_I = 31,
 	K_DEAD = 34, K_A = 38, K_DOTLESS = 39, K_SHIFT = 50, K_X = 53,
-	K_SPACE = 65, K_KP7 = 79, K_RALT = 108,
+	K_SPACE = 65, K_KP7 = 79, K_KPDL = 91, K_OHORN = 32, K_SCOMMA = 35,
+	K_SIGMA = 46, K_SHARP = 47, K_RALT = 108,
 };
 
 static const KeyMods PLAIN;
@@ -277,11 +290,208 @@ static void check_levels(const Keymap *km)
 	EQ("keypad 7 with Num Lock", keymap_text(km, K_KP7, &m), '7');
 	m.shift = true;
 	EQ("keypad 7 with Num Lock and Shift", keymap_text(km, K_KP7, &m), 0);
+	m = PLAIN; m.shift = true;
+	EQ("keypad 7 with Shift alone is Home", keymap_text(km, K_KP7, &m), 0);
+	/* French's decimal key: a plain character where the digits are KP_*,
+	 * and AltGr's pair beside it, whose type gives Shift alone its level. */
+	EQ("keypad period without Num Lock", keymap_text(km, K_KPDL, &PLAIN), 0);
+	EQ("keypad period with Shift alone", keymap_text(km, K_KPDL, &m), '.');
+	m = PLAIN; m.num = true;
+	EQ("keypad period with Num Lock", keymap_text(km, K_KPDL, &m), '.');
+	m.shift = true;
+	EQ("keypad period with Num Lock and Shift",
+	   keymap_text(km, K_KPDL, &m), 0);
+	m.shift = false; m.level3 = true;
+	EQ("keypad period with Num Lock and AltGr",
+	   keymap_text(km, K_KPDL, &m), ',');
 
 	/* Turkish: the two pairs whose cases are not twenty apart. */
 	m = PLAIN; m.lock = true;
 	EQ("Caps i with a dotted capital", keymap_text(km, K_I, &m), 0x130);
 	EQ("Caps dotless i", keymap_text(km, K_DOTLESS, &m), 'I');
+	/* Pairs past Latin Extended-A and the first of Cyrillic: Vietnamese,
+	 * Ukrainian, Romanian. And sharp s, whose capital is one the layout need
+	 * not name. */
+	EQ("Caps o with a horn", keymap_text(km, K_OHORN, &m), 0x1a0);
+	EQ("Caps s with a comma", keymap_text(km, K_SCOMMA, &m), 0x218);
+	EQ("Caps sharp s, its capital not listed",
+	   keymap_text(km, K_SHARP, &m), 0x1e9e);
+	/* Greek's final sigma, the one small letter there whose capital is
+	 * another's. */
+	EQ("Caps final sigma", keymap_text(km, K_SIGMA, &m), 0x3a3);
+	m.level3 = true;
+	EQ("Caps g with an acute", keymap_text(km, K_SIGMA, &m), 0x1f4);
+	EQ("Caps ghe with an upturn", keymap_text(km, K_OHORN, &m), 0x490);
+	EQ("Caps sharp s, its capital listed",
+	   keymap_text(km, K_SCOMMA, &m), 0x1e9e);
+}
+
+/* Caps Lock over each kind of pair (keymap.h, KeyCaps), with the type the
+ * layouts name or none; and the accents a space does not type as twice the
+ * accent does. Each key is one an xkeyboard-config layout has. */
+static const char CAPS_KEYMAP[] =
+	"xkb_keymap {\n"
+	"xkb_keycodes \"(unnamed)\" {\n"
+	"    minimum = 8; maximum = 255;\n"
+	"    <AE01> = 10; <AE02> = 11; <AE03> = 12; <AE04> = 13; <AE05> = 14;\n"
+	"    <AE06> = 15; <AE07> = 16; <AE08> = 17; <AE09> = 18; <AE10> = 19;\n"
+	"    <AE11> = 20; <AE12> = 21; <AD01> = 24; <AD02> = 25; <AD03> = 26;\n"
+	"    <AD04> = 27; <AD05> = 28; <LFSH> = 50; <RTSH> = 62; <SPCE> = 65;\n"
+	"};\n"
+	"xkb_symbols \"(unnamed)\" {\n"
+	"    key <AE01> { [ eacute, 2, asciitilde, oneeighth ] };\n"
+	"    key <AE02> { [ 2, quotedbl, eacute, Eacute ] };\n"
+	"    key <AE03> { [ ssharp, question, backslash ] };\n"
+	"    key <AE04> { [ m, M, mu, masculine ] };\n"
+	"    key <AE05> { type= \"FOUR_LEVEL_SEMIALPHABETIC\",\n"
+	"                 [ quotedbl, 1, eacute, dagger ] };\n"
+	"    key <AE06> { type= \"ALPHABETIC\", [ slash, Q ] };\n"
+	"    key <AE07> { type= \"FOUR_LEVEL\", [ a, A, ae, AE ] };\n"
+	"    key <AE08> { type= \"EIGHT_LEVEL_ALPHABETIC_WITH_LEVEL5_LOCK\",\n"
+	"                 [ x, X, ellipsis, Greek_xi ] };\n"
+	"    key <AE09> { type= \"SEPARATE_CAPS_AND_SHIFT_ALPHABETIC\",\n"
+	"                 [ U01C9, U01C8, backslash, U01C7 ] };\n"
+	"    key <AE10> { [ 0x10000e7, 0x10000a7 ] };\n"
+	"    key <AE11> { [ U10E5, Q ] };\n"
+	"    key <AE12> { [ eacute, KP_2, asciitilde ] };\n"
+	"    key <AD01> { [ U0589, KP_1 ] };\n"
+	"    key <AD02> { [ dead_diaeresis, dead_abovering ] };\n"
+	"    key <AD03> { [ dead_belowdot, dead_circumflex ] };\n"
+	"    key <AD04> { [ dead_acute, dead_cedilla ] };\n"
+	"    key <AD05> { [ U0269, Z ] };\n"
+	"    key <LFSH> { [ Shift_L, Caps_Lock ],"
+	" type[group1]=\"ALPHABETIC\" };\n"
+	"    key <RTSH> { [ Shift_R, Caps_Lock ],"
+	" type[group1]=\"TWO_LEVEL\" };\n"
+	"    key <SPCE> { [ space ] };\n"
+	"};\n"
+	"};\n";
+
+static void check_caps(void)
+{
+	enum { SHIFT = 1, LOCK = 2, NUM = 4, ALTGR = 8 };
+	static const struct {
+		const char *what;
+		unsigned    code, held;
+		uint32_t    want;
+	} CASE[] = {
+		/* No type named. */
+		{ "e acute over 2",            10, LOCK,                 0xc9 },
+		{ "e acute over 2, Shift",     10, LOCK | SHIFT,         '2'  },
+		{ "e acute over 2, AltGr",     10, LOCK | ALTGR,         '~'  },
+		{ "2 with e acute by AltGr",   11, LOCK,                 '2'  },
+		{ "e acute by AltGr over 2",   11, LOCK | ALTGR,         0xc9 },
+		{ "its capital by AltGr",      11, LOCK | ALTGR | SHIFT, 0xc9 },
+		{ "sharp s under ?",           12, LOCK,                 0x1e9e },
+		{ "sharp s under ?, Shift",    12, LOCK | SHIFT,         '?'  },
+		{ "m by AltGr is the micro sign", 13, LOCK | ALTGR,      0xb5 },
+		{ "iota under another letter's capital", 28, LOCK,       'Z'  },
+		{ "and small with Shift",      28, LOCK | SHIFT,         0x269 },
+		/* A type named: Shift turned round for a mark as for a letter, on
+		 * both pairs or the plain one. */
+		{ "bepo's quote over 1",       14, LOCK,                 '1'  },
+		{ "bepo's 1, Shift",           14, LOCK | SHIFT,         '"'  },
+		{ "bepo's third level",        14, LOCK | ALTGR,         0xc9 },
+		{ "Hebrew's slash under Q",    15, LOCK,                 'Q'  },
+		{ "Hebrew's Q, Shift",         15, LOCK | SHIFT,         '/'  },
+		{ "a letter of a type with no Lock", 16, LOCK,           'A'  },
+		{ "the same with Shift",       16, LOCK | SHIFT,         'A'  },
+		{ "and by AltGr",              16, LOCK | ALTGR,         0xc6 },
+		{ "Neo's x",                   17, LOCK,                 'X'  },
+		{ "Neo's x, Shift",            17, LOCK | SHIFT,         'x'  },
+		{ "Neo's xi stays small",      17, LOCK | ALTGR | SHIFT, 0x3be },
+		{ "a digraph",                 18, LOCK,                 0x1c7 },
+		{ "a digraph, Shift",          18, LOCK | SHIFT,         0x1c9 },
+		/* No letter with a capital to give. */
+		{ "a code of Tamil's font",    19, LOCK,                 0xe7 },
+		{ "a Georgian letter",         20, LOCK,                 0x10e5 },
+		/* A letter on a key that types a digit with Num Lock; and a mark on
+		 * one, which Shift alone does not leave. */
+		{ "e acute under a keypad digit", 21, LOCK,              0xc9 },
+		{ "the keypad digit",          21, LOCK | NUM,           '2'  },
+		{ "a mark under a keypad digit, Shift", 24, SHIFT,       0x589 },
+		{ "the same, Num Lock",        24, NUM,                  '1'  },
+		{ "the same, Num Lock and Shift", 24, NUM | SHIFT,       0x589 },
+	};
+	Keymap *km = calloc(1, sizeof *km);
+	if (!km || !keymap_parse_xkb(km, CAPS_KEYMAP, sizeof CAPS_KEYMAP - 1)) {
+		failures++;
+		fprintf(stderr, "verifykeymap: the Caps Lock keymap did not parse\n");
+		free(km);
+		return;
+	}
+	for (size_t i = 0; i < sizeof CASE / sizeof CASE[0]; i++) {
+		char what[80];
+		snprintf(what, sizeof what, "Caps: %s", CASE[i].what);
+		const unsigned h = CASE[i].held;
+		EQ(what, keymap_text(km, CASE[i].code,
+							 &(KeyMods){ .shift  = (h & SHIFT) != 0,
+										 .lock   = (h & LOCK) != 0,
+										 .num    = (h & NUM) != 0,
+										 .level3 = (h & ALTGR) != 0 }),
+		   CASE[i].want);
+	}
+
+	/* A Shift with the lock on its second level, which the lock itself
+	 * selects under one type and not under the other: shift:both_capslock_
+	 * cancel, where one Shift gives back what two set, and both_capslock. */
+	enum { SHIFT_L = 0xffe1, SHIFT_R = 0xffe2, CAPS_LOCK = 0xffe5 };
+	static const struct {
+		const char *what;
+		unsigned    code;
+		KeyMods     held;
+		uint32_t    want;
+	} PRESS[] = {
+		{ "a Shift alone", 50, { 0 }, SHIFT_L },
+		{ "the second of two Shifts", 50, { .shift = true }, CAPS_LOCK },
+		{ "a Shift under the lock", 50, { .lock = true }, CAPS_LOCK },
+		{ "the second under the lock", 50, { .lock = true, .shift = true },
+		  SHIFT_L },
+		{ "a Shift the lock does not cancel", 62, { .lock = true },
+		  SHIFT_R },
+		{ "and the second of two", 62, { .lock = true, .shift = true },
+		  CAPS_LOCK },
+	};
+	for (size_t i = 0; i < sizeof PRESS / sizeof PRESS[0]; i++) {
+		char what[80];
+		snprintf(what, sizeof what, "Caps: %s", PRESS[i].what);
+		EQ(what, keymap_pressed_sym(km, PRESS[i].code, &PRESS[i].held),
+		   PRESS[i].want);
+	}
+
+	/* An accent and a space, an accent twice, and what is shown of it held:
+	 * nothing of a mark that has only its combining form. */
+	static const struct {
+		const char *what;
+		unsigned    code;
+		bool        shift;
+		uint32_t    space, twice;
+		bool        shown;
+	} DEAD[] = {
+		{ "diaeresis",  25, false, '"',   0xa8,  true },
+		{ "ring",       25, true,  0xb0,  0xb0,  true },
+		{ "belowdot",   26, false, 0x323, 0x323, false },
+		{ "circumflex", 26, true,  '^',   '^',   true },
+		{ "acute",      27, false, '\'',  0xb4,  true },
+		{ "cedilla",    27, true,  0xb8,  0xb8,  true },
+	};
+	for (size_t i = 0; i < sizeof DEAD / sizeof DEAD[0]; i++) {
+		const KeyMods m = { .shift = DEAD[i].shift };
+		KeyCompose kc = { 0 };
+		char held[8], what[80];
+		keymap_type(km, &kc, DEAD[i].code, &m, false);
+		keymap_composing(&kc, held);
+		snprintf(what, sizeof what, "a held %s is shown", DEAD[i].what);
+		EQ(what, held[0] != '\0', DEAD[i].shown);
+		snprintf(what, sizeof what, "%s and a space", DEAD[i].what);
+		EQ(what, keymap_type(km, &kc, K_SPACE, &PLAIN, false),
+		   DEAD[i].space);
+		keymap_type(km, &kc, DEAD[i].code, &m, false);
+		snprintf(what, sizeof what, "%s twice", DEAD[i].what);
+		EQ(what, keymap_type(km, &kc, DEAD[i].code, &m, false),
+		   DEAD[i].twice);
+	}
+	free(km);
 }
 
 /* Group keys (keymap_group_key()): which press switches, under which
@@ -293,7 +503,7 @@ static const char GROUP_KEYMAP[] =
 	"xkb_keycodes \"(unnamed)\" {\n"
 	"    minimum = 8; maximum = 255;\n"
 	"    <LCTL> = 37; <AC01> = 38; <LFSH> = 50; <LALT> = 64;\n"
-	"    <SPCE> = 65; <CAPS> = 66; <RALT> = 108;\n"
+	"    <SPCE> = 65; <CAPS> = 66; <RALT> = 108; <LWIN> = 133;\n"
 	"};\n"
 	"xkb_symbols \"(unnamed)\" {\n"
 	"    key <AC01> { [ a, A ], [ Cyrillic_ef, Cyrillic_EF ] };\n"
@@ -307,11 +517,13 @@ static const char GROUP_KEYMAP[] =
 	"    key <CAPS> { [ ISO_First_Group, Caps_Lock ],"
 	" type[group1] = \"TWO_LEVEL\" };\n"
 	"    key <RALT> { [ ISO_Next_Group ] };\n"
+	"    key <LWIN> { [ Alt_L, Alt_L, ISO_Prev_Group, ISO_Prev_Group ],"
+	" type[group1] = \"FOUR_LEVEL\" };\n"
 	"};\n"
 	"};\n";
 
 enum { G_LCTL = 37, G_A = 38, G_LFSH = 50, G_LALT = 64, G_SPCE = 65,
-	   G_CAPS = 66, G_RALT = 108 };
+	   G_CAPS = 66, G_RALT = 108, G_LWIN = 133 };
 
 /* The group a press moves to, or 0xffffffff where it is no group key. */
 static uint32_t group_to(const Keymap *km, unsigned code, KeyMods m)
@@ -336,6 +548,12 @@ static void check_groups(void)
 	EQ("groups: one in an empty map", keymap_groups(&(Keymap){ 0 }), 1);
 
 	EQ("groups: RAlt alone", group_to(km, G_RALT, (KeyMods){ 0 }), 1);
+	EQ("groups: RAlt under Shift, its one level",
+	   group_to(km, G_RALT, (KeyMods){ .shift = true }), 1);
+	EQ("groups: the third level's, without AltGr",
+	   group_to(km, G_LWIN, (KeyMods){ 0 }), NO_GROUP);
+	EQ("groups: the third level's, under AltGr",
+	   group_to(km, G_LWIN, (KeyMods){ .level3 = true }), 1);
 	EQ("groups: RAlt from group 2, by group 1's key",
 	   group_to(km, G_RALT, (KeyMods){ .group = 1 }), 0);
 	EQ("groups: LAlt alone is none", group_to(km, G_LALT, (KeyMods){ 0 }),
@@ -358,6 +576,11 @@ static void check_groups(void)
 	   group_to(km, G_CAPS, (KeyMods){ .group = 1 }), 0);
 	EQ("groups: Shift+Caps is Caps Lock",
 	   group_to(km, G_CAPS, (KeyMods){ .shift = true }), NO_GROUP);
+	EQ("groups: and is pressed as it",
+	   keymap_pressed_sym(km, G_CAPS, &(KeyMods){ .shift = true }), 0xffe5);
+	/* The space bar's second level is Super's, and not Shift's to type. */
+	EQ("groups: Space types under Shift",
+	   keymap_text(km, G_SPCE, &(KeyMods){ .shift = true }), ' ');
 	EQ("groups: a letter is none", group_to(km, G_A, (KeyMods){ 0 }),
 	   NO_GROUP);
 	EQ("groups: typed in group 2",
@@ -393,8 +616,8 @@ static void check_dead(const Keymap *km)
 	EQ("an accent twice is the accent",
 	   keymap_type(km, &kc, K_DEAD, &PLAIN, false), 0xb4);
 	keymap_type(km, &kc, K_DEAD, &PLAIN, false);
-	EQ("an accent and a space is the accent",
-	   keymap_type(km, &kc, K_SPACE, &PLAIN, false), 0xb4);
+	EQ("an acute and a space is an apostrophe",
+	   keymap_type(km, &kc, K_SPACE, &PLAIN, false), '\'');
 	keymap_type(km, &kc, K_DEAD, &PLAIN, false);
 	EQ("a letter it does not go on arrives bare",
 	   keymap_type(km, &kc, K_X, &PLAIN, false), 'x');
@@ -467,8 +690,11 @@ static void check_damage(void)
 		}
 		keymap_parse_xkb(km, copy, len);
 		/* Whatever it made of that, a lookup stays inside the table. */
-		for (unsigned code = 0; code < KEYMAP_CODES; code += 7)
+		for (unsigned code = 0; code < KEYMAP_CODES; code += 7) {
 			(void)keymap_text(km, code, &PLAIN);
+			(void)keymap_text(km, code,
+							  &(KeyMods){ .lock = true, .level3 = true });
+		}
 	}
 	free(copy);
 	free(km);
@@ -516,6 +742,7 @@ static const Fixture FIXTURE[] = {
 	  "! option = symbols\n"
 	  "  euro:e = +opt(e)\n"
 	  "  tst:ralt = +opt(ralt)\n"
+	  "  tst:rep = +opt(rep)\n"
 	  "  tst:missing = +tst(missing)\n"
 	  "  tst:gone = +nofile(x)\n" },
 	{ "keycodes/evdev",
@@ -585,6 +812,11 @@ static const Fixture FIXTURE[] = {
 	  "    augment key <AD02> { [ x, X ] };\n"
 	  "    replace key <AC01> { [ b ] };\n"
 	  "};\n"
+	  "partial alphanumeric_keys\n"
+	  "xkb_symbols \"rep\" {\n"
+	  "    include \"base\"\n"
+	  "    replace key <AC01> { [ b ] };\n"
+	  "};\n"
 	  "partial xkb_symbols \"loop\" {\n"
 	  "    include \"tst(loop2)\"\n"
 	  "    key <AD01> { [ l ] };\n"
@@ -627,10 +859,26 @@ static const Fixture FIXTURE[] = {
 	  "xkb_symbols \"augtype\" {\n"
 	  "    include \"tst(pergroup)\"\n"
 	  "    augment key <AD02> { type = \"TWO_LEVEL\", [ y, Y ] };\n"
+	  "};\n"
+	  "partial alphanumeric_keys\n"
+	  "xkb_symbols \"kept\" {\n"
+	  "    key <AD01> { type = \"ALPHABETIC\", [ q, 1 ] };\n"
+	  "    key <AD01> { [ w ] };\n"
+	  "    key <AD02> { type = \"TWO_LEVEL\", [ e, E ] };\n"
+	  "    key <AD02> { [ NoSymbol, NoSymbol, EuroSign ] };\n"
+	  "    key <AD03> { type = \"TWO_LEVEL\", [ r, R, at, section ] };\n"
+	  "    key <AD03> { type = \"FOUR_LEVEL\", [ t ] };\n"
+	  "    key <AD06> { [ y, Y, at, section ] };\n"
+	  "    augment key <AD06> { type = \"TWO_LEVEL\", [ z, Z ] };\n"
+	  "    key <AC01> { type = \"ALPHABETIC\", [ a, 1 ] };\n"
+	  "    replace key <AC01> { [ b, 2 ] };\n"
 	  "};\n" },
 	{ "symbols/opt",
 	  "partial xkb_symbols \"e\" {\n"
 	  "    key <AD03> { [ NoSymbol, NoSymbol, EuroSign ] };\n"
+	  "};\n"
+	  "partial xkb_symbols \"rep\" {\n"
+	  "    replace key <AC01> { [ c ] };\n"
 	  "};\n"
 	  "partial xkb_symbols \"ralt\" {\n"
 	  "    key <RALT> {\n"
@@ -828,6 +1076,27 @@ static void check_files(Keymap *km)
 		   km->sym[F_W][1][3], 0xa7);
 	}
 
+	/* A type once given stays until another takes its place, and cuts at
+	 * the end: a later statement that names none keeps it, the level it
+	 * adds past the type's own goes, and a longer type named later has the
+	 * levels the shorter one would have dropped. An augment gives a key with
+	 * no type one, and a replace takes one away. libxkbcommon 1.13.1's
+	 * answers to the same five keys. */
+	names_set(&n, "pc105", "tst", "kept", "");
+	if (load(km, &n, root, detail, sizeof detail, "files: tst(kept)")) {
+		EQ("files: a key redefined with no type", km->sym[K_Q][0][0], 'w');
+		EQ("files: keeps the one it had", km->caps[K_Q][0][0],
+		   KEY_CAPS_TURN);
+		EQ("files: which cuts a level added after it",
+		   km->sym[F_W][0][2], 0);
+		EQ("files: a longer type has the levels before it",
+		   km->sym[K_E][0][3], 0xa7);
+		EQ("files: an augment's type where there was none",
+		   km->sym[F_Z][0][2], 0);
+		EQ("files: a replaced key has no type", km->caps[K_A][0][0],
+		   KEY_CAPS_AUTO);
+	}
+
 	/* %(v), and a section that includes the default one. */
 	names_set(&n, "pc105", "tst", "alt", "");
 	if (load(km, &n, root, detail, sizeof detail, "files: tst(alt)")) {
@@ -858,6 +1127,26 @@ static void check_files(Keymap *km)
 		   keymap_text(km, K_Q, &m), 'q');
 	}
 
+	/* A replace starts over the key of its own piece's layout: the second's
+	 * leaves the first's alone, and an option's, which is read as the
+	 * first's, leaves the second's. */
+	names_set(&n, "pc105", "base,tst", ",rep", "");
+	if (load(km, &n, root, detail, sizeof detail, "files: base,tst(rep)")) {
+		EQ("files: replace in group 2 leaves group 1's key",
+		   keymap_text(km, K_A, &PLAIN), 'a');
+		EQ("files: and its second level", km->sym[K_A][0][1], 'A');
+		EQ("files: replace in group 2 starts its own over",
+		   km->sym[K_A][1][0], 'b');
+		EQ("files: and drops what that had", km->sym[K_A][1][1], 0);
+	}
+	names_set(&n, "pc105", "tst,base", "", "tst:rep");
+	if (load(km, &n, root, detail, sizeof detail, "files: an option's")) {
+		EQ("files: an option's replace takes group 1's key",
+		   km->sym[K_A][0][0], 'c');
+		EQ("files: and leaves group 2's", km->sym[K_A][1][0], 'a');
+		EQ("files: and its second level too", km->sym[K_A][1][1], 'A');
+	}
+
 	/* Options: a row under `layout option`, rows under `option`, and the
 	 * two that name what is not there, which the rest survives. */
 	names_set(&n, "pc105", "tst", "",
@@ -884,7 +1173,7 @@ static void check_files(Keymap *km)
 
 	/* The option that redefines a key: `compose:ralt` is `compose(ralt)`,
 	 * which makes the right Alt a two-level Multi_key and gives it a type
-	 * of its own. The concern `key_cut()` names is that a shorter type cuts
+	 * of its own. The concern `types_apply()` has is that a shorter type cuts
 	 * only the key it is set on: the right Alt's two levels cost it nothing
 	 * it cannot type anyway (it prints nothing either way), and every other
 	 * key keeps the third level its layout gave it, in both groups. */
@@ -1127,8 +1416,11 @@ static void check_damage_files(Keymap *km)
 		xkb_source_lend(&src, "symbols/tst", copy, tlen);
 		keymap_parse_xkb_from(km, BLOCK, sizeof BLOCK - 1, &src);
 		xkb_source_free(&src);
-		for (unsigned code = 0; code < KEYMAP_CODES; code += 7)
+		for (unsigned code = 0; code < KEYMAP_CODES; code += 7) {
 			(void)keymap_text(km, code, &PLAIN);
+			(void)keymap_text(km, code,
+							  &(KeyMods){ .lock = true, .level3 = true });
+		}
 	}
 	free(copy);
 	copy = malloc(rlen);
@@ -1179,6 +1471,7 @@ int main(void)
 	}
 	check_levels(km);
 	check_dead(km);
+	check_caps();
 	check_groups();
 
 	check_files(km);

@@ -124,9 +124,10 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	const FnlColor fill = { (float)(rgb >> 16 & 0xff) / 255.0f,
 							(float)(rgb >> 8 & 0xff) / 255.0f,
 							(float)(rgb & 0xff) / 255.0f, 1.0f };
-	int w_pt, h_pt;
-	fnl_window_size_pt(app, &w_pt, &h_pt);
-	fnl_overlay_rect(app, 0, 0, w_pt, h_pt, fill);
+	/* The content and not the window, whose top is the library's titlebar. */
+	int x, y, w, h;
+	fnl_content_rect_pt(app, &x, &y, &w, &h);
+	fnl_overlay_rect(app, x, y, w, h, fill);
 }
 
 int main(int argc, char **argv)
@@ -160,6 +161,9 @@ int main(int argc, char **argv)
 				fnl_last_error());
 		return 1;
 	}
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(app, false);
 
 	const char *sock = fnl_mcp_socket(app);
 	if (sock) {

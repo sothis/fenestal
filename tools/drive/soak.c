@@ -13,8 +13,8 @@
  * memory waits in a quarantine of up to 256 MiB before it is reused, and
  * the line climbs until that is full -- 116 to 384 MiB over ten minutes on
  * X11, where release held at 67,100 to 67,116 KiB over the same ten. So
- * under a checker the growth is printed and not judged, and the checker's
- * own reports, the leak check at exit among them, are what fail the run.
+ * under a sanitizer the growth is printed and not judged, and its own
+ * reports, the leak check at exit among them, are what fail the run.
  *
  *     soak                                    # x11, release, an hour
  *     soak x11-vulkan --variant asan --minutes 30
@@ -246,6 +246,7 @@ int main(int argc, char **argv)
 	 * how far it has grown on the baseline taken after the warm-up. */
 	const double start = mono();
 	long         base = 0, end_kib = 0;
+	double       ran = 0; /* seconds in, at the last sample */
 	int          status = 0;
 	bool         ended = false, stopped = false;
 	while (mono() - start < seconds) {
@@ -257,7 +258,8 @@ int main(int argc, char **argv)
 		const long kib = rss_kib(pid);
 		if (kib <= 0)
 			break;
-		const double t = (mono() - start) / 60.0;
+		ran            = mono() - start;
+		const double t = ran / 60.0;
 		end_kib        = kib;
 		if (!base && t >= warmup)
 			base = kib;
@@ -321,16 +323,30 @@ int main(int argc, char **argv)
 		fails[i] = failbuf[i];
 		nfails++;
 	}
-	if (base && grew > SLACK && (!strcmp(variant, "release") ||
-								 !strcmp(variant, "gc"))) {
+	/* The last sample is taken at the time asked for or past it. */
+	if (ran < seconds) {
+		const int i = nfails;
+		snprintf(failbuf[i], sizeof failbuf[0],
+				 "it ended after %.1f min of %g", ran / 60.0, minutes);
+		fails[i] = failbuf[i];
+		nfails++;
+	}
+	if (base && grew > SLACK && strcmp(variant, "asan") != 0 &&
+		strcmp(variant, "tsan") != 0) {
 		const int i = nfails;
 		snprintf(failbuf[i], sizeof failbuf[0],
 				 "resident set grew %.1f%% after the warm-up", 100.0 * grew);
 		fails[i] = failbuf[i];
 		nfails++;
 	}
-	/* One ended by the signal sent here to stop it is not one that failed. */
-	if (WIFSIGNALED(status) && !(stopped && WTERMSIG(status) == SIGTERM)) {
+	/* One that had to be stopped hung at its end, and the leak check there
+	 * never ran. */
+	if (stopped) {
+		snprintf(failbuf[nfails], sizeof failbuf[0],
+				 "it did not end by itself");
+		fails[nfails] = failbuf[nfails];
+		nfails++;
+	} else if (WIFSIGNALED(status)) {
 		snprintf(failbuf[nfails], sizeof failbuf[0],
 				 "the program died of signal %d", WTERMSIG(status));
 		fails[nfails] = failbuf[nfails];
@@ -352,7 +368,7 @@ int main(int argc, char **argv)
 		}
 	printf("==== %s/%s: %.0f min at %d sizes/s, %ld -> %ld KiB after the "
 		   "warm-up: ",
-		   target, variant, minutes, rate, base, end_kib);
+		   target, variant, ran / 60.0, rate, base, end_kib);
 	if (!nfails)
 		printf("held");
 	for (int i = 0; i < nfails; i++)
@@ -360,9 +376,9 @@ int main(int argc, char **argv)
 	printf(" ====\n");
 
 	Str extra = { 0 };
-	str_addf(&extra, "\"checks\": 3, \"failed\": %d, \"fails\": ", nfails);
+	str_addf(&extra, "\"checks\": 4, \"failed\": %d, \"fails\": ", nfails);
 	fails_json(&extra, fails, nfails);
-	str_addf(&extra, ", \"minutes\": %.1f, ", minutes);
+	str_addf(&extra, ", \"minutes\": %.1f, ", ran / 60.0);
 	if (base)
 		str_addf(&extra, "\"rss_base\": %ld, ", base);
 	else

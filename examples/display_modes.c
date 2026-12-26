@@ -12,20 +12,30 @@
  * moves the window to the next monitor. A cycles what a mode of another
  * shape than the panel's does -- squeezed, left out, stretched -- and O
  * what a TV timing an HDMI monitor overscans does, and R whether only the
- * panel's own refresh is offered. The list is printed
- * when it changes, which is what FNL_EVENT_OUTPUT, FNL_EVENT_OUTPUT_LIST
- * and FNL_EVENT_RESIZE say.
+ * panel's own refresh is offered. The list is printed when it changes,
+ * which is what FNL_EVENT_OUTPUT, FNL_EVENT_OUTPUT_LIST and
+ * FNL_EVENT_RESIZE say, and after A, O and R: what one of those makes of the
+ * list is no event where the mode shown stays in it.
  *
  * Shows: fnl_mode_count fnl_mode_get fnl_mode_current fnl_request_mode
  *        fnl_output_count fnl_output_name_at fnl_request_output
  *        fnl_set_aspect fnl_aspect fnl_set_overscan fnl_overscan
- *        fnl_set_rates fnl_rates fnl_pixel_aspect
+ *        fnl_set_rates fnl_rates fnl_pixel_aspect fnl_set_scene_motion
+ *        fnl_invalidate_in
  */
 
 #include <fenestal/fenestal.h>
 
 #include <stdio.h>
 #include <string.h>
+
+/* How long the list is given after A, O or R before it is printed: the
+ * main thread's next turn takes the choice, which is milliseconds off. */
+#define TAKEN_S 0.1
+
+typedef struct {
+	double due; /* when to print it for one of the three, or 0 */
+} State;
 
 /* The mode one step along the list from the one in force: the list is
  * largest first, so Down is smaller. */
@@ -45,25 +55,29 @@ static void step_mode(FnlApp *app, int by)
 	}
 }
 
-/* The output after the one the window is on, round to the first. The list
- * is by connector; the window's output is that alone on X11, Win32 and KMS,
- * and on Wayland the connector and then the model. */
+/* The output after the one the window is on, round to the first. The
+ * window's output is the list's own name for it, but on Wayland, where it is
+ * the connector and then the model in brackets. The whole name first, over
+ * all of the list: on macOS the second monitor of a model is the first's
+ * name and " (2)", which the shorter match alone would take for the first. */
 static void next_output(FnlApp *app)
 {
 	const int n = fnl_output_count(app);
-	/* Copied: the name is valid only until the next call on this thread,
-	 * and the loop below asks for another. */
-	char on[128];
+	/* Copied: the name is valid only until the next call on this thread. */
+	char on[160];
 	snprintf(on, sizeof on, "%s", fnl_output_name(app));
-	for (int i = 0; i < n; i++) {
+	int at = -1;
+	for (int i = 0; i < n && at < 0; i++)
+		if (on[0] && strcmp(on, fnl_output_name_at(app, i)) == 0)
+			at = i;
+	for (int i = 0; i < n && at < 0; i++) {
 		const char *name = fnl_output_name_at(app, i);
 		const size_t len = strlen(name);
-		if (len > 0 && strncmp(on, name, len) == 0 &&
-			(on[len] == '\0' || on[len] == ' ')) {
-			fnl_request_output(app, fnl_output_name_at(app, (i + 1) % n));
-			return;
-		}
+		if (len > 0 && strncmp(on, name, len) == 0 && on[len] == ' ')
+			at = i;
 	}
+	if (at >= 0)
+		fnl_request_output(app, fnl_output_name_at(app, (at + 1) % n));
 }
 
 static void print_list(FnlApp *app)
@@ -92,30 +106,44 @@ static void print_list(FnlApp *app)
 
 static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 {
-	(void)ud; (void)frame;
+	State *s   = ud;
+	bool print = false;
 	FnlEvent ev;
 	while (fnl_poll_event(app, &ev)) {
 		if (ev.type == FNL_EVENT_OUTPUT || ev.type == FNL_EVENT_RESIZE ||
 			ev.type == FNL_EVENT_OUTPUT_LIST)
-			print_list(app);
+			print = true;
 		if (ev.type != FNL_EVENT_KEY || !ev.key.pressed || ev.key.repeat)
 			continue;
-		if (ev.key.key == FNL_KEY_UP)
+		const FnlKey k = ev.key.key;
+		if (k == FNL_KEY_UP)
 			step_mode(app, -1);
-		else if (ev.key.key == FNL_KEY_DOWN)
+		else if (k == FNL_KEY_DOWN)
 			step_mode(app, 1);
-		else if (ev.key.key == FNL_KEY_TAB)
+		else if (k == FNL_KEY_TAB)
 			next_output(app);
-		else if (ev.key.key == FNL_KEY_A)
+		else if (k == FNL_KEY_A)
 			fnl_set_aspect(app, (FnlAspect)((fnl_aspect(app) + 1) % 3));
-		else if (ev.key.key == FNL_KEY_O)
+		else if (k == FNL_KEY_O)
 			fnl_set_overscan(app,
 							 (FnlOverscan)((fnl_overscan(app) + 1) % 3));
-		else if (ev.key.key == FNL_KEY_R)
+		else if (k == FNL_KEY_R)
 			fnl_set_rates(app, fnl_rates(app) == FNL_RATES_ALL
 								   ? FNL_RATES_NATIVE
 								   : FNL_RATES_ALL);
+		if (k == FNL_KEY_A || k == FNL_KEY_O || k == FNL_KEY_R)
+			s->due = frame->time + TAKEN_S;
 	}
+	if (s->due > 0.0 && frame->time >= s->due) {
+		s->due = 0.0;
+		print  = true;
+	}
+	/* The window draws nothing while nothing changes, so the frame that
+	 * prints it is asked for. */
+	if (s->due > 0.0)
+		fnl_invalidate_in(app, (int)(TAKEN_S * 1e3));
+	if (print)
+		print_list(app);
 }
 
 int main(void)
@@ -131,9 +159,14 @@ int main(void)
 	FnlApp *app;
 	if (fnl_init(&desc, &app) < 0)
 		return 1;
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(app, false);
+	State s = { 0.0 };
 	FnlCallbacks cb;
 	memset(&cb, 0, sizeof cb);
 	cb.size = sizeof cb;
+	cb.ud = &s;
 	cb.on_overlay = on_overlay;
 	const FnlResult rc = fnl_run(app, &cb);
 	fnl_shutdown(app);

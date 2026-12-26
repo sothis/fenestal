@@ -380,6 +380,17 @@ static void join(const char *lipo, const char *ar, const char *x86,
 	}
 }
 
+/* `path` made absolute: an archive taken apart into its members is read from
+ * another directory (merge_archive()). */
+static void whole_path(char *path, size_t size)
+{
+	char *full = realpath(path, NULL);
+	if (!full)
+		die("macos_universal: %s: cannot find it", path);
+	snprintf(path, size, "%s", full);
+	free(full);
+}
+
 int main(int argc, char **argv)
 {
 	root_of(argc > 0 ? argv[0] : "macos_universal");
@@ -467,6 +478,9 @@ int main(int argc, char **argv)
 	/* The joined tree's own directory, and build/ above it after a clean
 	 * sweep: the copy makes neither. */
 	fetch_mkdir_p(odir);
+	whole_path(xdir, sizeof xdir);
+	whole_path(adir, sizeof adir);
+	whole_path(odir, sizeof odir);
 	if (!fetch_copytree(xdir, odir))
 		die("macos_universal: cannot copy %s", xdir);
 

@@ -228,6 +228,9 @@ int main(void)
 	desc.renderers      = FNL_RENDERERS_ANY;
 	if (fnl_init(&desc, &s.app) < 0)
 		return 1;
+	/* A still picture: the scene's clock, which runs from the first frame, is
+	 * stopped, or the window would draw every frame and never rest. */
+	fnl_set_scene_motion(s.app, false);
 
 	intptr_t handle;
 #ifdef _WIN32

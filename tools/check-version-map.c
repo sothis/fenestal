@@ -18,7 +18,9 @@
  * `fnl_*`, which the major-0 rules allow (every minor may break the one
  * before); from 1.0 a wildcard is refused, since it would put every later
  * addition in the oldest node and a program built against 1.1 could then
- * load under 1.0.
+ * load under 1.0. A release's tag closes its node, which CLOSED below holds
+ * to the functions it was tagged with: an addition of the next minor's that
+ * went into it would load under the release and end at the call.
  *
  * With --so, every `fnl_*` symbol the object exports must carry the node
  * the map puts it in, which is what proves the linker applied the script
@@ -29,6 +31,7 @@
  */
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -358,6 +361,73 @@ static bool has_name(const char (*set)[96], int n, const char *name)
 	return false;
 }
 
+/* The nodes a tag has closed, by how many functions each has and the FNV-1a
+ * hash of their names in order, a newline after each. A row is added with the
+ * release that closes the node; this program says an open one's figures. */
+static const struct {
+	const char *node;
+	int         n;
+	uint32_t    hash;
+} CLOSED[] = {
+	{ "FENESTAL_1_0", 146, 0x60e6ca74u },
+	{ "FENESTAL_1_1", 17, 0x82d58d1eu },
+	{ "FENESTAL_1_2", 63, 0x1b0049a0u },
+};
+
+static int name_order(const void *a, const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static uint32_t node_hash(const Node *node)
+{
+	const char *names_of[512];
+	for (int i = 0; i < node->n; i++)
+		names_of[i] = node->pats[i];
+	qsort(names_of, (size_t)node->n, sizeof names_of[0], name_order);
+	uint32_t h = 0x811c9dc5u;
+	for (int i = 0; i < node->n; i++) {
+		for (const char *p = names_of[i]; *p; p++)
+			h = (h ^ (unsigned char)*p) * 0x01000193u;
+		h = (h ^ '\n') * 0x01000193u;
+	}
+	return h;
+}
+
+/* Each node a tag has closed as it was tagged, and none but the newest
+ * without a row: what follows a node is the release after it. */
+static void check_closed(const Node *nodes, int nn)
+{
+	for (int i = 0; i < nn; i++) {
+		const uint32_t h   = node_hash(&nodes[i]);
+		bool           row = false;
+		for (size_t k = 0; k < sizeof CLOSED / sizeof CLOSED[0]; k++) {
+			if (strcmp(CLOSED[k].node, nodes[i].name))
+				continue;
+			row = true;
+			if (CLOSED[k].n != nodes[i].n || CLOSED[k].hash != h)
+				problem("node %s was closed by its release's tag with %d "
+						"functions (0x%08x) and lists %d (0x%08x): an "
+						"addition goes in the newest node",
+						nodes[i].name, CLOSED[k].n, (unsigned)CLOSED[k].hash,
+						nodes[i].n, (unsigned)h);
+		}
+		if (!row && i + 1 < nn)
+			problem("node %s is followed by %s and has no row in CLOSED: "
+					"{ \"%s\", %d, 0x%08xu }",
+					nodes[i].name, nodes[i + 1].name, nodes[i].name,
+					nodes[i].n, (unsigned)h);
+	}
+	for (size_t k = 0; k < sizeof CLOSED / sizeof CLOSED[0]; k++) {
+		bool there = false;
+		for (int i = 0; i < nn; i++)
+			there = there || !strcmp(CLOSED[k].node, nodes[i].name);
+		if (!there)
+			problem("fenestal.map has no node %s, which a release has",
+					CLOSED[k].node);
+	}
+}
+
 /* readelf's dyn-syms, the check the map is proved against. */
 static int check_so(const char *path, const Node *nodes, int nn,
 					int wildcard, char (*expected)[96], int nexpected,
@@ -547,6 +617,8 @@ int main(int argc, char **argv)
 			}
 		}
 	}
+	if (major >= 1)
+		check_closed(nodes, nn);
 	if (wildcard < 0) {
 		for (int i = 0; i < nnames; i++)
 			if (owner_of(names[i]) < 0)
@@ -583,6 +655,9 @@ int main(int argc, char **argv)
 			   "before 1.0.\n", nn);
 	else
 		printf("version map agrees with the headers: %d nodes, %d "
-			   "functions named.\n", nn, nowners);
+			   "functions named; the newest is %s, %d functions "
+			   "(0x%08x).\n",
+			   nn, nowners, nodes[nn - 1].name, nodes[nn - 1].n,
+			   (unsigned)node_hash(&nodes[nn - 1]));
 	return 0;
 }

@@ -52,6 +52,10 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#elif defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
 #endif
 #endif
 
@@ -92,6 +96,7 @@ static Held held(void)
 static const char *const HELD_NAMES[3] = { "handles", "GDI objects",
 										   "USER objects" };
 #else
+#if !defined(__FreeBSD__)
 static long count_dir(const char *path)
 {
 	DIR *d = opendir(path);
@@ -104,9 +109,32 @@ static long count_dir(const char *path)
 	closedir(d);
 	return n;
 }
+#endif
+/* The descriptors told apart by number, so that a count that grew can say
+ * what it grew by. */
+#define FD_MAX 1024
 /* Linux lists both under /proc. macOS has no /proc: its descriptors are
- * /dev/fd, and its threads are the task's, asked of Mach. */
-#if defined(__APPLE__)
+ * /dev/fd, and its threads are the task's, asked of Mach. FreeBSD mounts none
+ * and lists three under /dev/fd: its threads are in the kernel's record of
+ * the process, and its descriptors are asked after one by one. */
+#if defined(__FreeBSD__)
+static long count_threads(void)
+{
+	struct kinfo_proc kp;
+	size_t len = sizeof kp;
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)getpid() };
+	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof kp)
+		return -1;
+	return kp.ki_numthreads;
+}
+static long count_fds(void)
+{
+	long n = 0;
+	for (int fd = 0; fd < FD_MAX; fd++)
+		n += fcntl(fd, F_GETFD) != -1;
+	return n;
+}
+#elif defined(__APPLE__)
 #define FD_DIR "/dev/fd"
 static long count_threads(void)
 {
@@ -126,19 +154,40 @@ static long count_threads(void)
 	return count_dir("/proc/self/task");
 }
 #endif
+#if !defined(__FreeBSD__)
+static long count_fds(void)
+{
+	return count_dir(FD_DIR);
+}
+#endif
 
 static Held held(void)
 {
-	Held h = { count_dir(FD_DIR), count_threads(), 0 };
+	Held h = { count_fds(), count_threads(), 0 };
 	return h;
 }
 static const char *const HELD_NAMES[3] = { "descriptors", "threads", "-" };
 
-/* What each descriptor is, by number, so that a count that grew can say what
- * it grew by. */
-#define FD_MAX 1024
+/* What each descriptor is. */
 static char fd_was[FD_MAX][96];
 
+#if defined(__FreeBSD__)
+static void fds_note(char (*into)[96])
+{
+	for (int fd = 0; fd < FD_MAX; fd++) {
+		/* What it names, a file by its path; the rest, a socket or a queue,
+		 * by the kernel's number for its kind. */
+		struct kinfo_file kf = { .kf_structsize = sizeof kf };
+		into[fd][0] = '\0';
+		if (fcntl(fd, F_KINFO, &kf) == -1)
+			continue;
+		if (kf.kf_path[0])
+			snprintf(into[fd], sizeof into[fd], "%.95s", kf.kf_path);
+		else
+			snprintf(into[fd], sizeof into[fd], "(kind %d)", kf.kf_type);
+	}
+}
+#else
 static void fds_note(char (*into)[96])
 {
 	DIR *d = opendir(FD_DIR);
@@ -166,6 +215,7 @@ static void fds_note(char (*into)[96])
 	}
 	closedir(d);
 }
+#endif
 
 static void fds_report(void)
 {
@@ -178,13 +228,38 @@ static void fds_report(void)
 }
 #endif
 
-/* The handler SIGINT has, as something to compare: what the host had before
- * the first fnl_init() is what every fnl_shutdown() must put back. */
-static void (*sigint_handler(void))(int)
+/* The handlers of the signals the library takes (app.c's SIGS), as something
+ * to compare: what the host had before the first fnl_init() is what every
+ * fnl_shutdown() must put back. */
+static const int TAKEN[] = {
+	SIGINT, SIGTERM,
+#if !defined(_WIN32)
+	SIGHUP,
+#endif
+};
+#define TAKEN_N (sizeof TAKEN / sizeof TAKEN[0])
+
+typedef struct {
+	void (*h[TAKEN_N])(int);
+} Handlers;
+
+static Handlers handlers(void)
 {
-	void (*h)(int) = signal(SIGINT, SIG_DFL);
-	signal(SIGINT, h);
-	return h;
+	Handlers now = { { 0 } };
+	for (size_t i = 0; i < TAKEN_N; i++) {
+		now.h[i] = signal(TAKEN[i], SIG_DFL);
+		signal(TAKEN[i], now.h[i]);
+	}
+	return now;
+}
+
+static bool handlers_are(const Handlers *host)
+{
+	const Handlers now = handlers();
+	for (size_t i = 0; i < TAKEN_N; i++)
+		if (now.h[i] != host->h[i])
+			return false;
+	return true;
 }
 
 /* ---- callbacks ----------------------------------------------------------- */
@@ -521,19 +596,20 @@ int lifecycle_main(int argc, char **argv)
 #endif
 	null_app();
 	bad_descriptors();
-	void (*host)(int) = sigint_handler();
+	const Handlers host = handlers();
 	wrong_threads();
-	check(sigint_handler() == host,
-		  "SIGINT is the host's again after that lifetime");
+	check(handlers_are(&host),
+		  "the terminating signals are the host's again after it");
 
 	Held first = { 0, 0, 0 }, last = { 0, 0, 0 };
 	bool nvidia = false;
 	for (int i = 0; i < cycles; i++) {
-		/* Each lifetime a different antialiasing mode, every other one at a
-		 * pinned scene size, and the other half pinned the next time round, so
-		 * that every mode comes both ways: the offscreen targets' build and teardown are
-		 * part of what a lifetime must give back -- and TAAU's resolve and its
-		 * history are two more images the device holds. */
+		/* Each lifetime a different antialiasing mode, every other one at
+		 * a pinned scene size, and the other half pinned the next time
+		 * round, so that every mode comes both ways: the offscreen
+		 * targets' build and teardown are part of what a lifetime must
+		 * give back -- and TAAU's resolve and its history are two more
+		 * images the device holds. */
 		static const FnlAntialias AA[4] = { FNL_AA_NONE, FNL_AA_MSAA,
 											FNL_AA_MLAA, FNL_AA_TAAU };
 		Run r        = { false, 0, 8, false, false, AA[i % 4],
@@ -583,8 +659,8 @@ int lifecycle_main(int argc, char **argv)
 			 HELD_NAMES[2], first.c, last.c);
 	check(last.c <= first.c, line);
 #endif
-	check(sigint_handler() == host,
-		  "SIGINT is the host's again after every lifetime");
+	check(handlers_are(&host),
+		  "and are the host's again after every lifetime");
 
 	printf("%s\n", failures ? "FAILED" : "all held");
 	return failures ? 1 : 0;

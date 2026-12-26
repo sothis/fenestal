@@ -78,7 +78,7 @@ Wayland and X11 here, and on KWin); PipeWire's wait growing for a stream
 that fails soon after it stands (a target refused at the link); and
 Win32's wake posted afresh when its window closes.
 
-Fixed by reading on 2026-12-24, parsed and not compiled or run, each owed a
+Fixed by reading on 2026-12-24, built in every tree and not run, each owed a
 check beside a round of every environment: Win32's requests to a minimized
 window (`iconic_settle()`: fullscreen, a size and an output asked by the MCP
 port with the window down, then restored), its drag begun with no button
@@ -94,6 +94,86 @@ back with other modes; TAAU with the vector set in `on_record`
 largest image; more than 64 images on Vulkan and Direct3D 12; Core Audio's
 period on a new default device; a capture (`fnl_audio_capture_start()`)
 across a device unplugged; and `uinput-hands`' pad with X and Y by letter.
+
+Fixed by reading on 2026-12-25, in a review of the whole tree, built in every
+tree of `./build.sh all` on 2026-12-26 and not run, each owed a check beside
+a round of every environment (`CHANGELOG.md` *Unreleased* has what a caller
+sees):
+
+- **The CI jobs**, whose changes were read and loaded as YAML alone.
+- **Overlay**: round boxes, text ink and a clip off the window, looked at on
+  each renderer and on KMS's copy path.
+- **Vulkan**: `FNL_FAULT=device-lost@60,vk-before-scene@3` with two windows,
+  and `renderer-move-refused@1,vk-before-scene@2` with a move asked for, then
+  F10; a device lost after one of two windows was closed; 1025 pictures, one
+  swapped at rest; the border dragged on NVIDIA's X11 driver.
+- **Direct3D 12**: `FNL_FAULT=d3d12-removed@300` with two windows, and vsync
+  toggled during a resize sweep.
+- **Metal**: `FNL_FAULT=metal-cb-failed@200` in a `gc` tree and the window
+  left at rest: one frame more and then none.
+- **Pacing**: a Wayland window moved from a fast to a slow output and back
+  with `--frame-times` (the hold learnt again, no deadline missed); under
+  `fnl_set_scene_budget_ms()` (`examples/scene_vulkan.c`'s B), a border dragged
+  (no bars) and *Recalibrate* clicked (the scene native until it ends);
+  1280x720 pinned in 1366x768 (no black line);
+  *Recalibrate* ended early by a second window, then that closed.
+- **Supersampling**: the resolve's cost and picture at 150, 200 and 400 % on
+  each renderer, its bilinear pairs being a model's (DESIGN *Supersampling*);
+  its route straight into the window (`scene_ss_direct()`), with and without
+  FSAA, against a build where that answers false, no pixel to differ, and the
+  time it saves; a pixel scene under 150 %, its edges and `fnl_pixels_at()`.
+- **The pixel scene on an X server 16 or 30 bits deep** (`vk_copy_order()`):
+  `examples/pixels.c` and the testbed's copied scene under lavapipe on Xvnc or
+  Xephyr at each depth, drawn and not black.
+- **Text entry on all five backends**: a key held down across
+  `fnl_set_text_input()`, and the field opened by the key that is pressed (the
+  testbed's), neither typing nor repeating into it, on Windows by `WM_CHAR`
+  too; a composition past 255 bytes arriving whole. Caps Lock on a German
+  keyboard's letters, digits and sharp s, and an accent with a space and twice,
+  by the round's typing sections (`known_layout()`, X11's spare key) on X11,
+  Wayland and KMS, on Wayland once more under `FNL_NO_INPUT_METHOD=1`.
+- **The examples and demos**: each still example drawing no frame at rest
+  (`FNL_ECHO_EVENTS=1` and the CPU read), and a scene pipeline refused closing
+  the window with its reason; `display_modes`' O key on a Mac with two monitors
+  of one model, which the lab does not have.
+- **TAAU at rest**: F2 pressed with the star or the cube turning, the resting
+  frame's edges against a picture of the same pose with no history.
+- **The port**: `mcp-check`, and by hand `record` for over 30 s with a second
+  client waiting, `capture {"time":2}` right after a GPU asked for, `record`
+  to a FIFO nobody reads, to a socket's path, and on Windows to a named pipe.
+- **Windows**: a maximize asked of a minimized window; fullscreen left after
+  its monitor is unplugged, and after F11 on a window maximized on another
+  monitor than its restored rectangle's; Win+Space, then a binding; a key let
+  go during a titlebar drag; the wheel over the drag strip; the taskbar's
+  close under `confirm_close`; the window opened at a place on a monitor of
+  another density; a close while a border is dragged (`win32_thread_join()`).
+- **macOS**, with `FNL_ECHO_EVENTS=1`: a capture, then the agent's `nudge 10
+  0` (10.0, not 20.0); one slow click of a real wheel; Ctrl+Tab; the Dock's
+  Quit with nothing moving; Command-Tab away from a capture and a click back;
+  `fnl_set_fullscreen(false)` with `fnl_minimize()` after it.
+- **X11, Wayland, KMS**: `x11-vulkan`, `x11-vulkan-bare`, `wayland-vulkan`,
+  `wayland-vulkan-bare` and `kms-vulkan-bare`, the last also with
+  `FNL_FAULT=kms-no-lease` and vsync toggled; a night light on another
+  terminal, by eye. HDR switched in a monitor's own menu, its modes staying,
+  under a window that asks for HDR (`output_hdr_look()`): by hand on an HDR
+  monitor, or on a bare machine by the connector's `edid_override` in debugfs,
+  given the monitor's EDID with an HDR block, without it, and with its whole
+  extension left out, which is followed 5 s later, and a hotplug after each.
+- **Audio and pads**: `uinput-hands`' pad on Linux and FreeBSD; the mixer's
+  changes by `fnl_audio_capture_start()`'s WAV (a filter on and off, a
+  two-channel sound turned positional, a bus change, a timed play with an
+  offset); WASAPI with every device pulled out for some seconds; a voice's
+  handle not heard until its own play is taken.
+- **The harness**, whose checks were mended by reading: a round over every
+  environment, where those of a click capturing the pointer, relative motion,
+  a refresh's output event, the port's four in `mcp-check` and the input
+  method's section give their first real answer; the keyboard layout put back
+  on the Mac and the laptops after a round that is interrupted; `round --down`;
+  a helper left by a round that died, replaced; a sweep copying a tree once a
+  variant; `options_wayland.sh`; `portal --probe`; `lifecycle` on FreeBSD,
+  whose counts were not read there; `pace-sweep` on a bare machine; `soak`,
+  `signals` and `status`; and a benchmark's record and panel, its thread count
+  read while the run's threads are there.
 
 ## Checks that can be run here and have not been
 
@@ -154,12 +234,16 @@ desk's GNOME, Wayland and X11, on 2026-12-16 (the ledger,
   scaling chain leaves `present_scale` alone (`scale_check()`); its depth
   history, in a half-float image of its own, keeps a reverse-Z scene's.
 - **TAAU's resolve as it now is** (DESIGN *Antialiasing*: the sample taken
-  as drawn, the history read by a cubic and clipped to a variance box): its
-  cost against a direct frame at native size and pinned at a half and a
-  quarter, the depth rejection's table on `demos/motion` again, and the
-  star's edge steps against FSAA and MLAA -- every figure in that section
-  was the earlier resolve's. Its translations drawn on Direct3D 12 and
-  Metal, which read the scene by `texelFetch` now (`Load`, `read()`).
+  as drawn, the history read by a cubic and clipped to a variance box, and at
+  an outline held near the read at the centre): its cost against a direct
+  frame at native size and pinned at a half and a quarter, the depth
+  rejection's table on `demos/motion` again, and the star's edge steps
+  against FSAA and MLAA -- every figure in that section was the earlier
+  resolve's, or a model's. `demos/motion` under `FNL_FRAME_TIME=1` with F2 and
+  F3, cube and camera held while the jitter runs: its outline blinked and
+  should shiver at most. The testbed writes no depth and shows none of it.
+  Its translations drawn on Direct3D 12 and Metal, which read the scene by
+  `texelFetch` now (`Load`, `read()`).
 - **Antialiasing refused at a size**, the two not run with TAAU's and the
   whole target's (DESIGN *Antialiasing*): MLAA's own image, which wants a
   pinned scene (`scene-mlaa` under the testbed's `--bench-run
@@ -187,10 +271,12 @@ desk's GNOME, Wayland and X11, on 2026-12-16 (the ledger,
 - **A Wayland window asking for the keyboard** (`activation_request()`):
   launched from GNOME's menu here and KDE's on schenker, the window takes
   the keys -- the launcher's `XDG_ACTIVATION_TOKEN` spent on the first
-  window, the window's own token asked for beside it. Both are sent after
-  the first configure, before the first frame's buffer maps the surface;
-  where a compositor passes over an activation for a surface not yet
-  mapped, the request moves to after the first present.
+  window -- and a second window opened by a key or a click in the first
+  takes them from it, by a token that names the first. On KDE once more with
+  focus stealing prevention at High, where a new window has them by its token
+  alone. Sent after the first configure, before the first frame's buffer maps
+  the surface, which mutter 46 passes over: whether that release is worth
+  asking again after the first present.
 - **The GPU ranking**: a direct entry with no figure -- the measured entries
   come first and the window goes to one; the GPU box's *Recalibrate* with
   both monitors, `FNL_GPU_RANK` unset, then the window on the second;
@@ -350,9 +436,10 @@ Tools optional feature), so the checks that name it wait on that.
 - **Whether Winsock answers `WSAEWOULDBLOCK`** to a connect on a busy
   program's socket: a second program on a live path refused it (DESIGN
   *Driven from inside*), by a connect that succeeded, not one left pending.
-- **A Windows program's port dialled again**: `env_start()` dials the bridge
-  again for up to a minute while the program lives. The first dial has
-  answered every time since, so the second has not been seen.
+- **A Windows program's port dialled again**: `agent_run()` waits until the
+  program's socket is there, and `agent_start()` dials the bridge again for up
+  to a minute where one fails all the same. The first dial has answered every
+  time since, so the second has not been seen.
 
 ### The Mac
 

@@ -83,7 +83,7 @@ typedef struct {
  * loss or a move to another renderer may free what it reads, so anywhere
  * else it returns false and writes nothing. False too where Metal does
  * not draw this window. */
-FNL_API bool fnl_metal_gpu(FnlApp *app, FnlMetalGpu *out);
+FNL_API bool fnl_metal_gpu(FnlApp *app, FnlMetalGpu *out); /* [render] */
 
 /* What a render pipeline state for each target must be built with: the
  * sample count, and the colour and depth attachments' formats
@@ -106,7 +106,7 @@ typedef struct {
 } FnlMetalSceneLayout;
 
 FNL_API bool fnl_metal_scene_layout(FnlApp *app, FnlSceneTarget target,
-									FnlMetalSceneLayout *out);
+									FnlMetalSceneLayout *out); /* [render] */
 
 /* This frame's scene: the encoder it is recorded into, the command buffer
  * that encoder belongs to, and the rectangle of the target it is drawn

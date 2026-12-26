@@ -40,10 +40,11 @@
 #define D3D_PRESENT_FAILS 8
 
 /* The fixed descriptor slots. Render targets: the back buffers, then the
- * scene's three images; depth: the window's, then the scene's two; shader
+ * scene's images, its multisampled one, the supersampled grid, MLAA's output
+ * and TAAU's histories; depth: the window's, then those three scenes'; shader
  * resources, in the one shader-visible heap: the atlas, the scene, MLAA's
- * output, the cover; samplers: nearest for the atlas, linear for the
- * scene. */
+ * output, the cover, the grid, the histories and the runs TAAU's resolve
+ * reads; samplers: nearest for the atlas, linear for the rest. */
 enum {
 	RTV_BACK0 = 0,
 	RTV_SCENE = D3D_BUFFERS,
@@ -155,6 +156,8 @@ struct RendererState {
 	 * FnlOutputColor::peak takes, not nits (a caller scaling it by 80
 	 * alone is right only where sdr_scale is 1). */
 	float sdr_scale, peak;
+	/* The monitor the three above were read from. */
+	HMONITOR colour_of;
 
 	/* ---- the device ---------------------------------------------------- */
 	ID3D12Device *device;
@@ -209,9 +212,9 @@ struct RendererState {
 	 * it since: a frame that bailed before its present. The next frame
 	 * does not wait again, which would sit out the whole timeout. */
 	bool frame_waited;
-	/* Waits skipped -- on a frame that answered a size, and every frame
-	 * under sync interval 0 (frame.c) -- each a count the object may be
-	 * ahead by; taken back without blocking at the next wait. */
+	/* Waits skipped -- every frame's under sync interval 0, and one that ran
+	 * out its bound (frame.c) -- each a count the object may be ahead by;
+	 * taken back by waiting for it, a moment each, at the next wait. */
 	int frame_owed;
 	/* Presents in a row that failed with the device alive; at
 	 * D3D_PRESENT_FAILS the device is rebuilt (frame.c). */
@@ -309,7 +312,7 @@ struct RendererState {
 	/* The resolve: the fetch's vertex stage and a fragment stage reading four
 	 * images, so a state of its own. */
 	ID3D12PipelineState *pso_taau;
-	/* The cover: the fetch's shaders blended by a constant, drawing
+	/* The cover: a caller's picture's shaders blended by a constant, drawing
 	 * App::snap -- the frame read back before a move -- as a texture of
 	 * this device, the App::snap_gen it was uploaded from or last tried
 	 * for (d3d_overlay_cover()), and whether that try gave the texture:

@@ -112,13 +112,15 @@
  *              fnl_post() run on that thread too, and an image is made,
  *              asked about or destroyed there.
  *   [render]   only from inside a device callback -- on_gpu_created or
- *              on_record -- on the thread that runs it, which for the first
+ *              on_record, and on_overlay where the function's text names it
+ *              -- on the thread that runs it, which for the first
  *              on_gpu_created is the one that called fnl_run(). Outside
  *              them it does nothing.
  *
  * The library owns a render thread of its own once fnl_run() is called -- one
- * per window. It is not yours to start, stop or join, and the only thing that
- * runs on it that you write is on_record.
+ * per window. It is not yours to start, stop or join. What runs on it that
+ * you write is on_record, on_overlay, every device callback after the first
+ * on_gpu_created, and what fnl_post() was given.
  *
  * A window's callbacks run on the thread that runs that window's frame, and
  * every callback is handed the window's app. Two windows' callbacks are two
@@ -250,8 +252,9 @@ typedef void (*FnlLogFn)(void *ud, FnlLogLevel lvl, const char *msg);
 /* Drop lines below this before they reach the sink: FNL_LOG_WARN silences the
  * INFO lines a release build does not want, without every caller filtering
  * them. FNL_LOG_DEBUG, the default, is everything; FNL_LOG_ERROR alone is
- * what went wrong. The diagnostics -- echo_events, --frame-times, the GPU
- * list -- print at INFO, so a caller that wants them wants FNL_LOG_DEBUG. */
+ * what went wrong. Two of the diagnostics, frame_times and the GPU list,
+ * print at INFO; echo_events writes to stderr, past the sink and this level
+ * alike. */
 FNL_API void fnl_set_log_level(FnlLogLevel lvl); /* [any] */
 /* The log sink (FnlInitDesc::log) and this level are the process's, one of
  * each: a second fnl_init() on another host re-points them for the first
@@ -402,7 +405,9 @@ typedef struct {
 	 * "<GPU>, on <driver>", which fnl_request_gpu() takes, the window then
 	 * drawn on the GPU with that entry's renderer (fnl_gpu_renderer_at()).
 	 * "nouveau" or "nvidia" also binds that one before the first
-	 * frame, and "switch" leaves the GPU alone. The move is a root
+	 * frame, and "switch" keeps the one it is on -- though a GPU on
+	 * nouveau whose NVIDIA module is not loaded yet is moved there and
+	 * back once, before the window opens, to load it. The move is a root
 	 * helper's, asked through a socket or through sudo (DESIGN *Another
 	 * kernel driver, with the window open*). Under a window server, which
 	 * may hold the GPU itself, it is refused with a line.
@@ -579,9 +584,15 @@ typedef struct {
 	 * calls fnl_quit(), so a game can ask "leave?" or save first. Off, the
 	 * default, the request closes the window as it always has, the event
 	 * beside it -- but for the key, which closes with no event, as it did
-	 * before 1.2. fnl_quit() always closes, and so does a signal the library
-	 * handles (install_signal_handlers). FNL_ACTION_CLOSE is Escape until
-	 * bound otherwise, so a program that reads Escape itself gets the
+	 * before 1.2. fnl_quit() always closes, and so do a signal the library
+	 * handles (install_signal_handlers) and the end of the user's session
+	 * (a logout or a shutdown, on Windows and macOS), which asks nobody:
+	 * its event finds fnl_is_closing() true already, where a question's
+	 * finds it false.
+	 * A minimized window draws nothing to ask in: on Windows and macOS one
+	 * closed from outside is brought back first, and elsewhere the event
+	 * waits until the window is shown again. FNL_ACTION_CLOSE is Escape
+	 * until bound otherwise, so a program that reads Escape itself gets the
 	 * question as well as the key: fnl_set_binding() it to nothing.
 	 * Since 1.2. */
 	bool confirm_close;
@@ -754,7 +765,11 @@ typedef struct {
 	/* Seconds into the scene's animation, or 0 while motion is off. Use this
 	 * rather than `time` for anything that moves: a change in it is a reason
 	 * to record the frame, so frozen at zero a still window records
-	 * nothing. */
+	 * nothing. A float, whose steps grow with the time: 8 ms after 18 hours
+	 * and 31 ms after 73, where a 60 Hz frame repeats the one before it. A
+	 * program left running that long restarts it, off and on
+	 * (fnl_set_scene_motion()), or keeps a clock of its own and calls
+	 * fnl_invalidate(). */
 	float scene_time;
 	/* The subpixel offset this frame's scene is to be rasterised at, in
 	 * pixels of the scene, for a temporal accumulation to gather its samples
@@ -764,8 +779,9 @@ typedef struct {
 	 * (the demos fold it into the projection's z column, which multiplies
 	 * z, and w is -z there). A constant added to clip.x instead is divided
 	 * away in proportion to depth. Zero unless FNL_AA_TAAU is in force and
-	 * the scene is moving; a caller that draws without it loses the
-	 * accumulation and nothing else. */
+	 * the scene is moving, or stopped within the last few frames, which are
+	 * drawn on so that what then stands is antialiased; a caller that draws
+	 * without it loses the accumulation and nothing else. */
 	float jitter_x, jitter_y;
 
 	/* The colour of the target this frame draws into: what its values mean,
@@ -1000,7 +1016,9 @@ typedef enum {
 	 * rather than something you infer. See fnl_poll_event(). What a gap
 	 * held may have ended in it -- a button's release, a contact's
 	 * TOUCH_UP or TOUCH_CANCEL -- so a program that tracks those lets them
-	 * all go here, as at a focus leave. */
+	 * all go here, as at a focus leave. What nothing else would say again is
+	 * told after it all the same: a pad that came or went, a clipboard's
+	 * answer, images gone with a device. */
 	FNL_EVENT_LOST = 13, /* ev.lost */
 
 	/* Input again, and down here because the list is append-only: what a key
@@ -1030,7 +1048,8 @@ typedef enum {
 	/* Input again, and appended here for the reason the list is append-only:
 	 * the pointer arriving at the window and leaving it. Where it is: at the
 	 * edge it crossed, which for a drag that leaves is where the button is
-	 * held. A captured pointer has no position to arrive at or leave from.
+	 * held. A captured pointer has no position to arrive at or leave from:
+	 * one the focus took away meanwhile is told once the capture ends.
 	 * KMS posts them as the pointer goes from one window's output to the
 	 * next, and a window alone on the display has no outside to leave. */
 	FNL_EVENT_ENTER = 19, /* ev.presence */
@@ -1074,7 +1093,9 @@ typedef enum {
 	 * act on UP alone. MOVE coalesces per contact, as motion does. The first
 	 * contact is also the pointer, a left press where it lands, unless
 	 * FnlInitDesc::no_touch_pointer says not; the library's own titlebar
-	 * follows it either way. Since 1.2. */
+	 * follows it either way. One that lands on that titlebar, on a control
+	 * in it or on a resize edge is the library's from its DOWN to its UP,
+	 * and none of these is posted for it. Since 1.2. */
 	FNL_EVENT_TOUCH_DOWN   = 25, /* ev.touch */
 	FNL_EVENT_TOUCH_MOVE   = 26, /* ev.touch */
 	FNL_EVENT_TOUCH_UP     = 27, /* ev.touch */
@@ -1150,8 +1171,8 @@ typedef struct {
  * device's counts, so how far a hand's movement goes follows the mouse's
  * resolution. Accelerated, the desktop pointer's own movement, on X11,
  * whose core protocol reports positions alone (raw motion is XInput 2's,
- * which the library does not speak), and on macOS, whose events carry the
- * cursor's deltas. */
+ * and the library does not ask for it), and on macOS, whose events carry
+ * the cursor's deltas. */
 typedef struct {
 	double dx, dy;
 } FnlRelativeEvent;
@@ -1200,7 +1221,11 @@ typedef struct {
 	bool lost;
 } FnlImageLostEvent;
 typedef struct {
-	int claim; /* the claim's index this frame, or -1 for none */
+	/* The claim's index, in the order the last frame made its claims. The
+	 * focus moves and is never taken away: where the claim that has it is
+	 * no longer made, no event says so, and the ring is the caller's to
+	 * drop. */
+	int claim;
 } FnlClaimFocusEvent;
 typedef struct {
 	FnlAntialias aa;
@@ -1240,13 +1265,14 @@ typedef struct {
 } FnlTextEvent;
 
 /* The composition's and the clipboard's: a length and not the text, because
- * neither has an upper bound and an event is a fixed size -- the bytes the
- * getter had when the event was posted, terminator not counted, which is
- * the room to give its copy. The getter answers with the text as it stands
- * now, and a newer composition may have replaced this one before the event
- * is drained: ask with a NULL buffer for the length, or size generously and
- * use the length the getter returns. Zero is a composition that ended, or a
- * clipboard with no text in it. */
+ * a clipboard has no upper bound, a composition may be a paragraph (4095
+ * bytes of it are kept, cut at a character's start) and an event is a fixed
+ * size -- the bytes the getter had when the event was posted, terminator not
+ * counted, which is the room to give its copy. The getter answers with the
+ * text as it stands now, and a newer composition may have replaced this one
+ * before the event is drained: ask with a NULL buffer for the length, or size
+ * generously and use the length the getter returns. Zero is a composition that
+ * ended, or a clipboard with no text in it. */
 typedef struct {
 	unsigned length;
 } FnlLengthEvent;
@@ -1290,11 +1316,12 @@ typedef enum {
 } FnlPenFlags;
 
 /* A pen: where it is in window points, the tip's pressure 0 to 1 (0 off
- * the surface), its tilt from upright in degrees, -90 to 90 each way (0 where
- * the device does not say), and FnlPenFlags. A pen leaving range is one
- * event without FNL_PEN_IN_RANGE -- on X11, which has no proximity event,
- * at the pointer's next motion that is not the pen's, its leaving the
- * window or the device going. */
+ * the surface), its tilt from upright in degrees, -90 to 90 each way,
+ * positive to the right and down the window, which on a desk is towards the
+ * hand (0 where the device does not say), and FnlPenFlags. A pen leaving
+ * range, or hovering off the window, is one event without FNL_PEN_IN_RANGE
+ * -- on X11, which has no proximity event, at the pointer's next motion that
+ * is not the pen's, its leaving the window or the device going. */
 typedef struct {
 	double x, y;
 	float pressure;
@@ -1475,7 +1502,8 @@ typedef const char *(*FnlPrepareFn)(void *ud, FnlApp *app);
  * copied; NULL for the library's own words), the seconds since it began
  * and a bar, filled by fnl_scene_prepare_progress() or sweeping where the
  * job does not say. on_overlay is called as ever, so input is drained and
- * the caller's own drawing goes over the panel's black.
+ * the caller's own drawing goes over the cleared area -- and under the
+ * panel, which stands in the window's middle.
  *
  * The job may create objects on the device -- shader modules, pipelines,
  * pipeline states, buffers: what Vulkan, Direct3D 12 and Metal let any
@@ -1525,9 +1553,11 @@ FNL_API FnlResult fnl_init(const FnlInitDesc *desc, FnlApp **out); /* [main] */
  * fnl_run(): pass NULL for a window with none, where the library's titlebar
  * is all that is drawn. A negative result leaves nothing open.
  *
- * While a move to another GPU is landing -- between fnl_request_gpu() and
- * its FNL_EVENT_GPU -- it is refused with a line: the renderer the new
- * window would be built on is the one the move is leaving.
+ * While a move to another GPU is being made it is refused with a line: the
+ * renderer the new window would be built on is the one the move is leaving.
+ * Try again once FNL_EVENT_GPU has come, or a moment later without it: a
+ * move gone back from posts none. A move asked for with fnl_request_gpu()
+ * and not yet begun is dropped by the window that opens, with a line.
  *
  * The window is open on return and draws from the next pump turn: before
  * fnl_run() its first frame comes when the run starts, and during a run as
@@ -1565,9 +1595,9 @@ FNL_API void fnl_shutdown(FnlApp *app); /* [main] */
  * Returns FNL_OK on an ordinary close.
  *
  * The pump is the host's and dispatches to every window on it; the callbacks
- * are the first window's. A second window's callbacks are given to
- * fnl_window_create(), and the run covers it too. On the thread that called
- * fnl_init(), or FNL_ERR_INVALID_ARGUMENT. */
+ * are `app`'s, in place of any it had. Every other window keeps the ones
+ * fnl_window_create() was given for it, and the run covers it too. On the
+ * thread that called fnl_init(), or FNL_ERR_INVALID_ARGUMENT. */
 FNL_API FnlResult fnl_run(FnlApp *app, const FnlCallbacks *cb); /* [main] */
 
 /* fnl_run() in three, for a caller that has an event loop of its own -- a
@@ -1619,7 +1649,8 @@ FNL_API void fnl_quit(FnlApp *app); /* [any]  */
  * stops it -- its render thread joined, its last on_gpu_lost delivered -- and
  * it draws nothing after; it is still the caller's to give back with
  * fnl_shutdown(). The run goes on while another window on the host has not
- * asked to close.
+ * asked to close. Under FnlInitDesc::confirm_close the window server's
+ * request is a question, and this is false until fnl_quit() answers it.
  *
  * A caller with one window needs nothing of this: its loop ends there. One
  * with several asks this of each window, since the close is not a fact the
@@ -1895,7 +1926,8 @@ FNL_API size_t fnl_pad_name(const FnlApp *app, int pad, char *buf,
  * over a minute, which a longer one is cut to). A call replaces the last.
  * False where the pad has no motors, the system will not let the program
  * drive them, or the slot is empty -- and always on macOS, whose reader
- * drives no motor. Since 1.2. */
+ * drives no motor. On Windows a pad without motors answers true: XInput
+ * takes the call and does not say. Since 1.2. */
 FNL_API bool fnl_pad_rumble(FnlApp *app, int pad, float low, float high,
 							uint32_t ms); /* [any] */
 
@@ -2231,6 +2263,11 @@ FNL_API bool fnl_image_supported(const FnlApp *app); /* [overlay] */
 FNL_API bool fnl_image_valid(const FnlApp *app,
 							 const FnlImage *img); /* [overlay] */
 
+/* An image of `w` x `h` pixels in `fmt`, copied before this returns: its
+ * rows from the top down, with no padding between them. NULL for a size of
+ * nothing, for a format this library does not have, off the window's own
+ * thread, and where the renderer drawing now draws no image
+ * (fnl_image_supported()). */
 FNL_API FnlImage *fnl_image_create(FnlApp *app, int w, int h,
 								   FnlImageFormat fmt,
 								   const void *pixels); /* [overlay] */
@@ -2266,7 +2303,8 @@ FNL_API void fnl_overlay_box(FnlApp *app, float x0, float y0, float x1,
  * whole frame, issued last. */
 FNL_API void fnl_overlay_flush(FnlApp *app); /* [overlay] */
 
-/* Confine subsequent rectangles and strokes to a rectangle, in logical points.
+/* Confine subsequent rectangles, strokes and pictures to a rectangle, in
+ * logical points; under one wholly outside the window none of them is drawn.
  * Passing w or h <= 0 restores the whole window. Everything appended before
  * the call is issued first, so it is drawn unclipped.
  *
@@ -2328,8 +2366,11 @@ FNL_API void fnl_invalidate(FnlApp *app); /* [any] */
  * one.
  *
  * False when the queue is full (sixteen at a time): nothing is dropped
- * silently, and the caller posts again later. Safe from [any] thread; `fn`
- * runs on the render thread and may call anything a callback may, its own
+ * silently, and the caller posts again later. A post still queued when the
+ * window's run stops is not run, but where the window is run again, whose
+ * first frame runs it: what `ud` points at is the caller's to free, once
+ * its posting threads have stopped. Safe from [any] thread; `fn` runs on
+ * the render thread and may call anything a callback may, its own
  * fnl_post() included. */
 FNL_API bool fnl_post(FnlApp *app, void (*fn)(void *ud), void *ud); /* [any] */
 
@@ -2345,8 +2386,10 @@ FNL_API bool fnl_post(FnlApp *app, void (*fn)(void *ud), void *ud); /* [any] */
  *
  * Called from on_overlay it schedules the frame *after* this one, which is
  * how a window that must keep refreshing asks for its own next turn.
- * fnl_invalidate() spends it at once. Cheap and idempotent, and ms <= 0 is
- * fnl_invalidate(). Safe from [any] thread. */
+ * fnl_invalidate() spends it at once. It says nothing while the scene's clock
+ * runs, which asks for every frame and is on by default: a window that wants
+ * its own rate stops it (fnl_set_scene_motion()). Cheap and idempotent, and
+ * ms <= 0 is fnl_invalidate(). Safe from [any] thread. */
 FNL_API void fnl_invalidate_in(FnlApp *app, int ms); /* [any] */
 
 /* ---- controls in the titlebar ---------------------------------------------
@@ -2498,7 +2541,7 @@ typedef enum {
  * Call them from the left button's press, or a finger's, while it is still
  * down: the request is spent on the pump's next turn and the grab starts from
  * the press the window server last saw, so it does nothing once the button is
- * up, and another button's press starts none on Windows and macOS. Both return
+ * up, and on Wayland alone does another button's press start one. Both return
  * false with no window, in fullscreen, and while the pointer is captured;
  * fnl_begin_resize() also returns false while maximized. */
 FNL_API bool fnl_begin_move(FnlApp *app);                 /* [any] */
@@ -2961,6 +3004,10 @@ FNL_API void fnl_content_origin_px(const FnlApp *app, int *x_px,
 FNL_API void fnl_min_content_size_pt(const FnlApp *app, int *w_pt,
 									 int *h_pt); /* [any] */
 
+/* Fullscreen on the output the window is on, or back to the size it had
+ * there. Asked for, as the two states below are: fnl_is_fullscreen() and
+ * FNL_EVENT_WINDOW say what came of it. On KMS, whose window is the output
+ * either way, it is the titlebar that goes. */
 FNL_API void fnl_set_fullscreen(FnlApp *app, bool on); /* [any] */
 /* The other two window states, which the library's own titlebar buttons drive
  * and which a replacement titlebar needs to drive for itself. Asked for, not
@@ -3003,9 +3050,10 @@ FNL_API void fnl_set_antialias(FnlApp *app, FnlAntialias aa); /* [any] */
  * source rather than after the fact. `percent` is linear -- 150 renders at
  * 150% each way, 2.25 times the pixels, and 200 at twice each way -- and
  * multiplies whatever base size the scene has: the area, a size pinned with
- * fnl_set_scene_size_px(), or the render scale TAAU and
- * fnl_set_scene_budget_ms() choose. Held to 100..400, where 100 is off; the
- * aspect ratio is kept, the two axes rounded apart by less than a pixel.
+ * fnl_set_scene_size_px(), or the one fnl_set_scene_budget_ms() chooses. An
+ * antialiasing mode chooses none, TAAU included: it is given one of those.
+ * Held to 100..400, where 100 is off; the aspect ratio is kept, the two axes
+ * rounded apart by less than a pixel.
  *
  * Needs the offscreen target, as every antialiasing mode does: where
  * fnl_offscreen_supported() is false, or the device has no room for the
@@ -3213,11 +3261,15 @@ FNL_API void fnl_set_scene_budget_ms(FnlApp *app, double ms); /* [any] */
  *
  * fnl_output_name() hands back a per-thread snapshot, valid until the next
  * call *on that thread*; FNL_EVENT_OUTPUT says when it would answer
- * differently. fnl_present_mode() is the renderer's own name for what it
- * resolved to ("FIFO", "sync interval 1 (vsync)"), not a normalised enum.
- * A name does not say whether presents are in step with the display: on
- * Wayland vsync on and off both present `MAILBOX` where the surface offers
- * it, so read fnl_vsync() for that.
+ * differently. On Wayland it is the connector and then the monitor's make
+ * and model in brackets, and for a window across two monitors both, joined
+ * by " + ": a name to show. The one to save, to compare and to ask for is
+ * fnl_output_name_at()'s, which every other backend gives here as well.
+ * fnl_present_mode() is the renderer's own name for what it resolved to
+ * ("FIFO", "sync interval 1 (vsync)"), not a normalised enum. A name does not
+ * say whether presents are in step with the display: on Wayland vsync on and
+ * off both present `MAILBOX` where the surface offers it, so read fnl_vsync()
+ * for that.
  *
  * A window presents without vsync until asked otherwise: FNL_VSYNC=1 in the
  * environment starts it vsynced, a diagnostic as FNL_ECHO_EVENTS is, read as
@@ -3509,7 +3561,10 @@ FNL_API bool fnl_key_down(const FnlApp *app, FnlKey k); /* [any] */
  *                    the key FNL_KEY_Q names types "a" on an AZERTY board. It
  *                    arrives after the FNL_EVENT_KEY for the same press. A
  *                    press with Ctrl, Alt or Super down types nothing: that
- *                    is a shortcut, and the key event is how to read it.
+ *                    is a shortcut, and the key event is how to read it. On
+ *                    macOS Alt is Option, which is that system's AltGr on
+ *                    either side, and a press with it types what the layout
+ *                    has there.
  *   repeats          a held key repeats, as FNL_EVENT_KEY with `repeat` set
  *                    and as the text it types again.
  *   Escape           stops closing the window and is only a key, so that a
@@ -3561,10 +3616,13 @@ FNL_API bool fnl_key_down(const FnlApp *app, FnlKey k); /* [any] */
  * One thing to expect where an input method is composing: a key it takes for
  * itself is not delivered as a press, and its release may still be. A caller
  * pairing presses with releases should ignore a release it saw no press for.
+ * On macOS the key a composition begins with is delivered all the same, and
+ * the ones after it are not.
  *
  * [any]. It is a flag the pump reads as each key arrives, so it applies from
  * the next key press on and never to one already delivered -- which is why a
- * key that *opens* a field does not also type into it. */
+ * key that *opens* a field does not also type into it, nor, held down,
+ * repeat into it. */
 FNL_API void fnl_set_text_input(FnlApp *app, bool on); /* [any] */
 FNL_API bool fnl_is_text_input(const FnlApp *app);     /* [any] */
 
@@ -3606,13 +3664,14 @@ FNL_API void fnl_set_text_rect_pt(FnlApp *app, int x, int y, int w,
  * returns is the last answer received and stays until the next one.
  *
  * The answer is to the question, not to each asking of it: requests made
- * before one has been answered share that answer and its one event. The
- * program holding the text is given a few seconds to hand it over, and one
- * that does not -- or that sends more than 64 MiB, or stops halfway -- is
- * answered for with an empty clipboard rather than with part of one. The
- * event travels in the queue like any other, but one dropped in an overflow
- * is not lost with the rest: it is delivered after FNL_EVENT_LOST, once the
- * queue has been drained.
+ * before one has been answered share that answer and its one event. On
+ * Wayland and X11 the program holding the text is given a few seconds to
+ * hand it over, and one that does not -- or that sends more than 64 MiB, or
+ * stops halfway -- is answered for with an empty clipboard rather than with
+ * part of one; on Windows and macOS the system holds the text, and it comes
+ * whole at any length. The event travels in the queue like any other, but one
+ * dropped in an overflow is not lost with the rest: it is delivered after
+ * FNL_EVENT_LOST, once the queue has been drained.
  *
  * Both act on the pump's next turn, like the other knobs that reach the
  * window server. Call them in answer to a key press: Wayland lets a client
@@ -4227,7 +4286,8 @@ typedef struct {
 
 /* A sound, holding one reference the program releases.
  * FNL_ERR_INVALID_ARGUMENT for a descriptor out of range or without frames,
- * FNL_ERR_OUT_OF_MEMORY where there is no room for the copy. */
+ * FNL_ERR_VERSION_MISMATCH for one of a newer header than the library
+ * takes, FNL_ERR_OUT_OF_MEMORY where there is no room for the copy. */
 FNL_API FnlResult fnl_audio_sound_create(const FnlAudioSoundDesc *desc,
 										 FnlAudioSound **out); /* [any] */
 /* The program's reference given up: the sound is freed once no voice holds
@@ -4575,13 +4635,15 @@ FNL_API uint32_t fnl_audio_voices_playing(FnlAudio *audio, uint64_t *playing,
  * this play took its queue up, into `frames`. The stream's last period run on
  * by the time since it was mixed, at the voice's pitch, less
  * fnl_audio_latency_ns(): what a picture keeps time with, a beat or a lip, with
- * no clock of the program's own. Negative where the sound has yet to be heard
- * -- a fnl_audio_play_at() still to come, or the latency still to pass -- by as
- * much as it has yet to go. A streamed sound whose queue runs dry stands where
- * it ran out. False, writing nothing, where the voice plays nothing -- from the
- * period its sound ends in, though its last frames may still be on their way to
- * the ear -- is paused, or its stream is, or has not had a period since the
- * play. A pause is read here once its fade, a period, is done. Since 1.2. */
+ * no clock of the program's own. Where the sound has yet to be heard -- a
+ * fnl_audio_play_at() still to come, or the latency still to pass -- it is
+ * below the frame it starts from by as much as it has yet to go: negative, for
+ * a play from the sound's first. A streamed sound whose queue runs dry stands
+ * where it ran out. False, writing nothing, where the voice plays nothing --
+ * from the period its sound ends in, though its last frames may still be on
+ * their way to the ear -- is paused, or its stream is, or has not had a period
+ * since the play. A pause is read here once its fade, a period, is done. Since
+ * 1.2. */
 FNL_API bool fnl_audio_voice_position(FnlAudio *audio, uint32_t voice,
 									  double *frames); /* [any] */
 

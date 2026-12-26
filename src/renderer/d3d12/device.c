@@ -326,9 +326,8 @@ static FnlResult choose_adapter(App *a)
 		if (adapter_probe(pick) != 2) {
 			D3D_RELEASE(pick);
 			return fnl_fail(FNL_ERR_NO_DEVICE,
-							"no adapter builds the "
-							"library's Direct3D 12 pipeline states, WARP "
-							"included");
+							"no adapter makes a Direct3D 12 device at feature "
+							"level 11_0, WARP included");
 		}
 		/* Not one EnumAdapters1 listed, so not one gpu_index can name:
 		 * the list says no GPU of its own is in use. */
@@ -429,9 +428,6 @@ static void make_timestamps(App *a)
 	memset(g->ts_unread, 0, sizeof g->ts_unread);
 }
 
-/* Everything below the factory, in dependency order. As on Vulkan: no
- * unwinding on failure, since destroy_device_objects() is safe on any
- * prefix -- every pointer is null until the call that made it succeeded. */
 /* The factory, the debug layer before any device, and whether the factory
  * will present with tearing. */
 static FnlResult factory_make(struct RendererState *g)
@@ -470,6 +466,9 @@ static FnlResult factory_make(struct RendererState *g)
 	return FNL_OK;
 }
 
+/* Everything below the factory, in dependency order. As on Vulkan: no
+ * unwinding on failure, since destroy_device_objects() is safe on any
+ * prefix -- every pointer is null until the call that made it succeeded. */
 static FnlResult create_device_objects(App *a)
 {
 	struct RendererState *g = D3D(a);
@@ -541,7 +540,7 @@ static FnlResult create_device_objects(App *a)
 	/* The device's own swapchain first. Made before the sample count and
 	 * the palette because it resolves the output's colour -- the formats
 	 * and the target's unit both are built for (d3d_bridge_swapchain). */
-	FNL_TRY(d3d_bridge_swapchain(a, true));
+	FNL_TRY(d3d_bridge_swapchain(a, true, fnl_atomic_load_bool(&a->vsync)));
 	choose_samples(a);
 	/* Linear light in and out, whether the views encode on write (_SRGB over
 	 * an 8-bit buffer) or the target is float and holds it as written. */
@@ -632,8 +631,13 @@ static void recover_from_loss(App *a)
 	if (a->gpu_switching)
 		BACKEND(a)->present_window_renew(a);
 
-	if (!quiet)
+	/* The wait is the driver's, and the other windows': each finds the device
+	 * gone at its next turn and lets go of it (d3d_is_lost()), and the pump
+	 * lets go for one closed and not yet given back (fnl_pump()). */
+	if (!quiet) {
+		app_wakeup(a);
 		fnl_sleep_seconds(0.2);
+	}
 
 	if (FNL_FAULT("recover-objects") || create_device_objects(a) < 0)
 		return;
@@ -737,9 +741,18 @@ static void d3d_seam_wait_idle(App *a)
 		(void)d3d_wait_idle(a);
 }
 
+/* The device is not the window's alone: Windows keeps one an adapter for the
+ * whole process, and makes no other there while anything holds one that was
+ * removed. So the device is asked, every turn: a window at rest or minimized
+ * makes no call that would say so, and would keep the GPU from every window
+ * that rebuilds. DESIGN *A second window*. */
 static bool d3d_is_lost(const App *a)
 {
-	return a->device_lost || a->surface_lost;
+	if (a->device_lost || a->surface_lost)
+		return true;
+	const struct RendererState *g = D3D(a);
+	return g && g->device &&
+		   ID3D12Device_GetDeviceRemovedReason(g->device) != S_OK;
 }
 
 /* No surface here names a display mode. */
@@ -756,8 +769,9 @@ static bool d3d_occluded(App *a)
 	struct RendererState *g = D3D(a);
 	if (!g->occluded || !g->swapchain)
 		return false;
-	/* Not while the shown waiter is inside the swapchain's own figures:
-	 * the frame path skips Present there for the same reason. */
+	/* Not while the shown waiter is inside the swapchain's own figures: the
+	 * frame path, which has to present, leaves out its own reading of them
+	 * there (shown_stamp()), and this question can wait a turn. */
 	bool busy = false;
 	if (g->shown_ready) {
 		fnl_mutex_lock(&g->shown_lock);
@@ -823,7 +837,7 @@ const FnlRendererVtbl fnl_renderer_d3d12 = {
 	.key              = "d3d12",
 	.draws_overlay    = true,
 	.offscreen_scene  = true,
-	/* The resolve and its history, drawn here as on the other three. */
+	/* The resolve and its history, drawn here as on the other two. */
 	.temporal_upscale = true,
 	.create_instance  = d3d_create_instance,
 	.destroy_instance = d3d_destroy_instance,

@@ -35,8 +35,8 @@
  * libxkbcommon's reading of the file (rules.c), kept here for the
  * keycodes and symbols columns; types, compat and geometry are not read,
  * since a key's type is known by its name alone, from the standard types
- * keymap_xkb.c lists (type_levels(), type_select()), never from a types
- * file (DESIGN *Text entry*).
+ * keymap_xkb.c lists (TYPES), never from a types file (DESIGN *Text
+ * entry*).
  */
 
 #include "core/app.h"

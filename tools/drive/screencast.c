@@ -129,24 +129,22 @@ static bool token_save(const char *tok)
 	char tmp[600];
 	snprintf(tmp, sizeof tmp, "%s.new", path);
 	remove(tmp);
-	const int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
-	if (fd < 0) {
+	const int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	FILE     *f  = fd >= 0 ? fdopen(fd, "w") : NULL;
+	/* Whole before it goes over the one that is there: a full disk would
+	 * otherwise trade a good token for a short one. */
+	bool ok = f && fprintf(f, "{\"restore_token\": \"%s\"}", tok) > 0;
+	if (f)
+		ok = fclose(f) == 0 && ok;
+	else if (fd >= 0)
+		close(fd);
+	ok = ok && rename(tmp, path) == 0;
+	if (!ok) {
 		printf("  [screencast] could not save the token to %s (%s)\n",
 			   path, strerror(errno));
-		return false;
-	}
-	FILE *f = fdopen(fd, "w");
-	if (!f) {
-		close(fd);
-		return false;
-	}
-	fprintf(f, "{\"restore_token\": \"%s\"}", tok);
-	fclose(f);
-	if (rename(tmp, path) != 0) {
 		remove(tmp);
-		return false;
 	}
-	return true;
+	return ok;
 }
 
 static void token_forget(void)
@@ -406,8 +404,8 @@ static void refused_why(Why *why, bool refused, const Answer *a)
 }
 
 /* The session made, its sources selected and started, the grant's token
- * remembered. `recursing` is the retry after a saved token was refused and
- * a dialog may be put up. */
+ * remembered. A saved token refused is `why`'s to say, and start()'s to ask
+ * again without. */
 static bool cast_start(Cast *c, Why *why)
 {
 	char saved[256] = "";
@@ -418,7 +416,9 @@ static bool cast_start(Cast *c, Why *why)
 				"dialog. Grant it once:\n    screencast --consent");
 		return false;
 	}
-	const double wait = have ? 20.0 : 120.0;
+	/* By whether a dialog may come and not by whether a token is held: the
+	 * portal asks as if none was sent where it no longer honours it. */
+	const double wait = c->prompt ? 120.0 : 20.0;
 
 	/* CreateSession. */
 	char tok[128];
@@ -483,10 +483,11 @@ static bool cast_start(Cast *c, Why *why)
 		token_make(tok, sizeof tok, attempt ? "csel1" : "csel0");
 		dbuf_dict_entry(&sc, "handle_token", 's', tok);
 		dbuf_dict_close(&sc, d);
-		if (attempt == 0 && !had_saved && c->prompt) {
-			printf("  [screencast] a dialog is about to appear -- "
-				   "choose every monitor and allow it; the choice is "
-				   "remembered\n");
+		if (attempt == 0 && c->prompt) {
+			printf("  [screencast] a dialog %s -- choose every monitor and "
+				   "allow it; the choice is remembered\n",
+				   had_saved ? "appears if the saved grant no longer holds"
+							 : "is about to appear");
 			fflush(stdout);
 		}
 		sel = request(c->b, &a, wait, tok, IF_SC, "SelectSources",

@@ -357,8 +357,28 @@ static VkPipeline make_pipeline(App *a, const struct VkPixels *p,
 	return out;
 }
 
+/* Whether `f` is one a scene's pixels are copied in as, four bytes each, and
+ * its order: what FNL_TARGET_TRANSFER is offered for (create_render_pass()).
+ * An X server of depth 16 or 30 offers none, but a 5-6-5 or a 10-bit one. */
+bool vk_copy_order(VkFormat f, bool *bgra)
+{
+	switch (f) {
+	case VK_FORMAT_B8G8R8A8_SRGB:
+	case VK_FORMAT_B8G8R8A8_UNORM:
+		*bgra = true;
+		return true;
+	case VK_FORMAT_R8G8B8A8_SRGB:
+	case VK_FORMAT_R8G8B8A8_UNORM:
+	case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+	case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+		*bgra = false;
+		return true;
+	default: return false;
+	}
+}
+
 /* A pipeline for each target with a pass; and whether the copy is offered,
- * in a byte order the CPU's make has. */
+ * and in which byte order. */
 static void make_targets(App *a, struct VkPixels *p)
 {
 	const uint32_t *vs;
@@ -382,23 +402,7 @@ static void make_targets(App *a, struct VkPixels *p)
 		if (!fnl_vulkan_scene_layout(a, (FnlSceneTarget)i, &l))
 			continue;
 		if (i == FNL_TARGET_TRANSFER) {
-			switch (l.color_format) {
-			case VK_FORMAT_B8G8R8A8_SRGB:
-			case VK_FORMAT_B8G8R8A8_UNORM:
-				p->xfer = p->xfer_bgra = true;
-				break;
-			case VK_FORMAT_R8G8B8A8_SRGB:
-			case VK_FORMAT_R8G8B8A8_UNORM:
-			case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
-			case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
-				p->xfer = true;
-				break;
-			default:
-				fnl_log(FNL_LOG_WARN, "pixels: the copy target's format is "
-									  "one the CPU does not make; the "
-									  "picture is black there");
-				break;
-			}
+			p->xfer = vk_copy_order(l.color_format, &p->xfer_bgra);
 			continue;
 		}
 		if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE)

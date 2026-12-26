@@ -238,8 +238,7 @@ static VkPipeline make_pipeline(const SceneFns *fn, const FnlVulkanGpu *gpu,
 {
 	/* make_module() reports failure as a null module, and handing one to
 	 * vkCreateGraphicsPipelines is invalid usage rather than an error it
-	 * returns. Turned into the null pipeline every caller already copes
-	 * with. */
+	 * returns: a null pipeline, as for one the driver refuses. */
 	if (vert == VK_NULL_HANDLE || frag == VK_NULL_HANDLE)
 		return VK_NULL_HANDLE;
 
@@ -312,23 +311,25 @@ static VkPipeline make_pipeline(const SceneFns *fn, const FnlVulkanGpu *gpu,
 void scene_vulkan_on_gpu_created(void *ud, FnlApp *app)
 {
 	(void)ud;
+	/* What cannot be built is told to the library, which says it, and moves
+	 * the window to another renderer the testbed has a scene for or closes
+	 * it: a window left on black would be measured and driven as if it were
+	 * the scene. */
 	Scene *s = scene_open(app);
 	if (!s) {
-		fprintf(stderr, "more scene windows than the testbed draws; "
-						"no scene will be drawn\n");
+		fnl_scene_failed(app, "more scene windows than the testbed draws");
 		return;
 	}
 
 	FnlVulkanGpu gpu;
 	if (!fnl_vulkan_gpu(app, &gpu)) {
-		fprintf(stderr, "the running renderer is not Vulkan; "
-						"no scene will be drawn\n");
+		fnl_scene_failed(app, "the running renderer is not Vulkan");
 		scene_close(app);
 		return;
 	}
 	if (!load_vulkan(&gpu, &s->fn)) {
-		fprintf(stderr, "the Vulkan loader is missing an entry the scene "
-						"calls; no scene will be drawn\n");
+		fnl_scene_failed(app, "the Vulkan loader is missing an entry the "
+							  "scene calls");
 		scene_close(app);
 		return;
 	}
@@ -349,7 +350,7 @@ void scene_vulkan_on_gpu_created(void *ud, FnlApp *app)
 		 * clearing that is what stops it destroying a layout nobody wrote. */
 		s->layout = VK_NULL_HANDLE;
 		s->device = VK_NULL_HANDLE;
-		fprintf(stderr, "could not create the scene's pipeline layout\n");
+		fnl_scene_failed(app, "could not build the scene's pipeline layout");
 		scene_close(app);
 		return;
 	}
@@ -363,18 +364,24 @@ void scene_vulkan_on_gpu_created(void *ud, FnlApp *app)
 	VkShaderModule tf = make_module(&s->fn, s->device, star_frag_spv,
 									sizeof star_frag_spv);
 
-	for (int i = 0; i < FNL_TARGET_COUNT; i++) {
+	bool built = true;
+	for (int i = 0; built && i < FNL_TARGET_COUNT; i++) {
 		FnlVulkanSceneLayout layout;
 		if (!fnl_vulkan_scene_layout(app, (FnlSceneTarget)i, &layout))
 			continue;          /* this window cannot use that target */
 		s->pattern[i] = make_pipeline(&s->fn, &gpu, &layout, s->layout, sv, sf);
 		s->star[i]    = make_pipeline(&s->fn, &gpu, &layout, s->layout, tv, tf);
+		built = s->pattern[i] != VK_NULL_HANDLE &&
+				s->star[i] != VK_NULL_HANDLE;
 	}
 
 	s->fn.vkDestroyShaderModule(s->device, sv, NULL);
 	s->fn.vkDestroyShaderModule(s->device, sf, NULL);
 	s->fn.vkDestroyShaderModule(s->device, tv, NULL);
 	s->fn.vkDestroyShaderModule(s->device, tf, NULL);
+	if (!built)
+		fnl_scene_failed(app, "the driver would not build the scene's "
+							  "pipelines");
 }
 
 void scene_vulkan_on_gpu_lost(void *ud, FnlApp *app)
@@ -465,10 +472,10 @@ static bool device_lists(const SceneFns *fn, VkPhysicalDevice pd,
 
 /* VK_EXT_memory_budget's heap usage, this process's, over the device-local
  * heaps -- on an integrated GPU the system's memory, which is what it draws
- * from. Read through VK_KHR_get_physical_device_properties2: the library
- * makes a 1.0 instance and enables that extension where it is offered, so
- * the 1.1 core entry point may not be called. Whether the device has the
- * budget is asked once a device. */
+ * from. Read through VK_KHR_get_physical_device_properties2 and not the 1.1
+ * core entry point: the instance is the highest version the loader has, up to
+ * 1.4, and may be a 1.0 one, while the library enables the extension wherever
+ * it is offered. Whether the device has the budget is asked once a device. */
 bool scene_vulkan_vram(FnlApp *app, double *mib)
 {
 	FnlVulkanGpu g;

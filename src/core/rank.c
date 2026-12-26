@@ -221,34 +221,57 @@ static bool rank_figure(const char *s, double *out, size_t *used)
  * there as it did, and one from before reads here as every entry direct. */
 #define RANK_COPY_MARK "#copy\t"
 
-/* The kept row for `display` and `id`, or NULL. */
-static RankRow *row_of(App *a, int n, const char *display, const char *id)
+/* The row for `display` and `id` of the `n` at `rows`, or NULL. */
+static RankRow *row_of(RankRow *rows, int n, const char *display,
+					   const char *id)
 {
 	for (int i = n - 1; i >= 0; i--)
-		if (strcmp(a->rank[i].id, id) == 0 &&
-			strcmp(a->rank[i].display, display) == 0)
-			return &a->rank[i];
+		if (strcmp(rows[i].id, id) == 0 &&
+			strcmp(rows[i].display, display) == 0)
+			return &rows[i];
 	return NULL;
 }
 
-static void rank_load(App *a)
+/* How much of display key `display` is its output's name. A key is
+ * "<name> WxH@R" and a name may hold spaces (Cocoa's): what comes before the
+ * last. */
+static size_t key_name_len(const char *display)
 {
-	FILE *f = fopen(a->rank_path, "r");
+	const char *sp = strrchr(display, ' ');
+	return sp ? (size_t)(sp - display) : strlen(display);
+}
+
+/* The owed display (App::rank_owed) that display key `display` is on, or
+ * -1. */
+static int owed_at(const App *a, const char *display)
+{
+	const size_t len = key_name_len(display);
+	for (int i = 0; i < a->rank_owed_n; i++)
+		if (strlen(a->rank_owed[i]) == len &&
+			strncmp(a->rank_owed[i], display, len) == 0)
+			return i;
+	return -1;
+}
+
+/* The ranking file's rows into `rows`, RANK_MAX of them at most; how many.
+ * `*old`, where given, says it is a file of another version. */
+static int rank_read(const char *path, RankRow *rows, bool *old)
+{
+	FILE *f = fopen(path, "r");
 	if (!f)
-		return;
+		return 0;
 	char line[RANK_DISPLAY_MAX + RANK_ID_MAX + 64];
 	if (!fgets(line, sizeof line, f) ||
 		strncmp(line, RANK_HEAD, strlen(RANK_HEAD)) != 0) {
 		fclose(f);
-		fnl_log(FNL_LOG_INFO,
-				"GPU rank: %s is from before the figures "
-				"meant what they mean now (" RANK_VERSION "); every entry "
-				"is measured again",
-				a->rank_path);
-		return;
+		if (old)
+			*old = true;
+		return 0;
 	}
 	int n = 0;
-	while (n < RANK_MAX && fgets(line, sizeof line, f)) {
+	/* To the end of the file with the table full too, which is what a full
+	 * one written is: the last row's mark comes after it. */
+	while (fgets(line, sizeof line, f)) {
 		line[strcspn(line, "\r\n")] = '\0';
 		if (strncmp(line, RANK_COPY_MARK, strlen(RANK_COPY_MARK)) == 0) {
 			char *d = line + strlen(RANK_COPY_MARK);
@@ -256,12 +279,12 @@ static void rank_load(App *a)
 			RankRow *r;
 			if (t) {
 				*t = '\0';
-				if ((r = row_of(a, n, d, t + 1)) != NULL)
+				if ((r = row_of(rows, n, d, t + 1)) != NULL)
 					r->copied = true;
 			}
 			continue;
 		}
-		if (line[0] == '#')
+		if (line[0] == '#' || n == RANK_MAX)
 			continue;
 		char *t1 = strchr(line, '\t');
 		char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
@@ -285,22 +308,66 @@ static void rank_load(App *a)
 		 * can match again. */
 		if (strncmp(t2 + 1, "gl|", 3) == 0)
 			continue;
-		RankRow *r = &a->rank[n++];
+		RankRow *r = &rows[n++];
 		snprintf(r->display, sizeof r->display, "%s", t1 + 1);
 		snprintf(r->id, sizeof r->id, "%s", t2 + 1);
 		r->fps    = fps;
 		r->copied = false;
 	}
 	fclose(f);
-	a->rank_n = n;
+	return n;
+}
+
+static void rank_load(App *a)
+{
+	bool old  = false;
+	a->rank_n = rank_read(a->rank_path, a->rank, &old);
+	if (old)
+		fnl_log(FNL_LOG_INFO,
+				"GPU rank: %s is from before the figures "
+				"meant what they mean now (" RANK_VERSION "); every entry "
+				"is measured again",
+				a->rank_path);
+}
+
+/* The displays another instance has measured since this one read the file,
+ * which each writes whole: taken in where this one has nothing of them. Not
+ * one whose figures it dropped to measure again -- a display still owed, or
+ * the one just measured, at another mode -- nor one kept there before its
+ * rate was known and here by it (display_now()). */
+static void rank_take_in(App *a)
+{
+	RankRow *in = malloc(RANK_MAX * sizeof *in);
+	if (!in)
+		return;
+	const int n      = rank_read(a->rank_path, in, NULL);
+	const size_t cal = key_name_len(a->cal.display);
+	fnl_mutex_lock(&a->lock);
+	const int had = a->rank_n;
+	for (int i = 0; i < n && a->rank_n < RANK_MAX; i++) {
+		const char *d      = in[i].display;
+		const char *rate   = strrchr(d, '@');
+		const bool unrated = rate && strcmp(rate, "@0") == 0;
+		const size_t same  = unrated ? (size_t)(rate - d) + 1 : strlen(d) + 1;
+		bool known         = owed_at(a, d) >= 0 ||
+					 (cal > 0 && key_name_len(d) == cal &&
+					  strncmp(d, a->cal.display, cal) == 0);
+		for (int j = 0; j < had && !known; j++)
+			known = strncmp(a->rank[j].display, d, same) == 0;
+		if (!known)
+			a->rank[a->rank_n++] = in[i];
+	}
+	fnl_mutex_unlock(&a->lock);
+	free(in);
 }
 
 /* Written beside the file and renamed over it, under a name of this
  * process's own: two instances of a program share the file, and with one
  * name between them one's rename could move the other's half-written
  * file into place, or find its own gone. */
-static bool rank_save(const App *a)
+static bool rank_save(App *a)
 {
+	rank_take_in(a);
 	char tmp[sizeof a->rank_path + 32];
 #if defined(_WIN32)
 	const long pid = (long)_getpid();
@@ -311,11 +378,18 @@ static bool rank_save(const App *a)
 	FILE *f = fopen(tmp, "w");
 	if (!f)
 		return false;
-	const time_t now   = time(NULL);
-	char when[32]      = "";
-	const struct tm *t = gmtime(&now);
-	if (t)
-		strftime(when, sizeof when, "%Y-%m-%d %H:%M UTC", t);
+	const time_t now = time(NULL);
+	char when[32]    = "";
+	/* Into one of its own: gmtime()'s is the process's, and the program may
+	 * be printing a time of its own out of it on another thread. */
+	struct tm t;
+#if defined(_WIN32)
+	const bool dated = gmtime_s(&t, &now) == 0;
+#else
+	const bool dated = gmtime_r(&now, &t) != NULL;
+#endif
+	if (dated)
+		strftime(when, sizeof when, "%Y-%m-%d %H:%M UTC", &t);
 	fprintf(f,
 			RANK_HEAD " %s, last measured %s; <fps> "
 					  "<display> <entry>, 0 where it would not draw\n",
@@ -1118,6 +1192,20 @@ static void finish(App *a)
 	aim(a, a->cal.back);
 }
 
+/* A calibration ended with entries left: what it measured is kept, and the
+ * display owed the rest, for check_missing() to measure when the window is
+ * next asked about there. Its old figures went as it began, and an entry with
+ * none ranks after every one that has, the fastest of them too. */
+static void cut_short(App *a)
+{
+	if (a->cal.i < a->cal.n && a->rank_owed_n < OUTPUTS_MAX &&
+		owed_at(a, a->cal.display) < 0)
+		snprintf(a->rank_owed[a->rank_owed_n++], OUTPUT_NAME_MAX, "%.*s",
+				 (int)key_name_len(a->cal.display), a->cal.display);
+	a->cal.n = a->cal.i;
+	finish(a);
+}
+
 /* Entering a state (defined below), which measured() uses to begin the next
  * entry's wait afresh. */
 static void enter(App *a, int state, double now);
@@ -1228,20 +1316,6 @@ static void enter(App *a, int state, double now)
 
 static double time_left(const App *a, double now);
 
-/* The owed display (App::rank_owed) that display key `display` is on, or
- * -1. A key is "<name> WxH@R" and a name may hold spaces (Cocoa's): the
- * name is what comes before the last. */
-static int owed_at(const App *a, const char *display)
-{
-	const char *sp   = strrchr(display, ' ');
-	const size_t len = sp ? (size_t)(sp - display) : strlen(display);
-	for (int i = 0; i < a->rank_owed_n; i++)
-		if (strlen(a->rank_owed[i]) == len &&
-			strncmp(a->rank_owed[i], display, len) == 0)
-			return i;
-	return -1;
-}
-
 /* Whether to calibrate, asked once the list is whole and again whenever
  * the window is on another display or the list has entries it had not.
  *
@@ -1326,16 +1400,12 @@ static void recalibrate(App *a, const char *display)
 	int k = BACKEND(a)->outputs(a, names, OUTPUTS_MAX, &cur);
 	if (k < 0)
 		k = 0;
-	/* A key is "<name> WxH@R" and a name may hold spaces (Cocoa's): the
-	 * name is what comes before the last. */
-	const char *sp    = strrchr(display, ' ');
-	const size_t here = sp ? (size_t)(sp - display) : strlen(display);
+	const size_t here = key_name_len(display);
 	fnl_mutex_lock(&a->lock);
 	int n = 0;
 	for (int i = 0; i < a->rank_n; i++) {
 		const char *d    = a->rank[i].display;
-		sp               = strrchr(d, ' ');
-		const size_t len = sp ? (size_t)(sp - d) : strlen(d);
+		const size_t len = key_name_len(d);
 		bool drop        = len == here && strncmp(d, display, here) == 0;
 		for (int j = 0; j < k && !drop; j++)
 			drop = output_name_len(names[j]) == len &&
@@ -1440,8 +1510,7 @@ void app_rank_tick(App *a)
 		fnl_atomic_load_u32(&a->host->window_count) > 1) {
 		fnl_log(FNL_LOG_INFO,
 				"GPU rank: calibration ended, a second window is open");
-		a->cal.n = a->cal.i;
-		finish(a);
+		cut_short(a);
 		a->rank_dirty = true;
 		return;
 	}
@@ -1478,14 +1547,18 @@ void app_rank_tick(App *a)
 				 * display measured already plans nothing, and only this sends
 				 * the window to its first. Not where the ranking is only kept,
 				 * as a harness round's is, whose own moves between displays
-				 * are checked as such. */
+				 * are checked as such; nor, unset, on a display with no figure
+				 * kept, which has no first and gets none. */
 				/* An aim the calibration just set is not overwritten: the
 				 * move to it waits until the window is settled here. */
-				if (moved &&
-					(a->rank_mode == RANK_AUTO ||
-					 a->rank_mode == RANK_CALIBRATE) &&
-					!a->rank_land[0] && a->rank_target == 0)
-					aim(a, "");
+				if (moved && !a->rank_land[0] && a->rank_target == 0) {
+					fnl_mutex_lock(&a->lock);
+					const bool known = display_figures(a, display) > 0;
+					fnl_mutex_unlock(&a->lock);
+					if (a->rank_mode == RANK_CALIBRATE ||
+						(a->rank_mode == RANK_AUTO && known))
+						aim(a, "");
+				}
 				fnl_mutex_lock(&a->lock);
 				snprintf(a->rank_display, sizeof a->rank_display, "%s",
 						 display);
@@ -1596,8 +1669,7 @@ void app_rank_tick(App *a)
 					"GPU rank: the window left %s for %s with %d "
 					"of %d entries measured; those kept",
 					a->cal.display, display, a->cal.i, a->cal.n);
-			a->cal.n = a->cal.i;
-			finish(a);
+			cut_short(a);
 			/* And to the first entry on the display it is on now, once
 			 * settled there, not the one it was measuring when it moved --
 			 * or back to the GPU named, or the index asked for (aim()). */
@@ -1626,8 +1698,7 @@ void app_rank_tick(App *a)
 				"GPU rank: the window drew nothing for %.0f s; the "
 				"calibration ends with %d of %d entries measured",
 				CAL_LIMIT, a->cal.i, a->cal.n);
-		a->cal.n = a->cal.i;
-		finish(a);
+		cut_short(a);
 		return;
 	}
 	/* Drawn throughout, whether the scene moves or not: the cost is a
