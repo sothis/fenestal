@@ -2,18 +2,21 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Janos Sonntag
 #
-# runner-shortage.sh — did a run fail only because GitHub had no runner for some jobs?
+# runner-shortage.sh — did a run fail only for want of a runner or an image?
 #
-# A job GitHub never starts ("The job was not acquired by Runner of type hosted even
-# after multiple attempts", as when macOS runners are short) ends cancelled, and the
-# jobs that need it are skipped. Re-running the failed jobs is then all it takes.
-# The runner-shortage workflow asks this script and re-runs only on "retry".
+# A job GitHub never starts ("The job was not acquired by Runner of type hosted
+# even after multiple attempts", as when macOS runners are short) ends
+# cancelled, and one whose container image the registry refuses ("Docker pull
+# failed with exit code 1") fails before its first step; the jobs that need
+# either are skipped. Re-running the failed jobs is then all it takes: ci.yml
+# asks another registry at each attempt. The runner-shortage workflow asks this
+# script and re-runs only on "retry".
 #
-# Anything else keeps the run as it is: a job that failed, one cancelled by a newer
-# push or by hand (no such annotation), and a branch run whose branch has moved on --
-# re-running it would join the branch's concurrency group and cancel the newer run.
-# A tag run is retried as long as the tag exists: a push to another ref does not
-# cancel it.
+# Anything else keeps the run as it is: a job that failed at its work, one
+# cancelled by a newer push or by hand (no such annotation), and a branch run
+# whose branch has moved on -- re-running it would join the branch's concurrency
+# group and cancel the newer run. A tag run is retried as long as the tag
+# exists: a push to another ref does not cancel it.
 #
 #   .github/scripts/runner-shortage.sh OWNER/REPO RUN_ID [ATTEMPT]
 #
@@ -73,6 +76,7 @@ jobs=$(gh api --paginate "$jobs_url" --jq '.jobs[] | [.id, .name, .conclusion] |
 [ -n "$jobs" ] || { echo "keep: no jobs listed for run $run"; exit 0; }
 
 shortage=0
+refused=0
 while IFS=$'\t' read -r id name conclusion; do
   case "$conclusion" in
     success | skipped | neutral) ;;
@@ -87,6 +91,18 @@ while IFS=$'\t' read -r id name conclusion; do
         exit 0
       fi
       ;;
+    failure)
+      # Failures alone: a pull that succeeded at its second try leaves the same
+      # words as a warning, on a job that may then have failed at its work.
+      why=$(gh api "repos/$repo/check-runs/$id/annotations" --jq \
+        '[.[] | select(.annotation_level == "failure").message] | join(" ")')
+      if [[ "$why" == *"Docker pull failed with exit code"* ]]; then
+        refused=$((refused + 1))
+      else
+        echo "keep: $name failed"
+        exit 0
+      fi
+      ;;
     *)
       echo "keep: $name ended ${conclusion:-without a conclusion}"
       exit 0
@@ -94,8 +110,8 @@ while IFS=$'\t' read -r id name conclusion; do
   esac
 done <<< "$jobs"
 
-if [ "$shortage" -eq 0 ]; then
-  echo "keep: no job lacked a runner"
+if [ $((shortage + refused)) -eq 0 ]; then
+  echo "keep: no job lacked a runner or its image"
 else
   echo "retry"
 fi

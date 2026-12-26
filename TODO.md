@@ -100,7 +100,11 @@ tree of `./build.sh all` on 2026-12-26 and not run, each owed a check beside
 a round of every environment (`CHANGELOG.md` *Unreleased* has what a caller
 sees):
 
-- **The CI jobs**, whose changes were read and loaded as YAML alone.
+- **CI's publish step** for a tag run again over the draft it had left
+  (`--draft=false`), which a release alone reaches; and a push's run that a
+  registry refused an image, tried again by itself at the next one
+  (`.github/scripts/runner-shortage.sh`, which judges the refusals of
+  2026-12-26 as it should).
 - **Overlay**: round boxes, text ink and a clip off the window, looked at on
   each renderer and on KMS's copy path.
 - **Vulkan**: `FNL_FAULT=device-lost@60,vk-before-scene@3` with two windows,

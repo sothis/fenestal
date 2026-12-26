@@ -72,10 +72,21 @@ concurrency:
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-    # Every container is Docker's official ubuntu:26.04, pulled from Amazon's
-    # copy of the official images (the same digest) rather than Docker Hub:
-    # the hosted runners' pulls from Docker Hub were refused by its login
-    # for every job on 2026-12-16, and that copy wants none.
+    # Every container is Docker's official ubuntu:26.04, named once, in the
+    # first job below, and asked of another registry at each attempt of a run:
+    # Google's copy of the official images, then Amazon's, then Docker Hub
+    # itself, the same digest in all three. Each can refuse a hosted runner,
+    # which shares its address with others: Docker Hub's login refused every
+    # job on 2026-12-16; Amazon's allows an address 500 GB a month and refused
+    # 3 pulls of 14 on 2026-12-26; and Google's keeps what is asked for often
+    # and promises no image. A push's run that was refused is tried again by
+    # runner-shortage.yml, and so asks the next.
+    #
+    # A container, and not the runner's own Ubuntu 26.04: that is a cloud
+    # image, with Ubuntu's packages for x86-64-v3, and a program linked with
+    # their Scrt1.o is marked as needing that level whatever its own -march.
+    # An older processor's loader will not start it ("CPU ISA level is lower
+    # than required"), and those processors are what the v2 tree is for.
 
     # The toolchains every cross tree draws on -- the MSVC CRT and SDK
     # (tools/msvc_sdk.c), the FreeBSD sysroot and its packages
@@ -89,7 +100,10 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 30
         container:
-            image: public.ecr.aws/docker/library/ubuntu:26.04
+            image: &ubuntu
+                ${{ github.run_attempt == 2 && 'public.ecr.aws/docker' ||
+                    github.run_attempt == 3 && 'docker.io' ||
+                    'mirror.gcr.io' }}/library/ubuntu:26.04
         env:
             DEBIAN_FRONTEND: noninteractive
         outputs:
@@ -190,7 +204,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 20
         container:
-            image: public.ecr.aws/docker/library/ubuntu:26.04
+            image: *ubuntu
         env:
             DEBIAN_FRONTEND: noninteractive
         steps:
@@ -270,7 +284,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 90
         container:
-            image: public.ecr.aws/docker/library/ubuntu:26.04
+            image: *ubuntu
         env:
             DEBIAN_FRONTEND: noninteractive
         steps:
@@ -370,7 +384,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: public.ecr.aws/docker/library/ubuntu:26.04
+            image: *ubuntu
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -467,7 +481,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: public.ecr.aws/docker/library/ubuntu:26.04
+            image: *ubuntu
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -582,7 +596,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: public.ecr.aws/docker/library/ubuntu:26.04
+            image: *ubuntu
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -700,7 +714,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: public.ecr.aws/docker/library/ubuntu:26.04
+            image: *ubuntu
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -801,7 +815,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 60
         container:
-            image: public.ecr.aws/docker/library/ubuntu:26.04
+            image: *ubuntu
         env:
             DEBIAN_FRONTEND: noninteractive
             FNL_NO_DIST: 1
@@ -925,7 +939,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 150
         container:
-            image: public.ecr.aws/docker/library/ubuntu:26.04
+            image: *ubuntu
             options: >-
                 --security-opt seccomp=unconfined --privileged -v /mnt:/mnt
         env:
@@ -1295,10 +1309,11 @@ jobs:
         name: shortage retry
         # A job GitHub never starts ("The job was not acquired by Runner of
         # type hosted even after multiple attempts", as when macOS runners run
-        # short) ends cancelled, and every job that needs it is skipped: the
-        # run fails with no real failure behind it. This job hands the run to
-        # .github/workflows/runner-shortage.yml, which checks that a missing
-        # runner is the only reason and re-runs the failed jobs.
+        # short) ends cancelled, one whose image the registry refuses fails
+        # before its first step, and every job that needs either is skipped:
+        # the run fails with no real failure behind it. This job hands the run
+        # to .github/workflows/runner-shortage.yml, which checks that a missing
+        # runner or image is the only reason and re-runs the failed jobs.
         #
         # It depends on every other job on purpose: a shortage can cancel any
         # of them, and a job left out of `needs` has no `needs.*.result` to
