@@ -126,7 +126,9 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   processors (`FNL_ARCH`), release alone: their checkers would be the
   baseline's. Their host tools take no `-march`, so either builds on a
   machine that cannot run it, and their font is the baseline's bake where
-  one is there (it is the same bytes). Each has its archive and its
+  one is there (it is the same bytes). Each of the three marks what it links
+  with its level (`FNL_ARCH_LINK`), so on an older processor -- this desktop,
+  for v3 and v4 -- glibc's loader refuses it. Each has its archive and its
   packages, named by level (`fenestal-testbed-x86_64-v3.AppImage`).
 
 - **`linux-arm64` is the Linux tree for 64-bit ARM** (the Pi 4), built

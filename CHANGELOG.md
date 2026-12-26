@@ -78,6 +78,12 @@ minor's node, since 1.2.0 was released without them.
   paused or has not begun. On macOS the buffer asked for is asked of the new
   default device as well, and a named device that would not start is tried
   again.
+- **An x86-64 Linux build says which processor it needs.** The programs,
+  `libfenestal.so` and `libfenestal.a` are marked with the level they are
+  compiled for, `x86-64-v2`, `-v3` or `-v4`, and so is a program GNU ld links
+  with the archive. On an older processor glibc (2.33 and later) refuses to
+  start it, "CPU ISA level is lower than required", where it started and died
+  of an illegal instruction.
 - **Fixes from a review of the whole tree.** By reading; built for every
   target, and not run yet.
   - *Windows.* A close from outside the window (the Dock's Quit, a logout, the

@@ -370,8 +370,8 @@ if(MSVC AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
 endif()
 
 # The instruction set the library is compiled for. Empty FNL_ARCH is the
-# processor's baseline, the oldest the project runs on, so a binary built
-# anywhere runs on every machine it is driven on: x86-64-v2 on x86-64 --
+# processor's baseline, the oldest the project runs on, so that a binary
+# runs on every machine it is driven on: x86-64-v2 on x86-64 --
 # SSE4.2 and POPCNT, every CPU since about 2009, this project's Sandy Bridge
 # desktop included -- and on 64-bit ARM the Raspberry Pi 4's Cortex-A72,
 # armv8-a with CRC and no crypto extension, tuned for that core. A Mac's
@@ -379,7 +379,9 @@ endif()
 # the -march for a newer baseline (x86-64-v3, armv8.2-a+...), FNL_TUNE the
 # -mtune beside it, and "none" the compiler's default. FNL_NATIVE_ARCH=ON
 # is the machine doing the build (-march=native), whose binary may not run
-# on an older CPU. DESIGN *Building* has what the choice measured.
+# on an older CPU; nor may one linked where the C library is itself compiled
+# for a newer level, whatever is named here. DESIGN *Building* has that, and
+# what the choice measured.
 option(FNL_NATIVE_ARCH "Optimize for the host CPU (-march=native)" OFF)
 fnl_setting(FNL_ARCH STRING ""
     "-march for the library when FNL_NATIVE_ARCH is off: empty for the \
@@ -2322,9 +2324,14 @@ else()
 # Kept global, it merges with the program's own as in a link of the
 # objects, so the range is registered once. A name the object lacks (gcc's
 # sanitizer, or none) is ignored.
+#
+# FNL_ARCH_LINK marks this object with the level it is compiled for, so that
+# a program linked with the archive says that it needs it. A property, since
+# it is chosen with the instruction set, below.
 add_custom_command(
     OUTPUT ${FNL_PARTIAL}
     COMMAND ${CMAKE_C_COMPILER} -r -nostdlib ${_fnl_r_lto}
+            $<TARGET_PROPERTY:fenestal_objects,FNL_ARCH_LINK>
             $<TARGET_OBJECTS:fenestal_objects> -o ${FNL_PARTIAL}.r
     COMMAND ${CMAKE_OBJCOPY} --wildcard -R .gnu.lto_*
             -R .gnu.debuglto_* -R .llvm.lto
@@ -2811,6 +2818,13 @@ set(_arch_flags "")
 # person to run: the testbed, fenestal-dev, the MCP bridge and the demos,
 # below. Empty where the compiler has nothing to say it with.
 set(FNL_ARCH_FLAGS "")
+# The link option that marks their files with that level: glibc's loader,
+# from 2.33, refuses a marked one on a processor below it ("CPU ISA level is
+# lower than required"), and starts an unmarked one, which dies of SIGILL at
+# its first such instruction. The linker's and not gcc's -mneeded, which the
+# archive's LTO link turns into the mark of the first level.
+set(FNL_ARCH_LINK "")
+set(_arch "")
 if(MSVC AND NOT _arch_pfx)
     # cl's /arch: names instruction set extensions (AVX2), not the
     # microarchitecture levels -march names, and it has no native form; an
@@ -2849,6 +2863,22 @@ if(_arch_flags)
         set(FNL_ARCH_FLAGS ${_arch_flags})
         target_compile_options(fenestal_objects PRIVATE ${FNL_ARCH_FLAGS})
         message(STATUS "Instruction set: ${_arch_str}")
+        # A level by its name alone: -march=native and a processor's have
+        # none. lld has no such option and only warns of it, which a probe
+        # counts as success, so a warning is an error in this one.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+           _arch MATCHES "^x86-64-v[234]$")
+            string(MAKE_C_IDENTIFIER "FNL_HAS_MARK_${_arch}" _mark_ok)
+            check_linker_flag(C "-Wl,--fatal-warnings,-z,${_arch}" ${_mark_ok})
+            if(${_mark_ok})
+                set(FNL_ARCH_LINK "-Wl,-z,${_arch}")
+                set_target_properties(fenestal_objects PROPERTIES
+                                      FNL_ARCH_LINK "${FNL_ARCH_LINK}")
+            else()
+                message(STATUS "The linker has no -z ${_arch}: nothing built "
+                               "here says that it needs that level")
+            endif()
+        endif()
     else()
         message(WARNING "${_arch_str} unsupported; the compiler's default")
     endif()
@@ -3028,15 +3058,16 @@ string(APPEND _fnl_opt "$<CONFIG:MinSizeRel>>")
 target_compile_options(fenestal_objects PRIVATE
     "$<${_fnl_opt}:$<$<COMPILE_LANGUAGE:C,OBJC>:${FNL_HARDEN_C}>>")
 target_link_options(fenestal_shared PRIVATE
-    "$<${_fnl_opt}:${FNL_HARDEN_SO_LINK}>")
+    "$<${_fnl_opt}:${FNL_HARDEN_SO_LINK}>" ${FNL_ARCH_LINK})
 foreach(_t fenestal_testbed fenestal_dev)
     target_compile_options(${_t} PRIVATE
         "$<${_fnl_opt}:${FNL_HARDEN_C}>")
     target_compile_options(${_t} PRIVATE ${FNL_ARCH_FLAGS})
     target_link_options(${_t} PRIVATE
-        "$<${_fnl_opt}:${FNL_HARDEN_EXE_LINK}>")
+        "$<${_fnl_opt}:${FNL_HARDEN_EXE_LINK}>" ${FNL_ARCH_LINK})
 endforeach()
 target_compile_options(fenestal_mcp PRIVATE ${FNL_ARCH_FLAGS})
+target_link_options(fenestal_mcp PRIVATE ${FNL_ARCH_LINK})
 
 # ---- As a dependency, and the example that is one ---------------------------
 # No install() and no package config: the supported way in is
@@ -3081,6 +3112,7 @@ if(FNL_IS_TOP_LEVEL)
                 get_target_property(_type ${_t} TYPE)
                 if(_type STREQUAL "EXECUTABLE")
                     target_compile_options(${_t} PRIVATE ${FNL_ARCH_FLAGS})
+                    target_link_options(${_t} PRIVATE ${FNL_ARCH_LINK})
                 endif()
             endforeach()
         endif()

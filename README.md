@@ -255,9 +255,12 @@ oldest processor the project runs on:
 `armv8-a+crc`, tuned for its Cortex-A72; a Mac's ARM slice keeps Apple's
 M1. `-DFNL_ARCH=` names a newer one (`x86-64-v3`, or `armv8.2-a` with
 `-DFNL_TUNE=cortex-a76` for a Pi 5), `-DFNL_ARCH=none` takes the compiler's
-own default, and `-DFNL_NATIVE_ARCH=ON` the build machine's CPU. cl itself
-has no `-march` and nothing above `/O2`, so a `win64-msvc` tree built by cl
-is baseline x86-64 at `/O2`; built by clang-cl, as here, it is the others'.
+own default, and `-DFNL_NATIVE_ARCH=ON` the build machine's CPU. An x86-64
+Linux build is marked with its level, and so is a program GNU ld links with
+its `libfenestal.a`: on an older processor glibc refuses to start it, "CPU ISA
+level is lower than required". cl itself has no `-march` and nothing above
+`/O2`, so a `win64-msvc` tree built by cl is baseline x86-64 at `/O2`; built by
+clang-cl, as here, it is the others'.
 
 ## Using it from another project
 

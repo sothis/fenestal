@@ -198,9 +198,10 @@ project runs on** (`FNL_ARCH` empty, its default) -- the testbed,
 `fenestal-dev`, `fenestal-mcp` and each demo built in the tree take the
 library's flags (`FNL_ARCH_FLAGS`), and a demo configured on its own is a
 consumer's program and takes none: `x86-64-v2` on x86-64 -- SSE4.2 and POPCNT,
-every x86-64 processor since about 2009 -- so a binary built on any machine
-runs on every x86-64 machine the project is driven on, this Sandy Bridge
-desktop and the laptops; and on 64-bit ARM the Raspberry Pi 4's Cortex-A72,
+every x86-64 processor since about 2009 -- so that a binary runs on every
+x86-64 machine the project is driven on, this Sandy Bridge desktop and the
+laptops, wherever it was built but on a system whose C library is compiled for
+a newer level (below); and on 64-bit ARM the Raspberry Pi 4's Cortex-A72,
 `-march=armv8-a+crc -mtune=cortex-a72`: ARMv8.0 with CRC32 and without the
 crypto extension, which the Pi 4's BCM2711 leaves out. A Mac's ARM slice
 keeps Apple's own default, the M1, which every Mac with an ARM processor
@@ -273,6 +274,30 @@ and the baseline went first in each pair: a first open is mostly the
 driver's caches and the file system's, warmer for whatever runs second, so
 one run does not tell that from the level. What a sweep of rates would show
 is `TODO.md`'s.
+
+**Every x86-64 Linux file says which level it needs, and the C library it is
+linked with can raise that.** The programs, the shared object and the
+archive's one object are linked with `-z x86-64-v2`, `-v3` or `-v4`
+(`FNL_ARCH_LINK`), which GNU ld writes into their `.note.gnu.property`. glibc's
+loader reads it from 2.33 on and refuses the file on a processor below that
+level -- "CPU ISA level is lower than required", exit 127 -- where an unmarked
+one is started and dies of SIGILL at its first such instruction, exit 132: both
+seen on this desktop with a program of one loop, compiled for v3. The archive
+carries the mark so that a consumer's program does, whatever that was compiled
+for itself. gcc's `-mneeded` writes the same note from the compiler, but came
+out of the archive's LTO link as the first level's. lld has no such option,
+and drops the note an object brings, so what it links is not marked; nor is a
+tree compiled for a processor by name or with `FNL_NATIVE_ARCH`, which names
+no level.
+
+The mark is the union of everything linked, and the C library's start files
+(`Scrt1.o`) are compiled for the level of the system's packages. Ubuntu has a
+second set of those for x86-64-v3 (`amd64v3`), and GitHub's own Ubuntu 26.04
+runners are installed from it: a program compiled for v2 and linked with that
+`Scrt1.o` needs v3, and this desktop's loader refuses it. Nothing in the tree
+looks for that. CI's jobs build in Docker's `ubuntu:26.04`, whose packages are
+the baseline's (`.github/workflows/ci.yml`, `jobs`), and a v2 build made to be
+handed on wants such a system.
 
 **A checker tree borrows its own target's release bake when it can.**
 `tools/mkfont`'s output is the same bytes in every native tree, so `build.sh`
