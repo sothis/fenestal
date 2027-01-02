@@ -1427,7 +1427,12 @@ static void collect(bool worktree, Ents *chosen, Ents *dropped)
 			char         full[ROOT_MAX + 600];
 			snprintf(full, sizeof full, "%s/%s", root, p);
 			struct stat st;
-			if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
+			/* The entry and not what it names: a link to a file of the
+			 * user's own would be packed as that file. */
+			const bool there = lstat(full, &st) == 0;
+			if (there && S_ISLNK(st.st_mode))
+				say("%s: a link, left out", p);
+			if (!there || !S_ISREG(st.st_mode)) {
 				p += pl + 1;
 				continue;
 			}

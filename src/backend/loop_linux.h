@@ -231,6 +231,26 @@ static inline FnlResult loop_uevent_open(int *fd, Loop *l)
 	return FNL_OK;
 }
 
+/* One uevent into `buf`, terminated, its length as recv() answers it. The
+ * kernel's alone: its messages are from port 0, and today it refuses a
+ * program without CAP_NET_ADMIN that sends to this group, which is a rule of
+ * its own and not one to rest on. */
+static inline ssize_t loop_uevent_recv(int fd, char *buf, size_t size)
+{
+	for (;;) {
+		struct sockaddr_nl from;
+		memset(&from, 0, sizeof from);
+		socklen_t n       = sizeof from;
+		const ssize_t got = recvfrom(fd, buf, size - 1, 0,
+									 (struct sockaddr *)&from, &n);
+		if (got > 0 && from.nl_pid != 0)
+			continue;
+		if (got >= 0)
+			buf[got] = '\0';
+		return got;
+	}
+}
+
 /* Every uevent there is, drained; one app_gpu_hotplug() each window for any
  * number of this machine's -- the list is a window's, and each draws with
  * the GPU that came or went. An overrun lost uevents nobody can read now,
@@ -241,10 +261,8 @@ static inline void loop_uevent_drain(App *a, int fd)
 	char buf[4096];
 	bool gpu = false;
 	ssize_t got;
-	while ((got = recv(fd, buf, sizeof buf - 1, 0)) > 0) {
-		buf[got] = '\0';
+	while ((got = loop_uevent_recv(fd, buf, sizeof buf)) > 0)
 		gpu |= loop_uevent_is_gpu(a, buf, (size_t)got);
-	}
 	if (gpu || (got < 0 && errno == ENOBUFS))
 		for (App *w = a->host->windows; w; w = w->next)
 			app_gpu_hotplug(w);

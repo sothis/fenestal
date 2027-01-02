@@ -76,7 +76,11 @@ jobs:
     # Every container is Docker's official ubuntu:26.04, named once, in the
     # first job below, and asked of another registry at each attempt of a run:
     # Google's copy of the official images, then Amazon's, then Docker Hub
-    # itself, the same digest in all three. Each can refuse a hosted runner,
+    # itself, the same digest in all three. By that digest and not by the
+    # tag alone, which whoever can write to one of the three can move: the
+    # image builds the releases, and brings the keys apt checks packages by.
+    # Moved by hand when Ubuntu renews the image; an older one that Google's
+    # has dropped is Amazon's to answer. Each can refuse a hosted runner,
     # which shares its address with others: Docker Hub's login refused every
     # job on 2026-12-16; Amazon's allows an address 500 GB a month and refused
     # 3 pulls of 14 on 2026-12-26; and Google's keeps what is asked for often
@@ -104,7 +108,7 @@ jobs:
             image: &ubuntu
                 ${{ github.run_attempt == 2 && 'public.ecr.aws/docker' ||
                     github.run_attempt == 3 && 'docker.io' ||
-                    'mirror.gcr.io' }}/library/ubuntu:26.04
+                    'mirror.gcr.io' }}/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
         env:
             DEBIAN_FRONTEND: noninteractive
         outputs:
@@ -166,6 +170,13 @@ jobs:
                   key=$(cat tools/dxc.c tools/msvc_sdk.c \
                             tools/freebsd_sysroot.c tools/fetchlib.c |
                         sha256sum | cut -c1-16)
+                  # What a cache holds is unpacked and is asked only whether
+                  # it is there. A release takes none that another run left:
+                  # it fetches against the pins itself, and a run that
+                  # somebody got into does not reach one made weeks later.
+                  case $GITHUB_REF in
+                      refs/tags/v*) key=$key-$GITHUB_RUN_ID ;;
+                  esac
                   echo "key=$key" >> "$GITHUB_OUTPUT"
             - name: The fetched toolchains
               # v6.1.0
@@ -1252,9 +1263,13 @@ jobs:
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         runs-on: ubuntu-latest
         timeout-minutes: 10
-        # The workflow's read is for building; this job writes the release.
+        # The workflow's read is for building; this job writes the release,
+        # and the statement of where its archives were built, which GitHub
+        # signs for the identity the second of these lets it ask for.
         permissions:
             contents: write
+            id-token: write
+            attestations: write
         steps:
             # v7.0.1
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1273,16 +1288,27 @@ jobs:
                   pattern: 'fenestal-*'
                   merge-multiple: true
                   skip-decompress: true
-            - name: Publish the release
-              env:
-                  GH_TOKEN: ${{ github.token }}
+            - name: Name the archives for the tag
               run: |
-                  version=${GITHUB_REF_NAME#v}
                   for f in dist/*; do
                       n=$(printf '%s' "$f" |
                           sed -E "s/-[0-9a-f]{12}\./-$GITHUB_REF_NAME./")
                       if [ "$n" != "$f" ]; then mv "$f" "$n"; fi
                   done
+            # An asset can be replaced by whoever can write to the release,
+            # and the sum GitHub shows beside it is the last upload's. What
+            # this signs is that a file of this name and content came out of
+            # this workflow at this tag: `gh attestation verify` (README.md).
+            - name: Say where the archives were built
+              # v4.2.2
+              uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+              with:
+                  subject-path: 'dist/*'
+            - name: Publish the release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  version=${GITHUB_REF_NAME#v}
                   awk -v want="## $version" '
                       /^## / {
                           if (shown) exit

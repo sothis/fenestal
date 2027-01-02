@@ -75,9 +75,10 @@ portal, no consent and no input taken from the desk.
   <socket>`).
 - `--agent <host>` is a Windows desktop: the program staged there is started
   by its agent (`fenestal-agent.exe`, by the scheduled task, because a program
-  started from a service session has no window), its stderr comes back down a
-  relayed port to the round's log, and the port is driven through the bridge
-  over one held ssh.
+  started from a service session has no window), its stderr comes back from the
+  agent's own `AF_UNIX` socket in `%TEMP%` through `fenestal-agent-link.exe`
+  over one held ssh's standard input and output, and the port is driven through
+  the bridge the same way; no loopback port is opened there.
 - `--command` reaches the port of the program it starts through a bridge
   command; `--socket <path>` and `--connect "<cmd>"` join one another program
   started, by its socket or through a command that speaks the port's framing,
@@ -100,13 +101,16 @@ It is built in every tree, the Windows one included, where it starts its own
   the missing packages, which of Xorg and weston is up, the group and device a
   round needs, the debug info a checker would name frames from.
 - `--setup` does what it is owed, as root over ssh: the packages, the
-  account's groups and uinput, nouveau quieted and the kernel's messages off
-  the VT in front, `fenestal-gpu-driver` (`tools/gpu_driver.c`, from the tree
+  account's groups, uinput loaded and at boot, nouveau quieted and the
+  kernel's messages off the VT in front, `fenestal-gpu-driver`
+  (`tools/gpu_driver.c`, from the tree
   the machine's processor takes) installed behind its socket, the
   drivers' debug info fetched by build id, and the machine written into the
   host file by the name ssh knows it by.
-- `--up` starts the machine's Xorg (the cookie in its `fenestal-drive/xauth`,
-  the server a transient unit on VT 7, every output arranged left to right)
+- `--up` starts the machine's Xorg (the cookie in the account's
+  `fenestal-drive/xauth`, its configuration, log and pid in root's
+  `~/fenestal-drive`, the server a transient unit on VT 7, every output
+  arranged left to right)
   and says the `DISPLAY` and `XAUTHORITY` a program there wants; `--weston`
   starts weston instead (its ini in `fenestal-drive/weston.ini`, a login
   session unit on the same VT, the socket `wayland-fenestal`) and says the
@@ -119,7 +123,9 @@ It is built in every tree, the Windows one included, where it starts its own
 - `--stage` copies this tree's program to
   `<machine>:~/fenestal-drive/<tree>-<variant>/`, with the suppressions and
   a checker's sanitizer runtime, and proves it links there with the machine's
-  own `ldd`.
+  own `ldd`. The helpers root runs there (`uinput-hands`, `input-hold`,
+  `kms_grab`) are streamed as root into root's own `~/fenestal-drive`, mode
+  0700, never the account's directory.
 
 A bare machine is named by `FNL_DRIVE_BARE` or the `bare-hosts` file (`name
 user@address`). DESIGN *Driven from inside*.
@@ -263,9 +269,13 @@ that was launched and did not come up is a failed one, with the end of its log.
 
 ## The scanout
 
-`kms_grab [--output <connector>]`, staged beside the programs and run there as
-root by the stress round, is `kms_grab.c`: what a bare display is scanning
-out, as a PPM on stdout. The CRTC driving the output -- or the first lit one
+`kms_grab [--output <connector>]`, staged in root's own `~/fenestal-drive` and
+run there as root by the stress round, is `kms_grab.c`: what a bare display is
+scanning out, as a PPM on stdout, taken straight into the local file over ssh
+(nothing of the screen's is left in a temporary file there). An output named
+must be a kernel connector's (`[A-Za-z0-9-]`), since the name goes into root's
+command line, and the cursor is read only where its format is ARGB8888 and
+its pitch and length fit. The CRTC driving the output -- or the first lit one
 -- its framebuffer mapped through `MAP_DUMB` (the fake offset used before
 `GEM_CLOSE`, or i915 refuses the mmap), read out of its layout (linear, or
 Intel's X and Y tiling) or, where the CPU may not map it -- i915's display
@@ -342,7 +352,10 @@ and so is the time limit (30 minutes) or Ctrl+Alt+Escape, which exits 3 -- the
 sweep stops after that round. The laptops' and the Mac's are the agents' own
 hooks and event tap (`hold`, `held`, `release`; Control+Option+Escape on the
 Mac), which let the agent's own input through. `FNL_DRIVE_HOLD=0` holds
-nothing.
+nothing. On this desk, with no key nothing is held and the round still runs;
+a key made for this alone should be limited in root's `authorized_keys` to
+`restrict,command="/usr/local/libexec/input-hold serve 1800"`, a root-owned
+copy.
 
 ## Status
 
@@ -590,11 +603,15 @@ screen's own device context, every monitor together, so it is what Windows
 composed.
 
 ssh is the way there and the way home. One connection is held for the round,
-which the agent's commands and the port's bridge are multiplexed over, and it
-forwards two of the laptop's loopback ports to this machine's, so the agent
-connects to `127.0.0.1` where it is, nothing listens on the network at either
-end and neither firewall has a rule for it; the staging's copies are
-connections of their own. The agent reaches the desktop through a scheduled
+which the agent's commands and the port's bridge are multiplexed over; the
+agent listens on two `AF_UNIX` sockets in `%TEMP%` under random names
+(`fnl-agent-<n>.sock` and `...-run.sock`), reached by a copy of
+`fenestal-mcp.exe` named `fenestal-agent-link.exe` over that ssh's standard
+input and output, so no loopback port is opened and nothing listens on the
+network at either end; the staging's copies are connections of their own. It
+runs from `C:\fenestal\drive`, which `--setup` leaves to Administrators and
+SYSTEM, the account read and execute alone (`LAPTOP_ACL`), and its writes go
+to `C:\fenestal\drive\out`. The agent reaches the desktop through a scheduled
 task, `fenestal-agent`, registered once by the laptop's user to run only while
 they are logged on; the harness asks for it to be run and writes the one-line
 `agent.cmd` it runs, since the port is new each round. A question goes as
@@ -860,8 +877,11 @@ the window to the other output and back, where there is one.
 runs the same `linux-x86_64-v2` binary on weston there, told to open Wayland,
 and `kms-vulkan-bare` runs it told to open KMS, with neither server up, so that
 it opens the DRM node first and has the panel. A tree's programs go to a
-directory of their own there, `fenestal-drive/<tree>-<variant>`, which every
-round of one tree shares. weston is started by root as a login session of the
+directory of their own in the account's home, `fenestal-drive/<tree>-<variant>`,
+which every round of one tree shares; what root runs or writes for it --
+`uinput-hands`, `input-hold`, `kms_grab`, Xorg's configuration, log, pid and
+saved VT and blink -- is in root's own `~/fenestal-drive`, mode 0700, out of
+the account's reach. weston is started by root as a login session of the
 account's (`PAMName=login`, VT 7, unit `fenestal-weston`, socket
 `wayland-fenestal`), which is what has logind hand it the seat; its
 `weston.ini`, written into `fenestal-drive` where it differs, has no panel, no

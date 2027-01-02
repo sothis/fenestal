@@ -48,16 +48,14 @@
  */
 #include "core/app.h"
 
+#include "core/env.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
-#if defined(_WIN32)
-#include <direct.h>
-#include <process.h>
-#else
+#if !defined(_WIN32)
 #include <unistd.h>
 #endif
 #if defined(__FreeBSD__)
@@ -124,52 +122,6 @@ static void program_name(char *out, size_t size)
 		if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
 			  (*p >= '0' && *p <= '9') || *p == '-' || *p == '_'))
 			*p = '-';
-}
-
-static int make_dir(const char *path)
-{
-#if defined(_WIN32)
-	return _mkdir(path);
-#else
-	return mkdir(path, 0755);
-#endif
-}
-
-/* The user's cache directory and fenestal's in it, made where it is not;
- * false where there is none to be had. */
-static bool cache_dir(char *out, size_t size)
-{
-	const char *base;
-	char made[512];
-#if defined(_WIN32)
-	base = getenv("LOCALAPPDATA");
-	if (!base || !base[0])
-		return false;
-	snprintf(made, sizeof made, "%s", base);
-#elif defined(__APPLE__)
-	base = getenv("HOME");
-	if (!base || !base[0])
-		return false;
-	snprintf(made, sizeof made, "%s/Library/Caches", base);
-#else
-	base = getenv("XDG_CACHE_HOME");
-	if (base && base[0] == '/') {
-		snprintf(made, sizeof made, "%s", base);
-	} else {
-		base = getenv("HOME");
-		if (!base || !base[0])
-			return false;
-		snprintf(made, sizeof made, "%s/.cache", base);
-	}
-	/* Either may be missing yet, $XDG_CACHE_HOME as well: the XDG spec has
-	 * a writer make it, as the pipeline cache's does (pipeline.c). */
-	if (make_dir(made) != 0 && errno != EEXIST)
-		return false;
-#endif
-	const int n = snprintf(out, size, "%s/fenestal", made);
-	if (n < 0 || (size_t)n >= size)
-		return false;
-	return make_dir(out) == 0 || errno == EEXIST;
 }
 
 /* What a figure in the file means, raised whenever that changes: a file
@@ -255,9 +207,9 @@ static int owed_at(const App *a, const char *display)
 
 /* The ranking file's rows into `rows`, RANK_MAX of them at most; how many.
  * `*old`, where given, says it is a file of another version. */
-static int rank_read(const char *path, RankRow *rows, bool *old)
+static int rank_read(const char *file, RankRow *rows, bool *old)
 {
-	FILE *f = fopen(path, "r");
+	FILE *f = env_cache_open(file);
 	if (!f)
 		return 0;
 	char line[RANK_DISPLAY_MAX + RANK_ID_MAX + 64];
@@ -321,7 +273,7 @@ static int rank_read(const char *path, RankRow *rows, bool *old)
 static void rank_load(App *a)
 {
 	bool old  = false;
-	a->rank_n = rank_read(a->rank_path, a->rank, &old);
+	a->rank_n = rank_read(a->rank_file, a->rank, &old);
 	if (old)
 		fnl_log(FNL_LOG_INFO,
 				"GPU rank: %s is from before the figures "
@@ -340,7 +292,7 @@ static void rank_take_in(App *a)
 	RankRow *in = malloc(RANK_MAX * sizeof *in);
 	if (!in)
 		return;
-	const int n      = rank_read(a->rank_path, in, NULL);
+	const int n      = rank_read(a->rank_file, in, NULL);
 	const size_t cal = key_name_len(a->cal.display);
 	fnl_mutex_lock(&a->lock);
 	const int had = a->rank_n;
@@ -361,23 +313,16 @@ static void rank_take_in(App *a)
 	free(in);
 }
 
-/* Written beside the file and renamed over it, under a name of this
- * process's own: two instances of a program share the file, and with one
- * name between them one's rename could move the other's half-written
- * file into place, or find its own gone. */
+/* Written beside the file and moved over it (env_cache_commit()): two
+ * instances of a program share the file. False with errno set, which the
+ * callers log. */
 static bool rank_save(App *a)
 {
 	rank_take_in(a);
-	char tmp[sizeof a->rank_path + 32];
-#if defined(_WIN32)
-	const long pid = (long)_getpid();
-#else
-	const long pid = (long)getpid();
-#endif
-	snprintf(tmp, sizeof tmp, "%s.%ld.new", a->rank_path, pid);
-	FILE *f = fopen(tmp, "w");
-	if (!f)
+	EnvCacheNew file;
+	if (!env_cache_create(&file, a->rank_file))
 		return false;
+	FILE *const f    = file.f;
 	const time_t now = time(NULL);
 	char when[32]    = "";
 	/* Into one of its own: gmtime()'s is the process's, and the program may
@@ -401,35 +346,7 @@ static bool rank_save(App *a)
 			fprintf(f, RANK_COPY_MARK "%s\t%s\n", a->rank[i].display,
 					a->rank[i].id);
 	}
-	/* A write that failed midway -- a full disk -- sets the stream's error
-	 * and may leave fclose() nothing to fail on: renamed, the short file
-	 * would stand for the whole ranking. */
-	const bool wrote = !ferror(f);
-	/* The stream error's own errno, read before fclose() runs: a buffered
-	 * write that set the stream error need not have set errno, and a
-	 * subsequent successful fclose() leaves whatever errno last held --
-	 * the callers log strerror(errno), which would then read "Success" or
-	 * an unrelated call's error. */
-	const int e    = wrote ? 0 : errno;
-	const bool ok  = fclose(f) == 0 && wrote;
-	if (!ok) {
-		(void)remove(tmp);
-		/* A stream error that left no errno is still an error: say so
-		 * rather than let the caller print "Success" over the empty zero. */
-		errno = wrote ? errno : (e ? e : EIO);
-		return false;
-	}
-#if defined(_WIN32)
-	/* Windows' rename will not replace a file; POSIX's replaces it in one
-	 * step, which a remove first would give up. */
-	(void)remove(a->rank_path);
-#endif
-	if (rename(tmp, a->rank_path) == 0)
-		return true;
-	/* A rename that failed leaves the whole temporary behind, once per run:
-	 * the ranking's own name is what the next start would read. */
-	(void)remove(tmp);
-	return false;
+	return env_cache_commit(&file);
 }
 
 /* ---- the display, and the figures for it -------------------------------- */
@@ -494,6 +411,10 @@ static void display_now(App *a, char *out, size_t size)
 	 * its own, or every crossing would be a calibration, and a monitor
 	 * swapped at the same mode keeps the figures, as on KMS. */
 	name[output_name_len(name)] = '\0';
+	/* A row of the file is fields between tabs, and the name is the window
+	 * server's word: a tab or a newline in one would write rows of its own
+	 * (rank_save()). */
+	text_one_line(name, '?');
 	int w, h;
 	unsigned int mhz;
 	if (n > 0 && cur >= 0 && cur < n) {
@@ -778,16 +699,17 @@ void app_rank_start(App *a)
 	}
 	if (a->rank_mode == RANK_OFF)
 		return;
-	char dir[512], prog[96];
-	if (!cache_dir(dir, sizeof dir)) {
-		fnl_log(FNL_LOG_INFO, "GPU rank: no cache directory, so no ranking "
-							  "is kept");
-		a->rank_mode = RANK_OFF;
+	char prog[96];
+	program_name(prog, sizeof prog);
+	snprintf(a->rank_file, sizeof a->rank_file, "gpu-rank-%s-%s.txt", prog,
+			 BACKEND(a)->key);
+	if (!env_cache_path(a->rank_file, a->rank_path, sizeof a->rank_path)) {
+		fnl_log(FNL_LOG_INFO, "GPU rank: no cache directory (%s), so no "
+							  "ranking is kept", strerror(errno));
+		a->rank_path[0] = '\0';
+		a->rank_mode    = RANK_OFF;
 		return;
 	}
-	program_name(prog, sizeof prog);
-	snprintf(a->rank_path, sizeof a->rank_path, "%s/gpu-rank-%s-%s.txt", dir,
-			 prog, BACKEND(a)->key);
 	rank_load(a);
 	if (a->rank_n == 0)
 		return;
@@ -834,6 +756,9 @@ void app_gpu_entry_id(const App *a, const GpuEntry *e, char *out, size_t size)
 	else
 		snprintf(out, size, "%s|%s", app_renderer_key(e->renderer),
 				 app_gpu_short(cut, sizeof cut, e->name));
+	/* The driver's words, in a file of one row a line, its columns parted by
+	 * tabs. */
+	text_one_line(out, '?');
 }
 
 /* Whether `before` belongs after `e` in the ranked list. An entry with no

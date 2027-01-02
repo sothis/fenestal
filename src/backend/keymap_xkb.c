@@ -326,7 +326,6 @@ static bool decimal_value(const char *s, size_t n, unsigned *out)
 /* One file, and everything one parse may read: a layout's chain touches a
  * dozen files of some 300 KB in all, the largest of them 120 KB. */
 #define XKB_FILE_MAX      ((size_t)1 << 20)
-#define XKB_BYTES_MAX     ((size_t)4 << 20)
 /* libxkbcommon's own bound on nesting. A cycle is a depth that runs out --
  * and a section that includes itself twice would double at every level, so
  * the pieces one parse may take are counted as well; a layout's chain is

@@ -66,9 +66,33 @@ static bool read_ppm(FILE *f, Pic *pic)
 	return true;
 }
 
+/* The decoder for a file by its first bytes, or NULL where it is none of the
+ * pictures a round takes. ImageMagick is told it: left to look, it goes by
+ * what the file holds, which for some is another machine's to choose, and
+ * among what it knows are languages of drawing with an interpreter each. */
+static const char *kind_of(const char *path)
+{
+	unsigned char head[8] = { 0 };
+	FILE         *f       = fopen(path, "rb");
+	if (!f)
+		return NULL;
+	const size_t n = fread(head, 1, sizeof head, f);
+	fclose(f);
+	if (n == sizeof head && !memcmp(head, "\x89PNG\r\n\x1a\n", sizeof head))
+		return "png";
+	if (n == sizeof head && !memcmp(head, "P6", 2))
+		return "ppm";
+	if (n == sizeof head && !memcmp(head, "BM", 2))
+		return "bmp";
+	return NULL;
+}
+
 bool pic_load(const char *path, Pic *pic)
 {
 	memset(pic, 0, sizeof *pic);
+	const char *kind = kind_of(path);
+	if (!kind)
+		return false;
 	/* ImageMagick 6's name and 7's: a machine has one of them, and the
 	 * portal's pictures and a scanout's both come through the same reader. */
 	static const char *const TOOL[] = { "convert", "magick" };
@@ -80,7 +104,8 @@ bool pic_load(const char *path, Pic *pic)
 		char        *cmd  = malloc(need);
 		if (!cmd)
 			return false;
-		snprintf(cmd, need, "%s -- '%s' ppm:- 2>/dev/null", TOOL[i], path);
+		snprintf(cmd, need, "%s '%s:%s' ppm:- 2>/dev/null", TOOL[i], kind,
+				 path);
 		FILE *f = popen(cmd, "r");
 		free(cmd);
 		if (!f)

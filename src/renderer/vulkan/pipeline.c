@@ -11,20 +11,8 @@
 
 #include "core/app.h"
 
+#include "core/env.h"
 #include "renderer/vulkan/vk_internal.h"
-
-/* The cache file's two host calls, as each C library names them. */
-#ifdef _WIN32
-#include <direct.h>
-#include <process.h>
-#define CACHE_MKDIR(path) _mkdir(path)
-#define CACHE_GETPID()    _getpid()
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#define CACHE_MKDIR(path) mkdir((path), 0700)
-#define CACHE_GETPID()    getpid()
-#endif
 
 /* ---- the cache (persisted so shader compiles are paid once) ------------ */
 
@@ -34,42 +22,16 @@
  * pipelines land in it through fnl_vulkan_gpu(). A driver takes only a
  * blob of its own UUID's, so one file for every device would hold the
  * last device's alone, and a window moved between two -- an NVIDIA GPU
- * between NVK and NVIDIA's driver -- would compile afresh at every move.
- *
- * `make_dir` creates the leaf directory, for the writer. Its result is
- * ignored: "already there" is the usual answer, and any other failure shows
- * at the fopen. */
-static bool pipeline_cache_path(App *a, char *buf, size_t n, bool make_dir)
+ * between NVK and NVIDIA's driver -- would compile afresh at every move. */
+static void cache_file_name(App *a, char out[ENV_CACHE_NAME_MAX])
 {
-	const char *dir, *sub = "";
-#ifdef _WIN32
-	const char sep = '\\';
-	dir = getenv("LOCALAPPDATA");
-#else
-	const char sep = '/';
-	dir = getenv("XDG_CACHE_HOME");
-	if (!dir || !dir[0]) {
-		dir = getenv("HOME");
-		sub = "/.cache";
-	}
-#endif
-	if (!dir || !dir[0])
-		return false;
-
-	const int len = snprintf(buf, n, "%s%s", dir, sub);
-	if (len < 0 || (size_t)len >= n)
-		return false;
-	if (make_dir)
-		(void)CACHE_MKDIR(buf);
 	VkPhysicalDeviceProperties props;
 	vkGetPhysicalDeviceProperties(VK(a)->phys, &props);
 	char uuid[2 * VK_UUID_SIZE + 1];
 	for (size_t i = 0; i < VK_UUID_SIZE; i++)
 		snprintf(uuid + 2 * i, sizeof uuid - 2 * i, "%02x",
 				 props.pipelineCacheUUID[i]);
-	const int more = snprintf(buf + len, n - (size_t)len,
-							  "%cfenestal.pipeline_cache-%s", sep, uuid);
-	return more >= 0 && (size_t)more < n - (size_t)len;
+	snprintf(out, ENV_CACHE_NAME_MAX, "pipeline_cache-%s", uuid);
 }
 
 /* The blob read at startup, as a size and a hash (FNV-1a over eight bytes a
@@ -96,16 +58,36 @@ static uint64_t blob_hash(const void *data, size_t n)
 	return h;
 }
 
+/* Whether a blob begins as every one of this device's does
+ * (VkPipelineCacheHeaderVersionOne): its header's length and version, the
+ * vendor, the device and the cache UUID, each least significant byte first
+ * whoever wrote it. The driver is to ask as much before it reads an entry,
+ * and what it is handed is another program's file. */
+static bool cache_blob_ours(App *a, const void *data, size_t n)
+{
+	uint32_t head[4];
+	VkPhysicalDeviceProperties props;
+	if (n < sizeof head + VK_UUID_SIZE)
+		return false;
+	memcpy(head, data, sizeof head);
+	vkGetPhysicalDeviceProperties(VK(a)->phys, &props);
+	return head[0] >= sizeof head + VK_UUID_SIZE && head[0] <= n &&
+		   head[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+		   head[2] == props.vendorID && head[3] == props.deviceID &&
+		   memcmp((const unsigned char *)data + sizeof head,
+				  props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+}
+
 /* The cache file's bytes, NULL where there is none or it is not to be
- * trusted by size. */
+ * trusted: another user's (env_cache_open()), too large, or not begun as
+ * this device's are. */
 static void *read_cache_file(App *a, size_t *size)
 {
 	void *data = NULL;
-	char path[512];
+	char name[ENV_CACHE_NAME_MAX];
 	*size = 0;
-	if (!pipeline_cache_path(a, path, sizeof path, false))
-		return NULL;
-	FILE *f = fopen(path, "rb");
+	cache_file_name(a, name);
+	FILE *f = env_cache_open(name);
 	if (!f)
 		return NULL;
 	/* fseek and not rewind back to the start: rewind cannot say that it
@@ -116,7 +98,8 @@ static void *read_cache_file(App *a, size_t *size)
 	 * the driver validates the header. A real cache is a few MB. */
 	if (sz > 0 && sz <= 64l * 1024 * 1024 && fseek(f, 0, SEEK_SET) == 0) {
 		data = malloc((size_t)sz);
-		if (data && fread(data, 1, (size_t)sz, f) == (size_t)sz)
+		if (data && fread(data, 1, (size_t)sz, f) == (size_t)sz &&
+			cache_blob_ours(a, data, (size_t)sz))
 			*size = (size_t)sz;
 		else {
 			free(data);
@@ -214,31 +197,15 @@ void save_pipeline_cache(App *a)
 	if (vkGetPipelineCacheData(VK(a)->device, VK(a)->pipeline_cache, &sz,
 							   data) == VK_SUCCESS &&
 		sz != VK(a)->cache_loaded_size) {
-		/* Written beside the target and renamed over it: another Fenestal
-		 * program shares the file, and a reader must find the old cache or
-		 * the new one, never part of either. The pid keeps two programs from
-		 * sharing the temporary, and the window keeps two of one program's
-		 * -- which share the pid -- from sharing it as well. */
-		char path[512], tmp[560];
-		FILE *f = NULL;
-		if (pipeline_cache_path(a, path, sizeof path, true) &&
-			snprintf(tmp, sizeof tmp, "%s.%ld-%llx.tmp", path,
-					 (long)CACHE_GETPID(),
-					 (unsigned long long)(uintptr_t)a) < (int)sizeof tmp)
-			f = fopen(tmp, "wb");
-		if (f) {
-			/* Both calls are checked because fwrite can succeed into a buffer
-			 * that fclose then fails to flush. */
-			bool ok = fwrite(data, 1, sz, f) == sz;
-			if (fclose(f) != 0)
-				ok = false;
-#ifdef _WIN32
-			/* rename() does not replace an existing file there. */
-			if (ok)
-				remove(path);
-#endif
-			if (!ok || rename(tmp, path) != 0)
-				remove(tmp);
+		/* Another Fenestal program shares the file, so it is written beside
+		 * it and moved over (env_cache_commit(), which finds a write that
+		 * failed in the stream). */
+		char name[ENV_CACHE_NAME_MAX];
+		EnvCacheNew file;
+		cache_file_name(a, name);
+		if (env_cache_create(&file, name)) {
+			(void)fwrite(data, 1, sz, file.f);
+			(void)env_cache_commit(&file);
 		}
 	}
 	free(data);

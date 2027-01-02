@@ -67,10 +67,16 @@ typedef struct {
 	bool mapped;
 	/* BTN_X and BTN_Y are its letters' and not the layout's places. */
 	bool lettered;
-	/* Rumble: the node was opened for writing and has FF_RUMBLE; the
-	 * effect uploaded, -1 before the first. */
+	/* Rumble: the node was opened for writing and has FF_RUMBLE, and no
+	 * upload to it has failed; the effect uploaded, -1 before the first; and
+	 * the latest asked for, which rumble_thread() has yet to make. */
 	bool ff;
 	int ff_id;
+	bool owed;
+	float low, high;
+	uint32_t ms;
+	/* Which device this entry is, where another may have taken it. */
+	uint32_t serial;
 	/* The triggers are axes (ABS_Z, ABS_RZ) rather than buttons alone. */
 	bool trigger_axes;
 	/* Each key code's raw index and each axis's, NO_INDEX for none. */
@@ -102,10 +108,16 @@ typedef struct {
 	/* A pad found while every slot was taken: looked for again when one
 	 * goes, which nothing in /dev/input would otherwise say. */
 	bool refused;
-	/* The devices' descriptors, for rumble from the caller's thread: the
-	 * reader takes it to close one, rumble to use one. */
+	/* The devices' descriptors and their rumble, which the caller's thread
+	 * asks for and rumble_thread() makes: the reader takes it to add and to
+	 * drop one. Nothing that waits for a device is called under it. */
 	FnlMutex lock;
 	Dev dev[EVDEV_DEVS];
+	uint32_t made; /* Dev::serial's */
+	/* Started at the first rumble, `lock`'s. */
+	FnlThread rumbler;
+	FnlCond rumble_cond;
+	bool rumbling, rumble_stop;
 } Evdev;
 
 /* ---- the mapping --------------------------------------------------------- */
@@ -354,10 +366,14 @@ static void dev_close(Evdev *e, Dev *d)
 {
 	const int slot = d->slot;
 	fnl_mutex_lock(&e->lock);
-	close(d->fd);
-	d->fd = -1;
+	const int fd = d->fd;
+	d->fd        = -1;
+	d->owed      = false;
 	fnl_mutex_unlock(&e->lock);
 	pad_detach(e->p, slot);
+	/* Last, and not under the lock: the driver stops what is playing before
+	 * it lets the device go, and may wait for the device to do it. */
+	close(fd);
 }
 
 /* Look at one node: a joystick is opened and attached, anything else left
@@ -516,8 +532,9 @@ static void dev_try(Evdev *e, const char *node)
 								nb, na);
 	b->slot = slot;
 	if (slot >= 0) {
-		*d    = nd;
-		d->fd = fd;
+		b->serial = ++e->made;
+		*d        = nd;
+		d->fd     = fd;
 	}
 	fnl_mutex_unlock(&e->lock);
 	pad_attach_say(slot, name, id.vendor, id.product, b->mapped);
@@ -646,10 +663,12 @@ bool pad_sys_open(Pads *p)
 	}
 #endif
 	fnl_mutex_init(&e->lock);
+	fnl_cond_init(&e->rumble_cond);
 	p->sys = e;
 	if (!fnl_thread_start(&e->thread, pad_thread, e)) {
 		fnl_log(FNL_LOG_WARN, "pads: the reader's thread would not start");
 		p->sys = NULL;
+		fnl_cond_destroy(&e->rumble_cond);
 		fnl_mutex_destroy(&e->lock);
 		if (e->notify >= 0)
 			close(e->notify);
@@ -670,8 +689,19 @@ void pad_sys_close(Pads *p)
 	const char b = 1;
 	while (write(e->stop[1], &b, 1) < 0 && errno == EINTR) {
 	}
+	/* The reader first: it drops every device, and with them what is owed.
+	 * The rumble's may be waiting for one that does not answer, as the
+	 * process's own end would. */
 	if (e->started)
 		fnl_thread_join(e->thread);
+	fnl_mutex_lock(&e->lock);
+	e->rumble_stop = true;
+	const bool rumbling = e->rumbling;
+	fnl_cond_signal(&e->rumble_cond);
+	fnl_mutex_unlock(&e->lock);
+	if (rumbling)
+		fnl_thread_join(e->rumbler);
+	fnl_cond_destroy(&e->rumble_cond);
 	fnl_mutex_destroy(&e->lock);
 	if (e->notify >= 0)
 		close(e->notify);
@@ -679,6 +709,88 @@ void pad_sys_close(Pads *p)
 	close(e->stop[1]);
 	p->sys = NULL;
 	free(e);
+}
+
+/* ---- rumble -------------------------------------------------------------- */
+
+/* One rumble on `fd`, its effect `id` rewritten, or made where it is -1:
+ * false where the device would not take it. */
+static bool rumble_make(int fd, int *id, float low, float high, uint32_t ms)
+{
+	struct input_event play;
+	memset(&play, 0, sizeof play);
+	play.type = EV_FF;
+	if (ms == 0 || (low <= 0.0f && high <= 0.0f)) {
+		/* Stopped, where anything was playing. */
+		if (*id < 0)
+			return true;
+		play.code = (uint16_t)*id;
+	} else {
+		struct ff_effect fx;
+		memset(&fx, 0, sizeof fx);
+		fx.type                      = FF_RUMBLE;
+		fx.id                        = (int16_t)*id;
+		fx.replay.length             = ms > 0xffff ? 0xffff : (uint16_t)ms;
+		fx.u.rumble.strong_magnitude = (uint16_t)(low * 65535.0f);
+		fx.u.rumble.weak_magnitude   = (uint16_t)(high * 65535.0f);
+		if (ioctl(fd, EVIOCSFF, &fx) < 0)
+			return false;
+		*id        = fx.id;
+		play.code  = (uint16_t)fx.id;
+		play.value = 1;
+	}
+	return write(fd, &play, sizeof play) == (ssize_t)sizeof play;
+}
+
+/* What the callers asked for, made here: a driver's upload may wait for the
+ * device, seconds a request and minutes in all for one that stops answering,
+ * and the caller is most often the thread that draws. On a descriptor of its
+ * own, the lock let go, so the reader may drop the device meanwhile. */
+static void *rumble_thread(void *arg)
+{
+	Evdev *e = arg;
+	fnl_mutex_lock(&e->lock);
+	for (;;) {
+		Dev *d = NULL;
+		for (int i = 0; i < EVDEV_DEVS && !d; i++)
+			if (e->dev[i].fd >= 0 && e->dev[i].owed)
+				d = &e->dev[i];
+		if (!d) {
+			if (e->rumble_stop)
+				break;
+			(void)fnl_cond_wait_for(&e->rumble_cond, &e->lock, 3600.0);
+			continue;
+		}
+		d->owed               = false;
+		const float low       = d->low;
+		const float high      = d->high;
+		const uint32_t ms     = d->ms;
+		const uint32_t serial = d->serial;
+		int id                = d->ff_id;
+		const int fd          = fcntl(d->fd, F_DUPFD_CLOEXEC, 0);
+		if (fd < 0)
+			continue;
+		fnl_mutex_unlock(&e->lock);
+		const bool ok = rumble_make(fd, &id, low, high, ms);
+		const int why = errno;
+		close(fd);
+		fnl_mutex_lock(&e->lock);
+		if (d->fd < 0 || d->serial != serial)
+			continue; /* gone meanwhile, its effect with it */
+		d->ff_id = id;
+		if (!ok) {
+			/* One refusal is the answer for as long as it is plugged in:
+			 * asked again at every call, each might wait as long. */
+			d->ff          = false;
+			const int slot = d->slot;
+			fnl_mutex_unlock(&e->lock);
+			fnl_log(FNL_LOG_WARN, "pad %d: would not rumble: %s", slot,
+					strerror(why));
+			fnl_mutex_lock(&e->lock);
+		}
+	}
+	fnl_mutex_unlock(&e->lock);
+	return NULL;
 }
 
 bool pad_sys_rumble(Pads *p, int slot, float low, float high, uint32_t ms)
@@ -693,31 +805,16 @@ bool pad_sys_rumble(Pads *p, int slot, float low, float high, uint32_t ms)
 		if (e->dev[i].fd >= 0 && e->dev[i].slot == slot)
 			d = &e->dev[i];
 	if (d && d->ff) {
-		struct input_event play;
-		memset(&play, 0, sizeof play);
-		play.type = EV_FF;
-		if (ms == 0 || (low <= 0.0f && high <= 0.0f)) {
-			/* Stopped, where anything was playing. */
+		if (!e->rumbling)
+			e->rumbling = fnl_thread_start(&e->rumbler, rumble_thread, e);
+		if (e->rumbling) {
+			/* In the place of one not made yet: a call replaces the last. */
+			d->low  = low;
+			d->high = high;
+			d->ms   = ms;
+			d->owed = true;
+			fnl_cond_signal(&e->rumble_cond);
 			ok = true;
-			if (d->ff_id >= 0) {
-				play.code  = (uint16_t)d->ff_id;
-				play.value = 0;
-				ok = write(d->fd, &play, sizeof play) == (ssize_t)sizeof play;
-			}
-		} else {
-			struct ff_effect fx;
-			memset(&fx, 0, sizeof fx);
-			fx.type                      = FF_RUMBLE;
-			fx.id                        = (int16_t)d->ff_id;
-			fx.replay.length             = ms > 0xffff ? 0xffff : (uint16_t)ms;
-			fx.u.rumble.strong_magnitude = (uint16_t)(low * 65535.0f);
-			fx.u.rumble.weak_magnitude   = (uint16_t)(high * 65535.0f);
-			if (ioctl(d->fd, EVIOCSFF, &fx) >= 0) {
-				d->ff_id   = fx.id;
-				play.code  = (uint16_t)fx.id;
-				play.value = 1;
-				ok = write(d->fd, &play, sizeof play) == (ssize_t)sizeof play;
-			}
 		}
 	}
 	fnl_mutex_unlock(&e->lock);

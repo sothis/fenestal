@@ -186,9 +186,23 @@ configuration, for the archive's sake (*Cross-compiling for macOS*).
 So is hardening (`-DFNL_HARDEN=OFF` to leave it out):
 `-fhardened` where gcc has it, and where it does not -- mingw's gcc,
 clang -- each of its parts the compiler takes, checked by a link, and none
-that would add a library to the link line. MSVC gets `/guard:cf` and the
-image flags instead. The Debug checker trees are not hardened, and the
-analyser tree turns it off; what it costs in frame time has not been measured
+that would add a library to the link line; a program at no fixed address is
+one of them, which clang does not make by default on FreeBSD. It is asked for
+there alone: named beside `-fhardened`, `-pie` makes gcc leave the other link
+options of that switch out. Two more go to every ELF tree, which
+`-fhardened` has not got and an ARM tree has not by default: return addresses
+signed and branch targets marked (`-mbranch-protection=standard`, no-ops on a
+Pi), and the read-only data outside the code's segment (`-z separate-code`),
+which there was 4 MB of font and shaders, executable. And each `.incbin` stub
+carries the note that says what the code around it was compiled for
+(`FNL_GNU_STACK`): a linker keeps the shadow stack's and the branch targets'
+mark only where every object has it, so two objects of data took it off the
+library and off every program linked with it. MSVC gets `/guard:cf` and the
+image flags instead. The testbed, `fenestal-dev`, the bridge and the demos
+built here get the same (`fnl_program()`), since they are what is shipped; a
+demo configured on its own is a consumer's program. The Debug checker trees
+are not hardened, and the analyser tree turns it off; what it costs in frame
+time has not been measured
 yet. `-DFNL_VERIFY_FONT=OFF` skips the in-build bake check, which is otherwise
 run on every build that re-bakes; a bake it did not check is lent to no other
 tree (`build.sh`'s `font_ready()`).
@@ -411,6 +425,22 @@ against: `ucrtbase.dll` is a Windows 10 component, msvcrt.dll a compatibility
 one. The built image's import tables are checked for it (tools/check-crt.cmake),
 so a compiler that slipped through fails the link.
 
+**No runtime of the compiler's is imported.** mingw's gcc emulates
+`_Thread_local` in libgcc's `emutls.o`, whose locks are winpthreads', and the
+driver's own `-lpthread` is that library's DLL: `libwinpthread-1.dll`, which is
+no part of Windows and in no archive of ours. Windows then looks for it in the
+current directory and along `PATH`, and runs what it finds under that name
+before `main()`; where there is none the program does not start.
+`-static-libgcc` answers half of it, so what this tree links by that compiler is
+linked `-static` (`FNL_RUNTIME_LINK`), every other library on those lines being
+an import library either way, and `check-crt.cmake` fails an image that imports
+any `lib*.dll` but `libfenestal.dll` and the address sanitizer's. It is not
+handed on with `fenestal::static`: a C++ program on the shared libstdc++ would
+have two copies of the emulation, one in the program and one behind
+`libstdc++-6.dll`, and `std::call_once` leaves its callable in one of them and
+looks for it in the other. README says what a consumer's link wants instead.
+llvm-mingw's clang and MSVC have thread-locals of the system's own.
+
 `tools/mkfont` links FreeType and runs *during* the build, so a cross build
 would compile it for Windows and then fail to run it. The cross tree takes a
 host bake instead -- `build/bake/generated`, made by `./build.sh bake` or on
@@ -500,7 +530,7 @@ Five things differ from every other compiler's tree:
   by its DLLs, the split Microsoft calls the hybrid CRT (`/MT`, with `ucrt.lib`
   named in `libucrt.lib`'s place; the debug pair in a native Debug tree):
   `VCRUNTIME140.dll` is the redistributable's and no part of Windows, the UCRT
-  is. `tools/check-crt.cmake` fails the build of a DLL or a testbed that
+  is. `tools/check-crt.cmake` fails the build of a DLL or a program that
   imports it. The library's objects are compiled with `/Zl`, naming no runtime,
   so the archive links into a `/MD` program as into a `/MT` one, with that
   program's; a program linked below this project keeps its project's runtime,
@@ -543,7 +573,15 @@ are not redistributable in any other form than their own installer's.
 `tools/msvc_sdk.c` reads Microsoft's manifest through xwin -- pinned by its
 archive's SHA-256, as `tools/dxc.c` pins dxc -- and splats the two under
 `~/.local/state/fenestal/msvc-sdk/splat`, in xwin's layout: `crt/` and `sdk/`,
-each with its `include/` and its x64 libraries under `lib/`. The
+each with its `include/` and its x64 libraries under `lib/`. The manifest is
+pinned too, by its own SHA-256. xwin checks every package against it and the
+manifest against nothing: the sum Microsoft's channel file gives for it is not
+the file's (`da49c304...` of 30,447,538 bytes, where the file served is
+17,959,942 bytes and `d1d81098...`), so xwin takes whatever arrives, and the C
+runtime in every program of that tree was whatever that said. The tool fetches
+the manifest itself, leaves it where xwin keeps a copy, and hands xwin a
+channel file of one entry (`--manifest`). A newer toolset is a new pair of
+pins, taken on purpose. The
 debug CRT is not redistributable and so is not in it: this tree links the
 release runtime in every configuration (`CMAKE_MSVC_RUNTIME_LIBRARY` in
 `cmake/windows-msvc-x86_64.cmake`), which is also what a gc tree's
@@ -950,9 +988,13 @@ used, for that reason among others:
   Flathub's repository, from which installing it fetches the runtime; its
   ID is `io.github.sothis.fenestal.<program>`, as the macOS bundles'; its
   permissions Wayland with X11 behind it, IPC, which X11's shared memory
-  wants, and every device: KMS reads the keyboard and pointer from
-  `/dev/input`, which `--device=dri` leaves out, and `--device=input`
-  is refused by flatpak before 1.15.6, which CI's Ubuntu has. The
+  wants, the GPU's nodes and `/dev/input` (`--device=dri`, `--device=input`),
+  which the pads are read from and KMS's keyboard and pointer. Not
+  `--device=all`, which is the cameras, the microphones and raw USB besides,
+  for whatever gets to run inside the sandbox. flatpak has `input` from
+  1.15.6; an older one is believed to pass the word over, as it does any it
+  does not know, and its user names the devices at the run
+  (`flatpak run --device=all`). The
   console's layout is not inside, so KMS there takes `us` unless the run
   names one (`--env=FNL_KMS_LAYOUT=de`). The icon validator's bubblewrap
   sandbox is turned off (`--disable-sandbox`), since a CI container may
@@ -994,12 +1036,26 @@ runtime's update information and signature sections are left empty:
 nothing updates these in place, and none is signed.
 
 On a machine with no FUSE (`fusermount3`) the AppImage says so and
-suggests `--appimage-extract`; `--appimage-extract-and-run` unpacks it to
-a temporary directory and runs it from there (`APPIMAGE_EXTRACT_AND_RUN=1`
-does the same). The AppBundle tries FUSE, says it failed, and extracts by
+suggests `--appimage-extract`, which unpacks it into the current directory,
+to be started as `squashfs-root/AppRun`; `--appimage-extract-and-run` unpacks
+it to a temporary directory and runs it from there
+(`APPIMAGE_EXTRACT_AND_RUN=1` does the same). The AppBundle tries FUSE, says it
+failed, and extracts by
 itself. KMS needs nothing more of either than of the program: the
 console's seat, the DRM node and the input group are the user's either
 way.
+
+**On a machine with other users, both want a `TMPDIR` nobody else can write**
+(`TMPDIR=$XDG_RUNTIME_DIR`). `--appimage-extract-and-run` unpacks into
+`/tmp/appimage_extracted_<md5>`, a name anyone can work out from a published
+file, and keeps what is there already where the sizes agree: whoever made that
+directory first chose what runs. The AppBundle mounts and unpacks in
+`/tmp/.pelfbundles`, which belongs to the first user who started one and can
+be renamed under the next. The AppImage's own FUSE mount is a directory of
+the run's (`mkdtemp()`), and so is its `--appimage-extract`; both runtimes
+read `TMPDIR`. They are upstream's binaries, pinned and carried as they are,
+so README says so, and the FreeBSD runtime, which is built here, has a pool of
+the run's own (*FreeBSD AppBundles*).
 
 Both runtimes leave something in `/tmp` on some paths, each its own and
 none this tree's to fix. type2-runtime 20251108's
@@ -1049,7 +1105,8 @@ copy, each exiting 0; `motion`'s drawing, grabbed. Those bundles had
 Repacked so (`devices=all` in the installed metadata) and run with no
 grant of the run's own, `hello`'s and `motion`'s Flatpaks on KMS each
 closed on an Esc pressed through a uinput keyboard (`uinput-hands`, root),
-`motion`'s echo reading `EV key Escape press`, and exited 0.
+`motion`'s echo reading `EV key Escape press`, and exited 0. They have `dri`
+and `input` in `all`'s place since 2027-01-02, which no run has met yet.
 On CI, the push of `a355920f`: the `linux` and `linux-arm64` jobs made
 all seven Flatpaks each in GitHub's Ubuntu container, `build-export`
 and `build-bundle` included, and the archives carry them. What is still
@@ -1079,12 +1136,14 @@ keeps it under the state directory's `pelf/196/`: Go 1.27.4 for the host
 (Linux on x86-64 or ARM, or FreeBSD), from go.dev by its SHA-256; pelf
 196's commit `d3cb5c7` through Go's module proxy, checked against the sum
 the checksum database holds for it (`PELF_SUM`), its dependencies by its
-own `go.sum`; four changes made to a copy of the source (`PELF_FIXES`,
+own `go.sum`; five changes made to a copy of the source (`PELF_FIXES`,
 each an exact text found once, so an upstream that moves stops the build
 rather than patching the wrong place); `CGO_ENABLED=0`, `-trimpath`, no
 build id, `GOAMD64=v1`, and Go told no environment file, workspace or
 toolchain of the user's. The same inputs give the same bytes -- built
-three times, from scratch each time, on 2026-12-03 -- so the result is
+three times, from scratch each time, on 2026-12-03, and with the fifth change
+twice on 2027-01-02, after the four before it had given the old sum again --
+so the result is
 pinned by its SHA-256 as a downloaded runtime is, and a build that differs
 fails. Then the work directory goes, Go with it: a cold build is 16 s
 here, the toolchain's download included, and nothing of Go is kept.
@@ -1122,12 +1181,23 @@ The fourth change is a message: with either tool missing and no copies in
 the bundle, the runtime said `static_tools section not found`; it now
 says `this AppBundle needs squashfuse and unsquashfs on PATH (pkg install
 fusefs-squashfuse squashfs-tools)`. It needs both even to extract, since
-it checks for every command of the filesystem before choosing. The report
+it checks for every command of the filesystem before choosing.
+
+The fifth is whose directory it runs from. pelf's pool is `/tmp/.pelfbundles`
+for everybody, taken as it is found, and the runtime looks in it for
+`squashfuse` and `unsquashfs` once `PATH` has neither, which is how a fresh
+FreeBSD is: whoever made the directory first had their own programs run by
+the next user to start a bundle, and could put another program in the place of
+the one being started. The pool is `os.MkdirTemp()`'s, a directory of the
+run's own that nobody else may enter, and the runtime's cleanup removes it
+where it is empty. It also lets a second user of the machine start one at
+all, the first one's pool not being theirs to write. The report
 for pelf is drafted, not sent (`docs/pelf-freebsd.md`).
 
 **What a FreeBSD machine needs.** `pkg install fusefs-squashfuse
 squashfs-tools`, which a fresh system has not got, and the bundle then
-extracts itself under `/tmp/.pelfbundles` at each start. Mounting also
+extracts itself under a `/tmp/.pelfbundles-<n>` of its own at each start.
+Mounting also
 wants the FUSE module and user mounts, both root's: `kldload fusefs`
 (`fusefs_load="YES"` in `loader.conf` to keep it) and `sysctl
 vfs.usermount=1`; `/dev/fuse` is `crw-rw-rw-` once the module is in.
@@ -2733,6 +2803,9 @@ src/core/      every platform's. Names no window server and no graphics API,
   parts.c        what a frame's two cost figures are made of
                  (FNL_COST_PARTS=1)
   drivers.c      a GPU moved to another kernel driver with the window open
+  env.h          whose word the environment is, in a process with more
+                 privilege than its caller; and env.c, the files kept in the
+                 user's cache directory
   fault.c        fault injection: the named sites a Debug tree forces
   watch.c        the main thread's own loop: the caller's descriptors in
                  the pump's wait, and the calls posted to the main thread
@@ -2971,8 +3044,8 @@ cmake/windows-msvc-x86_64.cmake  the clang-cl cross toolchain
 cmake/fenestal.pc.in          the pkg-config file
 tools/bin2c.c                 a blob as a C array, for MSVC's stubs
 tools/embed_text.cmake        a text file as a C string, for the MSL
-tools/check-crt.cmake         the import-table check that the mingw tree
-                              imports the UCRT and not msvcrt.dll
+tools/check-crt.cmake         the import-table check: the UCRT and not
+                              msvcrt.dll, and no runtime of the compiler's
 tools/macos_universal.c      joins the two macOS slices with lipo
 docs/          the benchmarks, plans, and the reports drafted for upstream
 CMakeLists.txt the build of one tree
@@ -3184,12 +3257,23 @@ nothing else:
   `libwayland-client.so.0` and `libxcb.so.1` by `dlopen`.
 - **Windows**: `user32`, `gdi32`, `ws2_32`, `d3d12`, `dxgi` and `dxguid`,
   all part of the system from Windows 10. `vulkan-1.dll` by
-  `LoadLibraryEx`, from the program's directory or System32 and never the
-  current one.
+  `LoadLibraryEx`, from System32, else from the program's directory, and never
+  from the current one. What is the system's own and opened at run time for the
+  link line's sake -- shell32, imm32, ole32, avrt, XInput, advapi32, and
+  Direct3D 12's and DXGI's own entries the library calls (`d3d12_dyn.h`: both
+  import libraries stay for a caller's own scene) -- from System32 alone
+  (`fnl_lib_open_system()`): a program is run from a folder of downloads as
+  often as from its own, any page can put a file in that, and `avrt.dll` or
+  `xinput1_4.dll` beside an installer runs inside it before `main()`.
+  `d3d12.dll` and `dxgi.dll` are not KnownDLLs: the library's calls no longer
+  take them from the program's directory, though a Direct3D 12 scene of a
+  consumer's still imports them there.
 - **macOS**: AppKit, QuartzCore and Metal; MoltenVK by `dlopen` from beside
   the program (`@executable_path`), where `build.sh` puts it, or its bundle's
-  `Frameworks`, a loader beside it first in either; else a
-  loader the system has.
+  `Frameworks`, a loader beside it first in either; else one on the program's
+  own `@rpath`, in `/usr/local/lib` (the Vulkan SDK's) or in
+  `/opt/homebrew/lib`. Each by its path: given a bare name, dyld tries the
+  current directory too, which may be the folder a document came in.
 
 **The runtimes, as built.** One shim, `src/core/dynlib.h`, opens a library from
 a list of names and finds its symbols; a library once opened is never closed,
@@ -3247,10 +3331,12 @@ Measured, 2026-10-28 at `96cd5b6`: the win64 programs import Windows' own
 DLLs alone, the Linux ones libc and libm, the macOS ones the system's
 frameworks. In the win10 guest, the testbed and `fenestal-minimal` started
 from a folder beside a `vulkan-1.dll` that is no DLL -- the program's
-folder is searched first, by the process and by `LoadLibraryExA`'s
-default directories alike, so the system's loader is shadowed for both
-and the guest's install is left alone (renaming it takes an
-administrator, which guest control is not). Each said `no Vulkan loader:
+folder was searched first, by the process and by `LoadLibraryExA`'s
+default directories alike, so the system's loader was shadowed for both
+and the guest's install left alone (renaming it takes an
+administrator, which guest control is not). The library asks System32 first
+since, so a shadow no longer reaches it where the system has a loader, and
+the same look wants a machine without one. Each said `no Vulkan loader:
 vulkan-1.dll: not found (error 193)` once, drew on Direct3D 12 on WARP and
 ran until stopped 40 s later; `vulkaninfo.exe` beside the same file found
 no loader, which shows the shadow holds. A program started so writes its
@@ -3474,6 +3560,42 @@ The steps, in this order, each leaving every round passing:
    scene of each example compiled in. Built and driven: `win64`, `linux` and
    `macos` for the seven targets of one renderer each, with an ABI baseline of
    the exports; the correction, left out then, is built since (above).
+
+### More privilege than its caller
+
+A program may run with more privilege than whoever started it: setuid, setgid
+or a file capability on POSIX, which Linux's auxiliary vector (`AT_SECURE`)
+and FreeBSD's and macOS's `issetugid()` mark, and on Windows a process raised
+by the consent prompt or one with `uiAccess`, which `env_privileged()` asks
+of the token (`TokenElevationTypeFull` or `TokenUIAccess`; where the token
+cannot be asked it is taken as raised). Its environment is still its caller's
+-- and on Windows, where it is built from the user's registry, is written by
+the caller's unraised programs -- so what the library reads from it can name
+files, sockets, libraries or programs that caller chose.
+
+`env_get()` (`src/core/env.h`) is NULL in such a process: the cache
+directories (`LOCALAPPDATA`, `XDG_CACHE_HOME`, `HOME`), the MCP port's
+`FNL_MCP`, `FNL_MCP_WARP`, `TEMP`/`TMP`/`TMPDIR`/`XDG_RUNTIME_DIR`,
+`XKB_CONFIG_ROOT`, and `FNL_GPU_DRIVER` (a kernel-driver move is refused
+there, as `kms_driver.c`'s helper reads its own names with `secure_getenv()`).
+The development variables (`dev_env()`: the frozen clock, hidden titlebar,
+event echo, cost parts and validation layer) are not read either. PipeWire is
+refused whole: libpipewire reads `SPA_PLUGIN_DIR`, `PIPEWIRE_CONFIG_DIR` and
+`HOME` with plain `getenv()` to load a plugin and its configuration, so no
+stream opens and no device is listed there. `FNL_BACKEND`, `FNL_RENDERER`,
+`FNL_GPU`, the scale, rate, colour and layout choices are still read: each
+chooses among what the program already has, bounded, and names no file or
+program. `DISPLAY`, `WAYLAND_DISPLAY` and `WAYLAND_SOCKET` name the server,
+which is the caller's to choose in any case.
+
+Root that keeps its user's `HOME` (`sudo -E`, `env_keep += HOME`, `su -m`) is
+not marked by the system; there the cache files ask whose directory they are
+and read or write nothing under a home that is not root's (*The pipeline
+cache is persisted*). A raised Windows program's MCP socket is owned by the
+Administrators and its ACL admits the owner, SYSTEM and Administrators alone
+(`mcp_path_own()`), so its user's unraised programs stay out where the
+socket's directory is shared; the portable bridge asks nothing of the socket
+it is given, which is the user's own path to choose.
 
 ### Threading
 
@@ -5561,12 +5683,16 @@ paste that hangs.
 
 **The other program is given three seconds, on Wayland and X11.** It may
 hang, or die between two pieces, and neither sends anything; each piece that
-arrives renews the wait and silence ends it. An answer cut short that way —
-or past 64 MiB, or not text — is reported as an empty clipboard and not as
-the part that arrived, which may end inside a character and is not what was
-copied. Nor is one offered as `text/plain` alone that is not UTF-8, which that
-name does not say: mutter offers an X11 program's Latin-1 `STRING` so, on
-Wayland, and X11's own half never asks for it.
+arrives renews the wait, and a whole paste may take a minute however lively
+the owner (a byte a second would keep it, and every request that shares its
+answer, for ever). An answer cut short that way — or past 64 MiB, or not
+text — is reported as an empty clipboard and not as the part that arrived,
+which may end inside a character and is not what was copied. Nor is one
+offered as `text/plain` alone that is not UTF-8, which that name does not
+say: mutter offers an X11 program's Latin-1 `STRING` so, on Wayland, and
+X11's own half never asks for it. Every paste is mended to UTF-8 before the
+event (`text_mend()`), each byte that is no UTF-8 becoming `?`, as the
+composition is.
 Requests made while one is in flight share its answer. The assembled
 paste is handed to the core as it is (`app_clipboard_take()`), not copied a
 second time.
@@ -5574,7 +5700,8 @@ second time.
 Neither the Wayland nor the X11 backend holds the bytes it offers. Offering is
 a promise to hand them over when asked, which may be never or many times, so
 the string lives in `App::clip_out` — the pump's alone from the moment it takes
-it — for as long as the offer stands.
+it — for as long as the offer stands, or is taken by the backend beside its
+own (Wayland's `clip_text`, refcounted while readers are being sent it).
 
 - **Wayland** is `wl_data_device`'s selection. A paste arrives down a pipe at
   the owner's pace, so its read end joins the epoll set and is read one chunk a
@@ -5593,11 +5720,13 @@ it — for as long as the offer stands.
   paste is still arriving: that one is dropped unanswered, since requests share
   one answer and the other owner's text is no answer to the later one. Offering
   writes with `SIGPIPE` blocked, since a reader that asked and then died would
-  otherwise take this process with it, and never blocks: the reader is another
-  program and a pipe holds 64 KiB, so one that asked and stopped reading is
-  given a quarter of a second for the whole string and then left with what it
-  took, rather than holding the pump. A client may set the selection only on the
-  strength of an input event, so both calls belong in answer to a key press.
+  otherwise take this process with it, and never blocks: the pipe is opened
+  non-blocking (again through `/proc/self/fd`, where a shared fd's flags would
+  otherwise be the reader's) and written a chunk a pump turn as it has room,
+  to as many as eight readers at once, each with the same one-minute whole and
+  three-second silence (`ClipOut`); one that stops reading is dropped at its
+  deadline, not left holding the pump. A client may set the selection only on
+  the strength of an input event, so both calls belong in answer to a key press.
 - **X11** is ICCCM's `CLIPBOARD` selection on the core protocol. Asking
   implements the receiving half of `INCR`, because a browser sends anything past
   a few hundred kilobytes that way and a paste that fails on a long page is not
@@ -5624,18 +5753,25 @@ it — for as long as the offer stands.
   the property's atom not interned -- is not written at all: the copy and the
   paste then act at once, at `CurrentTime`, rather than leave every stamp after
   it one behind and every paste to its deadline.
-- **Win32** is `CF_UNICODETEXT`, synchronous: the clipboard there holds the
-  bytes and not a promise of them. It is also one lock for the session, so
-  opening it is tried a few times; and what is read is bounded by the block's
-  own size rather than by a terminator another program was trusted to write.
-  Its lines end in CRLF, which its edit controls want and its programs put,
-  and the caller's in LF on every system (`fenestal.h`): an LF without its
-  CR gains one on the way out and a CRLF loses the CR on the way in. A lone
-  CR passes either way, as the other backends pass the owner's text, which
-  there is LF by convention and is not rewritten.
-- **Cocoa** is the general `NSPasteboard`, synchronous likewise, and **KMS** has
-  no other program to share with: a paste is the string a window of this one
-  offered last.
+- **Win32** is `CF_UNICODETEXT`. The clipboard there does hold promises:
+  `SetClipboardData` with no handle, which OLE's clipboard is made of, asks
+  the program that set it when another reads, and that program may hang. So
+  a paste is read on a thread of its own, with the window's thread waiting
+  three seconds (`CLIP_PATIENCE_MS`) and then answering no text; a copy is
+  set on the window's thread. It is one lock for the session, so opening it
+  is tried a few times; what is read is bounded by the block's own size
+  rather than by a terminator another program was trusted to write. Its lines
+  end in CRLF, which its edit controls want and its programs put, and the
+  caller's in LF on every system (`fenestal.h`): an LF without its CR gains
+  one on the way out and a CRLF loses the CR on the way in. A lone CR passes
+  either way, as the other backends pass the owner's text, which there is LF
+  by convention and is not rewritten.
+- **Cocoa** is the general `NSPasteboard`, and a promised string holds the
+  main thread while AppKit asks its owner. `app_launch()` lowers AppKit's
+  `NSPasteboardPromiseTimeout` to ten seconds from the two minutes it has by
+  default, and the read is wrapped so an exception is a log line and no
+  text. **KMS** has no other program to share with: a paste is the string a
+  window of this one offered last.
 
 Driven against another program -- `xclip`, or the agent on the laptops and the
 Mac -- in both directions, in every environment that has one. A 640 kB paste,
@@ -9912,7 +10048,7 @@ drew unforced on the NVIDIA GPU (the GTX 960M, the GTX 1050 Ti), where
 `EnumAdapters1`'s first had put them on Intel.
 
 **The pipeline cache is persisted, so shader compiles are paid once.** One
-file a device, `fenestal.pipeline_cache-<uuid>` with the device's own
+file a device, `pipeline_cache-<uuid>` with the device's own
 `pipelineCacheUUID`, named for the library rather than the caller: a driver
 keys its entries by shader hash, so two Fenestal programs warm the same
 cache, and a caller's own pipelines land in it through the interop. A
@@ -9920,10 +10056,11 @@ driver takes only a blob of its own UUID's, so one file for every device
 held the last device's alone, and a window moved between NVK and NVIDIA's
 driver (*Another kernel driver, with the window open*) began each build
 cold and wrote the file at every move. It
-lives in `$XDG_CACHE_HOME`, or `$HOME/.cache` where that is unset, and in
-`%LOCALAPPDATA%` on Windows; with none of them set there is no file and
-nothing else changes. It is written to a temporary file beside the target and
-renamed over it, because another program shares the file and a reader must
+lives in a `fenestal` directory under `$XDG_CACHE_HOME`, or `$HOME/.cache`
+where that is unset or not a whole path, and under `%LOCALAPPDATA%` on
+Windows; with none of them set there is no file and nothing else changes. It
+is written to a temporary file beside the target
+and renamed over it, because another program shares the file and a reader must
 find the old cache or the new one, never part of either. And it is not written
 at all where the blob is the size that was loaded: a driver keeps an entry
 for each pipeline it compiled, so a run that compiled nothing new has the size
@@ -9935,8 +10072,27 @@ the read, rather than a copy of what can be megabytes, and the two say whether
 another program saved the file meanwhile, which is merged in before the write
 (`merge_cache_file()`), or this one's save would take it back out. Windows'
 `rename()` replaces nothing, so there the target is removed first and a
-reader may find none. What is read is bounded at 64 MiB
-before the driver validates it: the file is only semi-trusted.
+reader may find none.
+
+**A cache file is this user's, or it is passed over.** What it holds goes to
+the driver, whose reading of it is the driver's own and mostly not written for
+a stranger's bytes, and its name can be worked out by anybody. So the directory
+has to be one this user owns that not everybody can write, and the file the
+same, opened without following a link and without waiting on a FIFO; the
+temporary file is made new, 0600, where a link planted at its name would
+otherwise have the program write over what it points at (`env_cache_*()`,
+`core/env.c`, which the GPU ranking's file goes through as well). That covers
+a cache directory shared by mistake, and the common case of a program run
+through `sudo` with its user's `HOME` kept: root then finds a directory that
+is not root's, reads nothing and leaves nothing of root's there. What is read
+is bounded at 64 MiB, and its header -- the length, the version, the vendor,
+the device and the `pipelineCacheUUID` the specification gives every blob --
+is compared with the device's before the driver sees any of it, and a blob
+whose header is another device's is dropped (`cache_blob_ours()`). The GPU
+ranking's file is the same way (`rank.c`), its rows read only from a file of
+this user's. Windows has no such owner to ask for in two calls and its
+directory is the user's own; a program raised above that user reads none
+(*More privilege than its caller*).
 
 ## The scene
 
@@ -11431,7 +11587,11 @@ client library is opened by `fnl_lib_open()` and its entries taken by name,
 and its structures and the format's pod are declared here, their
 layout checked against PipeWire 1.6's headers (`pipewire.c`): nothing of
 PipeWire's is on the link line or needed at build time, and a machine
-without it opens the null stream. WASAPI's `ole32` and `avrt` are opened
+without it opens the null stream. In a process with more privilege than its
+caller PipeWire is not opened at all: libpipewire takes its plugin and
+configuration paths from the environment with plain `getenv()`, so the
+library's refusal is the only thing that keeps the caller's code out
+(*More privilege than its caller*). WASAPI's `ole32` and `avrt` are opened
 the same way, so the Windows link line stays the one *Invariants* lists;
 Core Audio's three frameworks -- AudioToolbox, CoreAudio and CoreFoundation,
 the last for the devices' names -- are `dlopen`ed by path, since the macOS link
@@ -11524,7 +11684,12 @@ each by the id the service itself keeps across runs and plugs:
 PipeWire's node name, WASAPI's endpoint id, Core Audio's device UID. A
 number would be shorter and is not stable: Core Audio renumbers a
 device each time it comes back, and PipeWire's global ids are per
-session. `FnlAudioDesc::device` names one by that id; a stream with none
+session. A device's name is another program's text and is stored one line
+of UTF-8, a control character or a byte that is no UTF-8 becoming `?`
+(`text_one_line()`); its id is left as the service gave it, and a PipeWire
+sink whose `node.name` holds one is left out of the list rather than altered,
+no real sink having one. `FnlAudioDesc::device` names one by that id; a
+stream with none
 follows the default as the service moves it. One named and missing at
 the open plays on the default, with a line, unless `no_fallback` asks
 for the failure, since a saved setting naming a USB card left at home
@@ -11610,6 +11775,13 @@ a sound engine has: more sounds than can be mixed, groups with their own
 levels, a room, a filter for a wall. So the library has one
 (`src/audio/mixer.c`), mixed into the stream on its own thread over what
 `fill` makes.
+
+**A sound's samples are settled where they are copied in.** They are often a
+downloaded file's into an F32 sound, whose format holds any bit pattern; on
+the caller's thread, once (`samples_settle()`), a NaN, infinity or denormal
+becomes silence and a sample past 8.0 (18 dB over full scale) is clamped,
+so one bad sample silences neither its voice nor every other through the
+filter states and the mix.
 
 **Up to 4096 voices, fixed at the open, and as many mixed as asked.** A
 voice is a slot, not an object: the program names it by number, or asks
@@ -13001,6 +13173,21 @@ destroyed when they go, in fixed slots, since a heap pointer kept through a
 listener reads as a leak to `-fanalyzer`. Which compositors take a tool's
 serial for a move is not measured here.
 
+**What the compositor sends is bounded.** An output's name, make and model
+are kept one line of UTF-8 (`text_one_line()`), a control character or a byte
+that is no UTF-8 becoming `?`; a refresh rate under a hertz reads as unknown
+(0), as X11's does. A keymap arrives as a file the compositor may shorten or
+replace while it is read, and is read whole into the window's own copy before
+the parser sees it (`keymap_xkb.c`). The colour-management image description
+events ignore a second `ready` for the same description, and take no value
+past its range. Listeners built for a newer protocol version have slots for
+its events instead of a NULL that jumps, and binding a global again drops
+the object it replaces (`registry_global()`), not leaks the old one. Opening
+waits on the compositor with a clock, not for ever. The marker that tells
+this program's own offer from another's carries a random value as well as
+the pid, so another process can no longer forge it. The clipboard's bounds
+are *The clipboard*'s.
+
 ### X11: xcb, not Xlib
 
 The render thread is the reason. Mesa's WSI blocks in a connection once a frame
@@ -13540,6 +13727,24 @@ new images, and two new WSI threads in place of the old (`WSI swapchain q` and
 `e`, which a per-thread count sees come and go). On Wayland the swapchain is
 cheap.
 
+**What another client may send.** A count inside a core reply is the
+server's word and libxcb's accessors pass most of them on unread, so every
+reply's data is bounded by the length libxcb actually read (`x11_reply_room()`,
+`x11_prop_bytes()`), and the connection setup's lengths alike. An event
+another client sent (`send_event`) is taken as one only where a client may
+send it: an ICCCM ClientMessage, and `_NET_SUPPORTING_WM_CHECK`'s window is
+checked to be neither the root nor this window (`wm_is_ewmh()`). One turn of
+the pump dispatches for at most 50 ms (`DISPATCH_TURN_S`) and still looks at
+the other windows' sockets and the caller's watches without waiting; a wait
+for the window to map checks its deadline between events. The cursor font's
+cell is refused past 256 pixels (`CURSOR_CELL_MAX`), a scaled cursor is
+cleared before it is drawn. An output's name is one line of UTF-8
+(`text_one_line()`), a refresh under a hertz is 0, an icon larger than a
+request carries is halved until it fits, and a window side past 32767 is
+clamped (`WIN_SIDE_MAX`). A paste is UTF-8 mended and the whole transfer has
+a minute (*The clipboard*); an answer to a paste given up on is cleared from
+the window so it cannot be read as the next paste's.
+
 ### KMS: no window server
 
 One backend is none: a console, Linux's or FreeBSD's, where the program opens
@@ -13572,7 +13777,12 @@ already held. Each comes with its modes (`modes_read()`):
 every one, largest first and of a size the fastest first, but two a list
 would name alike -- one size, one refresh to the hundredth -- once, and
 interlaced and doubled modes not at all, past 32 the smallest going but
-never the preferred. The window opens at the preferred mode of
+never the preferred. A mode past 16384 a side or 16384x8704 pixels is left
+out -- past every timing a display has, and a USB one may name any size --
+and a squeezed frame past those sides (`shape_far`) is shown as the mode is
+rather than grown, which bounds what the copy path's buffers allocate; the
+mode and frame parsers live in `kms_edid.c`, with no ioctl in them, and are
+fuzzed by `tools/fuzz/fuzz_edid.c`. The window opens at the preferred mode of
 `FNL_KMS_OUTPUT`'s output (a name no card has refuses the open), else the
 panel's, else the first; an interlaced preferred mode gives way to a
 progressive one of its size where there is one. A window server
@@ -13901,21 +14111,33 @@ whose own output went goes to one neither gone nor away, or waits for one to
 come back.
 The pump wakes when an output's time is up and reads the connectors
 again, so a return no uevent reports is still seen. Reading a connected one is
-an EDID over DDC, 11 to 20 ms a monitor on the pump's thread, so a pass probes
-only the connectors a uevent names (`CONNECTOR=`, sent where one changed) and
-the away slots', and reads the rest as the kernel last probed them -- as many
-as eight named in the uevents one wakeup reads; more, a uevent naming none, an
-overrun, FreeBSD's devd and the open probe every one. A uevent naming a
-property (`PROPERTY=`) is a property's change -- content protection, a
-privacy screen -- and no monitor's, and probes nothing. The pass at an away
-time's end probes the away slots' alone. Where nothing says a connector
+an EDID over DDC, 11 to 20 ms for an honest monitor and as long as a hostile,
+broken or USB display takes -- minutes, uninterruptibly, for `udl` -- so the
+probe runs on a thread of the backend's own (`outputs_prober()`):
+`outputs_probe_ask()` starts it, one at a time, remembering a request that
+comes while it runs (`probe_owed`), and the pump joins it when it finishes
+and runs `outputs_rescan()` on the kernel's answer, read with no room for a
+mode and so no probe. While the thread runs the pump puts off what takes the
+connectors' lock -- `cursor_recheck()` and `cursor_show()`'s CRTC probe -- and
+the input keeps coming; the close joins it before the card is closed. A pass
+probes only the connectors a uevent names (`CONNECTOR=`, sent where one
+changed) and the away slots', and reads the rest as the kernel last probed
+them -- as many as eight named in the uevents one wakeup reads; more, a
+uevent naming none, an overrun, FreeBSD's devd and the open probe every one.
+A uevent naming a property (`PROPERTY=`) is a property's change -- content
+protection, a privacy screen -- and no monitor's, and probes nothing. The
+pass at an away time's end probes the away slots' alone. Only a datagram from
+port 0, the kernel's, is taken for one: the socket is readable by any user
+and only `CAP_NET_ADMIN` may send, which is no reason to trust the text.
+Where nothing says a connector
 changed -- FreeBSD without devd, or a Linux whose uevent socket could not be
 had -- the connectors are compared every `KMS_RESCAN_S` by a signature read
 with no probe: each one's connection and mode count, its EDID's bytes and its
 link's state, and no other property, since this program's own commits move
 those and a probe gives the same EDID a new blob. The signature kept is the
 one read before the pass, so a monitor that comes while the pass reads is a
-change at the next look.
+change at the next look. The probe at the open is still the caller's thread,
+before input is grabbed.
 
 That is because a monitor leaves the bus as it falls asleep and as it
 wakes. On `black` (2026-10-26) the Samsung SyncMaster on HDMI-A-1, driven
@@ -15502,7 +15724,14 @@ hid; text mode comes back with them let go (`tcflush()`), not run by the shell
 the program returns to -- where the program is the VT's foreground: a
 background job's flush of its controlling terminal is answered with `SIGTTOU`,
 which would stop it there in graphics mode with the keyboards grabbed, and its
-shell has read what was typed. A handler before ours that returns from
+shell has read what was typed. While the program reads the keyboards itself
+the VT's control characters are made ordinary (`vt_deaf()`: `ISIG`, `ECHO`,
+`ECHONL` and `IXON` off), so a device it does not take -- one that says it
+has no Z is no keyboard to it -- or takes a moment late cannot Ctrl+C it,
+suspend it unseen or stop its output; a keyboard's grab is released by
+`EVIOCGRAB` before its last close (`input_fd_close()`), so a child the
+program forked without an exec does not keep the console dead. A handler
+before ours that returns from
 `SIGABRT` is no recovery, since `abort()` puts the default back and raises it
 again: the console stays in text mode. A wrap noted at a close is spent once
 the signal is back at a default. On Linux a VT in
@@ -16486,6 +16715,20 @@ button event reached the caller: a build without the change failed the round's
 check, and with it both laptops passed (69 and 65 checks, none failed). The C
 round has no such check.
 
+**What another program or device sends.** A `WM_SIZE` is taken from the
+window's own state (`IsZoomed()`, its size), not the message's word, and one
+that moves nothing does not owe a frame; a turn of the pump takes at most
+1024 messages (`PUMP_TURN_MAX`), so a flood cannot hold off a close or a
+request. The raw input thread's close ends it by a posted message or its
+thread's `WM_QUIT`, and a message cannot fill the queue that way now that a
+turn is bounded; captured motion that meets a full ring is added in
+`LONGLONG` and clamped (`moved_sum()`), not overflowed. The system's own
+DLLs are opened from System32 (`fnl_lib_open_system()`, *The link line*), an
+output's name is one line of UTF-8 (`text_one_line()`), and a size from
+another client is published, not obeyed where the window is not that size.
+The clipboard's read thread is *The clipboard*'s, and the port's ACL and
+`env_get()` are in *More privilege than its caller*.
+
 ### Windows: no Direct3D 11 bridge
 
 **Every renderer presents through the API it draws with.** Two bridges
@@ -16827,6 +17070,15 @@ policy -- aperiodic, a 5 ms share of a 10 ms constraint, preemptible, which
 the kernel takes back from a thread that overruns it -- the same waits came
 back 0.15 to 0.19 ms late, and both renderers drew 60 frames a second from
 the first.
+
+**What another program sends.** The delegate answers
+`applicationSupportsSecureRestorableState:` YES and is set before
+`finishLaunching`, so macOS 13 reads the program's saved state with secure
+coding only; an output's name is one line of UTF-8 (`text_one_line()`); and a
+promised clipboard string waits for AppKit's shortened timeout, ten seconds
+(*The clipboard*). MoltenVK and the Vulkan loader are opened by path on the
+program's `@rpath` or in the Vulkan SDK's or Homebrew's directories, never by
+a bare name, *The link line*'s.
 
 ### Comparing the three
 
@@ -17571,8 +17823,11 @@ window's own drawable can be a frame behind what is on screen. `x11-vulkan`
 passes 64 checks and `wayland-vulkan` 45 with `--capture`, the composited
 titlebar among them.
 
-The bare machines are the same round with the outside half moved there. The
-tree is staged (`bare_stage`), the program started over ssh with the server's
+The bare machines are the same round with the outside half moved there. Root's
+helpers run from root's own `~/fenestal-drive`, never from the account's
+`fenestal-drive/`, where any program of the account could put another file in
+their place. The tree is staged (`bare_stage`), the program started over ssh
+with the server's
 `DISPLAY`/`XAUTHORITY` or `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`, and the port
 reached by `round --connect`, whose command is the same ssh bridge: there is
 no local socket to connect. A hand is `uinput-hands`, a keyboard and a mouse
@@ -17637,9 +17892,17 @@ agent answers that it posted it (2026-11-30), so the text-entry checks
 type S: what they are about is text entry, not the letter.
 
 The laptops are `agent.c`'s, one line protocol for the two agents. The
-Windows one is a scheduled task the laptop's user registers; the master ssh
-forwards two loopback ports, the agent dials back and the program's stderr
-comes down the second. The Mac's is the last command of a held ssh
+Windows one is a scheduled task the laptop's user registers; the agent
+listens on two `AF_UNIX` sockets in `%TEMP%` under random names
+(`fnl-agent-<n>.sock` for answers, `...-run.sock` for a program's output),
+and the desk reaches each over ssh's stdio with a copy of `fenestal-mcp.exe`
+named `fenestal-agent-link.exe` -- no loopback port is opened there, which
+any local account could have bound first or relayed. It runs from
+`C:\fenestal\drive`, while `C:\fenestal` belongs to Administrators and
+SYSTEM, its account read and execute alone, and OWNER RIGHTS keeps an owner
+from rewriting the list (`LAPTOP_ACL` in `--setup`); what it writes goes to
+`C:\fenestal\drive\out`, the one directory its account may modify. The Mac's
+is the last command of a held ssh
 connection, its stdin and stdout the line; the program itself is ssh's, as
 round's `--ssh` starts one. It greets in 0.06 s, a copy just made as soon as
 one that has run and one written over a running agent as soon as either, and
@@ -17781,10 +18044,18 @@ user can change), and a socket at the path is taken over only when nothing
 answers a connect on it and it is the user's own: one a program is listening
 on is refused, or stepped past where the path is numbered, another user's is
 never unlinked, and the exit removes the file this program made, not one that
-has since taken its place. On Windows the socket is
+has since taken its place. A socket with no path given is `fenestal-<pid>.sock`
+in `$XDG_RUNTIME_DIR`, else in `$TMPDIR` or a private `fenestal-<uid>` made
+below a shared one; on Windows it is in `%TEMP%`, default, with a DACL of the
+owner, SYSTEM and Administrators alone (`mcp_path_own()`, before `listen()`).
+The portable bridge `fenestal-mcp` asks whose a listener is before dialling a
+path named by hand: on POSIX the socket's owner (this user's or root's,
+`stat()`), which is what stops another user answering in a directory they
+write; on Windows the listening process's token against this one's
+(`SIO_AF_UNIX_GETPEERPID`, `mcp_peer_ours()`), since a socket there has no
+owner to read. On Windows the socket is
 Winsock's `AF_UNIX`, there since 1803 and so on every Windows this runs on,
-which is why `ws2_32` is on a consumer's link line; the file has no mode there,
-`%TEMP%`, the default directory, is the user's by its ACL, and the exit's check
+which is why `ws2_32` is on a consumer's link line; the exit's check
 is that something is at the path. Seen there (schenker, 2026-12-02, a fixed
 `FNL_MCP` path): a program killed with `taskkill /F` leaves its file, and the
 next one takes the path over; a second started while the first listens says
@@ -17821,8 +18092,12 @@ as it is.
 A web page can post to 127.0.0.1 too, blind to the answer: its request
 line and headers would each be answered as a fault and passed over, and the
 lines of its body then run as calls -- keys, text, the program's own
-tools. So on a TCP port the first line that is no JSON text ends the
-client, as Redis ends one that sends `POST` or `Host:`; a socket file has
+tools. So on a TCP port the first line that is no message ends the
+client, as Redis ends one that sends `POST` or `Host:`: one that is no JSON
+text, one that is JSON and neither an object nor an array -- a body of bare
+words would otherwise go on to its next line -- one with a NUL in it, which a
+string's functions read as the end of the line, and one past the longest the
+port takes, whose tail would be read as a line of its own. A socket file has
 no such caller and keeps answering such a line with a fault.
 
 **A tool's arguments, read by the library.** A handler is handed its

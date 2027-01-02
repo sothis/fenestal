@@ -386,7 +386,11 @@ typedef struct {
 	size_t size;             /* sizeof(FnlInitDesc) -- see the note below */
 	uint32_t header_version; /* pass FNL_VERSION */
 
-	FnlLogFn log; /* NULL: one line to stderr */
+	/* NULL: one line to stderr. The process's, and every window's: it and
+	 * `log_ud` stay good until the last window is shut down and the last
+	 * sound stream closed, and past that for as long as fnl_init() may be
+	 * called again, which says through them why it refused. */
+	FnlLogFn log;
 	void *log_ud;
 
 	const char *title;       /* UTF-8; NULL for the default */
@@ -554,7 +558,8 @@ typedef struct {
 	 * string, Vulkan's pApplicationName). NULL or empty is "fenestal" and
 	 * "Fenestal" -- app_id inside a Flatpak is the sandbox's FLATPAK_ID,
 	 * which names its desktop file and icons. Each is cut at 127 bytes, on
-	 * a character boundary. Cocoa
+	 * a character boundary, and a control character or a byte that is no
+	 * UTF-8 becomes a space. Cocoa
 	 * and KMS have no such identity at run time and ignore both. A second
 	 * window has the host's: FnlWindowDesc has none. */
 	const char *app_id;
@@ -592,11 +597,13 @@ typedef struct {
 	 * 127.0.0.1's port (since 1.2; 0 any free one), "0" for none. NULL leaves
 	 * the choice to FNL_MCP; a value here is the program's own, and the
 	 * environment does not override it -- "0" forbids the port. A process
-	 * given privileges by its file (setuid, setgid, a file capability)
-	 * ignores FNL_MCP. Every window of the program opens its port by this,
-	 * so a
-	 * path suits a program of one window: a second says the path is
-	 * taken. Copied. Since 1.1. */
+	 * with more privilege than its caller -- given by its file (setuid,
+	 * setgid, a file capability), or on Windows by the consent prompt --
+	 * ignores FNL_MCP, and on Windows has no default socket either: "1"
+	 * would put it where the user's every other program reaches it. Every
+	 * window of the program opens its port by this, so a path suits a
+	 * program of one window: a second says the path is taken. Copied.
+	 * Since 1.1. */
 	const char *mcp_socket;
 
 	/* The scene can be handed over as pixels: a picture the program makes
@@ -1327,8 +1334,10 @@ typedef struct {
  * counted, which is the room to give its copy. The getter answers with the
  * text as it stands now, and a newer composition may have replaced this one
  * before the event is drained: ask with a NULL buffer for the length, or size
- * generously and use the length the getter returns. Zero is a composition that
- * ended, or a clipboard with no text in it. */
+ * generously and use the length the getter returns where it is below the size
+ * given: from there up the text was cut, and the length is not that of what
+ * is in the buffer. Zero is a composition that ended, or a clipboard with no
+ * text in it. */
 typedef struct {
 	unsigned length;
 } FnlLengthEvent;
@@ -2017,7 +2026,8 @@ typedef struct {
 FNL_API bool fnl_pad_state(const FnlApp *app, int pad,
 						   FnlPadState *out); /* [any] */
 
-/* The pad's name, as the device gives it ("Xbox Wireless Controller"),
+/* The pad's name, as the device gives it ("Xbox Wireless Controller") but
+ * with a space for each control character and each byte that is no UTF-8,
  * copied into buf and cut on a character boundary; the full length is
  * returned, 0 for an empty slot. Since 1.2. */
 FNL_API size_t fnl_pad_name(const FnlApp *app, int pad, char *buf,
@@ -2029,16 +2039,19 @@ FNL_API size_t fnl_pad_name(const FnlApp *app, int pad, char *buf,
  * False where the pad has no motors, the system will not let the program
  * drive them, or the slot is empty -- and always on macOS, whose reader
  * drives no motor. On Windows a pad without motors answers true: XInput
- * takes the call and does not say. Since 1.2. */
+ * takes the call and does not say. On Linux and FreeBSD the pad is asked on
+ * a thread of the library's, so a pad that refuses answers false from the
+ * next call on. Since 1.2. */
 FNL_API bool fnl_pad_rumble(FnlApp *app, int pad, float low, float high,
 							uint32_t ms); /* [any] */
 
-/* The device's name. A per-thread snapshot, on the same terms as
- * fnl_output_name() below: valid until the next call on that thread. It is
- * not fixed for the window's life -- device-loss recovery may land on a
- * different device. "" with no window, and "(no device)" with a window
- * whose renderer has not yet picked one; the name stays the last device's
- * while a lost one is replaced. */
+/* The device's name, one line of UTF-8 with a question mark for each control
+ * character and each byte that is no UTF-8. A per-thread snapshot, on the
+ * same terms as fnl_output_name() below: valid until the next call on that
+ * thread. It is not fixed for the window's life -- device-loss recovery may
+ * land on a different device. "" with no window, and "(no device)" with a
+ * window whose renderer has not yet picked one; the name stays the last
+ * device's while a lost one is replaced. */
 FNL_API const char *fnl_gpu_name(const FnlApp *app); /* [any] */
 
 /* The same name made short enough for a title: the vendor's "(R)" and
@@ -2456,7 +2469,10 @@ FNL_API void fnl_overlay_gradient(FnlApp *app, int x, int y, int w, int h,
  * 1024 a window may have drawn and not destroyed, until one of those is.
  *
  * fnl_image_destroy() frees the copy and the GPU object; an image not
- * destroyed is freed at fnl_shutdown(). fnl_image_supported() is whether the
+ * destroyed is freed at fnl_shutdown(). Either way the pointer then names no
+ * image: fnl_image_valid() says so, a draw of it draws nothing and destroying
+ * it again does nothing, until images made much later are given its place, so
+ * drop it all the same. fnl_image_supported() is whether the
  * renderer drawing now can: a renderer that cannot refuses, rather than
  * drawing nothing. */
 typedef struct FnlImage FnlImage;
@@ -2488,10 +2504,12 @@ FNL_API bool fnl_image_valid(const FnlApp *app,
 							 const FnlImage *img); /* [overlay] */
 
 /* An image of `w` x `h` pixels in `fmt`, copied before this returns: its
- * rows from the top down, with no padding between them. NULL for a size of
- * nothing, for a format this library does not have, off the window's own
- * thread, and where the renderer drawing now draws no image
- * (fnl_image_supported()). */
+ * rows from the top down, with no padding between them. `pixels` holds
+ * w * h * 4 bytes, and that is how many are read: a size that comes from a
+ * file is the caller's to check against the buffer, multiplied as size_t.
+ * NULL for a size of nothing, for a format this library does not have, off
+ * the window's own thread, and where the renderer drawing now draws no
+ * image (fnl_image_supported()). */
 FNL_API FnlImage *fnl_image_create(FnlApp *app, int w, int h,
 								   FnlImageFormat fmt,
 								   const void *pixels); /* [overlay] */
@@ -3437,8 +3455,9 @@ FNL_API bool fnl_set_cursor_image(FnlApp *app, const uint8_t *rgba, int w,
 /* The window's title, which FnlInitDesc::title set at fnl_init(): the
  * window server's and the library's own titlebar's. UTF-8; NULL or empty
  * puts "Fenestal" back, and past 127 bytes it is cut at a character's
- * start. Asked for, as the knobs above are: the window server is told on
- * the pump's next turn and the bar on the next frame. */
+ * start; a control character, or a byte that is no UTF-8, becomes a space.
+ * Asked for, as the knobs above are: the window server is told on the pump's
+ * next turn and the bar on the next frame. */
 FNL_API void fnl_set_title(FnlApp *app, const char *utf8); /* [any] */
 
 /* The largest side of one of fnl_set_icon()'s images, in pixels, and the
@@ -3540,6 +3559,8 @@ FNL_API void fnl_set_scene_budget_ms(FnlApp *app, double ms); /* [any] */
  * and model in brackets, and for a window across two monitors both, joined
  * by " + ": a name to show. The one to save, to compare and to ask for is
  * fnl_output_name_at()'s, which every other backend gives here as well.
+ * Every such name is one line of UTF-8, with a question mark for each
+ * control character and each byte that is no UTF-8.
  * fnl_present_mode() is the renderer's own name for what it resolved to
  * ("FIFO", "sync interval 1 (vsync)"), not a normalised enum. A name does not
  * say whether presents are in step with the display: on Wayland vsync on and
@@ -3950,7 +3971,9 @@ FNL_API void fnl_set_text_rect_pt(FnlApp *app, int x, int y, int w,
  * passed through as it came.
  *
  * fnl_clipboard_set() puts a copy of the string on the desktop's clipboard.
- * False only for no window, no memory or a NULL string. On a bare display
+ * What is offered is UTF-8: each byte that is no UTF-8 becomes a question
+ * mark, and line breaks and tabs are kept. False only for no window, no
+ * memory or a NULL string. On a bare display
  * (KMS) there is no other program to share one with, and a paste is what
  * a window of this program copied last.
  *
@@ -3958,16 +3981,21 @@ FNL_API void fnl_set_text_rect_pt(FnlApp *app, int x, int y, int w,
  * is in another program and has to be asked for:
  * fnl_clipboard_request() asks, FNL_EVENT_CLIPBOARD says the answer is in --
  * always, with a length of zero when the clipboard held no text -- and
- * fnl_clipboard_text() hands it over, on fnl_compose_text()'s terms. What it
- * returns is the last answer received and stays until the next one.
+ * fnl_clipboard_text() hands it over, on fnl_compose_text()'s terms: a
+ * return of `size` or more says the buffer was short and the text was cut.
+ * What it returns is the last answer received and stays until the next one.
  *
  * The answer is to the question, not to each asking of it: requests made
  * before one has been answered share that answer and its one event. On
- * Wayland and X11 the program holding the text is given a few seconds to
- * hand it over, and one that does not -- or that sends more than 64 MiB, or
- * stops halfway -- is answered for with an empty clipboard rather than with
- * part of one; on Windows and macOS the system holds the text, and it comes
- * whole at any length. The event travels in the queue like any other, but one
+ * Wayland and X11 the program holding the text is given three seconds of
+ * silence, renewed by each piece, with a minute for the whole; one that
+ * stops, or sends more than 64 MiB, is answered for with an empty clipboard
+ * rather than with part of one. On Windows and macOS the system may hold
+ * their promise from another program: Windows reads it on a thread of its
+ * own and answers no text after three seconds; macOS asks AppKit with its
+ * wait shortened to ten seconds. A paste is UTF-8: each byte that is no
+ * UTF-8 becomes a question mark. The event travels in the queue like any
+ * other, but one
  * dropped in an overflow is not lost with the rest: it is delivered after
  * FNL_EVENT_LOST, once the queue has been drained.
  *
@@ -4260,7 +4288,10 @@ FNL_API bool fnl_pixels_at(const FnlApp *app, double x_pt, double y_pt,
  *
  * The callback fills `frames` frames of the stream's channels into `out`,
  * in the stream's sample format, and must not block: no lock another
- * thread holds for long, no allocation, no file. `out` is NULL on the null
+ * thread holds for long, no allocation, no file. It fills every one: `out`
+ * holds whatever was left in it, and silence is written as zeroes. How many
+ * they are is the system's to say, call by call, and FnlAudioInfo::period is
+ * no bound on it. `out` is NULL on the null
  * stream, whose frames nobody hears: they are passed over and not made. So
  * it is on any system while the stream has no device to play on -- PipeWire
  * or Core Audio with no output left at all, WASAPI between a device gone
@@ -4292,7 +4323,9 @@ typedef enum {
 
 typedef enum {
 	FNL_AUDIO_S16 = 0, /* int16_t */
-	FNL_AUDIO_F32 = 1, /* float, -1 to 1 */
+	/* float, -1 to 1. A sound's samples are held to -8 and 8, and one that
+	 * is not a number, or infinite, is silence, there and in a stream. */
+	FNL_AUDIO_F32 = 1,
 	FNL_AUDIO_SAMPLE_COUNT /* a count; grows if a format is added */
 } FnlAudioSample;
 
@@ -4375,9 +4408,12 @@ typedef struct {
 	FnlAudioSample sample;
 	uint32_t rate;
 	uint32_t channels;
-	/* The frames a call is asked for, as opened. On PipeWire the one asked
-	 * of the graph, which runs at the quantum its clients agree on: a call
-	 * there may be asked for fewer. */
+	/* The frames a call is asked for, as opened: what the system was asked
+	 * for, and no bound. A call's own `frames` may be fewer or more --
+	 * WASAPI's first asks for two periods or more, PipeWire's graph runs at
+	 * the quantum its clients agree on or any one of them forces, and Core
+	 * Audio has a slice of its own -- so a buffer of the program's is gone
+	 * over in pieces and never sized by this alone. */
 	uint32_t period;
 } FnlAudioInfo;
 
@@ -4456,8 +4492,10 @@ typedef struct {
 	 * kept across runs: PipeWire's node name, WASAPI's endpoint id, Core
 	 * Audio's device UID. Empty where the device is not known. */
 	char id[FNL_AUDIO_DEVICE_TEXT];
-	/* Its name for a person, UTF-8: what the system's sound settings show.
-	 * Either is cut on a character's boundary where it is longer. */
+	/* Its name for a person, UTF-8: what the system's sound settings show,
+	 * with a question mark for each byte that is no text -- a control
+	 * character, or no UTF-8. Either is cut on a character's boundary where
+	 * it is longer. */
 	char name[FNL_AUDIO_DEVICE_TEXT];
 	/* The system's default output, as it is now. */
 	bool is_default;

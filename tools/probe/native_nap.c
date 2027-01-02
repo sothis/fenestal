@@ -47,6 +47,7 @@
 
 #include "agent.h"
 #include "mcp_client.h"
+#include "platform.h"
 
 /* Which source the machine is on, and the wake-timer index for it. The
  * setting's two values are matched by their form and not by their words,
@@ -97,7 +98,7 @@ static void say(const char *fmt, ...)
 	struct tm    tm;
 	localtime_r(&now, &tm);
 	strftime(when, sizeof when, "%H:%M:%S", &tm);
-	printf("%s %s\n", when, line);
+	printf("%s %s\n", when, pf_shown(line, line, sizeof line));
 	fflush(stdout);
 }
 
@@ -287,7 +288,7 @@ static void look(const char *host, const char *image, const char *root,
 	}
 	/* The scales, as the agent writes them: every monitor together. */
 	char remote[600], local_bmp[1200], local_png[1200], dir[1100];
-	snprintf(remote, sizeof remote, "C:\\fenestal\\drive\\nap-testbed.bmp");
+	snprintf(remote, sizeof remote, "%s", AGENT_OUT "\\nap-testbed.bmp");
 	snprintf(dir, sizeof dir, "%s/build/drive", root);
 	mkdir(dir, S_IRWXU);
 	snprintf(local_bmp, sizeof local_bmp, "%s/nap-testbed.bmp", dir);
@@ -295,7 +296,7 @@ static void look(const char *host, const char *image, const char *root,
 	if (agent_shot(a, remote, local_bmp)) {
 		char conv[2600];
 		snprintf(conv, sizeof conv,
-				 "convert '%.1200s' '%.1200s' 2>/dev/null", local_bmp,
+				 "convert 'bmp:%.1200s' 'png:%.1200s' 2>/dev/null", local_bmp,
 				 local_png);
 		if (system(conv) != 0 || access(local_png, R_OK) != 0)
 			say("no screenshot: ImageMagick did not convert it");
@@ -451,8 +452,7 @@ int main(int argc, char **argv)
 			snprintf(tbargs, sizeof tbargs, "--frame-times --gpu=%s", gpu);
 		else
 			snprintf(tbargs, sizeof tbargs, "--frame-times");
-		snprintf(tb_log, sizeof tb_log, "C:\\fenestal\\drive\\%s.log",
-				 image);
+		snprintf(tb_log, sizeof tb_log, AGENT_OUT "\\%s.log", image);
 		long pid = 0;
 		if (!agent_spawn(desk, there, tbargs, tb_log, &pid)) {
 			fprintf(stderr, "the agent did not start %s on %s\n", image,
@@ -491,8 +491,7 @@ int main(int argc, char **argv)
 	{
 		char image_nap[300];
 		image_of(nap_exe, image_nap, sizeof image_nap);
-		snprintf(nap_log, sizeof nap_log, "C:\\fenestal\\drive\\%s.log",
-				 image_nap);
+		snprintf(nap_log, sizeof nap_log, AGENT_OUT "\\%s.log", image_nap);
 	}
 	{
 		char napargs[128];

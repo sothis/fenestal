@@ -10,11 +10,15 @@
  * else is asked of it, as the specification has an application do. That is
  * also what lets the Mac go without a loader: MoltenVK exports
  * vkGetInstanceProcAddr itself, and is found beside the program, where
- * build.sh puts it, or in the Frameworks folder of the app bundle the
- * program is in, where a Mac application keeps its libraries. A loader
+ * build.sh puts it, or, of a program in an app bundle, in that bundle's
+ * Frameworks folder, where a Mac application keeps its libraries. A loader
  * beside it comes first in either place: a tree has none, and one is put
  * there for a checker round, to bring the validation layer
- * (tools/vulkan_macos.c), MoltenVK then its driver by its manifest.
+ * (tools/vulkan_macos.c), MoltenVK then its driver by its manifest. What the
+ * machine has comes after, where the program's own rpath says and then where
+ * the SDK and Homebrew put it, each by its whole path: dyld looks for a bare
+ * name in the current directory too, and a library planted there would be
+ * the program's.
  *
  * The name with its soname's version first, as the runtime package
  * installs it; a bare libvulkan.so is the development package's link, kept
@@ -26,6 +30,12 @@
 #include "core/dynlib.h"
 #include "renderer/vulkan/vk_internal.h"
 
+#if defined(__APPLE__)
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <stdlib.h>
+#endif
+
 #define X_DEFINE(f) PFN_##f fnl_##f;
 PFN_vkGetInstanceProcAddr fnl_vkGetInstanceProcAddr;
 VK_GLOBAL_FNS(X_DEFINE)
@@ -36,18 +46,55 @@ static const char *const LOADER_NAMES[] = {
 #if defined(_WIN32)
 	"vulkan-1.dll",
 #elif defined(__APPLE__)
-	"@executable_path/libvulkan.1.dylib",
-	"@executable_path/libMoltenVK.dylib",
-	"@executable_path/../Frameworks/libvulkan.1.dylib",
-	"@executable_path/../Frameworks/libMoltenVK.dylib",
-	"libvulkan.1.dylib",
-	"libMoltenVK.dylib",
+	"@rpath/libvulkan.1.dylib",
+	"@rpath/libMoltenVK.dylib",
+	"/usr/local/lib/libvulkan.1.dylib",
+	"/opt/homebrew/lib/libvulkan.1.dylib",
+	"/usr/local/lib/libMoltenVK.dylib",
+	"/opt/homebrew/lib/libMoltenVK.dylib",
 #else
 	"libvulkan.so.1",
 	"libvulkan.so",
 #endif
 	NULL,
 };
+
+#if defined(__APPLE__)
+
+/* The program's own, before the machine's: what it was shipped with is what
+ * it was tried with. */
+static const char *const BESIDE_NAMES[] = {
+	"@executable_path/libvulkan.1.dylib",
+	"@executable_path/libMoltenVK.dylib",
+	NULL,
+};
+
+static const char *const BUNDLE_NAMES[] = {
+	"@executable_path/../Frameworks/libvulkan.1.dylib",
+	"@executable_path/../Frameworks/libMoltenVK.dylib",
+	NULL,
+};
+
+/* Whether the program is an application bundle's, whose ../Frameworks is then
+ * its own. Of any other program that is a directory beside the one it is in,
+ * which for a program unpacked under /tmp anybody may make. Its links
+ * followed, as dyld follows them for @executable_path. */
+static bool in_app_bundle(void)
+{
+	static const char DIR[] = "/Contents/MacOS";
+	char said[PATH_MAX], path[PATH_MAX];
+	uint32_t n = sizeof said;
+	if (_NSGetExecutablePath(said, &n) != 0 || !realpath(said, path))
+		return false;
+	char *slash = strrchr(path, '/');
+	if (!slash)
+		return false;
+	*slash           = '\0';
+	const size_t len = strlen(path), tail = sizeof DIR - 1;
+	return len > tail && strcmp(path + len - tail, DIR) == 0;
+}
+
+#endif
 
 /* From make_instance(), on three threads: fnl_init()'s and the render
  * thread's (renderer_swap()) for the renderer's own instance, and the
@@ -66,8 +113,15 @@ FnlResult vk_load_global(void)
 		return state > 0 ? FNL_OK
 						 : fnl_fail_quiet(FNL_ERR_NO_DEVICE, "%s", reason);
 
-	char why[200];
-	void *lib = fnl_lib_open(LOADER_NAMES, why, sizeof why);
+	char  why[200];
+	void *lib = NULL;
+#if defined(__APPLE__)
+	lib = fnl_lib_open(BESIDE_NAMES, why, sizeof why);
+	if (!lib && in_app_bundle())
+		lib = fnl_lib_open(BUNDLE_NAMES, why, sizeof why);
+#endif
+	if (!lib)
+		lib = fnl_lib_open(LOADER_NAMES, why, sizeof why);
 	state = -1;
 	if (!lib) {
 		snprintf(reason, sizeof reason, "no Vulkan loader: %s", why);

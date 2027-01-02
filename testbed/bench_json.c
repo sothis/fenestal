@@ -287,6 +287,11 @@ static bool read_string(Cursor *c, char *out, size_t n)
 			default:  ch = e; break;
 			}
 		}
+		/* A control character in a record's string is shown as '?', as
+		 * one past ASCII is: these strings reach a terminal. */
+		if (((unsigned char)ch < 0x20 && ch != '\n' && ch != '\t') ||
+			(unsigned char)ch == 0x7F)
+			ch = '?';
 		if (out && k + 1 < n)
 			out[k++] = ch;
 	}

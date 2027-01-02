@@ -118,6 +118,11 @@ void x11_keys_seed(App *a)
 
 	const xcb_query_keymap_cookie_t ask = xcb_query_keymap(p->conn);
 	xcb_query_keymap_reply_t *r = xcb_query_keymap_reply(p->conn, ask, NULL);
+	/* Longer than the 32 bytes any reply has, if the server says so. */
+	if (r && x11_reply_room(r, 0) < sizeof *r) {
+		free(r);
+		r = NULL;
+	}
 	p->seed_stage = r ? 1 : 0;
 	p->seed_seq   = ask.sequence;
 	if (!r)
@@ -273,7 +278,9 @@ void x11_keymap_take(struct BackendState *p, X11KeymapAsk ask)
 		return;
 	const int per_mod = m->keycodes_per_modifier;
 	const xcb_keycode_t *kcs = xcb_get_modifier_mapping_keycodes(m);
-	const int count = xcb_get_modifier_mapping_keycodes_length(m);
+	const size_t room = x11_reply_room(m, sizeof *m);
+	const int said    = xcb_get_modifier_mapping_keycodes_length(m);
+	const int count   = (size_t)said < room ? said : (int)room;
 	for (int mod = 3; mod < 8; mod++)
 		for (int i = 0; i < per_mod && mod * per_mod + i < count; i++) {
 			const xcb_keycode_t kc = kcs[mod * per_mod + i];

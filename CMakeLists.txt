@@ -430,12 +430,17 @@ include(CheckCCompilerFlag)
 # Probed only where a probe means something: a normal variable set before a
 # check_* call shadows what the probe caches, so the feature would read FALSE
 # whatever the compiler took.
+set(FNL_PREFIX_MAP)
 if(NOT MSVC)
     check_c_compiler_flag("-fmacro-prefix-map=/a=/b" FNL_HAS_MACRO_PREFIX_MAP)
 else()
     set(FNL_HAS_MACRO_PREFIX_MAP FALSE)
+    # cl.exe has no such option; clang-cl hands one on to clang.
+    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        set(FNL_PREFIX_MAP
+            "/clang:-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/=")
+    endif()
 endif()
-set(FNL_PREFIX_MAP)
 if(FNL_HAS_MACRO_PREFIX_MAP)
     set(FNL_PREFIX_MAP "-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/=")
 endif()
@@ -1126,10 +1131,29 @@ set(FNL_FONT_HDRS ${FNL_GEN_DIR}/font_data.h ${FNL_GEN_DIR}/font_metrics.h)
 
 # Marking the stack non-executable is an ELF note; a PE assembler rejects the
 # directive, and PE keeps that bit in the image header anyway.
+#
+# And so is what the code was compiled for: the shadow stack and the branch
+# targets of x86-64, the signed returns and the branch targets of ARM. A
+# linker keeps that mark where every object it is given has it, so a stub that
+# holds data alone and says nothing takes it off the library and off every
+# program linked with it. Asked of the preprocessor: one bake is lent to
+# trees of two processors. tools/mkfont.c writes the same two.
 if(WIN32)
     set(FNL_GNU_STACK "")
 else()
-    set(FNL_GNU_STACK "    .section .note.GNU-stack,\"\",%progbits\n")
+    set(FNL_GNU_STACK "    .section .note.GNU-stack,\"\",%progbits
+#if defined(__ELF__) && (defined(__x86_64__) || defined(__aarch64__))
+    .section .note.gnu.property,\"a\",%note
+    .balign 8
+    .long 4, 16, 5
+    .asciz \"GNU\"
+#if defined(__x86_64__)
+    .long 0xc0000002, 4, 3, 0
+#else
+    .long 0xc0000000, 4, 3, 0
+#endif
+#endif
+")
 endif()
 
 # On macOS the blobs are C, not assembler: the archive is made from the
@@ -1665,11 +1689,14 @@ if(FNL_CHECKS_BUILT)
                          src/core/text_glyphs.c src/core/error.c
                          ${FNL_FONT_STUB})
     set(_fuzz_json_src   tools/fuzz/fuzz_json.c src/core/json.c)
+    set(_fuzz_edid_src   tools/fuzz/fuzz_edid.c
+                         src/backend/kms/kms_edid.c)
     set(_fuzz_keymap_runs 3000)
     set(_fuzz_rules_runs  3000)
     set(_fuzz_font_runs   10000)
     set(_fuzz_text_runs   20000)
     set(_fuzz_json_runs   20000)
+    set(_fuzz_edid_runs   20000)
 
     set(_fuzz_lf FALSE)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -1686,13 +1713,23 @@ if(FNL_CHECKS_BUILT)
         set(_fuzz_lf ${FNL_HAS_LIBFUZZER_MAIN})
     endif()
 
-    foreach(_h keymap rules font text json)
+    foreach(_h keymap rules font text json edid)
         fnl_host_tool(fuzz_${_h} SANITIZED ${_fuzz_${_h}_src}
                       tools/fuzz/replay.c)
-        if(_h MATCHES "^(json|text)$" AND NOT MSVC)
+        if(_h MATCHES "^(json|text|edid)$" AND NOT MSVC)
             # json_num() asks isfinite(), which FreeBSD's libc has in libm,
-            # and a character's resampling floorf().
+            # and a character's resampling floorf(), and the EDID's exp2().
             target_link_libraries(fuzz_${_h} PRIVATE m)
+        endif()
+        if(_h MATCHES "^edid$")
+            if(FNL_DRM_INCLUDE_DIR)
+                target_include_directories(fuzz_${_h} PRIVATE
+                    ${FNL_DRM_INCLUDE_DIR})
+            endif()
+            if(LIBDRM_INCLUDE_DIRS)
+                target_include_directories(fuzz_${_h} PRIVATE
+                    ${LIBDRM_INCLUDE_DIRS})
+            endif()
         endif()
         set(_targets fuzz_${_h})
         # Built for a hand to run, and so this tree's own alone.
@@ -1898,6 +1935,7 @@ else()
     if(kms IN_LIST FNL_BACKENDS)
         list(APPEND FNL_BACKEND_SOURCES src/backend/keymap_rules.c
                                         src/backend/kms/kms.c
+                                        src/backend/kms/kms_edid.c
                                         src/backend/kms/kms_atomic.c)
         # The NVIDIA/nouveau move is Linux's: sysfs, systemd's socket and
         # the module loader's tree. FreeBSD's KMS vtable names no-op entries.
@@ -1972,7 +2010,7 @@ set(FNL_CORE_SOURCES
     src/core/overlay.c src/core/api_overlay.c src/core/api_state.c
     src/core/icon.c
     src/core/events.c src/core/controls.c src/core/echo.c
-    src/core/fault.c src/core/drivers.c src/core/rank.c
+    src/core/fault.c src/core/drivers.c src/core/env.c src/core/rank.c
     src/core/parts.c src/core/metrics.c src/core/json.c src/core/binding.c
     ${_fnl_mcp} src/core/pixels.c src/core/prepare.c src/core/watch.c
     src/core/readback.c)
@@ -2495,6 +2533,22 @@ if(NOT MSVC)
         endif()
     endif()
 endif()
+# The runtime a program brings with it, in what this tree links itself.
+# mingw's gcc emulates _Thread_local in libgcc's emutls.o, whose locks are
+# winpthreads', and takes the DLL of either unless told otherwise: neither
+# is part of Windows and nothing ships them, so the loader would look for
+# them in the current directory and along PATH, and take whatever file of
+# that name it finds. Whole and not libgcc alone, whose option leaves the
+# locks to the driver's own -lpthread. gcc's flag; llvm-mingw and MSVC link
+# no such runtime.
+#
+# Not handed on with the library: a C++ program on the shared libstdc++ would
+# have two copies of the emulation, and std::call_once keeps its state in
+# one of them. README says what a consumer's own link wants.
+set(FNL_RUNTIME_LINK)
+if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    set(FNL_RUNTIME_LINK -static)
+endif()
 # The DLL's exports: the same list as the archive's globals.
 if(WIN32)
     set(_def "EXPORTS\n")
@@ -2512,13 +2566,7 @@ if(WIN32)
     endif()
     set_property(TARGET fenestal_shared APPEND PROPERTY
                  LINK_DEPENDS ${FNL_GEN_DIR}/fenestal.def)
-    # mingw's gcc links a -shared image against libgcc_s_seh-1.dll, which
-    # is not Windows' own, for __emutls_get_address: _Thread_local is
-    # emulated there. Static, as every program's already is. gcc's flag;
-    # llvm-mingw and MSVC link no such runtime.
-    if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
-        target_link_options(fenestal_shared PRIVATE -static-libgcc)
-    endif()
+    target_link_options(fenestal_shared PRIVATE ${FNL_RUNTIME_LINK})
 endif()
 # The names a consumer writes: fenestal::fenestal is the shared object and
 # fenestal::static the archive. Namespaced because CMake treats a name with
@@ -2692,37 +2740,6 @@ if(APPLE)
     target_compile_options(fenestal_testbed PRIVATE
                            $<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>)
 endif()
-# The UCRT the tree was configured for is the one the images import:
-# msvcrt.dll in an import table is a compiler that slipped through, and
-# tools/check-crt.cmake fails the build. MSVC's is the UCRT by construction
-# and the Visual C++ runtime by its DLL unless the link says otherwise, so
-# there the check is that no image imports that one.
-if(MSVC)
-    set(_crt_checked fenestal_shared)
-    if(FNL_IS_TOP_LEVEL AND NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL")
-        list(APPEND _crt_checked fenestal_testbed)
-    endif()
-    foreach(_t IN LISTS _crt_checked)
-        add_custom_command(TARGET ${_t} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -DMSVC=ON -DFILE=$<TARGET_FILE:${_t}>
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-crt.cmake
-            COMMENT "Checking ${_t} imports no Visual C++ runtime")
-    endforeach()
-elseif(MINGW AND CMAKE_OBJDUMP)
-    foreach(_t fenestal_testbed fenestal_shared)
-        add_custom_command(TARGET ${_t} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -DOBJDUMP=${CMAKE_OBJDUMP}
-                    -DFILE=$<TARGET_FILE:${_t}>
-                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-crt.cmake
-            COMMENT "Checking ${_t} imports the Universal CRT, not msvcrt")
-    endforeach()
-elseif(MINGW)
-    # A hand-configured tree without objdump would otherwise carry the proof's
-    # absence as silence.
-    message(WARNING "no objdump for this mingw tree: the Universal CRT import "
-                    "check is not made (set CMAKE_OBJDUMP)")
-endif()
-
 # llvm-mingw's AddressSanitizer is a DLL every instrumented image imports
 # (libclang_rt.asan_dynamic-x86_64.dll), kept in its sysroot's bin/: put
 # beside the programs, so the tree runs as it is copied to Windows.
@@ -2772,6 +2789,40 @@ target_compile_options(fenestal_dev PRIVATE ${FNL_WARNINGS} ${FNL_PREFIX_MAP})
 # tree's own, and so not a consumer's targets.
 if(FNL_IS_TOP_LEVEL)
     include(${CMAKE_CURRENT_SOURCE_DIR}/tools/drive/targets.cmake)
+endif()
+
+# ---- What the Windows images import -----------------------------------------
+# The UCRT the tree was configured for is the one the images import:
+# msvcrt.dll in an import table is a compiler that slipped through, and
+# tools/check-crt.cmake fails the build; so is a compiler's own runtime, which
+# no machine but the builder's has. MSVC's is the UCRT by construction and the
+# Visual C++ runtime by its DLL unless the link says otherwise, so there the
+# check is that no image imports that one.
+set(FNL_CRT_CHECK)
+if(MSVC)
+    set(FNL_CRT_CHECK -DMSVC=ON)
+elseif(MINGW AND CMAKE_OBJDUMP)
+    set(FNL_CRT_CHECK -DOBJDUMP=${CMAKE_OBJDUMP})
+elseif(MINGW)
+    # A hand-configured tree without objdump would otherwise carry the proof's
+    # absence as silence.
+    message(WARNING "no objdump for this mingw tree: the Universal CRT import "
+                    "check is not made (set CMAKE_OBJDUMP)")
+endif()
+if(FNL_CRT_CHECK)
+    set(_crt_checked fenestal_shared)
+    # A consumer's own choice of MSVC's runtime is no fault of its images.
+    if(NOT MSVC OR
+       (FNL_IS_TOP_LEVEL AND NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL"))
+        list(APPEND _crt_checked fenestal_testbed fenestal_dev)
+    endif()
+    foreach(_t IN LISTS _crt_checked)
+        add_custom_command(TARGET ${_t} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} ${FNL_CRT_CHECK}
+                    -DFILE=$<TARGET_FILE:${_t}>
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-crt.cmake
+            COMMENT "Checking ${_t} imports Windows' own DLLs alone")
+    endforeach()
 endif()
 
 # ---- The MCP bridge -----------------------------------------------------------
@@ -2955,7 +3006,8 @@ endif()
 # uninitialised read is loud where it is looked for and not a quiet zero.
 # The analyser tree turns it off (build.sh) to keep reading the code it has
 # always read. Not on the host tools: they run during the build and ship
-# nowhere. Not on the demos: they are a consumer's own lines.
+# nowhere. The demos built here are shipped and get it below; one configured
+# on its own is a consumer's program, and its hardening the consumer's.
 option(FNL_HARDEN "Harden optimised builds (-fhardened, or its parts)" ON)
 include(CheckCSourceCompiles)
 set(FNL_HARDEN_C)
@@ -3052,8 +3104,39 @@ else()
             endif()
         endif()
     endforeach()
+    # Two that -fhardened does not have, and an ARM tree has neither by
+    # default: return addresses signed and branch targets marked, which an
+    # older core runs as no-ops, and read-only data outside the code's own
+    # segment, without which the font and the shaders are executable.
+    if(NOT WIN32 AND NOT APPLE)
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+            check_c_compiler_flag("-mbranch-protection=standard"
+                                  FNL_HAS_BRANCH_PROTECTION)
+            if(FNL_HAS_BRANCH_PROTECTION)
+                list(APPEND FNL_HARDEN_C -mbranch-protection=standard)
+            endif()
+        endif()
+        check_linker_flag(C "-Wl,-z,separate-code" FNL_HAS_SEPARATE_CODE)
+        if(FNL_HAS_SEPARATE_CODE)
+            list(APPEND FNL_HARDEN_SO_LINK -Wl,-z,separate-code)
+            list(APPEND FNL_HARDEN_EXE_LINK -Wl,-z,separate-code)
+        endif()
+    endif()
     message(STATUS "Hardening (optimised builds): ${FNL_HARDEN_C}")
 endif()
+endif()
+# -fhardened makes a program position independent itself, and leaves its
+# other link options out where -pie is named beside it. Where the parts are
+# taken one by one it is asked for by the property, which CMake honours at
+# the link after this check alone: clang's default on FreeBSD is a fixed
+# address.
+set(FNL_HARDEN_PIE FALSE)
+if(FNL_HARDEN AND NOT WIN32 AND NOT APPLE AND NOT FNL_HAS_FHARDENED_CLEAN)
+    include(CheckPIESupported)
+    check_pie_supported(LANGUAGES C)
+    if(CMAKE_C_LINK_PIE_SUPPORTED)
+        set(FNL_HARDEN_PIE TRUE)
+    endif()
 endif()
 # The other side of the zeroing above: in an unoptimised tree -- every
 # checker tree but the analyser's -- an automatic variable read before it is
@@ -3085,15 +3168,36 @@ target_compile_options(fenestal_objects PRIVATE
     "$<${_fnl_opt}:$<$<COMPILE_LANGUAGE:C,OBJC>:${FNL_HARDEN_C}>>")
 target_link_options(fenestal_shared PRIVATE
     "$<${_fnl_opt}:${FNL_HARDEN_SO_LINK}>" ${FNL_ARCH_LINK})
-foreach(_t fenestal_testbed fenestal_dev)
+# A program this tree builds for a person to run: the library's hardening and
+# instruction set, and a runtime that comes with it.
+function(fnl_program name)
+    target_compile_options(${name} PRIVATE
+        "$<${_fnl_opt}:${FNL_HARDEN_C}>" ${FNL_ARCH_FLAGS})
+    target_link_options(${name} PRIVATE
+        "$<${_fnl_opt}:${FNL_HARDEN_EXE_LINK}>" ${FNL_ARCH_LINK}
+        ${FNL_RUNTIME_LINK})
+    if(FNL_HARDEN_PIE)
+        set_target_properties(${name} PROPERTIES
+                              POSITION_INDEPENDENT_CODE ON)
+    endif()
+endfunction()
+foreach(_t fenestal_testbed fenestal_dev fenestal_mcp)
+    fnl_program(${_t})
+endforeach()
+
+# The drive tools too, which are no host tools: some run as root on another
+# machine, and one takes its orders from a socket. No instruction set here:
+# they are built for the machine that runs them.
+foreach(_t ${_drive_tools})
     target_compile_options(${_t} PRIVATE
         "$<${_fnl_opt}:${FNL_HARDEN_C}>")
-    target_compile_options(${_t} PRIVATE ${FNL_ARCH_FLAGS})
     target_link_options(${_t} PRIVATE
-        "$<${_fnl_opt}:${FNL_HARDEN_EXE_LINK}>" ${FNL_ARCH_LINK})
+        "$<${_fnl_opt}:${FNL_HARDEN_EXE_LINK}>")
+    if(FNL_HARDEN_PIE)
+        set_target_properties(${_t} PROPERTIES
+                              POSITION_INDEPENDENT_CODE ON)
+    endif()
 endforeach()
-target_compile_options(fenestal_mcp PRIVATE ${FNL_ARCH_FLAGS})
-target_link_options(fenestal_mcp PRIVATE ${FNL_ARCH_LINK})
 
 # ---- As a dependency, and the example that is one ---------------------------
 # No install() and no package config: the supported way in is
@@ -3126,23 +3230,42 @@ target_compile_options(fenestal_testbed PRIVATE
 if(FNL_IS_TOP_LEVEL)
     file(GLOB _fnl_demos CONFIGURE_DEPENDS
          ${CMAKE_CURRENT_SOURCE_DIR}/demos/*/CMakeLists.txt)
+    set(_crt_stamps)
     foreach(_demo ${_fnl_demos})
         get_filename_component(_dir ${_demo} DIRECTORY)
         add_subdirectory(${_dir})
-        # The library's instruction set for the demo's programs too, from
-        # here and not from its own lines: configured on its own a demo is
-        # a consumer's program, whose instruction set is the consumer's.
-        if(FNL_ARCH_FLAGS)
-            get_property(_ts DIRECTORY ${_dir} PROPERTY BUILDSYSTEM_TARGETS)
-            foreach(_t ${_ts})
-                get_target_property(_type ${_t} TYPE)
-                if(_type STREQUAL "EXECUTABLE")
-                    target_compile_options(${_t} PRIVATE ${FNL_ARCH_FLAGS})
-                    target_link_options(${_t} PRIVATE ${FNL_ARCH_LINK})
-                endif()
-            endforeach()
-        endif()
+        # What the testbed gets, for the demo's programs too, from here and
+        # not from its own lines: configured on its own a demo is a
+        # consumer's program, whose hardening and instruction set are the
+        # consumer's, and built here it is shipped.
+        get_property(_ts DIRECTORY ${_dir} PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(_t ${_ts})
+            get_target_property(_type ${_t} TYPE)
+            if(NOT _type STREQUAL "EXECUTABLE")
+                continue()
+            endif()
+            fnl_program(${_t})
+            # By a stamp: a POST_BUILD command is added in the directory that
+            # made the target and nowhere else. MSVC's runtime by its DLL, where
+            # the configure asked for it, is no fault here either.
+            if(FNL_CRT_CHECK AND NOT
+               (MSVC AND CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL"))
+                set(_stamp ${FNL_GEN_DIR}/${_t}.imports)
+                add_custom_command(OUTPUT ${_stamp}
+                    COMMAND ${CMAKE_COMMAND} ${FNL_CRT_CHECK}
+                            -DFILE=$<TARGET_FILE:${_t}>
+                            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-crt.cmake
+                    COMMAND ${CMAKE_COMMAND} -E touch ${_stamp}
+                    DEPENDS ${_t} tools/check-crt.cmake
+                    COMMENT "Checking ${_t} imports Windows' own DLLs alone"
+                    VERBATIM)
+                list(APPEND _crt_stamps ${_stamp})
+            endif()
+        endforeach()
     endforeach()
+    if(_crt_stamps)
+        add_custom_target(fenestal_demo_imports ALL DEPENDS ${_crt_stamps})
+    endif()
 endif()
 
 # The programs' icon on Windows: the brand kit's .ico as each executable's

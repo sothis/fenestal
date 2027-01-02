@@ -23,6 +23,7 @@
 
 #include "core/compiler.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -42,18 +43,26 @@ typedef void (*FnlLibFn)(void);
  * the line that says what was passed over: the first is the runtime's
  * proper name, and the rest are fallbacks a reader would not look for.
  *
- * Windows searches the program's directory and System32, never the current
- * directory, where a DLL planted beside a document would be loaded in the
- * runtime's place. */
-static inline void *fnl_lib_open(const char *const *names, char *why,
-								 size_t why_n)
+ * Windows searches System32 and then, where it is no `system` library, the
+ * program's own directory. Never the current directory, where a DLL planted
+ * beside a document would be loaded in the runtime's place, and the
+ * program's only for what the system has not got: a program is run from a
+ * folder of downloads as well, which any page can put a file in. */
+static inline void *fnl_lib_open_in(const char *const *names, bool system,
+									char *why, size_t why_n)
 {
 	if (why_n)
 		why[0] = '\0';
+#if !defined(_WIN32)
+	(void)system;
+#endif
 	for (size_t i = 0; names[i]; i++) {
 #if defined(_WIN32)
 		HMODULE h = LoadLibraryExA(names[i], NULL,
-								   LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+								   LOAD_LIBRARY_SEARCH_SYSTEM32);
+		if (!h && !system)
+			h = LoadLibraryExA(names[i], NULL,
+							   LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
 		if (h)
 			return (void *)h;
 		if (why_n && !why[0])
@@ -69,6 +78,20 @@ static inline void *fnl_lib_open(const char *const *names, char *why,
 #endif
 	}
 	return NULL;
+}
+
+/* A runtime the system may not have, and a library that is the system's own
+ * and reached at run time for the link line's sake. */
+static inline void *fnl_lib_open(const char *const *names, char *why,
+								 size_t why_n)
+{
+	return fnl_lib_open_in(names, false, why, why_n);
+}
+
+static inline void *fnl_lib_open_system(const char *const *names, char *why,
+										size_t why_n)
+{
+	return fnl_lib_open_in(names, true, why, why_n);
 }
 
 /* NULL where the library has no such symbol. */

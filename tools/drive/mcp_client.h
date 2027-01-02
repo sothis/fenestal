@@ -145,10 +145,10 @@ void prog_sockets(Prog *pr);
 bool prog_wait_socket(Prog *pr, int n, double seconds);
 void prog_start(Prog *pr, char *const argv[], char *const envp[],
 				const char *log_path);
-long remote_start(const char *host, const char *dir, const char *backend,
-				  const char *renderer, const char *variant,
-				  char *const pass[], int n_pass, char *log_out,
-				  size_t log_n);
+long remote_start(const char *host, const char *dir, const char *logs,
+				  const char *backend, const char *renderer,
+				  const char *variant, char *const pass[], int n_pass,
+				  char *log_out, size_t log_n);
 void remote_log(const char *host, const char *remote, const char *local);
 
 #endif /* FNL_DRIVE_MCP_CLIENT_H */

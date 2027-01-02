@@ -97,7 +97,7 @@ MSVC), and:
 | a UCRT mingw-w64 (`FNL_MINGW_PREFIX`) | Windows cross only: `win64-gcc-ucrt` takes a UCRT gcc (MSYS2's UCRT64, Arch's `mingw-w64-gcc`, or Debian's unpacked into `/opt` or `~/.local/opt` as `mingw-w64-ucrt-gcc`), `win64-clang-ucrt` llvm-mingw's UCRT release; Ubuntu's mingw is msvcrt's and is refused |
 | binutils' PE `ld` and `objcopy` | the clang UCRT tree only: llvm-mingw links with lld, which has no relocatable link; Linux's `binutils-mingw-w64`, or MSYS2's `binutils` |
 | MSVC 19.38+ (Visual Studio 2022 17.8) | the MSVC tree on Windows, with the Windows SDK (10.0.20348 or newer) and Ninja (`./build.sh win64-msvc`): `cl.exe` natively, or `clang-cl`, `lld` and LLVM's `llvm-lib`, `llvm-rc` and `llvm-mt` from Linux |
-| the MSVC CRT and the Windows SDK | the MSVC tree on Linux: fetched once by `tools/msvc_sdk.c` (through xwin, pinned), and the debug CRT is not in it |
+| the MSVC CRT and the Windows SDK | the MSVC tree on Linux: fetched once by `tools/msvc_sdk.c` (through xwin, both it and the package list pinned), and the debug CRT is not in it |
 | `clang-21`, `lld-21`, LLVM 21's tools and Apple's SDK | macOS only, cross: the SDK copied once from a Mac by `tools/macos_sdk.c`, and `rcodesign`, which `tools/macpack.c` fetches once, pinned, to sign the app bundles |
 | `gcc-aarch64-linux-gnu`, `g++-aarch64-linux-gnu` | ARM Linux only, cross (the Raspberry Pi 4); Ubuntu's, with their own glibc |
 | `clang-21`, `lld-21`, `llvm-objcopy` and a FreeBSD sysroot | FreeBSD only, cross: `base.txz` and the ports' headers, fetched once by `tools/freebsd_sysroot.c`; on FreeBSD itself its own clang, the same ports and `llvm-objcopy` (`devel/llvm`, or `FNL_OBJCOPY`) |
@@ -181,7 +181,8 @@ and the `.exe` programs, the library importing only Windows' own DLLs --
 the UCRT's `api-ms-win-crt-*` contracts, `USER32`, `GDI32`, `WS2_32`, `d3d12`
 and `dxgi` -- and opening
 `vulkan-1.dll` when it tries Vulkan. It links the Universal CRT and not
-`msvcrt.dll`: `build.sh` refuses an msvcrt-targeted mingw, and the build
+`msvcrt.dll`, nor any runtime of the compiler's: `build.sh` refuses an
+msvcrt-targeted mingw, and the build
 checks the import tables (tools/check-crt.cmake). The programs import
 nothing more: their Vulkan scenes ask the loader the library opened for
 every entry, so a machine without one runs them on Direct3D 12.
@@ -236,8 +237,14 @@ machine's, or the Flatpak runtime's (`org.freedesktop.Platform` 25.08, which
 installing the bundle fetches from Flathub). The AppImage and the AppBundle
 mount themselves through FUSE and run where the program runs, on a glibc no
 older than the build machine's; with no FUSE the AppBundle extracts itself
-and the AppImage takes `--appimage-extract-and-run`. `DESIGN.md` *Linux
-packages*.
+and the AppImage is unpacked by `--appimage-extract` and started as
+`squashfs-root/AppRun`. On a machine with other users start either with
+`TMPDIR` naming a directory nobody else can write (`TMPDIR=$XDG_RUNTIME_DIR`):
+the AppBundle always, and the AppImage where it is given
+`--appimage-extract-and-run`, run from a name under `/tmp` that somebody else
+may have made first. The Flatpak is given the GPU and `/dev/input`; a flatpak
+older than 1.15.6 does not know the second, and its user adds `--device=all` to
+`flatpak run` for gamepads and for KMS. `DESIGN.md` *Linux packages*.
 
 A FreeBSD release tree holds the testbed and each demo as
 `<program>-amd64.sqfs.AppBundle` too, pelf's AppBundle around a runtime
@@ -303,6 +310,13 @@ builds one backend alone. A program that links the loader anyway
 the sources (MoltenVK's stub on macOS), and `FNL_VULKAN_SCAN` lists globs over
 the consumer's own so that it has the entry points they call. A build that is
 not CMake's has `fenestal.pc` in a Linux or FreeBSD build tree.
+
+A program built by mingw-w64's **gcc** wants `-static` on its own link, or that
+compiler's `libwinpthread-1.dll` beside it: gcc's thread-locals, which the
+library has some of, take their locks from that DLL, which is no part of
+Windows, and a program that does not bring it takes whichever file of that name
+the current directory or `PATH` has. The library's DLL is linked so already, and
+llvm-mingw's clang and MSVC need neither.
 
 A program with a scene compiles its shaders as the library does, for each
 renderer it has a scene for, with the function the library defines:
@@ -406,7 +420,12 @@ What a caller has to know beyond the API reference:
 The library reads these in every program's environment. Built with
 `-DFNL_DEV_TOOLS=OFF` it reads neither `FNL_MCP` and `FNL_MCP_WARP` nor
 `FNL_ECHO_EVENTS`, `FNL_FREEZE_TIME`, `FNL_FRAME_TIME`, `FNL_HIDE_DECOR`,
-`FNL_COST_PARTS` and `FNL_VK_VALIDATION`.
+`FNL_COST_PARTS` and `FNL_VK_VALIDATION`. In a process with more privilege
+than whoever started it -- setuid, setgid or a file capability on POSIX, a
+program raised on Windows, or root that kept a user's `HOME` -- the variables
+that name files, sockets, caches or programs are not read: DESIGN *More
+privilege than its caller* says which, and what happens to the checks that
+are not.
 
 | Variable | Effect |
 |---|---|
@@ -431,7 +450,7 @@ The library reads these in every program's environment. Built with
 | `XDG_ACTIVATION_TOKEN` | Wayland: the launcher's token, which the first window spends to be raised and focused (xdg-activation) |
 | `FNL_VK_VALIDATION=1` | Khronos' validation layer in the library's Vulkan instance alone, and so in a caller's scene drawn on it; a loader without the layer makes the instance without it and says so |
 | `FNL_FAULT=<name>` | a Debug tree: force the named fallback path (DESIGN *Forcing the paths that never run*) |
-| `FNL_MCP=1` / `<path>` / `tcp:<port>` | open an MCP server in the program, on `fenestal-<pid>.sock` in the user's runtime directory (`$XDG_RUNTIME_DIR`, `$TMPDIR`, or a private `fenestal-<uid>` made below a shared one; `%TEMP%` on Windows), on that path, or on 127.0.0.1's port (`0` any free one; every local user's to connect to, where the socket is the user's alone), for an agent to drive the window (*Driving it from an agent*); `0`, `false`, `off` and `no` are off. A program's `FnlInitDesc::mcp_socket` decides where it is non-NULL; `FNL_MCP` is read where that is NULL, and not at all by a process given privileges by its file |
+| `FNL_MCP=1` / `<path>` / `tcp:<port>` | open an MCP server in the program, on `fenestal-<pid>.sock` in the user's runtime directory (`$XDG_RUNTIME_DIR`, `$TMPDIR`, or a private `fenestal-<uid>` made below a shared one; `%TEMP%` on Windows), on that path, or on 127.0.0.1's port (`0` any free one; every local user's to connect to, where the socket is the user's alone), for an agent to drive the window (*Driving it from an agent*); `0`, `false`, `off` and `no` are off. A program's `FnlInitDesc::mcp_socket` decides where it is non-NULL; `FNL_MCP` is read where that is NULL, and not at all by a process with more privilege than its caller |
 | `FNL_MCP_WARP=1` | with the MCP port: put the window server's real cursor where the port's pointer goes (KMS's own cursor always follows; on Wayland only where the compositor has `wp_pointer_warp_v1` and allows it) |
 
 ## Driving it from an agent
@@ -456,8 +475,8 @@ directory; `--dir` prints that directory.
 (`FNL_MCP=/some/fixed.sock` names the path, which suits a `.mcp.json`;
 `FNL_MCP=tcp:7400` listens on 127.0.0.1's port 7400 instead, for a client
 that cannot reach a socket file, through `socat - TCP:127.0.0.1:7400` or
-`fenestal-mcp tcp:7400` -- a port every local user can connect to, which
-the log says.) A
+`fenestal-mcp tcp:7400` -- a port every local user can connect to, and can
+be listening on before the program is, which the log says.) A
 program opens the port itself with `FnlInitDesc::mcp_socket`, which takes the
 same words; where it is non-NULL it is the program's decision, and `FNL_MCP`
 applies only where it is NULL, so `mcp_socket = "0"` forbids the port. It

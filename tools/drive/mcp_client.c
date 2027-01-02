@@ -483,24 +483,37 @@ void dbg(const char *fmt, ...)
  * socat are how another machine is reached, and Windows reaches one as a
  * socket it starts itself (prog_start), never through these. */
 #if !defined(_WIN32)
+/* The most a remote answer may be kept: the longest honest one is a round's
+ * 640 KiB paste in base64. Past it the rest is drained and dropped, so the
+ * command is not left blocked on a full pipe, and the answer is refused. */
+#define SH_RUN_MAX ((size_t)64u * 1024u * 1024u)
+
 /* The standard output, whole, into `out`. False where the command could not
- * be run; `*status` is the exit status or -1. */
+ * be run or said more than SH_RUN_MAX; `*status` is the exit status or -1. */
 bool sh_run(const char *cmd, Str *out, int *status)
 {
 	dbg("run: %s", cmd);
 	FILE *f = popen(cmd, "r");
 	if (!f)
 		return false;
-	char buf[1024];
+	char   buf[1024];
 	size_t n;
-	out->n = 0;
-	while ((n = fread(buf, 1, sizeof buf, f)) > 0)
+	bool   over = false;
+	out->n      = 0;
+	while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+		if (out->n + n > SH_RUN_MAX) {
+			over = true;
+			continue;
+		}
 		str_add(out, buf, n);
+	}
 	if (out->p)
 		out->p[out->n] = '\0';
 	const int rc = pclose(f);
-	*status      = rc < 0 ? -1 : WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
-	return true;
+	*status = over || rc < 0 ? -1
+			: WIFEXITED(rc) ? WEXITSTATUS(rc)
+							: -1;
+	return !over;
 }
 
 /* The shared connections' sockets: the login's runtime directory, gone at
@@ -842,7 +855,11 @@ const char *socket_dir(void)
 	const char *first = getenv("XDG_RUNTIME_DIR");
 	const char *second = getenv("TMPDIR");
 #endif
-	(void)mcp_path_dir(dir, sizeof dir, first, second);
+	/* A directory it could not show to be this user's alone would hold the
+	 * port and ssh's control socket, which is a login on another machine. */
+	if (!mcp_path_dir(dir, sizeof dir, first, second))
+		DIE("no directory only this user can change to put a port in: %s",
+			*dir ? dir : "none is named");
 	return dir;
 }
 
@@ -1057,15 +1074,17 @@ static void shell_word(Str *out, const char *s)
  * path it has here, run with its output into a file there -- a file, not a
  * pipe, for prog_start()'s reason -- and its pid echoed back. Windows has no
  * ssh here (the laptop is reached by its agent, and a Windows round runs its
- * own program), so both are POSIX's. `pass`, where it is not NULL, is the
+ * own program), so both are POSIX's. `logs` is the directory there its
+ * output goes to, a plain path only that account can write. `pass`, where it
+ * is not NULL, is the
  * NAME=VALUE words the launcher gave for the program alone (--pass). */
-long remote_start(const char *host, const char *dir,
-						 const char *backend, const char *renderer,
-						 const char *variant, char *const pass[], int n_pass,
-						 char *log_out, size_t log_n)
+long remote_start(const char *host, const char *dir, const char *logs,
+				  const char *backend, const char *renderer,
+				  const char *variant, char *const pass[], int n_pass,
+				  char *log_out, size_t log_n)
 {
-	snprintf(log_out, log_n, "/tmp/fenestal-round-%ld-%s.log", (long)getpid(),
-			 variant);
+	snprintf(log_out, log_n, "%.299s/fenestal-round-%ld-%.24s.log", logs,
+			 (long)getpid(), variant);
 	/* The window server's own variables are the session's, and a session
 	 * over ssh has none of this one's: driving the machine this program runs
 	 * on (`localhost`) is the one case where they must be passed on, since
@@ -1127,7 +1146,7 @@ long remote_start(const char *host, const char *dir,
 	/* Standard input too, or the program holds the ssh channel's open and
 	 * the channel outlives the command that started it. */
 	str_addf(&cmd, "nohup ./fenestal-testbed --frame-times < /dev/null "
-				   "> %.200s 2>&1 & echo $!",
+				   "> %.400s 2>&1 & echo $!",
 			 log_out);
 
 	/* ssh takes the whole remote command as one argument, so nothing of it
@@ -1208,7 +1227,7 @@ void remote_log(const char *host, const char *remote, const char *local)
 	char cmd[1600], part[1100];
 	snprintf(part, sizeof part, "%.1000s.part", local);
 	snprintf(cmd, sizeof cmd,
-			 "%sssh -n %s %.120s 'cat %.300s' 2>/dev/null",
+			 "%sssh -n %s %.120s 'cat %.511s' 2>/dev/null",
 			 ssh_bound(SSH_BOUND_S), ssh_opts(host), host, remote);
 	FILE *f = popen(cmd, "r");
 	if (!f)
@@ -1234,12 +1253,14 @@ void remote_log(const char *host, const char *remote, const char *local)
 }
 
 #else
-long remote_start(const char *host, const char *dir, const char *backend,
-				  const char *renderer, const char *variant,
-				  char *const pass[], int n_pass, char *log_out, size_t log_n)
+long remote_start(const char *host, const char *dir, const char *logs,
+				  const char *backend, const char *renderer,
+				  const char *variant, char *const pass[], int n_pass,
+				  char *log_out, size_t log_n)
 {
 	(void)host;
 	(void)dir;
+	(void)logs;
 	(void)backend;
 	(void)renderer;
 	(void)variant;

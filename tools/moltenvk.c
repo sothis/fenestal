@@ -99,6 +99,7 @@ static bool extract(const char *archive, const char *into)
 			break;
 		}
 		mkdir_parents(dest);
+		unlink(dest);
 		FILE *f = fopen(dest, "wb");
 		ok      = f && fetch_tar_to_file(t, f);
 		if (f) {

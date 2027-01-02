@@ -14,7 +14,10 @@ noEmbed ./appbundle-runtime`, does not start a bundle on FreeBSD 15.1 with
 ZFS, and once that is worked around, cannot mount the image or leave it
 unmounted after the program ends. Three small changes make it run there,
 mounted through FUSE and extracted alike; a fourth makes a missing tool's
-message say what to install.
+message say what to install. And its pool under `/tmp` is one name for
+every user, taken as it is found and searched for the tools of a fresh
+machine, so on a shared machine another user's program runs; the fifth
+change makes it a directory of the run's own.
 
 ## Where
 
@@ -66,6 +69,17 @@ as pelf writes it.
    does not name what is missing. Both are required even to extract,
    because every command of the filesystem is looked for first.
 
+5. **The pool in `/tmp` is shared.** The runtime's work directory is
+   `/tmp/.pelfbundles`, taken as found, owned by whoever started one first,
+   and `lookPath()` searches it for `squashfuse` and `unsquashfs` before
+   `PATH`. On a machine with other users -- and on a fresh FreeBSD, which
+   has neither tool -- that first user can put a program of their choosing
+   there and have it run when the next starts a bundle; the directory is
+   also not writable by a second user. The pool is made with
+   `os.MkdirTemp()`, a directory of the run's own (`/tmp/.pelfbundles-<n>`)
+   and removed when empty; its programs are the packaged copies or the
+   system's on `PATH`.
+
 ## The changes
 
 As this tree makes them to a copy of the source (`PELF_FIXES`):
@@ -99,7 +113,19 @@ As this tree makes them to a copy of the source (`PELF_FIXES`):
 +		if ef, err := elf.NewFile(fh.file); err == nil && ef.Section(".pbundle_static_tools") == nil {
 +			return nil, fmt.Errorf("this AppBundle needs %s on PATH%s", strings.Join(fs.Commands, " and "), T(runtime.GOOS == "freebsd", " (pkg install fusefs-squashfuse squashfs-tools)", ""))
 +		}
+@@ appbundle-runtime.go, cfg
+-	cfg := &RuntimeConfig{
+-		exeName:              "",
+-		poolDir:              filepath.Join(os.TempDir(), ".pelfbundles"),
++	pool, err := os.MkdirTemp("", ".pelfbundles-")
++	if err != nil {
++		return nil, nil, fmt.Errorf("failed to create the pool: %w", err)
++	}
++	cfg := &RuntimeConfig{
++		exeName:              "",
++		poolDir:              pool,
 ```
+And the runtime's cleanup removes the directory where it is empty.
 
 The dwarfs mount passes `ro,nodev` too and would want the same; it was
 not tried.

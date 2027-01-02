@@ -1531,12 +1531,16 @@ static void monitors_parse(struct BackendState *p, uint8_t *reply)
 			named[i] ? xcb_get_atom_name_reply(p->conn, name_cookie[i], NULL)
 					 : NULL;
 		if (nr) {
-			int len = xcb_get_atom_name_name_length(nr);
-			if (len > (int)sizeof p->monitors[i].name - 1)
-				len = (int)sizeof p->monitors[i].name - 1;
-			memcpy(p->monitors[i].name, xcb_get_atom_name_name(nr),
-				   (size_t)len);
+			size_t len        = nr->name_len;
+			const size_t room = x11_reply_room(nr, sizeof *nr);
+			if (len > room)
+				len = room;
+			if (len > sizeof p->monitors[i].name - 1)
+				len = sizeof p->monitors[i].name - 1;
+			memcpy(p->monitors[i].name, xcb_get_atom_name_name(nr), len);
 			p->monitors[i].name[len] = '\0';
+			/* Any client names a monitor (RRSetMonitor), with any bytes. */
+			text_one_line(p->monitors[i].name, '?');
 			free(nr);
 		} else {
 			snprintf(p->monitors[i].name, sizeof p->monitors[i].name,

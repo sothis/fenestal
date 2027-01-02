@@ -103,7 +103,7 @@ static bool make_dir(const char *path)
 #if defined(_WIN32)
 	return _mkdir(path) == 0 || errno == EEXIST;
 #else
-	return mkdir(path, 0755) == 0 || errno == EEXIST;
+	return mkdir(path, 0700) == 0 || errno == EEXIST;
 #endif
 }
 
@@ -676,7 +676,7 @@ bool bench_record_write(const BenchConfig *c, const BenchResult *r,
 				 host, be, re, gpu,
 				 bench_opt_text(c, OPT_LABEL)[0] ? "-" : "",
 				 bench_opt_text(c, OPT_LABEL)[0] ? label : "", r->id);
-		FILE *f = fopen(path, "wb");
+		FILE *f = fopen(path, "wbx");
 		ok = f && fwrite(j.buf, 1, j.len, f) == j.len;
 		if (f) {
 			fputc('\n', f);

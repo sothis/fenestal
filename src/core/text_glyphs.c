@@ -390,8 +390,8 @@ bool glyph_render(uint32_t cp, TextSize sz, int s120, GlyphCell *cl,
 		cl->top  = p->top;
 		/* Texel for texel, a pixel of one sample repeated for its three
 		 * emitters: grey text, which is what one sample says. */
-		const size_t n = (size_t)p->w * (size_t)p->h;
-		if (per == 3)
+		const size_t n = out ? (size_t)p->w * (size_t)p->h : 0;
+		if (per == 3 && n)
 			memcpy(out, p->cov, n * 3);
 		else
 			for (size_t i = 0; i < n; i++)
@@ -414,7 +414,7 @@ bool glyph_render(uint32_t cp, TextSize sz, int s120, GlyphCell *cl,
 			cl->top  = (int16_t)y0;
 		}
 		const int sw = p->w * per;
-		for (int y = 0; ok && y < h; y++) {
+		for (int y = 0; out && ok && y < h; y++) {
 			const Span v = span_of((float)(y0 + y) / f - (float)p->top,
 								   (float)(y0 + y + 1) / f - (float)p->top,
 								   p->h);

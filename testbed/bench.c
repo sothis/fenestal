@@ -1301,6 +1301,12 @@ static bool replay_member(void *ud, const char *key, const char *value)
 	for (int i = 0; i < OPT_COUNT; i++) {
 		if (strcmp(BENCH_OPTIONS[i].key, key) != 0)
 			continue;
+		/* Where the record goes is for whoever replays it to say: a path
+		 * out of somebody else's file would have this program make
+		 * directories there, and on Windows sign in to the host a share
+		 * names. */
+		if ((BenchOptId)i == OPT_OUT)
+			return true;
 		/* A number is written whole when it is, so an INT reads back. */
 		if (!bench_opt_set(rp->c, (BenchOptId)i, value)) {
 			rp->ok = false;

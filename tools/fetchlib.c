@@ -756,9 +756,11 @@ char fetch_tar_type(const Tar *t)
 	return t->type;
 }
 
+/* The permissions alone: an archive is data, and sets no program it brings
+ * to run as its owner. */
 unsigned fetch_tar_mode(const Tar *t)
 {
-	return t->mode;
+	return t->mode & 0777;
 }
 
 uint64_t fetch_tar_size(const Tar *t)
@@ -916,13 +918,16 @@ static char *dest_common(const char *root, const char *name,
 	}
 	/* The existing prefix resolved, as realpath would: a link placed
 	 * earlier must not take a later member outside by surprise. A path that is
-	 * not there yet is asked of the nearest directory above it that is. */
+	 * not there yet is asked of the nearest directory above it that is. Of
+	 * the path handed back and not of the member's own spelling: resolved
+	 * as written, `missing/../link/file` stops at `missing`, and link/file
+	 * is then written wherever the link goes. */
 	char real[4096], part[4096];
-	snprintf(part, sizeof part, "%s", joined);
+	snprintf(part, sizeof part, "%s", clean);
 	bool found = realpath(part, real) != NULL;
 	while (!found) {
 		char *slash = strrchr(part, '/');
-		if (!slash || slash == part || strlen(part) <= strlen(root))
+		if (!slash || slash == part || strlen(part) <= rl)
 			break;
 		*slash = '\0';
 		found  = realpath(part, real) != NULL;

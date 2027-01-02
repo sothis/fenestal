@@ -293,7 +293,8 @@ int main(int argc, char **argv)
 	/* The environment: what the server wants first, the machine's own
 	 * words over it, a --env over both. */
 	char home[600] = "";
-	(void)bare_home(dest, home, sizeof home);
+	if (!bare_home(dest, home, sizeof home))
+		return 1;
 	if (!kms && !weston) {
 		char w[1024];
 		var_word(w, sizeof w, "DISPLAY", ":9");

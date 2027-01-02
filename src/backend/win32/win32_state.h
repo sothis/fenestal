@@ -28,6 +28,9 @@
 /* Posted by the raw input thread: a captured pointer's reports are waiting
  * (rawin_forwarded()). */
 #define FNL_WM_RAW (WM_APP + 3)
+/* Posted by a paste's thread: it is done (clip_read_main()). Any program can
+ * post it, so it carries nothing and what it says is looked up. */
+#define FNL_WM_CLIP (WM_APP + 4)
 
 /* The touch contacts a window follows at once: ten fingers, and room for a
  * screen that reports more. A contact past it is not the caller's. */
@@ -108,6 +111,7 @@ struct BackendState {
 	 * bound (ask_send()): its ticket and where it is, ASK_*. [App::lock] */
 	uint32_t ask_ticket;
 	int ask_state;
+	UINT ask_msg;
 
 	/* Set while inside DestroyWindow, so the WM_DESTROY it provokes is not
 	 * read as the user closing the window. */
@@ -146,6 +150,9 @@ struct BackendState {
 	 * destroyed when replaced and after the window. NULL for the class's. */
 	HICON icon_big, icon_small;
 
+	/* When the paste on its way was asked for (win32_clipboard_request()). */
+	double clip_at;
+
 	/* The pending grow-back-to-the-floor timer, or 0; see arm_size_floor(). */
 	UINT_PTR floor_timer;
 	/* Set once a grow-back was refused, until the window is next seen at or
@@ -181,6 +188,12 @@ struct BackendState {
 	 * is shown (win32_ack_release()), so they are taken under ack_lock. */
 	HANDLE size_event;
 	uint32_t size_serial;
+	/* What that serial was published with, in pixels: nothing else is a size
+	 * to say again (publish_size()). All zero while the window is hidden. */
+	struct {
+		int w, h, s120;
+		bool fullscreen, maximized;
+	} said;
 	/* An input method's composition is up (WM_IME_STARTCOMPOSITION to
 	 * its end): its windows are placed again where the window moves, for an
 	 * input method that took the client's coordinates to the screen's

@@ -100,13 +100,34 @@ static xcb_get_property_reply_t *prop_get(struct BackendState *p,
 	return xcb_get_property_reply(p->conn, c, NULL);
 }
 
+/* What a reply has past its first `head` bytes, by the length libxcb read it
+ * by. A count inside it is only the server's word, and libxcb's accessors
+ * pass most of them on unread: believed, it reads past the reply's end. */
+size_t x11_reply_room(const void *reply, size_t head)
+{
+	uint32_t units;
+	memcpy(&units, (const uint8_t *)reply + 4, sizeof units);
+	const size_t have = 32u + (size_t)units * 4u;
+	return have > head ? have - head : 0;
+}
+
+/* The bytes of a property's value that are there. */
+size_t x11_prop_bytes(const xcb_get_property_reply_t *r)
+{
+	if (!r)
+		return 0;
+	const size_t said = (size_t)r->value_len * (r->format / 8u);
+	const size_t room = x11_reply_room(r, sizeof *r);
+	return said < room ? said : room;
+}
+
 /* How many 32-bit values a reply carries. A property of the wrong type comes
  * back with format 0 and no data, and every caller would index into it. */
 uint32_t x11_prop_words(const xcb_get_property_reply_t *r)
 {
 	if (!r || r->format != 32)
 		return 0;
-	return (uint32_t)xcb_get_property_value_length(r) / 4;
+	return (uint32_t)(x11_prop_bytes(r) / 4u);
 }
 
 /* ---- scale ----------------------------------------------------------------
@@ -114,10 +135,11 @@ uint32_t x11_prop_words(const xcb_get_property_reply_t *r)
  * Xft.dpi on the root's RESOURCE_MANAGER, where 96 is 100%, and 100% where
  * there is none. Not derived from the monitor's physical size: a DPI computed
  * from millimetres is absurd on a television that reports 160x90 mm. */
+#define RESOURCES_MAX 65536 /* bytes of it read */
 static xcb_get_property_cookie_t resources_ask(struct BackendState *p)
 {
 	return xcb_get_property(p->conn, 0, p->root, XCB_ATOM_RESOURCE_MANAGER,
-							XCB_ATOM_STRING, 0, 16 * 1024);
+							XCB_ATOM_STRING, 0, RESOURCES_MAX / 4);
 }
 
 /* The scale in 120ths out of the answer to resources_ask(), or 0. */
@@ -129,9 +151,10 @@ static int scale_from_resource_manager(struct BackendState *p,
 	if (!r)
 		return 0;
 
-	const char *db = xcb_get_property_value(r);
-	const int n    = xcb_get_property_value_length(r);
-	int s120       = 0;
+	const char *db    = xcb_get_property_value(r);
+	const size_t have = x11_prop_bytes(r);
+	const int n       = have < RESOURCES_MAX ? (int)have : RESOURCES_MAX;
+	int s120          = 0;
 
 	for (int i = 0; i + 8 <= n; i++) {
 		/* At the start of a line, and the whole name: "Xft.dpi" and not the
@@ -265,15 +288,33 @@ static void set_size_hints(App *a);
 static void cursors_rebuild(App *a, int s120);
 static void wm_state_settle(App *a);
 
-/* The manager's window watched, so its end is heard as a DestroyNotify:
- * StructureNotify on another client's window is any client's to select. */
-static void wm_watch(struct BackendState *p, xcb_window_t w)
+/* StructureNotify on a window somebody else owns, any client's to select.
+ * Never on this window or the root: a client has one mask a window, and
+ * those two hold more than this, which it would replace -- the keys and the
+ * pointer with the one, the desktop's changes with the other. */
+static void watch_structure(struct BackendState *p, xcb_window_t w)
 {
-	p->wm_check = w;
-	if (w == XCB_NONE)
+	if (w == XCB_NONE || w == p->window || w == p->root)
 		return;
 	const uint32_t mask = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
 	xcb_change_window_attributes(p->conn, w, XCB_CW_EVENT_MASK, &mask);
+}
+
+/* Whether the window the root names as the manager's, `child`, is one:
+ * `named` is what it names in its turn, and has to be itself. Any client may
+ * write either property, so neither may be the root or this window. */
+static bool wm_is_ewmh(const struct BackendState *p, xcb_window_t child,
+					   xcb_window_t named)
+{
+	return child != XCB_NONE && named == child && child != p->root &&
+		   child != p->window;
+}
+
+/* The manager's window watched, so its end is heard as a DestroyNotify. */
+static void wm_watch(struct BackendState *p, xcb_window_t w)
+{
+	p->wm_check = w;
+	watch_structure(p, w);
 }
 
 /* The manager the window has now, after the open: the root's
@@ -303,7 +344,7 @@ static void wm_check_read(App *a)
 			memcpy(&named, xcb_get_property_value(r), sizeof named);
 		free(r);
 	}
-	const bool ewmh = child != XCB_NONE && named == child;
+	const bool ewmh = wm_is_ewmh(p, child, named);
 	if (ewmh && child == p->wm_check)
 		return;
 	if (ewmh != p->ewmh)
@@ -461,6 +502,8 @@ static xcb_cursor_t blank_cursor(struct BackendState *p)
 }
 
 static const char CURSOR_FONT[] = "cursor";
+/* The largest cell taken of it, a side, in pixels. */
+#define CURSOR_CELL_MAX 256
 
 /* The font's glyph cell, asked once with the font: the largest glyph's
  * rightward reach, how far left one may reach (which the pen's zero would
@@ -473,7 +516,8 @@ static bool cursor_cell(struct BackendState *p)
 	xcb_query_font_cookie_t ck = xcb_query_font(p->conn, p->cursor_font);
 	xcb_generic_error_t *err   = NULL;
 	xcb_query_font_reply_t *r  = xcb_query_font_reply(p->conn, ck, &err);
-	if (!r || err) {
+	/* Longer than the 32 bytes any reply has, if the server says so. */
+	if (!r || err || x11_reply_room(r, 0) < sizeof *r) {
 		free(r);
 		free(err);
 		return false;
@@ -491,9 +535,13 @@ static bool cursor_cell(struct BackendState *p)
 		h = r->max_bounds.ascent + r->max_bounds.descent;
 	if (h <= 0)
 		h = 1;
-	/* The two glyphs are read in one reply, whose height is a CARD16. */
-	if (h > 32767)
-		h = 32767;
+	/* A cursor is tens of pixels, and what the font says is scaled and
+	 * walked here, on the pump: any client may put a font of this name ahead
+	 * of the server's own. Past it, the glyph as the server has it. */
+	if (w > CURSOR_CELL_MAX || h > CURSOR_CELL_MAX) {
+		free(r);
+		return false;
+	}
 	p->cell_left   = left;
 	p->cell_ascent = r->font_ascent > 0 ? r->font_ascent : h;
 	p->cell_w      = w;
@@ -662,10 +710,17 @@ static xcb_cursor_t cursor_scaled(struct BackendState *p, X11Cursor which,
 					  (uint16_t)(2 * p->cell_h));
 	/* Foreground 1 and background 0 on a depth-1 pixmap: the glyph's coverage
 	 * as bits, everything else clear. The mask glyph is the shape's own plus
-	 * one, the cursor font's layout. */
-	const uint32_t gcvals[3] = { 1, 0, (uint32_t)p->cursor_font };
+	 * one, the cursor font's layout. Cleared first, with the two the other
+	 * way round: a new pixmap's contents are undefined, and the text clears
+	 * its glyph's own box alone. */
+	const uint32_t gcvals[3] = { 0, 0, (uint32_t)p->cursor_font };
 	xcb_create_gc(p->conn, gc, bp,
 				  XCB_GC_FOREGROUND | XCB_GC_BACKGROUND | XCB_GC_FONT, gcvals);
+	const xcb_rectangle_t cells = { 0, 0, (uint16_t)p->cell_w,
+									(uint16_t)(2 * p->cell_h) };
+	xcb_poly_fill_rectangle(p->conn, bp, gc, 1, &cells);
+	const uint32_t one = 1;
+	xcb_change_gc(p->conn, gc, XCB_GC_FOREGROUND, &one);
 
 	if (!cursor_glyph_pair(p, bp, gc, glyph, &sb, &sstride, &mb, &mstride))
 		goto out;
@@ -992,6 +1047,16 @@ static bool size_shown(const struct BackendState *p)
 	return dw >= -1 && dw <= 1 && dh >= -1 && dh <= 1;
 }
 
+/* The protocol's sizes are 16 bits wide and its coordinates as many with a
+ * sign: a side past this is taken as its low half, or as one no position in
+ * the window can be told of. */
+#define WIN_SIDE_MAX 32767
+
+static int win_side(int v)
+{
+	return v < 1 ? 1 : v > WIN_SIDE_MAX ? WIN_SIDE_MAX : v;
+}
+
 static void size_apply(struct BackendState *p, uint16_t mask, int x, int y,
 					   int w, int h)
 {
@@ -1030,6 +1095,8 @@ static void size_give(struct BackendState *p, uint16_t mask, int x, int y,
 		w = p->held ? p->held_w : p->given_w;
 	if (!(mask & XCB_CONFIG_WINDOW_HEIGHT))
 		h = p->held ? p->held_h : p->given_h;
+	w = win_side(w);
+	h = win_side(h);
 	const bool resizes = (mask & size) && (w != p->given_w || h != p->given_h);
 	const bool wait    = !p->ewmh && p->given_w > 0 &&
 					  (p->held || (resizes && !size_shown(p))) &&
@@ -1908,14 +1975,20 @@ static void x11_set_icon(App *a)
 	}
 	const AppIconImage *pics = ic->img;
 	if (n == 0) {
-		fit = malloc((size_t)X11_ICON_MAX * X11_ICON_MAX * 4u);
+		/* Halved until a request carries it: without BIG-REQUESTS the
+		 * largest is a few bytes short of one, and a request too long ends
+		 * the connection. */
+		while (one.w > 1 && (2u + (size_t)one.w * (size_t)one.w) * 4u > room)
+			one.w /= 2;
+		one.h = one.w;
+		fit   = malloc((size_t)one.w * (size_t)one.h * 4u);
 		if (!fit)
 			return;
-		app_icon_fit(ic, X11_ICON_MAX, X11_ICON_MAX, fit);
+		app_icon_fit(ic, one.w, one.h, fit);
 		one.rgba = fit;
 		pics     = &one;
 		n        = 1;
-		words    = 2u + (size_t)X11_ICON_MAX * X11_ICON_MAX;
+		words    = 2u + (size_t)one.w * (size_t)one.h;
 	}
 	uint32_t *data = malloc(words * 4u);
 	if (data) {
@@ -2217,9 +2290,7 @@ static void on_reparent(App *a, const xcb_reparent_notify_event_t *e)
 	 * StructureNotify on a window somebody else owns is allowed -- it is
 	 * SubstructureRedirect that only one client may hold. */
 	if (p->parent != p->root && p->parent != XCB_NONE) {
-		const uint32_t mask = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
-		xcb_change_window_attributes(p->conn, p->parent, XCB_CW_EVENT_MASK,
-									 &mask);
+		watch_structure(p, p->parent);
 		/* And where it is now, which no event will restate: in its parent,
 		 * and on the root, which differ under a manager that nests. Both
 		 * asked before either is taken, one wait. */
@@ -3068,12 +3139,33 @@ static void on_error(App *a, const xcb_generic_error_t *e, const char *which)
 			(unsigned)e->minor_code, (unsigned)e->resource_id);
 }
 
+/* Whether an event another client sent is one that clients send: a manager's
+ * and a clipboard owner's by ICCCM, a message, and the input a program that
+ * types and clicks for its user has no other way to give one window. The
+ * rest is the server's alone to say, and sent by anybody else it is a way to
+ * have this window closed, hidden, or told who owns the clipboard. */
+static bool sent_is_heard(uint8_t type)
+{
+	switch (type) {
+	case XCB_CONFIGURE_NOTIFY:
+	case XCB_CLIENT_MESSAGE:
+	case XCB_SELECTION_NOTIFY:
+	case XCB_KEY_PRESS:
+	case XCB_KEY_RELEASE:
+	case XCB_BUTTON_PRESS:
+	case XCB_BUTTON_RELEASE:
+	case XCB_MOTION_NOTIFY: return true;
+	default: return false;
+	}
+}
+
 static void dispatch(App *a, const xcb_generic_event_t *ev)
 {
-	/* Only ICCCM's synthetic ConfigureNotify cares whether it was sent, but the
-	 * bit has to come off the type before any comparison. */
+	/* The bit has to come off the type before any comparison. */
 	const bool synthetic = (ev->response_type & X11_EVENT_SENT) != 0;
 	const uint8_t type   = ev->response_type & (uint8_t)X11_EVENT_TYPE_MASK;
+	if (synthetic && !sent_is_heard(type))
+		return;
 
 	/* Any event but another _NET_WM_STATE notify reads what the run before
 	 * it asked for, ahead of its own handler. */
@@ -3185,7 +3277,7 @@ static void dispatch(App *a, const xcb_generic_event_t *ev)
 		x11_selection_notify(a, (const xcb_selection_notify_event_t *)ev);
 		break;
 	case XCB_SELECTION_CLEAR:
-		/* Somebody else copied; the string stays ours to free. */
+		x11_selection_clear(a, (const xcb_selection_clear_event_t *)ev);
 		break;
 
 	case XCB_MAPPING_NOTIFY:
@@ -3208,9 +3300,18 @@ static void dispatch(App *a, const xcb_generic_event_t *ev)
  * when it found nothing. The wait may be indefinite because nothing else reads
  * this connection -- see BackendState::conn. */
 
-static bool dispatch_queued(App *a)
+/* How long one window's events are taken for in a turn. Some cost a round
+ * trip, in which another client can make more of them than it took, and a
+ * loop that ran to empty would then never come to the other windows, a
+ * deadline or a close. Far past what input alone comes to. */
+#define DISPATCH_TURN_S 0.05
+
+/* `*cut` is set where the time ran out with events left, which are first in
+ * the next turn. */
+static bool dispatch_queued(App *a, bool *cut)
 {
 	struct BackendState *p = a->backend_state;
+	const double until     = now_seconds() + DISPATCH_TURN_S;
 	xcb_generic_event_t *ev;
 	bool any = false;
 
@@ -3218,6 +3319,10 @@ static bool dispatch_queued(App *a)
 		dispatch(a, ev);
 		free(ev);
 		any = true;
+		if (now_seconds() >= until) {
+			*cut = true;
+			break;
+		}
 	}
 	return any;
 }
@@ -3225,13 +3330,17 @@ static bool dispatch_queued(App *a)
 static void dispatch_read(App *a)
 {
 	struct BackendState *p = a->backend_state;
+	const double until     = now_seconds() + DISPATCH_TURN_S;
 	xcb_generic_event_t *ev;
 
-	/* Runs to empty, so nothing is left for a level-triggered set to report
-	 * again. */
+	/* To empty, so nothing is left for a level-triggered set to report
+	 * again; or for as long as a turn has, and what is left is in xcb's
+	 * queue, which the next turn takes before it waits. */
 	while ((ev = xcb_poll_for_event(p->conn))) {
 		dispatch(a, ev);
 		free(ev);
+		if (now_seconds() >= until)
+			break;
 	}
 }
 
@@ -3309,13 +3418,14 @@ static void x11_pump(App *a, int timeout_ms)
 			xcb_flush(w->backend_state->conn);
 
 	bool any = false;
+	bool cut = false;
 	bool refresh_owed = false;
 	bool publish_owed = false;
 	for (App *w = h->windows; w; w = w->next) {
 		struct BackendState *p = w->backend_state;
 		if (!p)
 			continue;
-		if (dispatch_queued(w))
+		if (dispatch_queued(w, &cut))
 			any = true;
 		if (p->refresh_stale)
 			refresh_owed = true;
@@ -3372,6 +3482,10 @@ static void x11_pump(App *a, int timeout_ms)
 		if (timeout_ms >= 0 && (ms < 0 || timeout_ms < ms))
 			ms = timeout_ms;
 		wait_fds(a, ms);
+	} else if (cut) {
+		/* A queue that outlasts its turn is there at every turn, and the
+		 * wait would never be come to: what it hears is looked at here. */
+		wait_fds(a, 0);
 	}
 	for (App *w = h->windows; w; w = w->next) {
 		struct BackendState *p = w->backend_state;
@@ -3915,6 +4029,43 @@ static uint32_t launch_id(App *a)
 	return ms;
 }
 
+/* Screen number `want` out of the connection's setup, or NULL. By the
+ * setup's own length, which is what libxcb read it by: the counts inside it
+ * are the server's word, and libxcb's iterators walk by them unread. The
+ * screen's depths and visuals are all there, since rgb_pixel() walks them. */
+static const xcb_screen_t *setup_screen(const xcb_setup_t *s, int want)
+{
+	const uint8_t *b   = (const uint8_t *)s;
+	const size_t total = 8u + (size_t)s->length * 4u;
+	size_t at          = sizeof *s;
+	if (total < at)
+		return NULL;
+	/* The vendor's name, padded to a word, and the pixmap formats. */
+	const size_t lists = (((size_t)s->vendor_len + 3u) & ~(size_t)3u) +
+						 s->pixmap_formats_len * sizeof(xcb_format_t);
+	if (lists > total - at)
+		return NULL;
+	at += lists;
+	for (int i = 0; i < s->roots_len; i++) {
+		if (total - at < sizeof(xcb_screen_t))
+			return NULL;
+		const xcb_screen_t *scr = (const void *)(b + at);
+		at += sizeof *scr;
+		for (int d = 0; d < scr->allowed_depths_len; d++) {
+			if (total - at < sizeof(xcb_depth_t))
+				return NULL;
+			const xcb_depth_t *dp = (const void *)(b + at);
+			at += sizeof *dp;
+			if (dp->visuals_len > (total - at) / sizeof(xcb_visualtype_t))
+				return NULL;
+			at += dp->visuals_len * sizeof(xcb_visualtype_t);
+		}
+		if (i == want)
+			return scr;
+	}
+	return NULL;
+}
+
 static FNL_MUST_USE FnlResult create_window_x11(App *a)
 {
 	struct BackendState *p = a->backend_state;
@@ -3923,14 +4074,8 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 	if (xcb_connection_has_error(p->conn))
 		return fnl_fail(FNL_ERR_NO_DISPLAY, "no X display (is DISPLAY set?)");
 
-	/* The screen the display string named, out of the setup. */
-	xcb_screen_iterator_t it = xcb_setup_roots_iterator(xcb_get_setup(p->conn));
-	for (int i = 0; it.rem; xcb_screen_next(&it), i++) {
-		if (i == p->screen_num) {
-			p->screen = it.data;
-			break;
-		}
-	}
+	/* The screen the display string named. */
+	p->screen = setup_screen(xcb_get_setup(p->conn), p->screen_num);
 	if (!p->screen)
 		return fnl_fail(FNL_ERR_NO_DISPLAY, "the display has no screen %d",
 						p->screen_num);
@@ -3990,7 +4135,7 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 		if (x11_prop_words(own) >= 1)
 			memcpy(&named, xcb_get_property_value(own), sizeof named);
 		free(own);
-		p->ewmh = named == wm_child;
+		p->ewmh = wm_is_ewmh(p, wm_child, named);
 	}
 	wm_watch(p, p->ewmh ? wm_child : XCB_NONE);
 	if (!p->ewmh)
@@ -4004,8 +4149,8 @@ static FNL_MUST_USE FnlResult create_window_x11(App *a)
 	const int s120 = x11_resolve_scale120(a);
 	int w_pt, h_pt;
 	deco_default_window_pt(a, s120, &w_pt, &h_pt);
-	p->win_w = scale_pt(w_pt, s120);
-	p->win_h = scale_pt(h_pt, s120);
+	p->win_w = win_side(scale_pt(w_pt, s120));
+	p->win_h = win_side(scale_pt(h_pt, s120));
 	/* Where it is made, too: with no window manager no ConfigureNotify
 	 * says so, and fit_opening(), a drag and the output publish read it. */
 	p->win_x = scale_pt(a->init_x_pt, s120);
@@ -4112,7 +4257,8 @@ static void wait_for_map(App *a)
 		/* What the handlers queued, sent before the wait, as the pump's
 		 * turn does (x11_pump()). */
 		xcb_flush(p->conn);
-		if (dispatch_queued(a))
+		bool cut = false;
+		if (dispatch_queued(a, &cut) && !cut)
 			continue;
 		const double left = deadline - now_seconds();
 		if (left <= 0.0)

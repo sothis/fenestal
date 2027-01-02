@@ -249,8 +249,8 @@ static Slot *slot_of(GlyphAtlas *g, uint32_t key)
 	return &g->slot[i % SLOTS];
 }
 
-GlyphFound glyph_place(App *a, uint32_t cp, TextSize sz, GlyphCell *cl,
-					   int32_t *adv)
+GlyphFound glyph_place(App *a, uint32_t cp, TextSize sz, int x, int y,
+					   GlyphCell *cl, int32_t *adv)
 {
 	GlyphAtlas *g = a->glyphs;
 	if (!g || !a->glyph_rows || a->glyph_refused) {
@@ -288,6 +288,17 @@ GlyphFound glyph_place(App *a, uint32_t cp, TextSize sz, GlyphCell *cl,
 		return GLYPH_DRAWN;
 	}
 
+	/* One outside the window takes no room from those in it: a long line that
+	 * runs out of it, a stranger's perhaps, has more characters than the
+	 * atlas. Sides of at most FNL_GLYPH_SIDE_MAX, so the sums hold. */
+	if (!glyph_render(cp, sz, g->s120, cl, NULL))
+		return GLYPH_REFUSED;
+	if (x + cl->left >= (int)a->extent.w || y + cl->top >= (int)a->extent.h ||
+		x + cl->left + cl->w <= 0 || y + cl->top + cl->h <= 0) {
+		memset(cl, 0, sizeof *cl);
+		return GLYPH_DRAWN;
+	}
+
 	/* Once one has found no room the rest of the frame's are not tried, or
 	 * each would be resampled at every frame for nothing. The last free slot
 	 * is not room: without it slot_of() would search for ever. */
@@ -308,12 +319,12 @@ GlyphFound glyph_place(App *a, uint32_t cp, TextSize sz, GlyphCell *cl,
 		Shelf *sh = &g->shelf[at];
 		cl->x     = (int16_t)sh->x;
 		cl->y     = (int16_t)(g->y0 + sh->y);
-		for (int y = 0; y < sh->h; y++) {
+		for (int r = 0; r < sh->h; r++) {
 			unsigned char *row =
-				g->px + (size_t)(sh->y + y) * (size_t)g->w + sh->x;
-			if (y < h)
-				memcpy(row, g->cell + (size_t)y * (size_t)w, (size_t)w);
-			memset(row + (y < h ? w : 0), 0, (size_t)(y < h ? 3 : w + 3));
+				g->px + (size_t)(sh->y + r) * (size_t)g->w + sh->x;
+			if (r < h)
+				memcpy(row, g->cell + (size_t)r * (size_t)w, (size_t)w);
+			memset(row + (r < h ? w : 0), 0, (size_t)(r < h ? 3 : w + 3));
 		}
 		sh->x += w + 3;
 		sh->used     = g->rec;

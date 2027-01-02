@@ -34,7 +34,26 @@
 #define URL                                                                \
 	"https://github.com/Jake-Shadle/xwin/releases/download/" VERSION     \
 	"/" ARCHIVE
-#define MANIFEST "17"
+/* Visual Studio 17's package manifest by its own bytes. xwin fetches it
+ * without a check -- the sum Microsoft's channel file gives for it, which is
+ * in its address, is not the file's -- and the sum of every package it then
+ * takes is in it. So it is fetched here, against the sum the file has, and
+ * left where xwin looks for a copy of its own; the channel file is ours and
+ * names this one manifest. A newer one is a new name, address and sum. */
+#define VSMAN_NAME                                                         \
+	"da49c304df0fff4e75c20849171840a06840e845ce814104d709dfb5cd461668"
+#define VSMAN_SHA256                                                       \
+	"d1d8109899558618035724949673f69f8c1b5704f542a2e76f31d87e425d5710"
+#define VSMAN_URL                                                          \
+	"https://download.visualstudio.microsoft.com/download/pr/"           \
+	"95995f57-8355-4ff5-8d90-a7e1669fb3b3/" VSMAN_NAME                   \
+	"/VisualStudio.vsman"
+#define CHANNEL                                                            \
+	"{\"channelItems\":[{"                                               \
+	"\"id\":\"Microsoft.VisualStudio.Manifests.VisualStudio\","          \
+	"\"version\":\"17.14.37906.3\",\"type\":\"Manifest\",\"payloads\":["  \
+	"{\"fileName\":\"VisualStudio.vsman\",\"sha256\":\"" VSMAN_NAME       \
+	"\",\"size\":30447538,\"url\":\"" VSMAN_URL "\"}]}]}\n"
 
 static char  *home;
 static char   root[4096], cache[4096], xwin[4096];
@@ -102,9 +121,9 @@ static bool markers_ok(void)
 
 static bool ready(void)
 {
-	char s[64];
+	char s[128];
 	stamp(manifest_stamp, s, sizeof s);
-	return !strcmp(s, MANIFEST) && markers_ok();
+	return !strcmp(s, VSMAN_SHA256) && markers_ok();
 }
 
 static bool write_file(const char *path, const char *text)
@@ -170,6 +189,7 @@ static void unpack(const char *archive)
 		unsigned mode = fetch_tar_mode(t);
 		if (!strcmp(base, "xwin"))
 			mode |= 0111;
+		unlink(dest);
 		FILE *f  = fopen(dest, "wb");
 		bool  ok = f && fetch_tar_to_file(t, f);
 		if (f) {
@@ -210,16 +230,27 @@ static void fetch(void)
 		snprintf(line, sizeof line, "%s\n", tool);
 		write_file(tool_stamp, line);
 	}
-	/* A splat of another manifest generation lays out other headers and
-	 * libraries: it is cleared rather than written over. */
+	char dir[8192], vsman[8192 + 128], channel[8192 + 64];
+	snprintf(dir, sizeof dir, "%s/dl", cache);
+	fetch_mkdir_p(dir);
+	snprintf(vsman, sizeof vsman, "%s/pkg_manifest_" VSMAN_NAME ".vsman",
+			 dir);
+	get(VSMAN_URL, vsman, VSMAN_SHA256);
+	snprintf(channel, sizeof channel, "%s/channel.json", home);
+	if (!write_file(channel, CHANNEL)) {
+		fprintf(stderr, "msvc_sdk: %s: cannot write it\n", channel);
+		exit(1);
+	}
+	/* A splat of another manifest lays out other headers and libraries: it
+	 * is cleared rather than written over. */
 	stamp(manifest_stamp, have, sizeof have);
-	if (strcmp(have, MANIFEST)) {
+	if (strcmp(have, VSMAN_SHA256)) {
 		fetch_rm_rf(root);
 		unlink(manifest_stamp);
 	}
 	const char *argv[] = { xwin,          "--accept-license",
 						   "--cache-dir", cache,
-						   "--manifest-version", MANIFEST,
+						   "--manifest",  channel,
 						   "--arch",      "x86_64",
 						   "--variant",   "desktop",
 						   "splat",       "--output",
@@ -237,7 +268,7 @@ static void fetch(void)
 				root);
 		exit(1);
 	}
-	write_file(manifest_stamp, MANIFEST "\n");
+	write_file(manifest_stamp, VSMAN_SHA256 "\n");
 }
 
 int main(int argc, char **argv)

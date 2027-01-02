@@ -204,6 +204,18 @@ static inline bool pf_self_dir(char *out, size_t n)
 	return (size_t)snprintf(out, n, "%s", self) < n;
 }
 
+/* Whether `s` is a directory as another machine may name it: absolute, and of
+ * characters no shell reads as anything else. Such a name goes into commands
+ * run on this desk as well as there, and into ssh's own arguments, where one
+ * that begins with a dash is an option; what the machine answers is its
+ * account's word, and this desk's keys are root on every machine. */
+static inline bool pf_plain_path(const char *s)
+{
+	return *s == '/' &&
+		   s[strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+					   "abcdefghijklmnopqrstuvwxyz0123456789/._+@-")] == '\0';
+}
+
 /* The separator this system joins a directory and a name with. */
 #if defined(_WIN32)
 #define PF_SEP '\\'
@@ -251,6 +263,31 @@ static inline void pf_mkdir_of(const char *path)
 		*slash = '\0';
 		pf_mkdir_p(dir);
 	}
+}
+
+/* Somebody else's text for a line of this program's: the control characters
+ * a terminal would act on -- below a space, DEL, and U+0080 to U+009F,
+ * which UTF-8 spells C2 80 to C2 9F -- become '?', and nothing else does.
+ * A device's or a machine's name goes onto a terminal as it came otherwise. */
+static inline const char *pf_shown(const char *text, char *out, size_t n)
+{
+	size_t at = 0;
+	for (const char *p = text; *p && at + 1 < n; p++) {
+		const unsigned char c = (unsigned char)*p;
+		const unsigned char d = (unsigned char)p[1];
+		if (c == 0xC2 && d >= 0x80 && d <= 0x9F) {
+			out[at++] = '?';
+			p++;
+		} else if ((c < ' ' && c != '\n' && c != '\t') || c == 0x7F) {
+			if (c != '\r')
+				out[at++] = '?';
+		} else {
+			out[at++] = (char)c;
+		}
+	}
+	if (n)
+		out[at] = '\0';
+	return out;
 }
 
 #endif /* FNL_DRIVE_PLATFORM_H */

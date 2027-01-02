@@ -141,7 +141,7 @@ static bool wa_load(void)
 		static const char *const OLE[] = { "ole32.dll", NULL };
 		static const char *const AVRT[] = { "avrt.dll", NULL };
 		char why[256];
-		void *ole = fnl_lib_open(OLE, why, sizeof why);
+		void *ole = fnl_lib_open_system(OLE, why, sizeof why);
 		if (ole) {
 			wa.co_init = (CoInitializeExFn)fnl_lib_sym(ole, "CoInitializeEx");
 			wa.co_uninit =
@@ -152,7 +152,7 @@ static bool wa_load(void)
 			wa.prop_clear =
 				(PropVariantClearFn)fnl_lib_sym(ole, "PropVariantClear");
 		}
-		void *avrt = fnl_lib_open(AVRT, NULL, 0);
+		void *avrt = fnl_lib_open_system(AVRT, NULL, 0);
 		if (avrt) {
 			wa.av_set =
 				(AvSetFn)fnl_lib_sym(avrt, "AvSetMmThreadCharacteristicsW");

@@ -877,6 +877,16 @@ static bool is_address(const char *w)
 	return true;
 }
 
+/* A client that says nothing is let go: the socket takes eight at a time,
+ * and eight that wait would be every move refused. By _exit(), since the
+ * unit takes an end by a signal for a move killed halfway and runs its
+ * rescue. */
+static void unasked(int sig)
+{
+	(void)sig;
+	_exit(0);
+}
+
 /*
  * One request a connection -- a driver's name and an address, as a move's
  * arguments -- its words checked here before anything runs as root on
@@ -891,9 +901,13 @@ static bool is_address(const char *w)
 static int serve(void)
 {
 	ignore_signals();
-	char       line[256] = "";
-	const bool whole     = fgets(line, sizeof line, stdin)
-						   && strchr(line, '\n') != NULL;
+	char line[256] = "";
+	signal(SIGALRM, unasked);
+	alarm(10);
+	const bool whole = fgets(line, sizeof line, stdin)
+					   && strchr(line, '\n') != NULL;
+	alarm(0);
+	signal(SIGALRM, SIG_DFL);
 	line[strcspn(line, "\r\n")] = '\0';
 	for (size_t k = strlen(line); k && line[k - 1] == ' ';)
 		line[--k] = '\0';
@@ -950,16 +964,22 @@ int main(int argc, char **argv)
 	 * would have every waitpid() below answer ECHILD and every module tool
 	 * read as failed, and as root by a rule that allows this program alone,
 	 * the tools are found on a PATH of the system's, not on the caller's --
-	 * sudo keeps the caller's where its rules set no secure_path. */
+	 * sudo keeps the caller's where its rules set no secure_path -- and are
+	 * given nothing else of it: modprobe takes options from
+	 * MODPROBE_OPTIONS, a file of commands to run among them, which sudo
+	 * keeps where its rules turn env_reset off. */
 	signal(SIGCHLD, SIG_DFL);
 	sigset_t none;
 	sigemptyset(&none);
 	sigprocmask(SIG_SETMASK, &none, NULL);
-	if (geteuid() == 0)
-		setenv("PATH",
-			   "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:"
-			   "/sbin:/bin",
-			   1);
+	if (geteuid() == 0
+		&& (clearenv() != 0
+			|| setenv("PATH",
+					  "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:"
+					  "/sbin:/bin",
+					  1)
+				   != 0))
+		fail("no environment of its own");
 	const char *verb = argc > 1 ? argv[1] : "";
 	if (!strcmp(verb, "list"))
 		return list();

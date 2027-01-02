@@ -977,6 +977,13 @@ FnlResult create_swapchain(App *a, VkSwapchainKHR old_swapchain)
 	fnl_atomic_store_u32(&a->max_extent_h, caps.maxImageExtent.height);
 
 	const VkExtent2D e = choose_extent(a, &caps);
+	/* The surface's limits say nothing of the device's: an X11 window can be
+	 * larger than any image, and its surface takes that size alone. */
+	const uint32_t side = VK(a)->max_target_side;
+	if (e.width > side || e.height > side)
+		return fnl_fail(FNL_ERR_UNSUPPORTED,
+						"a window of %ux%u pixels is past the %u a side this "
+						"device draws", e.width, e.height, side);
 	const Extent chosen = { (int)e.width, (int)e.height };
 	a->extent          = chosen;
 	/* The one place the present mode changes, because this is where a

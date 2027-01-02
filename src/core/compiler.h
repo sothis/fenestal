@@ -41,6 +41,10 @@
 #  include <malloc.h>   /* _aligned_malloc / _aligned_free */
 #endif
 
+/* The header names 64-bit systems alone, and sizes rest on it: a sound's
+ * bytes are a product that a 32-bit size_t would wrap. */
+_Static_assert(sizeof(size_t) >= 8, "a size is counted in 64 bits");
+
 /* ---- attributes ---------------------------------------------------------- */
 
 #if defined(__GNUC__) || defined(__clang__)

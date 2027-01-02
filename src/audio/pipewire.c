@@ -31,6 +31,7 @@
 
 #include "audio/audio.h"
 #include "core/dynlib.h"
+#include "core/env.h"
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 
@@ -314,6 +315,18 @@ static bool pw_load(void)
 		return ok;
 	}
 	loaded = -1;
+	/* The library loads its plugins and modules from the directories the
+	 * environment names, and reads the configuration naming them from the
+	 * home directory, with getenv() whoever started the process: in one with
+	 * more privilege than its caller that is the caller's code, so there is
+	 * no sound there. */
+	if (env_privileged()) {
+		fnl_log(FNL_LOG_WARN, "audio: PipeWire: not opened in a process with "
+				"more privilege than its caller, whose environment names "
+				"what the library loads");
+		fnl_mutex_unlock(&pw_once);
+		return false;
+	}
 	static const char *const NAMES[] = { "libpipewire-0.3.so.0", NULL };
 	char why[256];
 	void *lib = fnl_lib_open(NAMES, why, sizeof why);
@@ -499,6 +512,28 @@ static int on_metadata_property(void *data, uint32_t subject, const char *key,
 	return 0;
 }
 
+/* Whether a node name is text a terminal and the service can take: UTF-8,
+ * with no control character. The id is handed back to open the device and is
+ * never altered, so one that is not text is left out of the list instead. */
+static bool node_name_ok(const char *s)
+{
+	char cut[FNL_AUDIO_DEVICE_TEXT];
+	audio_text_copy(cut, sizeof cut, s);
+	/* Cut short is left out too: the id must be the service's own. */
+	if (strcmp(cut, s) != 0)
+		return false;
+	text_mend(cut);
+	if (strcmp(cut, s) != 0)
+		return false;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		if (*p < 0x20 || *p == 0x7F)
+			return false;
+		if (p[0] == 0xC2 && p[1] >= 0x80 && p[1] <= 0x9F)
+			return false;
+	}
+	return true;
+}
+
 static void on_global(void *data, uint32_t id, uint32_t permissions,
 					  const char *type, uint32_t version,
 					  const struct spa_dict *props)
@@ -510,7 +545,8 @@ static void on_global(void *data, uint32_t id, uint32_t permissions,
 	if (!strcmp(type, PW_TYPE_NODE)) {
 		const char *cls = dict_get(props, "media.class");
 		const char *name = dict_get(props, "node.name");
-		if (!cls || strcmp(cls, "Audio/Sink") != 0 || !name)
+		if (!cls || strcmp(cls, "Audio/Sink") != 0 || !name ||
+			!node_name_ok(name))
 			return;
 		if (w->nsink == w->cap) {
 			const uint32_t cap = w->cap ? w->cap * 2 : 8;
@@ -527,6 +563,7 @@ static void on_global(void *data, uint32_t id, uint32_t permissions,
 		k->id = id;
 		audio_text_copy(k->name, sizeof k->name, name);
 		audio_text_copy(k->desc, sizeof k->desc, desc ? desc : name);
+		text_one_line(k->desc, '?');
 		watch_report(w);
 		return;
 	}
@@ -577,17 +614,32 @@ static void on_core_done(void *data, uint32_t id, int seq)
 	}
 }
 
+/* The stream's core is going. A server may remove it, and PipeWire then says
+ * the stream is unconnected and frees the core at the end of that dispatch,
+ * taking off the listeners it put there and not the watch's. Under the loop's
+ * lock, as every one of its callbacks is. */
+static void watch_core_gone(PwWatch *w)
+{
+	if (w->core)
+		hook_remove(&w->core_hook);
+	w->core = NULL;
+}
+
 /* A round trip to the server, the loop's lock held: every event of what
- * was asked before it has then come. False where 2 s pass first. */
+ * was asked before it has then come. False where about 2 s pass first, or the
+ * core goes. By the clock, since any change of the stream's state ends a wait
+ * and the server makes those. */
 static bool watch_sync(PwWatch *w)
 {
+	if (!w->core)
+		return false;
 	w->done = false;
 	w->pending = PW_METHODS(pw_core_methods, w->core)
 					 ->sync(PW_OBJECT(w->core), PW_ID_CORE, 0);
-	while (!w->done)
-		if (pw.loop_timed_wait(w->loop, 2) != 0)
-			return false;
-	return true;
+	const double until = now_seconds() + 2.0;
+	while (!w->done && w->core && now_seconds() < until)
+		(void)pw.loop_timed_wait(w->loop, 1);
+	return w->done && w->core;
 }
 
 /* The watch begun on `core`, the loop's lock held, and brought up to date:
@@ -759,6 +811,9 @@ static void on_state(void *data, int old, int state, const char *error)
 	if (state == PW_STATE_ERROR)
 		fnl_log(FNL_LOG_WARN, "audio: PipeWire: %s",
 				error ? error : "the stream failed");
+	/* Whatever `watching` says: the watch may be half begun. */
+	if (state == PW_STATE_UNCONNECTED)
+		watch_core_gone(&p->watch);
 	pw.loop_signal(p->loop, false);
 	if (state != old &&
 		(state == PW_STATE_ERROR || state == PW_STATE_UNCONNECTED))
@@ -853,8 +908,8 @@ static void pw_teardown(PwStream *p)
 }
 
 /* A connection to the service, the stream on it, and the watch of its
- * device: true once the stream is paused or streaming, within 2 s. What it
- * made where it fails is pw_teardown()'s. */
+ * device: true once the stream is paused or streaming, within about 2 s. What
+ * it made where it fails is pw_teardown()'s. */
 static bool pw_connect(PwStream *p)
 {
 	FnlAudio *s = p->s;
@@ -883,12 +938,14 @@ static bool pw_connect(PwStream *p)
 		rc = pw.loop_start(p->loop);
 	if (rc >= 0)
 		p->loop_running = true;
-	/* Connected, or refused -- no PipeWire daemon -- within 2 s. */
+	/* Connected, or refused -- no PipeWire daemon -- by the clock, as
+	 * watch_sync() is. */
 	int state = pw_state(p);
+	const double until = now_seconds() + 2.0;
 	while (rc >= 0 && state != PW_STATE_PAUSED &&
-		   state != PW_STATE_STREAMING && state != PW_STATE_ERROR) {
-		if (pw.loop_timed_wait(p->loop, 2) != 0)
-			break;
+		   state != PW_STATE_STREAMING && state != PW_STATE_ERROR &&
+		   now_seconds() < until) {
+		(void)pw.loop_timed_wait(p->loop, 1);
 		state = pw_state(p);
 	}
 	state = pw_state(p);

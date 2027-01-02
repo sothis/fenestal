@@ -80,13 +80,16 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 										 "Core Audio", "no sound service" };
 	FnlAudioInfo info;
 	char line[160];
-	if (fnl_audio_info(s->audio, &info))
+	if (fnl_audio_info(s->audio, &info)) {
+		const unsigned nb = (unsigned)info.backend;
+		const char *bname = nb < sizeof names / sizeof names[0] ? names[nb]
+																: "another";
 		snprintf(line, sizeof line,
 				 "%s, %u Hz, %u frames a call, %.1f ms behind, %.1f s played",
-				 names[info.backend], info.rate, info.period,
+				 bname, info.rate, info.period,
 				 (double)fnl_audio_latency_ns(s->audio) / 1e6,
 				 (double)fnl_audio_frames(s->audio) / info.rate);
-	else
+	} else
 		snprintf(line, sizeof line, "no stream");
 	const FnlColor ink = { 0.95f, 0.95f, 0.90f, 1.0f };
 	fnl_overlay_text(app, 16, 40, FNL_TEXT_UI, ink, line);

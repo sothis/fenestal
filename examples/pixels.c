@@ -128,8 +128,13 @@ static void on_overlay(void *ud, FnlApp *app, const FnlFrame *frame)
 	static const char *const filters[] = { "sharp", "nearest", "linear" };
 	static const char *const fits[] = { "aspect", "integer", "stretch" };
 	char line[128];
+	const unsigned fi = (unsigned)s->filter, it = (unsigned)s->fit;
+	const char *fn = fi < sizeof filters / sizeof filters[0] ? filters[fi]
+															 : "another";
+	const char *tn = it < sizeof fits / sizeof fits[0] ? fits[it]
+													   : "another";
 	snprintf(line, sizeof line, "f: filter (%s)   g: fit (%s)   q: quit",
-			 filters[s->filter], fits[s->fit]);
+			 fn, tn);
 	const FnlColor ink = { 1.0f, 1.0f, 1.0f, 1.0f };
 	/* Placed in the content: the overlay's points are the window's, and its
 	 * first ones are the titlebar's. */

@@ -35,6 +35,8 @@ struct KmsAtomic;
 /* The most of a card's CRTCs read: the bit masks that name them are
  * indices into this list. */
 #define KMS_MAX_CRTCS 16
+/* Connectors on one card; a card with more has the rest ignored. */
+#define KMS_MAX_CONNECTORS 32
 /* Pairs held aside while a dark output's plane shows one: one an output
  * the window has left, so as many as outputs at most, and four is more
  * than a card has been seen to light at once. */
@@ -55,6 +57,17 @@ struct KmsAtomic;
  * whose monitor is unplugged waits that long to move. */
 #define KMS_AWAY_S     5.0
 #define KMS_AWAY_LIT_S 2.5
+
+/* The longest side, and the most pixels, of a frame made for an output: past
+ * 16K, 15360x8640, the largest a display has. A display names its own modes,
+ * and a USB one the card's limits too. */
+#define KMS_SIDE_MAX 16384u
+#define KMS_AREA_MAX ((uint64_t)16384u * 8704u)
+static inline bool kms_frame_fits(uint64_t w, uint64_t h)
+{
+	return w <= KMS_SIDE_MAX && h <= KMS_SIDE_MAX &&
+		   w * h <= KMS_AREA_MAX;
+}
 
 _Static_assert(KMS_MAX_MODES <= OUTPUT_MODES_MAX,
 			   "the seam's mode lists are read through a buffer that size");
@@ -125,8 +138,10 @@ typedef struct {
 	 * say it underscans them overscans (FnlOverscan); and `pc_ok`, those of
 	 * them whose computer timing, in `pc`, is inside the range the EDID
 	 * declares; and `rate_off`, those at a refresh not the panel's own
-	 * (FnlRates). The preferred mode is in none of them. */
-	uint32_t     shape_off, tv_timed, pc_ok, rate_off;
+	 * (FnlRates). The preferred mode is in none of them. `shape_far` is
+	 * those whose grown frame would be past KMS_SIDE_MAX or KMS_AREA_MAX:
+	 * shown as they are rather than made to allocate a frame nothing holds. */
+	uint32_t     shape_off, shape_far, tv_timed, pc_ok, rate_off;
 	struct drm_mode_modeinfo pc[KMS_MAX_MODES];
 } KmsOutput;
 
@@ -369,6 +384,25 @@ struct BackendHostState {
 	App         *away_owed_app;  /* the window that asked for it */
 	bool         away_said;
 
+	/* The displays asked what they are, on a thread of its own: a probe
+	 * lasts as long as the display takes to answer, which is a hostile or
+	 * a broken one's to choose, and the pump's input would wait with it.
+	 * `probe_ids` is written before the thread starts and read by it alone
+	 * then; `probe_done` is the thread's last write before it wakes the
+	 * pump, which joins it and runs outputs_rescan() on the kernel's
+	 * answer. A request while one runs is merged in the owed fields. The
+	 * pump's alone, but for those two. */
+	FnlThread    probe_thread;
+	bool         probe_started;
+	FnlAtomicBool probe_done;
+	uint32_t     probe_ids[KMS_MAX_CONNECTORS];
+	int          probe_n;
+	uint32_t     probe_named[8];
+	int          probe_nn;
+	bool         probe_owed;
+	uint32_t     owed_named[8];
+	int          owed_nn;
+
 	LoopWake     wake;
 	Loop         loop;
 	/* /dev/input's watch where the system has inotify; -1 where it has
@@ -584,8 +618,10 @@ struct BackendState {
 	FnlAtomicU32 modes_refused[KMS_MAX_OUTPUTS];
 	FnlAtomicU32 outputs_refused;
 	/* [main] How often the move asked for last has come back because its
-	 * monitor left as it was lit (KMS_DROP_TRIES). */
+	 * monitor left as it was lit (KMS_DROP_TRIES), and the look at the
+	 * output's monitor while a probe thread answers it (output_dropped()). */
 	int          drop_tries;
+	bool         drop_waiting, drop_recheck;
 	/* [render] The output whose display the bridge holds (-1 for none yet),
 	 * the selection the display surface was last made for (-1), and the
 	 * presents there had been then: no present since, on two surfaces
@@ -875,6 +911,7 @@ static inline bool kms_sel_squeezed(const struct BackendState *p, int sel)
 	const int o = KMS_SEL_OUT(sel), m = KMS_SEL_MODE(sel);
 	return fnl_atomic_load_u32(&p->aspect) == (uint32_t)FNL_ASPECT_SQUEEZE &&
 		   ((p->host->outputs[o].shape_off >> m) & 1u) &&
+		   !((p->host->outputs[o].shape_far >> m) & 1u) &&
 		   !((fnl_atomic_load_u32(&p->fit_refused[o]) >> m) & 1u);
 }
 

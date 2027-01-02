@@ -654,6 +654,9 @@ struct BackendState {
 	 * (ICCCM), which tells it from a late answer to a request given up. */
 	bool clip_asked;
 	xcb_timestamp_t clip_time;
+	/* The selection's owner as ConvertSelection went: another one since has
+	 * copied something else, and this answer is not that. */
+	xcb_window_t clip_from;
 	/* Which of FNL_PASTE..FNL_PASTE4 the answer is asked for on: advanced
 	 * each time a request is given up, so that what its owner still sends
 	 * lands where the next request does not read. Four, not two: an owner
@@ -673,6 +676,10 @@ struct BackendState {
 	uint32_t clip_stamp_paste;
 	uint32_t clip_stamp_own;
 	bool clip_owning;
+	/* When this window last took the selection, a server time, which tells
+	 * that ownership's end from an earlier one's (x11_selection_clear());
+	 * 0 where it was taken at CurrentTime. */
+	xcb_timestamp_t clip_own_time;
 	/* No FNL_STAMP to write, and the log has said so (clip_stamp()). */
 	bool clip_unstamped_said;
 	/* A copy was made while a paste was on its way: the next request asks
@@ -737,6 +744,8 @@ typedef struct {
 } X11KeymapAsk;
 
 /* x11.c */
+size_t x11_reply_room(const void *reply, size_t head);
+size_t x11_prop_bytes(const xcb_get_property_reply_t *r);
 uint32_t x11_prop_words(const xcb_get_property_reply_t *r);
 
 /* x11_ext.c: RandR, XKB and XInput, the monitor list and the work area. */
@@ -793,6 +802,7 @@ void x11_clipboard_set(App *a);
 void x11_clipboard_request(App *a);
 void x11_selection_request(App *a, const xcb_selection_request_event_t *e);
 void x11_selection_notify(App *a, const xcb_selection_notify_event_t *e);
+void x11_selection_clear(App *a, const xcb_selection_clear_event_t *e);
 void x11_clip_property(App *a, const xcb_property_notify_event_t *e);
 void x11_clip_expire(App *a);
 

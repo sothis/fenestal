@@ -68,7 +68,6 @@
 	X(xcb_free_pixmap)                          \
 	X(xcb_get_atom_name)                        \
 	X(xcb_get_atom_name_name)                   \
-	X(xcb_get_atom_name_name_length)            \
 	X(xcb_get_atom_name_reply)                  \
 	X(xcb_get_geometry)                         \
 	X(xcb_get_geometry_reply)                   \
@@ -87,7 +86,8 @@
 	X(xcb_get_property)                         \
 	X(xcb_get_property_reply)                   \
 	X(xcb_get_property_value)                   \
-	X(xcb_get_property_value_length)            \
+	X(xcb_get_selection_owner)                  \
+	X(xcb_get_selection_owner_reply)            \
 	X(xcb_grab_pointer)                         \
 	X(xcb_grab_pointer_reply)                   \
 	X(xcb_image_text_8)                         \
@@ -105,11 +105,9 @@
 	X(xcb_query_pointer_reply)                  \
 	X(xcb_request_check)                        \
 	X(xcb_screen_allowed_depths_iterator)       \
-	X(xcb_screen_next)                          \
 	X(xcb_send_event)                           \
 	X(xcb_set_input_focus)                      \
 	X(xcb_set_selection_owner)                  \
-	X(xcb_setup_roots_iterator)                 \
 	X(xcb_translate_coordinates)                \
 	X(xcb_translate_coordinates_reply)          \
 	X(xcb_ungrab_pointer)                       \
@@ -166,8 +164,6 @@ X11_XCB_FUNCS(X11_XCB_DECLARE)
 #define xcb_free_pixmap                          (*fnl_xcb_free_pixmap)
 #define xcb_get_atom_name                        (*fnl_xcb_get_atom_name)
 #define xcb_get_atom_name_name                   (*fnl_xcb_get_atom_name_name)
-#define xcb_get_atom_name_name_length \
-	(*fnl_xcb_get_atom_name_name_length)
 #define xcb_get_atom_name_reply                  (*fnl_xcb_get_atom_name_reply)
 #define xcb_get_geometry                         (*fnl_xcb_get_geometry)
 #define xcb_get_geometry_reply                   (*fnl_xcb_get_geometry_reply)
@@ -195,8 +191,9 @@ X11_XCB_FUNCS(X11_XCB_DECLARE)
 #define xcb_get_property                         (*fnl_xcb_get_property)
 #define xcb_get_property_reply                   (*fnl_xcb_get_property_reply)
 #define xcb_get_property_value                   (*fnl_xcb_get_property_value)
-#define xcb_get_property_value_length \
-	(*fnl_xcb_get_property_value_length)
+#define xcb_get_selection_owner                  (*fnl_xcb_get_selection_owner)
+#define xcb_get_selection_owner_reply \
+	(*fnl_xcb_get_selection_owner_reply)
 #define xcb_grab_pointer                         (*fnl_xcb_grab_pointer)
 #define xcb_grab_pointer_reply                   (*fnl_xcb_grab_pointer_reply)
 #define xcb_image_text_8                         (*fnl_xcb_image_text_8)
@@ -215,11 +212,9 @@ X11_XCB_FUNCS(X11_XCB_DECLARE)
 #define xcb_request_check                        (*fnl_xcb_request_check)
 #define xcb_screen_allowed_depths_iterator \
 	(*fnl_xcb_screen_allowed_depths_iterator)
-#define xcb_screen_next                          (*fnl_xcb_screen_next)
 #define xcb_send_event                           (*fnl_xcb_send_event)
 #define xcb_set_input_focus                      (*fnl_xcb_set_input_focus)
 #define xcb_set_selection_owner                  (*fnl_xcb_set_selection_owner)
-#define xcb_setup_roots_iterator                 (*fnl_xcb_setup_roots_iterator)
 #define xcb_translate_coordinates \
 	(*fnl_xcb_translate_coordinates)
 #define xcb_translate_coordinates_reply \

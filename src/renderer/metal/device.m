@@ -190,6 +190,7 @@ static void metal_entry(id<MTLDevice> d, GpuEntry *e)
 {
 	*e = (GpuEntry){ 0 };
 	snprintf(e->name, sizeof e->name, "%s", d.name.UTF8String ?: "(unnamed)");
+	text_one_line(e->name, '?');
 	e->kind = d.removable ? FNL_GPU_KIND_DISCRETE
 			: d.hasUnifiedMemory || d.lowPower ? FNL_GPU_KIND_INTEGRATED
 											   : FNL_GPU_KIND_DISCRETE;
@@ -228,7 +229,6 @@ static id<MTLDevice> choose_device(App *a)
 	 * gpu_index i + 1. */
 	static FNL_THREAD_LOCAL GpuEntry list[GPU_LIST_MAX];
 	for (id<MTLDevice> d in all) {
-		const char *name = d.name.UTF8String ?: "(unnamed)";
 		GpuEntry e;
 		metal_entry(d, &e);
 		if (n < GPU_LIST_MAX)
@@ -238,8 +238,8 @@ static id<MTLDevice> choose_device(App *a)
 		snprintf(kind, sizeof kind, "%s%s%s", app_gpu_kind_word(e.kind),
 				 d.removable ? ", removable" : "",
 				 d.headless ? ", headless" : "");
-		app_gpu_inventory(a, n++, name, kind);
-		const bool asked = (a->gpu_want[0] && app_name_has(name, a->gpu_want))
+		app_gpu_inventory(a, n++, e.name, kind);
+		const bool asked = (a->gpu_want[0] && app_name_has(e.name, a->gpu_want))
 						|| (a->gpu_index > 0 && a->gpu_index == n);
 		if (asked && !pick)
 			pick = d;

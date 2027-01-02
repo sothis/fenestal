@@ -42,6 +42,7 @@
 #include "core/app.h"
 
 #include "backend/keymap.h"
+#include "core/env.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -688,7 +689,7 @@ const char *keymap_data_root(void)
 		/* FreeBSD's ports install under /usr/local. */
 		"/usr/local/share/X11/xkb", "/usr/local/share/xkeyboard-config-2",
 	};
-	const char *env = getenv("XKB_CONFIG_ROOT");
+	const char *env = env_get("XKB_CONFIG_ROOT");
 	if (env && env[0])
 		return env;
 	for (size_t i = 0; i < sizeof ROOTS / sizeof ROOTS[0]; i++) {

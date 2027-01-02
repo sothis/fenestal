@@ -200,6 +200,7 @@ static void fetch_one(size_t i)
 				die("vulkan_macos: %s: cannot link it", dest);
 		} else if (fetch_tar_isreg(t)) {
 			mkdir_parents(dest);
+			unlink(dest);
 			FILE *f = fopen(dest, "wb");
 			bool  ok = f && fetch_tar_to_file(t, f);
 			if (f) {

@@ -149,6 +149,29 @@ typedef struct {
  * keyboard and the pointer by the surface in their enter/leave (DESIGN *A
  * second window*), and the clipboard and the input method, which are one
  * program's, to the window with the focus. */
+/* A copied string, held by the selection and by each reader still being sent
+ * it: the window that copied may copy again, or close, meanwhile. Free where
+ * `text` is NULL. */
+typedef struct {
+	char *text;
+	size_t len;
+	int refs;
+} ClipText;
+
+/* Another program being sent the selection, whose pipe was full before it had
+ * it all: the rest goes as it makes room (clip_outs_run()). Free where `text`
+ * is NULL. */
+typedef struct {
+	ClipText *text;
+	size_t at; /* given so far */
+	int fd;
+	bool shared; /* the reader can change how the pipe is written to */
+	bool ready;  /* the wait found room */
+	double deadline;
+	double end;
+} ClipOut;
+#define CLIP_OUT_MAX 8
+
 struct BackendHostState {
 	struct wl_display *display;
 	struct wl_registry *registry;
@@ -354,17 +377,18 @@ struct BackendHostState {
 
 	/* The clipboard's manager and the one data device made from it: the
 	 * selection is the seat's, so the offer is the program's. `clip_owner` is
-	 * the window whose clip_out the selection holds, and `clip_waiter` the one
-	 * whose answer changes hands at clip_finish(); BackendState::clip_waiting
-	 * is each window that asked and has not been answered. `clip_marker` is a
-	 * mime type nobody else offers, which marks our own selection come
-	 * back.
+	 * the window that set it and `clip_text` its string, and `clip_waiter` the
+	 * window whose answer changes hands at clip_finish();
+	 * BackendState::clip_waiting is each window that asked and has not been
+	 * answered. `clip_marker` is a mime type nobody else offers, which marks
+	 * our own selection come back.
 	 *
 	 * `clip_source` is what this program is offering. An offer is described
 	 * one mime type at a time and only then named as the selection, so the one
 	 * being described is kept apart from the one in force; `*_kind` indexes
 	 * CLIP_MIME. clip_fd is a paste's pipe, in the set until end of file
-	 * and -1 otherwise, `clip_kind` what it was asked for as, and `clip`
+	 * and -1 otherwise, `clip_kind` what it was asked for as, `clip_sel` which
+	 * selection it was asked of, by `sel_gen`'s count of them, and `clip`
 	 * what has arrived of it (clip_linux.h).
 	 * `clip_sync` is outstanding from a set until the compositor has answered
 	 * it, while `offer_sel` is still the selection before. */
@@ -383,7 +407,16 @@ struct BackendHostState {
 	bool offer_sel_ours;
 	int clip_fd;
 	int clip_kind;
+	uint32_t sel_gen;
+	uint32_t clip_sel;
 	ClipIn clip;
+	/* The string of the selection that is ours, or NULL, and the readers of
+	 * it, or of one before it, that have not had the whole. One string more
+	 * than there are readers, so one is always free to be copied into. */
+	ClipText *clip_text;
+	ClipText clip_texts[CLIP_OUT_MAX + 1];
+	ClipOut clip_outs[CLIP_OUT_MAX];
+	bool clip_refused_said;
 	/* The newest input serial: set_selection wants one from a real event. */
 	uint32_t input_serial;
 };

@@ -158,6 +158,32 @@ here because the figures are not this project's, and the file carries an
   rasterises the fonts of 1.1. What they produce is this project's shaders
   and the fonts' glyphs, under clause 1 and 1.1 respectively; none of those
   tools is linked into anything the build makes.
+- **winpthreads, in the `win64-gcc-ucrt` tree** (MIT). gcc's thread-locals
+  are emulated through libgcc's `emutls.o`, whose locks are winpthreads', so
+  the programs and `libfenestal.dll` that tree builds link it statically
+  (`-static`) and it is inside every binary of that tree; the other trees
+  have thread-locals of the system's own. Copyright (c) 2011 mingw-w64
+  project.
+
+  ```
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+  DEALINGS IN THE SOFTWARE.
+  ```
 
 ## 2.2 Beside the programs, and around them
 
@@ -185,7 +211,7 @@ here because the figures are not this project's, and the file carries an
   identity -- three bytes of its header set as pelf sets them, and the
   program's squashfs image after it. A FreeBSD release tree's AppBundles
   are the same around a runtime `tools/linuxpack.c` builds from that
-  release's source, modified by the four changes `PELF_FIXES` there
+  release's source, modified by the five changes `PELF_FIXES` there
   lists, and carrying no squashfuse: it runs the machine's.
 - **The Flatpak bundles** carry the program and nothing of a runtime's:
   they name `org.freedesktop.Platform`, which installing one fetches from

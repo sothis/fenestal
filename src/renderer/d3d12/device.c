@@ -116,6 +116,7 @@ static void adapter_name(const DXGI_ADAPTER_DESC1 *d, char *out, size_t n)
 	if (!WideCharToMultiByte(CP_UTF8, 0, d->Description, -1, out, (int)n, NULL,
 							 NULL))
 		snprintf(out, n, "(unnamed)");
+	text_one_line(out, '?');
 }
 
 /* The hardware adapters in the order Windows ranks them for performance --

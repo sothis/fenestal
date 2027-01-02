@@ -473,6 +473,7 @@ static void monitor_name(const WCHAR *dev, char *out, size_t n)
 	char name[OUTPUT_NAME_MAX] = { 0 };
 	WideCharToMultiByte(CP_UTF8, 0, dev, -1, name, sizeof name - 1, NULL, NULL);
 	snprintf(out, n, "%s", strncmp(name, "\\\\.\\", 4) == 0 ? name + 4 : name);
+	text_one_line(out, '?');
 }
 
 static BOOL CALLBACK monitor_listed(HMONITOR mon, HDC dc, LPRECT r, LPARAM lp)
@@ -575,16 +576,30 @@ static void publish_size(App *a)
 	 * window's client area is the stub of a title Windows would have drawn,
 	 * 160 pixels wide and all of it client area here, and published it is a
 	 * resize to that and back. */
-	if (IsIconic(a->backend_state->hwnd) || w_px <= 0 || h_px <= 0) {
+	struct BackendState *p = a->backend_state;
+	if (IsIconic(p->hwnd) || w_px <= 0 || h_px <= 0) {
+		memset(&p->said, 0, sizeof p->said);
 		app_publish_hidden(a);
 		return;
 	}
 
 	/* A size is a configure with a serial, as on Wayland, and for the use
 	 * Wayland makes of it: the frame that answers this one says so
-	 * (win32_ack_configure), which is what size_await() waits for. */
-	app_publish_size_serial(a, w_pt, h_pt, s120,
-							++a->backend_state->size_serial);
+	 * (win32_ack_configure), which is what size_await() waits for. Said
+	 * once: a serial where nothing moved owes a frame and holds this thread
+	 * until it is shown, and any program may post the WM_SIZE that asks for
+	 * it. In pixels, since one more can be the same points and is a new
+	 * swapchain all the same. */
+	if (w_px != p->said.w || h_px != p->said.h || s120 != p->said.s120 ||
+		a->is_fullscreen != p->said.fullscreen ||
+		a->is_maximized != p->said.maximized) {
+		p->said.w          = w_px;
+		p->said.h          = h_px;
+		p->said.s120       = s120;
+		p->said.fullscreen = a->is_fullscreen;
+		p->said.maximized  = a->is_maximized;
+		app_publish_size_serial(a, w_pt, h_pt, s120, ++p->size_serial);
+	}
 
 	/* The output's size is reported in points, so a scale that moved restates
 	 * it. Otherwise the handle comparison is all a step of a resize pays;
@@ -1137,7 +1152,7 @@ static int autohide_edge(struct BackendHostState *hs, const RECT *mon)
 	typedef UINT_PTR(WINAPI * AppBarFn)(DWORD, PAPPBARDATA);
 	if (!hs->appbar_tried) {
 		static const char *const shell[] = { "shell32.dll", NULL };
-		void *lib        = fnl_lib_open(shell, NULL, 0);
+		void *lib        = fnl_lib_open_system(shell, NULL, 0);
 		hs->appbar       = lib ? fnl_lib_sym(lib, "SHAppBarMessage") : NULL;
 		hs->appbar_tried = true;
 	}
@@ -1203,6 +1218,13 @@ static void max_client_rect(struct BackendHostState *hs, HWND hwnd, RECT *r)
  * no mouse button is held. DESIGN *The size floor* has the rest. */
 #define FLOOR_TIMER_ID 1
 #define FLOOR_TIMER_MS 120
+/* A paste's (*the clipboard*, below), for as long as the Wayland and X11
+ * backends give a program that says nothing (CLIP_PATIENCE_S,
+ * clip_linux.h). */
+#define CLIP_TIMER_ID 2
+#define CLIP_PATIENCE_MS 3000
+static void clip_answer(App *a, bool give_up);
+static void clip_leave(HWND hwnd);
 
 static bool below_size_floor(App *a, HWND hwnd, int *want_w, int *want_h)
 {
@@ -1295,7 +1317,7 @@ static void hold_fullscreen(App *a, HWND hwnd)
 }
 
 /* WM_SIZE's handler, which a fullscreen change runs where Windows does not. */
-static void on_size(App *a, HWND hwnd, WPARAM wp);
+static void on_size(App *a, HWND hwnd);
 
 /* Defined with the output move below; the rectangle saved for leaving
  * fullscreen is a placement's, in its coordinates. */
@@ -1436,7 +1458,7 @@ static void win32_set_fullscreen(App *a, bool on)
 	 * rectangle, and its fullscreen would never be told: so the handler runs
 	 * here when nothing ran it. */
 	if (p->size_serial == serial)
-		on_size(a, p->hwnd, IsZoomed(p->hwnd) ? SIZE_MAXIMIZED : SIZE_RESTORED);
+		on_size(a, p->hwnd);
 
 	app_mark_urgent(a);
 }
@@ -1635,12 +1657,14 @@ static void present_follow(HWND hwnd, HWND present)
 
 static void win32_wakeup(App *a);
 
-static void on_size(App *a, HWND hwnd, WPARAM wp)
+static void on_size(App *a, HWND hwnd)
 {
 	/* A minimize says nothing about the maximized state: the window still
-	 * is one, which matters for the state fullscreen saves and restores. */
-	if (wp != SIZE_MINIMIZED) {
-		a->is_maximized = (wp == SIZE_MAXIMIZED);
+	 * is one, which matters for the state fullscreen saves and restores. The
+	 * state is the window's own, as the size is (publish_size()), and not
+	 * WM_SIZE's wParam: any program may post one. */
+	if (!IsIconic(hwnd)) {
+		a->is_maximized = IsZoomed(hwnd) != 0;
 		/* On a turn of its own and not inside the restore, which is still
 		 * placing the window. */
 		const struct BackendState *p = a->backend_state;
@@ -1699,7 +1723,7 @@ static void on_dpi_changed(App *a, HWND hwnd, WPARAM wp, LPARAM lp)
 	 * win32_set_fullscreen() runs it, unless the WM_SIZE above already
 	 * did. */
 	if (p->size_serial == serial)
-		on_size(a, hwnd, IsZoomed(hwnd) ? SIZE_MAXIMIZED : SIZE_RESTORED);
+		on_size(a, hwnd);
 }
 
 /* Defined below, with the input method's table it reaches. */
@@ -1953,9 +1977,9 @@ static bool imm_load(void)
 	imm.tried                        = true;
 	static const char *const NAMES[] = { "imm32.dll", NULL };
 	char why[160]                    = "FNL_FAULT";
-	void *lib                        = FNL_FAULT("win32-no-imm32")
-										   ? NULL
-										   : fnl_lib_open(NAMES, why, sizeof why);
+	void *lib = FNL_FAULT("win32-no-imm32")
+					? NULL
+					: fnl_lib_open_system(NAMES, why, sizeof why);
 	if (lib) {
 		imm.get = (ImmGetContextFn)fnl_lib_sym(lib, "ImmGetContext");
 		imm.release =
@@ -2705,6 +2729,9 @@ static LRESULT CALLBACK present_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	switch (msg) {
 	case WM_NCHITTEST: return HTTRANSPARENT;
+	/* The child goes by DestroyWindow() alone, once its swapchain has. Nobody
+	 * else asks it to close but a program that means harm. */
+	case WM_CLOSE: return 0;
 	case WM_ERASEBKGND: {
 		/* Until the child's first present (BackendState::present_presented,
 		 * win32_flush()): the last frame before the move, or black, so
@@ -2856,6 +2883,7 @@ static bool ask_send(App *a, UINT msg)
 	}
 	const uint32_t ticket = ++p->ask_ticket;
 	p->ask_state          = ASK_SENT;
+	p->ask_msg            = msg;
 	fnl_mutex_unlock(&a->lock);
 	DWORD_PTR r;
 	if (SendMessageTimeoutW(p->hwnd, msg, (WPARAM)ticket, 0, SMTO_NORMAL,
@@ -2882,14 +2910,16 @@ static bool ask_send(App *a, UINT msg)
 	}
 }
 
-/* [window] Whether the ask `wp` names is the one outstanding, and taken if
- * so; ask_done() once it is done. One given up on, come to now, says the
- * window's thread answers again. */
-static bool ask_take(App *a, WPARAM wp)
+/* [window] Whether the ask `msg` and `wp` name is the one outstanding, and
+ * taken if so; ask_done() once it is done. One given up on, come to now, says
+ * the window's thread answers again. The message as well as the ticket: any
+ * program can send either of the two, and one answered by the other's work
+ * would take away a child whose swapchain is still up. */
+static bool ask_take(App *a, UINT msg, WPARAM wp)
 {
 	struct BackendState *p = a->backend_state;
 	fnl_mutex_lock(&a->lock);
-	const bool now  = (uint32_t)wp == p->ask_ticket;
+	const bool now  = (uint32_t)wp == p->ask_ticket && msg == p->ask_msg;
 	const bool mine = now && p->ask_state == ASK_SENT;
 	if (mine)
 		p->ask_state = ASK_TAKEN;
@@ -3044,14 +3074,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 
 	case FNL_WM_PRESENT_RENEW:
-		if (ask_take(a, wp)) {
+		if (ask_take(a, msg, wp)) {
 			present_renew(a, hwnd);
 			ask_done(a, wp);
 		}
 		return 0;
 
 	case FNL_WM_PRESENT_HOLD:
-		if (ask_take(a, wp)) {
+		if (ask_take(a, msg, wp)) {
 			present_hold(a, hwnd);
 			ask_done(a, wp);
 		}
@@ -3061,6 +3091,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if (raw_thread(a))
 			raw_forwarded(a);
 		return 0;
+
+	case FNL_WM_CLIP: clip_answer(a, false); return 0;
 
 	/* Not while minimized, or the taskbar could not put the window down. */
 	case WM_WINDOWPOSCHANGING:
@@ -3127,9 +3159,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			enforce_size_floor(a, hwnd);
 			return 0;
 		}
+		if (wp == CLIP_TIMER_ID) {
+			/* Not one the last paste's timer left in the queue, which
+			 * KillTimer() does not take out, nor another program's. */
+			clip_answer(a, now_seconds() - a->backend_state->clip_at >
+							   0.9e-3 * CLIP_PATIENCE_MS);
+			return 0;
+		}
 		break;
 
-	case WM_SIZE: on_size(a, hwnd, wp); return 0;
+	case WM_SIZE: on_size(a, hwnd); return 0;
 
 	case WM_MOVE: on_move(a, hwnd); return 0;
 
@@ -3375,7 +3414,7 @@ static FnlResult win32_host_open(App *a)
 		static const char *const shell[] = { "shell32.dll", NULL };
 		typedef HRESULT(WINAPI * SetAppId)(PCWSTR);
 		char why[96];
-		void *lib = fnl_lib_open(shell, why, sizeof why);
+		void *lib = fnl_lib_open_system(shell, why, sizeof why);
 		SetAppId set = lib ? (SetAppId)fnl_lib_sym(
 								 lib,
 								 "SetCurrentProcessExplicitAppUserModelID")
@@ -3694,6 +3733,7 @@ static void win32_close(App *a)
 				PostThreadMessageW(hs->pump_thread, FNL_WM_WAKEUP, 0, 0);
 		}
 		p->closing = true;
+		clip_leave(p->hwnd);
 		RemovePropW(p->hwnd, TABLET_PROPERTY);
 		DestroyWindow(p->hwnd);
 	}
@@ -3810,7 +3850,14 @@ static void watch_answer(Host *h, const HANDLE *hs, DWORD n, DWORD r)
  * the only handles waited on are the caller's (fnl_watch()).
  *
  * GetMessageW answers 0 for WM_QUIT and -1 for an error, and PeekMessageW
- * hands WM_QUIT over as a message; all three end the loop. */
+ * hands WM_QUIT over as a message; all three end the loop.
+ *
+ * A turn takes so many at most: a program that goes on posting would
+ * otherwise keep the loop from coming round to a close, a request or a
+ * handle. What is left is found by the next turn, neither of whose waits
+ * waits with a message queued. */
+#define PUMP_TURN_MAX 1024
+
 static void win32_pump(App *a, int timeout_ms)
 {
 	MSG msg;
@@ -3840,10 +3887,12 @@ static void win32_pump(App *a, int timeout_ms)
 		got = GetMessageW(&msg, NULL, 0, 0);
 	}
 
+	int left = PUMP_TURN_MAX;
 	while (got > 0 && msg.message != WM_QUIT) {
 		TranslateMessage(&msg);
 		DispatchMessageW(&msg);
-		if (!PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+		/* The count first: the peek takes a message off. */
+		if (--left <= 0 || !PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
 			return;
 	}
 	/* WM_QUIT is the thread's, and this pump is the host's: it ends every
@@ -4154,9 +4203,11 @@ static void win32_apply_size_bounds(App *a)
 
 /* ---- the clipboard --------------------------------------------------------
  *
- * CF_UNICODETEXT both ways, converted at the edge. Synchronous: the clipboard
- * holds the bytes rather than a promise of them, so there is no other program
- * to wait for.
+ * CF_UNICODETEXT both ways, converted at the edge. A copy is put there as
+ * bytes, by the window's thread. A paste is read by a thread of its own: what
+ * another program put there may be a promise, SetClipboardData() with no
+ * handle, which OLE's clipboard is made of, and reading it asks that program
+ * for the text and waits, half a minute for one that does not answer.
  *
  * Lines end in CRLF there, which Windows' edit controls want and its programs
  * put, and in LF to the caller (fenestal.h): each LF without its CR gains one
@@ -4266,12 +4317,40 @@ static void win32_clipboard_set(App *a)
 	free(wide);
 }
 
-static void win32_clipboard_request(App *a)
+/* The reads on their way. A slot with no window and no thread is free; one
+ * with a thread alone was given up by its window, or by the window's close,
+ * and is that thread's to leave. Statics and not a block the two share, since
+ * either may go first. [clip_lock] */
+typedef struct {
+	HWND   hwnd; /* whose paste it is */
+	bool   runs; /* its thread is at it */
+	char  *text; /* what the thread brought, once it is not */
+	size_t len;
+} ClipRead;
+
+/* A window has one at a time, and more than four windows pasting at once is
+ * answered as a clipboard held elsewhere. */
+#define CLIP_READS 4
+static ClipRead clip_reads[CLIP_READS];
+static FnlMutex clip_lock = FNL_MUTEX_STATIC;
+
+/* The clipboard's text as UTF-8, or NULL: [the paste's thread]. */
+static char *clip_text(size_t *len)
 {
 	char *out = NULL;
 	int n     = 0;
+	*len      = 0;
 
-	if (clipboard_open(a->backend_state->hwnd)) {
+	/* For no window: this thread has none, and a reader names none. */
+	int tries = 1;
+	while (!OpenClipboard(NULL)) {
+		if (tries++ == CLIP_OPEN_TRIES) {
+			fnl_log(FNL_LOG_WARN, "the clipboard is held by another program");
+			return NULL;
+		}
+		Sleep(CLIP_OPEN_WAIT_MS);
+	}
+	{
 		HANDLE h       = GetClipboardData(CF_UNICODETEXT);
 		const WCHAR *w = h ? GlobalLock(h) : NULL;
 		if (w) {
@@ -4305,9 +4384,167 @@ static void win32_clipboard_request(App *a)
 		}
 		CloseClipboard();
 	}
-	/* Delivered even when there was nothing, because a request always gets
-	 * its event. The buffer has the byte the core terminates it in. */
-	app_clipboard_take(a, out, out ? (size_t)n : 0);
+	*len = out ? (size_t)n : 0;
+	return out;
+}
+
+typedef struct {
+	int     slot;
+	HMODULE self;
+} ClipStart;
+
+static DWORD WINAPI clip_read_main(LPVOID arg)
+{
+	const ClipStart s = *(const ClipStart *)arg;
+	free(arg);
+	fnl_thread_count_started();
+
+	size_t len;
+	char *text = clip_text(&len);
+
+	ClipRead *c = &clip_reads[s.slot];
+	fnl_mutex_lock(&clip_lock);
+	const HWND to = c->hwnd;
+	c->runs       = false;
+	if (to) {
+		c->text = text;
+		c->len  = len;
+		text    = NULL;
+	}
+	fnl_mutex_unlock(&clip_lock);
+	free(text);
+	/* One a full queue refuses is made up for by the window's timer. */
+	if (to)
+		PostMessageW(to, FNL_WM_CLIP, 0, 0);
+
+	fnl_thread_count_ended();
+	if (s.self)
+		FreeLibraryAndExitThread(s.self, 0);
+	return 0;
+}
+
+/* Take a slot for `hwnd`'s paste and start its thread. None while a read
+ * given up is still waiting for its owner: it has the clipboard open, and a
+ * second would only wait for the first, and the next for both. */
+static bool clip_start(HWND hwnd)
+{
+	int slot = -1;
+	fnl_mutex_lock(&clip_lock);
+	for (int i = 0; i < CLIP_READS; i++) {
+		if (clip_reads[i].runs && !clip_reads[i].hwnd) {
+			slot = -1;
+			break;
+		}
+		if (slot < 0 && !clip_reads[i].hwnd)
+			slot = i;
+	}
+	if (slot >= 0) {
+		const ClipRead taken = { .hwnd = hwnd, .runs = true };
+		clip_reads[slot]     = taken;
+	}
+	fnl_mutex_unlock(&clip_lock);
+	if (slot < 0) {
+		fnl_log(FNL_LOG_WARN, "the clipboard is held by another program");
+		return false;
+	}
+
+	/* The module held for as long as the thread is in it, which may be past
+	 * the last window and the program's letting the library go. */
+	ClipStart *s = malloc(sizeof *s);
+	if (s) {
+		const ClipStart at = { .slot = slot };
+		*s                 = at;
+		if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+								(LPCWSTR)(const void *)clip_reads, &s->self))
+			s->self = NULL;
+		const HMODULE self = s->self;
+		HANDLE t = CreateThread(NULL, 0, clip_read_main, s, 0, NULL);
+		if (t) {
+			CloseHandle(t);
+			return true;
+		}
+		free(s);
+		if (self)
+			FreeLibrary(self);
+	}
+	fnl_log(FNL_LOG_WARN, "no thread to read the clipboard by");
+	fnl_mutex_lock(&clip_lock);
+	const ClipRead none = { 0 };
+	clip_reads[slot]    = none;
+	fnl_mutex_unlock(&clip_lock);
+	return false;
+}
+
+/* `hwnd`'s read, out of its slot: 1 and its text where the thread has done,
+ * 0 where it has not, and -1 where the window has none. `give_up` leaves one
+ * still running to itself. */
+static int clip_take(HWND hwnd, bool give_up, char **text, size_t *len)
+{
+	int r = -1;
+	*text = NULL;
+	*len  = 0;
+	fnl_mutex_lock(&clip_lock);
+	for (int i = 0; i < CLIP_READS && r < 0; i++) {
+		ClipRead *c = &clip_reads[i];
+		if (c->hwnd != hwnd)
+			continue;
+		r = c->runs ? 0 : 1;
+		if (r == 1) {
+			*text   = c->text;
+			*len    = c->len;
+			c->text = NULL;
+			c->len  = 0;
+		}
+		if (r == 1 || give_up)
+			c->hwnd = NULL;
+	}
+	fnl_mutex_unlock(&clip_lock);
+	return r;
+}
+
+/* From FNL_WM_CLIP, and from the timer where `give_up`. Delivered even where
+ * there was nothing, because a request always gets its event. The text has
+ * the byte the core terminates it in. */
+static void clip_answer(App *a, bool give_up)
+{
+	const HWND hwnd = a->backend_state->hwnd;
+	char *text;
+	size_t len;
+	const int r = clip_take(hwnd, give_up, &text, &len);
+	if (r < 0 || (r == 0 && !give_up))
+		return;
+	KillTimer(hwnd, CLIP_TIMER_ID);
+	if (r == 0)
+		fnl_log(FNL_LOG_WARN, "the program the clipboard's text is in did "
+							  "not hand it over in %d s; there is none to "
+							  "paste", CLIP_PATIENCE_MS / 1000);
+	app_clipboard_take(a, text, len);
+}
+
+/* The window goes: a read of its own is nobody's. */
+static void clip_leave(HWND hwnd)
+{
+	char *text;
+	size_t len;
+	(void)clip_take(hwnd, true, &text, &len);
+	free(text);
+}
+
+static void win32_clipboard_request(App *a)
+{
+	const HWND hwnd = a->backend_state->hwnd;
+	bool asked      = false;
+	fnl_mutex_lock(&clip_lock);
+	for (int i = 0; i < CLIP_READS; i++)
+		asked = asked || clip_reads[i].hwnd == hwnd;
+	fnl_mutex_unlock(&clip_lock);
+	if (asked)
+		return; /* the one on its way answers both */
+	a->backend_state->clip_at = now_seconds();
+	if (!clip_start(hwnd))
+		app_clipboard_take(a, NULL, 0);
+	else if (!SetTimer(hwnd, CLIP_TIMER_ID, CLIP_PATIENCE_MS, NULL))
+		clip_answer(a, true); /* no end to the wait: none of it */
 }
 
 /* [main] From the drain, on the thread that owns the window, so the

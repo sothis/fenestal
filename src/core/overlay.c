@@ -471,6 +471,10 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 	 * face has no step to divide by and takes it as a count. */
 	const int max_i =
 		adv > 0 ? (OVERLAY_COORD_MAX - x) / adv : OVERLAY_COORD_MAX;
+	/* And where nothing further can be seen: the pen never goes back, and ink
+	 * reaches back from it by a picture's `left` at most, which a character of
+	 * the program's own has scaled by the ratio of two heights, under 24. */
+	const int past = (int)a->extent.w + 24 * FNL_GLYPH_SIDE_MAX;
 
 	/* The box of the glyphs put in, inked once for the string: a glyph at a
 	 * time takes a box each until App::ink has none left, and from there on
@@ -480,8 +484,19 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 	int cols; /* the pen's columns past this glyph, monospaced */
 	float ix0 = 0.0f, iy0 = 0.0f, ix1 = 0.0f, iy1 = 0.0f;
 
-	for (int i = 0; *s; i += cols) {
-		if (i > max_i)
+	for (int i = 0, n = 0; *s; i += cols, n++) {
+		if (i > max_i || n > OVERLAY_COORD_MAX)
+			break;
+		/* Do not hoist the monospaced pen to a start and a step: that is
+		 * algebraically equal and not the same answer, straddling a rounding
+		 * tie about once in ten thousand positions.
+		 *
+		 * Monospaced: the point position, rounded once per glyph.
+		 * Proportional: the advances are pixels, brought to this scale, so
+		 * the string's origin is rounded once and the steps accumulate. */
+		const int pen_px = mono ? surf_pt(a, x + i * adv, s120)
+								: origin_px + (int)(pen_prop + 0.5f);
+		if (pen_px > past)
 			break;
 
 		uint32_t cp = (unsigned char)*s;
@@ -507,7 +522,8 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 			GlyphFound found = GLYPH_NONE;
 			s                = utf8_next(s, &cp);
 			if (own && !text_baked(cp))
-				found = glyph_place(a, cp, sz, &mine, &adv_pt);
+				found = glyph_place(a, cp, sz, pen_px, base_px, &mine,
+									&adv_pt);
 			cl = found == GLYPH_DRAWN ? &mine : cell_for(row, cp);
 			if (!cl)
 				continue;
@@ -523,15 +539,6 @@ void text_draw(App *a, int x, int y, TextSize sz, const float color[4],
 					q = 1.0f;
 			}
 		}
-		/* Do not hoist the monospaced pen to a start and a step: that is
-		 * algebraically equal and not the same answer, straddling a rounding
-		 * tie about once in ten thousand positions.
-		 *
-		 * Monospaced: the point position, rounded once per glyph.
-		 * Proportional: the advances are pixels, brought to this scale, so
-		 * the string's origin is rounded once and the steps accumulate. */
-		int pen_px = mono ? surf_pt(a, x + i * adv, s120)
-						  : origin_px + (int)(pen_prop + 0.5f);
 		/* Stepped before the glyph is drawn rather than after: a glyph with no
 		 * ink still moves the pen, and the width measure counts it. */
 		pen_prop += adv_px;

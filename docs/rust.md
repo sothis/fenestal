@@ -57,6 +57,10 @@ library can extend, and a renderer that can change under a live window.
 - **One render thread per window, and never two threads inside one
   window's callbacks** (the `FnlCallbacks` comment). `&mut Handler` inside
   a callback is sound.
+- **Since 1.2 a `fnl_scene_prepare()` job runs beside `on_overlay`**, on a
+  thread of the library's, and the log sink is called from any thread. Neither
+  may be handed `&mut H`: the prepare job sees only what the overlay publishes
+  through atomics, and the sink is `Fn + Send + Sync + 'static`.
 - **The first `on_gpu_created` and the last `on_gpu_lost` run on the main
   thread**, every pair in between on the render thread. The handler moves
   between threads, so it must be `Send`.
@@ -186,12 +190,17 @@ library.
 | `RecordCx<'f>` | `on_record` | render | neither | the callback |
 | `OverlayCx<'f>` | `on_overlay` | render | neither | the callback |
 | `PostCx<'a>` | inside a `fnl_post()` function | render | neither | the call |
-| `Image` | `FnlImage *` | render | `Send`, not `Sync` | destroyed through a context, or at the next callback |
+| `Image` | `FnlImage *` | render | `Send`, not `Sync` | destroyed through a context or at the next callback while the window lives; a flag shared with the window makes `Drop` a no-op after `fnl_shutdown()` |
 | `Frame`, `EventRecord`, `Key` and the other values | `FnlFrame`, `FnlEvent`, `FnlKey` | any | both | plain values |
 
 The handler of a `Window<H>` is reachable from the main thread only while
 the window is not running. An `Image` dropped outside a render-thread
-context is destroyed at the window's next callback instead.
+context is destroyed at the window's next callback instead. An `Image` is
+`Send` with no lifetime, and one kept past its `App` is a use after free:
+`fnl_shutdown()` has freed every image, and every call reads through the
+pointer. The binding gives each window a flag shared with its images, read by
+every use and by `Drop`, whose destruction does nothing once the window is
+gone.
 
 The `[main]` calls (`run`, `start`, `pump`, `stop`, `add_window`) exist
 only on `App`. `App` is not `Send`, and no context can reach it. So three
@@ -211,7 +220,9 @@ never outlive its window. There are two forms:
 - **Counted, for thread pools and async runtimes.** `SharedProxy<H>` keeps
   an in-flight counter and a closed flag. Dropping the `App` sets the flag,
   waits for the counter to reach zero, and only then calls
-  `fnl_shutdown()`. Each call costs two uncontended atomic operations,
+  `fnl_shutdown()`. A call counts itself in *before* it reads the closed
+  flag: read first, the `App` could find the count at zero and free the
+  window in between. Each call costs two uncontended atomic operations,
   roughly 10 to 20 ns (an estimate).
 
 ### A.3 The handler and its callbacks
@@ -237,12 +248,19 @@ method inlined behind it. There is no vtable and no `dyn`.
 
 - **Ownership.** The handler lives in a `Box<H>` inside `Window<H>`, at a
   stable address, and `FnlCallbacks::ud` points at it. While the window
-  runs, only the render thread touches it. `Window::handler_mut()` returns
+  runs, only the render thread touches it. A `Box<H>` could be moved with the
+  `Window<H>` while the render thread works through that `void *`, breaking
+  the box's claim to be the only way to its contents: the binding takes the
+  box into a raw pointer at open (`Box::into_raw`) and keeps a
+  `NonNull<H>`, freeing it at drop.
+  `Window::handler_mut()` returns
   it to the main thread before `start` and after `stop`, and returns
   `None` in between.
 - **Messages in.** `proxy.post(|h: &mut H, cx: &mut PostCx| ...)` runs on
   the render thread before `on_record`, with exclusive access to the
-  handler. A boxed closure costs one allocation a post. The typed form,
+  handler. A boxed closure costs one allocation a post, and it and
+  `H::Message` cross threads as a `void *`, where the compiler no longer
+  checks: both must be `Send + 'static`. The typed form,
   `post_msg(H::Message)`, uses a preallocated ring in the binding, with
   `fnl_post()` as the doorbell, and allocates nothing. `try_post` hands the
   closure back when the library's 16 slots are full, so nothing is dropped
@@ -330,9 +348,14 @@ impl Key { pub const W: Key = Key(1); pub const A: Key = Key(2); /* ... */ }
 - `events()` is an iterator that borrows the context mutably. Today each
   item is one `fnl_poll_event()`; with A.9 it becomes one
   `fnl_poll_events()` a drain.
-- The composition and the clipboard copy into a `String` the caller keeps:
-  the binding asks the length, reserves and copies, so a warm buffer
-  allocates nothing.
+- The composition and the clipboard copy into a `String` the caller keeps.
+  The bytes are another program's and need not be UTF-8 (the library now
+  mends them, but a binding cannot rely on a later library doing so), and the
+  length the getter returns is what is there now, which may be longer than
+  what a second call copies: the binding repeats the call until the return is
+  below the capacity it gave, takes the bytes up to the NUL, and makes the
+  `String` with `String::from_utf8_lossy`. A warm buffer allocates nothing
+  else.
 
 ### A.6 The interop, per renderer
 
@@ -344,8 +367,10 @@ impl Key { pub const W: Key = Key(1); pub const A: Key = Key(2); /* ... */ }
   renderer.
 - **The Vulkan setup.** `FnlVulkanSetup` becomes a builder the `App` owns:
   extension names as `CString`, the feature chain as owned boxes. The C
-  library reads it again at every rebuild, so it must outlive the host,
-  and the `App` owning it makes that automatic.
+  library keeps the address of the `FnlVulkanSetup` itself and reads it at
+  every device creation, so it must sit in a `Box` of its own: held inline in
+  an `App` that is returned or moved, it would leave the host pointing at the
+  old place.
 - **Direct3D 12.** `FnlD3D12Gpu` and `FnlD3D12Scene` become `windows`
   crate interfaces (`ID3D12Device`, `ID3D12GraphicsCommandList`), borrowed:
   no `Release` on drop, and `clone()` is the `AddRef` the header asks for

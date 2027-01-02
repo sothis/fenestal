@@ -314,6 +314,11 @@ static void shq(char *out, size_t n, const char *s)
 	out[at]   = '\0';
 }
 
+/* The start of a script of root's that reads or writes root's own directory
+ * (bare.h): `$d` is it, made where it is not there. Its own mode and no
+ * umask, which a server started further on would keep. */
+#define ROOT_D "d=$HOME/" BARE_ROOT_DIR "; mkdir -p -m 700 \"$d\" && "
+
 /* sway stopped, as root, `%s` the staging directory quoted: sway first, and
  * its supervisor given three seconds to go by itself before it is told to.
  * seatd-launch ends the seatd it made when sway exits; a TERM that reaches
@@ -323,8 +328,9 @@ static void shq(char *out, size_t n, const char *s)
  * (fpbox, 2026-12-01: a round a day later still met it). What is left of
  * that seatd goes last, by the arguments seatd-launch gives it and no other
  * seatd has. The pidfile outlives a reboot, so the pid is signalled only
- * while it is still a daemon(8). */
-/* Xorg stopped, as root, on FreeBSD, `%s` the staging directory quoted: the
+ * while it is still a daemon(8), and it is the account's file, so what it
+ * holds is a number or nothing: root's kill takes its words. */
+/* Xorg stopped, as root, on FreeBSD: the
  * server's pid daemon(8) wrote (-p), only while that is still the server --
  * the pidfile outlives a reboot, and its number is another process's by then
  * -- and any server left after it. Then waited for, up to ten seconds: a
@@ -332,7 +338,7 @@ static void shq(char *out, size_t n, const char *s)
  * time is refused the display. XLibre takes a second to close its input
  * devices and outputs (fpbox, 2026-12-05). */
 #define XORG_STOP                                                          \
-	"p=$(cat %s/xorg.pid 2>/dev/null); "                                   \
+	"p=$(cat \"$HOME/" BARE_ROOT_DIR "/xorg.pid\" 2>/dev/null); "          \
 	"if [ -n \"$p\" ] && "                                                 \
 	"[ \"$(ps -o comm= -p $p 2>/dev/null)\" = Xorg ]; then "               \
 	"kill $p 2>/dev/null; fi; "                                            \
@@ -343,6 +349,7 @@ static void shq(char *out, size_t n, const char *s)
 #define SWAY_STOP                                                          \
 	"pkill -x sway 2>/dev/null; "                                          \
 	"sp=$(cat %s/sway-super.pid 2>/dev/null); "                            \
+	"case $sp in *[!0-9]*) sp= ;; esac; "                                  \
 	"if [ -n \"$sp\" ] && "                                                \
 	"[ \"$(ps -o comm= -p $sp 2>/dev/null)\" = daemon ]; then "            \
 	"i=0; while kill -0 $sp 2>/dev/null && [ $i -lt 30 ]; do "             \
@@ -865,13 +872,27 @@ bool bare_listed(const char *name)
 /* Print `text` one indented line a line, skipping blank ones. */
 static void print_indented(const char *text)
 {
-	for (const char *p = text; *p;) {
+	const size_t n     = strlen(text) + 1;
+	char        *shown = malloc(n);
+	if (!shown)
+		return;
+	pf_shown(text, shown, n);
+	for (const char *p = shown; *p;) {
 		const char *e = strchr(p, '\n');
 		const size_t len = e ? (size_t)(e - p) : strlen(p);
-		if (len && !(len == 1 && p[0] == '\r'))
+		if (len)
 			printf("  %.*s\n", (int)len, p);
 		p = e ? e + 1 : p + strlen(p);
 	}
+	free(shown);
+}
+
+/* What a machine said, for a line of this harness's own: pf_shown() of it
+ * in a buffer the next call writes over, or `none` where it said nothing. */
+static const char *said_of(const Str *s, const char *none)
+{
+	static char shown[2048];
+	return s->p && *s->p ? pf_shown(s->p, shown, sizeof shown) : none;
 }
 
 /* `text` with its trailing newlines taken off, into `out`. */
@@ -915,26 +936,11 @@ static bool buildids_run(const char *dest, Str *out, int timeout_s)
 	struct stat st;
 	if (stat(tool, &st) != 0)
 		return false;
-	char there[200];
-	snprintf(there, sizeof there, "/tmp/fnl-build-ids-%ld", (long)getpid());
-	char o_s[2400];
-	snprintf(o_s, sizeof o_s,
-			 "scp -q %s '%.1200s' '%.500s:%s'",
-			 ssh_opts(dest), tool, dest, there);
-	Str oo = { 0 };
-	bool sent = sh_run(o_s, &oo, &rc) && rc == 0;
-	str_free(&oo);
-	if (!sent)
-		return false;
-	char tmo[32] = "";
-	if (timeout_s > 0)
-		snprintf(tmo, sizeof tmo, "timeout %d ", timeout_s);
-	char cmd[2400];
-	snprintf(cmd, sizeof cmd,
-			 "%sssh -n %s %.500s "
-			 "'chmod +x %s; %s; rm -f %s' 2>/dev/null",
-			 tmo, ssh_opts(dest), dest, there, there, there);
-	return sh_run(cmd, out, &rc) && rc == 0;
+	return ssh_stream(dest,
+					  "t=$(mktemp /tmp/fnl-build-ids.XXXXXX) || exit 1; "
+					  "cat > \"$t\" && chmod 700 \"$t\" && \"$t\" "
+					  "2>/dev/null; r=$?; rm -f \"$t\"; exit $r",
+					  timeout_s, tool, out, &rc) && rc == 0;
 }
 
 /* The GPU driver's helper for the machine `dest` names (tools/gpu_driver.c),
@@ -984,6 +990,17 @@ static void debugline(bool indent, const char *fmt, ...)
 		printf("%s\n", buf);
 }
 
+/* Whether `s` is a build id: bytes in hexadecimal, as many as there are
+ * hashes of (gold's are 8, sha1's 20), and no more than buildids.c reads. It
+ * is in a path in a script of root's there, and a program of the machine's
+ * said it. */
+static bool is_build_id(const char *s)
+{
+	const size_t n = strlen(s);
+	return n >= 4 && n <= 98 && n % 2 == 0 &&
+		   strspn(s, "0123456789abcdef") == n;
+}
+
 /* What a checker would lack of the machine's debug info, and, fetching,
  * each piece from the debuginfod server by build id -- the download is
  * this side's and the file's place is the machine's. As root by --setup,
@@ -999,7 +1016,6 @@ static void run_debuginfo(const char *dest, const char *server,
 		return;
 	}
 	const bool check = !strcmp(mode, "check");
-	long       seq   = 0;
 	for (const char *p = lines.p; p && *p;) {
 		const char  *e = strchr(p, '\n');
 		const size_t l = e ? (size_t)(e - p) : strlen(p);
@@ -1028,39 +1044,35 @@ static void run_debuginfo(const char *dest, const char *server,
 						  "frame in it -- --setup",
 						  base);
 			} else {
-				char url[4096], tmp[256];
-				snprintf(url, sizeof url, "%s/buildid/%s/debuginfo",
-						 server, bid);
-				snprintf(tmp, sizeof tmp, "/tmp/fnl-debug-%ld-%ld",
-						 (long)getpid(), seq++);
-				bool ok = false;
-				if (fetch_download(url, tmp)) {
-					/* Copied beside its name and renamed into it, on the one
-					 * filesystem: a move from /tmp is a copy across, and one
-					 * cut short would stand at the name, taken for present
-					 * by every check after it. */
-					char there[256], mv[2400];
-					snprintf(there, sizeof there,
-							 "/tmp/fnl-debug-%ld-%ld", (long)getpid(),
-							 seq);
-					snprintf(mv, sizeof mv,
-							 "scp -q %s '%.200s' "
-							 "'%.500s:%s' && "
-							 "ssh -n %s "
-							 "%.500s 'd=/usr/lib/debug/.build-id/%.2s; "
+				char      url[4096], tmp[] = "/tmp/fnl-debug-XXXXXX";
+				const int fd = is_build_id(bid) ? mkstemp(tmp) : -1;
+				bool      ok = false;
+				if (fd >= 0) {
+					close(fd);
+					snprintf(url, sizeof url, "%s/buildid/%s/debuginfo",
+							 server, bid);
+					ok = fetch_download(url, tmp);
+				}
+				if (ok) {
+					/* Written beside its name and renamed into it: one cut
+					 * short would stand at the name, taken for present by
+					 * every check after it. */
+					char put[700];
+					snprintf(put, sizeof put,
+							 "umask 022; d=/usr/lib/debug/.build-id/%.2s; "
 							 "f=$d/%.96s.debug; "
-							 "mkdir -p $d && cp %s $f.part && "
-							 "mv -f $f.part $f; r=$?; rm -f %s $f.part; "
-							 "exit $r' 2>/dev/null",
-							 ssh_opts(dest), tmp, dest, there,
-							 ssh_opts(dest), dest, bid, bid + 2, there,
-							 there);
+							 "mkdir -p $d && cat > $f.part && "
+							 "mv -f $f.part $f; r=$?; rm -f $f.part; "
+							 "exit $r",
+							 bid, bid + 2);
 					Str oo = { 0 };
 					int rc = -1;
-					ok     = sh_run(mv, &oo, &rc) && rc == 0;
+					ok     = ssh_stream(dest, put, timeout_s, tmp, &oo, &rc) &&
+						 rc == 0;
 					str_free(&oo);
-					unlink(tmp);
 				}
+				if (fd >= 0)
+					unlink(tmp);
 				if (ok)
 					debugline(indent, "debug info for %s", base);
 				else
@@ -1189,16 +1201,8 @@ bool bare_facts(const char *dest)
  * in it, as do the programs --stage sends. */
 static bool there_of(const char *dest, char *there, size_t n)
 {
-	Str h  = { 0 };
-	int rc = -1;
-	if (!ssh_capture(dest, "echo $HOME", &h, &rc) || rc != 0) {
-		str_free(&h);
-		return false;
-	}
 	char home[400];
-	trimmed(h.p ? h.p : "", home, sizeof home);
-	str_free(&h);
-	if (!home[0])
+	if (!bare_home(dest, home, sizeof home))
 		return false;
 	snprintf(there, n, "%s/%s", home, DRIVE_DIR);
 	return true;
@@ -1220,6 +1224,7 @@ bool bare_home(const char *dest, char *out, size_t n)
 {
 	Str h  = { 0 };
 	int rc = -1;
+	out[0] = '\0';
 	if (!ssh_capture(dest, "echo $HOME", &h, &rc) || rc != 0) {
 		str_free(&h);
 		return false;
@@ -1228,9 +1233,46 @@ bool bare_home(const char *dest, char *out, size_t n)
 	size_t      l = strlen(p);
 	while (l && (p[l - 1] == '\n' || p[l - 1] == '\r'))
 		l--;
-	snprintf(out, n, "%.*s", (int)l, p);
+	/* One cut short is another directory. */
+	if (l >= n)
+		l = 0;
+	memcpy(out, p, l);
+	out[l] = '\0';
 	str_free(&h);
-	return l > 0;
+	if (pf_plain_path(out))
+		return true;
+	fprintf(stderr, "%s names no home directory that is a plain path, and "
+					"no other goes into a command\n", dest);
+	out[0] = '\0';
+	return false;
+}
+
+/* The number of the account there, in digits. Asked of root where the
+ * destination names the account, and else of the account itself: it goes into
+ * a command of root's and into the unit's User=, where 0 would be root. */
+static bool uid_of(const char *dest, char *out, size_t n)
+{
+	const char *at = strrchr(dest, '@');
+	Str         o  = { 0 };
+	int         rc = -1;
+	bool        ran;
+	if (at && at > dest) {
+		char root[520], user[256], q[1100], script[1200];
+		snprintf(user, sizeof user, "%.*s", (int)(at - dest), dest);
+		shq(q, sizeof q, user);
+		snprintf(script, sizeof script, "id -u -- %s", q);
+		root_of(dest, root, sizeof root);
+		ran = ssh_capture(root, script, &o, &rc);
+	} else {
+		ran = ssh_capture(dest, "id -u", &o, &rc);
+	}
+	trimmed(o.p ? o.p : "", out, n);
+	str_free(&o);
+	if (ran && rc == 0 && out[0] >= '1' && out[0] <= '9' &&
+		!out[strspn(out, "0123456789")])
+		return true;
+	out[0] = '\0';
+	return false;
 }
 
 bool bare_sh_for(const char *dest, const char *script, int seconds,
@@ -1254,24 +1296,10 @@ bool bare_sh(const char *dest, const char *script, char **out, int *rc)
 	return bare_sh_for(dest, script, SSH_BOUND_S, out, rc);
 }
 
-/* 32 hex from /dev/urandom, the cookie a new server is given. */
-static bool cookie_new(char out[33])
-{
-	unsigned char b[16];
-	FILE         *f = fopen("/dev/urandom", "rb");
-	if (!f)
-		return false;
-	const size_t got = fread(b, 1, sizeof b, f);
-	fclose(f);
-	if (got != sizeof b)
-		return false;
-	for (int i = 0; i < 16; i++)
-		snprintf(out + i * 2, 3, "%02x", b[i]);
-	return true;
-}
-
 /* The cookie in `there`/xauth, made where the file has none: what the
- * server reads at its start and a program through XAUTHORITY. */
+ * server reads at its start and a program through XAUTHORITY. Made there, of
+ * the machine's own random bytes, and given to xauth on its standard input:
+ * an argument is in the process list, for every account of the machine's. */
 static bool x_cookie(const char *dest, const char *there)
 {
 	char q[700], script[2400];
@@ -1289,12 +1317,13 @@ static bool x_cookie(const char *dest, const char *there)
 	str_free(&out);
 	if (made)
 		return true;
-	char cookie[33];
-	if (!cookie_new(cookie))
-		return false;
 	snprintf(script, sizeof script,
-			 "xauth -f %s/xauth add :%d MIT-MAGIC-COOKIE-1 %s", q,
-			 DISPLAY_NO, cookie);
+			 "umask 077; "
+			 "c=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n'); "
+			 "[ ${#c} = 32 ] && "
+			 "printf 'add :%d MIT-MAGIC-COOKIE-1 %%s\\n' \"$c\" | "
+			 "xauth -f %s/xauth source -",
+			 DISPLAY_NO, q);
 	out = (Str){ 0 };
 	const bool added = ssh_capture(dest, script, &out, &rc) && rc == 0;
 	str_free(&out);
@@ -1333,10 +1362,8 @@ static bool x_running(System sys, const char *root)
 static bool x_start(System sys, const char *root, const char *xorg,
 					const char *there)
 {
-	char q[700], cq[800], conf[800], script[4200];
+	char q[700], script[4200];
 	shq(q, sizeof q, there);
-	snprintf(conf, sizeof conf, "%s/xorg.conf.d", there);
-	shq(cq, sizeof cq, conf);
 	Str  out = { 0 };
 	int  rc  = -1;
 	bool ok;
@@ -1344,27 +1371,25 @@ static bool x_start(System sys, const char *root, const char *xorg,
 		/* daemon(8) detaches the server from the ssh session and writes
 		 * the pid --down kills; no VT is named, so Xorg takes the first
 		 * free one and gives the console back itself on exit. */
-		char pidq[800], logq[800], pidf[800], logf[800];
-		snprintf(pidf, sizeof pidf, "%s/xorg.pid", there);
-		snprintf(logf, sizeof logf, "%s/xorg.log", there);
-		shq(pidq, sizeof pidq, pidf);
-		shq(logq, sizeof logq, logf);
 		snprintf(script, sizeof script,
-				 "/usr/sbin/daemon -f -p %s -o %s %s :%d -nolisten tcp "
-				 "-noreset -auth %s/xauth -configdir %s -s 0 -dpms",
-				 pidq, logq, xorg, DISPLAY_NO, q, cq);
+				 ROOT_D
+				 "/usr/sbin/daemon -f -p \"$d/xorg.pid\" -o \"$d/xorg.log\" "
+				 "%s :%d -nolisten tcp -noreset -auth %s/xauth "
+				 "-configdir \"$d/xorg.conf.d\" -s 0 -dpms",
+				 xorg, DISPLAY_NO, q);
 		ok = ssh_capture(root, script, &out, &rc) && rc == 0;
 	} else {
 		snprintf(script, sizeof script,
+				 ROOT_D
 				 "exec systemd-run --unit=%s --collect --quiet %s :%d vt%d "
-				 "-nolisten tcp -noreset -auth %s/xauth -configdir %s -s 0 "
-				 "-dpms",
-				 XORG_UNIT, xorg, DISPLAY_NO, VT, q, cq);
+				 "-nolisten tcp -noreset -auth %s/xauth "
+				 "-configdir \"$d/xorg.conf.d\" -s 0 -dpms",
+				 XORG_UNIT, xorg, DISPLAY_NO, VT, q);
 		ok = ssh_stream(root, script, 20, NULL, &out, &rc) && rc == 0;
 	}
 	if (!ok)
 		fprintf(stderr, "up: Xorg would not start: %s\n",
-				out.p ? out.p : "no answer");
+				said_of(&out, "no answer"));
 	str_free(&out);
 	return ok;
 }
@@ -1463,15 +1488,14 @@ bool bare_up(const char *name)
 		keyboard_read(dest, &kb);
 		if (kb.layout[0]) {
 			Str c = { 0 };
-			char dq[700];
-			shq(dq, sizeof dq, there);
-			str_addf(&c,
-					 "mkdir -p %s/xorg.conf.d && cat > %s/xorg.conf.d/"
-					 "10-fenestal-keyboard.conf <<'EOF'\n"
+			str_adds(&c,
+					 ROOT_D
+					 "mkdir -p \"$d/xorg.conf.d\" && "
+					 "cat > \"$d/xorg.conf.d/10-fenestal-keyboard.conf\" "
+					 "<<'EOF'\n"
 					 "Section \"InputClass\"\n"
 					 "\tIdentifier \"fenestal keymap\"\n"
-					 "\tMatchIsKeyboard \"on\"\n",
-					 dq, dq);
+					 "\tMatchIsKeyboard \"on\"\n");
 			if (kb.model[0])
 				str_addf(&c, "\tOption \"XkbModel\" \"%s\"\n", kb.model);
 			str_addf(&c, "\tOption \"XkbLayout\" \"%s\"\n", kb.layout);
@@ -1493,19 +1517,18 @@ bool bare_up(const char *name)
 				 * xorg-server 21.1's does not, which ignores the option
 				 * with a line in its log. DESIGN *And noshm tears unless
 				 * the server is tear-free*. */
-				str_addf(&c,
-						 "cat > %s/xorg.conf.d/10-fenestal-video.conf "
+				str_adds(&c,
+						 "cat > \"$d/xorg.conf.d/10-fenestal-video.conf\" "
 						 "<<'EOF'\n"
 						 "Section \"Device\"\n"
 						 "\tIdentifier \"fenestal-modesetting\"\n"
 						 "\tDriver \"modesetting\"\n"
 						 "\tOption \"TearFree\" \"true\"\n"
-						 "EndSection\nEOF\n",
-						 dq);
+						 "EndSection\nEOF\n");
 			}
 			Str o = { 0 };
 			int r = -1;
-			ssh_capture(dest, c.p ? c.p : "true", &o, &r);
+			ssh_capture(root, c.p ? c.p : "true", &o, &r);
 			str_free(&o);
 			str_free(&c);
 		}
@@ -1517,20 +1540,18 @@ bool bare_up(const char *name)
 	 * without it keeps the default, and the round's keys would type that
 	 * legend. It is restarted for ours. */
 	if (was && sys == SYS_FREEBSD) {
-		char q[700], chk[1400];
-		shq(q, sizeof q, there);
 		/* The server's own command line, by its pid: `ps -axo args`
 		 * would match the shell running this very check, whose words
 		 * are the pattern -- it did, and the server was never restarted
 		 * (2026-11-30). */
-		snprintf(chk, sizeof chk,
-				 "p=$(pgrep -x Xorg | head -n1); [ -n \"$p\" ] && "
-				 "ps -o args= -p \"$p\" | grep -q -- "
-				 "'-configdir %s/xorg.conf.d'",
-				 q);
 		Str o = { 0 };
 		int r = -1;
-		const bool ours = ssh_capture(root, chk, &o, &r) && r == 0;
+		const bool ours =
+			ssh_capture(root,
+						"p=$(pgrep -x Xorg | head -n1); [ -n \"$p\" ] && "
+						"ps -ww -o args= -p \"$p\" | grep -qF -- "
+						"\"-configdir $HOME/" BARE_ROOT_DIR "/xorg.conf.d\"",
+						&o, &r) && r == 0;
 		str_free(&o);
 		if (!ours) {
 			printf("  Xorg is not this round's: restarted for the "
@@ -1576,18 +1597,16 @@ bool bare_up(const char *name)
 		}
 		if (!up) {
 			Str log = { 0 };
-			char j[1000];
-			if (sys == SYS_FREEBSD) {
-				char q[700];
-				shq(q, sizeof q, there);
-				snprintf(j, sizeof j, "tail -n 5 %s/xorg.log", q);
-			} else {
+			char j[200];
+			if (sys == SYS_FREEBSD)
+				snprintf(j, sizeof j,
+						 "tail -n 5 \"$HOME/" BARE_ROOT_DIR "/xorg.log\"");
+			else
 				snprintf(j, sizeof j, "journalctl -u %s -n 5 -o cat",
 						 XORG_UNIT);
-			}
 			ssh_capture(root, j, &log, &r);
 			fprintf(stderr, "up: Xorg opened no socket: %s\n",
-					log.p ? log.p : "no journal");
+					said_of(&log, "no journal"));
 			str_free(&log);
 			return false;
 		}
@@ -1663,7 +1682,7 @@ bool bare_down(const char *name)
 		snprintf(script, sizeof script,
 				 XORG_STOP SWAY_STOP
 				 "; ! pgrep -x Xorg >/dev/null && ! pgrep -x sway >/dev/null",
-				 q, q);
+				 q);
 		Str o = { 0 };
 		int r = -1;
 		const bool down = ssh_capture(root, script, &o, &r) && r == 0;
@@ -1672,13 +1691,14 @@ bool bare_down(const char *name)
 			fprintf(stderr, "down: %s: a server there is still up\n", name);
 			return false;
 		}
-		snprintf(script, sizeof script,
-				 "v=$(cat %s/vt-saved 2>/dev/null); rm -f %s/vt-saved; "
-				 "case $v in ''|*[!0-9]*) ;; *) vidcontrol -s $v < "
-				 "/dev/ttyv0 ;; esac",
-				 q, q);
 		o = (Str){ 0 };
-		ssh_capture(root, script, &o, &r);
+		ssh_capture(root,
+					ROOT_D
+					"v=$(cat \"$d/" VT_SAVED "\" 2>/dev/null); "
+					"rm -f \"$d/" VT_SAVED "\"; "
+					"case $v in ''|*[!0-9]*) ;; *) vidcontrol -s $v < "
+					"/dev/ttyv0 ;; esac",
+					&o, &r);
 		str_free(&o);
 		printf("  the servers stopped and the VT given back\n");
 		return true;
@@ -1703,14 +1723,13 @@ bool bare_down(const char *name)
 	}
 	/* The VT that was in front given back: a round's VT is a console
 	 * nothing has written to. */
-	char q[700];
-	shq(q, sizeof q, there);
-	snprintf(script, sizeof script,
-			 "f=%s/vt-saved; v=$(cat $f 2>/dev/null); rm -f $f; case $v in "
-			 "tty[0-9]*) chvt \"${v#tty}\" ;; esac",
-			 q);
 	o = (Str){ 0 };
-	ssh_capture(root, script, &o, &r);
+	ssh_capture(root,
+				ROOT_D
+				"f=$d/" VT_SAVED "; v=$(cat \"$f\" 2>/dev/null); "
+				"rm -f \"$f\"; "
+				"case $v in tty[0-9]*) chvt \"${v#tty}\" ;; esac",
+				&o, &r);
 	str_free(&o);
 	/* And a blink a KMS round left off (bare_console_blink()), where its
 	 * harness did not live to put it back. */
@@ -1727,30 +1746,22 @@ bool bare_console_blink(const char *name, bool quiet)
 	bare_dest(name, dest, sizeof dest);
 	if (system_of(dest) == SYS_FREEBSD)
 		return true;
-	char there[600], root[520];
-	if (!there_of(dest, there, sizeof there))
-		return false;
+	char root[520];
 	root_of(dest, root, sizeof root);
-	char saved[700], q[800];
-	snprintf(saved, sizeof saved, "%s/%s", there, BLINK_SAVED);
-	shq(q, sizeof q, saved);
 	/* Saved once, so a second round's quiet does not save its own 0 over
 	 * what the machine had; given back only from what was saved, so the
 	 * blink goes out only once the save is made. */
-	char script[1200];
-	if (quiet)
-		snprintf(script, sizeof script,
-				 "f=/sys/class/graphics/fbcon/cursor_blink; s=%s; "
-				 "[ -w \"$f\" ] || exit 0; "
-				 "{ [ -e \"$s\" ] || cat \"$f\" > \"$s\"; } && "
-				 "echo 0 > \"$f\"",
-				 q);
-	else
-		snprintf(script, sizeof script,
-				 "f=/sys/class/graphics/fbcon/cursor_blink; s=%s; "
-				 "v=$(cat \"$s\" 2>/dev/null); rm -f \"$s\"; "
-				 "case $v in 0|1) echo \"$v\" > \"$f\" ;; esac; true",
-				 q);
+	const char *script =
+		quiet ? ROOT_D
+				"f=/sys/class/graphics/fbcon/cursor_blink; "
+				"s=$d/" BLINK_SAVED "; [ -w \"$f\" ] || exit 0; "
+				"{ [ -e \"$s\" ] || cat \"$f\" > \"$s\"; } && "
+				"echo 0 > \"$f\""
+			  : ROOT_D
+				"f=/sys/class/graphics/fbcon/cursor_blink; "
+				"s=$d/" BLINK_SAVED "; "
+				"v=$(cat \"$s\" 2>/dev/null); rm -f \"$s\"; "
+				"case $v in 0|1) echo \"$v\" > \"$f\" ;; esac; true";
 	Str  o  = { 0 };
 	int  r  = -1;
 	const bool ok = ssh_capture(root, script, &o, &r) && r == 0;
@@ -1777,7 +1788,18 @@ static void fbsd_keymap(const char *name, char *layout, size_t ln,
 	}
 }
 
-static void keyboard_read(const char *dest, Keyboard *kb)
+/* A list of XKB names as a configuration writes it ("us,de", "nodeadkeys",
+ * "grp:alt_shift_toggle") left as it is, and anything else taken for none:
+ * the words go into Xorg's configuration as root writes it there, weston's
+ * and sway's, and commands of the account's. */
+static void xkb_word(char *s)
+{
+	if (s[strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+					"0123456789_,.:()+-")])
+		s[0] = '\0';
+}
+
+static void keyboard_ask(const char *dest, Keyboard *kb)
 {
 	memset(kb, 0, sizeof *kb);
 	Str  out = { 0 };
@@ -1843,6 +1865,15 @@ static void keyboard_read(const char *dest, Keyboard *kb)
 		p = e ? e + 1 : p + strlen(p);
 	}
 	str_free(&out);
+}
+
+static void keyboard_read(const char *dest, Keyboard *kb)
+{
+	keyboard_ask(dest, kb);
+	xkb_word(kb->model);
+	xkb_word(kb->layout);
+	xkb_word(kb->variant);
+	xkb_word(kb->options);
 }
 
 void bare_console_keyboard(const char *dest, char layout[64],
@@ -1917,6 +1948,30 @@ static void sway_conf(const Keyboard *kb, char *out, size_t n)
 	str_free(&s);
 }
 
+/* The name of the socket sway made under `qrun`, the runtime directory
+ * quoted: a name there is the account's, and this one goes into commands of
+ * this desk's, so one that is not as sway spells it is passed over. */
+static void sway_socket(const char *dest, const char *qrun, char *display,
+						size_t dn)
+{
+	char ls[900];
+	snprintf(ls, sizeof ls, "ls -1d %s/wayland-* 2>/dev/null | head -n1",
+			 qrun);
+	Str  o  = { 0 };
+	int  rc = -1;
+	char named[300] = "";
+	ssh_capture(dest, ls, &o, &rc);
+	const char *base = o.p ? strrchr(o.p, '/') : NULL;
+	if (base)
+		trimmed(base + 1, named, sizeof named);
+	str_free(&o);
+	const bool plain =
+		named[0] &&
+		!named[strspn(named, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+							 "abcdefghijklmnopqrstuvwxyz0123456789_-")];
+	snprintf(display, dn, "%s", plain ? named : "wayland-0");
+}
+
 /* sway running, started if it is not, as the account on a seat of
  * seatd-launch's: FreeBSD has no logind to make a unit a session and hand
  * it the DRM node and the input devices, and seatd-launch, setuid and
@@ -1984,19 +2039,7 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 	str_free(&uo);
 	if (up && same) {
 		/* The socket sway made, for a client to name. */
-		char ls[900];
-		snprintf(ls, sizeof ls, "ls -1d %s/wayland-* 2>/dev/null | head -n1",
-				 qrun);
-		Str o = { 0 };
-		ssh_capture(dest, ls, &o, &rc);
-		char named[300] = "wayland-0";
-		if (o.p) {
-			const char *base = strrchr(o.p, '/');
-			if (base)
-				trimmed(base + 1, named, sizeof named);
-		}
-		snprintf(display, dn, "%s", named);
-		str_free(&o);
+		sway_socket(dest, qrun, display, dn);
 		printf("  sway on VT %d, socket %s; a client there wants\n"
 			   "  WAYLAND_DISPLAY=%s and XDG_RUNTIME_DIR=%s\n",
 			   VT, display, display, run);
@@ -2005,12 +2048,9 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 	/* The servers give the display up first: Xorg by the pid daemon(8)
 	 * wrote, and any sway. */
 	char stop[2600];
-	snprintf(stop, sizeof stop,
-			 XORG_STOP "true",
-			 qthere);
 	Str o = { 0 };
 	int r = -1;
-	ssh_capture(root, stop, &o, &r);
+	ssh_capture(root, XORG_STOP "true", &o, &r);
 	str_free(&o);
 	snprintf(stop, sizeof stop, SWAY_STOP, qthere);
 	o = (Str){ 0 };
@@ -2020,10 +2060,11 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 	 * wants a console's descriptor, and the number it reports is what -s
 	 * takes back. */
 	snprintf(stop, sizeof stop,
-			 "f=%s/vt-saved; { [ -e $f ] || vidcontrol -i active < "
-			 "/dev/ttyv0 > $f; } 2>/dev/null; vidcontrol -s %d < "
-			 "/dev/ttyv0",
-			 qthere, VT);
+			 ROOT_D
+			 "f=$d/" VT_SAVED "; "
+			 "{ [ -e \"$f\" ] || vidcontrol -i active < /dev/ttyv0 > \"$f\"; } "
+			 "2>/dev/null; vidcontrol -s %d < /dev/ttyv0",
+			 VT);
 	o = (Str){ 0 };
 	ssh_capture(root, stop, &o, &r);
 	str_free(&o);
@@ -2047,7 +2088,7 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 	o = (Str){ 0 };
 	if (!ssh_capture(dest, start, &o, &r) || r != 0) {
 		fprintf(stderr, "weston: sway would not start: %s\n",
-				o.p ? o.p : "no answer");
+				said_of(&o, "no answer"));
 		str_free(&o);
 		return false;
 	}
@@ -2068,23 +2109,11 @@ static bool sway_up(const char *name, const char *dest, const char *there,
 		Str lg = { 0 };
 		ssh_capture(dest, tail, &lg, &rc);
 		fprintf(stderr, "weston: sway opened no socket: %s\n",
-				lg.p ? lg.p : "no log");
+				said_of(&lg, "no log"));
 		str_free(&lg);
 		return false;
 	}
-	char ls[900];
-	snprintf(ls, sizeof ls, "ls -1d %s/wayland-* 2>/dev/null | head -n1",
-			 qrun);
-	Str so = { 0 };
-	ssh_capture(dest, ls, &so, &rc);
-	char named[300] = "wayland-0";
-	if (so.p) {
-		const char *base = strrchr(so.p, '/');
-		if (base)
-			trimmed(base + 1, named, sizeof named);
-	}
-	snprintf(display, dn, "%s", named);
-	str_free(&so);
+	sway_socket(dest, qrun, display, dn);
 	printf("  sway on VT %d, socket %s; a client there wants\n"
 		   "  WAYLAND_DISPLAY=%s and XDG_RUNTIME_DIR=%s\n",
 		   VT, display, display, run);
@@ -2101,30 +2130,14 @@ bool bare_wayland_env(const char *dest, const char *there, char *run,
 {
 	if (system_of(dest) == SYS_FREEBSD) {
 		snprintf(run, rn, "%s/run", there);
-		char qrun[720], cmd[900];
+		char qrun[720];
 		shq(qrun, sizeof qrun, run);
-		snprintf(cmd, sizeof cmd,
-				 "ls -1d %s/wayland-* 2>/dev/null | head -n1", qrun);
-		Str o = { 0 };
-		int r = -1;
-		ssh_capture(dest, cmd, &o, &r);
-		char named[300] = "wayland-0";
-		if (o.p) {
-			const char *base = strrchr(o.p, '/');
-			if (base)
-				trimmed(base + 1, named, sizeof named);
-		}
-		snprintf(display, dn, "%s", named);
-		str_free(&o);
+		sway_socket(dest, qrun, display, dn);
 		return true;
 	}
-	Str uid = { 0 };
-	int rc  = -1;
-	if (!ssh_capture(dest, "id -u", &uid, &rc) || rc != 0 || !uid.p)
-		return false;
 	char u[32];
-	trimmed(uid.p, u, sizeof u);
-	str_free(&uid);
+	if (!uid_of(dest, u, sizeof u))
+		return false;
 	snprintf(run, rn, "/run/user/%s", u);
 	snprintf(display, dn, "%s", WAYLAND_SOCKET);
 	return true;
@@ -2144,15 +2157,12 @@ bool bare_weston(const char *name)
 		return sway_up(name, dest, there, run, sizeof run, display,
 					   sizeof display);
 	}
-	Str uid = { 0 };
-	int rc  = -1;
-	if (!ssh_capture(dest, "id -u", &uid, &rc) || rc != 0) {
-		fprintf(stderr, "weston: %s: no id -u\n", name);
+	int  rc = -1;
+	char u[32], there[600], root[520];
+	if (!uid_of(dest, u, sizeof u)) {
+		fprintf(stderr, "weston: %s: no number for the account\n", name);
 		return false;
 	}
-	char u[32], there[600], root[520];
-	trimmed(uid.p ? uid.p : "", u, sizeof u);
-	str_free(&uid);
 	if (!there_of(dest, there, sizeof there)) {
 		fprintf(stderr, "weston: %s: no $HOME\n", name);
 		return false;
@@ -2248,20 +2258,20 @@ bool bare_weston(const char *name)
 			ssh_stream(root, start, 20, NULL, &o, &r) && r == 0;
 		if (!started) {
 			fprintf(stderr, "weston: weston would not start: %s\n",
-					o.p ? o.p : "no answer");
+					said_of(&o, "no answer"));
 			str_free(&o);
 			return false;
 		}
 		str_free(&o);
 		/* The VT taken and saved: a start
 		 * that failed must neither save nor switch. */
-		char vt[1000], qvt[1100], vtc[2400];
-		snprintf(vt, sizeof vt, "%s/%s", there, VT_SAVED);
-		shq(qvt, sizeof qvt, vt);
+		char vtc[400];
 		snprintf(vtc, sizeof vtc,
-				 "{ [ -e %s ] || cat /sys/class/tty/tty0/active > %s; } "
-				 "2>/dev/null; chvt %d",
-				 qvt, qvt, VT);
+				 ROOT_D
+				 "f=$d/" VT_SAVED "; "
+				 "{ [ -e \"$f\" ] || cat /sys/class/tty/tty0/active "
+				 "> \"$f\"; } 2>/dev/null; chvt %d",
+				 VT);
 		Str so = { 0 };
 		ssh_capture(root, vtc, &so, &r);
 		str_free(&so);
@@ -2284,7 +2294,7 @@ bool bare_weston(const char *name)
 					 WESTON_UNIT);
 			ssh_capture(root, j, &log, &r);
 			fprintf(stderr, "weston: weston opened no socket: %s\n",
-					log.p ? log.p : "no journal");
+					said_of(&log, "no journal"));
 			str_free(&log);
 			return false;
 		}
@@ -2317,10 +2327,11 @@ bool bare_driver_move(const char *name, const char *driver)
 		fprintf(stderr, "driver: no %s\n", gpu);
 		return false;
 	}
-	char script[256];
+	char script[300];
 	snprintf(script, sizeof script,
-			 "t=/tmp/fnl-gpu-driver-$$; cat > \"$t\" && chmod 700 \"$t\" && "
-			 "\"$t\" %s; r=$?; rm -f \"$t\"; exit $r",
+			 "t=$(mktemp /tmp/fnl-gpu-driver.XXXXXX) || exit 1; "
+			 "cat > \"$t\" && chmod 700 \"$t\" && \"$t\" %s; r=$?; "
+			 "rm -f \"$t\"; exit $r",
 			 driver);
 	Str  out = { 0 };
 	int  rc  = -1;
@@ -2341,7 +2352,7 @@ bool bare_driver_move(const char *name, const char *driver)
 				last = p;
 			p = e ? e + 1 : p + strlen(p);
 		}
-		snprintf(said, sizeof said, "%.500s", last);
+		pf_shown(last, said, 501);
 		char *nl = strchr(said, '\n');
 		if (nl)
 			*nl = '\0';
@@ -2377,7 +2388,7 @@ bool bare_driver_move(const char *name, const char *driver)
 		if (!(ssh_capture(root, body, &u, &r) && r == 0))
 			fprintf(stderr,
 					"driver: NVIDIA's userspace was not put back: %s\n",
-					u.p ? u.p : "no answer");
+					said_of(&u, "no answer"));
 		str_free(&u);
 	}
 	return true;
@@ -2532,8 +2543,10 @@ bool bare_driver_move(const char *name, const char *driver)
 /* As root on FreeBSD, after the packages: what SETUP_ROOT does on Linux, in
  * that system's terms. The account into group input, made where it is not
  * there, and into video, which drm-kmod's nodes are; and a devfs ruleset
- * giving input the evdev nodes and uinput, which are root's alone otherwise
- * -- on Linux logind's ACLs and udev answer for them. uinput loaded, and at
+ * giving input the evdev nodes, which are root's alone otherwise -- on Linux
+ * logind's ACLs and udev answer for them. Not uinput, which makes keyboards:
+ * the hands are root's, and a ruleset that has it loses the line. uinput
+ * loaded, and at
  * boot. The kernel's messages, the GPU driver's move and the drivers' debug
  * info are Linux's and have no counterpart here. */
 #define SETUP_ROOT_BSD \
@@ -2542,15 +2555,15 @@ bool bare_driver_move(const char *name, const char *driver)
 	"pw groupmod video -m %s || exit 1\n" \
 	"if ! grep -qs '^\\[fenestal=' /etc/devfs.rules; then\n" \
 	"    cat >> /etc/devfs.rules <<'EOF'\n" \
-	"# fenestal: the KMS round reads the input devices as the account, and " \
-	"the\n" \
-	"# hands are made through uinput; both replace what logind's ACLs do on " \
-	"Linux.\n" \
+	"# fenestal: the KMS round reads the input devices as the account, which " \
+	"is\n" \
+	"# what logind's ACLs do on Linux.\n" \
 	"[fenestal=10]\n" \
 	"add path 'input/*' mode 0660 group input\n" \
-	"add path 'uinput' mode 0660 group input\n" \
 	"EOF\n" \
 	"fi\n" \
+	"sed -i '' \"/^add path 'uinput' mode 0660 group input\\$/d\" " \
+	"/etc/devfs.rules || exit 1\n" \
 	"sysrc -q devfs_system_ruleset=fenestal >/dev/null || exit 1\n" \
 	"case \" $(sysrc -n kld_list 2>/dev/null) \" in\n" \
 	"*' uinput '*) ;;\n" \
@@ -2567,7 +2580,7 @@ static bool setup_bsd(const char *root, const char *user)
 	snprintf(script, sizeof script, SETUP_ROOT_BSD, user, user);
 	if (!ssh_stream(root, script, 0, NULL, &out, &rc) || rc != 0) {
 		fprintf(stderr, "setup: setting up input there: %s\n",
-				out.p ? out.p : "no answer");
+				said_of(&out, "no answer"));
 		str_free(&out);
 		return false;
 	}
@@ -2590,7 +2603,7 @@ static bool setup_linux(const char *root, const char *user, const Distro *d)
 	snprintf(script, sizeof script, SETUP_ROOT, user, user);
 	if (!ssh_stream(root, script, 0, NULL, &out, &rc) || rc != 0) {
 		fprintf(stderr, "setup: setting up input there: %s\n",
-				out.p ? out.p : "no answer");
+				said_of(&out, "no answer"));
 		str_free(&out);
 		return false;
 	}
@@ -2609,11 +2622,11 @@ static bool setup_linux(const char *root, const char *user, const Distro *d)
 		out = (Str){ 0 };
 		if (!ssh_stream(root, script, 0, gpu, &out, &rc) || rc != 0) {
 			fprintf(stderr, "setup: installing %s there failed: %s\n",
-					GPU_DRIVER_THERE, out.p ? out.p : "no answer");
+					GPU_DRIVER_THERE, said_of(&out, "no answer"));
 			str_free(&out);
 			return false;
 		}
-		printf("%s", out.p ? out.p : "");
+		printf("%s", said_of(&out, ""));
 		str_free(&out);
 	} else
 		printf("no %s: the GPU driver's helper is not installed there\n",
@@ -2657,6 +2670,13 @@ bool bare_setup(const char *name)
 		trimmed(u.p ? u.p : "", user, sizeof user);
 		str_free(&u);
 	}
+	/* The name goes into scripts of root's and a sudoers rule. */
+	if (!user[0] || user[0] == '-' ||
+		user[strspn(user, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+						  "abcdefghijklmnopqrstuvwxyz0123456789_.-")]) {
+		fprintf(stderr, "setup: %s: the account has no plain name\n", name);
+		return false;
+	}
 
 	/* The packages, as root: minutes of the machine's own network. */
 	char pkgs[1024], script[8192];
@@ -2666,7 +2686,7 @@ bool bare_setup(const char *name)
 	bool ok  = ssh_stream(root, script, 900, NULL, &out, &rc) && rc == 0;
 	if (!ok) {
 		fprintf(stderr, "setup: installing there: %s\n",
-				out.p ? out.p : "no answer");
+				said_of(&out, "no answer"));
 		/* The package manager's own no: 124 is timeout's, 255 ssh's. */
 		if (*d->refused && rc > 0 && rc < 124)
 			fprintf(stderr, "setup: %s\n", d->refused);
@@ -2683,11 +2703,11 @@ bool bare_setup(const char *name)
 				last = p;
 			p = e ? e + 1 : p + strlen(p);
 		}
-		char line[512];
+		char line[512], shown[512];
 		const char *e = strchr(last, '\n');
 		snprintf(line, sizeof line, "%.*s", (int)(e ? e - last : 0), last);
 		if (*line)
-			printf("%s\n", line);
+			printf("%s\n", pf_shown(line, shown, sizeof shown));
 	}
 	str_free(&out);
 
@@ -2975,22 +2995,28 @@ bool bare_stage_dest(const char *dest, const char *variant, char *there,
 	return false;
 }
 
-/* A helper a round runs on the machine beside the program, sent where the
- * tree has built one: a round without it says what it could not do. One that
+/* A helper root runs on the machine for a round, sent where the tree has
+ * built one: a round without it says what it could not do. By root into
+ * root's own directory (bare.h), and renamed into place, so that one still
+ * running is not written over. One that
  * will not go is said here, where the copy a former round left would
  * otherwise be run in its place unnoticed. */
 static void stage_helper(const char *name, const char *dest, const char *from,
-						 const char *helper, const char *dst)
+						 const char *helper)
 {
-	char src[1300], scp[4400];
+	char src[1300], root[520], script[700];
 	snprintf(src, sizeof src, "%.1100s/%.60s", from, helper);
 	if (access(src, R_OK) != 0)
 		return;
-	snprintf(scp, sizeof scp, "scp -q %s '%.1200s' '%.500s:%.1100s/'",
-			 ssh_opts(dest), src, dest, dst);
+	root_of(dest, root, sizeof root);
+	snprintf(script, sizeof script,
+			 ROOT_D
+			 "f=$d/%.60s; cat > \"$f.new\" && chmod 700 \"$f.new\" && "
+			 "mv -f \"$f.new\" \"$f\"",
+			 helper);
 	Str o  = { 0 };
 	int rc = -1;
-	if (!sh_run(scp, &o, &rc) || rc != 0)
+	if (!ssh_stream(root, script, 60, src, &o, &rc) || rc != 0)
 		fprintf(stderr, "stage: %s: %s was not copied\n", name, helper);
 	str_free(&o);
 }
@@ -3008,22 +3034,19 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	}
 
 	const System sys = system_of(dest);
-	Str arch = { 0 }, home = { 0 };
+	Str arch = { 0 };
 	int rc = -1;
 	if (!ssh_capture(dest, "uname -m", &arch, &rc) || rc != 0) {
 		fprintf(stderr, "stage: %s: cannot reach it\n", name);
 		return false;
 	}
-	if (!ssh_capture(dest, "echo $HOME", &home, &rc) || rc != 0) {
-		fprintf(stderr, "stage: %s: no $HOME\n", name);
-		str_free(&arch);
-		return false;
-	}
 	char a[64], h[512];
 	trimmed(arch.p ? arch.p : "", a, sizeof a);
-	trimmed(home.p ? home.p : "", h, sizeof h);
 	str_free(&arch);
-	str_free(&home);
+	if (!bare_home(dest, h, sizeof h)) {
+		fprintf(stderr, "stage: %s: no $HOME\n", name);
+		return false;
+	}
 
 	unsigned     want = 0;
 	const char  *tree = tree_for(sys, a, &want);
@@ -3101,9 +3124,9 @@ bool bare_stage(const char *name, const char *variant, char *there, size_t n)
 	/* The hands too, uinput devices made there as root; the hold on the
 	 * machine's own devices, which a round takes before it starts the
 	 * program; and the scanout's reader, for a KMS round's pictures. */
-	stage_helper(name, dest, dir, "uinput-hands", dst);
-	stage_helper(name, dest, dir, "input-hold", dst);
-	stage_helper(name, dest, dir, "kms_grab", dst);
+	stage_helper(name, dest, dir, "uinput-hands");
+	stage_helper(name, dest, dir, "input-hold");
+	stage_helper(name, dest, dir, "kms_grab");
 	snprintf(there, n, "%s/fenestal-testbed", dst);
 
 	/* The suppressions a checker reads, and the runtime it links, this
@@ -3426,7 +3449,7 @@ bool bare_send(const char *name, const char *local, const char *label,
 	const bool asked = ssh_capture(dest, ldd, &out, &rc);
 	if (asked && out.p && strstr(out.p, "not found")) {
 		fprintf(stderr, "send: %s has not got a library %s links:\n%s\n",
-				name, local, out.p);
+				name, local, said_of(&out, ""));
 		str_free(&out);
 		return false;
 	}

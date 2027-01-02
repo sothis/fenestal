@@ -343,10 +343,33 @@ static bool bus_auth(int fd)
 	return write_all(fd, begin, sizeof begin - 1);
 }
 
+/* A message's descriptors, taken into the bus or closed where it has room
+ * for no more: a descriptor nobody will take is never left open. */
+static void got_fds_add(Dbus *b, const struct cmsghdr *c)
+{
+	if (c->cmsg_len < CMSG_LEN(0))
+		return;
+	const size_t n =
+		(c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+	const unsigned char *data =
+		(const unsigned char *)CMSG_DATA((struct cmsghdr *)c);
+	for (size_t k = 0; k < n; k++) {
+		int one;
+		memcpy(&one, data + k * sizeof one, sizeof one);
+		if (b->nfds < (int)(sizeof b->got_fds / sizeof b->got_fds[0]))
+			b->got_fds[b->nfds++] = one;
+		else
+			close(one);
+	}
+}
+
 bool dbus_read_message(Dbus *b, DBuf *out, DMsg *m)
 {
 	unsigned char head[16];
 	size_t        got = 0;
+	for (int k = 0; k < b->nfds; k++)
+		if (b->got_fds[k] >= 0)
+			close(b->got_fds[k]);
 	b->nfds = 0;
 	while (got < sizeof head) {
 		/* The bus attaches a message's descriptors (SCM_RIGHTS) to the
@@ -370,15 +393,8 @@ bool dbus_read_message(Dbus *b, DBuf *out, DMsg *m)
 		}
 		for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c;
 			 c = CMSG_NXTHDR(&mh, c))
-			if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
-				const size_t n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-				for (size_t k = 0; k < n && b->nfds < 8; k++) {
-					int one;
-					memcpy(&one, CMSG_DATA(c) + k * sizeof(int),
-						   sizeof one);
-					b->got_fds[b->nfds++] = one;
-				}
-			}
+			if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
+				got_fds_add(b, c);
 		got += (size_t)r;
 	}
 	if (head[0] != ENDIAN_LITTLE)
@@ -427,15 +443,8 @@ bool dbus_read_message(Dbus *b, DBuf *out, DMsg *m)
 		}
 		for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c;
 			 c = CMSG_NXTHDR(&mh, c))
-			if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
-				const size_t n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-				for (size_t k = 0; k < n && b->nfds < 8; k++) {
-					int one;
-					memcpy(&one, CMSG_DATA(c) + k * sizeof(int),
-						   sizeof one);
-					b->got_fds[b->nfds++] = one;
-				}
-			}
+			if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
+				got_fds_add(b, c);
 		have += (size_t)r;
 	}
 	dbuf_put(out, tail, rest);
@@ -478,11 +487,17 @@ bool dbus_read_message(Dbus *b, DBuf *out, DMsg *m)
 		const char type = slen ? base[at] : 'u';
 		at += (size_t)slen + 1;
 		if (type == 'g') {
-			if (code == FIELD_SIGNATURE)
-				m->sig = base + at + 1; /* past its length byte */
 			if (at >= fields_end)
 				break;
-			at += 1u + (size_t)(unsigned char)base[at] + 1u;
+			const size_t slen2 = (unsigned char)base[at];
+			if (slen2 >= fields_end - at - 1)
+				break;
+			const char *val2 = base + at + 1;
+			if (val2[slen2])
+				break;
+			if (code == FIELD_SIGNATURE)
+				m->sig = val2;
+			at += slen2 + 2;
 			continue;
 		}
 		at = (at + 3u) & ~(size_t)3u;
@@ -493,7 +508,11 @@ bool dbus_read_message(Dbus *b, DBuf *out, DMsg *m)
 								 (uint32_t)(unsigned char)base[at + 1] << 8 |
 								 (uint32_t)(unsigned char)base[at + 2] << 16 |
 								 (uint32_t)(unsigned char)base[at + 3] << 24;
+			if (len >= fields_end - at - 4)
+				break;
 			const char *val = base + at + 4;
+			if (val[len])
+				break;
 			switch (code) {
 			case FIELD_PATH: m->path = val; break;
 			case FIELD_INTERFACE: m->iface = val; break;

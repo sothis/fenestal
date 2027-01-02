@@ -22,7 +22,8 @@
 
 /* The most roundtrips a window's opening waits for the first answer: the
  * description, its figures, and one for a compositor that has the output
- * only by then. One that never answers costs these and no more. */
+ * only by then. One that never answers the question costs these and no
+ * more; one that answers nothing at all has the opening wait for it. */
 #define OPEN_ROUNDTRIPS 3
 
 static void light_unknown(WlLight *l)
@@ -71,15 +72,23 @@ static void light_publish(App *a, const WlLight *l)
 
 /* ---- one description's figures ------------------------------------------- */
 
+static void ask_drop(struct BackendState *p)
+{
+	if (p->color_info)
+		wp_image_description_info_v1_destroy(p->color_info);
+	if (p->color_desc)
+		wp_image_description_v1_destroy(p->color_desc);
+	p->color_info = NULL;
+	p->color_desc = NULL;
+}
+
 static void info_done(void *data, struct wp_image_description_info_v1 *info)
 {
+	(void)info;
 	App *a                 = data;
 	struct BackendState *p = a->backend_state;
 	/* The event ends the object, whose proxy is still ours. */
-	wp_image_description_info_v1_destroy(info);
-	p->color_info = NULL;
-	wp_image_description_v1_destroy(p->color_desc);
-	p->color_desc     = NULL;
+	ask_drop(p);
 	p->color_answered = true;
 	light_publish(a, &p->color_said);
 }
@@ -185,16 +194,6 @@ static const struct wp_image_description_info_v1_listener info_listener = {
 
 /* ---- asking for it ------------------------------------------------------- */
 
-static void ask_drop(struct BackendState *p)
-{
-	if (p->color_info)
-		wp_image_description_info_v1_destroy(p->color_info);
-	if (p->color_desc)
-		wp_image_description_v1_destroy(p->color_desc);
-	p->color_info = NULL;
-	p->color_desc = NULL;
-}
-
 /* The output went while it was asked about, or its description is none the
  * compositor can give: nothing is known of it, and the next change asks
  * again. */
@@ -218,6 +217,11 @@ static void desc_ready(void *data, struct wp_image_description_v1 *desc,
 	(void)identity;
 	App *a                 = data;
 	struct BackendState *p = a->backend_state;
+	/* Once a description, by the protocol and by this: the object a second
+	 * one would put in this one's place has the window for its data, and
+	 * outlives it. */
+	if (p->color_info)
+		return;
 	p->color_info = wp_image_description_v1_get_information(desc);
 	if (p->color_info)
 		wp_image_description_info_v1_add_listener(p->color_info,

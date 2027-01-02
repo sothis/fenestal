@@ -58,6 +58,7 @@
 #include <unistd.h>
 
 #include "mcp_client.h"
+#include "platform.h"
 
 /* A reboot down and up again: Windows with its updates is the slow one. */
 #define DOWN_TIMEOUT 120.0
@@ -489,10 +490,12 @@ static void bad(const char *fmt, ...) MCP_PRINTF(1, 2);
 
 static void bad(const char *fmt, ...)
 {
+	char    line[2048];
 	va_list ap;
 	va_start(ap, fmt);
-	vfprintf(stderr, fmt, ap);
+	vsnprintf(line, sizeof line, fmt, ap);
 	va_end(ap);
+	fputs(pf_shown(line, line, sizeof line), stderr);
 	exit(1);
 }
 
@@ -715,7 +718,9 @@ static void from_windows(const char *host, const char *target)
 			snprintf(cmd, sizeof cmd,
 					 "bcdedit /set {fwbootmgr} bootsequence %s && "
 					 "shutdown /r /t 0", chosen);
-			printf("%s: next boot stick (%s)\n", host, chosen);
+			char shown[256];
+			printf("%s: next boot stick (%s)\n", host,
+				   pf_shown(chosen, shown, sizeof shown));
 			fflush(stdout);
 		} else {
 			printf("%s: no USB firmware entry listed; a plain "
@@ -743,7 +748,9 @@ static void from_windows(const char *host, const char *target)
 		snprintf(cmd, sizeof cmd,
 				 "bcdedit /set {fwbootmgr} bootsequence %s && "
 				 "shutdown /r /t 0", chosen);
-		printf("%s: next boot macos (%s)\n", host, chosen);
+		char shown[256];
+		printf("%s: next boot macos (%s)\n", host,
+			   pf_shown(chosen, shown, sizeof shown));
 		fflush(stdout);
 	}
 	Str  err  = { 0 };

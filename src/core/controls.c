@@ -1573,12 +1573,11 @@ void ctl_scroll(App *a, double x_pt, double y_pt, double dy)
 	if (!ctl_fps_at(a, a->cur_w, (int)floor(x_pt), (int)floor(y_pt)))
 		return;
 
-	a->ctl_fps_wheel += dy;
-	int whole = (int)a->ctl_fps_wheel;
-	if (whole > CTL_FPS_WHEEL_MAX)
-		whole = CTL_FPS_WHEEL_MAX;
-	if (whole < -CTL_FPS_WHEEL_MAX)
-		whole = -CTL_FPS_WHEEL_MAX;
+	/* Bounded before the cast: a device's own figure may be past int's range,
+	 * where a double has no int. */
+	a->ctl_fps_wheel += isfinite(dy) ? dy : 0.0;
+	const int whole = (int)fmin(fmax(a->ctl_fps_wheel, -CTL_FPS_WHEEL_MAX),
+								CTL_FPS_WHEEL_MAX);
 	if (!whole)
 		return;
 	a->ctl_fps_wheel -= (double)whole;

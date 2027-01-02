@@ -32,6 +32,8 @@
  */
 #include "core/app.h"
 
+#include "core/env.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -212,6 +214,13 @@ void app_gpu_drivers_start(App *a)
 	const char *v = getenv("FNL_GPU_DRIVER");
 	if (!v || !v[0])
 		return;
+	/* It acts on the machine, and the helper it is asked of may be one only
+	 * this process's privilege reaches. */
+	if (env_privileged()) {
+		fnl_log(FNL_LOG_WARN, "FNL_GPU_DRIVER is passed over in a process "
+				"with more privilege than its caller");
+		return;
+	}
 	if (BACKEND(a)->gpu_drivers == backend_noop_gpu_drivers) {
 		fnl_log(FNL_LOG_WARN, "FNL_GPU_DRIVER: a move to another kernel "
 				"driver is the KMS backend's alone; under %s, boot the "

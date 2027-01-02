@@ -310,13 +310,10 @@ static void echo(const App *app, const char *fmt, ...)
 		mcp_event_line(app, line, n);
 }
 
-/* Somebody else's text, on a line a reader parses by shape: a newline in a
- * paste would end the line early and begin another that says anything. */
+/* A paste, a composition and a name, on a line a reader parses by shape. */
 static void one_line(char *s)
 {
-	for (; *s; s++)
-		if ((unsigned char)*s < 0x20 || *s == 0x7f)
-			*s = ' ';
+	text_one_line(s, ' ');
 }
 
 void echo_event(const App *app, const FnlEvent *ev)

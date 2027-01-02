@@ -26,15 +26,35 @@
  * another program, and may hang or die between two pieces. */
 #define CLIP_PATIENCE_S 3.0
 
+/* And how long the whole may take, however lively the owner: one that sends
+ * a byte a second would keep the paste, and every request that shares its
+ * answer, waiting for good. A minute brings all that is kept at 9 Mbit/s. */
+#define CLIP_TOTAL_S 60.0
+
 typedef struct {
 	char   *buf;
 	size_t  len, cap;
-	double  deadline;
+	double  deadline; /* the next piece's, and never past `end` */
+	double  end;
 } ClipIn;
+
+/* The next piece's deadline, in a transfer that ends at `end` at the latest. */
+static inline double clip_next(double end)
+{
+	const double next = now_seconds() + CLIP_PATIENCE_S;
+	return next < end ? next : end;
+}
 
 static inline void clip_in_renew(ClipIn *c)
 {
-	c->deadline = now_seconds() + CLIP_PATIENCE_S;
+	c->deadline = clip_next(c->end);
+}
+
+/* A paste is asked for: both run from here. */
+static inline void clip_in_begin(ClipIn *c)
+{
+	c->end = now_seconds() + CLIP_TOTAL_S;
+	clip_in_renew(c);
 }
 
 static inline bool clip_in_expired(const ClipIn *c)

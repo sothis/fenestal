@@ -112,10 +112,24 @@ static Sock dial_tcp(const char *w)
 	return s;
 }
 
+/* A path's listener is this user's program or nothing: one named by hand may
+ * be in a directory others write, where another user's answers in its place,
+ * and what it answers an agent acts on. Not lstat: a link of the user's own
+ * is as good a name, and whose the socket at its end is what counts. Root's
+ * is let by, who needs no such trick. */
 static Sock dial(const char *path)
 {
 	if (head_is(path, "tcp:"))
 		return dial_tcp(path + 4);
+#if !defined(_WIN32)
+	struct stat st;
+	if (stat(path, &st) != 0)
+		return SOCK_NONE;
+	if (st.st_uid != geteuid() && st.st_uid != 0) {
+		fprintf(stderr, "fenestal-mcp: %s is another user's\n", path);
+		return SOCK_NONE;
+	}
+#endif
 	struct sockaddr_un a;
 	memset(&a, 0, sizeof a);
 	a.sun_family = AF_UNIX;
@@ -129,6 +143,14 @@ static Sock dial(const char *path)
 		sock_drop(s);
 		return SOCK_NONE;
 	}
+#if defined(_WIN32)
+	if (!mcp_peer_ours(s)) {
+		fprintf(stderr, "fenestal-mcp: what answers on %s is not known for "
+						"this user's\n", path);
+		sock_drop(s);
+		return SOCK_NONE;
+	}
+#endif
 	return s;
 }
 

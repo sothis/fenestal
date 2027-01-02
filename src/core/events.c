@@ -754,6 +754,9 @@ bool fnl_poll_event(App *a, FnlEvent *out)
 		a->lat_n += b.n;
 		a->lat_stamped += b.stamped;
 	}
+	/* Not kept: it may be a password's letter, which a core dump would have
+	 * for as long as it takes the ring to come round. */
+	memset(&a->ev_ring[a->ev_tail], 0, sizeof a->ev_ring[0]);
 	a->ev_tail = (a->ev_tail + 1) % EVENT_QUEUE_MAX;
 	fnl_mutex_unlock(&a->ev_lock);
 	/* After the unlock: the echo writes to a pipe, and a reader that has

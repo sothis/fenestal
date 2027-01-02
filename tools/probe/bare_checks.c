@@ -235,14 +235,15 @@ int main(int argc, char **argv)
 	/* The corpus, beside them. */
 	char corpus[1200];
 	snprintf(corpus, sizeof corpus, "%s/tools/fuzz/corpus", root);
-	char quoted[1400], qwhere[1400];
+	char quoted[1400], qwhere[1400], target[1800], qtarget[2000];
 	shq(quoted, sizeof quoted, corpus);
 	shq(qwhere, sizeof qwhere, where);
-	char cmd[3400];
+	snprintf(target, sizeof target, "%.500s:%s/", dest, where);
+	shq(qtarget, sizeof qtarget, target);
+	char cmd[3600];
 	snprintf(cmd, sizeof cmd,
-			 "scp -q -r -o BatchMode=yes -o ConnectTimeout=5 %s "
-			 "'%.500s:%s/'",
-			 quoted, dest, qwhere);
+			 "scp -q -r -o BatchMode=yes -o ConnectTimeout=5 %s %s",
+			 quoted, qtarget);
 	Str  out = { 0 };
 	int  rc  = -1;
 	if (!sh_run(cmd, &out, &rc) || rc != 0) {

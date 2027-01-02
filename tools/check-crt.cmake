@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Janos Sonntag
 #
-# A Windows image imports the Universal CRT, and neither msvcrt.dll nor the
-# Visual C++ runtime. Run by the build after the testbed and the DLL are
-# linked, the mingw tree's and the MSVC tree's way:
+# A Windows image imports the Universal CRT, and neither msvcrt.dll, nor the
+# Visual C++ runtime, nor a DLL of the compiler's. Run by the build after the
+# DLL and each program it ships are linked, the mingw tree's and the MSVC
+# tree's way:
 #
 #   cmake -DOBJDUMP=<objdump> -DFILE=<image> -P tools/check-crt.cmake
 #   cmake -DMSVC=ON -DFILE=<image> -P tools/check-crt.cmake
@@ -13,6 +14,12 @@
 # runtime a reader's machine must have. build.sh refuses such a compiler
 # before configuring, and this is the check that the tree under it did not
 # slip through.
+#
+# A runtime of the compiler's own -- libwinpthread-1.dll, libgcc_s_seh-1.dll
+# -- is no part of Windows and is in no archive of ours, so the loader looks
+# for it in the current directory and along PATH and runs what it finds
+# there. Any import named as mingw names a library is one, but for
+# libfenestal.dll and the address sanitizer's, which lie beside the program.
 #
 # The MSVC tree links vcruntime statically (CMakeLists.txt, *The runtime*),
 # and one target given the DLL's is an image that wants the redistributable.
@@ -51,6 +58,13 @@ if(_imports MATCHES "DLL Name: msvcrt")
     message(FATAL_ERROR
         "${FILE} imports msvcrt.dll: this mingw-w64 compiler does not target "
         "the Universal CRT, and the tree links ucrtbase")
+endif()
+string(REGEX MATCHALL "DLL Name: lib[^\r\n]*" _foreign "${_imports}")
+list(FILTER _foreign EXCLUDE REGEX "lib(fenestal\\.dll|clang_rt\\.)")
+if(_foreign)
+    message(FATAL_ERROR
+        "${FILE} imports a runtime that is no part of Windows and lies "
+        "nowhere beside it: ${_foreign}")
 endif()
 if(NOT _imports MATCHES "DLL Name: ucrtbase" AND
    NOT _imports MATCHES "DLL Name: api-ms-win-crt-")

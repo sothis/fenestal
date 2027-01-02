@@ -11,6 +11,28 @@ Additions to 1.2 alone: a program built against 1.2 builds and runs against
 it unchanged. The shared object's new symbols are in `FENESTAL_1_3`, the next
 minor's node, since 1.2.0 was released without them.
 
+- **Security review, 2027-01-02.** Readings of the library and its harnesses:
+  - In a process with more privilege than its caller -- setuid, setgid, a
+    file capability, a raised Windows program -- variables naming files,
+    sockets, caches or programs are not read and PipeWire is not opened;
+    cache files are this user's or passed over, and the Vulkan pipeline
+    cache's header is checked before the driver sees it.
+  - Names handed back are one line of UTF-8: control characters and bytes
+    that are no UTF-8 become `?` (a space for a title, app id or app name);
+    titles and the clipboard offered are mended to UTF-8. On Windows
+    Direct3D 12 and DXGI are opened from System32, not the program's folder.
+  - Clipboard: a paste has a minute for the whole on Wayland and X11 (three
+    seconds of silence, renewed per piece), Wayland's offer serves several
+    readers without blocking the pump, and Windows reads a promised clipboard
+    on a thread of its own with three seconds; macOS shortens AppKit's wait
+    to ten.
+  - KMS probes a monitor on a thread of its own, so a slow display cannot
+    stall input; modes and grown frames are bounded at 16384 a side and
+    16384x8704 pixels, uevents are taken from the kernel's port alone, and
+    a monitor's EDID and modes are fuzzed by `tools/fuzz/fuzz_edid.c`.
+  - The harness bounds what it reads and writes more tightly; `round --agent`
+    reaches a Windows laptop's agent over `AF_UNIX` sockets and ssh stdio,
+    not loopback ports, and `--setup` sets `C:\fenestal`'s access list.
 - **Deprecated: FSAA and MLAA.** `FNL_AA_MSAA` and `FNL_AA_MLAA` stay
   available in 1.x, but new callers should use `FNL_AA_TAAU` (applying
   `FnlFrame::jitter_x/y` to the projection) with optional

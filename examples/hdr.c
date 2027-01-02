@@ -51,8 +51,13 @@ static void say_output(FnlApp *app)
 	h.size = sizeof h;
 	if (!fnl_output_hdr(app, &h))
 		return;
-	printf("HDR: possible %s, on %s, to be had here %s\n", ANSWER[h.capable],
-		   ANSWER[h.enabled], h.offered ? "yes" : "no");
+	const unsigned cap = (unsigned)h.capable, en = (unsigned)h.enabled;
+	const char *cs = cap < sizeof ANSWER / sizeof ANSWER[0] ? ANSWER[cap]
+															: "another";
+	const char *es = en < sizeof ANSWER / sizeof ANSWER[0] ? ANSWER[en]
+														   : "another";
+	printf("HDR: possible %s, on %s, to be had here %s\n", cs, es,
+		   h.offered ? "yes" : "no");
 	figure("peak", h.peak_nits);
 	figure("full frame", h.frame_nits);
 	figure("black", h.black_nits);

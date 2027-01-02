@@ -1096,6 +1096,8 @@ bool fnl_clipboard_set(FnlApp *app, const char *utf8)
 	if (!copy)
 		return false;
 	memcpy(copy, utf8, n + 1);
+	/* Offered as UTF-8, and refused whole by macOS where it is not. */
+	text_mend(copy);
 
 	fnl_mutex_lock(&a->lock);
 	/* Two before the pump came round: the newer one is the clipboard. */

@@ -87,7 +87,7 @@ FnlResult fnl_vk_result(const char *expr, const char *file, int line,
 	case VK_ERROR_SURFACE_LOST_KHR: code = FNL_ERR_DEVICE_LOST; break;
 	default: code = FNL_ERR_SYSTEM; break;
 	}
-	return fnl_fail(code, "%s:%d: %s\n  returned %s (%d)", file, line, expr,
+	return fnl_fail(code, "%s:%d: %s returned %s (%d)", file, line, expr,
 					vk_result_str(r), (int)r);
 }
 
@@ -876,6 +876,7 @@ static FnlResult pick_device(App *a)
 			GpuEntry *e = &list[seen - 1];
 			memset(e, 0, sizeof *e);
 			snprintf(e->name, sizeof e->name, "%s", props.deviceName);
+			text_one_line(e->name, '?');
 			e->kind = device_kind(props.deviceType);
 			e->renderer = FNL_RENDERER_VULKAN;
 			/* A device that cannot take the output draws offscreen and
@@ -946,6 +947,7 @@ static FnlResult pick_device(App *a)
 		GpuEntry *e = &VK(a)->pick_list[GPU_LIST_MAX - 1];
 		memset(e, 0, sizeof *e);
 		snprintf(e->name, sizeof e->name, "%s", props.deviceName);
+		text_one_line(e->name, '?');
 		e->kind = device_kind(props.deviceType);
 		e->renderer = FNL_RENDERER_VULKAN;
 		e->direct = !VK(a)->bridge->direct ||
@@ -965,6 +967,7 @@ static FnlResult pick_device(App *a)
 	 * fnl_gpu_name() may be reading from another. */
 	fnl_mutex_lock(&a->lock);
 	snprintf(a->gpu_name, sizeof a->gpu_name, "%s", props.deviceName);
+	text_one_line(a->gpu_name, '?');
 	fnl_mutex_unlock(&a->lock);
 
 	/* What FSAA multisamples at: the best of 4x and 2x that colour and depth
@@ -1040,6 +1043,7 @@ static int vk_list_gpus(App *a, GpuEntry *out, int max)
 			vkGetPhysicalDeviceProperties(devs[i], &props);
 			memset(&out[n], 0, sizeof out[n]);
 			snprintf(out[n].name, sizeof out[n].name, "%s", props.deviceName);
+			text_one_line(out[n].name, '?');
 			out[n].kind      = device_kind(props.deviceType);
 			out[n].pick_rank = device_pick_rank(&props);
 			out[n].renderer  = FNL_RENDERER_VULKAN;
@@ -2669,8 +2673,18 @@ VkResult vk_frames_idle(App *a)
 			VK(a)->oneshot_pending = false;
 		return r;
 	}
-	return vkWaitForFences(VK(a)->device, MAX_FRAMES_IN_FLIGHT,
-						   VK(a)->in_flight, VK_TRUE, UINT64_MAX);
+	/* A swapchain's build that waits here may have no fences yet: they are
+	 * made after it (create_sync()), and what takes them away, a change of
+	 * path that keeps the device as well (path_switch_keep()), drains the
+	 * queue first. */
+	VkFence f[MAX_FRAMES_IN_FLIGHT];
+	uint32_t n = 0;
+	for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+		if (VK(a)->in_flight[i] != VK_NULL_HANDLE)
+			f[n++] = VK(a)->in_flight[i];
+	return n > 0
+			   ? vkWaitForFences(VK(a)->device, n, f, VK_TRUE, UINT64_MAX)
+			   : VK_SUCCESS;
 }
 
 /* vkDeviceWaitIdle() is every queue's: Vulkan asks host access to all of

@@ -2906,8 +2906,15 @@ void *render_loop(void *arg)
 		}
 
 		if (rebuild && !swapchain_adopt(a, &l, m)) {
-			if (urgent) /* no frame drawn, so still owed; see above */
+			if (urgent) { /* no frame drawn, so still owed; see above */
 				app_mark_urgent(a);
+				/* An urgent turn is not paced, and what was refused is asked
+				 * for again by the next one: a size no image has, or no
+				 * memory for it, would take a core and fill the log. A loss
+				 * has a pause of its own, at the top. */
+				if (!RENDERER(a)->lost(a))
+					fnl_sleep_seconds(0.02);
+			}
 			continue;
 		}
 		/* Not where the latch brought a size after all: that one has not

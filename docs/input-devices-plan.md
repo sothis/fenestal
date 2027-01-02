@@ -351,8 +351,8 @@ back as I1's `_MOVE` does; it is not in the first release (Q2).
   loops are theirs, and a pad must not reach the caller later because the
   window server is quiet. `input_age` from the event's stamp, the clock set
   to `CLOCK_MONOTONIC` (`EVIOCSCLOCKID`).
-- The Flatpak already runs with `--device=all` (`tools/linuxpack.c`,
-  for KMS), which takes `/dev/input`.
+- The Flatpak already has `/dev/input` (`--device=input`,
+  `tools/linuxpack.c`, for KMS).
 
 ### G4. Windows: XInput and HID
 

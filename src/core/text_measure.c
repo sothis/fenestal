@@ -75,6 +75,40 @@ const char *utf8_decode(const char *s, uint32_t *out, bool *ok)
 	return s + 1 + extra;
 }
 
+void text_one_line(char *s, char with)
+{
+	size_t at = 0, to = 0;
+	while (s[at]) {
+		uint32_t cp;
+		bool ok;
+		const size_t n = (size_t)(utf8_decode(s + at, &cp, &ok) - (s + at));
+		if (!ok || cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) {
+			s[to++] = with;
+		} else {
+			memmove(s + to, s + at, n);
+			to += n;
+		}
+		at += n;
+	}
+	s[to] = '\0';
+}
+
+void text_mend(char *s)
+{
+	while (*s) {
+		uint32_t cp;
+		bool ok;
+		if ((unsigned char)*s < 0x80) { /* a paste is megabytes of these */
+			s++;
+			continue;
+		}
+		const size_t n = (size_t)(utf8_decode(s, &cp, &ok) - s);
+		if (!ok)
+			*s = '?';
+		s += n;
+	}
+}
+
 /* For drawing and measuring: malformed input is U+FFFD. Everything drawn is
  * somebody else's string -- an output's model name, a GPU name -- from the
  * compositor and the driver rather than from here. */
@@ -130,12 +164,18 @@ static int glyph_index_or_notdef(uint32_t cp)
 	return i >= 0 ? i : glyph_index(TEXT_NOTDEF_CP);
 }
 
+/* The most characters of a string that are measured, and the most that are
+ * drawn (text_draw()): as many as there are points up to the width's own
+ * clamp. A caller's string has no bound on its length, and may be a
+ * stranger's. */
+#define MEASURE_MAX OVERLAY_COORD_MAX
+
 /* Code points in a UTF-8 string, which is what the monospaced width is a
  * multiple of -- bytes would measure a two-byte character as two columns. */
 static int text_chars(const char *s)
 {
 	int n = 0;
-	for (uint32_t cp; *s; n++)
+	for (uint32_t cp; *s && n < MEASURE_MAX; n++)
 		s = utf8_next(s, &cp);
 	return n;
 }
@@ -379,15 +419,15 @@ static int text_width_uncached(const char *s, TextSize sz)
 	 * by the loops it always did. */
 	const bool own = glyphs_any();
 
-	/* Summed wide and held inside OVERLAY_COORD_MAX: a caller's string
-	 * (fnl_text_width()) has no bound on its length, and past the clamp
-	 * it is clipped away anyway. */
+	/* Summed wide and held inside OVERLAY_COORD_MAX, past which it is
+	 * clipped away anyway. */
+	int seen = 0;
 	if (text_is_mono(sz)) {
 		long long n = 0;
 		if (!own)
 			n = text_chars(s);
 		else
-			for (const char *p = s; *p;) {
+			for (const char *p = s; *p && seen < MEASURE_MAX; seen++) {
 				uint32_t cp;
 				p = utf8_next(p, &cp);
 				n += cp < 0x80 ? 1 : text_columns(cp, sz);
@@ -406,7 +446,7 @@ static int text_width_uncached(const char *s, TextSize sz)
 		if (!rows[si])
 			return 0; /* nothing decoded yet; cell_for() would fault */
 	}
-	for (const char *p = s; *p;) {
+	for (const char *p = s; *p && seen < MEASURE_MAX; seen++) {
 		uint32_t cp;
 		p = utf8_next(p, &cp);
 		int32_t adv;
@@ -612,9 +652,11 @@ void text_elide(char *dst, size_t cap, const char *src, int max_w, TextSize sz)
 }
 
 /* The widest prefix of `s` -- at most `n` bytes, cut on a code point boundary
- * -- that no baked scale draws wider than max_w points. One pass, every scale
- * advanced together, since the reserve width is the widest of them and a
- * prefix's is not the sum of the two.
+ * and at a line break -- that no baked scale draws wider than max_w points.
+ * One pass, every scale advanced together, since the reserve width is the
+ * widest of them and a prefix's is not the sum of the two. The break ends it
+ * here and not in the wrapper, which would otherwise have the text measured
+ * past each break over again for the next line.
  *
  * The measures of a *substring* that no terminator ends, which is what a
  * wrapper needs and text_width() cannot do. */
@@ -636,7 +678,7 @@ static size_t prefix_fit(const char *s, size_t n, int max_w, TextSize sz,
 		const size_t most = (size_t)(max_w / adv);
 		/* Not ended by the last column taken: a mark that has none of its
 		 * own goes with the character before it, as in the loop below. */
-		while (i < n && s[i]) {
+		while (i < n && s[i] && s[i] != '\n' && s[i] != '\r') {
 			uint32_t cp;
 			const char *q = utf8_next(s + i, &cp);
 			if ((size_t)(q - s) > n)
@@ -666,7 +708,7 @@ static size_t prefix_fit(const char *s, size_t n, int max_w, TextSize sz,
 		lim[si]  = (long long)max_w * FONT_SCALE[si];
 	}
 	size_t i = 0, last = 0;
-	while (i < n && s[i]) {
+	while (i < n && s[i] && s[i] != '\n' && s[i] != '\r') {
 		uint32_t cp;
 		const char *q    = utf8_next(s + i, &cp);
 		const size_t len = (size_t)(q - s) - i;
@@ -711,8 +753,9 @@ size_t text_prefix_fit(const char *s, size_t n, int max_w, TextSize sz)
  * or '\r's separates two lines and is not itself a line, so a trailing one
  * adds none and what comes out has exactly as many lines as this answers.
  *
- * strlen() once a line is the one cost worth naming: what is wrapped is a
- * panel's text, not a file's. */
+ * Nothing here looks further ahead than the line it is at, a strlen() of the
+ * rest included: what is wrapped is often a stranger's message, and work of
+ * lines times bytes is a megabyte of it stopping the window for seconds. */
 int text_wrap(char *dst, size_t cap, const char *src, int max_w, TextSize sz)
 {
 	size_t w  = 0;
@@ -731,25 +774,22 @@ int text_wrap(char *dst, size_t cap, const char *src, int max_w, TextSize sz)
 		if (!*p)
 			break; /* a trailing run is no line */
 
-		const size_t avail = strlen(p);
-		size_t fit         = text_prefix_fit(p, avail, max_w, sz);
+		size_t fit = text_prefix_fit(p, SIZE_MAX, max_w, sz);
 		if (fit == 0) {
 			/* Not one code point fits: take one anyway, so a width too small
-			 * to draw anything is a clipped line rather than a loop. */
+			 * to draw anything is a clipped line rather than a loop. The
+			 * decoder never takes the terminator into one. */
 			uint32_t cp;
-			const char *q = utf8_next(p, &cp);
-			fit           = (size_t)(q - p);
-			if (fit > avail)
-				fit = avail;
+			fit = (size_t)(utf8_next(p, &cp) - p);
 		}
-		size_t take = fit;
-		if (fit < avail && p[fit] != ' ' && p[fit] != '\n' && p[fit] != '\r') {
-			/* The break lands inside a word: back up to the last space or
-			 * break within what fits. */
+		size_t take = fit; /* no further than the source's own break */
+		if (p[fit] && p[fit] != ' ' && p[fit] != '\n' && p[fit] != '\r') {
+			/* The break lands inside a word: back up to the last space
+			 * within what fits. */
 			size_t at  = 0;
 			bool found = false;
 			for (size_t i = 0; i < fit; i++)
-				if (p[i] == ' ' || p[i] == '\n' || p[i] == '\r') {
+				if (p[i] == ' ') {
 					at    = i;
 					found = true;
 				}
@@ -763,11 +803,6 @@ int text_wrap(char *dst, size_t cap, const char *src, int max_w, TextSize sz)
 			if (found)
 				take = at;
 		}
-		for (size_t i = 0; i < take; i++)
-			if (p[i] == '\n' || p[i] == '\r') {
-				take = i; /* never cross a break in the source */
-				break;
-			}
 		/* Room for the break before this line, the line itself and the
 		 * terminator after it -- every term of it size_t, since subtracting
 		 * first is how a full buffer wrapped round to a huge room and the

@@ -12,8 +12,15 @@
  * `--mcp=tcp:<port>` a loopback port instead, `--mcp=0` opens none; the
  * default is the library's own path, which is printed.
  *
+ * The port is open here because the example is about it: a program for other
+ * people leaves `mcp_socket` NULL or is built with `-DFNL_DEV_TOOLS=OFF`,
+ * since whoever reaches the port has the library's own tools as well --
+ * `events`, `state`, `text`, `key`, `capture`, `record` and the rest.
+ *
  *   socat - UNIX-CONNECT:<the printed path>
- *   socat - TCP:127.0.0.1:<port>
+ *   socat - TCP:127.0.0.1:<port>   # any local user's to connect to, and one
+ *                                  # that can be listening before the program
+ *                                  # is
  *
  * Shows: fnl_mcp_add_tool fnl_mcp_socket fnl_mcp_reply_text
  *        fnl_mcp_reply_image fnl_mcp_arg_number fnl_mcp_arg_bool
@@ -89,7 +96,7 @@ static bool tool_swatch(void *user, FnlApp *app, const char *args,
 	(void)fnl_mcp_arg_bool(args, "framed", &framed);
 	(void)fnl_mcp_arg_string(args, "label", label, sizeof label);
 	enum { W = 48, H = 24 };
-	static unsigned char px[H][W][4];
+	unsigned char px[H][W][4];
 	const unsigned rgb = atomic_load(&paint_rgb);
 	/* The colour, framed in black unless asked not to be, which the
 	 * window's own capture would show among everything else the library

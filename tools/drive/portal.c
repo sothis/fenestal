@@ -591,11 +591,29 @@ static int do_screenshot(const char *dest)
 		}
 	}
 	path[n] = '\0';
-	/* The portal's file is its own temporary; the caller's is a copy. */
-	char cmd[3072];
-	snprintf(cmd, sizeof cmd, "cp -- '%s' '%s' && rm -f -- '%s'", path, dest,
-			 path);
-	if (system(cmd) != 0) {
+	/* The portal's file is its own temporary; the caller's is a copy.
+	 * Through stdio and not a shell: a quote in the directory's name is
+	 * the name's, not a command's. */
+	FILE *in  = fopen(path, "rb");
+	FILE *out = in ? fopen(dest, "wb") : NULL;
+	bool  ok  = in && out;
+	char  buf[16384];
+	while (ok) {
+		const size_t got = fread(buf, 1, sizeof buf, in);
+		if (got && fwrite(buf, 1, got, out) != got) {
+			ok = false;
+			break;
+		}
+		if (got < sizeof buf) {
+			ok = !ferror(in);
+			break;
+		}
+	}
+	if (out && fclose(out) != 0)
+		ok = false;
+	if (in)
+		fclose(in);
+	if (!ok || unlink(path) != 0) {
 		fprintf(stderr, "portal: could not keep the picture at %s\n", dest);
 		return 1;
 	}

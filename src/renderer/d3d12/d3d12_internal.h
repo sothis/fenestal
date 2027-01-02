@@ -31,6 +31,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
+#include "renderer/d3d12/d3d12_dyn.h"
 #include "renderer/d3d12/d3d12_state.h"
 
 #include <fenestal/fnl_d3d12.h>

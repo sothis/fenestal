@@ -27,6 +27,7 @@
 
 #include "env.h"
 #include "bare.h"
+#include "platform.h"
 #include "tree.h"
 
 /* ---- the catalog --------------------------------------------------------- */
@@ -659,11 +660,13 @@ static void hold_spawn(Env *e, char *const argv[], const char *where)
 	int held  = 0;
 	if (!strncmp(line, "held ", 5))
 		held = atoi(line + 5);
+	char shown[512];
+	pf_shown(line, shown, sizeof shown);
 	/* "held 0:" is nothing grabbed -- no keyboard or mouse the account may
 	 * open -- which is not the hold this round means to take. */
 	if (held <= 0) {
 		printf("  input not held on %s: %s\n", where,
-			   line[0] ? line : "no answer");
+			   shown[0] ? shown : "no answer");
 		close(to[1]);
 		close(back[0]);
 		kill(pid, SIGTERM);
@@ -671,7 +674,7 @@ static void hold_spawn(Env *e, char *const argv[], const char *where)
 		return;
 	}
 	printf("  input held on %s (%s) -- Ctrl+Alt+Escape gives it back\n",
-		   where, line);
+		   where, shown);
 	fflush(stdout);
 	e->hold_pid = (long)pid;
 	e->hold_in  = to[1];
@@ -724,19 +727,18 @@ static void hold_begin_local(Env *e)
 /* A bare machine's, held as root there: its compositor or KMS backend
  * reads evdev itself, and the round's hands are uinput's virtual devices,
  * which the helper leaves alone. */
-static void hold_begin_bare(Env *e, const char *dest, const char *dir)
+static void hold_begin_bare(Env *e, const char *dest)
 {
 	if (!hold_wanted())
 		return;
-	char rootd[320], helper[1300], where[300];
+	char rootd[320], where[300];
 	bare_root(dest, rootd, sizeof rootd);
-	snprintf(helper, sizeof helper, "%.1100s/input-hold", dir);
 	snprintf(where, sizeof where, "%.200s", e->machine ? e->machine : dest);
 	char  opts[600];
 	char *argv[32];
 	int   n   = ssh_argv(opts, sizeof opts, rootd, argv, 24);
 	argv[n++] = rootd;
-	argv[n++] = helper;
+	argv[n++] = (char *)BARE_ROOT_DIR "/input-hold";
 	argv[n++] = (char *)"serve";
 	argv[n++] = (char *)"1800";
 	argv[n]   = NULL;
@@ -929,7 +931,7 @@ static bool remote_exit(Env *e, int *rc)
 	if (!e->remote_log[0])
 		return false;
 	char q[600];
-	snprintf(q, sizeof q, "cat '%.500s.exit' 2>/dev/null", e->remote_log);
+	snprintf(q, sizeof q, "cat '%.511s.exit' 2>/dev/null", e->remote_log);
 	const double end = mono() + 3.0;
 	for (;;) {
 		Str  o    = { 0 };
@@ -1526,9 +1528,11 @@ static bool bare_runtime(const char *dest, const char *dir, const char *pre,
 	size_t l = strlen(o);
 	while (l && (o[l - 1] == '\n' || o[l - 1] == '\r'))
 		l--;
-	snprintf(out, n, "%.*s", (int)l, o);
+	/* Into the commands that ask for the socket, and the log's. */
+	const bool whole = l < n;
+	snprintf(out, n, "%.*s", whole ? (int)l : 0, o);
 	free(o);
-	return l > 0;
+	return pf_plain_path(out);
 }
 
 /* The bare machine's X server, reached over ssh: a
@@ -1635,12 +1639,16 @@ static bool x11_forward(Env *e, const char *dest)
 			}
 			return false;
 		}
-		char cmd[1800];
-		snprintf(cmd, sizeof cmd,
-				 "xauth -q -f '%.900s' add 127.0.0.1:%d MIT-MAGIC-COOKIE-1 %s "
-				 "2>/dev/null",
-				 e->xauth, dno, cookie);
-		if (system(cmd) != 0) {
+		/* On xauth's standard input: an argument is in the process list,
+		 * and this is the key to a server that runs as root there. */
+		char cmd[1000];
+		snprintf(cmd, sizeof cmd, "xauth -q -f '%.900s' source - 2>/dev/null",
+				 e->xauth);
+		FILE *xa = popen(cmd, "w");
+		if (xa)
+			fprintf(xa, "add 127.0.0.1:%d MIT-MAGIC-COOKIE-1 %s\n", dno,
+					cookie);
+		if (!xa || pclose(xa) != 0) {
 			kill(pid, SIGTERM);
 			waitpid(pid, NULL, 0);
 			return false;
@@ -2116,7 +2124,10 @@ static bool bare_start(Env *e, const char *variant)
 	if (slash)
 		*slash = '\0';
 	char home[600] = "";
-	bare_home(dest, home, sizeof home);
+	if (!bare_home(dest, home, sizeof home)) {
+		snprintf(e->skip, sizeof e->skip, "no home directory on %s", name);
+		return false;
+	}
 	snprintf(e->home, sizeof e->home, "%s", home);
 	/* The hands before the program: a bare display reads its keyboard at
 	 * open, and one made after it is a warning and no input. A sweep
@@ -2124,13 +2135,11 @@ static bool bare_start(Env *e, const char *variant)
 	if (e->need_hands) {
 		char rootd[300];
 		bare_root(dest, rootd, sizeof rootd);
-		char handsbin[1000];
-		snprintf(handsbin, sizeof handsbin, "%s/uinput-hands", dir);
 		char  opts[600];
 		char *argv[32];
 		int   n   = ssh_argv(opts, sizeof opts, rootd, argv, 24);
 		argv[n++] = rootd;
-		argv[n++] = handsbin;
+		argv[n++] = (char *)BARE_ROOT_DIR "/uinput-hands";
 		argv[n]   = NULL;
 		(void)n;
 		e->hands = hands_command(argv);
@@ -2143,10 +2152,9 @@ static bool bare_start(Env *e, const char *variant)
 	/* The machine's own devices held too, before the program, as the
 	 * hands are: they are the round's, the uinput devices are virtual and
 	 * not grabbed. */
-	hold_begin_bare(e, dest, dir);
+	hold_begin_bare(e, dest);
 
 	char pre[1800] = "";
-	char extra[600] = "";
 	if (e->kind == EK_X11_BARE) {
 		snprintf(pre, sizeof pre, "DISPLAY=:9 XAUTHORITY=%.500s/%s/xauth ",
 				 home, "fenestal-drive");
@@ -2165,8 +2173,18 @@ static bool bare_start(Env *e, const char *variant)
 		snprintf(pre, sizeof pre, "XDG_RUNTIME_DIR=%.700s WAYLAND_DISPLAY=%.200s ",
 				 run, disp);
 	}
+	/* The program's port lives in the runtime directory it is started
+	 * with, which is not always the login shell's (Wayland's is the
+	 * compositor's run/). Asked of the bridge under the same environment,
+	 * and before the start, since the log goes there too: it is this
+	 * account's alone, where a name in /tmp may be somebody's already. */
+	char rt[300] = "";
+	if (!bare_runtime(dest, dir, pre, e->penv, line_env, rt, sizeof rt)) {
+		snprintf(e->skip, sizeof e->skip, "no runtime directory there");
+		return false;
+	}
 	snprintf(e->remote_log, sizeof e->remote_log,
-			 "/tmp/fenestal-stress-%.80s-%s.log", e->name, variant);
+			 "%.299s/fenestal-stress-%.80s-%.24s.log", rt, e->name, variant);
 	/* Where the log is fetched to, and where round reads it: the same
 	 * build/drive as this desk's rounds. */
 	{
@@ -2203,8 +2221,7 @@ static bool bare_start(Env *e, const char *variant)
 	 * under rapid swapchain recreation unless its WSI takes the copy path
 	 * (MESA_VK_WSI_DEBUG=noshm), and a line that says so is the one that
 	 * knows. */
-	if (bare_line_env(name, extra, sizeof extra) && extra[0])
-		str_adds(&cmd, extra);
+	str_adds(&cmd, line_env);
 	/* This desk's own for the run, after the machine's line: a layer, a
 	 * driver's option or a device named for one run is that run's to name.
 	 * Each value quoted, as the shell there reads it. */
@@ -2261,9 +2278,10 @@ static bool bare_start(Env *e, const char *variant)
 		 * ran without them reads differently, and the log should show
 		 * which it was. */
 		if (pins[0]) {
+			char shown[1800];
 			str_adds(&cmd, pins);
 			str_adds(&cmd, " ");
-			printf("  %s\n", pins);
+			printf("  %s\n", pf_shown(pins, shown, sizeof shown));
 		} else {
 			printf("  no checker environment from %s: the program runs "
 				   "without its drivers kept loaded\n", name);
@@ -2288,16 +2306,7 @@ static bool bare_start(Env *e, const char *variant)
 	}
 	e->remote     = true;
 	e->remote_pid = pid;
-
-	char rt[300] = "";
-	/* The program's port lives in the runtime directory it was started
-	 * with, which is not always the login shell's (Wayland's is the
-	 * compositor's run/). Asked of the bridge under the same environment. */
-	if (!bare_runtime(dest, dir, pre, e->penv, extra, rt, sizeof rt)) {
-		snprintf(e->skip, sizeof e->skip, "no runtime directory there");
-		return false;
-	}
-	snprintf(e->sock, sizeof e->sock, "%.240s/fenestal-%ld.sock", rt, pid);
+	snprintf(e->sock, sizeof e->sock, "%.299s/fenestal-%ld.sock", rt, pid);
 	{
 		char q[900];
 		port_question(q, sizeof q, e->sock, pid);
@@ -2529,8 +2538,35 @@ static bool agent_start(Env *e, const char *variant)
 		char *slash = strrchr(dir, '/');
 		if (slash)
 			*slash = '\0';
+		/* The same rule the program's port uses, from the tree's own bridge
+		 * beside it: a Mac's TMPDIR is the user's, and where it is unset
+		 * the port makes a private directory below /tmp. The log is there
+		 * too, as a bare machine's is. */
+		char qd[1100];
+		sh_word(qd, sizeof qd, dir);
+		const char *pe = e->penv ? e->penv : "";
+		char dcmd[1800];
+		snprintf(dcmd, sizeof dcmd, "cd %s && %s%s./fenestal-mcp --dir", qd,
+				 pe, *pe ? " " : "");
+		Str  rt      = { 0 };
+		int  rrc     = -1;
+		char rtd[300] = "";
+		if (agent_ssh(e->agent, dcmd, &rt, &rrc) && rrc == 0 && rt.p) {
+			size_t l = strlen(rt.p);
+			while (l && (rt.p[l - 1] == '\n' || rt.p[l - 1] == '\r'))
+				l--;
+			if (l < sizeof rtd)
+				snprintf(rtd, sizeof rtd, "%.*s", (int)l, rt.p);
+		}
+		str_free(&rt);
+		if (!pf_plain_path(rtd)) {
+			snprintf(e->skip, sizeof e->skip,
+					 "no private socket directory on the Mac");
+			return false;
+		}
 		snprintf(e->remote_log, sizeof e->remote_log,
-				 "/tmp/fenestal-stress-%.80s-%s.log", e->name, variant);
+				 "%.299s/fenestal-stress-%.80s-%.24s.log", rtd, e->name,
+				 variant);
 		Str cmd = { 0 };
 		str_addf(&cmd, "cd %.700s; ", dir);
 		launch_head(&cmd, e->remote_log);
@@ -2587,31 +2623,7 @@ static bool agent_start(Env *e, const char *variant)
 		const long pid = strtol(out.p, NULL, 10);
 		str_free(&out);
 		e->remote_pid = pid;
-		/* The same rule the program's port uses, from the tree's own bridge
-		 * beside it: a Mac's TMPDIR is the user's, and where it is unset
-		 * the port makes a private directory below /tmp. */
-		char qd[1100];
-		sh_word(qd, sizeof qd, dir);
-		const char *pe = e->penv ? e->penv : "";
-		char dcmd[1800];
-		snprintf(dcmd, sizeof dcmd, "cd %s && %s%s./fenestal-mcp --dir", qd,
-				 pe, *pe ? " " : "");
-		Str rt = { 0 };
-		agent_ssh(e->agent, dcmd, &rt, &rc);
-		char rtd[300] = "";
-		if (rc == 0 && rt.p && *rt.p) {
-			size_t l = strlen(rt.p);
-			while (l && (rt.p[l - 1] == '\n' || rt.p[l - 1] == '\r'))
-				l--;
-			snprintf(rtd, sizeof rtd, "%.*s", (int)l, rt.p);
-		}
-		str_free(&rt);
-		if (!*rtd) {
-			snprintf(e->skip, sizeof e->skip,
-					 "no private socket directory on the Mac");
-			return false;
-		}
-		snprintf(e->sock, sizeof e->sock, "%.240s/fenestal-%ld.sock", rtd,
+		snprintf(e->sock, sizeof e->sock, "%.299s/fenestal-%ld.sock", rtd,
 				 pid);
 		char q[900];
 		port_question(q, sizeof q, e->sock, pid);
@@ -3364,7 +3376,7 @@ bool env_capture(Env *e, const char *path)
 	if (e->agent) {
 		const char *remote = e->kind == EK_WIN64_VULKAN ||
 									 e->kind == EK_WIN64_D3D12
-								 ? "C:\\fenestal\\drive\\shot.bmp"
+								 ? AGENT_OUT "\\shot.bmp"
 								 : "fenestal/drive/shot.png";
 		return agent_shot(e->agent, remote, path);
 	}
@@ -3377,44 +3389,28 @@ bool env_capture(Env *e, const char *path)
 					 e->xauth, e->display, e->win, path);
 			return system(cmd) == 0;
 		}
-		if (e->kind == EK_WAYLAND_BARE && e->freebsd) {
-			/* grim, the compositor's own screenshot, with the socket and
-			 * runtime directory sway made for it. */
+		if (e->kind == EK_WAYLAND_BARE) {
+			/* The compositor's own screenshot -- grim's of sway on FreeBSD,
+			 * weston's screenshooter's else -- with the compositor's socket
+			 * and runtime directory, the picture written in that, which is
+			 * the account's alone. */
 			char drv[900], run[900], disp[300], remote[1000];
 			snprintf(drv, sizeof drv, "%s/fenestal-drive", e->home);
 			if (!bare_wayland_env(e->dest, drv, run, sizeof run, disp,
 								  sizeof disp))
 				return false;
-			snprintf(remote, sizeof remote, "%.700s/fnl-grim-%ld.png", run,
+			snprintf(remote, sizeof remote, "%.700s/fnl-shot-%ld.png", run,
 					 (long)getpid());
 			char cmd[5000], qd[700];
 			sh_word(qd, sizeof qd, e->dest);
 			snprintf(cmd, sizeof cmd,
 					 "ssh -n %s %s "
-					 "'XDG_RUNTIME_DIR=%.700s WAYLAND_DISPLAY=%.100s grim "
+					 "'XDG_RUNTIME_DIR=%.700s WAYLAND_DISPLAY=%.100s %s "
 					 "%.900s' >/dev/null 2>&1 && "
 					 "scp -q %s %.300s:%.900s '%.900s'",
-					 ssh_opts(e->dest), qd, run, disp, remote,
+					 ssh_opts(e->dest), qd, run, disp,
+					 e->freebsd ? "grim" : "weston-screenshooter", remote,
 					 ssh_opts(e->dest), e->dest, remote, path);
-			const bool got = system(cmd) == 0;
-			remote_rm(e, qd, remote);
-			return got;
-		}
-		if (e->kind == EK_WAYLAND_BARE) {
-			/* weston's own screenshooter writes the file there. */
-			char remote[300];
-			snprintf(remote, sizeof remote, "/tmp/fnl-weston-%ld.png",
-					 (long)getpid());
-			char cmd[2400], qd[700];
-			sh_word(qd, sizeof qd, e->dest);
-			snprintf(cmd, sizeof cmd,
-					 "ssh -n %s %s "
-					 "'XDG_RUNTIME_DIR=/run/user/$(id -u) "
-					 "WAYLAND_DISPLAY=wayland-fenestal weston-screenshooter "
-					 "%.200s' >/dev/null 2>&1 && "
-					 "scp -q %s %.400s:%.200s '%s'",
-					 ssh_opts(e->dest), qd, remote, ssh_opts(e->dest),
-					 e->dest, remote, path);
 			const bool got = system(cmd) == 0;
 			remote_rm(e, qd, remote);
 			return got;
@@ -3519,17 +3515,20 @@ void env_console_keyboard(Env *e, char layout[64], char variant[64],
 		bare_console_keyboard(e->dest, layout, variant, options);
 }
 
+/* A connector's name as the kernel spells it (HDMI-A-1). It goes into what
+ * root's shell runs there, in two scripts as a path, which a quote would not
+ * keep inside /sys/class/drm, and it comes from the program's port, where
+ * anything of the account's may answer. */
+static bool connector_name(const char *s)
+{
+	return *s && !s[strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+							  "abcdefghijklmnopqrstuvwxyz0123456789-")];
+}
+
 bool env_force_output(Env *e, const char *name, const char *state)
 {
-	if (!e->remote || !e->dest[0] || !name || !*name)
+	if (!e->remote || !e->dest[0] || !name || !connector_name(name))
 		return false;
-	/* The connector's name as the kernel spells it (HDMI-A-1): it is a
-	 * path in root's shell there, which a quote would not keep inside
-	 * /sys/class/drm. */
-	for (const char *p = name; *p; p++)
-		if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
-			  (*p >= '0' && *p <= '9') || *p == '-'))
-			return false;
 	if (strcmp(state, "off") && strcmp(state, "on") && strcmp(state, "detect"))
 		return false;
 	char script[700];
@@ -3552,12 +3551,8 @@ bool env_force_output(Env *e, const char *name, const char *state)
 bool env_force_output_heard(Env *e, const char *name, const char *state,
 							double wait)
 {
-	if (!e->remote || !e->dest[0] || !name || !*name)
+	if (!e->remote || !e->dest[0] || !name || !connector_name(name))
 		return false;
-	for (const char *p = name; *p; p++)
-		if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
-			  (*p >= '0' && *p <= '9') || *p == '-'))
-			return false;
 	if (strcmp(state, "off") && strcmp(state, "on") && strcmp(state, "detect"))
 		return false;
 	/* The window is the write's own moment and no longer: an event the
@@ -3611,7 +3606,7 @@ bool env_log(Env *e, Str *out)
 		char cmd[1800], qd[700];
 		sh_word(qd, sizeof qd, e->dest);
 		snprintf(cmd, sizeof cmd,
-				 "%sssh -n %s %s 'cat %.240s' 2>/dev/null",
+				 "%sssh -n %s %s 'cat %.511s' 2>/dev/null",
 				 ssh_bound(SSH_BOUND_S), ssh_opts(e->dest), qd,
 				 e->remote_log);
 		int rc = -1;
@@ -3634,7 +3629,7 @@ long env_log_size(Env *e)
 		char cmd[1800], qd[700];
 		sh_word(qd, sizeof qd, e->dest);
 		snprintf(cmd, sizeof cmd,
-				 "%sssh -n %s %s 'wc -c < %.240s' 2>/dev/null",
+				 "%sssh -n %s %s 'wc -c < %.511s' 2>/dev/null",
 				 ssh_bound(SSH_BOUND_S), ssh_opts(e->dest), qd,
 				 e->remote_log);
 		Str        o  = { 0 };
@@ -3662,7 +3657,7 @@ bool env_log_from(Env *e, long from, Str *out)
 		char cmd[1800], qd[700];
 		sh_word(qd, sizeof qd, e->dest);
 		snprintf(cmd, sizeof cmd,
-				 "%sssh -n %s %s 'tail -c +%ld %.240s' "
+				 "%sssh -n %s %s 'tail -c +%ld %.511s' "
 				 "2>/dev/null",
 				 ssh_bound(SSH_BOUND_S), ssh_opts(e->dest), qd, from + 1,
 				 e->remote_log);
@@ -3688,11 +3683,6 @@ bool env_display_shot(Env *e, const char *path)
 {
 	if (!e->remote || !e->dest[0] || !e->there[0] || e->freebsd)
 		return false;
-	char dir[900];
-	snprintf(dir, sizeof dir, "%s", e->there);
-	char *slash = strrchr(dir, '/');
-	if (slash)
-		*slash = '\0';
 	/* The output the window is on, which the first CRTC lit need not be:
 	 * the console can still be on another. */
 	Str  s     = { 0 };
@@ -3704,36 +3694,26 @@ bool env_display_shot(Env *e, const char *path)
 		str_free(&v);
 	}
 	str_free(&s);
-	char remote[300], local[400];
-	snprintf(remote, sizeof remote, "/tmp/fenestal-scanout-%ld.ppm",
-			 (long)getpid());
+	if (!connector_name(outname))
+		outname[0] = '\0';
+	/* Straight into the file here: the picture is root's, of the whole
+	 * screen, and is left in no directory there. */
+	char local[400], rootd[300], qroot[700], cmd[2400];
 	snprintf(local, sizeof local, "%s.ppm", path);
-	char script[900];
-	snprintf(script, sizeof script,
-			 "'%.600s/kms_grab'%s%s > %.200s", dir,
-			 outname[0] ? " --output " : "", outname, remote);
-	char *said = NULL;
-	int   rc   = -1;
-	const bool ran = bare_root_sh(e->dest, script, &said, &rc);
-	free(said);
-	if (!ran || rc != 0)
+	bare_root(e->dest, rootd, sizeof rootd);
+	sh_word(qroot, sizeof qroot, rootd);
+	snprintf(cmd, sizeof cmd,
+			 "%sssh -n %s %s '" BARE_ROOT_DIR "/kms_grab%s%s' > '%.399s'",
+			 ssh_bound(2 * SSH_BOUND_S), ssh_opts(rootd), qroot,
+			 outname[0] ? " --output " : "", outname, local);
+	if (system(cmd) != 0) {
+		remove(local);
 		return false;
-	char scp[1600];
-	snprintf(scp, sizeof scp, "scp -q %s '%.400s:%.200s' '%.300s'",
-			 ssh_opts(e->dest), e->dest, remote, local);
-	const bool got = system(scp) == 0;
-	/* Removed as root, who wrote it: in /tmp, sticky, the account cannot. */
-	char rm[300];
-	snprintf(rm, sizeof rm, "rm -f %.240s", remote);
-	char *rm_said = NULL;
-	(void)bare_root_sh(e->dest, rm, &rm_said, NULL);
-	free(rm_said);
-	if (!got)
-		return false;
+	}
 	/* ImageMagick takes the PPM to the PNG every picture check reads. */
 	char conv[1600];
-	snprintf(conv, sizeof conv, "convert '%.300s' '%.300s' 2>/dev/null",
-			 local, path);
+	snprintf(conv, sizeof conv,
+			 "convert 'ppm:%.399s' 'png:%.399s' 2>/dev/null", local, path);
 	const bool ok = system(conv) == 0;
 	if (!ok)
 		rename(local, path);

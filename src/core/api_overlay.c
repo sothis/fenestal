@@ -250,6 +250,45 @@ void fnl_overlay_text(FnlApp *app, int x, int y, FnlTextSize sz, FnlColor c,
  * written without a lock between them: fenestal.h says so where the calls are
  * declared, and a worker that has pixels posts them (fnl_post()). */
 
+/* The blocks of destroyed images, oldest first. None is given back to the
+ * system: a caller may name an image it has destroyed, or one that went with
+ * its window, and ask about it, draw it or destroy it again, and a block that
+ * stays an image's answers that it is none, where the heap's next owner of it
+ * would answer anything. One is used again only once this many died after it,
+ * so an old pointer names nothing for a long time and not another picture at
+ * once. Any window's, hence the lock. */
+#define IMAGE_DEAD_KEPT 1024
+static FnlMutex image_dead_lock = FNL_MUTEX_STATIC;
+static FnlImage *image_dead, *image_dead_last;
+static int image_dead_n;
+
+static FnlImage *image_block(void)
+{
+	FnlImage *img = NULL;
+	fnl_mutex_lock(&image_dead_lock);
+	if (image_dead_n > IMAGE_DEAD_KEPT) {
+		img        = image_dead;
+		image_dead = img->next;
+		image_dead_n--;
+		memset(img, 0, sizeof *img);
+	}
+	fnl_mutex_unlock(&image_dead_lock);
+	return img ? img : calloc(1, sizeof *img);
+}
+
+static void image_block_dead(FnlImage *img)
+{
+	memset(img, 0, sizeof *img);
+	fnl_mutex_lock(&image_dead_lock);
+	if (image_dead_last)
+		image_dead_last->next = img;
+	else
+		image_dead = img;
+	image_dead_last = img;
+	image_dead_n++;
+	fnl_mutex_unlock(&image_dead_lock);
+}
+
 /* Bytes a pixel of this format, or 0 for one there is none of. */
 static unsigned image_pixel_bytes(FnlImageFormat fmt)
 {
@@ -277,8 +316,9 @@ bool fnl_image_valid(const FnlApp *app, const FnlImage *img)
 {
 	App *a = (App *)app;
 	/* Another window's image names another device's objects, and
-	 * fnl_overlay_image() refuses it; this answer must agree. */
-	if (!a || !img || !img->pixels || img->app != a)
+	 * fnl_overlay_image() refuses it; this answer must agree. A destroyed
+	 * one has no window. */
+	if (!a || !img || img->app != a)
 		return false;
 	/* An image is drawable when the renderer drawing now can draw one and a
 	 * device has been handed back since the last loss. App::cb_gpu_created
@@ -323,13 +363,13 @@ FnlImage *fnl_image_create(FnlApp *app, int w, int h, FnlImageFormat fmt,
 		return NULL;
 	}
 
-	FnlImage *img = calloc(1, sizeof *img);
+	FnlImage *img = image_block();
 	if (!img)
 		return NULL;
 	const size_t n = (size_t)w * (size_t)h * bpp;
 	img->pixels    = malloc(n);
 	if (!img->pixels) {
-		free(img);
+		image_block_dead(img);
 		return NULL;
 	}
 	/* The copy: the caller's may be a stack buffer, and a rebuild reads this
@@ -345,13 +385,13 @@ FnlImage *fnl_image_create(FnlApp *app, int w, int h, FnlImageFormat fmt,
 }
 
 /* An image off its list: its device object, if the renderer made one, and
- * its memory. */
+ * its pixels. */
 static void image_drop(App *a, FnlImage *img)
 {
 	if (img->gpu && a->renderer && RENDERER(a)->image_free)
 		RENDERER(a)->image_free(a, img);
 	free(img->pixels);
-	free(img);
+	image_block_dead(img);
 }
 
 void fnl_image_destroy(FnlImage *img)
@@ -360,7 +400,7 @@ void fnl_image_destroy(FnlImage *img)
 		return;
 	App *a = img->app;
 	if (!a)
-		return;
+		return; /* destroyed already, or gone with its window */
 	/* The list and the renderer's object are the render thread's, which may
 	 * be walking or drawing them now. */
 	if (!app_renderer_state_ours(a)) {

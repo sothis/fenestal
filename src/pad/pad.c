@@ -124,6 +124,7 @@ int pad_attach(Pads *p, const char *name, uint16_t vendor, uint16_t product,
 		const size_t keep = utf8_fit(n, strlen(n), sizeof s->name);
 		memcpy(s->name, n, keep);
 		s->name[keep]       = '\0';
+		text_one_line(s->name, ' '); /* the device's own string */
 		s->raw_button_count = raw_buttons < 0 ? 0
 							  : raw_buttons > 64 ? 64
 												 : raw_buttons;

@@ -27,7 +27,8 @@
  * for a delete that never comes rather than sending the rest. Four, not two,
  * because an owner given up on keeps watching its property, and two give-ups
  * would bring the next request back onto the first one's. Nor is the
- * given-up property deleted, which would be that delete.
+ * given-up property deleted, which would be that delete: what lands there is
+ * emptied (clip_late()).
  */
 
 #include "core/app.h"
@@ -64,14 +65,70 @@ static uint32_t clip_stamp(struct BackendState *p)
 
 /* Where this request's answer is asked to be put. */
 #define CLIP_PROPS 4
+static const int CLIP_PROP[CLIP_PROPS] = {
+	FNL_ATOM_FNL_PASTE, FNL_ATOM_FNL_PASTE2, FNL_ATOM_FNL_PASTE3,
+	FNL_ATOM_FNL_PASTE4
+};
 static xcb_atom_t clip_prop(const struct BackendState *p)
 {
-	switch (p->clip_alt) {
-	case 1: return p->atom[FNL_ATOM_FNL_PASTE2];
-	case 2: return p->atom[FNL_ATOM_FNL_PASTE3];
-	case 3: return p->atom[FNL_ATOM_FNL_PASTE4];
-	default: return p->atom[FNL_ATOM_FNL_PASTE];
-	}
+	return p->atom[CLIP_PROP[p->clip_alt % CLIP_PROPS]];
+}
+
+static xcb_window_t clip_owner(struct BackendState *p)
+{
+	xcb_get_selection_owner_reply_t *r = xcb_get_selection_owner_reply(
+		p->conn,
+		xcb_get_selection_owner(p->conn, p->atom[FNL_ATOM_CLIPBOARD]), NULL);
+	const xcb_window_t w = r ? r->owner : XCB_NONE;
+	free(r);
+	return w;
+}
+
+/* The request itself. The owner is asked for ahead of it: one that takes the
+ * selection in between is then asked and not remembered, and the next request
+ * only asks again. */
+static void clip_convert(struct BackendState *p, xcb_timestamp_t at)
+{
+	p->clip_from  = clip_owner(p);
+	p->clip_asked = true;
+	p->clip_time  = at;
+	xcb_convert_selection(p->conn, p->window, p->atom[FNL_ATOM_CLIPBOARD],
+						  p->atom[FNL_ATOM_UTF8_STRING], clip_prop(p), at);
+}
+
+/* Something is on a property no request reads from any more: an owner given
+ * up on has answered after all, and what it wrote is text that every client
+ * can read for as long as the window is open. Emptied rather than deleted,
+ * which under INCR asks the owner for the next piece. How much is there is
+ * asked first, the emptying being a new value as well. */
+static void clip_late(struct BackendState *p, xcb_atom_t prop)
+{
+	bool ours = false;
+	for (int i = 0; i < CLIP_PROPS; i++)
+		ours |= prop == p->atom[CLIP_PROP[i]];
+	if (!ours || prop == XCB_ATOM_NONE)
+		return;
+	xcb_get_property_reply_t *r = xcb_get_property_reply(
+		p->conn,
+		xcb_get_property(p->conn, 0, p->window, prop,
+						 XCB_GET_PROPERTY_TYPE_ANY, 0, 0),
+		NULL);
+	if (r && r->bytes_after)
+		xcb_change_property(p->conn, XCB_PROP_MODE_REPLACE, p->window, prop,
+							XCB_ATOM_STRING, 8, 0, NULL);
+	free(r);
+}
+
+/* The request in flight is given up. An owner asked may yet answer, onto the
+ * property it was given, or has and not said so: the next request is asked
+ * for on the next of the four. */
+static void clip_give_up(struct BackendState *p)
+{
+	const xcb_atom_t was = clip_prop(p);
+	if (!p->clip_asked)
+		return;
+	p->clip_alt = (uint8_t)((p->clip_alt + 1) % CLIP_PROPS);
+	clip_late(p, was);
 }
 
 /* The paste is over, with `data` as the answer. NULL is no text -- which is
@@ -112,7 +169,7 @@ static void clip_read(App *a)
 		return;
 	}
 	const char *data = xcb_get_property_value(r);
-	const size_t len = (size_t)xcb_get_property_value_length(r);
+	const size_t len = x11_prop_bytes(r);
 	clip_in_renew(&p->clip);
 	/* A read that left some of it deletes nothing, and an owner sending by
 	 * INCR would wait on this one for good. */
@@ -178,21 +235,19 @@ void x11_clip_property(App *a, const xcb_property_notify_event_t *e)
 			 * this has had the selection taken at a later time, by a later
 			 * copy, which is the one that should win, and nothing here
 			 * waits on knowing. */
-			p->clip_owning = false;
+			p->clip_owning   = false;
+			p->clip_own_time = e->time;
 			xcb_set_selection_owner(p->conn, p->window,
 									p->atom[FNL_ATOM_CLIPBOARD], e->time);
 		} else if (p->clip_waiting && !p->clip_asked &&
 				   n == p->clip_stamp_paste) {
 			/* With no owner the server answers at once with no property.
 			 * An owner that never answers is what the deadline is for. */
-			p->clip_asked = true;
-			p->clip_time = e->time;
-			xcb_convert_selection(p->conn, p->window,
-								  p->atom[FNL_ATOM_CLIPBOARD],
-								  p->atom[FNL_ATOM_UTF8_STRING],
-								  clip_prop(p), e->time);
+			clip_convert(p, e->time);
 		}
-	} else if (p->clip_waiting && e->atom == clip_prop(p) && p->clip_incr) {
+	} else if (!p->clip_waiting || e->atom != clip_prop(p)) {
+		clip_late(p, e->atom);
+	} else if (p->clip_incr) {
 		clip_read(a);
 	}
 }
@@ -204,10 +259,7 @@ void x11_clip_expire(App *a)
 	struct BackendState *p = a->backend_state;
 	if (!p->clip_waiting || !clip_in_expired(&p->clip))
 		return;
-	/* An owner asked may yet answer, onto the property it was given: the
-	 * next request is asked for on the next of the four. */
-	if (p->clip_asked)
-		p->clip_alt = (uint8_t)((p->clip_alt + 1) % CLIP_PROPS);
+	clip_give_up(p);
 	clip_finish(a, NULL, 0);
 }
 
@@ -216,33 +268,29 @@ void x11_clipboard_request(App *a)
 	struct BackendState *p = a->backend_state;
 	/* One already on its way answers both -- asking again would put a
 	 * second answer on the property the first is still arriving through --
-	 * unless this window copied since it was asked: then the clipboard it
-	 * asks for is the copy, and the one on its way is given up, its late
-	 * answer left on the property no longer read. One answer still serves
-	 * every waiting request, as on Wayland (wl_clipboard_request()). */
-	if (p->clip_waiting && !p->clip_copied)
+	 * unless somebody copied since it was asked, this window or another
+	 * program: then the clipboard it asks for is that copy, and the one on
+	 * its way is given up, its late answer landing on a property no longer
+	 * read. One answer still serves every waiting request, as on Wayland
+	 * (wl_clipboard_request()). */
+	if (p->clip_waiting && !p->clip_copied &&
+		(!p->clip_asked || clip_owner(p) == p->clip_from))
 		return;
-	if (p->clip_waiting && p->clip_asked)
-		p->clip_alt = (uint8_t)((p->clip_alt + 1) % CLIP_PROPS);
+	if (p->clip_waiting)
+		clip_give_up(p);
 	p->clip_copied = false;
 	p->clip_incr = p->clip_over = p->clip_asked = false;
 	p->clip.len = 0;
 	p->clip_waiting = true;
-	clip_in_renew(&p->clip);
+	clip_in_begin(&p->clip);
 	/* ICCCM wants ConvertSelection stamped with a server time rather than
 	 * CurrentTime, and an owner may refuse one from before it took the
 	 * selection, so the time is the server's when this stamp comes back.
 	 * Written after the stamp of any copy made before it, it comes back
 	 * after that one, and so the ownership reaches the server first. */
 	p->clip_stamp_paste = clip_stamp(p);
-	if (!p->clip_stamp_paste) {
-		p->clip_asked = true;
-		p->clip_time = XCB_CURRENT_TIME;
-		xcb_convert_selection(p->conn, p->window,
-							  p->atom[FNL_ATOM_CLIPBOARD],
-							  p->atom[FNL_ATOM_UTF8_STRING], clip_prop(p),
-							  XCB_CURRENT_TIME);
-	}
+	if (!p->clip_stamp_paste)
+		clip_convert(p, XCB_CURRENT_TIME);
 }
 
 void x11_clipboard_set(App *a)
@@ -256,9 +304,11 @@ void x11_clipboard_set(App *a)
 	 * already gets the new string. */
 	p->clip_stamp_own = clip_stamp(p);
 	p->clip_owning = p->clip_stamp_own != 0;
-	if (!p->clip_owning)
+	if (!p->clip_owning) {
+		p->clip_own_time = 0;
 		xcb_set_selection_owner(p->conn, p->window,
 								p->atom[FNL_ATOM_CLIPBOARD], XCB_CURRENT_TIME);
+	}
 	/* A paste still on its way asked for the clipboard before this copy and
 	 * keeps the answer it asked for, unless another request follows the
 	 * copy (x11_clipboard_request()): its stamp is then written after this
@@ -312,6 +362,24 @@ void x11_selection_request(App *a, const xcb_selection_request_event_t *e)
 	memcpy(ev, &n, sizeof n);
 	xcb_send_event(p->conn, 0, e->requestor, XCB_EVENT_MASK_NO_EVENT,
 				   (const char *)ev);
+}
+
+/* Another program has copied, and the string behind the offer goes with the
+ * offer: kept, a password copied here would be this process's to lose long
+ * after it was replaced. Not for the end of an earlier ownership, come
+ * behind a newer copy: one whose stamp is still out, or one that took the
+ * selection later than the client named here did. */
+void x11_selection_clear(App *a, const xcb_selection_clear_event_t *e)
+{
+	struct BackendState *p = a->backend_state;
+	if (e->owner != p->window ||
+		e->selection != p->atom[FNL_ATOM_CLIPBOARD] || p->clip_owning)
+		return;
+	if (p->clip_own_time && (int32_t)(e->time - p->clip_own_time) < 0)
+		return;
+	free(a->clip_out);
+	a->clip_out     = NULL;
+	a->clip_out_len = 0;
 }
 
 void x11_selection_notify(App *a, const xcb_selection_notify_event_t *e)

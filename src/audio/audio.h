@@ -201,6 +201,14 @@ bool audio_device_add(AudioDeviceList *list, const char *id, const char *name,
  * continuation byte so no character is split; NULL is empty. */
 void audio_text_copy(char *dst, size_t cap, const char *src);
 
+/* `n` samples of a float stream, each that is not a number, or infinite, made
+ * silence: the sound service mixes what it is handed into every other
+ * program's sound. What a program's own decoder wrote in `fill` may hold one,
+ * and so may what the mixer made, gains each finite having a product that is
+ * not; the limiter, too, reads an infinite peak as a gain of 0 and makes it
+ * NaN. One test a sample, over a block still in the cache. */
+void audio_finite(float *buf, size_t n);
+
 /* The device the stream plays on now, as its backend learns it: counted a
  * move where it differs from one the stream played on before. Never from
  * within a fill, which must not wait on dev_lock. WASAPI's thread, which

@@ -206,6 +206,9 @@ void xkb_source_free(XkbSource *src);
 /* A whole file of at most `budget` bytes, terminated, or NULL. */
 char *xkb_read_file(const char *path, size_t budget, size_t *len);
 
+/* The most text read for one keymap: a compiled one is tens of kilobytes. */
+#define XKB_BYTES_MAX ((size_t)4 << 20)
+
 /* Fill a keymap from XKB's text format, as a Wayland compositor sends it.
  * False when nothing usable was found, which leaves the map empty and text
  * entry silent rather than wrong. `text` need not be terminated. With no
@@ -258,7 +261,8 @@ bool keymap_rules_resolve(const char *rules, size_t len, const KeymapNames *n,
 						  char *keycodes, size_t keycodes_size,
 						  char *symbols, size_t symbols_size);
 
-/* Where the data is: XKB_CONFIG_ROOT as given, else the first of
+/* Where the data is: XKB_CONFIG_ROOT as given, to a process with no more
+ * privilege than its caller (env_get()), else the first of
  * /usr/share/X11/xkb, /usr/share/xkeyboard-config-2 and the same two under
  * /usr/local (FreeBSD's ports) with a symbols directory; NULL with none. */
 const char *keymap_data_root(void);

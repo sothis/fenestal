@@ -9,8 +9,9 @@
  * tree; copied to the bare machine and run there as root, then a move off
  * <driver> asked for -- drivermove, or the GPU box:
  *
- *   scp build/linux/linux-x86_64-v2/release/driverkill root@schenker:/tmp/
- *   ssh root@schenker /tmp/driverkill 0000:01:00.0 nouveau
+ *   scp build/linux/linux-x86_64-v2/release/driverkill \
+ *       root@schenker:fenestal-drive/
+ *   ssh root@schenker '~/fenestal-drive/driverkill 0000:01:00.0 nouveau'
  *
  * It waits for the GPU to be on <driver>, then for a move's service to
  * start and the GPU's driver link to go, freezes the service's cgroup there

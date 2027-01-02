@@ -381,6 +381,17 @@ static double from_pt(const App *a, double v)
 	return v * want_s120(a) / (a->backend_state->backing * 120.0);
 }
 
+/* What the window server takes of a window's side and of its place, by
+ * AppKit's reference (setFrame:display:): what it makes of more is not said,
+ * and a caller may ask for a window as large as a picture it was handed. */
+#define WIN_SIDE_MAX 10000.0
+#define WIN_AT_MAX 16000.0
+
+static CGFloat held(CGFloat v, CGFloat lo, CGFloat hi)
+{
+	return fmin(fmax(v, lo), hi);
+}
+
 /* Where an event landed, in the library's window points: the view is
  * flipped, so y counts down from the top as the library's does. */
 static NSPoint event_pt(const App *a, NSEvent *e)
@@ -433,6 +444,7 @@ static int screens_named(NSArray<NSScreen *> *screens,
 					 same + 1);
 		else
 			snprintf(names[i], OUTPUT_NAME_MAX, "%s", u ? u : "");
+		text_one_line(names[i], '?');
 	}
 	return n;
 }
@@ -1968,6 +1980,17 @@ static void release_held_keys(App *a)
 	return first;
 }
 
+/* What AppKit keeps of a program to open it again with is read at its next
+ * start, from a file any program of the user's may write: only the classes
+ * AppKit expects of it are made from it. AppKit says so itself from macOS 14
+ * where the program was built against that system; the library keeps nothing
+ * there, and a caller cannot say it, the delegate being the library's. */
+- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)s
+{
+	(void)s;
+	return YES;
+}
+
 /* The Apple event's reason for a quit (AERegistry.h's kAEQuitReason and the
  * values it lists: kAEQuitAll, kAEShutDown, kAERestart and kAEReallyLogOut,
  * spelt out as the Carbon headers are not included). A system ending its
@@ -2360,9 +2383,17 @@ static void app_launch(void)
 	 * press-and-hold holds it back instead, to offer its accents -- the
 	 * first five repeats of a held A typed nothing. Registered as this
 	 * program's default, so that a user who set it says otherwise; the
-	 * accents are still the dead keys'. */
-	[NSUserDefaults.standardUserDefaults
-		registerDefaults:@{ @"ApplePressAndHoldEnabled" : @NO }];
+	 * accents are still the dead keys'.
+	 *
+	 * And how long AppKit waits for a text another program has only promised
+	 * the pasteboard, on the thread that runs every window: two minutes
+	 * where nothing says so. Longer than the three seconds a paste has on
+	 * Linux, since what comes from another of the user's devices is a
+	 * promise too. */
+	[NSUserDefaults.standardUserDefaults registerDefaults:@{
+		@"ApplePressAndHoldEnabled" : @NO,
+		@"NSPasteboardPromiseTimeout" : @10,
+	}];
 
 	NSMenu *bar = [[NSMenu alloc] init];
 	NSMenuItem *item = [[NSMenuItem alloc] init];
@@ -2406,12 +2437,22 @@ static FnlResult cocoa_host_open(App *a)
 	hs->wake_fd[0] = hs->wake_fd[1] = -1;
 
 	@autoreleasepool {
+		/* One delegate a host, not one a window: NSApp.delegate is the
+		 * application's, and a second window setting its own would take
+		 * Command-Q and the Dock's Quit from the first. In place before the
+		 * launch, which asks it about the state kept of the last one. */
+		FnlCocoaAppDelegate *ad = [[FnlCocoaAppDelegate alloc] init];
+		ad->host = a->host;
+		[NSApplication sharedApplication];
+		NSApp.delegate = ad;
 		app_launch();
 		if (!wake_open(a->host)) {
 			/* The pipe's halves, if any were made, and the host state:
 			 * wake_open() leaves them for wake_close(), which this calls
 			 * while the app is still valid to reach the host through. */
 			const int why = errno;
+			ad->host      = NULL;
+			NSApp.delegate = nil;
 			wake_close(a);
 			free(hs);
 			a->host->backend_host = NULL;
@@ -2420,12 +2461,6 @@ static FnlResult cocoa_host_open(App *a)
 							strerror(why));
 		}
 
-		/* One delegate a host, not one a window: NSApp.delegate is the
-		 * application's, and a second window setting its own would take
-		 * Command-Q and the Dock's Quit from the first. */
-		FnlCocoaAppDelegate *ad = [[FnlCocoaAppDelegate alloc] init];
-		ad->host = a->host;
-		NSApp.delegate = ad;
 		hs->app_delegate = (void *)CFBridgingRetain(ad);
 		NSNotificationCenter *ws = NSWorkspace.sharedWorkspace
 									   .notificationCenter;
@@ -2661,6 +2696,8 @@ static FnlResult cocoa_open(App *a)
 			f.origin.x = sc.origin.x + from_pt(a, a->init_x_pt);
 			f.origin.y = sc.origin.y + sc.size.height -
 						 from_pt(a, a->init_y_pt) - f.size.height;
+			f.origin.x = held(f.origin.x, -WIN_AT_MAX, WIN_AT_MAX);
+			f.origin.y = held(f.origin.y, -WIN_AT_MAX, WIN_AT_MAX);
 			[w setFrameOrigin:f.origin];
 		}
 		[w makeKeyAndOrderFront:nil];
@@ -2994,7 +3031,8 @@ static void cocoa_request_size(App *a, int w_pt, int h_pt)
 		NSWindow *w = WIN(p);
 		NSRect f = w.frame;
 		const CGFloat top = NSMaxY(f);
-		f.size = NSMakeSize(from_pt(a, w_pt), from_pt(a, h_pt));
+		f.size = NSMakeSize(held(from_pt(a, w_pt), 1.0, WIN_SIDE_MAX),
+							held(from_pt(a, h_pt), 1.0, WIN_SIDE_MAX));
 		f.origin.y = top - f.size.height;
 		[w setFrame:f display:YES animate:NO];
 	}
@@ -3242,8 +3280,11 @@ static void cocoa_apply_size_bounds(App *a)
 
 /* ---- the clipboard ----------------------------------------------------------
  *
- * The general pasteboard, as plain text both ways. Synchronous: AppKit
- * holds the text or asks its owner for it with a bound of its own. */
+ * The general pasteboard, as plain text both ways. AppKit holds the text, or
+ * asks the program that promised it and waits, here on the main thread, which
+ * is the one a pasteboard is read from: app_launch() shortens the wait. It
+ * raises an exception for an error that is no timeout, and the drain's callers
+ * are C up to main(), so each call ends its own. */
 
 static void cocoa_clipboard_set(App *a)
 {
@@ -3253,9 +3294,14 @@ static void cocoa_clipboard_set(App *a)
 											 encoding:NSUTF8StringEncoding];
 		if (!s)
 			return;
-		NSPasteboard *pb = NSPasteboard.generalPasteboard;
-		[pb clearContents];
-		[pb setString:s forType:NSPasteboardTypeString];
+		@try {
+			NSPasteboard *pb = NSPasteboard.generalPasteboard;
+			[pb clearContents];
+			[pb setString:s forType:NSPasteboardTypeString];
+		} @catch (NSException *e) {
+			fnl_log(FNL_LOG_WARN, "the pasteboard took no text (%s)",
+					e.name.UTF8String ?: "");
+		}
 	}
 }
 
@@ -3264,8 +3310,14 @@ static void cocoa_clipboard_set(App *a)
 static void cocoa_clipboard_request(App *a)
 {
 	@autoreleasepool {
-		NSString *s = [NSPasteboard.generalPasteboard
-			stringForType:NSPasteboardTypeString];
+		NSString *s = nil;
+		@try {
+			s = [NSPasteboard.generalPasteboard
+				stringForType:NSPasteboardTypeString];
+		} @catch (NSException *e) {
+			fnl_log(FNL_LOG_WARN, "the pasteboard gave no text (%s)",
+					e.name.UTF8String ?: "");
+		}
 		const char *u = s.UTF8String;
 		app_clipboard_deliver(a, u, u ? strlen(u) : 0);
 	}

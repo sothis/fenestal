@@ -150,8 +150,29 @@ Windows, which the harness does not mind.
    "do nothing". Injected input does not reach a locked screen, and the
    harness says so and skips.
 
-4. **The task that puts the agent on the desktop**, registered by the user
-   who is logged on, from a PowerShell that is not elevated:
+4. **The directory and the task that puts the agent on the desktop.**
+   First, from an elevated PowerShell, the directory's access list: `C:\`
+   hands it down to Authenticated Users with Modify, while the harness's
+   ssh session is elevated and runs programs from it.
+
+   ```powershell
+   $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+   icacls 'C:\fenestal' /setowner '*S-1-5-32-544' /t /q | Out-Null
+   icacls 'C:\fenestal' /reset /t /q | Out-Null
+   icacls 'C:\fenestal' /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' `
+       '*S-1-5-18:(OI)(CI)F' '*S-1-3-4:(OI)(CI)RX' `
+       "${me}:(OI)(CI)RX" | Out-Null
+   New-Item -ItemType Directory -Force 'C:\fenestal\drive\out' | Out-Null
+   icacls 'C:\fenestal\drive\out' /grant "${me}:(OI)(CI)M" | Out-Null
+   ```
+
+   `S-1-3-4` is OWNER RIGHTS: without it a file's owner may rewrite its
+   access list. The agent is not elevated, so what it writes goes in
+   `drive\out`, where the account has Modify; `--status` says whether the
+   list is set.
+
+   Then the task, registered by the user who is logged on, from a
+   PowerShell that is not elevated:
 
    ```powershell
    New-Item -ItemType Directory -Force C:\fenestal\drive | Out-Null
@@ -223,9 +244,14 @@ testbed is not. The foreground rule is the same as everywhere: before
 every key `env.c` asks the library whether its window is active, has the agent
 bring it forward where it is not, and sends no key if it still is not.
 
-The agent runs programs it is sent. It connects only to the laptop's own
-loopback, which exists only while the harness's ssh connection forwards it;
-whoever holds the ssh key is whoever it obeys. No password is involved.
+The agent runs programs it is sent. It listens on two `AF_UNIX` sockets in
+`%TEMP%` under random names, which only the laptop's own account can reach;
+the harness reaches them through `fenestal-agent-link.exe` over its ssh
+session's standard input and output, so no loopback port is opened and
+nothing listens on the network. `--setup` sets `C:\fenestal`'s access list
+so that only Administrators, SYSTEM and the account (read and execute) have
+it, and what the agent writes goes to `drive\out`. Whoever holds the ssh key
+is whoever it obeys. No password is involved.
 
 ## Phase 3 — the rounds
 

@@ -23,11 +23,17 @@
 
 typedef struct Agent Agent;
 
-/* The Windows agent on `host`: the master ssh with its two reverse ports,
- * fenestal-agent.exe from a Windows tree here and its launcher copied, the
- * scheduled task run, and the agent's connection taken, greeted and found
- * answering (a locked desktop is why). NULL, with `why` filled, where it
- * could not be driven. */
+/* What the Windows agent writes there: its pictures, its programs' logs and
+ * the time of its last input. The one directory below C:\fenestal that the
+ * desktop's account may write: what the rest holds is run by the ssh session,
+ * which is an administrator's (native-windows.md). */
+#define AGENT_OUT "C:\\fenestal\\drive\\out"
+
+/* The Windows agent on `host`: the master ssh, fenestal-agent.exe and its
+ * bridge from a Windows tree here and its launcher copied, the scheduled task
+ * run, and the agent's socket dialled, the agent greeted and found answering
+ * (a locked desktop is why). NULL, with `why` filled, where it could not be
+ * driven. */
 Agent *agent_windows(const char *host, char *why, size_t n);
 
 /* The same, leaving what is running there running: agent_windows() kills a
@@ -55,9 +61,9 @@ bool agent_windows_p(Agent *a);
 bool agent_ask(Agent *a, char *said, size_t n, const char *fmt, ...)
 	MCP_PRINTF(4, 5);
 
-/* The program started on the Windows desktop, its stderr down the relay
- * port: the bridge's command into `cmd`, the child copying the log into
- * `log_path` as `relay`, and the program's pid there. The relay exits
+/* The program started on the Windows desktop, its stderr down the agent's
+ * second socket: the bridge's command into `cmd`, the child copying the log
+ * into `log_path` as `relay`, and the program's pid there. The relay exits
  * with the program's exit code (agent_run_all()'s rule: its low byte, 1
  * for a code whose low byte is 0, 125 where none came). */
 bool agent_run(Agent *a, const char *exe, const char *args,

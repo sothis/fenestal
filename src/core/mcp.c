@@ -47,16 +47,13 @@
 #endif
 #include "core/app.h"
 
+#include "core/env.h"
 #include "core/mcp_path.h"
 #include "pad/pad.h"
 
 #include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
-
-#if defined(__linux__)
-#include <sys/auxv.h>
-#endif
 
 #if defined(_WIN32)
 
@@ -87,14 +84,6 @@ static long sock_send(Sock s, const char *p, size_t n)
 static void path_remove(const char *path) { DeleteFileA(path); }
 static long own_pid(void) { return (long)GetCurrentProcessId(); }
 
-/* shortcut: Windows has no cheap file identity here, so a socket at the path
- * at exit is taken for ours; upgrade with GetFileInformationByHandle. */
-typedef struct { unsigned long long a, b; } PathId;
-static bool path_id(const char *path, PathId *id)
-{
-	id->a = id->b = 0;
-	return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-}
 static const char *err_text(int e)
 {
 	(void)e;
@@ -114,6 +103,16 @@ static bool path_is_socket(const char *path)
 		   fd.dwReserved0 == IO_REPARSE_TAG_AF_UNIX;
 }
 
+/* shortcut: Windows has no cheap file identity here, so a socket at the path
+ * at exit is taken for ours, and nothing else is; upgrade with
+ * GetFileInformationByHandle. */
+typedef struct { unsigned long long a, b; } PathId;
+static bool path_id(const char *path, PathId *id)
+{
+	id->a = id->b = 0;
+	return path_is_socket(path);
+}
+
 /* The user's own, so a stale one may be removed. Windows has no mode on
  * the file: %TEMP% is the user's, and an explicit path is the caller's. */
 static bool path_is_own_socket(const char *path)
@@ -121,11 +120,16 @@ static bool path_is_own_socket(const char *path)
 	return path_is_socket(path);
 }
 
-/* Windows has no mode on the file: the directory's ACL decides who may
- * connect, and %TEMP% is the user's. */
+/* The file for this user alone (mcp_path_own()), as its mode says elsewhere.
+ * Where it cannot be said the directory's ACL decides, which for the usual
+ * %TEMP% is the user's. */
 static bool path_private(const char *path)
 {
-	(void)path;
+	DWORD e = 0;
+	if (!mcp_path_own(path, &e))
+		fnl_log(FNL_LOG_WARN, "mcp: who may connect to %s is left to its "
+							  "directory (error %lu)", path,
+				(unsigned long)e);
 	return true;
 }
 
@@ -271,10 +275,15 @@ static bool path_is_own_socket(const char *path)
 }
 
 /* The user's alone. Set before listen(): nothing can connect until then,
- * so there is no moment the socket is anybody else's. */
+ * so there is no moment the socket is anybody else's. The name itself and not
+ * what a link there points to: a path named in the environment may be in a
+ * directory others write, and would have the mode of any file of this user's
+ * changed. glibc before 2.32 has the call and refuses the flag. */
 static bool path_private(const char *path)
 {
-	return chmod(path, S_IRUSR | S_IWUSR) == 0;
+	const mode_t own = S_IRUSR | S_IWUSR;
+	return fchmodat(AT_FDCWD, path, own, AT_SYMLINK_NOFOLLOW) == 0 ||
+		   (path_is_own_socket(path) && chmod(path, own) == 0);
 }
 
 static void sock_flags(Sock s)
@@ -329,33 +338,18 @@ static bool sock_gone(Sock s)
 	return sock_poll(&pf, 1, 0) > 0 && (pf.revents & gone);
 }
 
-/* The environment of a program given privileges by its file is its
- * caller's, and a control socket opened from it would be the caller's too.
- * Linux's auxiliary vector says so of a setuid, setgid or file-capability
- * process, as secure_getenv() reads it; FreeBSD and macOS have
- * issetugid(). */
-static const char *control_env(const char *name)
-{
-#if defined(_WIN32)
-	return getenv(name);
-#elif defined(__linux__)
-	return getauxval(AT_SECURE) ? NULL : getenv(name);
-#elif defined(__APPLE__) || defined(__FreeBSD__)
-	return issetugid() ? NULL : getenv(name);
-#else
-	return getenv(name);
-#endif
-}
-
 /* Where FNL_MCP=1 puts the socket: a directory of the user's alone, since
- * the socket is a remote control of the window. */
+ * the socket is a remote control of the window. A process with more
+ * privilege than its caller takes neither name for it (env_get()): POSIX
+ * then has /tmp's private one, and Windows none, %TEMP% being open to the
+ * user's every other program. */
 static bool socket_dir(char *out, size_t cap)
 {
 #if defined(_WIN32)
-	return mcp_path_dir(out, cap, control_env("TEMP"), control_env("TMP"));
+	return mcp_path_dir(out, cap, env_get("TEMP"), env_get("TMP"));
 #else
-	return mcp_path_dir(out, cap, control_env("XDG_RUNTIME_DIR"),
-						control_env("TMPDIR"));
+	return mcp_path_dir(out, cap, env_get("XDG_RUNTIME_DIR"),
+						env_get("TMPDIR"));
 #endif
 }
 
@@ -3564,24 +3558,29 @@ static void batch_one(void *ud, const char *req)
 	free(one.p);
 }
 
-/* One line: a message or a batch of them. False where the client cannot be
- * written to any more. */
-static bool handle(Mcp *m, Sock fd, char *line)
+/* One line of `len` bytes, terminated: a message or a batch of them. False
+ * where the client is to go: it cannot be written to any more, or what it
+ * speaks is not this protocol. */
+static bool handle(Mcp *m, Sock fd, char *line, size_t len)
 {
 	const char *p = line;
 	while (*p == ' ' || *p == '\t' || *p == '\r')
 		p++;
-	if (!*p)
+	/* A NUL is the terminator to every reader below, so what follows one
+	 * would pass unseen, and a line beginning with one -- a STUN message, a
+	 * length in front of a frame -- for an empty line. */
+	const bool cut = memchr(line, '\0', len) != NULL;
+	if (!*p && !cut)
 		return true;
 
 	Sb o = { 0 };
-	const char *end = json_skip(p);
+	const char *end = cut ? NULL : json_skip(p);
 	bool owed;
-	if ((!end || *end) && m->tcp) {
-		/* On a TCP port a line that is no JSON ends the client: any web
-		 * page can post to 127.0.0.1, and its request line and headers,
-		 * answered and passed over, would leave its body's lines to be
-		 * run. A socket file has no such caller. */
+	if (m->tcp && (!end || *end || (*p != '{' && *p != '['))) {
+		/* On a TCP port a line that is no message ends the client: any web
+		 * page can have its browser open 127.0.0.1, and the lines its
+		 * protocol begins with, answered and passed over, would leave the
+		 * page's own to be run. A socket file has no such caller. */
 		fnl_log(FNL_LOG_INFO, "mcp: client ends: a line that is no JSON "
 							  "on a TCP port");
 		return false;
@@ -3688,7 +3687,7 @@ static void session(Mcp *m, Sock fd, char *line)
 				continue;
 			line[i] = '\0';
 			if (!skipping)
-				alive = handle(m, fd, line + start);
+				alive = handle(m, fd, line + start, i - start);
 			skipping = false;
 			start    = i + 1;
 		}
@@ -3702,6 +3701,13 @@ static void session(Mcp *m, Sock fd, char *line)
 		if (n == MCP_LINE_MAX) {
 			if (!skipping && !send_all(m, fd, TOO_LONG, sizeof TOO_LONG - 1))
 				break;
+			/* No message, as handle() has it: a request line may be made as
+			 * long as its page likes. */
+			if (m->tcp) {
+				fnl_log(FNL_LOG_INFO, "mcp: client ends: a line longer than "
+									  "64 KiB on a TCP port");
+				break;
+			}
 			skipping = true;
 			n = 0;
 		}
@@ -3934,11 +3940,17 @@ static void open_tcp(App *a, Mcp *m, long port, const char *who)
  * not open it again. */
 void mcp_open(App *a, const char *asked)
 {
-	const char *env  = asked ? NULL : control_env("FNL_MCP");
+	const char *env  = asked ? NULL : env_get("FNL_MCP");
 	const char *want = asked ? asked : env;
 	const char *who  = asked ? "FnlInitDesc::mcp_socket" : "FNL_MCP";
-	if (!want)
+	if (!want) {
+		/* Said, or a program its own developer raised would look like one
+		 * whose port had failed. */
+		if (!asked && env_privileged() && getenv("FNL_MCP"))
+			fnl_log(FNL_LOG_WARN, "FNL_MCP: not read in a process with more "
+					"privilege than its caller; port shut");
 		return;
+	}
 	const McpWant how = want_of(want);
 	if (how == MCP_OFF)
 		return;
@@ -3963,7 +3975,7 @@ void mcp_open(App *a, const char *asked)
 		return;
 	}
 	m->app       = a;
-	const char *warp = control_env("FNL_MCP_WARP");
+	const char *warp = env_get("FNL_MCP_WARP");
 	m->warp          = want_of(warp ? warp : "0") == MCP_DEFAULT;
 	m->pad_slot      = -1;
 	m->listen_fd = SOCK_NONE;

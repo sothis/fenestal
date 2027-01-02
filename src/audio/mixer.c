@@ -569,6 +569,30 @@ static inline float sample_at(bool fl, const float *f, const int16_t *h,
 	return fl ? f[k] : (float)h[k] * (1.0f / 32768.0f);
 }
 
+/* The most a sample of a sound may be, 18 dB over full scale: a decoder's own
+ * overshoot is a little past 1, and what is far past it would come through
+ * the limiter at full scale however low its voice and its bus are set. */
+#define SAMPLE_MOST 8.0f
+
+/* A sound's floats as the mixer may meet them. They are often a downloaded
+ * file's, whose format holds any bit pattern: no number, or an infinity, is
+ * silence, and so is a denormal, which would cost the audio thread a hundred
+ * times what a sample does. On the program's thread, once, where the samples
+ * are copied. */
+static void samples_settle(FnlAudioSample sample, void *data, size_t n)
+{
+	if (sample != FNL_AUDIO_F32)
+		return;
+	float *f = data;
+	for (size_t i = 0; i < n; i++) {
+		const float a = fabsf(f[i]);
+		if (!(a >= DENORMAL && a <= FLT_MAX))
+			f[i] = 0.0f;
+		else if (a > SAMPLE_MOST)
+			f[i] = f[i] < 0.0f ? -SAMPLE_MOST : SAMPLE_MOST;
+	}
+}
+
 FnlResult fnl_audio_sound_create(const FnlAudioSoundDesc *desc,
 								 FnlAudioSound **out)
 {
@@ -627,8 +651,10 @@ FnlResult fnl_audio_sound_create(const FnlAudioSoundDesc *desc,
 	s->sample = d.sample;
 	s->max_voices = d.max_voices;
 	s->data = s + 1;
-	if (!d.stream)
+	if (!d.stream) {
 		memcpy(s->data, d.data, samples * sample_size(d.sample));
+		samples_settle(d.sample, s->data, samples);
+	}
 	*out = s;
 	return FNL_OK;
 }
@@ -655,11 +681,17 @@ uint32_t fnl_audio_sound_write(FnlAudioSound *sound, const void *data,
 	const uint32_t at = (uint32_t)(w % sound->frames);
 	const uint32_t first = n < sound->frames - at ? n : sound->frames - at;
 	unsigned char *q = sound->data;
-	if (first > 0)
-		memcpy(q + (size_t)at * frame, data, (size_t)first * frame);
-	if (n > first)
+	if (first > 0) {
+		unsigned char *to = q + (size_t)at * frame;
+		memcpy(to, data, (size_t)first * frame);
+		samples_settle(sound->sample, to, (size_t)first * sound->channels);
+	}
+	if (n > first) {
 		memcpy(q, (const unsigned char *)data + (size_t)first * frame,
 			   (size_t)(n - first) * frame);
+		samples_settle(sound->sample, q,
+					   (size_t)(n - first) * sound->channels);
+	}
 	/* Published after the samples, which the reader reads below it. */
 	fnl_atomic_store_u64(&sound->written, w + n);
 	return n;
@@ -2031,6 +2063,16 @@ static uint64_t paused_since(const AudioMixer *m, uint64_t from, uint64_t to)
 	return sum < to - from ? sum : to - from;
 }
 
+/* What a filter keeps of a state from one block to the next. One decaying in
+ * silence settles among the denormals, as a comb's does, and costs as much;
+ * one that is no number would make every block after it none, and the stream
+ * silent for as long as the voice is heard. */
+static inline float state_kept(float x)
+{
+	const float a = fabsf(x);
+	return a >= DENORMAL && a <= FLT_MAX ? x : 0.0f;
+}
+
 /* A low-pass filter over `n` frames of `nch` channels of m->src, in place,
  * of a block that starts at `off` in the period: nothing where it is off.
  * One that has just come on starts settled on its input -- from empty it
@@ -2056,10 +2098,8 @@ static void voice_filter(AudioMixer *m, Lowpass *f, uint32_t nch, uint32_t n,
 			ic2 = 2.0f * v2 - ic2;
 			x[i] = all ? v2 : x[i] + (v2 - x[i]) * (wet + d * (float)i);
 		}
-		/* A state decaying in silence settles among the denormals, as a
-		 * comb's does, and costs as much: flushed once a block. */
-		f->s1[c] = fabsf(ic1) < DENORMAL ? 0.0f : ic1;
-		f->s2[c] = fabsf(ic2) < DENORMAL ? 0.0f : ic2;
+		f->s1[c] = state_kept(ic1);
+		f->s2[c] = state_kept(ic2);
 	}
 	f->starts = false;
 }
@@ -2122,12 +2162,9 @@ static void voice_place(AudioMixer *m, Voice *v, float *buf, uint32_t n,
 		}
 		v->hpos++;
 	}
-	/* As voice_filter()'s states: the shelf decays into the denormals. */
 	for (uint32_t e = 0; e < 2; e++) {
-		if (fabsf(v->sx1[e]) < DENORMAL)
-			v->sx1[e] = 0.0f;
-		if (fabsf(v->sy1[e]) < DENORMAL)
-			v->sy1[e] = 0.0f;
+		v->sx1[e] = state_kept(v->sx1[e]);
+		v->sy1[e] = state_kept(v->sy1[e]);
 	}
 }
 
@@ -2508,19 +2545,6 @@ static void mix_block(AudioMixer *m, uint32_t ncand, float *dst, uint32_t n,
 	buses_fold(m, dst, n);
 }
 
-/* What the mix made of `n` samples that is not a number, or infinite,
- * made silence: gains each finite may have a product that is not, and a
- * float stream would hand it to the sound service, which mixes it into
- * every other program's sound; the limiter, too, reads an infinite peak
- * as a gain of 0 and makes it NaN. One test a sample, over a block still
- * in the cache. */
-static void silence_nonfinite(float *buf, size_t n)
-{
-	for (size_t j = 0; j < n; j++)
-		if (!(fabsf(buf[j]) <= FLT_MAX))
-			buf[j] = 0.0f;
-}
-
 /* The limiter over `n` frames of the device's channels: each frame's peak
  * held to the ceiling by a gain that falls to it at once and comes back
  * over LIMIT_RELEASE_S. No look-ahead, so no latency: the frame that
@@ -2745,7 +2769,7 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 				float *o = (float *)out + base;
 				if (mixing) {
 					mix_block(m, ncand, o, n, off, inv);
-					silence_nonfinite(o, samples);
+					audio_finite(o, samples);
 				}
 				if (limit)
 					limit_block(m, o, n);
@@ -2758,15 +2782,15 @@ void mixer_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped,
 				m->block[j] = (float)o[j] * (1.0f / 32768.0f);
 			if (mixing) {
 				mix_block(m, ncand, m->block, n, off, inv);
-				silence_nonfinite(m->block, samples);
+				audio_finite(m->block, samples);
 			}
 			if (limit)
 				limit_block(m, m->block, n);
 			for (size_t j = 0; j < samples; j++) {
 				/* Rounded, then held: a cast of a float out of range is
 				 * undefined, and a NaN -- gains finite each whose product
-				 * is not, or a sound's own -- is out of every range and
-				 * passes clampf(), so it is silence. */
+				 * is not -- is out of every range and passes clampf(), so
+				 * it is silence. */
 				float x = m->block[j] * 32768.0f;
 				x += x < 0.0f ? -0.5f : 0.5f;
 				o[j] = isnan(x) ? 0 : (int16_t)clampf(x, -32768.0f, 32767.0f);

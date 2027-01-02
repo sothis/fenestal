@@ -996,6 +996,12 @@ void app_publish_output_mode(App *a, const char *name, int mode_w, int mode_h)
  * change, which a forced output republish at every step of a drag does. */
 void app_publish_refresh(App *a, unsigned int mhz)
 {
+	/* No display is driven at under a hertz or at two thousand, and the loop
+	 * spaces its frames by this: a mode that says so, which a screen or a
+	 * client of the window server's can, would have it sleep for minutes, or
+	 * never. */
+	if (mhz < 1000 || mhz > 2000000)
+		mhz = 0;
 	if (fnl_atomic_load_u32(&a->out_refresh_mhz) == mhz)
 		return;
 	fnl_atomic_store_u32(&a->out_refresh_mhz, mhz);
@@ -2886,14 +2892,18 @@ void app_compose_set(App *a, const char *utf8)
 {
 	if (!utf8)
 		utf8 = "";
+	/* Mended as a paste is, and before the compare, which is with what was
+	 * kept. */
+	char text[sizeof a->compose];
+	const size_t n = utf8_fit(utf8, strlen(utf8), sizeof text);
+	memcpy(text, utf8, n);
+	text[n] = '\0';
+	text_mend(text);
+
 	fnl_mutex_lock(&a->text_lock);
-	const size_t n = utf8_fit(utf8, strlen(utf8), sizeof a->compose);
-	const bool moved =
-		strlen(a->compose) != n || memcmp(a->compose, utf8, n) != 0;
-	if (moved) {
-		memcpy(a->compose, utf8, n);
-		a->compose[n] = '\0';
-	}
+	const bool moved = strcmp(a->compose, text) != 0;
+	if (moved)
+		memcpy(a->compose, text, n + 1);
 	fnl_mutex_unlock(&a->text_lock);
 	if (!moved)
 		return;
@@ -2912,6 +2922,7 @@ void app_clipboard_take(App *a, char *owned, size_t len)
 		if (nul)
 			len = (size_t)(nul - owned);
 		owned[len] = '\0';
+		text_mend(owned); /* another program's, and promised as UTF-8 */
 	} else {
 		len = 0; /* reported as an empty clipboard, which is honest */
 	}
@@ -2923,7 +2934,7 @@ void app_clipboard_take(App *a, char *owned, size_t len)
 	fnl_mutex_unlock(&a->text_lock);
 
 	FnlEvent ev         = { .type = FNL_EVENT_CLIPBOARD };
-	ev.clipboard.length = (unsigned)len;
+	ev.clipboard.length = len > 0xFFFFFFFFu ? 0xFFFFFFFFu : (unsigned)len;
 	app_event(a, &ev);
 }
 
@@ -3179,15 +3190,20 @@ static void text_copy(char *dst, size_t cap, const char *utf8)
 	dst[n] = '\0';
 }
 
+/* A title often has a file's or a page's name in it, and goes to programs that
+ * list windows, some of them on a terminal; on macOS one that is not UTF-8 is
+ * no title at all. */
 void app_title_copy(char dst[TITLE_MAX], const char *utf8)
 {
 	text_copy(dst, TITLE_MAX, utf8 && utf8[0] ? utf8 : "Fenestal");
+	text_one_line(dst, ' ');
 }
 
 void app_ident_copy(char dst[APP_IDENT_MAX], const char *utf8,
 					const char *fallback)
 {
 	text_copy(dst, APP_IDENT_MAX, utf8 && utf8[0] ? utf8 : fallback);
+	text_one_line(dst, ' ');
 }
 
 /* Whether `s` at `i` reads `word`. */

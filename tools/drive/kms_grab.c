@@ -315,12 +315,6 @@ static int pixel_bytes(int fd, uint32_t fb_id)
 	return (int)(c.bpp / 8 ? c.bpp / 8 : 1);
 }
 
-/* The framebuffer's geometry, read again for the caller's convenience. */
-static void fb_geometry(int fd, uint32_t fb_id, FbInfo *fb)
-{
-	(void)fb_info(fd, fb_id, fb);
-}
-
 static int props_of(int fd, uint32_t obj, uint32_t kind, char names[][32],
 					int64_t vals[], int max)
 {
@@ -375,14 +369,18 @@ static bool crtc_active(int fd, uint32_t crtc)
 
 /* A framebuffer's pixels mapped: malloc'd, its whole tile rows, so the last
  * tile row runs past the height and is mapped with it; NULL where the CPU
- * may not map it, which is the GPU read-back's. */
+ * may not map it, which is the GPU read-back's. `*of`, where asked for, is
+ * the geometry the copy was made by: the program may put another buffer
+ * under the same id by a second look. */
 static unsigned char *mapped(int fd, uint32_t fb_id, int tile_rows,
-							 size_t *len)
+							 size_t *len, FbInfo *of)
 {
 	FbInfo fb;
 	if (!fb_info(fd, fb_id, &fb) || !fb.handle) {
 		return NULL;
 	}
+	if (of)
+		*of = fb;
 	if (fb.start)
 		return NULL;
 	struct map_dumb md = { .handle = fb.handle };
@@ -881,14 +879,18 @@ static bool cursor_of(int fd, uint32_t crtc, Cursor *cur)
 		if (type != PLANE_TYPE_CURSOR)
 			continue;
 		/* One not ours to map is left out of the picture, which is still
-		 * the screen's. */
+		 * the screen's, and so is one of another format than blend()
+		 * reads: a display engine may take two bytes a pixel there. */
 		size_t         len = 0;
-		unsigned char *pix = mapped(fd, g.fb_id, 1, &len);
-		if (!pix) {
+		FbInfo         fb;
+		unsigned char *pix = mapped(fd, g.fb_id, 1, &len, &fb);
+		if (!pix)
+			continue;
+		if (!fb.has2 || fb.format != FORMAT_ARGB8888 ||
+			(size_t)fb.w * 4 > fb.pitch || (size_t)fb.pitch * fb.h > len) {
+			free(pix);
 			continue;
 		}
-		FbInfo fb;
-		fb_geometry(fd, g.fb_id, &fb);
 		cur->x     = (int)cx;
 		cur->y     = (int)cy;
 		cur->w     = fb.w;
@@ -1010,7 +1012,7 @@ static bool grab(int fd, const char *card, const uint32_t *among, int n)
 							   fb.format == FORMAT_XRGB8888 ||
 							   fb.format == FORMAT_ARGB8888;
 		unsigned char *snap =
-			known ? mapped(fd, c.fb_id, tile, &len) : NULL;
+			known ? mapped(fd, c.fb_id, tile, &len, NULL) : NULL;
 		unsigned       px   = (unsigned)pixel_bytes(fd, c.fb_id);
 		uint64_t       mod  = fb.modifier;
 		unsigned       pitch = fb.pitch, w = fb.w, h = fb.h;

@@ -21,6 +21,13 @@
 /* The VT a round's Xorg and weston run on, ttyv6 on FreeBSD. */
 #define BARE_VT 7
 
+/* Root's own directory on a bare machine, in root's home, where ssh starts a
+ * command of root's: the helpers it runs for a round (uinput-hands,
+ * input-hold, kms_grab), the configuration it gives Xorg and what it writes.
+ * Never the account's fenestal-drive/, where any program of the account's
+ * could put another file in their place and have root run it. */
+#define BARE_ROOT_DIR "fenestal-drive"
+
 /* An entry of FNL_DRIVE_BARE or the bare-hosts file: `name user@address
  * [kernel drivers...] [KEY=VALUE...]`, comma-separated between machines.
  * `dest` is the ssh destination, or `name` itself where the file has none. */
@@ -50,7 +57,8 @@ void bare_console_keyboard(const char *dest, char layout[64],
  * replaced by root's, or root at the same place. */
 void bare_root(const char *dest, char *out, size_t n);
 
-/* The account's home there, trimmed. */
+/* The account's home there, trimmed. False, with `out` empty, where the
+ * machine names none or one that is no plain path (pf_plain_path()). */
 bool bare_home(const char *dest, char *out, size_t n);
 
 /* The KEY=VALUE words of a machine's line, quoted, with a space after

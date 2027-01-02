@@ -182,18 +182,19 @@ bool fault_selftest(const char *name);
 /* A variable of the environment that is there for whoever develops a program
  * and not for whoever runs it. A build without the development tools
  * (-DFNL_DEV_TOOLS=OFF, DESIGN *Building*) reads none of them, and the
- * constant folds their names out of an optimised tree. A variable a program's
- * user may need, or the testbed sets for one of its flags, is read with
- * getenv(). */
+ * constant folds their names out of an optimised tree; nor does a process
+ * with more privilege than its caller (core/env.h), whose clock, log and
+ * typed text these reach. A variable a program's user may need, or the
+ * testbed sets for one of its flags, is read with getenv(). */
+#if defined(FNL_NO_DEV_TOOLS)
 static inline const char *dev_env(const char *name)
 {
-#if defined(FNL_NO_DEV_TOOLS)
 	(void)name;
 	return NULL;
-#else
-	return getenv(name);
-#endif
 }
+#else
+const char *dev_env(const char *name); /* env.c */
+#endif
 
 /* Propagate a failure out of the current function. Early return rather than a
  * goto: almost every failure is answered by the caller tearing the whole
@@ -415,9 +416,10 @@ typedef struct {
  * again from here. The render thread's throughout -- [overlay] in
  * fenestal.h -- so none of it takes a lock: `gpu` is the renderer's object,
  * NULL until it has one for the device in hand, and freed by the renderer
- * (FnlRendererVtbl::image_free). */
+ * (FnlRendererVtbl::image_free). A destroyed one's block stays what it is,
+ * with no `app` (image_block() in api_overlay.c). */
 struct FnlImage {
-	struct FnlImage *next; /* the app's list of them */
+	struct FnlImage *next; /* the app's list of them, or the dead's */
 	App *app;
 	int w, h;
 	FnlImageFormat fmt;
@@ -1853,9 +1855,10 @@ struct FnlApp {
 	 * hit-tested. Written once at fnl_init. */
 	uint32_t no_titlebar_controls;
 
-	/* What this window is offering the desktop's clipboard. The pump's own
-	 * from the moment it takes it out of clip_pending: serving it to another
-	 * program may happen at any time after. */
+	/* What this window is offering the desktop's clipboard, or NULL. The
+	 * pump's own from the moment it takes it out of clip_pending: serving it
+	 * to another program may happen at any time after. A backend may take the
+	 * string for itself, and frees it when another program has copied. */
 	char *clip_out;
 	size_t clip_out_len;
 
@@ -2177,9 +2180,10 @@ struct FnlApp {
 	char gpu_driver_gpu[GPU_NAME_MAX];
 	char gpu_driver_home[GPU_DRIVER_NAME_MAX];
 	/* The ranking (src/core/rank.c): rank, the figures kept, read by
-	 * gpu_merge() under App::lock and written under it; rank_path the file
-	 * they are kept in, "" where FNL_GPU_RANK is off or there is nowhere
-	 * to keep them;
+	 * gpu_merge() under App::lock and written under it; rank_file the file
+	 * they are kept in, by its name in the cache directory (core/env.h),
+	 * and rank_path where that is, for the log, "" where FNL_GPU_RANK is
+	 * off or there is nowhere to keep them;
 	 * rank_target the ranked entry to move to once the list is whole,
 	 * from 1, 0 for none -- the first where nothing was named; rank_land
 	 * an entry's key to move back to instead, "" for none, where the
@@ -2189,7 +2193,8 @@ struct FnlApp {
 	 * thread's from the first frame on, with the calibration's state. */
 	RankRow rank[RANK_MAX];
 	int rank_n;
-	char rank_path[768];
+	char rank_file[128];
+	char rank_path[1024];
 	int rank_target;
 	char rank_land[RANK_ID_MAX];
 	bool rank_asked_name;
@@ -4223,9 +4228,9 @@ void text_elide(char *dst, size_t cap, const char *src, int max_w, TextSize sz);
  * inside a word where it must, and returning the lines written. See
  * fnl_text_wrap(). */
 int text_wrap(char *dst, size_t cap, const char *src, int max_w, TextSize sz);
-/* The widest prefix of `s` (at most `n` bytes, on a code point boundary) that
- * fits max_w points: what a wrapper needs and text_width() cannot do, its
- * string being terminated. */
+/* The widest prefix of `s` (at most `n` bytes, on a code point boundary, and
+ * no further than a line break) that fits max_w points: what a wrapper needs
+ * and text_width() cannot do, its string being terminated. */
 size_t text_prefix_fit(const char *s, size_t n, int max_w, TextSize sz);
 /* Which baked atlas is nearest this surface scale. */
 int scale_index(int s120);
@@ -4234,6 +4239,17 @@ int scale_index(int s120);
  * drawing, where malformed input is simply U+FFFD. */
 const char *utf8_decode(const char *s, uint32_t *out, bool *ok);
 const char *utf8_next(const char *s, uint32_t *out);
+/* Somebody else's text made fit for a line that is read as one -- a log's,
+ * the event echo's: a newline in it would begin a line that says anything,
+ * and a terminal acts on an escape. `with` goes in the place of each control
+ * character, C1's two bytes included, and of each byte that is no UTF-8,
+ * 0x9b being an escape of its own to a terminal of eight bits. In place. */
+void text_one_line(char *s, char with);
+/* Each byte that belongs to no UTF-8 character made a question mark, in
+ * place and to the same length, line breaks and all else kept: for text that
+ * is promised to be UTF-8 and is somebody else's, whose reader may rest the
+ * bounds of its own decoder on that. */
+void text_mend(char *s);
 /* How much of `len` bytes fits in `size` with a terminator, cut on a
  * character boundary. app.c. */
 size_t utf8_fit(const char *s, size_t len, size_t size);
@@ -4304,8 +4320,9 @@ bool glyph_advance(uint32_t cp, TextSize sz, int32_t *adv);
 uint32_t glyph_look(uint32_t cp, TextSize sz, int s120, int32_t *adv);
 /* That picture, for exactly this scale, in the atlas's own form: three
  * texels to the pixel, into `out` of GLYPH_CELL_BYTES, its rows packed.
- * `cl` is given its size and offsets, and no place. False where there is
- * none, or it would pass FNL_GLYPH_SIDE_MAX. */
+ * `cl` is given its size and offsets, and no place; they are all that is
+ * worked out where `out` is NULL. False where there is none, or it would
+ * pass FNL_GLYPH_SIDE_MAX. */
 #define GLYPH_CELL_BYTES                                                       \
 	((size_t)3 * FNL_GLYPH_SIDE_MAX * FNL_GLYPH_SIDE_MAX)
 bool glyph_render(uint32_t cp, TextSize sz, int s120, GlyphCell *cl,
@@ -4336,13 +4353,15 @@ void glyph_atlas_turn(App *a);
 void glyph_atlas_begin(App *a);
 void glyph_atlas_end(App *a);
 void glyph_atlas_free(App *a);
-/* The program's character for the pen: its advance, and its cell in the
- * atlas -- empty for a space, and for one whose room is still being made.
- * GLYPH_NONE where the program gave none, and GLYPH_REFUSED, its advance
- * alone set, where there is no room for it: both draw U+FFFD. */
+/* The program's character for the pen, which is at `x`, `y` in the window's
+ * pixels: its advance, and its cell in the atlas -- empty for a space, for
+ * one whose room is still being made and for one that lies outside the
+ * window, which is given no room. GLYPH_NONE where the program gave none,
+ * and GLYPH_REFUSED, its advance alone set, where there is no room for it:
+ * both draw U+FFFD. */
 typedef enum { GLYPH_NONE, GLYPH_REFUSED, GLYPH_DRAWN } GlyphFound;
-GlyphFound glyph_place(App *a, uint32_t cp, TextSize sz, GlyphCell *cl,
-					   int32_t *adv);
+GlyphFound glyph_place(App *a, uint32_t cp, TextSize sz, int x, int y,
+					   GlyphCell *cl, int32_t *adv);
 
 /* ---- drawing the text -----------------------------------------------------
  * Coordinates and sizes are in logical points; strings are UTF-8. BODY and

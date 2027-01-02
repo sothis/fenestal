@@ -18,6 +18,9 @@
 
 #include "audio/audio.h"
 
+#include <float.h>
+#include <math.h>
+
 /* The null stream's period: 10 ms, as a desktop mixer's quantum. */
 #define NULL_PERIOD_S 0.010
 /* The shortest it takes: a millisecond, a thousand wakes a second, where a
@@ -364,6 +367,13 @@ uint64_t fnl_audio_capture_first_frame(const FnlAudio *audio)
 	return first;
 }
 
+void audio_finite(float *buf, size_t n)
+{
+	for (size_t j = 0; j < n; j++)
+		if (!(fabsf(buf[j]) <= FLT_MAX))
+			buf[j] = 0.0f;
+}
+
 void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 {
 	/* Paused, the stream fades out first, and is held -- no fill, the
@@ -384,6 +394,8 @@ void audio_run(FnlAudio *s, void *out, uint32_t frames, uint32_t skipped)
 			memset(out, 0, (size_t)frames * s->device_channels * bytes);
 		} else {
 			s->fill(s->user, out, frames, skipped);
+			if (s->info.sample == FNL_AUDIO_F32)
+				audio_finite(out, (size_t)frames * s->info.channels);
 			if (s->info.channels == 1)
 				spread_mono(out, frames, bytes);
 		}
@@ -956,6 +968,9 @@ bool audio_device_add(AudioDeviceList *list, const char *id, const char *name,
 	d->size = sizeof *d;
 	audio_text_copy(d->id, sizeof d->id, id);
 	audio_text_copy(d->name, sizeof d->name, name);
+	/* A name is whatever the device, or a program that made one, says. The
+	 * id is left as it is: the service is asked for the device by it. */
+	text_one_line(d->name, '?');
 	d->is_default = is_default;
 	d->channels = channels;
 	d->rate = rate;
@@ -972,6 +987,7 @@ void audio_device_now(FnlAudio *s, const char *id, const char *name,
 	s->dev.size = sizeof s->dev;
 	audio_text_copy(s->dev.id, sizeof s->dev.id, id);
 	audio_text_copy(s->dev.name, sizeof s->dev.name, name);
+	text_one_line(s->dev.name, '?'); /* as audio_device_add()'s */
 	s->dev.is_default = is_default;
 	s->dev.channels = channels;
 	s->dev.rate = rate;

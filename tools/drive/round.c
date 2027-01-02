@@ -307,9 +307,10 @@ static bool remote_socket_dir(const char *host, const char *dir, char *out,
 	size_t n = o.n;
 	while (n && (o.p[n - 1] == '\n' || o.p[n - 1] == '\r'))
 		n--;
-	snprintf(out, cap, "%.*s", (int)n, o.p);
+	snprintf(out, cap, "%.*s", n < cap ? (int)n : 0, o.p);
 	str_free(&o);
-	return n > 0;
+	/* Into commands here and there (platform.h). */
+	return pf_plain_path(out);
 }
 
 static bool until(bool (*cond)(void *), void *ud, double base)
@@ -2537,9 +2538,17 @@ static int round_one(const char *variant, const char *backend,
 		 * `ssh <host> <dir>/fenestal-mcp`, its log asked for at the end. */
 		Prog pr;
 		memset(&pr, 0, sizeof pr);
+		/* Where its port will be, asked first: its log goes there too. */
+		char rt[256] = "";
+		if (!remote_socket_dir(g_ssh, g_remote_dir ? g_remote_dir : ".", rt,
+							  sizeof rt)) {
+			fprintf(stderr, "round: no private socket directory on %s\n",
+					g_ssh);
+			return 2;
+		}
 		char remote_log_path[512];
 		const long pid = remote_start(g_ssh, g_remote_dir ? g_remote_dir : ".",
-									  backend, renderer, variant, g_pass,
+									  rt, backend, renderer, variant, g_pass,
 									  g_n_pass, remote_log_path,
 									  sizeof remote_log_path);
 		if (pid <= 0) {
@@ -2555,14 +2564,6 @@ static int round_one(const char *variant, const char *backend,
 		/* The socket named, not left to the bridge's "newest": a program
 		 * that died leaves its own behind, and the newest file is then a
 		 * window nobody is drawing. */
-		char rt[256] = "";
-		if (!remote_socket_dir(g_ssh, g_remote_dir ? g_remote_dir : ".", rt,
-							  sizeof rt)) {
-			fprintf(stderr, "round: no private socket directory on %s\n",
-					g_ssh);
-			remote_kill(g_ssh, pid);
-			return 2;
-		}
 		char sock_path[512];
 		snprintf(sock_path, sizeof sock_path, "%.240s/fenestal-%ld.sock",
 				 rt, pid);

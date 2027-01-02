@@ -74,6 +74,7 @@ struct RawIn {
 	HANDLE     ready;
 	bool       ok;
 	DWORD      err;
+	FnlAtomicBool stop;
 	/* Which devices the thread registered: those the program had not. */
 	bool       has_mouse, has_keys;
 
@@ -125,6 +126,14 @@ static RawRecord *rec_at(struct RawIn *r, int i)
 static bool rec_dead(const RawRecord *x)
 {
 	return x->is_key ? x->key == KEY_NONE : !x->flags && !x->moved;
+}
+
+/* Two movements as one, held to what one report can say: the figures are the
+ * device's own, or any program's by SendInput(). */
+static LONG moved_sum(LONG a, LONG b)
+{
+	const LONGLONG s = (LONGLONG)a + b;
+	return s > LONG_MAX ? LONG_MAX : s < LONG_MIN ? LONG_MIN : (LONG)s;
 }
 
 static void rawin_take(struct RawIn *r, HRAWINPUT h)
@@ -179,8 +188,8 @@ static void rawin_take(struct RawIn *r, HRAWINPUT h)
 		} else {
 			RAWMOUSE *last = &r->fwd[(r->fwd_head + r->fwd_n - 1) %
 									 RAW_FORWARD].m;
-			last->lLastX += m->lLastX;
-			last->lLastY += m->lLastY;
+			last->lLastX = moved_sum(last->lLastX, m->lLastX);
+			last->lLastY = moved_sum(last->lLastY, m->lLastY);
 		}
 		post = !r->posted;
 		r->posted = true;
@@ -278,7 +287,7 @@ static void *rawin_main(void *arg)
 	}
 
 	MSG m;
-	while (GetMessageW(&m, NULL, 0, 0) > 0)
+	while (!fnl_atomic_load_bool(&r->stop) && GetMessageW(&m, NULL, 0, 0) > 0)
 		DispatchMessageW(&m);
 	return NULL;
 }
@@ -367,10 +376,11 @@ void rawin_stop(struct RawIn *r)
 	}
 	if (n)
 		RegisterRawInputDevices(rid, n, sizeof rid[0]);
-	/* A queue too full for the close still takes a quit, which ends the
-	 * loop and, with the thread, its window. */
-	if (!PostMessageW(r->hwnd, WM_CLOSE, 0, 0))
-		PostThreadMessageW(GetThreadId(r->thread), WM_QUIT, 0, 0);
+	/* Set ahead of the post, which a full queue refuses, as it would a quit,
+	 * and any program can keep it full: a thread with messages queued is
+	 * awake, and reads this. Its window goes with it either way. */
+	fnl_atomic_store_bool(&r->stop, true);
+	PostMessageW(r->hwnd, WM_CLOSE, 0, 0);
 	fnl_thread_join(r->thread);
 	UnregisterClassW(RAWIN_CLASS, r->instance);
 	CloseHandle(r->ready);

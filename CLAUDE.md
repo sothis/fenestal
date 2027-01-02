@@ -355,9 +355,10 @@ modes are `pace`, `lifecycle` and `open` -- and each demo's two, `<name>` and
   which tells the program by its `EI_OSABI`). pelf publishes no FreeBSD
   runtime, so `linuxpack` builds its noEmbed edition once from pelf 196's
   source -- Go's module proxy, checked by its module sum -- with a pinned
-  Go for the host, four changes for FreeBSD in five edits (`PELF_FIXES`: an
-  extended attribute ZFS refuses, `nodev`, `fusermount3`, a missing tool's
-  message, and the import they want; each must find its text exactly
+  Go for the host, five changes in six edits (`PELF_FIXES`: a pool under
+  `/tmp` of the run's own, an extended attribute ZFS refuses, `nodev`,
+  `fusermount3`, a missing tool's message, and the import they want; each
+  must find its text exactly
   once), and pins the result by SHA-256, the build being reproducible; the
   Go work directory is removed after.
   That runtime runs the machine's `squashfuse` and `unsquashfs` (FreeBSD's

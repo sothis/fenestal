@@ -6,15 +6,17 @@
  * fenestal-agent: what a Windows desktop can be *asked* about a window, for a
  * harness that is not on it, and on a machine with no devices of its own to
  * borrow, what it can be *made to do*. The harness copies it in and starts it
- * there (agent.c); it connects *out* and answers one line a question until
- * told to go:
+ * there (agent.c); it takes one connection and answers one line a question
+ * until told to go:
  *
- *   fenestal-agent <port> [<address>]
+ *   fenestal-agent <name>
  *
- * Outwards because Windows' firewall lets a connection out unasked: the
- * address is the laptop's own loopback, which the harness's ssh forwards
- * home. The other way round is a firewall rule, and somebody with
- * administrator rights to click it.
+ * The name is two sockets' in the user's %TEMP%: `<name>.sock` for the
+ * questions, `<name>-run.sock` for what a program it starts says. The harness
+ * reaches them as it reaches a program's port, by the bridge
+ * (tools/mcpbridge.c) run over ssh. Files and not ports: what arrives here is
+ * run, and a port on the loopback is every account's to connect to, or to bind
+ * beside the one ssh holds for a forward.
  *
  * Two halves. The first is what x11q.c asks of an X server -- the rectangle,
  * the focus, the monitor, the pointer -- and the clipboard's other program,
@@ -28,7 +30,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
-#include <ws2tcpip.h>
+#include <afunix.h>
 #include <windows.h>
 #include <tlhelp32.h>
 
@@ -40,6 +42,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+
+#include "../../src/core/mcp_path.h"
 
 #ifndef WSA_FLAG_NO_HANDLE_INHERIT
 #define WSA_FLAG_NO_HANDLE_INHERIT 0x80
@@ -837,36 +841,70 @@ static void button(Buf *r, char **a, int n)
 	mouse(r, 0, 0, 0, down ? fl : fl * 2);
 }
 
-/* ---- a program on this desktop, its output relayed ---------------------- */
+/* ---- the two sockets ----------------------------------------------------- */
 
-static SOCKET tcp_socket(void)
+/* The one a relay fetches a program's output from, listening as long as this
+ * runs. */
+static SOCKET g_runs = INVALID_SOCKET;
+
+static bool sock_path(char *out, size_t cap, const char *name,
+					  const char *suffix)
 {
-	/* Not inherited: a program started here that outlived the agent would
-	 * hold the harness's connection open behind it. */
-	return WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0,
-					  WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+	char dir[MCP_PATH_MAX];
+	if (!mcp_path_dir(dir, sizeof dir, getenv("TEMP"), getenv("TMP")))
+		return false;
+	const int n = snprintf(out, cap, "%s\\%s%s.sock", dir, name, suffix);
+	return n > 0 && (size_t)n < cap;
 }
 
-static SOCKET tcp_dial(const char *addr, unsigned short port)
+static SOCKET sock_listen(const char *path)
 {
-	struct sockaddr_in sa;
+	struct sockaddr_un sa;
 	memset(&sa, 0, sizeof sa);
-	sa.sin_family = AF_INET;
-	sa.sin_port   = htons(port);
-	if (inet_pton(AF_INET, addr, &sa.sin_addr) != 1)
+	sa.sun_family  = AF_UNIX;
+	const size_t l = strlen(path);
+	if (l >= sizeof sa.sun_path)
 		return INVALID_SOCKET;
-	SOCKET s = tcp_socket();
+	memcpy(sa.sun_path, path, l + 1);
+	/* Not inherited: a program started here that outlived the agent would
+	 * hold the harness's connection open behind it. */
+	SOCKET s = WSASocketW(AF_UNIX, SOCK_STREAM, 0, NULL, 0,
+						  WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
 	if (s == INVALID_SOCKET)
 		return s;
-	if (connect(s, (const struct sockaddr *)&sa, (int)sizeof sa) != 0) {
+	if (bind(s, (const struct sockaddr *)&sa, (int)sizeof sa) != 0) {
 		closesocket(s);
 		return INVALID_SOCKET;
 	}
-	const BOOL one = TRUE;
-	setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one,
-			   (int)sizeof one);
+	/* %TEMP% is the user's own where nobody has named another for it. */
+	DWORD e = 0;
+	if (!mcp_path_own(path, &e))
+		fprintf(stderr, "fenestal-agent: %s is as open as its directory "
+						"(error %lu)\n", path, (unsigned long)e);
+	if (listen(s, 1) != 0) {
+		closesocket(s);
+		DeleteFileA(path);
+		return INVALID_SOCKET;
+	}
 	return s;
 }
+
+/* The next to connect to a listener, waited for so many seconds. */
+static SOCKET sock_take(SOCKET l, int seconds)
+{
+	fd_set rd;
+	FD_ZERO(&rd);
+	FD_SET(l, &rd);
+	struct timeval tv = { seconds, 0 };
+	if (select(0, &rd, NULL, NULL, &tv) != 1)
+		return INVALID_SOCKET;
+	SOCKET s = accept(l, NULL, NULL);
+	if (s != INVALID_SOCKET)
+		SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
+	return s;
+}
+
+/* ---- a program on this desktop, its output relayed ---------------------- */
 
 static bool send_all(SOCKET s, const char *p, size_t n)
 {
@@ -879,29 +917,6 @@ static bool send_all(SOCKET s, const char *p, size_t n)
 		n -= (size_t)w;
 	}
 	return true;
-}
-
-/* The far end of the program's stderr is a relay beside the harness,
- * reached through the same forwarded loopback as the harness itself. A
- * forwarded port accepts whether or not anything is behind it, so the relay
- * says one byte first and a connection that does not is tried again: the
- * relay is started a moment before this is asked. */
-static SOCKET relay_dial(unsigned short port)
-{
-	for (int tries = 0; tries < 50; tries++) {
-		SOCKET s = tcp_dial("127.0.0.1", port);
-		if (s != INVALID_SOCKET) {
-			const DWORD ms = 2000;
-			setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms,
-					   (int)sizeof ms);
-			char b = 0;
-			if (recv(s, &b, 1, 0) == 1 && b == 6)
-				return s;
-			closesocket(s);
-		}
-		Sleep(100);
-	}
-	return INVALID_SOCKET;
 }
 
 typedef struct {
@@ -1005,7 +1020,7 @@ static wchar_t *env_block(char **kv, int nkv)
 	for (int i = 0; ok && i < nkv; i++) {
 		wchar_t *w = b64_wide(kv[i]);
 		added[i]   = w;
-		if (!w || !wcschr(w + 1, L'=')) {
+		if (!w || !*w || !wcschr(w + 1, L'=')) {
 			ok = false;
 			break;
 		}
@@ -1070,21 +1085,21 @@ static wchar_t *command_line(const wchar_t *exe, const wchar_t *args)
 	return c;
 }
 
-/* run <port> <exe> <command line or -> [<NAME=value> ...], all but the port
- * in base64. On this desktop, because this process is on it: a program
- * started from an ssh session has no desktop to open a window on. `all`
+/* run <exe> <command line or -> [<NAME=value> ...], in base64. On this
+ * desktop, because this process is on it: a program started from an ssh
+ * session has no desktop to open a window on. What it says goes to the relay
+ * beside the harness, which connects to this agent's second socket. `all`
  * sends standard output down the same way, for a program that is run to be
  * read and not to be driven. */
 static void start(Buf *r, char **a, int n, bool all)
 {
-	long port;
-	if (n < 4 || !to_int(a[1], &port) || port <= 0 || port > 65535) {
-		buf_adds(r, "err run wants a port, a program and its arguments");
+	if (n < 3) {
+		buf_adds(r, "err run wants a program and its arguments");
 		return;
 	}
-	wchar_t *exe  = b64_wide(a[2]);
-	wchar_t *args = strcmp(a[3], "-") ? b64_wide(a[3]) : NULL;
-	wchar_t *env  = env_block(a + 4, n - 4);
+	wchar_t *exe  = b64_wide(a[1]);
+	wchar_t *args = strcmp(a[2], "-") ? b64_wide(a[2]) : NULL;
+	wchar_t *env  = env_block(a + 3, n - 3);
 	wchar_t *cmd  = exe ? command_line(exe, args) : NULL;
 	wchar_t *dir  = exe ? dir_of(exe) : NULL;
 	SOCKET   s    = INVALID_SOCKET;
@@ -1093,14 +1108,15 @@ static void start(Buf *r, char **a, int n, bool all)
 	LPPROC_THREAD_ATTRIBUTE_LIST list = NULL;
 	PROCESS_INFORMATION pi;
 	memset(&pi, 0, sizeof pi);
-	if (!exe || !cmd || !env || (strcmp(a[3], "-") && !args)) {
+	if (!exe || !cmd || !env || (strcmp(a[2], "-") && !args)) {
 		buf_adds(r, "err run's words are not base64 NAME=value");
 		goto done;
 	}
-	/* Before the program, so that nothing it says is said to nobody. */
-	s = relay_dial((unsigned short)port);
+	/* Before the program, so that nothing it says is said to nobody. The
+	 * relay is started a moment before this is asked. */
+	s = sock_take(g_runs, 15);
 	if (s == INVALID_SOCKET) {
-		buf_addf(r, "err no relay on port %ld", port);
+		buf_adds(r, "err no relay came for what the program says");
 		goto done;
 	}
 	SECURITY_ATTRIBUTES sa = { (DWORD)sizeof sa, NULL, TRUE };
@@ -1891,14 +1907,19 @@ static bool line(SOCKET s, char *ln, bool *sent)
 	return true;
 }
 
+/* A name and no path: letters, digits and dashes. */
+static bool is_name(const char *s)
+{
+	const size_t n = strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789-");
+	return n > 0 && n <= 48 && s[n] == '\0';
+}
+
 int main(int argc, char **argv)
 {
-	long port;
-	if (argc < 2 || !to_int(argv[1], &port) || port <= 0 || port > 65535) {
-		fprintf(stderr, "usage: fenestal-agent <port> [<address>]\n");
+	if (argc != 2 || !is_name(argv[1])) {
+		fprintf(stderr, "usage: fenestal-agent <name>\n");
 		return 2;
 	}
-	const char *addr = argc > 2 ? argv[2] : "127.0.0.1";
 	/* Per-monitor, before the first question: an unaware process is shown
 	 * rectangles divided by the scale, and a pointer aimed with those
 	 * misses by the same factor. */
@@ -1911,9 +1932,26 @@ int main(int argc, char **argv)
 		fprintf(stderr, "fenestal-agent: no Winsock\n");
 		return 1;
 	}
-	SOCKET s = tcp_dial(addr, (unsigned short)port);
+	/* The program's first: the harness dials once it sees the other. */
+	char   path[MCP_PATH_MAX + 64], runs[MCP_PATH_MAX + 64];
+	SOCKET l = INVALID_SOCKET, s = INVALID_SOCKET;
+	if (sock_path(path, sizeof path, argv[1], "") &&
+		sock_path(runs, sizeof runs, argv[1], "-run"))
+		g_runs = sock_listen(runs);
+	if (g_runs != INVALID_SOCKET)
+		l = sock_listen(path);
+	if (l != INVALID_SOCKET) {
+		s = sock_take(l, 60);
+		/* One harness, once. */
+		closesocket(l);
+		DeleteFileA(path);
+	}
 	if (s == INVALID_SOCKET) {
-		fprintf(stderr, "fenestal-agent: no harness on %s:%ld\n", addr, port);
+		fprintf(stderr, "fenestal-agent: no harness came for %s\n", argv[1]);
+		if (g_runs != INVALID_SOCKET) {
+			closesocket(g_runs);
+			DeleteFileA(runs);
+		}
 		WSACleanup();
 		return 1;
 	}
@@ -1948,6 +1986,8 @@ int main(int argc, char **argv)
 	if (g_child)
 		TerminateProcess(g_child, 1);
 	closesocket(s);
+	closesocket(g_runs);
+	DeleteFileA(runs);
 	WSACleanup();
 	return 0;
 }

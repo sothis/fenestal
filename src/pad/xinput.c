@@ -130,7 +130,7 @@ static bool xi_load(void)
 	static const char *const NAMES[] = { "xinput1_4.dll", "xinput9_1_0.dll",
 										 NULL };
 	char why[160];
-	void *lib = fnl_lib_open(NAMES, why, sizeof why);
+	void *lib = fnl_lib_open_system(NAMES, why, sizeof why);
 	if (lib) {
 		xi_lib.get = (XiGetStateFn)fnl_lib_sym(lib, "XInputGetState");
 		xi_lib.set = (XiSetStateFn)fnl_lib_sym(lib, "XInputSetState");

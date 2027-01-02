@@ -19,7 +19,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <afunix.h>
+#include <windows.h>
+#else
 #include <errno.h>
 #include <limits.h>
 #include <sys/stat.h>
@@ -121,17 +125,114 @@ static inline bool mcp_path_child(char *out, size_t cap, const char *base)
 
 #endif
 
+#if defined(_WIN32)
+
+/* The socket file at `path` for this user alone, as its mode says elsewhere,
+ * asked ahead of the listen: connecting asks leave to write it, which every
+ * user has of a file made in a shared folder that %TEMP% or an explicit path
+ * may name. The owner's, the system's and the administrators'; a raised
+ * program's file is owned by the administrators, so what is not raised stays
+ * out of it. Opened as the reparse point it is, which nothing opens through.
+ * False, with the error in `*err`, where it cannot be said -- Wine has no file
+ * there to open -- and the directory's own list is what there is then. */
+static inline bool mcp_path_own(const char *path, DWORD *err)
+{
+	typedef void (*AnyFn)(void);
+	typedef BOOL(WINAPI * ReadFn)(LPCWSTR, DWORD, PSECURITY_DESCRIPTOR *,
+								  PULONG);
+	typedef BOOL(WINAPI * SetFn)(HANDLE, SECURITY_INFORMATION,
+								 PSECURITY_DESCRIPTOR);
+	*err        = ERROR_PROC_NOT_FOUND;
+	HMODULE lib = LoadLibraryExW(L"advapi32.dll", NULL,
+								 LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (!lib)
+		return false;
+	ReadFn read = (ReadFn)(AnyFn)GetProcAddress(
+		lib, "ConvertStringSecurityDescriptorToSecurityDescriptorW");
+	SetFn set = (SetFn)(AnyFn)GetProcAddress(lib, "SetKernelObjectSecurity");
+	PSECURITY_DESCRIPTOR sd = NULL;
+	bool ok                 = false;
+	if (read && set) {
+		HANDLE h = CreateFileA(
+			path, WRITE_DAC,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+			OPEN_EXISTING,
+			FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+		ok = h != INVALID_HANDLE_VALUE &&
+			 read(L"D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)", 1, &sd, NULL) &&
+			 set(h, DACL_SECURITY_INFORMATION, sd);
+		*err = ok ? 0 : GetLastError();
+		if (h != INVALID_HANDLE_VALUE)
+			CloseHandle(h);
+		if (sd)
+			LocalFree(sd);
+	}
+	FreeLibrary(lib);
+	return ok;
+}
+
+/* Whether the program that listens at the other end of a connected AF_UNIX
+ * socket is this user's, for a client: in a folder every user can write,
+ * which %TEMP% may name, another's may have taken the name first. One whose
+ * process will not be opened is not this user's; where the system has no such
+ * question (Wine) the directory is what there is to go by. */
+static inline bool mcp_peer_ours(SOCKET s)
+{
+	typedef void (*AnyFn)(void);
+	typedef BOOL(WINAPI * OpenFn)(HANDLE, DWORD, PHANDLE);
+	typedef BOOL(WINAPI * InfoFn)(HANDLE, TOKEN_INFORMATION_CLASS, LPVOID,
+								  DWORD, PDWORD);
+	typedef BOOL(WINAPI * SameFn)(PSID, PSID);
+	ULONG pid = 0;
+	DWORD n   = 0;
+	if (WSAIoctl(s, SIO_AF_UNIX_GETPEERPID, NULL, 0, &pid, sizeof pid, &n,
+				 NULL, NULL) != 0)
+		return WSAGetLastError() == WSAEOPNOTSUPP;
+	HMODULE lib = LoadLibraryExW(L"advapi32.dll", NULL,
+								 LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (!lib)
+		return false;
+	OpenFn token = (OpenFn)(AnyFn)GetProcAddress(lib, "OpenProcessToken");
+	InfoFn info  = (InfoFn)(AnyFn)GetProcAddress(lib, "GetTokenInformation");
+	SameFn same  = (SameFn)(AnyFn)GetProcAddress(lib, "EqualSid");
+	union {
+		TOKEN_USER u;
+		BYTE b[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+	} user[2];
+	const HANDLE peer = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+									(DWORD)pid);
+	const HANDLE who[2] = { GetCurrentProcess(), peer };
+	int got = 0;
+	for (int i = 0; token && info && i < 2; i++) {
+		HANDLE t;
+		if (!who[i] || !token(who[i], TOKEN_QUERY, &t))
+			break;
+		got += info(t, TokenUser, &user[i], sizeof user[i], &n) ? 1 : 0;
+		CloseHandle(t);
+	}
+	const bool ours =
+		same && got == 2 && same(user[0].u.User.Sid, user[1].u.User.Sid);
+	if (peer)
+		CloseHandle(peer);
+	FreeLibrary(lib);
+	return ours;
+}
+
+#endif
+
 /* The directory, `first` and `second` being the environment's two names
  * for one (XDG_RUNTIME_DIR and TMPDIR; TEMP and TMP on Windows). False
  * where no directory only this user can change could be had; `out` then
- * holds the last candidate for a message, and must not be used. */
+ * holds the last candidate for a message, and must not be used. Windows has
+ * no such directory to fall back on with neither named: the one the program
+ * was started in may be anybody's. */
 static inline bool mcp_path_dir(char *out, size_t cap, const char *first,
 								const char *second)
 {
 #if defined(_WIN32)
 	const char *dir = first && *first ? first
-					 : second && *second ? second : ".";
-	return mcp_path_copy(out, cap, dir);
+					 : second && *second ? second : "";
+	return mcp_path_copy(out, cap, dir) && *dir;
 #else
 	const char *bases[3];
 	size_t n = 0;

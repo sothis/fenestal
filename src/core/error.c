@@ -28,16 +28,6 @@
 
 static FNL_THREAD_LOCAL char err_buf[ERR_MAX];
 
-/* The log sink, the one global the caller sets. Set once before any thread
- * exists (fnl_init) and read from every thread afterwards, so a plain
- * pointer pair would be a data race by the letter of C11.
- *
- * Two atomics rather than a struct behind a lock: a sink swapped while another
- * thread logs could pair a new function with an old user pointer, which the
- * documentation forbids, and the alternative is a mutex on the logging
- * path. */
-static FnlAtomicPtr log_fn;
-static FnlAtomicPtr log_ud;
 /* The lowest level that reaches the sink: FNL_LOG_DEBUG, everything, until
  * fnl_set_log_level() says otherwise. An int in an atomic u32 because a line
  * logged while it is set must not tear. */
@@ -60,6 +50,13 @@ typedef struct {
 } LogKept;
 
 static FnlMutex     log_keep_lock = FNL_MUTEX_STATIC;
+/* The sink, the one global the caller sets, under that lock: a second
+ * fnl_init() names another for every window while the first one's threads
+ * log, and a function called with the other's pointer is called with
+ * whatever that is. Taken together and called outside the lock, since a sink
+ * may log. */
+static FnlLogFn     log_fn;
+static void        *log_ud;
 static LogKept      log_kept[LOG_KEEP];
 static unsigned     log_kept_next; /* where the newest is put */
 static unsigned long log_kept_count;
@@ -98,25 +95,6 @@ bool fnl_log_warn_line(unsigned i, FnlLogLevel *lvl, char *dst, size_t cap)
 	}
 	fnl_mutex_unlock(&log_keep_lock);
 	return got;
-}
-
-/* The sink is a function pointer kept in an object-pointer slot, which C does
- * not guarantee round-trips -- and every system this targets does, because
- * dlsym and GetProcAddress both require it. Wrapped in one pair of casts here
- * rather than at each use, so there is a single place to change if a system
- * that means it ever appears. */
-static inline FnlLogFn log_fn_load(void)
-{
-	union { void *o; FnlLogFn f; } u;
-	u.o = fnl_atomic_load_ptr(&log_fn);
-	return u.f;
-}
-
-static inline void log_fn_store(FnlLogFn f)
-{
-	union { void *o; FnlLogFn f; } u;
-	u.f = f;
-	fnl_atomic_store_ptr(&log_fn, u.o);
 }
 
 const char *fnl_result_str(FnlResult r)
@@ -162,8 +140,10 @@ void fnl_set_log_level(FnlLogLevel lvl)
 
 void fnl_set_log_fn(FnlLogFn fn, void *ud)
 {
-	fnl_atomic_store_ptr(&log_ud, ud);
-	log_fn_store(fn);
+	fnl_mutex_lock(&log_keep_lock);
+	log_fn = fn;
+	log_ud = ud;
+	fnl_mutex_unlock(&log_keep_lock);
 }
 
 /* Both tiers end up here. `lvl` is what the sink is told; a NULL sink means
@@ -176,9 +156,12 @@ static void emit(FnlLogLevel lvl, const char *msg)
 	 * program was told, whatever the sink then does with it. */
 	if (lvl <= FNL_LOG_WARN)
 		log_keep(lvl, msg);
-	FnlLogFn fn = log_fn_load();
+	fnl_mutex_lock(&log_keep_lock);
+	const FnlLogFn fn = log_fn;
+	void *const ud    = log_ud;
+	fnl_mutex_unlock(&log_keep_lock);
 	if (fn) {
-		fn(fnl_atomic_load_ptr(&log_ud), lvl, msg);
+		fn(ud, lvl, msg);
 		return;
 	}
 	/* Built whole and written once, as echo.c writes its lines: on Windows
@@ -201,13 +184,25 @@ static void emit(FnlLogLevel lvl, const char *msg)
 	fflush(stderr);
 }
 
+/* A message is one line whatever is in it: a monitor, a gamepad or a sound
+ * device names itself, a compositor and a driver name theirs, and each name
+ * goes from here into a caller's log file or onto a terminal. `buf` has
+ * ERR_MAX bytes. */
+static void line_format(char *buf, const char *fmt, va_list ap)
+	FNL_PRINTF(2, 0);
+static void line_format(char *buf, const char *fmt, va_list ap)
+{
+	vsnprintf(buf, ERR_MAX, fmt, ap);
+	text_one_line(buf, '?');
+}
+
 void fnl_log(FnlLogLevel lvl, const char *fmt, ...)
 {
 	char    buf[ERR_MAX];
 	va_list ap;
 
 	va_start(ap, fmt);
-	vsnprintf(buf, sizeof buf, fmt, ap);
+	line_format(buf, fmt, ap);
 	va_end(ap);
 
 	emit(lvl, buf);
@@ -232,7 +227,7 @@ FnlResult fnl_fail(FnlResult code, const char *fmt, ...)
 	va_list ap;
 
 	va_start(ap, fmt);
-	vsnprintf(err_buf, sizeof err_buf, fmt, ap);
+	line_format(err_buf, fmt, ap);
 	va_end(ap);
 
 	/* Logged as well as recorded. A failure that unwinds all the way out is
@@ -248,7 +243,7 @@ FnlResult fnl_fail_quiet(FnlResult code, const char *fmt, ...)
 	va_list ap;
 
 	va_start(ap, fmt);
-	vsnprintf(err_buf, sizeof err_buf, fmt, ap);
+	line_format(err_buf, fmt, ap);
 	va_end(ap);
 	return code;
 }

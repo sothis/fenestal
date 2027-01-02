@@ -246,6 +246,10 @@ int main(void)
 		fnl_shutdown(s.app);
 		return 1;
 	}
+	/* Not inherited by anything the program starts: it would hold the
+	 * writing end and write ticks of its own. */
+	fcntl(s.fds[0], F_SETFD, FD_CLOEXEC);
+	fcntl(s.fds[1], F_SETFD, FD_CLOEXEC);
 	fcntl(s.fds[0], F_SETFL, fcntl(s.fds[0], F_GETFL) | O_NONBLOCK);
 	handle = s.fds[0];
 #endif

@@ -8,15 +8,12 @@
  */
 #include <errno.h>
 #include <fcntl.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -30,19 +27,31 @@
 #define AGENT_EXE "fenestal-agent.exe"
 #define AGENT_DRIVE "C:\\fenestal\\drive"
 #define AGENT_CMD "agent.cmd"
+/* The bridge (tools/mcpbridge.c) to the agent's own sockets, under a name of
+ * its own there: it runs for as long as the agent does, and a round's staging
+ * writes fenestal-mcp.exe. */
+#define AGENT_LINK "fenestal-agent-link.exe"
+/* The agent's sockets are called fnl- and not fenestal-: a bridge given no
+ * path takes the newest fenestal-*.sock for a program's port. */
+#define AGENT_NAME "fnl-agent-"
 #define MAC_DRIVE "fenestal/drive"
 #define MAC_AGENT "mac-agent"
+
+/* The longest answer kept. The longest an agent has is a clipboard's: a round
+ * pastes 640 KB, in base64. */
+#define ANSWER_MAX (64u * 1024u * 1024u)
 
 struct Agent {
 	bool windows;
 	char host[200];
 	char ctl[600];
 	pid_t ssh;   /* the master's ssh */
-	pid_t child; /* the Mac's agent, its ssh's last command */
-	int   fd;    /* the Windows socket, the Mac's agent stdin */
-	int   fd_out; /* the Mac's agent stdout; the Windows socket's own */
-	int   listen_a, listen_r;
-	unsigned short port_a, port_r;
+	pid_t child; /* the ssh whose last command is the Mac's agent, or the
+				  * bridge to the Windows one */
+	int   fd;    /* that command's stdin */
+	int   fd_out; /* and its stdout */
+	Str   in;    /* read off it and not yet an answer */
+	char  name[48]; /* the Windows agent's sockets' */
 	char  said[4096];
 	int   timeout_ms;
 	/* The last question's number, which its answer carries back. */
@@ -118,31 +127,64 @@ static void b64_str(Str *s, const char *text)
 	free(out);
 }
 
-/* A listening socket on the loopback, its port out. */
-static int listen_loop(unsigned short *port)
+/* `cmd` run there over the held connection, its standard input and output
+ * two pipes of this process's: its ssh's pid, or -1 with nothing open. */
+static pid_t ssh_pipes(const Agent *a, const char *cmd, int *in, int *out)
 {
-	const int fd = socket(AF_INET, SOCK_STREAM, 0);
-	if (fd < 0)
+	int to[2], back[2];
+	if (pipe(to) != 0)
 		return -1;
-	int one = 1;
-	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-	struct sockaddr_in a;
-	memset(&a, 0, sizeof a);
-	a.sin_family      = AF_INET;
-	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	a.sin_port        = 0;
-	if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0 ||
-		listen(fd, 1) != 0) {
-		close(fd);
+	if (pipe(back) != 0) {
+		close(to[0]);
+		close(to[1]);
 		return -1;
 	}
-	socklen_t al = sizeof a;
-	if (getsockname(fd, (struct sockaddr *)&a, &al) != 0) {
-		close(fd);
+	const pid_t child = fork();
+	if (child < 0) {
+		close(to[0]);
+		close(to[1]);
+		close(back[0]);
+		close(back[1]);
 		return -1;
 	}
-	*port = ntohs(a.sin_port);
-	return fd;
+	if (child == 0) {
+		dup2(to[0], 0);
+		dup2(back[1], 1);
+		close(to[0]);
+		close(to[1]);
+		close(back[0]);
+		close(back[1]);
+		static char ssh_w[] = "ssh", opt_w[] = "-o";
+		static char batch_w[] = "BatchMode=yes", s_w[] = "-S";
+		char *argv[] = { ssh_w, s_w, (char *)a->ctl, opt_w, batch_w,
+						 (char *)a->host, (char *)cmd, NULL };
+		execvp("ssh", argv);
+		_exit(127);
+	}
+	close(to[0]);
+	close(back[1]);
+	*in  = to[1];
+	*out = back[0];
+	/* Nor in a program started from here, for agent_let_go_of()'s reason. */
+	(void)fcntl(*in, F_SETFD, FD_CLOEXEC);
+	(void)fcntl(*out, F_SETFD, FD_CLOEXEC);
+	return child;
+}
+
+/* The agent's line let go of, and the ssh that carried it ended. */
+static void link_close(Agent *a)
+{
+	if (a->fd >= 0)
+		close(a->fd);
+	if (a->fd_out >= 0)
+		close(a->fd_out);
+	a->fd = a->fd_out = -1;
+	a->in.n = 0;
+	if (a->child > 0) {
+		kill(a->child, SIGTERM);
+		waitpid(a->child, NULL, 0);
+		a->child = 0;
+	}
 }
 
 static bool agent_say(Agent *a, char *line, size_t len, char *said, size_t n);
@@ -166,48 +208,54 @@ bool agent_ask(Agent *a, char *said, size_t n, const char *fmt, ...)
 	return ok;
 }
 
-/* One answer line off the agent, whole whatever its length -- a clipboard
- * comes back as one line of base64 -- into *got (malloc'd, NUL-terminated,
- * no newline), within the agent's patience: 1, 0 where it said nothing by
- * then, -1 where it hung up or no memory was left. */
+/* One answer line off the agent, whole whatever its length up to ANSWER_MAX --
+ * a clipboard comes back as one line of base64 -- into *got (malloc'd,
+ * NUL-terminated, no newline): 1, 0 where the agent's patience was up before
+ * its newline came, -1 where it hung up, said more than that or no memory was
+ * left. What follows the newline is the next answer's, and is kept. */
 static int agent_line(Agent *a, char **got)
 {
-	struct pollfd pf  = { .fd = a->fd_out, .events = POLLIN };
-	size_t        cap = 4096, at = 0;
-	char         *buf = malloc(cap);
+	const double end  = now_s() + a->timeout_ms / 1000.0;
+	size_t       seen = 0;
 	*got              = NULL;
-	if (!buf)
-		return -1;
 	for (;;) {
-		if (at == 0 && poll(&pf, 1, a->timeout_ms) <= 0) {
-			free(buf);
-			return 0;
-		}
-		if (at + 1 >= cap) {
-			char *more = realloc(buf, cap * 2);
-			if (!more) {
-				free(buf);
+		const char *nl = a->in.n > seen
+							 ? memchr(a->in.p + seen, '\n', a->in.n - seen)
+							 : NULL;
+		if (nl) {
+			const size_t len  = (size_t)(nl - a->in.p);
+			char        *line = malloc(len + 1);
+			if (!line)
 				return -1;
-			}
-			buf  = more;
-			cap *= 2;
+			memcpy(line, a->in.p, len);
+			line[len] = '\0';
+			a->in.n  -= len + 1;
+			memmove(a->in.p, nl + 1, a->in.n);
+			*got = line;
+			return 1;
 		}
-		/* A byte at a time: what follows the newline is the next
-		 * answer's. */
-		const ssize_t r = read(a->fd_out, buf + at, 1);
+		seen = a->in.n;
+		if (seen > ANSWER_MAX)
+			return -1;
+		/* Before every read: an answer begun and never ended is no answer
+		 * either. */
+		const double left = end - now_s();
+		if (left <= 0.0)
+			return 0;
+		struct pollfd pf = { .fd = a->fd_out, .events = POLLIN };
+		const int     p  = poll(&pf, 1, (int)(left * 1000.0) + 1);
+		if (p < 0 && errno != EINTR)
+			return -1;
+		if (p <= 0)
+			continue;
+		char          buf[16384];
+		const ssize_t r = read(a->fd_out, buf, sizeof buf);
 		if (r < 0 && errno == EINTR)
 			continue;
-		if (r <= 0) {
-			free(buf);
+		if (r <= 0)
 			return -1;
-		}
-		if (buf[at] == '\n')
-			break;
-		at++;
+		str_add(&a->in, buf, (size_t)r);
 	}
-	buf[at] = '\0';
-	*got    = buf;
-	return 1;
 }
 
 /* `line`, `len` long with room for its end, sent and answered: the answer
@@ -250,14 +298,9 @@ static char *agent_say_whole(Agent *a, char *line, size_t len, bool *ok)
 	for (;;) {
 		char     *got = NULL;
 		const int r   = agent_line(a, &got);
-		if (r == 0) {
-			fprintf(stderr, "agent: %s did not answer '%.200s'\n", a->host,
-					line);
-			return NULL;
-		}
-		if (r < 0) {
-			fprintf(stderr, "agent: %s hung up on '%.200s'\n", a->host,
-					line);
+		if (r <= 0 || !got) {
+			fprintf(stderr, "agent: %s %s '%.200s'\n", a->host,
+					r == 0 ? "did not answer" : "hung up on", line);
 			return NULL;
 		}
 		const char *ans = NULL;
@@ -291,8 +334,13 @@ static bool agent_say(Agent *a, char *line, size_t len, char *said, size_t n)
 {
 	bool  ok  = false;
 	char *got = agent_say_whole(a, line, len, &ok);
-	if (got && said)
+	if (got && said) {
 		snprintf(said, n, "%s", got);
+		/* A caller reads what follows "ok ": an "ok" alone has nothing
+		 * there. */
+		if (n > 3 && strlen(said) < 3)
+			said[3] = '\0';
+	}
 	free(got);
 	return ok;
 }
@@ -376,14 +424,13 @@ Agent *agent_windows_keep(const char *host, char *why, size_t n)
 
 /* ---- the Windows agent --------------------------------------------------- */
 
-static bool ssh_master(Agent *a, const char *forward)
+static bool ssh_master(Agent *a)
 {
 	char master[2400];
 	snprintf(master, sizeof master,
 			 "exec ssh -M -S '%.500s' -N -o BatchMode=yes "
-			 "-o ExitOnForwardFailure=yes -o ServerAliveInterval=15 "
-			 "%s %.500s",
-			 a->ctl, forward, a->host);
+			 "-o ServerAliveInterval=15 %.500s",
+			 a->ctl, a->host);
 	const pid_t ssh = fork();
 	if (ssh < 0)
 		return false;
@@ -441,6 +488,84 @@ static bool agent_exe(const char *root, char *out, size_t n)
 	return out[0] != '\0';
 }
 
+/* A name no other account there can have put a socket under first. */
+static bool name_new(char *out, size_t n)
+{
+	unsigned char b[12];
+	const int     fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+	const bool    ok = fd >= 0 && read(fd, b, sizeof b) == (ssize_t)sizeof b;
+	if (fd >= 0)
+		close(fd);
+	if (!ok)
+		return false;
+	size_t at = (size_t)snprintf(out, n, "%s", AGENT_NAME);
+	for (size_t i = 0; i < sizeof b && at + 3 <= n; i++)
+		at += (size_t)snprintf(out + at, n - at, "%02x", b[i]);
+	return true;
+}
+
+/* `local` copied into the laptop's drive directory as `name`. */
+static bool win_put(Agent *a, const char *local, const char *name)
+{
+	char qctl[800], qfrom[2400], to[400], qto[800];
+	shell_quote(qctl, sizeof qctl, a->ctl);
+	shell_quote(qfrom, sizeof qfrom, local);
+	snprintf(to, sizeof to, "%.190s:C:/fenestal/drive/%.180s", a->host, name);
+	shell_quote(qto, sizeof qto, to);
+	Str cmd = { 0 }, o = { 0 };
+	str_addf(&cmd, "scp -q -o BatchMode=yes -o ControlPath=%s ", qctl);
+	str_addf(&cmd, "%s %s", qfrom, qto);
+	int        rc   = -1;
+	const bool sent = sh_run(cmd.p, &o, &rc) && rc == 0;
+	str_free(&cmd);
+	str_free(&o);
+	return sent;
+}
+
+/* The bridge's command for one of the agent's two sockets. The path in quotes
+ * for a %TEMP% with a space in it, and not the program, whose quote would be
+ * the line's first: cmd.exe takes that one and the last away. */
+static void win_link(const Agent *a, const char *suffix, char *out, size_t n)
+{
+	snprintf(out, n, AGENT_DRIVE "\\" AGENT_LINK " \"%%TEMP%%\\%s%s.sock\"",
+			 a->name, suffix);
+}
+
+/* The agent's socket waited for and dialled, and the agent greeted, until
+ * `end`; `seen` whether the socket came. A bridge's first run after a fresh
+ * copy has failed on a laptop (env.c's agent_start()), so one that brings no
+ * greeting is started again. */
+static bool win_connect(Agent *a, double end, bool *seen)
+{
+	char there[300], cmd[300];
+	snprintf(there, sizeof there,
+			 "if exist \"%%TEMP%%\\%s.sock\" echo up", a->name);
+	win_link(a, "", cmd, sizeof cmd);
+	*seen = false;
+	for (; now_s() < end; nap(0.2)) {
+		Str        o  = { 0 };
+		int        rc = -1;
+		const bool up = agent_ssh(a, there, &o, &rc) && rc == 0 && o.p &&
+						strstr(o.p, "up");
+		str_free(&o);
+		if (!up)
+			continue;
+		*seen = true;
+		const pid_t ssh = ssh_pipes(a, cmd, &a->fd, &a->fd_out);
+		if (ssh < 0)
+			return false;
+		a->child = ssh;
+		char said[256];
+		if (agent_ask(a, said, sizeof said, "hello")) {
+			if (sscanf(said, "ok dpi %d", &a->dpi) != 1)
+				a->dpi = 0;
+			return true;
+		}
+		link_close(a);
+	}
+	return false;
+}
+
 /* `keep` leaves what is running on the desktop running: no stale program
  * is killed, and a task still counted as running is waited out and not
  * ended, since a check made after a suspend must not take the window it
@@ -453,9 +578,8 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 	Agent *a = calloc(1, sizeof *a);
 	if (!a)
 		return NULL;
-	a->windows  = true;
+	a->windows = true;
 	a->fd = a->fd_out = -1;
-	a->listen_a = a->listen_r = -1;
 	a->timeout_ms = 30000;
 	snprintf(a->host, sizeof a->host, "%s", host);
 	snprintf(a->dir, sizeof a->dir, "%s/fnl-agent-%ld", socket_dir(),
@@ -464,20 +588,14 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 	snprintf(a->ctl, sizeof a->ctl, "%s/ssh", a->dir);
 
 	const bool dbg = getenv("FNL_DRIVE_AGENT_DEBUG") != NULL;
-	a->listen_a = listen_loop(&a->port_a);
-	a->listen_r = listen_loop(&a->port_r);
-	if (a->listen_a < 0 || a->listen_r < 0) {
-		snprintf(why, n, "no loopback port to listen on");
+	if (!name_new(a->name, sizeof a->name)) {
+		snprintf(why, n, "no random name for the agent's sockets");
 		agent_close(a);
 		return NULL;
 	}
-	char fwd[256];
-	snprintf(fwd, sizeof fwd,
-			 "-R 127.0.0.1:%u:127.0.0.1:%u -R 127.0.0.1:%u:127.0.0.1:%u",
-			 a->port_a, a->port_a, a->port_r, a->port_r);
 	if (dbg)
-		fprintf(stderr, "agent: %s: master with the forwards\n", host);
-	if (!ssh_master(a, fwd)) {
+		fprintf(stderr, "agent: %s: master\n", host);
+	if (!ssh_master(a)) {
 		char said[400] = "";
 		char err[700];
 		snprintf(err, sizeof err, "%s.err", a->ctl);
@@ -506,7 +624,7 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 		return NULL;
 	}
 	str_free(&o);
-	char self[1024], root[1024], tmp[] = "/tmp/fnl-agent-XXXXXX";
+	char self[1024], root[1024];
 	if (!pf_self_dir(self, sizeof self)) {
 		snprintf(why, n, "cannot find this program's directory");
 		agent_close(a);
@@ -521,54 +639,50 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 		agent_close(a);
 		return NULL;
 	}
+	/* The bridge beside it: the same tree's. */
+	char link_src[1300];
+	snprintf(link_src, sizeof link_src, "%.*sfenestal-mcp.exe",
+			 (int)(strlen(agent_src) - strlen(AGENT_EXE)), agent_src);
+	/* What the agent writes goes in a directory of its own, the one below
+	 * C:\fenestal its account may write once --setup has been there. Made by
+	 * --setup; here for a machine set up before it was, or emptied since. */
+	agent_ssh(a,
+			  "if not exist " AGENT_OUT " (mkdir " AGENT_OUT " & icacls "
+			  AGENT_OUT " /grant \"%USERNAME%:(OI)(CI)M\" >nul 2>nul)",
+			  &o, &rc);
+	str_free(&o);
 	/* Windows will not write over an image a process still runs -- the
 	 * last round's agent, not yet gone -- and does rename one: moved
 	 * aside, and the one moved aside last time deleted where nothing runs
 	 * it any more. */
-	agent_ssh(a,
-			  "if exist " AGENT_DRIVE "\\" AGENT_EXE " (del /f /q " AGENT_DRIVE
-			  "\\" AGENT_EXE ".old 2>nul & move /y " AGENT_DRIVE
-			  "\\" AGENT_EXE " " AGENT_DRIVE "\\" AGENT_EXE ".old >nul)",
-			  &o, &rc);
-	str_free(&o);
-	o             = (Str){ 0 };
-	const int tfd = mkstemp(tmp);
-	if (tfd < 0) {
-		snprintf(why, n, "no temporary file");
-		agent_close(a);
-		return NULL;
+	static const char *const ASIDE[] = { AGENT_EXE, AGENT_LINK };
+	for (int i = 0; i < 2; i++) {
+		char mv[500];
+		snprintf(mv, sizeof mv,
+				 "if exist %s\\%s (del /f /q %s\\%s.old 2>nul & "
+				 "move /y %s\\%s %s\\%s.old >nul)",
+				 AGENT_DRIVE, ASIDE[i], AGENT_DRIVE, ASIDE[i], AGENT_DRIVE,
+				 ASIDE[i], AGENT_DRIVE, ASIDE[i]);
+		agent_ssh(a, mv, &o, &rc);
+		str_free(&o);
 	}
-	FILE *lf = fdopen(tfd, "w");
+	char cmd_src[400];
+	snprintf(cmd_src, sizeof cmd_src, "%.300s/" AGENT_CMD, a->dir);
+	FILE *lf = fopen(cmd_src, "w");
 	if (!lf) {
-		close(tfd);
-		remove(tmp);
+		snprintf(why, n, "no temporary file");
 		agent_close(a);
 		return NULL;
 	}
 	/* conhost --headless: a console the agent and its programs share,
 	 * with no window on the desktop under test. */
-	fprintf(lf,
-			"@start \"\" conhost.exe --headless \"%s\\%s\" %u 127.0.0.1\r\n",
-			AGENT_DRIVE, AGENT_EXE, (unsigned)a->port_a);
-	fclose(lf);
-	char script_s[3000];
-	snprintf(script_s, sizeof script_s,
-			 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.700s' "
-			 "'%.500s:" AGENT_DRIVE "/'",
-			 a->ctl, agent_src, host);
-	o = (Str){ 0 };
-	bool sent = sh_run(script_s, &o, &rc) && rc == 0;
-	if (sent) {
-		snprintf(script_s, sizeof script_s,
-				 "scp -q -o BatchMode=yes -o ControlPath='%.500s' '%.700s' "
-				 "'%.500s:" AGENT_DRIVE "/" AGENT_CMD "'",
-				 a->ctl, tmp, host);
-		str_free(&o);
-		o    = (Str){ 0 };
-		sent = sh_run(script_s, &o, &rc) && rc == 0;
-	}
-	remove(tmp);
-	str_free(&o);
+	fprintf(lf, "@start \"\" conhost.exe --headless \"%s\\%s\" %s\r\n",
+			AGENT_DRIVE, AGENT_EXE, a->name);
+	const bool written = fclose(lf) == 0;
+	const bool sent    = written && win_put(a, agent_src, AGENT_EXE) &&
+					  win_put(a, link_src, AGENT_LINK) &&
+					  win_put(a, cmd_src, AGENT_CMD);
+	remove(cmd_src);
 	if (dbg)
 		fprintf(stderr, "agent: %s: copied %d\n", host, (int)sent);
 	if (!sent) {
@@ -579,7 +693,6 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 	if (!keep) {
 		agent_ssh(a, "schtasks /end /tn " AGENT_TASK, &o, &rc);
 		str_free(&o);
-		o = (Str){ 0 };
 	} else {
 		bool ready = false;
 		for (int tries = 0; tries < 40 && !ready; tries++) {
@@ -602,6 +715,9 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 			return NULL;
 		}
 	}
+	/* No agent runs by here, and one that was ended took no socket with it. */
+	agent_ssh(a, "del /q \"%TEMP%\\" AGENT_NAME "*.sock\" 2>nul", &o, &rc);
+	str_free(&o);
 	if (dbg)
 		fprintf(stderr, "agent: %s: running the task\n", host);
 	const bool ran =
@@ -615,42 +731,20 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 		agent_close(a);
 		return NULL;
 	}
-	struct pollfd pf = { .fd = a->listen_a, .events = POLLIN };
-	int           pr = 0;
-	const double  end = now_s() + 40.0;
-	do
-		pr = poll(&pf, 1, 200);
-	while (pr == 0 && now_s() < end);
-	if (pr <= 0) {
-		snprintf(why, n,
-				 "the agent on %s never called back -- is its user "
-				 "logged in to the desktop?",
-				 host);
+	bool seen = false;
+	if (!win_connect(a, now_s() + 40.0, &seen)) {
+		if (seen)
+			snprintf(why, n, "the agent on %s did not greet", host);
+		else
+			snprintf(why, n,
+					 "the agent on %s never listened -- is its user logged "
+					 "in to the desktop, and is %s built since its source "
+					 "changed?",
+					 host, AGENT_EXE);
 		agent_close(a);
 		return NULL;
 	}
-	a->fd = accept(a->listen_a, NULL, NULL);
-	/* Nor in a program started from here, for agent_let_go_of()'s reason. */
-	if (a->fd >= 0)
-		fcntl(a->fd, F_SETFD, FD_CLOEXEC);
-	close(a->listen_a);
-	a->listen_a = -1;
-	a->fd_out   = a->fd;
-	if (a->fd < 0) {
-		snprintf(why, n, "the agent's connection was not taken");
-		agent_close(a);
-		return NULL;
-	}
-	int one = 1;
-	setsockopt(a->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 	char said[256];
-	if (!agent_ask(a, said, sizeof said, "hello")) {
-		snprintf(why, n, "the agent did not greet %s", host);
-		agent_close(a);
-		return NULL;
-	}
-	if (sscanf(said, "ok dpi %d", &a->dpi) != 1)
-		a->dpi = 0;
 	/* Asked now and not met mid-round: behind the lock screen the agent
 	 * runs and answers, and no input it sends arrives anywhere. */
 	if (!agent_ask(a, said, sizeof said, "ptr")) {
@@ -665,7 +759,7 @@ static Agent *agent_windows_conn(const char *host, bool keep, char *why,
 	const double busy = v && *v ? atof(v) : 120.0;
 	char note[600], note_b[900], idle[128];
 	/* Asked even with the busy check off, for the note it names. */
-	snprintf(note, sizeof note, AGENT_DRIVE "\\last-input");
+	snprintf(note, sizeof note, AGENT_OUT "\\last-input");
 	b64_line(note, note_b, sizeof note_b);
 	if (agent_ask(a, idle, sizeof idle, "idle %s", note_b) && busy > 0) {
 		const long ms = strtol(idle + 3, NULL, 10);
@@ -707,29 +801,33 @@ static void agent_let_go_of(Agent *a)
 {
 	if (a->fd >= 0)
 		close(a->fd);
-	if (a->fd_out >= 0 && a->fd_out != a->fd)
+	if (a->fd_out >= 0)
 		close(a->fd_out);
 }
 
-/* The relay's whole life, in its own process: the agent's dial taken on
- * `listen_fd` and answered, the program's bytes to `to_fd` up to the 0x1e
- * the agent puts after them, and the `exit <code>` line after that read.
- * What the relay is to exit with: the code's low byte, 1 for a code whose
- * low byte is 0 (an NTSTATUS), and 125 where no code came. `tell` says so
- * in `to_fd` too, where that is a reader's and not the program's log. */
-static int relay_serve(int listen_fd, int to_fd, bool tell)
+/* The relay's whole life, in its own process: the agent's second socket
+ * dialled, the program's bytes to `to_fd` up to the 0x1e the agent puts after
+ * them, and the `exit <code>` line after that read. What the relay is to exit
+ * with: the code's low byte, 1 for a code whose low byte is 0 (an NTSTATUS),
+ * and 125 where no code came. `tell` says so in `to_fd` too, where that is a
+ * reader's and not the program's log. */
+static int relay_serve(const Agent *a, int to_fd, bool tell)
 {
-	struct pollfd rp = { .fd = listen_fd, .events = POLLIN };
-	const int     fd =
-		poll(&rp, 1, 30000) > 0 ? accept(listen_fd, NULL, NULL) : -1;
-	const char ack = 6;
-	if (fd < 0 || write(fd, &ack, 1) != 1)
+	char cmd[300];
+	win_link(a, "-run", cmd, sizeof cmd);
+	/* The bridge's input is held open and never written: its end is how a
+	 * bridge is told that nobody is here. */
+	int         in = -1, fd = -1;
+	const pid_t ssh = ssh_pipes(a, cmd, &in, &fd);
+	if (ssh < 0)
 		return 125;
 	char buf[4096];
 	bool ended = false;
 	Str  tail  = { 0 };
 	for (;;) {
 		const ssize_t got = read(fd, buf, sizeof buf);
+		if (got < 0 && errno == EINTR)
+			continue;
 		if (got <= 0)
 			break;
 		if (ended) {
@@ -748,6 +846,9 @@ static int relay_serve(int listen_fd, int to_fd, bool tell)
 		str_add(&tail, end + 1, (size_t)got - before - 1);
 	}
 	close(fd);
+	close(in);
+	while (waitpid(ssh, NULL, 0) < 0 && errno == EINTR)
+		;
 	char *w[4];
 	int   nw = 0;
 	if (tail.n) {
@@ -792,16 +893,15 @@ bool agent_run(Agent *a, const char *exe, const char *args,
 	b64_line(exe, e_b, sizeof e_b);
 	b64_line(args ? args : "", a_b, sizeof a_b);
 	Str call = { 0 };
-	str_addf(&call, "run %u %s %s", (unsigned)a->port_r, e_b, a_b);
+	str_addf(&call, "run %s %s", e_b, a_b);
 	for (int i = 0; i < nenv; i++) {
 		str_addc(&call, ' ');
 		b64_str(&call, env[i]);
 	}
-	/* The program's stderr comes down the second port, and the agent's own
-	 * start is what dials it: the relay listens before `run` is asked. */
-	/* The relay's exit status is the program's, as agent_run_all()'s is:
-	 * the log is the program's stderr alone, and the code after it is
-	 * read off and not written there. */
+	/* The relay dials before `run` is asked, which waits for it. Its exit
+	 * status is the program's, as agent_run_all()'s is: the log is the
+	 * program's stderr alone, and the code after it is read off and not
+	 * written there. */
 	*relay = fork();
 	if (*relay == 0) {
 		agent_let_go_of(a);
@@ -809,12 +909,10 @@ bool agent_run(Agent *a, const char *exe, const char *args,
 			open(log_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 		if (out < 0)
 			_exit(125);
-		const int code = relay_serve(a->listen_r, out, false);
+		const int code = relay_serve(a, out, false);
 		close(out);
 		_exit(code);
 	}
-	close(a->listen_r);
-	a->listen_r = -1;
 	nap(0.1);
 	const int was = a->timeout_ms;
 	a->timeout_ms = 90000;
@@ -930,19 +1028,9 @@ bool agent_install(Agent *a, const char *local, char *there, size_t n)
 	str_free(&o);
 	const char *base = strrchr(local, '/');
 	base             = base ? base + 1 : local;
-	char qctl[800], scp[2600];
-	shell_quote(qctl, sizeof qctl, a->ctl);
-	snprintf(scp, sizeof scp,
-			 "scp -q -o BatchMode=yes -o ControlPath=%s '%.900s' "
-			 "'%.200s:C:/fenestal/drive/%.200s'",
-			 qctl, local, a->host, base);
-	Str so = { 0 };
-	int sr = -1;
-	const bool sent = sh_run(scp, &so, &sr) && sr == 0;
-	str_free(&so);
-	if (!sent)
+	if (!win_put(a, local, base))
 		return false;
-	snprintf(there, n, "%s\\%.200s", AGENT_DRIVE, base);
+	snprintf(there, n, "%s\\%.180s", AGENT_DRIVE, base);
 	return true;
 }
 
@@ -956,8 +1044,7 @@ bool agent_run_all(Agent *a, const char *exe, const char *args,
 	b64_line(exe, e_b, sizeof e_b);
 	b64_line(args ? args : "", a_b, sizeof a_b);
 	Str call = { 0 };
-	str_addf(&call, "runall %u %s %s", (unsigned)a->port_r, e_b,
-			 a_b[0] ? a_b : "-");
+	str_addf(&call, "runall %s %s", e_b, a_b[0] ? a_b : "-");
 	for (int i = 0; i < nenv; i++) {
 		str_addc(&call, ' ');
 		b64_str(&call, env[i]);
@@ -965,10 +1052,8 @@ bool agent_run_all(Agent *a, const char *exe, const char *args,
 	*relay = fork();
 	if (*relay == 0) {
 		agent_let_go_of(a);
-		_exit(relay_serve(a->listen_r, to_fd, true));
+		_exit(relay_serve(a, to_fd, true));
 	}
-	close(a->listen_r);
-	a->listen_r = -1;
 	nap(0.1);
 	const int was = a->timeout_ms;
 	a->timeout_ms = 90000;
@@ -1099,54 +1184,15 @@ static bool mac_agent_built(char *out, size_t n, char *why, size_t wn)
 
 /* The copied agent started over the connection, its standard input and
  * output the agent's two pipes. False with `why` where it could not be. */
-static bool mac_spawn(Agent *a, const char *host, char *why, size_t n)
+static bool mac_spawn(Agent *a, char *why, size_t n)
 {
-	int to[2], back[2];
-	if (pipe(to) != 0) {
-		snprintf(why, n, "no pipes for the Mac agent");
-		return false;
-	}
-	if (pipe(back) != 0) {
-		close(to[0]);
-		close(to[1]);
-		snprintf(why, n, "no pipes for the Mac agent");
-		return false;
-	}
-	const pid_t child = fork();
-	if (child < 0) {
-		close(to[0]);
-		close(to[1]);
-		close(back[0]);
-		close(back[1]);
+	const pid_t ssh = ssh_pipes(a, "exec ./" MAC_DRIVE "/" MAC_AGENT, &a->fd,
+								&a->fd_out);
+	if (ssh < 0) {
 		snprintf(why, n, "no process for the Mac agent");
 		return false;
 	}
-	if (child == 0) {
-		dup2(to[0], 0);
-		dup2(back[1], 1);
-		close(to[0]);
-		close(to[1]);
-		close(back[0]);
-		close(back[1]);
-		static char ssh_w[] = "ssh", opt_w[] = "-o";
-		static char batch_w[] = "BatchMode=yes", s_w[] = "-S";
-		char sockopt[700], exec_s[300];
-		snprintf(sockopt, sizeof sockopt, "%.600s", a->ctl);
-		snprintf(exec_s, sizeof exec_s, "exec ./%s/%s", MAC_DRIVE,
-				 MAC_AGENT);
-		char *argv[] = { ssh_w, s_w, sockopt, opt_w, batch_w,
-						 (char *)host, exec_s, NULL };
-		execvp("ssh", argv);
-		_exit(127);
-	}
-	close(to[0]);
-	close(back[1]);
-	a->child  = child;
-	a->fd     = to[1];
-	a->fd_out = back[0];
-	/* Nor in a program started from here, for agent_let_go_of()'s reason. */
-	(void)fcntl(a->fd, F_SETFD, FD_CLOEXEC);
-	(void)fcntl(a->fd_out, F_SETFD, FD_CLOEXEC);
+	a->child = ssh;
 	return true;
 }
 
@@ -1161,17 +1207,13 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 	if (!a)
 		return NULL;
 	a->fd = a->fd_out = -1;
-	/* A Mac's agent dials nothing back, and its two are -1 all the same:
-	 * left 0, agent_close() closes the harness's own standard input, and the
-	 * next agent's pipe is made there and is gone before ssh reads it. */
-	a->listen_a = a->listen_r = -1;
 	a->timeout_ms     = 30000;
 	snprintf(a->host, sizeof a->host, "%s", host);
 	snprintf(a->dir, sizeof a->dir, "%s/fnl-mac-%ld", socket_dir(),
 			 (long)getpid());
 	pf_mkdir(a->dir);
 	snprintf(a->ctl, sizeof a->ctl, "%s/ssh", a->dir);
-	if (!ssh_master(a, "")) {
+	if (!ssh_master(a)) {
 		char said[400] = "";
 		char err[700];
 		snprintf(err, sizeof err, "%s.err", a->ctl);
@@ -1228,7 +1270,7 @@ static Agent *mac_connect(const char *host, char *why, size_t n)
 		return NULL;
 	}
 	str_free(&o);
-	if (!mac_spawn(a, host, why, n)) {
+	if (!mac_spawn(a, why, n)) {
 		agent_close(a);
 		return NULL;
 	}
@@ -1468,8 +1510,10 @@ static void print_lines(Str *o)
 		size_t l = strlen(ln);
 		while (l && (ln[l - 1] == '\r' || ln[l - 1] == ' '))
 			ln[--l] = '\0';
-		if (l)
+		if (l) {
+			pf_shown(ln, ln, l + 1);
 			printf("  %s\n", ln);
+		}
 	}
 	fflush(stdout);
 }
@@ -1541,6 +1585,17 @@ static const char LAPTOP_STATUS[] =
 	"$x = (Get-MpPreference).ExclusionPath -contains 'C:\\fenestal'\n"
 	"Say 'Defender leaves C:\\fenestal alone' $x "
 	"' -- --setup excludes it'\n"
+	"$d = 'C:\\fenestal'\n"
+	"$a = Get-Acl $d -ErrorAction SilentlyContinue\n"
+	"$g = $false\n"
+	"if ($a) {\n"
+	"  $g = $a.AreAccessRulesProtected -and -not ($a.Access | Where-Object { "
+	"$_.FileSystemRights -match 'Write|Modify|FullControl' -and "
+	"$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier])"
+	".Value -notin @('S-1-5-32-544','S-1-5-18') })\n"
+	"}\n"
+	"Say 'C:\\fenestal is closed to other accounts' $g "
+	"' -- --setup sets its access list'\n"
 	"$p = (Get-NetConnectionProfile | Select-Object -First 1)"
 	".NetworkCategory\n"
 	"Say 'the network is private' ($p -ne 'Public') ''\n"
@@ -1595,6 +1650,30 @@ static const char LAPTOP_SETUP[] =
 	"powercfg /setactive SCHEME_CURRENT; $bad += $LASTEXITCODE\n"
 	"if ($bad) { 'could not set every power setting' }\n"
 	"else { 'on mains: no sleep, no display-off, and the lid does nothing' }\n"
+	"exit 0\n";
+
+/* C:\fenestal's own access list: C:\ hands it down to Authenticated Users
+ * with Modify, while the harness's ssh session is elevated and runs programs
+ * from it. Only the account keeps read and execute, and only what the agent
+ * writes goes in drive\out, where it has Modify; OWNER RIGHTS keeps an owner
+ * from rewriting the list. Elevated, as Add-MpPreference in LAPTOP_SETUP. */
+static const char LAPTOP_ACL[] =
+	"$d = 'C:\\fenestal'\n"
+	"$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name\n"
+	"icacls $d /setowner '*S-1-5-32-544' /t /q | Out-Null\n"
+	"icacls $d /reset /t /q | Out-Null\n"
+	"icacls $d /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' "
+	"'*S-1-5-18:(OI)(CI)F' '*S-1-3-4:(OI)(CI)RX' \"${me}:(OI)(CI)RX\" "
+	"| Out-Null\n"
+	"New-Item -ItemType Directory -Force '" AGENT_OUT "' | Out-Null\n"
+	"icacls '" AGENT_OUT "' /grant \"${me}:(OI)(CI)M\" | Out-Null\n"
+	"$a = Get-Acl $d\n"
+	"if ($a.AreAccessRulesProtected -and -not ($a.Access | Where-Object { "
+	"$_.FileSystemRights -match 'Write|Modify|FullControl' -and "
+	"$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier])"
+	".Value -notin @('S-1-5-32-544','S-1-5-18') })) "
+	"{ 'set the access list on ' + $d }\n"
+	"else { 'could not set the access list on ' + $d }\n"
 	"exit 0\n";
 
 /* Whether `text` -- the variable's entries, or the file's lines -- has the
@@ -1732,7 +1811,8 @@ bool laptop_setup(const char *name, bool setup)
 	bool ok = true;
 	char devs[200], path[600];
 	if (setup) {
-		if (!laptop_script(name, LAPTOP_SETUP)) {
+		if (!laptop_script(name, LAPTOP_SETUP) ||
+			!laptop_script(name, LAPTOP_ACL)) {
 			fprintf(stderr, "round: the setup did not run on %s\n", name);
 			return false;
 		}
@@ -2058,22 +2138,9 @@ void agent_close(Agent *a)
 		static const char q[] = "quit\n";
 		const ssize_t     w = write(a->fd, q, sizeof q - 1);
 		(void)w;
-		close(a->fd);
-		a->fd = -1;
 	}
-	if (a->fd_out >= 0 && a->fd_out != a->fd) {
-		close(a->fd_out);
-		a->fd_out = -1;
-	}
-	if (a->child > 0) {
-		kill(a->child, SIGTERM);
-		waitpid(a->child, NULL, 0);
-		a->child = 0;
-	}
-	if (a->listen_a >= 0)
-		close(a->listen_a);
-	if (a->listen_r >= 0)
-		close(a->listen_r);
+	link_close(a);
+	str_free(&a->in);
 	if (a->ssh > 0) {
 		kill(a->ssh, SIGTERM);
 		waitpid(a->ssh, NULL, 0);

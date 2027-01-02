@@ -108,6 +108,7 @@ static bool extract(const char *archive, const char *into)
 			chmod(dest, fetch_tar_mode(t));
 		} else {
 			mkdir_parents(dest);
+			unlink(dest);
 			FILE *f = fopen(dest, "wb");
 			if (!f) {
 				ok = false;

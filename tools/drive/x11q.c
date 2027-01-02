@@ -434,7 +434,8 @@ bool x11q_work_area(X11q *x, int *x0, int *y0, unsigned *w, unsigned *h)
 	const uint32_t at = d == 1 ? desk[0] : 0;
 	uint32_t v[64];
 	const int n = prop32(x, x->root, "_NET_WORKAREA", v, 64);
-	if (n < (int)(at + 1) * 4)
+	/* The desktop's number is any client's to set. */
+	if (at >= 16 || n < (int)(at + 1) * 4)
 		return false;
 	*x0 = (int)v[at * 4];
 	*y0 = (int)v[at * 4 + 1];

@@ -149,6 +149,7 @@ static void fetch(const char *host)
 			free(target);
 		} else if (fetch_tar_isreg(t)) {
 			mkdir_parents(dest);
+			unlink(dest);
 			FILE *f = fopen(dest, "wb");
 			if (!f || !fetch_tar_to_file(t, f))
 				ok = false;

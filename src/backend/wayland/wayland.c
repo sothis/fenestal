@@ -24,11 +24,12 @@
 #include "backend/evdev_keys.h"
 #include "backend/evdev_input.h"
 
+#include <inttypes.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
 
-/* mmap and fstat for the keymap. */
+/* mmap for a buffer's memory, and fstat for a copy's pipe. */
 #include <sys/mman.h>
 #include <sys/stat.h>
 
@@ -421,9 +422,11 @@ static void output_geometry(void *data, struct wl_output *o, int32_t x,
 	/* The odd transforms are the quarter turns, flipped or not. */
 	if (oi)
 		oi->turned = (transform & 1) != 0;
-	if (oi && (make || model))
+	if (oi && (make || model)) {
 		snprintf(oi->model, sizeof oi->model, "%s%s%s", make ? make : "",
 				 make && model ? " " : "", model ? model : "");
+		text_one_line(oi->model, '?'); /* the monitor's own words */
+	}
 }
 
 /* A size off the wire, or 0 for one outside OVERLAY_COORD_MAX. Each reaches a
@@ -474,8 +477,10 @@ static void output_scale(void *data, struct wl_output *o, int32_t s)
 static void output_name(void *data, struct wl_output *o, const char *name)
 {
 	WlOutput *oi = output_info_for(hs_of(data), o);
-	if (oi && name)
+	if (oi && name) {
 		snprintf(oi->name, sizeof oi->name, "%s", name);
+		text_one_line(oi->name, '?');
+	}
 }
 static void output_description(void *d, struct wl_output *o, const char *desc)
 {
@@ -496,6 +501,32 @@ static const struct wl_output_listener output_listener = {
  * Keys are evdev codes and need no keymap (backend/evdev_keys.h). Text entry
  * does, and the keymap is read as it arrives: the descriptor is only good
  * now. */
+
+/* The text, copied before any of it is read: the file is another program's,
+ * and one that shortens it meanwhile makes a mapping of it a SIGBUS, one that
+ * writes to it a token whose end is not where it was measured. By pread(),
+ * since the offset may be shared with every other client. NULL with the
+ * reason in `errno`, 0 for a file shorter than it says. */
+static char *keymap_text(int fd, size_t size)
+{
+	char *text = malloc(size);
+	if (!text)
+		return NULL;
+	for (size_t got = 0; got < size;) {
+		const ssize_t n = pread(fd, text + got, size - got, (off_t)got);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			const int e = n < 0 ? errno : 0;
+			free(text);
+			errno = e;
+			return NULL;
+		}
+		got += (size_t)n;
+	}
+	return text;
+}
+
 static void kb_keymap(void *d, struct wl_keyboard *kb, uint32_t fmt, int fd,
 					  uint32_t size)
 {
@@ -508,34 +539,25 @@ static void kb_keymap(void *d, struct wl_keyboard *kb, uint32_t fmt, int fd,
 	}
 
 	if (fmt == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size > 0) {
-		/* A file shorter than the size it came with maps all the same, and
-		 * reading past its end is SIGBUS rather than an error. */
-		struct stat st;
-		void *map = MAP_FAILED;
-		if (fstat(fd, &st) < 0)
+		/* The parser's own limit, asked before the room is made. */
+		char *text = NULL;
+		if (size > XKB_BYTES_MAX)
+			errno = EFBIG;
+		else
+			text = keymap_text(fd, size);
+		if (!text)
 			fnl_log(FNL_LOG_WARN,
-					"the compositor's keymap could not be "
-					"measured (%s); text entry will type nothing",
-					strerror(errno));
-		else if (st.st_size < 0 || (uint64_t)st.st_size < size)
-			fnl_log(FNL_LOG_WARN, "the compositor's keymap is shorter than "
-								  "it says; text entry will type nothing");
-		else { /* Private: required since wl_keyboard 7, allowed before. */
-			map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
-			if (map == MAP_FAILED)
-				fnl_log(FNL_LOG_WARN,
-						"the compositor's keymap could not be "
-						"mapped (%s); text entry will type nothing",
-						strerror(errno));
-		}
-		if (map != MAP_FAILED) {
+					"the compositor's keymap could not be read (%s); text "
+					"entry will type nothing",
+					errno ? strerror(errno) : "it is shorter than it says");
+		if (text) {
 			/* Only a keymap that parsed is one to keep: a refusal
 			 * leaves the file's to be cleared, as the log says. */
-			parsed = keymap_parse_xkb(&hs->keymap, map, size);
+			parsed = keymap_parse_xkb(&hs->keymap, text, size);
 			if (!parsed)
 				fnl_log(FNL_LOG_WARN, "the compositor's keymap could not be "
-									  "read; text entry will type nothing");
-			munmap(map, size);
+									  "parsed; text entry will type nothing");
+			free(text);
 		}
 	}
 	/* The parser empties the map itself. A keymap it was never shown replaces
@@ -1540,6 +1562,30 @@ static void ptr_axis_discrete(void *d, struct wl_pointer *p, uint32_t ax,
 	/* Posted by the axis event that follows in this frame, which is the
 	 * one carrying a time (ptr_axis()). */
 }
+/* Events of a later version than any object here is bound at, which a
+ * compositor that keeps to the protocol never sends: libwayland looks at the
+ * opcode alone, and one with no handler ends the program by abort(). Each
+ * listener below has one for every event its interface can carry. */
+#if defined(WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
+static void ptr_axis_value120(void *d, struct wl_pointer *p, uint32_t ax,
+							  int32_t v)
+{
+	(void)d;
+	(void)p;
+	(void)ax;
+	(void)v;
+}
+#endif
+#if defined(WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION)
+static void ptr_axis_direction(void *d, struct wl_pointer *p, uint32_t ax,
+							   uint32_t dir)
+{
+	(void)d;
+	(void)p;
+	(void)ax;
+	(void)dir;
+}
+#endif
 static const struct wl_pointer_listener pointer_listener = {
 	.enter         = ptr_enter,
 	.leave         = ptr_leave,
@@ -1550,6 +1596,12 @@ static const struct wl_pointer_listener pointer_listener = {
 	.axis_source   = ptr_axis_source,
 	.axis_stop     = ptr_axis_stop,
 	.axis_discrete = ptr_axis_discrete,
+#if defined(WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
+	.axis_value120 = ptr_axis_value120,
+#endif
+#if defined(WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION)
+	.axis_relative_direction = ptr_axis_direction,
+#endif
 };
 
 static void release_keyboard(struct wl_keyboard *kb)
@@ -1804,14 +1856,37 @@ static void touch_cancel(void *data, struct wl_touch *t)
 	hs->touch_said = true;
 	touch_cancel_all(hs);
 }
-/* The seat is bound at version 5, so shape and orientation, version 6's,
- * are never sent. */
+/* Version 6's, and the seat is bound at 5 (ptr_axis_value120() says why they
+ * are here). */
+#if defined(WL_TOUCH_SHAPE_SINCE_VERSION)
+static void touch_shape(void *d, struct wl_touch *t, int32_t id,
+						wl_fixed_t major, wl_fixed_t minor)
+{
+	(void)d;
+	(void)t;
+	(void)id;
+	(void)major;
+	(void)minor;
+}
+static void touch_orientation(void *d, struct wl_touch *t, int32_t id,
+							  wl_fixed_t angle)
+{
+	(void)d;
+	(void)t;
+	(void)id;
+	(void)angle;
+}
+#endif
 static const struct wl_touch_listener touch_listener = {
 	.down   = touch_down,
 	.up     = touch_up,
 	.motion = touch_motion,
 	.frame  = touch_frame,
 	.cancel = touch_cancel,
+#if defined(WL_TOUCH_SHAPE_SINCE_VERSION)
+	.shape       = touch_shape,
+	.orientation = touch_orientation,
+#endif
 };
 
 static void release_touch(struct wl_touch *t)
@@ -2730,19 +2805,15 @@ static void wl_text_input_changed(App *a)
  * wl_data_device's selection, text only, and none of its drag and drop.
  * CLIP_MIME is in order of preference, best last.
  *
- * Neither direction holds the bytes. Offering is a promise to write them down
- * a pipe when asked, so App::clip_out stays for as long as the offer stands;
- * asking reads a pipe from the set and never in a loop here, because
- * the pump does not wait on other programs. */
+ * Offering is a promise to write the string down a pipe when asked, so it is
+ * kept for as long as the offer stands (ClipText); asking reads a pipe. Both
+ * pipes are in the set and take one write or one read a turn, because the
+ * pump does not wait on other programs. */
 static const char *const CLIP_MIME[] = { NULL, "text/plain", "UTF8_STRING",
 										 "text/plain;charset=utf-8" };
 #define CLIP_KINDS ((int)(sizeof CLIP_MIME / sizeof CLIP_MIME[0]))
 #define CLIP_KIND_PLAIN 1 /* the one that does not say its encoding */
 #define CLIP_CHUNK ((size_t)65536)
-/* How long a copy's reader is given for the whole string, however it
- * paces its reads; a paste's owner has CLIP_PATIENCE_S (clip_linux.h).
- * Another program's pace must not become this window's. */
-#define CLIP_WRITE_MS 250
 
 /* The paste's pipe out of the set and closed: at its end, or given
  * up. The owner then sees its write fail, which is how it learns. */
@@ -2753,6 +2824,16 @@ static void clip_close(struct BackendHostState *hs)
 		close(hs->clip_fd);
 		hs->clip_fd = -1;
 	}
+}
+
+/* A paste in flight given up unanswered: another answer is on its way. */
+static void clip_drop(struct BackendHostState *hs)
+{
+	if (hs->clip_fd < 0)
+		return;
+	clip_close(hs);
+	clip_in_free(&hs->clip);
+	hs->clip_waiter = NULL;
 }
 
 /* The answer to every window that asked and was not answered while one paste
@@ -2860,21 +2941,21 @@ static void wl_clipboard_request(App *a)
 	 * selection was set, and its text is no answer to a request made since. It
 	 * is dropped unanswered, as requests share one answer (fenestal.h) and
 	 * this is it. */
-	const App *owner = hs->clip_owner;
-	if (owner && owner->clip_out &&
-		(hs->clip_sync || (hs->offer_sel && hs->offer_sel_ours))) {
-		if (hs->clip_fd >= 0) {
-			clip_close(hs);
-			clip_in_free(&hs->clip);
-			hs->clip_waiter = NULL;
-		}
+	const ClipText *own = hs->clip_text;
+	if (own && (hs->clip_sync || (hs->offer_sel && hs->offer_sel_ours))) {
+		clip_drop(hs);
 		/* Every window waiting for the paste given up is answered with the
 		 * copy's string too: the question changed under it. */
-		clip_answer_all(hs, owner->clip_out, owner->clip_out_len);
+		clip_answer_all(hs, own->text, own->len);
 		return;
 	}
-	if (hs->clip_fd >= 0)
-		return; /* one already on its way answers every waiter */
+	if (hs->clip_fd >= 0) {
+		if (hs->clip_sel == hs->sel_gen)
+			return; /* one already on its way answers every waiter */
+		/* Of another selection than the one in force: another program has
+		 * copied since, and a request made now is for that. */
+		clip_drop(hs);
+	}
 
 	int fds[2];
 	if (!hs->offer_sel || !hs->offer_sel_kind || pipe2(fds, O_CLOEXEC) < 0) {
@@ -2895,54 +2976,213 @@ static void wl_clipboard_request(App *a)
 	}
 	hs->clip_fd     = fds[0];
 	hs->clip_kind   = hs->offer_sel_kind;
+	hs->clip_sel    = hs->sel_gen;
 	hs->clip_waiter = a;
-	clip_in_renew(&hs->clip);
+	clip_in_begin(&hs->clip);
 }
 
-/* Write the whole string to a reader that may have gone. That raises SIGPIPE,
- * whose default ends the process, so the signal is blocked for the write and
- * collected before the mask goes back -- which leaves the host's own handling
- * of SIGPIPE alone. */
-static void clip_write(int fd, const char *s, size_t n)
+/* ---- a copy handed over ---------------------------------------------------
+ *
+ * The pipe is the reader's: it made it, may hold both ends, and keeps the
+ * write end it gave away. Nothing of it can be relied on -- not that it stays
+ * as it was set, nor that room seen is still there -- and a write that waits
+ * on it would hold the pump for as long as the reader likes. */
+
+static void clip_text_drop(ClipText *t)
 {
+	if (!t || --t->refs > 0)
+		return;
+	free(t->text);
+	t->text = NULL;
+	t->len  = 0;
+}
+
+/* The string the window has just copied, made the selection's. */
+static void clip_text_take(struct BackendHostState *hs, App *a)
+{
+	clip_text_drop(hs->clip_text);
+	hs->clip_text = NULL;
+	for (int i = 0; i < CLIP_OUT_MAX + 1 && !hs->clip_text; i++)
+		if (!hs->clip_texts[i].text)
+			hs->clip_text = &hs->clip_texts[i];
+	FNL_ASSERT(hs->clip_text);
+	*hs->clip_text  = (ClipText){ a->clip_out, a->clip_out_len, 1 };
+	a->clip_out     = NULL;
+	a->clip_out_len = 0;
+}
+
+/* The reader's write end made one this program decides over, or -1 for what
+ * is no pipe. O_NONBLOCK is not the descriptor's but the open file
+ * description's, which the reader shares: cleared there between the fcntl()
+ * and the write, the write sleeps. So the pipe is opened again, by the name
+ * the kernel has for it, for a description of our own. `shared` where the
+ * system gives none -- FreeBSD's /dev/fd only duplicates, and another
+ * account's pipe cannot be opened -- and then clip_put() writes no more than
+ * there was just room for. Anything else than a pipe is refused: a file may
+ * be on a file system the reader serves itself, whose every call waits for
+ * it. Takes `fd`. */
+static int clip_own_end(int fd, bool *shared)
+{
+	*shared = true;
+#if defined(F_GETPIPE_SZ)
+	if (fcntl(fd, F_GETPIPE_SZ) < 0) {
+		close(fd);
+		return -1;
+	}
+	/* Only where the link says it has no path: by a path it is a FIFO, whose
+	 * file system the open would ask. */
+	char name[32], what[8] = "";
+	snprintf(name, sizeof name, "/proc/self/fd/%d", fd);
+	if (readlink(name, what, sizeof what - 1) > 0 &&
+		strncmp(what, "pipe:", 5) == 0) {
+		const int own = open(name, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+		if (own >= 0) {
+			close(fd);
+			*shared = false;
+			return own;
+		}
+	}
+#else
+	struct stat st;
+	if (fstat(fd, &st) < 0 || !S_ISFIFO(st.st_mode)) {
+		close(fd);
+		return -1;
+	}
+#endif
+	return fd;
+}
+
+/* One write of what is left, which takes what the pipe has room for; false
+ * once the reader has gone. That raises SIGPIPE, whose default ends the
+ * process, so the signal is blocked for the write and collected before the
+ * mask goes back -- which leaves the host's own handling of SIGPIPE alone. */
+static bool clip_put(ClipOut *o)
+{
+	size_t n = o->text->len - o->at;
+	if (o->shared) {
+		/* A pipe that polls writable takes PIPE_BUF whole. */
+		struct pollfd pf = { .fd = o->fd, .events = POLLOUT };
+		if (poll(&pf, 1, 0) <= 0)
+			return true;
+		fcntl(o->fd, F_SETFL, fcntl(o->fd, F_GETFL) | O_NONBLOCK);
+		if (n > PIPE_BUF)
+			n = PIPE_BUF;
+	}
 	sigset_t only_pipe, before;
 	sigemptyset(&only_pipe);
 	sigaddset(&only_pipe, SIGPIPE);
 	pthread_sigmask(SIG_BLOCK, &only_pipe, &before);
 
-	/* Never a blocking write: a reader that asked and then stopped reading
-	 * would hold the pump. Waited on while the pipe is full, up to one
-	 * deadline for the whole string rather than a bound per wait, which a
-	 * reader taking a page at a time would renew for ever; one that has not
-	 * taken it all by then gets what it took. */
-	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-	const double deadline = now_seconds() + CLIP_WRITE_MS * 1e-3;
-	while (n > 0) {
-		const ssize_t w = write(fd, s, n);
-		if (w > 0) {
-			s += w;
-			n -= (size_t)w;
-			continue;
-		}
-		if (w < 0 && errno == EINTR)
-			continue;
-		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			const int ms     = loop_wait_ms(deadline, -1.0);
-			struct pollfd pf = { .fd = fd, .events = POLLOUT };
-			/* A signal is no more the end of the copy here than in
-			 * the write: the deadline still bounds it. */
-			const int got = ms > 0 ? poll(&pf, 1, ms) : 0;
-			if (got > 0 || (got < 0 && errno == EINTR))
-				continue;
-		}
-		break;
-	}
+	const ssize_t w = write(o->fd, o->text->text + o->at, n);
+	const int e     = errno;
 
 	if (!sigismember(&before, SIGPIPE)) {
 		const struct timespec now = { 0, 0 };
 		sigtimedwait(&only_pipe, NULL, &now);
 	}
 	pthread_sigmask(SIG_SETMASK, &before, NULL);
+	if (w < 0)
+		return e == EINTR || e == EAGAIN || e == EWOULDBLOCK;
+	o->at += (size_t)w;
+	return true;
+}
+
+static void clip_out_end(struct BackendHostState *hs, ClipOut *o)
+{
+	/* Out of the set by hand: a description the reader shares outlives the
+	 * close, and epoll would go on reporting it. */
+	loop_del(&hs->loop, o->fd);
+	close(o->fd);
+	clip_text_drop(o->text);
+	o->text = NULL;
+}
+
+/* A reader asks. Most strings fit in the pipe and are gone at once; what does
+ * not waits in a slot for room. With none free the one nearest to being given
+ * up is, so that readers that only hold on cannot keep others out. */
+static void clip_hand_over(struct BackendHostState *hs, int fd)
+{
+	ClipOut o = { .text = hs->clip_text,
+				  .end  = now_seconds() + CLIP_TOTAL_S };
+	o.deadline = clip_next(o.end);
+	o.fd       = clip_own_end(fd, &o.shared);
+	if (o.fd < 0) {
+		if (!hs->clip_refused_said) {
+			hs->clip_refused_said = true;
+			fnl_log(FNL_LOG_INFO, "a program asked for the clipboard by "
+								  "something that is no pipe, and was given "
+								  "nothing");
+		}
+		return;
+	}
+	if ((o.text->len > 0 && !clip_put(&o)) || o.at == o.text->len) {
+		close(o.fd);
+		return;
+	}
+	ClipOut *to = NULL;
+	for (int i = 0; i < CLIP_OUT_MAX; i++) {
+		ClipOut *s = &hs->clip_outs[i];
+		if (!s->text) {
+			to = s;
+			break;
+		}
+		if (!to || s->deadline < to->deadline)
+			to = s;
+	}
+	if (to->text)
+		clip_out_end(hs, to);
+	if (!loop_watch_mask(&hs->loop, o.fd, LOOP_OUT, true)) {
+		close(o.fd);
+		return;
+	}
+	o.text->refs++;
+	*to = o;
+}
+
+/* Whether a wait's descriptor is a reader's, which then has room. */
+static bool clip_out_hit(struct BackendHostState *hs, int fd)
+{
+	for (int i = 0; i < CLIP_OUT_MAX; i++)
+		if (hs->clip_outs[i].text && hs->clip_outs[i].fd == fd) {
+			hs->clip_outs[i].ready = true;
+			return true;
+		}
+	return false;
+}
+
+/* One write to each reader with room, and each given up that has taken
+ * nothing for a paste's own patience: what it took is then all it has. */
+static void clip_outs_run(struct BackendHostState *hs)
+{
+	for (int i = 0; i < CLIP_OUT_MAX; i++) {
+		ClipOut *o = &hs->clip_outs[i];
+		if (!o->text)
+			continue;
+		if (o->ready) {
+			const size_t was = o->at;
+			o->ready         = false;
+			if (!clip_put(o) || o->at == o->text->len) {
+				clip_out_end(hs, o);
+				continue;
+			}
+			if (o->at != was)
+				o->deadline = clip_next(o->end);
+		}
+		if (now_seconds() >= o->deadline)
+			clip_out_end(hs, o);
+	}
+}
+
+/* When the next transfer is given up, either way; -1 for none. */
+static double clip_due(const struct BackendHostState *hs)
+{
+	double due = hs->clip_fd >= 0 ? hs->clip.deadline : -1.0;
+	for (int i = 0; i < CLIP_OUT_MAX; i++) {
+		const ClipOut *o = &hs->clip_outs[i];
+		if (o->text && (due < 0.0 || o->deadline < due))
+			due = o->deadline;
+	}
+	return due;
 }
 
 static void source_target(void *d, struct wl_data_source *s, const char *mime)
@@ -2951,33 +3191,53 @@ static void source_target(void *d, struct wl_data_source *s, const char *mime)
 	(void)s;
 	(void)mime;
 }
-/* The reader is another program: the string written is the window's whose
- * selection this is, and nothing if that window has gone. */
+/* The reader is another program. */
 static void source_send(void *data, struct wl_data_source *s, const char *mime,
 						int32_t fd)
 {
 	(void)s;
 	(void)mime;
 	struct BackendHostState *hs = hs_of(data);
-	const App *owner            = hs ? hs->clip_owner : NULL;
-	if (owner && owner->clip_out)
-		clip_write(fd, owner->clip_out, owner->clip_out_len);
-	close(fd);
+	if (hs && hs->clip_text)
+		clip_hand_over(hs, fd);
+	else
+		close(fd);
 }
-/* Somebody else copied, and this offer is over. */
+/* Somebody else copied, and this offer is over: its string goes with it, or
+ * a password copied here would stay in memory for as long as the window. */
 static void source_cancelled(void *data, struct wl_data_source *s)
 {
 	struct BackendHostState *hs = hs_of(data);
 	if (hs && hs->clip_source == s) {
 		hs->clip_source = NULL;
 		hs->clip_owner  = NULL;
+		clip_text_drop(hs->clip_text);
+		hs->clip_text = NULL;
 	}
 	wl_data_source_destroy(s);
 }
+#if defined(WL_DATA_SOURCE_DND_DROP_PERFORMED_SINCE_VERSION)
+static void source_dnd(void *d, struct wl_data_source *s)
+{
+	(void)d;
+	(void)s;
+}
+static void source_action(void *d, struct wl_data_source *s, uint32_t action)
+{
+	(void)d;
+	(void)s;
+	(void)action;
+}
+#endif
 static const struct wl_data_source_listener source_listener = {
 	.target    = source_target,
 	.send      = source_send,
 	.cancelled = source_cancelled,
+#if defined(WL_DATA_SOURCE_DND_DROP_PERFORMED_SINCE_VERSION)
+	.dnd_drop_performed = source_dnd,
+	.dnd_finished       = source_dnd,
+	.action             = source_action,
+#endif
 };
 
 /* The compositor has taken the set, and sent the selection event it caused
@@ -3025,6 +3285,7 @@ static void wl_clipboard_set(App *a)
 		wl_data_source_destroy(hs->clip_source);
 	hs->clip_source = src;
 	hs->clip_owner  = a;
+	clip_text_take(hs, a);
 }
 
 static void offer_mime(void *data, struct wl_data_offer *o, const char *mime)
@@ -3038,8 +3299,20 @@ static void offer_mime(void *data, struct wl_data_offer *o, const char *mime)
 		if (k > hs->offer_new_kind && !strcmp(mime, CLIP_MIME[k]))
 			hs->offer_new_kind = k;
 }
+#if defined(WL_DATA_OFFER_SOURCE_ACTIONS_SINCE_VERSION)
+static void offer_action(void *d, struct wl_data_offer *o, uint32_t actions)
+{
+	(void)d;
+	(void)o;
+	(void)actions;
+}
+#endif
 static const struct wl_data_offer_listener offer_listener = {
 	.offer = offer_mime,
+#if defined(WL_DATA_OFFER_SOURCE_ACTIONS_SINCE_VERSION)
+	.source_actions = offer_action,
+	.action         = offer_action,
+#endif
 };
 
 static void dd_data_offer(void *data, struct wl_data_device *dd,
@@ -3068,7 +3341,9 @@ static void dd_enter(void *data, struct wl_data_device *dd, uint32_t serial,
 	(void)x;
 	(void)y;
 	struct BackendHostState *hs = hs_of(data);
-	if (!hs || !offer)
+	/* One that is the selection too, which the protocol rules out and nothing
+	 * enforces, is dd_selection()'s to let go. */
+	if (!hs || !offer || offer == hs->offer_sel)
 		return;
 	if (hs->offer_new == offer)
 		hs->offer_new = NULL;
@@ -3102,6 +3377,7 @@ static void dd_selection(void *data, struct wl_data_device *dd,
 		return;
 	if (hs->offer_sel && hs->offer_sel != offer)
 		wl_data_offer_destroy(hs->offer_sel);
+	hs->sel_gen++;
 	hs->offer_sel      = offer;
 	hs->offer_sel_kind = 0;
 	hs->offer_sel_ours = false;
@@ -3405,15 +3681,18 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 	struct BackendHostState *hs = hs_of(data);
 	if (!hs)
 		return;
-	if (IS(wl_compositor)) {
+	/* One of each but the outputs, and the first: bound again over itself a
+	 * global leaks a proxy every time it is advertised, and the render thread
+	 * reads some of these pointers with no lock. */
+	if (IS(wl_compositor) && !hs->compositor) {
 		hs->compositor = BIND(wl_compositor, 4);
-	} else if (IS(wl_subcompositor)) {
+	} else if (IS(wl_subcompositor) && !hs->subcompositor) {
 		hs->subcompositor = BIND(wl_subcompositor, 1);
-	} else if (IS(wl_shm)) {
+	} else if (IS(wl_shm) && !hs->shm) {
 		hs->shm = BIND(wl_shm, 1);
-	} else if (IS(xdg_activation_v1)) {
+	} else if (IS(xdg_activation_v1) && !hs->activation) {
 		hs->activation = BIND(xdg_activation_v1, 1);
-	} else if (IS(xdg_wm_base)) {
+	} else if (IS(xdg_wm_base) && !hs->wm_base) {
 		/* v4 for xdg_toplevel.configure_bounds; nothing above that is used. */
 		struct xdg_wm_base *wm = BIND(xdg_wm_base, 4);
 		if (wm) {
@@ -3421,9 +3700,8 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 			xdg_wm_base_add_listener(wm, &wm_base_listener, data);
 		}
 	} else if (IS(wl_seat) && !hs->seat) {
-		/* The first seat only. wl_seat is the one global here a compositor
-		 * may advertise more than once, and a second bound over the first
-		 * leaks a proxy whose listener still runs against this App. */
+		/* The first seat only, the one global of these a compositor may have
+		 * several of. */
 		struct wl_seat *seat = BIND(wl_seat, 5);
 		if (seat) {
 			hs->seat        = seat;
@@ -3442,13 +3720,13 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 		hs->tablet_manager = BIND(zwp_tablet_manager_v2, 1);
 		if (hs->tablet_manager)
 			hs->tablet_manager_global = name;
-	} else if (IS(zxdg_decoration_manager_v1)) {
+	} else if (IS(zxdg_decoration_manager_v1) && !hs->decoration_manager) {
 		hs->decoration_manager = BIND(zxdg_decoration_manager_v1, 1);
-	} else if (IS(zwp_relative_pointer_manager_v1)) {
+	} else if (IS(zwp_relative_pointer_manager_v1) && !hs->relative_manager) {
 		hs->relative_manager = BIND(zwp_relative_pointer_manager_v1, 1);
-	} else if (IS(zwp_pointer_constraints_v1)) {
+	} else if (IS(zwp_pointer_constraints_v1) && !hs->pointer_constraints) {
 		hs->pointer_constraints = BIND(zwp_pointer_constraints_v1, 1);
-	} else if (IS(wp_pointer_warp_v1)) {
+	} else if (IS(wp_pointer_warp_v1) && !hs->pointer_warp) {
 		hs->pointer_warp = BIND(wp_pointer_warp_v1, 1);
 	} else if (IS(xdg_toplevel_icon_manager_v1) && !hs->icon_manager) {
 		hs->icon_manager = BIND(xdg_toplevel_icon_manager_v1, 1);
@@ -3459,7 +3737,8 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 		/* Version 1, which every compositor with it has. */
 		hs->color_manager = BIND(wp_color_manager_v1, 1);
 		wl_color_manager_listen(hs);
-	} else if (IS(wp_viewporter) && !FNL_FAULT("no-viewporter")) {
+	} else if (IS(wp_viewporter) && !hs->viewporter &&
+			   !FNL_FAULT("no-viewporter")) {
 		hs->viewporter = BIND(wp_viewporter, 1);
 	} else if (IS(wp_presentation) && !fnl_atomic_load_ptr(&hs->presentation) &&
 			   hs->presentation_retired_n < PRESENTATION_RETIRED_MAX) {
@@ -3471,7 +3750,7 @@ static void registry_global(void *data, struct wl_registry *r, uint32_t name,
 			hs->presentation_global = name;
 			fnl_atomic_store_ptr(&hs->presentation, pres);
 		}
-	} else if (IS(wp_fractional_scale_manager_v1)) {
+	} else if (IS(wp_fractional_scale_manager_v1) && !hs->fractional_manager) {
 		hs->fractional_manager = BIND(wp_fractional_scale_manager_v1, 1);
 	} else if (IS(wl_output)) {
 		if (hs->output_count < WL_MAX_OUTPUTS) {
@@ -3643,9 +3922,28 @@ static void surface_leave(void *data, struct wl_surface *s, struct wl_output *o)
 	(void)s;
 	surface_on_output(data, o, false);
 }
+#if defined(WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION)
+static void surface_buffer_scale(void *d, struct wl_surface *s, int32_t scale)
+{
+	(void)d;
+	(void)s;
+	(void)scale;
+}
+static void surface_buffer_transform(void *d, struct wl_surface *s,
+									 uint32_t transform)
+{
+	(void)d;
+	(void)s;
+	(void)transform;
+}
+#endif
 static const struct wl_surface_listener surface_listener = {
 	.enter = surface_enter,
 	.leave = surface_leave,
+#if defined(WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION)
+	.preferred_buffer_scale     = surface_buffer_scale,
+	.preferred_buffer_transform = surface_buffer_transform,
+#endif
 };
 
 static void fractional_preferred_scale(void *data,
@@ -4549,8 +4847,14 @@ static FnlResult wl_host_open(App *a)
 	hs->uevent_fd = -1;
 	hs->clip_fd   = -1;
 	hs->axis_source = -1; /* not the calloc's zero, which is WHEEL */
+	/* By chance and not by pid, which is the same small number for every
+	 * program in a sandbox of its own. The pid and the time where the system
+	 * gives no chance. */
+	uint64_t mark = 0;
+	if (getentropy(&mark, sizeof mark) != 0)
+		mark = (uint64_t)getpid() << 32 ^ (uint64_t)(now_seconds() * 1e6);
 	snprintf(hs->clip_marker, sizeof hs->clip_marker,
-			 "application/x-fenestal-owner-%ld", (long)getpid());
+			 "application/x-fenestal-owner-%016" PRIx64, mark);
 	hs->repeat_rate  = REPEAT_RATE_DEFAULT;
 	hs->repeat_delay = REPEAT_DELAY_DEFAULT;
 
@@ -4646,12 +4950,11 @@ static void wl_pump(App *a, int timeout_ms)
 	}
 	display_watch_out(hs, wl_display_flush(d) < 0 && errno == EAGAIN);
 
-	/* For ever, unless a paste's owner owes its next piece, a held key is
-	 * repeating, or the caller's own loop asked to be back sooner
-	 * (fnl_pump()). */
+	/* For ever, unless a paste's owner owes its next piece or a copy's reader
+	 * the next of its room, a held key is repeating, or the caller's own loop
+	 * asked to be back sooner (fnl_pump()). */
 	const double repeat_at = hs->repeat_armed ? hs->repeat_due : -1.0;
-	int wait_ms = loop_wait_ms(
-		hs->clip_fd >= 0 ? hs->clip.deadline : -1.0, repeat_at);
+	int wait_ms = loop_wait_ms(clip_due(hs), repeat_at);
 	if (timeout_ms >= 0 && (wait_ms < 0 || timeout_ms < wait_ms))
 		wait_ms = timeout_ms;
 	/* Events another thread's read left in this queue -- the driver's
@@ -4679,7 +4982,8 @@ static void wl_pump(App *a, int timeout_ms)
 		/* What is not the display's may be a caller's watch, which
 		 * fnl_pump() dispatches; anything else is taken for the display's. */
 		else if (evs[i].fd == wl_display_get_fd(d) ||
-				 !loop_watch_hit(a->host, &evs[i]))
+				 (!clip_out_hit(hs, evs[i].fd) &&
+				  !loop_watch_hit(a->host, &evs[i])))
 			display_ev |= evs[i].events;
 	}
 
@@ -4712,6 +5016,7 @@ static void wl_pump(App *a, int timeout_ms)
 		clip_readable(hs);
 	if (hs->clip_fd >= 0 && clip_in_expired(&hs->clip))
 		clip_finish(hs, false);
+	clip_outs_run(hs);
 	/* A GPU that came or went is every window's, and the drain is the shared
 	 * one X11 uses. At pump time the host's open list and Host::windows hold
 	 * the same windows: a window is linked only after its open succeeds. */
@@ -5099,7 +5404,7 @@ static void wl_window_close(App *a)
 	}
 	if (hs->cursor_image_of == a)
 		hs->cursor_image_of = NULL;
-	/* The selection is this program's, but the string is this window's: the
+	/* The selection is this program's, but the copy is this window's: the
 	 * source goes, and the selection ends with it. The offer that was our
 	 * selection is a proxy of this client's -- the compositor clears the
 	 * selection, not the proxy -- so it is destroyed here as any other
@@ -5108,6 +5413,8 @@ static void wl_window_close(App *a)
 	 * calling into an object that is gone. */
 	if (hs->clip_owner == a) {
 		hs->clip_owner = NULL;
+		clip_text_drop(hs->clip_text);
+		hs->clip_text = NULL;
 		if (hs->offer_sel_ours) {
 			if (hs->offer_sel)
 				wl_data_offer_destroy(hs->offer_sel);
@@ -5199,6 +5506,10 @@ static void wl_host_close(App *a)
 	if (hs->clip_fd >= 0)
 		close(hs->clip_fd);
 	clip_in_free(&hs->clip);
+	for (int i = 0; i < CLIP_OUT_MAX; i++)
+		if (hs->clip_outs[i].text)
+			clip_out_end(hs, &hs->clip_outs[i]);
+	clip_text_drop(hs->clip_text);
 
 	/* Before the cursor-shape manager and the seat they were made with. No
 	 * window is left for a tool to be over, so it posts nothing. */

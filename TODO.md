@@ -35,15 +35,33 @@ run again on 2026-12-02 and still show what their drafts say.
   been run on 16.0.2.
 - **Intel, the swapchain stall**: `docs/intel-swapchain-stall.md`.
 - **pelf, its runtime on FreeBSD** (an extended attribute ZFS refuses,
-  `nodev`, `fusermount3`, and a missing tool's message):
-  `docs/pelf-freebsd.md`; `PELF_FIXES` in `tools/linuxpack.c` comes out
-  once a release has them.
+  `nodev`, `fusermount3`, a missing tool's message, and the shared `/tmp`
+  pool): `docs/pelf-freebsd.md`; `PELF_FIXES` in `tools/linuxpack.c` comes
+  out once a release has them. Linux's runtime has the same shared-pool
+  weakness upstream, and AppImage's `--appimage-extract-and-run` its own;
+  the repository being public, both may want telling before a push.
 
 ## Defects found by reading
 
 A defect a read finds goes here, checked against the code. None is open:
 the 1.2.0 reviews' (2026-12-16) are fixed, and what each fix is owed
 follows.
+
+Fixed by reading on 2027-01-02 and built in every tree with `./build.sh all`
+on 2027-01-02 (its in-build fuzz replays, the new `fuzz_edid` among them, and
+the other checks passing), but no round has driven it, each owed a check:
+the security review's changes as a whole; KMS's display probes moved to a
+thread of its own, the mode and frame limits, and the uevent sender check (a
+monitor plugged and unplugged, away and back, and a slow display's probe not
+stalling input); the clipboard's bounds and threads on X11, Wayland, Win32
+and Cocoa (a paste that stops or exceeds a minute, a promised paste on
+Windows, the Mac's shorter wait); the title, app-id, clipboard and
+device-name mending; the Windows Direct3D 12 and DXGI loads from System32,
+the MCP socket ACL and peer-token check, the raw-input and pump bounds; the
+cache files' ownership and directory checks and the pipeline header check;
+PipeWire and `env_get()` in a privileged process; the harness's `AF_UNIX`
+agent link and `--setup` access list, and the bridge's owner check. And the
+2026-12-16 review's items, which stand below.
 
 Fixed by reading on 2026-12-16 and not yet run, each owed a check: Core
 Audio's listeners handed a serial (a device unplugged as a stream closes,

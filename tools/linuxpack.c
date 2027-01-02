@@ -29,7 +29,7 @@
  *
  * pelf publishes no runtime for FreeBSD, so that one is built here from
  * pelf's own source, the pinned release fetched through Go's module proxy
- * and checked by its module sum, with four changes (PELF_FIXES), by a
+ * and checked by its module sum, with five changes (PELF_FIXES), by a
  * pinned Go toolchain for the host; the result is checked by its SHA-256
  * as a downloaded runtime is, since a Go build with -trimpath is the same
  * bytes again, and kept. It is pelf's noEmbed edition, which carries no
@@ -125,7 +125,7 @@ static const Arch ARCHES[] = {
 	  "e3f77b80ad99d4fc2145d99973ff0232c9b82924760cc1aaaff42ef34d1c6781",
 	  false },
 	{ "amd64", 62, NULL, NULL, 0,
-	  "ce6085ccc16135e7ec0b8e1493169f66c4b86d441c3905c6305009876f1c4a42",
+	  "fc743b24432dccade94b024f423f6ce3aa699eb1b0d2891e32ed523d6323734b",
 	  true },
 };
 #define ARCH_COUNT (sizeof ARCHES / sizeof ARCHES[0])
@@ -169,13 +169,30 @@ static const GoHost GO_HOSTS[] = {
  *    device files live on devfs alone;
  *  - a host without squashfuse or unsquashfs, with no copies of its own in
  *    the bundle, is told what to install rather than that a section is
- *    missing.
+ *    missing;
+ *  - the pool the bundle is mounted or unpacked in, and run from, and
+ *    looked in for the tools, is a directory of the run's own, which nobody
+ *    else may write: one of a fixed name under /tmp is whoever's made it
+ *    first, and so is what is then run from it.
  * Each is a defect upstream has yet to hear of (TODO.md). */
 typedef struct {
 	const char *file, *old, *new_text;
 } Fix;
 
 static const Fix PELF_FIXES[] = {
+	{ "appbundle-runtime/appbundle-runtime.go",
+	  "\tcfg := &RuntimeConfig{\n"
+	  "\t\texeName:              \"\",\n"
+	  "\t\tpoolDir:              filepath.Join(os.TempDir(), "
+	  "\".pelfbundles\"),\n",
+	  "\tpool, err := os.MkdirTemp(\"\", \".pelfbundles-\")\n"
+	  "\tif err != nil {\n"
+	  "\t\treturn nil, nil, fmt.Errorf(\"failed to create the pool: %w\", "
+	  "err)\n"
+	  "\t}\n"
+	  "\tcfg := &RuntimeConfig{\n"
+	  "\t\texeName:              \"\",\n"
+	  "\t\tpoolDir:              pool,\n" },
 	{ "appbundle-runtime/appbundle-runtime.go",
 	  "\tif err := xattr.FSet(f.file, \"user.RuntimeConfig\", "
 	  "[]byte(xattrData)); err != nil {\n"
@@ -1074,13 +1091,17 @@ static void flatpak(const Job *j)
 	pathf(command, sizeof command, "--command=%s", j->name);
 	pathf(timestamp, sizeof timestamp, "--timestamp=@%s", j->epoch);
 	pathf(arch, sizeof arch, "--arch=%s", j->arch->arch);
-	/* --device=all, not dri: KMS reads the keyboard and pointer from
-	 * /dev/input, which dri leaves out. input alone would do, but flatpak
-	 * before 1.15.6 refuses it at build-finish, and CI's Ubuntu has 1.14. */
+	/* The GPU's nodes and /dev/input, which the pads are read from and
+	 * KMS's keyboard and pointer, and dri leaves out. Not --device=all: that
+	 * is the cameras, the microphones and every raw USB node as well, for
+	 * whatever gets to run inside. flatpak has `input` from 1.15.6, and an
+	 * older one passes a word it does not know over, so there the user
+	 * grants the devices at the run. */
 	const char *const finish[] = { "flatpak", "build-finish", dir, command,
 								   "--socket=wayland",
 								   "--socket=fallback-x11",
-								   "--share=ipc", "--device=all", NULL };
+								   "--share=ipc", "--device=dri",
+								   "--device=input", NULL };
 	run_or_die("flatpak build-finish", finish);
 	/* The icon validator's sandbox is bubblewrap, which a container may
 	 * not allow; the icons are the brand kit's, made by tools/mkbrand.c. */

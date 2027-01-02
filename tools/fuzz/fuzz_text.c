@@ -211,14 +211,49 @@ static void check(const uint8_t *data, size_t size)
 	free(s);
 }
 
+/* A long input, which the fuzz corpus's are too short to be: a line for
+ * every two bytes, wrapped into room for all of them. The measure stops
+ * where its answer is known, and the wrap's cost is linear in the bytes --
+ * cost of lines times bytes would never finish here. */
+static void long_text(void)
+{
+	const size_t n = 1u << 20;
+	char *s = malloc(n + 1);
+	char *out = malloc(n + 1);
+	if (!s || !out) {
+		free(s);
+		free(out);
+		return;
+	}
+	for (size_t i = 0; i < n; i++)
+		s[i] = (i & 1) ? '\n' : 'a';
+	s[n] = '\0';
+	for (int sz = 0; sz < TEXT_SIZE_COUNT; sz++) {
+		if (text_width(s, (TextSize)sz) < 0)
+			abort();
+		const int lines =
+			text_wrap(out, n + 1, s, 80, (TextSize)sz);
+		if (lines != (int)(n / 2) || strlen(out) + 1 > n + 1) {
+			fprintf(stderr, "wrap: long text gave %d lines\n", lines);
+			abort();
+		}
+	}
+	free(out);
+	free(s);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-	static bool loaded;
+	static bool loaded, long_done;
 	if (!loaded) {
 		if (text_load_cells() < 0)
 			abort();
 		marks_stay();
 		loaded = true;
+	}
+	if (!long_done) {
+		long_done = true;
+		long_text();
 	}
 	fnl_glyphs_remove(0, 0x10ffff);
 	check(data, size);

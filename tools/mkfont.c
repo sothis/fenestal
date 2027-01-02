@@ -510,8 +510,23 @@ int main(int argc, char **argv)
 	/* Non-executable stack, so the linker does not mark the whole program's
 	 * stack executable for the sake of one data file. CMake defines
 	 * FNL_NO_GNU_STACK where the host is Windows, whose PE assembler refuses
-	 * the line; the same decision CMake makes for its own stubs. */
-	fputs("    .section .note.GNU-stack,\"\",%progbits\n", s);
+	 * the line; the same decision CMake makes for its own stubs
+	 * (FNL_GNU_STACK there), and the same second note: the shadow stack and
+	 * the marked branch targets, which a linker keeps for a program only
+	 * where every object of it says so. */
+	fputs("    .section .note.GNU-stack,\"\",%progbits\n"
+		  "#if defined(__ELF__) && "
+		  "(defined(__x86_64__) || defined(__aarch64__))\n"
+		  "    .section .note.gnu.property,\"a\",%note\n"
+		  "    .balign 8\n"
+		  "    .long 4, 16, 5\n"
+		  "    .asciz \"GNU\"\n"
+		  "#if defined(__x86_64__)\n"
+		  "    .long 0xc0000002, 4, 3, 0\n"
+		  "#else\n"
+		  "    .long 0xc0000000, 4, 3, 0\n"
+		  "#endif\n"
+		  "#endif\n", s);
 #endif
 	if (close_out(s, "the .incbin stub"))
 		exit(1);

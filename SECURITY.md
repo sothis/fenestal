@@ -6,7 +6,8 @@ and properties, the names a compositor or a driver gives an output or a GPU,
 the sound service's messages and its devices' names, the reports and names
 of the touchscreens, pens and gamepads the kernel or the window server
 hands on, what a client sends the MCP port, and on the console the keyboard
-files the system holds. Anything a hostile peer can reach through those is
+files the system holds and what a monitor says of itself: its EDID and its
+modes. Anything a hostile peer can reach through those is
 handled as a security report rather than an ordinary bug.
 
 ## Reporting a Vulnerability
@@ -51,9 +52,11 @@ grows within a major (DESIGN.md *Compatibility*).
   uninitialised reads -- reachable from what another program sends: the
   keymap text (`src/backend/keymap_xkb.c`), a paste, the X server's replies,
   an output's or a GPU's name, the console's keyboard files and
-  `FNL_KMS_LAYOUT` (`src/backend/keymap_rules.c`), what a client sends the
-  MCP port (`src/core/json.c`, `src/core/mcp.c`), and a device's reports
-  and names -- a touchscreen's, a pen's, a gamepad's, a sound device's.
+  `FNL_KMS_LAYOUT` (`src/backend/keymap_rules.c`), what a monitor says of
+  itself: its EDID and its modes, on the console
+  (`src/backend/kms/kms_edid.c`), what a client sends the MCP port
+  (`src/core/json.c`, `src/core/mcp.c`), and a device's reports and names --
+  a touchscreen's, a pen's, a gamepad's, a sound device's.
 - A crash, or a hang of the thread that pumps input, on such bytes --
   including a peer that sends malformed, truncated or endless data, or stops
   answering in the middle of a transfer. A paste is bounded by a deadline and
@@ -89,9 +92,14 @@ does not have to guess.
 ## Hardening
 
 Optimised builds are hardened (`FNL_HARDEN`, on by default: `-fhardened`
-where gcc has it, and otherwise each of its parts the compiler takes). The
+where gcc has it, and otherwise each of its parts the compiler takes, with
+signed return addresses and read-only data apart from the code besides), the
+library, the testbed and the demos alike, and a Windows image that imports
+anything but Windows' own DLLs fails its build. A release's archives say where
+they were built: `gh attestation verify <file> --repo sothis/fenestal`. The
 parsers that read another program's bytes -- the keymap, the rules files,
-UTF-8 text, the font codec and the MCP port's JSON -- have fuzz harnesses
+UTF-8 text, the font codec, a monitor's EDID and its modes, and the MCP
+port's JSON -- have fuzz harnesses
 (`tools/fuzz/`), replayed over their corpus on every native build and built
 against libFuzzer, with ASan and UBSan, in the clang trees. The checker trees
 run the library under AddressSanitizer with UBSan, ThreadSanitizer, and gcc's
